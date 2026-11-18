@@ -624,6 +624,67 @@ beat :: service(manual) {
 }
 
 #[test]
+fn a_queue_place_builds_as_its_lane_and_its_arguments_at_load() {
+    // The lane by identity, reached through its package as any member is, then each named
+    // argument's value at load, in the order written: a level as its word, written dotted or
+    // in full, and a weight as an int, a constant's read through.
+    let dir = config_dir(&[
+        (
+            "daemon.afk",
+            r#"import "afkd"; import "svc:manual"
+import "ops"
+
+HEAVY :: 99
+
+builder :: service(manual) {
+  queue ops.heavy(priority=.high, weight=HEAVY)
+  on_run proc(run: afkd.Run) { }
+}
+
+tidy :: service(manual) {
+  queue ops.heavy(weight=2, priority=afkd.Priority.low)
+  on_run proc(run: afkd.Run) { }
+}
+
+docs :: service(manual) {
+  queue ops.heavy
+  on_run proc(run: afkd.Run) { }
+}
+"#,
+        ),
+        ("ops/ops.afk", "heavy :: queue { capacity 2 }\n"),
+    ]);
+    let program = build_ir(dir.path(), &[], &[])
+        .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+    let lane = DefRef {
+        kind: DefKind::Queue,
+        identity: "ops.heavy".into(),
+    };
+    let place = |args: &[(&str, Value)]| {
+        let args = args.iter().map(|(n, v)| ((*n).to_owned(), v.clone()));
+        SettingValue::Place(lane.clone(), args.collect())
+    };
+    assert_eq!(
+        service(&program, "builder").get("queue"),
+        Some(&place(&[
+            ("priority", Value::Str("high".into())),
+            ("weight", Value::Int(99)),
+        ]))
+    );
+    assert_eq!(
+        service(&program, "tidy").get("queue"),
+        Some(&place(&[
+            ("weight", Value::Int(2)),
+            ("priority", Value::Str("low".into())),
+        ]))
+    );
+    assert_eq!(
+        service(&program, "docs").get("queue"),
+        Some(&SettingValue::Ref(lane.clone()))
+    );
+}
+
+#[test]
 fn every_installed_companion_and_configured_provider_is_an_item() {
     // One companion with a schema and a file, one with a file but no schema, one with
     // neither, a provider with no schema and one with a schema and a file, installed out
@@ -2554,7 +2615,12 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
     let tracker = "site :: service(tracker) {\n  team \"ENG — 開発\"\n  @\n  on_run proc(run, workspace, issue) { }\n}\n";
     let queue = "lane :: queue {\n  @\n}\nsite :: service(manual) {\n  queue lane\n  on_run proc(run: afkd.Run) { }\n}\n";
     let rows: [(&str, &str, &str, &[&str]); 22] = [
-        ("afkd's word", manual, "priority high", &["priority .high"]),
+        (
+            "afkd's word",
+            manual,
+            "keep_runs on_fail",
+            &["keep_runs .on_fail"],
+        ),
         (
             "afkd's word",
             manual,
@@ -2702,7 +2768,7 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
     // Written as code writes it, a word is a word, and a list of them a list of words.
     let word = |word: &str| SettingValue::Word(word.into());
     for (body, line, key, value) in [
-        (manual, "priority .high", "priority", word("high")),
+        (manual, "keep_runs .always", "keep_runs", word("always")),
         (
             tracker,
             "min_priority tracker.Priority.urgent",

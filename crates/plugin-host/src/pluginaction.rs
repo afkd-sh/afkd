@@ -614,7 +614,10 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<Value> {
                 .map(|s| Some((s.key.clone(), setting_value(&s.value)?)))
                 .collect::<Option<_>>()?,
         ),
-        SettingValue::Jitter(..) | SettingValue::Ref(_) | SettingValue::Code(_) => return None,
+        SettingValue::Jitter(..)
+        | SettingValue::Ref(_)
+        | SettingValue::Place(..)
+        | SettingValue::Code(_) => return None,
     })
 }
 

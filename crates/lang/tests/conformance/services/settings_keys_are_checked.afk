@@ -21,7 +21,7 @@ nightly :: service(daily) {
   day      [ mon, "tue", fri ] // error: tue is a bare word here // hint: write tue, without quotes
   days     [ sat ] // error: unknown setting "days" for service(daily) // hint: did you mean "day"?
   day      [ sat ] // error: setting "day" is set twice // note: the first is here (daemon.afk:21) // hint: remove one of them
-  priority urgent // error: priority has no value "urgent" // hint: write one of its words, such as priority low // note: priority takes low, normal or high
+  keep_runs urgent // error: keep_runs has no value "urgent" // hint: write one of its words, such as keep_runs always // note: keep_runs takes always or on_fail
   queue    lnae // error: unknown name "lnae" // hint: did you mean "lane" (daemon.afk:15)?
   work_dir "." // error: work_dir takes an absolute path, not "." // hint: start it with /; a relative path, "." included, is an error here
   description "the nightly build ✓ 日本"

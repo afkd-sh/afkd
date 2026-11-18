@@ -147,7 +147,7 @@ pub enum ValueType {
     /// wire.
     Time,
     /// One of these words of afkd's or a plugin's, which no type names (§5.2): bare in a
-    /// setting, `priority high`, or as code writes it, `priority .high`.
+    /// setting, `keep_runs always`, or as code writes it, `keep_runs .always`.
     Enum(Vec<String>),
     /// A value of the type, or one of these words, bare or `.word`: `instances auto`, a
     /// monthly day token.
@@ -962,8 +962,6 @@ pub fn service_reserved() -> Schema {
         Key::new("work_dir", ValueType::Str(StrRule::Absolute)),
         Key::new("sandbox", ValueType::Sandbox),
         Key::new("queue", ValueType::Queue),
-        Key::new("priority", ValueType::words(&["low", "normal", "high"]))
-            .default(str_value("normal")),
         Key::new(
             "env",
             ValueType::Map(Box::new(ValueType::string()), MapKeys::EnvNames),
@@ -1169,6 +1167,15 @@ pub(crate) trait SettingsCx<'a> {
     fn named(&mut self, key: &Key, sig: &SlotSig, expr: &'a Expr) -> bool;
     /// Types a value whose key is unknown or misshapen, for its own consistency only.
     fn untyped(&mut self, value: &'a SettingValue);
+    /// Checks the arguments of `queue lane(args)`, the call at `span` (§9.2), as the place the
+    /// service takes on the lane; the lane itself is checked as a bare one is. By default
+    /// each argument is typed for its own consistency only.
+    fn place(&mut self, lane: &'a Expr, args: &'a [ast::Arg], span: Span) {
+        let _ = (lane, span);
+        for arg in args {
+            self.ty(&arg.value, None);
+        }
+    }
     /// What becomes of `setting`, whose key the body's schema has not: by default the
     /// unknown-setting error.
     fn unknown_setting(&mut self, setting: &'a Setting) -> UnknownSetting {
@@ -1369,6 +1376,18 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
                 return;
             }
             jitter(cx, key, lo, hi, *span);
+        }
+        // A lane and the place taken on it, `queue heavy(priority=.high)` (§9.2).
+        (
+            ValueType::Queue,
+            SettingValue::Expr(Expr {
+                kind: ExprKind::Call { callee, args },
+                span,
+                ..
+            }),
+        ) => {
+            check_value(cx, key, callee, &key.ty, &key.name);
+            cx.place(callee, args, *span);
         }
         (ty, SettingValue::Expr(expr)) => check_value(cx, key, expr, ty, &key.name),
     }

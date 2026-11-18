@@ -1068,6 +1068,21 @@ impl<'a> Builder<'a> {
             (ValueType::Enum(_) | ValueType::DeclaredEnum(_), _) => {
                 schema::shaped(ty, self.fold(cx, expr))
             }
+            (ValueType::Queue, ExprKind::Call { callee, args }) => {
+                let Expr::Def(lane) = self.expr(cx, callee) else {
+                    self.not_known(cx.file, callee.span);
+                    return SettingValue::Value(poisoned());
+                };
+                // A clean check leaves only named arguments.
+                let place = args
+                    .iter()
+                    .filter_map(|arg| {
+                        let name = arg.name.as_ref()?.name.clone();
+                        Some((name, self.fold(cx, &arg.value)))
+                    })
+                    .collect();
+                SettingValue::Place(lane, place)
+            }
             (ValueType::Sandbox | ValueType::Queue, _) => {
                 if let Expr::Def(def) = self.expr(cx, expr) {
                     SettingValue::Ref(def)

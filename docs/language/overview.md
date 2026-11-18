@@ -26,7 +26,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Services](#services): [slots](#slots), [the run parameter](#the-run-parameter), [payloads](#payloads)
    - [Triggers](#triggers): [`interval`](#interval), [`daily`](#daily), [`hourly`](#hourly), [`monthly`](#monthly), [`fswatch`](#fswatch), [`webhook`](#webhook), [`manual`](#manual)
    - [Tracker plugins](#tracker-plugins): [importing a plugin](#importing-a-plugin), [claims](#claims), [hooks](#hooks), [actions](#actions)
-   - [Queues](#queues): [lanes](#lanes), [priority](#priority)
+   - [Queues](#queues): [lanes](#lanes), [priority and weight](#priority-and-weight)
    - [The daemon](#the-daemon): [controlling services](#controlling-services), [queue capacity at run time](#queue-capacity-at-run-time), [reload and quit](#reload-and-quit)
    - [Where to go next](#where-to-go-next)
 
@@ -1994,7 +1994,7 @@ Full rules: [`parallel`](reference.md#411-parallel), [failure rules](reference.m
 
 ## Services
 
-A service is a supervised unit: one trigger, named in its header, and up to three slots of code. The trigger's settings and the service's own share one flat block, the trigger's first by convention. The service settings, `work_dir`, `sandbox`, `queue`, `priority`, `env`, `autostart`, `stop_on_fail` and the rest, are listed in the [configuration manual](../configuration.md).
+A service is a supervised unit: one trigger, named in its header, and up to three slots of code. The trigger's settings and the service's own share one flat block, the trigger's first by convention. The service settings, `work_dir`, `sandbox`, `queue`, `env`, `autostart`, `stop_on_fail` and the rest, are listed in the [configuration manual](../configuration.md).
 
 ### Slots
 
@@ -2515,9 +2515,9 @@ lint :: service(interval) {
 
 Full rules: [declaring a queue](reference.md#91-declaring-a-queue), [joining a queue](reference.md#92-joining-a-queue).
 
-### Priority
+### Priority and weight
 
-`priority` is `low`, `normal` or `high`, `normal` by default, and needs `queue`. When a run leaves the lane, the waiting run with the highest priority goes next, ties by arrival. Nothing is preempted, so a `low` service can wait as long as higher ones keep coming.
+A service's `queue` may call the lane with the place it takes on it, `queue deploys(priority=.high, weight=3)`. `priority=` is `.low`, `.normal` or `.high`, `.normal` by default: when a run leaves the lane, the waiting run with the highest level goes next. Nothing is preempted, so a `.low` service can wait as long as higher ones keep coming. `weight=` is 1 to 1000, 1 by default, and shares the lane within a level: two services that both keep waiting, one at weight 3 and one at 1, get it three turns to one, ties by arrival. A service back after time away banks no turns, and a tracker's poll that claims nothing gives its turn back. A bare `queue deploys` is `.normal` at weight 1, and `with queue(deploys, priority=.high) { … }` takes a place the same way for one block.
 
 ```afk
 import "svc:daily"
@@ -2527,8 +2527,7 @@ deploys :: queue
 
 release :: service(manual) {
   work_dir "/srv/app"
-  queue    deploys
-  priority high
+  queue    deploys(priority=.high)
 
   on_run proc(run) {
     $ ./deploy production
@@ -2539,8 +2538,7 @@ nightly :: service(daily) {
   at "01:00"
 
   work_dir "/srv/app"
-  queue    deploys
-  priority low
+  queue    deploys(priority=.low)
 
   on_run proc(run) {
     $ ./deploy staging --rebuild-all

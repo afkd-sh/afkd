@@ -571,6 +571,54 @@ impl<U: UnitsHalf> UnitTrigger<U> {
         &self.units
     }
 
+    /// One beat under the lane: opens the check window, resolves the identity, reaps, polls
+    /// and runs the unit it claimed. Returns the beat and whether its poll claimed a unit,
+    /// started or not.
+    fn beat(
+        &self,
+        me: &mut Option<U::Identity>,
+        runner: &(dyn StepsRunner + Sync),
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> (PollBeat, bool) {
+        // Everything from here is remote, so the beat is checking; opening the window also
+        // closes the lane wait, so the row reads `Queued → Checking → Busy`. It drops as this
+        // returns, inside the drive's lane guard, so the lane frees last.
+        let _check = CheckWindow::open(self.diag.report());
+        if me.is_none() {
+            *me = match self.units.resolve_me() {
+                Ok(identity) => Some(identity),
+                Err(e) => {
+                    self.diag.err(&e);
+                    None
+                }
+            };
+        }
+        // Identity not resolved yet: take the interval and retry next beat.
+        let Some(me) = me.clone() else {
+            return (PollBeat::Idle, false);
+        };
+        // Release claims nobody is finishing before the poll, every beat rather than once
+        // per drive, so an entry abandoned mid-drive does not wait for the next arm. An
+        // empty victim set is one journal read, and the frozen snapshot never touches a
+        // live claim.
+        self.reap_stale_claims(&me);
+        match self.poll(&me, clock, stop) {
+            Ok(Some(unit)) => {
+                let beat = if self.run_unit(runner, stop, &unit, &me) {
+                    PollBeat::Worked
+                } else {
+                    PollBeat::Idle
+                };
+                (beat, true)
+            }
+            Ok(None) => (PollBeat::Idle, false),
+            // A definite verdict: fail the service rather than poll forever against an
+            // upstream that has already answered.
+            Err(reason) => (PollBeat::Faulted(reason), false),
+        }
+    }
+
     /// One poll's bookkeeping: claim the next eligible unit and record it in-flight.
     /// Transient failures are logged and swallowed. Under the free-space floor nothing is
     /// claimed, so a host fault spends no unit's attempts. `pub` as a test seam.
@@ -1106,7 +1154,7 @@ impl<U: UnitsHalf> Trigger for UnitTrigger<U> {
                 // beat; the `QueuedRunner` beneath re-enters it as a no-op, which is why the wait
                 // is announced here, as a wait to poll: having claimed nothing, the waiter is a
                 // spare the pool controller may retire.
-                let _lane = match &self.queue {
+                let mut lane = match &self.queue {
                     None => None,
                     Some(lane) => match lane.acquire_notifying(stop, || {
                         self.diag.report().queue_waiting_to_poll(lane.name());
@@ -1119,41 +1167,13 @@ impl<U: UnitsHalf> Trigger for UnitTrigger<U> {
                         None => return PollBeat::Idle,
                     },
                 };
-                // Everything from here is remote, so the beat is checking; opening the window also
-                // closes the lane wait, so the row reads `Queued → Checking → Busy`. Declared after
-                // `_lane`, so it drops first and the lane frees last.
-                let _check = CheckWindow::open(self.diag.report());
-                if me.is_none() {
-                    me = match self.units.resolve_me() {
-                        Ok(identity) => Some(identity),
-                        Err(e) => {
-                            self.diag.err(&e);
-                            None
-                        }
-                    };
+                let (beat, claimed) = self.beat(&mut me, runner, clock, stop);
+                // A beat that claimed nothing gives its turn back, so a service that polls often
+                // spends its share of the lane on work and not on empty checks.
+                if let (false, Some(lane)) = (claimed, &mut lane) {
+                    lane.give_back();
                 }
-                // Identity not resolved yet: take the interval and retry next beat.
-                let Some(me) = me.clone() else {
-                    return PollBeat::Idle;
-                };
-                // Release claims nobody is finishing before the poll, every beat rather than once
-                // per drive, so an entry abandoned mid-drive does not wait for the next arm. An
-                // empty victim set is one journal read, and the frozen snapshot never touches a
-                // live claim.
-                self.reap_stale_claims(&me);
-                match self.poll(&me, clock, stop) {
-                    Ok(Some(unit)) => {
-                        if self.run_unit(runner, stop, &unit, &me) {
-                            PollBeat::Worked
-                        } else {
-                            PollBeat::Idle
-                        }
-                    }
-                    Ok(None) => PollBeat::Idle,
-                    // A definite verdict: fail the service rather than poll forever against an
-                    // upstream that has already answered.
-                    Err(reason) => PollBeat::Faulted(reason),
-                }
+                beat
             },
         )
     }
@@ -1181,12 +1201,13 @@ mod tests {
     use afkd_engine::control::ControlHandle;
     use afkd_engine::log::RUN_LOG_FILE;
     use afkd_engine::payload::Item;
-    use afkd_engine::queue::{QueueSlot, QueuedRunner};
+    use afkd_engine::queue::{Place, QueueSlot, QueuedRunner, STRIDE};
     use afkd_engine::supervisor::ReportingRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trace::TraceHandle;
     use afkd_lang::QueuePriority;
     use std::collections::VecDeque;
+    use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::PoisonError;
     use std::sync::{Condvar, Mutex};
@@ -3206,12 +3227,16 @@ mod tests {
         let h_low = Harness::new(Arc::clone(&low));
         let h_high = Harness::new(Arc::clone(&high));
         let h_free = Harness::new(Arc::clone(&free));
-        let t_low = h_low
-            .trigger
-            .with_queue(Some(Lane::new(Arc::clone(&slot), QueuePriority::Low)));
-        let t_high = h_high
-            .trigger
-            .with_queue(Some(Lane::new(Arc::clone(&slot), QueuePriority::High)));
+        let t_low = h_low.trigger.with_queue(Some(Lane::new(
+            Arc::clone(&slot),
+            "low",
+            Place::new(QueuePriority::Low, NonZeroU32::MIN),
+        )));
+        let t_high = h_high.trigger.with_queue(Some(Lane::new(
+            Arc::clone(&slot),
+            "high",
+            Place::new(QueuePriority::High, NonZeroU32::MIN),
+        )));
         let t_free = h_free.trigger.with_queue(None);
         let runner_low = ScriptRunner::new([Signal::Proceed]);
         let runner_high = ScriptRunner::new([Signal::Proceed]);
@@ -3387,6 +3412,60 @@ mod tests {
     }
 
     #[test]
+    fn a_poll_that_claims_nothing_gives_its_lane_turn_back() {
+        // A tracker service polls often and mostly finds nothing. Each beat takes the lane
+        // before it polls, so each would spend a stride of the service's share, and a lane-mate
+        // at the same weight would then go ahead of it for checks that did no work. A beat that
+        // claims nothing gives the turn back: the pass reads as if the empty poll never ran.
+        let slot = QueueSlot::new("ops.媒体-heavy");
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_queue(Some(Lane::new(
+            Arc::clone(&slot),
+            "ops.develop",
+            Place::default(),
+        )));
+        // Two beats: the first claims and works, the immediate re-poll finds the script dry.
+        trigger.drive(
+            &ScriptRunner::proceeding(),
+            &FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]),
+            &StopToken::new(),
+        );
+        assert_eq!(script.finished().len(), 1, "the unit ran");
+        assert_eq!(
+            slot.pass("ops.develop"),
+            Some(STRIDE),
+            "the empty re-poll spent a turn, or the worked beat did not"
+        );
+
+        // A service that never claims spends nothing, whether its poll comes back empty or
+        // its identity never resolves.
+        for no_identity in [false, true] {
+            let idle = QueueSlot::new("ops.媒体-heavy");
+            let script = Script::shared();
+            script.no_identity.store(no_identity, Ordering::SeqCst);
+            let h = Harness::new(Arc::clone(&script));
+            let trigger = h.trigger.with_queue(Some(Lane::new(
+                Arc::clone(&idle),
+                "ops.triage",
+                Place::default(),
+            )));
+            trigger.drive(
+                &ScriptRunner::proceeding(),
+                &FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]),
+                &StopToken::new(),
+            );
+            assert_eq!(
+                idle.pass("ops.triage"),
+                Some(0),
+                "beats that claimed nothing spent turns (identity unresolved: {no_identity})"
+            );
+            assert_eq!(idle.held(), 0, "a given-back turn kept the lane");
+        }
+    }
+
+    #[test]
     fn a_queued_beat_runs_through_both_layers_and_frees_the_lane() {
         // Both lane layers on one beat: the trigger takes the lane above the poll and the
         // `QueuedRunner` beneath it re-acquires on the SAME thread (`run_once_facts` is
@@ -3428,7 +3507,7 @@ mod tests {
         // lane is taken even under a stopped token, a still-held one cuts the wait and
         // fails here — rather than parking the test thread forever.
         assert!(
-            slot.acquire(QueuePriority::Normal, &stop).is_some(),
+            slot.acquire("", Place::default(), &stop).is_some(),
             "the beat never freed the lane"
         );
         assert_eq!(slot.waiting(), 0, "a ticket was left in the line");

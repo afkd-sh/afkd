@@ -70,7 +70,7 @@ pub use model::{
     instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
     EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
     RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
-    MAX_INSTANCES, MAX_QUEUE_CAPACITY,
+    MAX_INSTANCES, MAX_QUEUE_CAPACITY, MAX_QUEUE_WEIGHT,
 };
 pub use namespace::{
     configuration_of, fold_name, name_segment, qualified, unqualified, CONFIGURATION_SEPARATOR,

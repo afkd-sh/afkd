@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::log::stdio_sink;
-use afkd_engine::queue::{Lane, QueueRegistry};
+use afkd_engine::queue::{Lane, Place, QueueRegistry};
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::run_ref;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
@@ -1136,11 +1136,16 @@ fn build_service(
 
     // Resolved before the trigger is built: the engine is handed a lane, never a name.
     // Keyed on the canonical name alone, so spellings and levels share one slot, and the
-    // retained registry hands a reload that same slot.
-    let queue = service
-        .queue
-        .as_ref()
-        .map(|lane| Lane::new(queues.slot(&lane.name), lane.priority));
+    // retained registry hands a reload that same slot. A service's copies are one member of
+    // the lane, so they spend one share.
+    let member = instance_base(&service.name).unwrap_or(&service.name);
+    let queue = service.queue.as_ref().map(|lane| {
+        Lane::new(
+            queues.slot(&lane.name),
+            member,
+            Place::new(lane.priority, lane.weight),
+        )
+    });
 
     let ctx = ServiceCtx {
         root: service.root.clone(),
@@ -1849,7 +1854,7 @@ mod tests {
         },
         ExpectedConfig {
             entry: "gallery/29-queue-priority/daemon.afk",
-            kinds: &["interval", "fswatch", "manual"],
+            kinds: &["interval", "fswatch", "fswatch", "manual"],
         },
         ExpectedConfig {
             entry: "gallery/30-procs-as-tools/daemon.afk",
@@ -3548,10 +3553,10 @@ mod tests {
     // --- ADR-0028 cold reload: build_reload + confiner-presence guard ----------
 
     /// A shared-lane config: one declaration reached three ways — bare from inside its
-    /// own package, qualified from outside, and qualified with no `priority` at all —
-    /// carrying all three levels between them. The lowering stores every reference
-    /// resolved, so the app must key its registry on one string and hand all three
-    /// services one slot while each keeps its own level. `declaration` is the queue's.
+    /// own package, qualified from outside with a place, and qualified with none at all —
+    /// carrying all three levels and two weights between them. The lowering stores every
+    /// reference resolved, so the app must key its registry on one string and hand all three
+    /// services one slot while each keeps its own place. `declaration` is the queue's.
     fn shared_lane_config(declaration: &str, unqueued: bool) -> [(&'static str, String); 2] {
         let unqueued = if unqueued {
             "unqueued :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
@@ -3570,8 +3575,7 @@ mod tests {
                     b :: service(interval) {{
                       every    1s
                       work_dir "/repo"
-                      queue    ops.heavy
-                      priority low
+                      queue    ops.heavy(priority=.low, weight=3)
                       on_run proc(run: afkd.Run) {{
                         $ true
                       }}
@@ -3598,8 +3602,7 @@ mod tests {
                     a :: service(interval) {{
                       every    1s
                       work_dir "/repo"
-                      queue    heavy
-                      priority high
+                      queue    heavy(priority=.high)
                       on_run proc(run: afkd.Run) {{
                         $ true
                       }}
@@ -3616,11 +3619,11 @@ mod tests {
         // package and a qualified one from outside resolve to `ops.heavy`, and that is only
         // worth anything if they then land on the same `Arc<QueueSlot>` — pointer identity is
         // the exclusion (the trap the `in_sandbox` registry falls into is resolving at load
-        // and looking the *written* name up at run time). The level survives load → build
-        // and lands on the `Lane` the engine gates on, *without* splitting the lane. The registry
-        // is keyed on the resolved name alone, so `high`, `low` and a level-less `normal` are three
-        // places in one line — which is the only arrangement in which a priority means anything at
-        // all.
+        // and looking the *written* name up at run time). The place, level and weight, survives
+        // load → build and lands on the `Lane` the engine gates on, *without* splitting the
+        // lane. The registry is keyed on the resolved name alone, so `high`, `low` and a
+        // level-less `normal` are three places in one line — which is the only arrangement in
+        // which a priority means anything at all.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
         let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let services = build_services(
@@ -3645,13 +3648,15 @@ mod tests {
                 .clone()
                 .unwrap_or_else(|| panic!("`{name}` names a lane"))
         };
-        for (name, expected) in [
-            ("ops.a", QueuePriority::High),
-            ("b", QueuePriority::Low),
-            ("plain", QueuePriority::Normal),
+        for (name, expected, weight) in [
+            ("ops.a", QueuePriority::High, 1),
+            ("b", QueuePriority::Low, 3),
+            ("plain", QueuePriority::Normal, 1),
         ] {
             let lane = lane_of(name);
-            assert_eq!(lane.priority(), expected, "`{name}`'s level");
+            assert_eq!(lane.place().priority, expected, "`{name}`'s level");
+            assert_eq!(lane.place().weight.get(), weight, "`{name}`'s weight");
+            assert_eq!(lane.member(), name, "`{name}`'s member");
             assert_eq!(lane.name(), "ops.heavy", "`{name}`'s lane");
             assert!(
                 Arc::ptr_eq(lane.slot(), lane_of("ops.a").slot()),

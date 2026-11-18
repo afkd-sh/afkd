@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use crate::ir::{self, Kind};
 use crate::model::{
     instance_name, Agent, BindSetting, Config, EnvBinding, PluginConfig, PoolSpec, Queue,
     QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow,
-    ENV_INSTANCE, HOOK_SLOTS,
+    ENV_INSTANCE, HOOK_SLOTS, MAX_QUEUE_WEIGHT,
 };
 use crate::package::MAIN;
 use crate::schema;
@@ -500,6 +501,11 @@ impl Lowering {
                 self.error(at, format!("{key} is a code slot"));
                 return None;
             }
+            // Only a service's `queue` takes a place, and `service` reads it itself.
+            ir::SettingValue::Place(..) => {
+                self.error(at, format!("{key}: a queue place has no v1 spelling"));
+                return None;
+            }
         };
         Some(SettingsEntry {
             key: key.to_owned(),
@@ -587,6 +593,42 @@ impl Lowering {
             self.error(at, format!("{key}: expected a definition"));
             None
         }
+    }
+
+    /// A service's `queue`: a bare lane, `.normal` at weight 1, or a lane and the place
+    /// written on it (§9.2).
+    fn queue_ref(&mut self, at: At<'_>, value: &ir::SettingValue) -> Option<QueueRef> {
+        let ir::SettingValue::Place(def, args) = value else {
+            return self.reference(at, "queue", value).map(|name| QueueRef {
+                name,
+                priority: QueuePriority::Normal,
+                weight: NonZeroU32::MIN,
+            });
+        };
+        let mut place = QueueRef {
+            name: def.identity.clone(),
+            priority: QueuePriority::Normal,
+            weight: NonZeroU32::MIN,
+        };
+        for (name, arg) in args {
+            match (name.as_str(), arg) {
+                ("priority", Value::Str(word)) => match QueuePriority::from_word(word) {
+                    Some(level) => place.priority = level,
+                    None => self.error(at, format!("queue: priority {word} is no level")),
+                },
+                ("weight", Value::Int(n)) => {
+                    match u32::try_from(*n).ok().and_then(NonZeroU32::new) {
+                        Some(weight) if weight.get() <= MAX_QUEUE_WEIGHT => place.weight = weight,
+                        _ => self.error(
+                            at,
+                            format!("queue: weight must be 1 to {MAX_QUEUE_WEIGHT}, not {n}"),
+                        ),
+                    }
+                }
+                _ => self.error(at, format!("queue: {name} is no argument of a place")),
+            }
+        }
+        Some(place)
     }
 
     fn queue(&mut self, queue: &ir::Queue, order: usize) -> Queue {
@@ -801,7 +843,6 @@ impl Lowering {
             pool: None,
         };
         let mut sizing = RawInstances::Fixed(1);
-        let mut priority = QueuePriority::default();
         let mut trigger = Vec::new();
         for setting in &service.settings.entries {
             let at = At {
@@ -848,21 +889,7 @@ impl Lowering {
                     }
                 }
                 "sandbox" => lowered.sandbox = self.reference(at, key, value),
-                "queue" => {
-                    if let Some(name) = self.reference(at, key, value) {
-                        lowered.queue = Some(QueueRef {
-                            name,
-                            priority: QueuePriority::Normal,
-                        });
-                    }
-                }
-                "priority" => {
-                    let word = self.word(at, key, value);
-                    match word.and_then(QueuePriority::from_word) {
-                        Some(level) => priority = level,
-                        None => self.error(at, "priority: expected low, normal or high"),
-                    }
-                }
+                "queue" => lowered.queue = self.queue_ref(at, value),
                 "env" => lowered.env = self.env(at, value),
                 "autostart" => lowered.autostart = self.bool(at, key, value).unwrap_or(true),
                 "stop_on_fail" => {
@@ -886,9 +913,6 @@ impl Lowering {
                 }
                 _ => self.error(at, format!("service setting `{key}` is not lowered")),
             }
-        }
-        if let Some(queue) = &mut lowered.queue {
-            queue.priority = priority;
         }
         let trigger = ir::Settings { entries: trigger };
         let rename = |key: &str| v1_trigger_key(&kind, key).to_owned();

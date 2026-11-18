@@ -16,7 +16,7 @@ develop :: service(kanban) {
   token           KANBAN_TOKEN
   pick_from       "Up for Grabs"
   every           1m~3m
-  follow_comments 2m // error: unknown setting "follow_comments" for service(kanban) // hint: its settings are on_run, on_start, on_stop, work_dir, sandbox, queue, priority, env, autostart, keep_runs, stop_on_fail, instances, …
+  follow_comments 2m // error: unknown setting "follow_comments" for service(kanban) // hint: its settings are on_run, on_start, on_stop, work_dir, sandbox, queue, env, autostart, keep_runs, stop_on_fail, instances, description, …
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo working on #{card.title}
@@ -29,7 +29,7 @@ discuss :: service(kanban) {
   token           KANBAN_TOKEN
   pick_from       "Up for Grabs"
   max_attempts    2
-  follow_comments 5s~15s // error: unknown setting "follow_comments" for service(kanban) // hint: its settings are on_run, on_start, on_stop, work_dir, sandbox, queue, priority, env, autostart, keep_runs, stop_on_fail, instances, …
+  follow_comments 5s~15s // error: unknown setting "follow_comments" for service(kanban) // hint: its settings are on_run, on_start, on_stop, work_dir, sandbox, queue, env, autostart, keep_runs, stop_on_fail, instances, description, …
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo talking about #{card.title}

@@ -2952,13 +2952,13 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "settings/enum_has_no_value",
-            "priority has no value \"urgent\"",
-            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "keep_runs has no value \"urgent\"",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs urgent\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_enum_word",
-            "high is a bare word here",
-            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority \"high\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "always is a bare word here",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs \"always\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_word_of_a_value",
@@ -3029,8 +3029,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "settings/takes_a_bare_word",
-            "priority takes a bare word",
-            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority 3\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "keep_runs takes a bare word",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs 3\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_bare_word",
@@ -3085,10 +3085,16 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names the format the value must take"),
         main_case(
-            "settings/priority_needs_a_queue",
-            "priority needs a queue",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  priority high\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "settings/priority_is_an_argument_of_the_queue",
+            "priority is an argument of the queue, not a service setting",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy(weight=2)\n  priority high\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
+        main_case(
+            "settings/queue_weight_out_of_range",
+            "weight must be 1 to 1000, not 0",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue heavy(priority=.high, weight=0)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message names the range the weight must be in"),
         main_case(
             "settings/description_empty",
             "description is empty",
@@ -3715,7 +3721,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 469;
+const SITES: usize = 470;
 
 #[test]
 fn the_catalogue_covers_every_site() {

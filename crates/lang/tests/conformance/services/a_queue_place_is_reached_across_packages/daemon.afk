@@ -1,0 +1,22 @@
+// case: check
+// spec: 3.6, 11.2
+// A service takes a place on a lane another package declares, reached through the
+// package as any of its members is, `ops.heavy(…)`, and a block does the same in code.
+import "afkd"; import "svc:manual"
+import "ops"
+
+deploy :: service(manual) {
+  queue ops.heavy(priority=.high, weight=3)
+  on_run proc(run: afkd.Run) {
+    $ ./deploy.sh "本番 🚀"
+  }
+}
+
+docs :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ ./prepare.sh
+    with queue(ops.heavy, weight=2) {
+      $ ./docs.sh
+    }
+  }
+}

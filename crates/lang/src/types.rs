@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::agent::AgentDecl;
 use crate::ast::{self, TypeKind};
 use crate::diag::Span;
+use crate::model::QueuePriority;
 use crate::naming::Case;
 use crate::package::{leaf, FileId};
 use crate::triggers::WEEKDAY_TOKENS;
@@ -226,6 +227,13 @@ impl Type {
         Self::Enum(Arc::new(EnumType::weekday()))
     }
 
+    /// A level on a lane, afkd's enum (§9.2): what `afkd.Priority` names and a queue place's
+    /// `priority=` takes.
+    #[must_use]
+    pub fn priority() -> Self {
+        Self::Enum(Arc::new(EnumType::priority()))
+    }
+
     /// `T?`: `ty` or `nil`. An optional or `Unknown` is returned as it is.
     #[must_use]
     pub fn optional(ty: Self) -> Self {
@@ -270,6 +278,7 @@ impl Type {
             "Service" => Self::Service,
             "Sandbox" => Self::Sandbox,
             "Queue" => Self::Queue,
+            "Priority" => Self::priority(),
             "Daemon" => Self::Daemon,
             "Process_Result" => Self::ProcessResult,
             "Process_Error" => Self::Error(ErrorOf::Process),
@@ -1071,6 +1080,25 @@ impl EnumType {
         }
     }
 
+    /// `afkd.Priority` (§9.2): afkd's enum of the [`QueuePriority`] words, lowest first, so
+    /// the language's levels and the lane's cannot drift. Its package is the import path, as
+    /// `time.Weekday`'s is.
+    #[must_use]
+    pub fn priority() -> Self {
+        Self {
+            name: Some((
+                crate::collection::RUNTIME.to_owned(),
+                "afkd.Priority".to_owned(),
+            )),
+            local: None,
+            members: QueuePriority::ALL
+                .iter()
+                .map(|level| level.word().to_owned())
+                .collect(),
+            carries: false,
+        }
+    }
+
     /// Whether `member` is one of its members.
     #[must_use]
     pub fn has(&self, member: &str) -> bool {
@@ -1181,13 +1209,14 @@ pub(crate) fn kind_text(kind: &ast::QName) -> String {
 }
 
 /// The runtime types, `afkd.<name>` (§5.1), as [`Type::afkd`] maps them.
-pub(crate) const AFKD_TYPES: [&str; 11] = [
+pub(crate) const AFKD_TYPES: [&str; 12] = [
     "Run",
     "Outcome",
     "Scope",
     "Service",
     "Sandbox",
     "Queue",
+    "Priority",
     "Daemon",
     "Process_Result",
     "Process_Error",
@@ -1601,6 +1630,27 @@ mod tests {
         let own = user_enum("main", "Weekday", WEEKDAY_TOKENS);
         assert!(!weekday.fits(&own) && !own.fits(&weekday));
         assert!(!weekday.fits(&Type::String) && !weekday.fits(&Type::Int));
+    }
+
+    #[test]
+    fn priority_is_afkds_enum_of_the_lane_levels() {
+        let priority = Type::afkd("Priority").unwrap();
+        assert_eq!(priority, Type::priority());
+        assert_eq!(priority.to_string(), "afkd.Priority");
+        let Type::Enum(e) = &priority else {
+            panic!("afkd.Priority is an enum: {priority:?}");
+        };
+        let words: Vec<&str> = QueuePriority::ALL.iter().map(|l| l.word()).collect();
+        assert_eq!(e.members, ["low", "normal", "high"]);
+        assert_eq!(
+            e.members, words,
+            "its members are the lane's levels, lowest first"
+        );
+        assert!(!e.carries, "no member carries a value");
+        // A config's own enum of the same members is another type.
+        let own = user_enum("main", "Priority", &words);
+        assert!(!priority.fits(&own) && !own.fits(&priority));
+        assert!(!priority.fits(&Type::String) && !priority.fits(&Type::Int));
     }
 
     #[test]

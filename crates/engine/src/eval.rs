@@ -13,7 +13,7 @@ pub use afkd_lang::stdcore::MAX_TEXT;
 use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::consts;
 use afkd_lang::ir::{self, Arg, Iter, Pattern, ShellLine, ShellPart, StmtKind};
-use afkd_lang::{Agent, Queue, QueuePriority, Secrets, Value, Workflow};
+use afkd_lang::{Agent, Queue, Secrets, Value, Workflow};
 
 use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
@@ -110,9 +110,6 @@ pub struct Interpreter<'a> {
     /// `afkd.get_capacity` reads a lane's capacity off; `None` outside the daemon, where no
     /// lane exists.
     lanes: Option<&'a QueueRegistry>,
-    /// The level a `with queue(…)` block waits at: the service's own lane's, `normal` when
-    /// it has none.
-    lane_priority: QueuePriority,
     /// Runs a plugin action no trigger child in the context serves, in a child of its own.
     plugin_calls: &'a (dyn PluginCalls + Sync),
     /// Opens the server of the procs a send hands its agent as tools (lang-v2 §9.8).
@@ -134,7 +131,6 @@ impl std::fmt::Debug for Interpreter<'_> {
             .field("skill_prep", &self.skill_prep)
             .field("queues", &self.queues)
             .field("lanes", &self.lanes)
-            .field("lane_priority", &self.lane_priority)
             .field("secrets", &self.secrets)
             .finish_non_exhaustive()
     }
@@ -179,7 +175,6 @@ impl<'a> Interpreter<'a> {
             skill_prep,
             queues: &[],
             lanes: None,
-            lane_priority: QueuePriority::Normal,
             plugin_calls: &NoPluginCalls,
             tools: &NoToolHost,
             secrets: &NO_SECRETS,
@@ -201,12 +196,10 @@ impl<'a> Interpreter<'a> {
         self
     }
 
-    /// This interpreter taking a `with queue(…)` block's place on the lanes of `lanes`,
-    /// waiting at `priority`.
+    /// This interpreter taking a `with queue(…)` block's place on the lanes of `lanes`.
     #[must_use]
-    pub fn with_lanes(mut self, lanes: &'a QueueRegistry, priority: QueuePriority) -> Self {
+    pub fn with_lanes(mut self, lanes: &'a QueueRegistry) -> Self {
         self.lanes = Some(lanes);
-        self.lane_priority = priority;
         self
     }
 

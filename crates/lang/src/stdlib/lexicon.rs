@@ -206,7 +206,7 @@ fn written(f: &StdFn) -> String {
 /// A parameter as a signature writes it: `~` before a named-only one, no type for one that
 /// takes several kinds of value but an `fn` function's list and procs, written in their
 /// letters, and a default written `name := value`, as `afkd fmt` prints one whose type is the
-/// default's, else `name: T = value`, as for `nil` or `{ }`.
+/// default's, else `name: T = value`, as for `nil`, `{ }` or `.normal`.
 fn written_param(f: &StdFn, p: &StdParam) -> String {
     let mark = if p.named_only { "~" } else { "" };
     let name = p.name;
@@ -230,7 +230,8 @@ fn written_param(f: &StdFn, p: &StdParam) -> String {
     match p.default {
         None if matches!(p.ty, StdTy::Agent) => format!("{mark}{name}: {ty}[T]"),
         None => format!("{mark}{name}: {ty}"),
-        Some(value) if matches!(ty, Type::Optional(_) | Type::Map(..)) => {
+        // An enum member's default cannot tell its own enum, so its type is written.
+        Some(value) if matches!(ty, Type::Optional(_) | Type::Map(..) | Type::Enum(_)) => {
             format!("{mark}{name}: {ty} = {value}")
         }
         Some(value) => format!("{mark}{name} := {value}"),
@@ -313,8 +314,8 @@ mod tests {
             page.contains(
                 "## `afkd`\n\n`import \"afkd\"` binds `afkd`. Types: `afkd.Run`, \
                  `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, \
-                 `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error`, \
-                 `afkd.Daemon_Error`.\n\n| Signature | Does | At load |\n"
+                 `afkd.Priority`, `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, \
+                 `afkd.Error`, `afkd.Daemon_Error`.\n\n| Signature | Does | At load |\n"
             ),
             "{page}"
         );
@@ -395,6 +396,10 @@ mod tests {
             "git.clone(url: str, dir: str) -> result[nil, git.Error]"
         );
         assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\") -> !");
+        assert_eq!(
+            written_as(None, "queue"),
+            "queue(q: afkd.Queue, ~priority: afkd.Priority = .normal, ~weight := 1) -> afkd.Scope"
+        );
         assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");
         assert_eq!(
             written_as(Some("json"), "decode"),

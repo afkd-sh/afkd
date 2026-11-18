@@ -8,9 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    and_list, key, mismatch_hint, param_local, takes_no_tools, Checker, Code, FieldKind, Local,
-    Node, Owner, PerItem, SchemaFieldOf, Scope, Site, Slot, To, Why, Words, AGENT_TOOLS_MOVED,
-    VALUE,
+    and_list, key, lane_of, mismatch_hint, param_local, takes_no_tools, Checker, Code, FieldKind,
+    Local, Node, Owner, PerItem, SchemaFieldOf, Scope, Site, Slot, To, Why, Words,
+    AGENT_TOOLS_MOVED, VALUE,
 };
 use crate::agent::{self, AgentDecl};
 use crate::ast::{
@@ -24,6 +24,7 @@ use crate::diag::{Diagnostic, Lint, Span};
 use crate::error::ConfigError;
 use crate::ir;
 use crate::lower::atoms_value;
+use crate::model::QueuePriority;
 use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
@@ -32,6 +33,7 @@ use crate::schema::{
     MAX_DESCRIPTION_LEN, MIN_SECRET_LEN,
 };
 use crate::settings::{SettingsEntry, SettingsTree};
+use crate::stdlib;
 use crate::suggest::nearest;
 use crate::tool::TOOLS;
 use crate::triggers::{self, WEEKDAY_TOKENS};
@@ -252,11 +254,29 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         self.checker.untyped(self.sc, value, running);
     }
 
+    fn place(&mut self, lane: &'a Expr, args: &'a [ast::Arg], span: Span) {
+        let sig = stdlib::queue_place();
+        let shown = self.text(lane.span);
+        let bound = self
+            .checker
+            .in_code(self.sc, Site::Setting, Code::None, |this, sc| {
+                this.bind(sc, span, &sig, args, &shown, Words::Resolver)
+            });
+        if let Some(weight) = bound_arg(&sig, &bound.args, "weight") {
+            self.checker.queue_weight(self.sc, weight);
+        }
+    }
+
     fn unknown_setting(&mut self, setting: &'a Setting) -> UnknownSetting {
         let plain = UnknownSetting::Error {
             note: None,
             hint: None,
         };
+        if let ("priority", Some(service)) = (setting.key.name.as_str(), self.service) {
+            let error = self.retired_priority(service, setting);
+            self.push(error);
+            return UnknownSetting::Reported;
+        }
         let Some(AgentBlock { found, shown }) = self.agent else {
             return plain;
         };
@@ -338,6 +358,39 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
 }
 
 impl<'a> CheckerCx<'_, 'a> {
+    /// The error for `priority` written as a setting of `service`: a level is an argument of
+    /// the queue it takes (§9.2). The hint writes the service's own `queue` call with the
+    /// level added, `<lane>` for a service on none, and the level as `.word`, or `…` for a
+    /// value that is no level.
+    fn retired_priority(&self, service: Service<'a>, setting: &'a Setting) -> Diagnostic {
+        let level = match &setting.value {
+            SettingValue::Expr(value) => schema::written_word(value)
+                .and_then(QueuePriority::from_word)
+                .map(|level| format!(".{}", level.word())),
+            _ => None,
+        };
+        let mut args = Vec::new();
+        let lane = match setting_of(service.decl, "queue").map(|s| &s.value) {
+            Some(SettingValue::Expr(queue)) => match &queue.kind {
+                ExprKind::Call { callee, args: own } => {
+                    let others = own
+                        .iter()
+                        .filter(|arg| arg.name.as_ref().is_none_or(|n| n.name != "priority"));
+                    args.extend(others.map(|arg| self.text(arg.span)));
+                    self.text(callee.span)
+                }
+                _ => self.text(queue.span),
+            },
+            _ => "<lane>".to_owned(),
+        };
+        args.push(format!("priority={}", level.as_deref().unwrap_or("…")));
+        Diagnostic::error(
+            setting.key.span,
+            "priority is an argument of the queue, not a service setting",
+        )
+        .hint(format!("write queue {lane}({})", args.join(", ")))
+    }
+
     /// The code of slot `key` of the service the body belongs to, if any, recorded among
     /// [`Checker::slots`], written without its parentheses when `no_parens`.
     fn slot_code(&mut self, key: &Key, sig: &SlotSig, no_parens: bool) -> Code<'a> {
@@ -478,6 +531,17 @@ fn setting_index(decl: &ast::Decl, holds: impl Fn(&SettingValue) -> bool) -> Opt
 fn bound_arg<'a>(sig: &Signature, args: &[Option<&'a ast::Arg>], name: &str) -> Option<&'a Expr> {
     let at = sig.params.iter().position(|param| param.name == name)?;
     args[at].map(|arg| &arg.value)
+}
+
+/// The first setting `key` of definition `decl`'s body.
+fn setting_of<'a>(decl: &'a ast::Decl, key: &str) -> Option<&'a Setting> {
+    let ast::DeclValue::Def(def) = &decl.value else {
+        return None;
+    };
+    def.body
+        .iter()
+        .flat_map(|body| &body.settings)
+        .find(|setting| setting.key.name == key)
 }
 
 /// `setting`'s value, when it is an expression.
@@ -1015,7 +1079,7 @@ impl<'a> Checker<'a> {
         at: Span,
     ) {
         let call = matches!(found.kind, ir::Kind::Agent(decl) if decl.session)
-            .then(|| format!("{}.{}", kind.segments[0].name, crate::stdlib::SESSION));
+            .then(|| format!("{}.{}", kind.segments[0].name, stdlib::SESSION));
         self.agent_per_item.insert(
             key(decl),
             PerItem {
@@ -1547,13 +1611,6 @@ impl<'a> Checker<'a> {
         };
         let set = self.body(sc, body, &schema, &site, Some(service));
 
-        if let (Some(priority), false) = (set.get("priority"), set.contains_key("queue")) {
-            self.push(
-                sc.file,
-                Diagnostic::error(priority.key.span, "priority needs a queue")
-                    .hint("add queue <lane>: priority orders the runs waiting on a lane"),
-            );
-        }
         if let Some(description) = expr_of(&set, "description") {
             if let Some(Value::Str(text)) = self.load_value(sc, description) {
                 self.description(sc, description.span, &text);
@@ -1565,7 +1622,7 @@ impl<'a> Checker<'a> {
                 instances,
                 &written,
                 found.claims,
-                expr_of(&set, "queue"),
+                expr_of(&set, "queue").map(lane_of),
             );
         }
         match builtin.as_str() {

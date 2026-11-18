@@ -1,0 +1,40 @@
+// case: fail
+// spec: 11.2
+// A service's level is an argument of the queue it takes, not a setting of its own: a
+// `priority` setting is an error whose hint writes the service's queue call with the
+// level added, beside any argument it already passes, and `<lane>` for a service on no
+// lane.
+import "afkd"; import "svc:manual"
+
+heavy :: queue { capacity 2 }
+
+builder :: service(manual) {
+  queue    heavy
+  priority high // error: priority is an argument of the queue, not a service setting // hint: write queue heavy(priority=.high)
+  on_run proc(run: afkd.Run) {
+    $ ./build.sh
+  }
+}
+
+weighed :: service(manual) {
+  queue    heavy(weight=2)
+  priority .high // error: priority is an argument of the queue, not a service setting // hint: write queue heavy(weight=2, priority=.high)
+  on_run proc(run: afkd.Run) {
+    $ ./build.sh "重い"
+  }
+}
+
+loner :: service(manual) {
+  priority .low // error: priority is an argument of the queue, not a service setting // hint: write queue <lane>(priority=.low)
+  on_run proc(run: afkd.Run) {
+    $ ./tidy.sh
+  }
+}
+
+ranked :: service(manual) {
+  queue    heavy
+  priority 3 // error: priority is an argument of the queue, not a service setting // hint: write queue heavy(priority=…)
+  on_run proc(run: afkd.Run) {
+    $ ./rank.sh
+  }
+}

@@ -217,8 +217,7 @@ svc :: service(interval) {
   every     1m
   work_dir  "/repo"
   sandbox   strict
-  queue     heavy
-  priority  high
+  queue     heavy(priority=.high)
   instances 3
   env       { TOKEN: "t", LOG: "1" }
 

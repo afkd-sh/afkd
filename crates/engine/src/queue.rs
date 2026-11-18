@@ -3,25 +3,33 @@
 //! that runs a service's runs through it.
 //!
 //! A lane is `capacity` runs wide (1 by default). A run that comes due on a full lane
-//! waits, announced as [`Reporter::queue_waiting`](crate::report::Reporter::queue_waiting),
-//! and a freed slot goes to the highest [`QueuePriority`] waiting, ties by arrival.
-//! Nothing is preempted, a free lane is taken at any level, and priority is strict with
-//! no ageing. `init`/`cleanup` never take the lane: a service parked on `init` has not
+//! waits, announced as [`Reporter::queue_waiting`](crate::report::Reporter::queue_waiting).
+//! Each taker waits at a [`Place`]: a [`QueuePriority`] and a weight. A freed slot goes to the
+//! highest level waiting, and within a level the lane is shared by weight through stride
+//! scheduling: each member has a pass, the waiter with the lowest pass wins, ties by arrival,
+//! and a grant adds [`STRIDE`]` / weight` to the winner's pass. A member that joins the line is
+//! lifted to its level's floor, the pass the level's last grant was made at, so time away banks
+//! no turns. Nothing is preempted, a free lane is taken at any level, and the level is strict
+//! with no ageing. `init`/`cleanup` never take the lane: a service parked on `init` has not
 //! armed, and a `Restart` would hang for a lane-mate's run.
 //!
 //! A claim-bearing (unit-driven) trigger acquires before it polls, because its beat does
 //! irreversible remote work, and announces its wait as
 //! [`Reporter::queue_waiting_to_poll`](crate::report::Reporter::queue_waiting_to_poll),
-//! since it has claimed nothing yet. The [`QueuedRunner`] beneath it re-acquires on the
-//! same thread, which is why [`QueueSlot`] is re-entrant per owning thread. The waiting line is
-//! bounded by structure: each service has at most one run waiting, so a paused lane banks
-//! one run per member. The lane is process-local.
+//! since it has claimed nothing yet. A poll that claims nothing gives its turn back
+//! ([`QueueGuard::give_back`]), so an empty check spends none of the member's share. The
+//! [`QueuedRunner`] beneath it re-acquires on the same thread, which is why [`QueueSlot`] is
+//! re-entrant per owning thread, and a re-entry counts nothing. The waiting line is bounded
+//! by structure: each service has at most one run waiting, so a paused lane banks one run per
+//! member. The lane is process-local.
 //!
 //! Every taker counts alike: a run on a member service, a claim-bearing poll and a
 //! `with queue(…)` block each hold a place or wait for one. [`QueueRegistry::readings`] is
 //! the one census of the declared lanes the daemon's clients read.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::ThreadId;
 
@@ -33,8 +41,43 @@ use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
 
-/// One lane: a counted mutual-exclusion slot, `capacity` holders wide, with a priority
-/// waiting line granted by level and then arrival rather than OS wake order.
+/// What one grant adds to the pass of a member at weight 1; a member at weight `w` adds
+/// `STRIDE / w`, rounded up. Large, so rounding shifts a member's share by far less than one
+/// grant in a cycle.
+pub const STRIDE: u64 = 1 << 32;
+
+/// Where a taker waits on a lane: its level, then its share of the lane within the level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    /// The level; a higher one always goes first.
+    pub priority: QueuePriority,
+    /// The share within the level: a member at weight 3 gets three grants to every one of a
+    /// member at weight 1, while both keep waiting.
+    pub weight: NonZeroU32,
+}
+
+impl Place {
+    /// The place at `priority` with `weight`.
+    #[must_use]
+    pub const fn new(priority: QueuePriority, weight: NonZeroU32) -> Self {
+        Self { priority, weight }
+    }
+
+    /// What one grant at this place adds to its member's pass.
+    fn stride(self) -> u64 {
+        STRIDE.div_ceil(u64::from(self.weight.get()))
+    }
+}
+
+impl Default for Place {
+    /// The place a bare `queue NAME` takes: `normal`, weight 1.
+    fn default() -> Self {
+        Self::new(QueuePriority::Normal, NonZeroU32::MIN)
+    }
+}
+
+/// One lane: a counted mutual-exclusion slot, `capacity` holders wide, with a waiting line
+/// granted by level, then by pass, then by arrival rather than OS wake order.
 pub struct QueueSlot {
     /// The lane's resolved name, carried only for the wait's announcement.
     name: String,
@@ -61,15 +104,26 @@ struct SlotState {
     /// a flipped stop, since the winner need not be at the front. An abandoned waiter left in
     /// the line could wedge everyone behind it.
     waiting: VecDeque<Waiter>,
+    /// Each member's pass: how much of the lane it has had, in strides. A member is never
+    /// removed, so a service that comes back starts from its level's floor, not from zero.
+    passes: HashMap<String, u64>,
+    /// Per level, indexed by [`level`], the pass the level's last grant was made at. A member
+    /// that joins below its level's floor is lifted to it.
+    floors: [u64; 3],
 }
 
-/// One caller parked on the lane: its arrival ticket and the level it waits at.
-#[derive(Clone, Copy, Debug)]
+/// One caller parked on the lane.
+#[derive(Clone, Debug)]
 struct Waiter {
-    /// The monotonic arrival ticket: the tie-break between equal levels and the removal id.
+    /// The monotonic arrival ticket: the tie-break between equal passes and the removal id.
     ticket: u64,
-    /// The level the caller's service wrote on its lane reference.
-    priority: QueuePriority,
+    /// The member whose pass the caller waits on and spends.
+    member: String,
+    /// The level and weight the caller waits at.
+    place: Place,
+    /// What joining the line lifted the member's pass by, given back with the grant's stride
+    /// by [`QueueGuard::give_back`].
+    lift: u64,
 }
 
 impl QueueSlot {
@@ -88,6 +142,8 @@ impl QueueSlot {
                 holders: HashSet::new(),
                 next_ticket: 0,
                 waiting: VecDeque::new(),
+                passes: HashMap::new(),
+                floors: [0; 3],
             }),
             woken: Condvar::new(),
         })
@@ -98,14 +154,15 @@ impl QueueSlot {
         &self.name
     }
 
-    /// Takes the lane at `priority`, abandoning the wait if `stop` flips first: `Some(guard)`
-    /// once this caller is the best waiter on a free lane, `None` when the stop won.
+    /// Takes the lane for `member` at `place`, abandoning the wait if `stop` flips first:
+    /// `Some(guard)` once this caller is the best waiter on a free lane, `None` when the stop
+    /// won.
     ///
     /// The wait parks in [`STOP_POLL`] slices, so a drain is never held up by a queue. The
     /// stop cuts the wait, not the acquire: a free lane is taken even under a flipped token,
     /// so an uncontended queued run behaves exactly like an unqueued one.
-    pub fn acquire(&self, priority: QueuePriority, stop: &StopToken) -> Option<QueueGuard<'_>> {
-        self.acquire_notifying(priority, stop, || {})
+    pub fn acquire(&self, member: &str, place: Place, stop: &StopToken) -> Option<QueueGuard<'_>> {
+        self.acquire_notifying(member, place, stop, || {})
     }
 
     /// [`acquire`](Self::acquire), calling `on_wait` once if this caller actually has to
@@ -116,7 +173,8 @@ impl QueueSlot {
     /// of microseconds. A free lane and a re-entrant acquire notify nothing.
     pub fn acquire_notifying(
         &self,
-        priority: QueuePriority,
+        member: &str,
+        place: Place,
         stop: &StopToken,
         on_wait: impl FnOnce(),
     ) -> Option<QueueGuard<'_>> {
@@ -125,11 +183,11 @@ impl QueueSlot {
         if state.holders.contains(&me) {
             return Some(QueueGuard::reentrant());
         }
-        let ticket = take_ticket(&mut state, priority);
+        let ticket = take_ticket(&mut state, member, place);
         let mut notify = Some(on_wait);
         loop {
             if is_next(&state, ticket) {
-                grant(&mut state, ticket, me);
+                let spent = grant(&mut state, ticket, me);
                 // Past capacity 1 a grant can leave a slot free with waiters parked as not
                 // best and nothing to wake them; wake the line so the cascade runs at once.
                 let cascade = state.held < state.capacity && !state.waiting.is_empty();
@@ -137,7 +195,7 @@ impl QueueSlot {
                 if cascade {
                     self.woken.notify_all();
                 }
-                return Some(QueueGuard::held(self, me));
+                return Some(QueueGuard::held(self, me, member, spent));
             }
             if stop.is_stopped() {
                 // Nothing else will ever remove this waiter, and someone else is now best.
@@ -170,7 +228,7 @@ impl QueueSlot {
     pub fn hold(&self) -> QueueGuard<'_> {
         let stop = StopToken::new();
         stop.stop();
-        match self.acquire(QueuePriority::Normal, &stop) {
+        match self.acquire("", Place::default(), &stop) {
             Some(guard) => guard,
             None => panic!(
                 "`{}` admits nothing (full, or paused at 0); `hold` takes a free slot",
@@ -184,6 +242,12 @@ impl QueueSlot {
     /// [`reading`](Self::reading).
     pub fn waiting(&self) -> usize {
         lock(&self.state).waiting.len()
+    }
+
+    /// The pass of `member`, or `None` before it first joins the line, so a test can assert
+    /// how much of the lane a member has had. Nothing in production reads it.
+    pub fn pass(&self, member: &str) -> Option<u64> {
+        lock(&self.state).passes.get(member).copied()
     }
 
     /// How many runs may hold this lane at once.
@@ -232,6 +296,13 @@ impl QueueSlot {
         }
         self.woken.notify_all();
     }
+
+    /// Takes `spent` back off `member`'s pass; called from [`QueueGuard::give_back`] only.
+    fn refund(&self, member: &str, spent: u64) {
+        if let Some(pass) = lock(&self.state).passes.get_mut(member) {
+            *pass = pass.saturating_sub(spent);
+        }
+    }
 }
 
 impl std::fmt::Debug for QueueSlot {
@@ -260,21 +331,40 @@ pub struct LaneReading {
     pub waiting: usize,
 }
 
-/// Takes the next ticket and joins the back of the line at `priority`.
-fn take_ticket(state: &mut SlotState, priority: QueuePriority) -> u64 {
+/// The index of `priority` in [`SlotState::floors`].
+fn level(priority: QueuePriority) -> usize {
+    priority as usize
+}
+
+/// Takes the next ticket and joins the back of the line at `place`, first lifting `member`'s
+/// pass to its level's floor, or creating it there.
+fn take_ticket(state: &mut SlotState, member: &str, place: Place) -> u64 {
+    let floor = state.floors[level(place.priority)];
+    let pass = state.passes.entry(member.to_owned()).or_insert(0);
+    let lift = floor.saturating_sub(*pass);
+    *pass += lift;
     let ticket = state.next_ticket;
     state.next_ticket += 1;
-    state.waiting.push_back(Waiter { ticket, priority });
+    state.waiting.push_back(Waiter {
+        ticket,
+        member: member.to_owned(),
+        place,
+        lift,
+    });
     ticket
 }
 
-/// The ticket the lane would go to next: the highest priority, then the earliest ticket.
-/// `max_by_key` keeps the last maximum, so the ticket half is reversed.
+/// The ticket the lane would go to next: the highest level, then the lowest pass, then the
+/// earliest ticket. `max_by_key` keeps the last maximum, so the pass and ticket halves are
+/// reversed.
 fn best_ticket(state: &SlotState) -> Option<u64> {
     state
         .waiting
         .iter()
-        .max_by_key(|w| (w.priority, std::cmp::Reverse(w.ticket)))
+        .max_by_key(|w| {
+            let pass = state.passes.get(&w.member).copied().unwrap_or_default();
+            (w.place.priority, Reverse(pass), Reverse(w.ticket))
+        })
         .map(|w| w.ticket)
 }
 
@@ -284,27 +374,59 @@ fn is_next(state: &SlotState, ticket: u64) -> bool {
     state.held < state.capacity && best_ticket(state) == Some(ticket)
 }
 
-/// Hands a slot to `thread`, removing the winning ticket by id.
-fn grant(state: &mut SlotState, ticket: u64, thread: ThreadId) {
+/// Hands a slot to `thread`: removes the winning ticket by id, raises its level's floor to its
+/// member's pass and adds the stride. Returns what this acquire spent, the lift and the
+/// stride.
+fn grant(state: &mut SlotState, ticket: u64, thread: ThreadId) -> u64 {
     state.held += 1;
     state.holders.insert(thread);
-    state.waiting.retain(|w| w.ticket != ticket);
+    let Some(waiter) = state
+        .waiting
+        .iter()
+        .position(|w| w.ticket == ticket)
+        .and_then(|at| state.waiting.remove(at))
+    else {
+        return 0;
+    };
+    let stride = waiter.place.stride();
+    let pass = state.passes.entry(waiter.member).or_insert(0);
+    let floor = &mut state.floors[level(waiter.place.priority)];
+    *floor = (*floor).max(*pass);
+    *pass = pass.saturating_add(stride);
+    waiter.lift.saturating_add(stride)
 }
 
 /// One held slot, released on drop.
 #[derive(Debug)]
 pub struct QueueGuard<'a> {
-    /// The lane and the thread it was granted to, or `None` for a re-entrant guard, which
-    /// owns nothing. The thread rides here so a guard that crosses threads still releases its
-    /// own entry and stays `Send`.
-    slot: Option<(&'a QueueSlot, ThreadId)>,
+    /// What the guard holds, or `None` for a re-entrant guard, which owns nothing.
+    slot: Option<Held<'a>>,
+}
+
+/// The slot a [`QueueGuard`] was granted, and what the grant cost its member.
+#[derive(Debug)]
+struct Held<'a> {
+    slot: &'a QueueSlot,
+    /// The thread the slot was granted to. It rides here so a guard that crosses threads still
+    /// releases its own entry and stays `Send`.
+    thread: ThreadId,
+    /// The member whose pass the grant spent.
+    member: String,
+    /// What the grant added to the member's pass and has not given back.
+    spent: u64,
 }
 
 impl<'a> QueueGuard<'a> {
-    /// The guard for `thread`, which just won a slot on `slot`.
-    fn held(slot: &'a QueueSlot, thread: ThreadId) -> Self {
+    /// The guard for `thread`, which just won a slot on `slot` for `member` at a cost of
+    /// `spent`.
+    fn held(slot: &'a QueueSlot, thread: ThreadId, member: &str, spent: u64) -> Self {
         Self {
-            slot: Some((slot, thread)),
+            slot: Some(Held {
+                slot,
+                thread,
+                member: member.to_owned(),
+                spent,
+            }),
         }
     }
 
@@ -312,28 +434,47 @@ impl<'a> QueueGuard<'a> {
     fn reentrant() -> Self {
         Self { slot: None }
     }
-}
 
-impl Drop for QueueGuard<'_> {
-    fn drop(&mut self) {
-        if let Some((slot, thread)) = self.slot {
-            slot.release(thread);
+    /// Gives this grant's turn back: takes what the acquire added to its member's pass back
+    /// off it, so a claim-bearing poll that claimed nothing spends none of the member's share.
+    /// The slot stays held until the drop. A no-op on a re-entrant guard, which spent nothing,
+    /// and on a guard already given back.
+    pub fn give_back(&mut self) {
+        if let Some(held) = &mut self.slot {
+            let spent = std::mem::take(&mut held.spent);
+            if spent > 0 {
+                held.slot.refund(&held.member, spent);
+            }
         }
     }
 }
 
-/// One service's place on a lane: the shared slot plus the level it waits at, so no seam
-/// can carry the slot without the level. Cloning shares the slot.
+impl Drop for QueueGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(held) = &self.slot {
+            held.slot.release(held.thread);
+        }
+    }
+}
+
+/// One service's place on a lane: the shared slot, the member whose pass it spends and the
+/// [`Place`] it waits at, so no seam can carry the slot without the place. Cloning shares the
+/// slot.
 #[derive(Clone, Debug)]
 pub struct Lane {
     slot: Arc<QueueSlot>,
-    priority: QueuePriority,
+    member: String,
+    place: Place,
 }
 
 impl Lane {
-    /// A place on `slot` at `priority`.
-    pub fn new(slot: Arc<QueueSlot>, priority: QueuePriority) -> Self {
-        Self { slot, priority }
+    /// `member`'s place on `slot` at `place`.
+    pub fn new(slot: Arc<QueueSlot>, member: impl Into<String>, place: Place) -> Self {
+        Self {
+            slot,
+            member: member.into(),
+            place,
+        }
     }
 
     /// The shared slot, the identity two lane-mates have in common.
@@ -342,10 +483,16 @@ impl Lane {
         &self.slot
     }
 
-    /// The level this service waits at.
+    /// The member whose pass this service's grants spend; a service's copies share one.
     #[must_use]
-    pub fn priority(&self) -> QueuePriority {
-        self.priority
+    pub fn member(&self) -> &str {
+        &self.member
+    }
+
+    /// The level and weight this service waits at.
+    #[must_use]
+    pub fn place(&self) -> Place {
+        self.place
     }
 
     /// The lane's name.
@@ -354,26 +501,27 @@ impl Lane {
         self.slot.name()
     }
 
-    /// Takes the lane at this service's own level.
+    /// Takes the lane at this service's own place.
     #[must_use]
     pub fn acquire(&self, stop: &StopToken) -> Option<QueueGuard<'_>> {
-        self.slot.acquire(self.priority, stop)
+        self.slot.acquire(&self.member, self.place, stop)
     }
 
-    /// Takes the lane at this service's own level, announcing a real wait.
+    /// Takes the lane at this service's own place, announcing a real wait.
     pub fn acquire_notifying(
         &self,
         stop: &StopToken,
         on_wait: impl FnOnce(),
     ) -> Option<QueueGuard<'_>> {
-        self.slot.acquire_notifying(self.priority, stop, on_wait)
+        self.slot
+            .acquire_notifying(&self.member, self.place, stop, on_wait)
     }
 }
 
 impl From<Arc<QueueSlot>> for Lane {
-    /// A place on `slot` at the default level.
+    /// A place on `slot` for the unnamed member at the default place.
     fn from(slot: Arc<QueueSlot>) -> Self {
-        Self::new(slot, QueuePriority::default())
+        Self::new(slot, "", Place::default())
     }
 }
 
@@ -609,6 +757,30 @@ mod tests {
         slot.waiting()
     }
 
+    /// The place at `priority`, weight 1.
+    fn at(priority: QueuePriority) -> Place {
+        Place::new(priority, NonZeroU32::MIN)
+    }
+
+    /// The place at `priority` with `weight`.
+    fn weighted(priority: QueuePriority, weight: u32) -> Place {
+        Place::new(
+            priority,
+            NonZeroU32::new(weight).expect("a weight of 1 or more"),
+        )
+    }
+
+    /// A guard on `slot` granted to a thread of its own, so an acquire on the calling thread
+    /// waits for it rather than re-entering.
+    fn held_elsewhere(slot: &QueueSlot) -> QueueGuard<'_> {
+        thread::scope(|scope| {
+            scope
+                .spawn(|| slot.hold())
+                .join()
+                .expect("the holder took the free lane")
+        })
+    }
+
     /// The sibling [`Recorder`] a **wide** lane needs. It records each entry's kind and
     /// tracks the **maximum** number of runs inside the lane at once, where `Recorder`
     /// panics on the second — which is exactly the contract capacity > 1 buys.
@@ -737,7 +909,7 @@ mod tests {
                     let stop = StopToken::new();
                     for _ in 0..50 {
                         let _guard = slot
-                            .acquire(QueuePriority::Normal, &stop)
+                            .acquire("", Place::default(), &stop)
                             .expect("an un-flipped stop");
                         let seen = live.fetch_add(1, Ordering::SeqCst) + 1;
                         assert_eq!(seen, 1, "two holders were inside the lane at once");
@@ -764,7 +936,7 @@ mod tests {
             let slot = QueueSlot::new("heavy");
             let live = StopToken::new();
             assert!(
-                slot.acquire(priority, &live).is_some(),
+                slot.acquire("", at(priority), &live).is_some(),
                 "{priority:?} could not take an idle lane"
             );
             assert_eq!(queued(&slot), 0, "{priority:?} left a ticket behind");
@@ -773,7 +945,7 @@ mod tests {
             flipped.stop();
             let fresh = QueueSlot::new("heavy");
             assert!(
-                fresh.acquire(priority, &flipped).is_some(),
+                fresh.acquire("", at(priority), &flipped).is_some(),
                 "{priority:?} refused an idle lane under a flipped stop"
             );
         }
@@ -800,7 +972,7 @@ mod tests {
                 // and nothing else, and a wedge reds on the assertion instead of hanging.
                 let cut = cut.clone();
                 scope.spawn(move || {
-                    if slot.acquire(QueuePriority::Low, &cut).is_some() {
+                    if slot.acquire("", at(QueuePriority::Low), &cut).is_some() {
                         served.store(1, Ordering::SeqCst);
                     }
                 });
@@ -809,7 +981,7 @@ mod tests {
             let abandoning = {
                 let slot = Arc::clone(&slot);
                 let stop = stop.clone();
-                scope.spawn(move || slot.acquire(QueuePriority::High, &stop).is_none())
+                scope.spawn(move || slot.acquire("", at(QueuePriority::High), &stop).is_none())
             };
             wait_until(|| queued(&slot) == 2);
             stop.stop();
@@ -842,7 +1014,7 @@ mod tests {
             let abandoning = {
                 let slot = Arc::clone(&slot);
                 let stop = stop.clone();
-                scope.spawn(move || slot.acquire(QueuePriority::Normal, &stop).is_none())
+                scope.spawn(move || slot.acquire("", Place::default(), &stop).is_none())
             };
             // The abandoning waiter is at the head of the line and the second one is
             // behind it, so the second can only ever be served if the abandoned ticket
@@ -853,7 +1025,7 @@ mod tests {
                 let next = Arc::clone(&next);
                 scope.spawn(move || {
                     let _guard = slot
-                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .acquire("", Place::default(), &StopToken::new())
                         .expect("an un-flipped stop");
                     next.store(1, Ordering::SeqCst);
                 });
@@ -882,10 +1054,10 @@ mod tests {
         };
         // A free lane waited for nothing, so it announces nothing…
         let outer = slot
-            .acquire_notifying(QueuePriority::Normal, &stop, notice())
+            .acquire_notifying("", Place::default(), &stop, notice())
             .expect("a free lane");
         // …and neither does a re-entry on the holder's own thread.
-        drop(slot.acquire_notifying(QueuePriority::Normal, &stop, notice()));
+        drop(slot.acquire_notifying("", Place::default(), &stop, notice()));
         assert_eq!(notices.load(Ordering::SeqCst), 0, "an unwaited lane spoke");
         thread::scope(|scope| {
             let waiter = {
@@ -893,7 +1065,7 @@ mod tests {
                 let stop = stop.clone();
                 let notice = notice();
                 scope.spawn(move || {
-                    slot.acquire_notifying(QueuePriority::Normal, &stop, notice)
+                    slot.acquire_notifying("", Place::default(), &stop, notice)
                         .is_some()
                 })
             };
@@ -927,7 +1099,7 @@ mod tests {
                 let slot = Arc::clone(&slot);
                 let stop = stop.clone();
                 scope.spawn(move || {
-                    slot.acquire_notifying(QueuePriority::Normal, &stop, notice)
+                    slot.acquire_notifying("", Place::default(), &stop, notice)
                         .is_some()
                 })
             };
@@ -1019,7 +1191,7 @@ mod tests {
             let reporter = RecordingReporter::shared();
             let runner = QueuedRunner::new(
                 inner as Arc<_>,
-                Lane::new(Arc::clone(&slot), priority),
+                Lane::new(Arc::clone(&slot), "svc", at(priority)),
                 ReportHandle::new(Arc::clone(&reporter) as Arc<dyn Reporter>, "svc"),
             );
             let ctx = base();
@@ -1160,7 +1332,7 @@ mod tests {
                 let stage = Arc::clone(&stage);
                 let stop = stop.clone();
                 scope.spawn(move || {
-                    if let Some(_guard) = waiter.acquire(priority, &stop) {
+                    if let Some(_guard) = waiter.acquire("", at(priority), &stop) {
                         lock(&order).push(tag);
                         park_until(|| stage.load(Ordering::SeqCst) >= 3);
                     }
@@ -1206,7 +1378,7 @@ mod tests {
                 let stage = Arc::clone(&stage);
                 let stop = stop.clone();
                 scope.spawn(move || {
-                    if let Some(_guard) = waiter.acquire(priority, &stop) {
+                    if let Some(_guard) = waiter.acquire("", at(priority), &stop) {
                         // A granted waiter holds its slot until its own turn to leave, so
                         // the grants below are observed one at a time.
                         let mine = {
@@ -1266,7 +1438,7 @@ mod tests {
                     let stage = Arc::clone(&stage);
                     scope.spawn(move || {
                         let _held = slot
-                            .acquire(QueuePriority::Normal, &StopToken::new())
+                            .acquire("", Place::default(), &StopToken::new())
                             .expect("a free slot on a lane of three");
                         park_until(|| stage.load(Ordering::SeqCst) > id);
                         lock(&finished).push(id);
@@ -1280,7 +1452,7 @@ mod tests {
                     let granted = Arc::clone(&granted);
                     scope.spawn(move || {
                         let _held = slot
-                            .acquire(QueuePriority::Normal, &StopToken::new())
+                            .acquire("", Place::default(), &StopToken::new())
                             .expect("an un-flipped stop");
                         granted.store(1, Ordering::SeqCst);
                     });
@@ -1350,7 +1522,7 @@ mod tests {
                         let granted = Arc::clone(&granted);
                         scope.spawn(move || {
                             let _guard = slot
-                                .acquire(QueuePriority::Normal, &StopToken::new())
+                                .acquire("", Place::default(), &StopToken::new())
                                 .expect("an un-flipped stop");
                             *lock(&granted) = Some(Instant::now());
                         });
@@ -1393,14 +1565,14 @@ mod tests {
                 let regranted = Arc::clone(&regranted);
                 scope.spawn(move || {
                     let guard = lane
-                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .acquire("", Place::default(), &StopToken::new())
                         .expect("a free lane");
                     to_main.send(guard).expect("the main thread is listening");
                     from_main.recv().expect("the main thread answers");
                     // This thread is the one a stale holder entry would strand: a
                     // re-entrant guard owns nothing, so `held` would stay 0.
                     let _guard = lane
-                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .acquire("", Place::default(), &StopToken::new())
                         .expect("an un-flipped stop");
                     regranted.store(lane.held(), Ordering::SeqCst);
                 });
@@ -1440,13 +1612,13 @@ mod tests {
             }
             wait_until(|| slot.held() == 1);
             let outer = slot
-                .acquire(QueuePriority::Normal, &StopToken::new())
+                .acquire("", Place::default(), &StopToken::new())
                 .expect("a free slot on a lane of three");
             assert_eq!(slot.held(), 2, "the outer acquire took a second slot");
             // The re-entry asks for a DIFFERENT level, which is as irrelevant on a wide
             // lane as on a narrow one: the no-op guard is keyed on the owning thread.
             let inner = slot
-                .acquire(QueuePriority::High, &StopToken::new())
+                .acquire("", at(QueuePriority::High), &StopToken::new())
                 .expect("a re-entry is granted at once");
             assert_eq!(slot.held(), 2, "the re-entry took a third slot");
             assert_eq!(queued(&slot), 0, "the re-entry took a ticket");
@@ -1457,6 +1629,212 @@ mod tests {
             stage.store(1, Ordering::SeqCst);
         });
         assert_eq!(slot.held(), 0);
+    }
+
+    // --- the share within a level -------------------------------------------
+
+    #[test]
+    fn two_members_at_99_and_1_that_keep_waiting_share_the_lane_99_to_1() {
+        // Two threads per member, and each holder lets go only once the three other threads
+        // are parked, so both members are in line at every grant: the share is the lane's
+        // choice, never the OS's wake order. The first 200 grants are two whole cycles.
+        const GRANTS: usize = 200;
+        let slot = QueueSlot::new("ops.媒体-heavy");
+        let grants = Arc::new(Mutex::new(Vec::new()));
+        let stop = StopToken::new();
+        let held = slot.hold();
+        thread::scope(|scope| {
+            for (member, weight) in [("heavy", 99), ("light", 1), ("heavy", 99), ("light", 1)] {
+                let slot = Arc::clone(&slot);
+                let grants = Arc::clone(&grants);
+                let stop = stop.clone();
+                scope.spawn(move || {
+                    let place = weighted(QueuePriority::Normal, weight);
+                    while let Some(_guard) = slot.acquire(member, place, &stop) {
+                        let done = {
+                            let mut grants = lock(&grants);
+                            if grants.len() < GRANTS {
+                                grants.push(member);
+                            }
+                            grants.len() >= GRANTS
+                        };
+                        if done || stop.is_stopped() {
+                            break;
+                        }
+                        park_until(|| {
+                            slot.waiting() == 3
+                                || lock(&grants).len() >= GRANTS
+                                || stop.is_stopped()
+                        });
+                    }
+                });
+            }
+            wait_until(|| queued(&slot) == 4);
+            drop(held);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while lock(&grants).len() < GRANTS && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+            stop.stop();
+        });
+        let grants = lock(&grants);
+        let count = |member: &str| grants.iter().filter(|m| **m == member).count();
+        assert_eq!(grants.len(), GRANTS, "the lane stopped granting");
+        assert_eq!(
+            (count("heavy"), count("light")),
+            (198, 2),
+            "weights 99 and 1 share 99 to 1: {grants:?}"
+        );
+    }
+
+    #[test]
+    fn a_higher_level_goes_before_any_weight() {
+        // A `normal` member at the largest weight joins first, and its pass stays far below
+        // the `high` member's, which spends a whole stride a grant. The level still decides:
+        // the `high` member takes three grants in a row while the `normal` one waits in line.
+        let slot = QueueSlot::new("heavy");
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let stop = StopToken::new();
+        let held = slot.hold();
+        thread::scope(|scope| {
+            {
+                let slot = Arc::clone(&slot);
+                let order = Arc::clone(&order);
+                let stop = stop.clone();
+                scope.spawn(move || {
+                    let place = weighted(QueuePriority::Normal, 1000);
+                    if let Some(_guard) = slot.acquire("bulk", place, &stop) {
+                        lock(&order).push("bulk");
+                    }
+                });
+            }
+            wait_until(|| queued(&slot) == 1);
+            for _ in 0..2 {
+                let slot = Arc::clone(&slot);
+                let order = Arc::clone(&order);
+                let stop = stop.clone();
+                scope.spawn(move || {
+                    while let Some(_guard) = slot.acquire("urgent", at(QueuePriority::High), &stop)
+                    {
+                        let mut order_now = lock(&order);
+                        if order_now.iter().filter(|m| **m == "urgent").count() == 3 {
+                            break;
+                        }
+                        order_now.push("urgent");
+                        drop(order_now);
+                        // Let go only once the other `high` thread and `bulk` are in line.
+                        park_until(|| queued(&slot) == 2 || stop.is_stopped());
+                    }
+                });
+            }
+            wait_until(|| queued(&slot) == 3);
+            drop(held);
+            settle_or_cut(&stop, || lock(&order).len() == 4);
+        });
+        assert_eq!(
+            *lock(&order),
+            ["urgent", "urgent", "urgent", "bulk"],
+            "a weight outranked a level"
+        );
+    }
+
+    #[test]
+    fn a_given_back_turn_leaves_the_pass_where_it_was() {
+        let slot = QueueSlot::new("ops.媒体-heavy");
+        let stop = StopToken::new();
+        let member = "ops.develop";
+        assert_eq!(
+            slot.pass(member),
+            None,
+            "a member has no pass before it joins"
+        );
+        drop(
+            slot.acquire(member, Place::default(), &stop)
+                .expect("a free lane"),
+        );
+        assert_eq!(
+            slot.pass(member),
+            Some(STRIDE),
+            "a kept turn spends a stride"
+        );
+
+        let mut guard = slot
+            .acquire(member, Place::default(), &stop)
+            .expect("a free lane");
+        assert_eq!(slot.pass(member), Some(2 * STRIDE));
+        // A re-entry on the holder's thread spends nothing, so it has nothing to give back.
+        let mut inner = slot
+            .acquire(member, Place::default(), &stop)
+            .expect("a re-entry is granted at once");
+        inner.give_back();
+        drop(inner);
+        assert_eq!(slot.pass(member), Some(2 * STRIDE), "a re-entry counted");
+        guard.give_back();
+        assert_eq!(
+            slot.pass(member),
+            Some(STRIDE),
+            "the turn was not given back"
+        );
+        guard.give_back();
+        assert_eq!(
+            slot.pass(member),
+            Some(STRIDE),
+            "a second give-back took more"
+        );
+        assert_eq!(slot.held(), 1, "giving the turn back let go of the lane");
+        drop(guard);
+        assert_eq!(slot.held(), 0);
+
+        // A wait the stop cuts is granted nothing and spends nothing.
+        let elsewhere = held_elsewhere(&slot);
+        let flipped = StopToken::new();
+        flipped.stop();
+        assert!(slot.acquire(member, Place::default(), &flipped).is_none());
+        assert_eq!(slot.pass(member), Some(STRIDE), "a cut wait spent a turn");
+        drop(elsewhere);
+
+        // At weight 4 a turn is a quarter of a stride, and giving it back takes just that off.
+        let mut quarter = slot
+            .acquire(member, weighted(QueuePriority::Normal, 4), &stop)
+            .expect("a free lane");
+        assert_eq!(slot.pass(member), Some(STRIDE + STRIDE / 4));
+        quarter.give_back();
+        assert_eq!(slot.pass(member), Some(STRIDE));
+    }
+
+    #[test]
+    fn a_member_back_after_time_away_is_lifted_to_the_level_floor() {
+        // `busy` has the lane to itself five times. `away`, joining only now, starts from the
+        // pass the level's last grant was made at, not from 0, so its absence banks it no run
+        // of five turns.
+        let slot = QueueSlot::new("heavy");
+        let stop = StopToken::new();
+        for _ in 0..5 {
+            drop(
+                slot.acquire("busy", Place::default(), &stop)
+                    .expect("a free lane"),
+            );
+        }
+        assert_eq!(slot.pass("busy"), Some(5 * STRIDE));
+        let held = held_elsewhere(&slot);
+        let flipped = StopToken::new();
+        flipped.stop();
+        assert!(slot.acquire("away", Place::default(), &flipped).is_none());
+        assert_eq!(
+            slot.pass("away"),
+            Some(4 * STRIDE),
+            "not lifted to the floor"
+        );
+        // The floor is the level's own: `normal` grants lift nobody who joins at `high`.
+        assert!(slot
+            .acquire("urgent", at(QueuePriority::High), &flipped)
+            .is_none());
+        assert_eq!(
+            slot.pass("urgent"),
+            Some(0),
+            "lifted by another level's floor"
+        );
+        drop(held);
     }
 
     #[test]
@@ -1565,7 +1943,7 @@ mod tests {
             let waiter = {
                 let heavy = Arc::clone(&heavy);
                 let stop = stop.clone();
-                scope.spawn(move || heavy.acquire(QueuePriority::Normal, &stop).is_some())
+                scope.spawn(move || heavy.acquire("", Place::default(), &stop).is_some())
             };
             wait_until(|| heavy.waiting() == 1);
             assert_eq!(

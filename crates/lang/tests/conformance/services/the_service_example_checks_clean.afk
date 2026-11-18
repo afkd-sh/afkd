@@ -21,8 +21,7 @@ nightly :: service(daily) {
 
   work_dir     REPO
   sandbox      repo_jail
-  queue        heavy
-  priority     high
+  queue        heavy(priority=.high)
   autostart    false
   keep_runs    on_fail
   stop_on_fail true

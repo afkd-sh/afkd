@@ -1,9 +1,9 @@
 // case: fail
 // spec: 15.1
 // A run wrapped whole in one `queue(…)` belongs on the lane through the service's own
-// `queue` setting, or already is there. A wrap on another lane holds two lanes for the
-// whole run, and a part of a run or an `on_start` takes no place of the service's, so
-// those stay.
+// `queue` setting, or already is there, its place moved onto the setting with it. A wrap
+// on another lane holds two lanes for the whole run, and a part of a run or an `on_start`
+// takes no place of the service's, so those stay.
 import "afkd"; import "svc:manual"
 
 heavy :: queue { capacity 2 }
@@ -17,10 +17,27 @@ nightly :: service(manual) { // error: every run of service "nightly" runs insid
   }
 }
 
+placed :: service(manual) { // error: every run of service "placed" runs inside queue(heavy, priority=.high, weight=5) // hint: write queue heavy(priority=.high, weight=5) on the service, which puts every run on the lane
+  on_run proc(run: afkd.Run) {
+    with queue(heavy, priority=.high, weight=5) {
+      $ ./build.sh "急ぎ"
+    }
+  }
+}
+
 doubled :: service(manual) { // error: every run of service "doubled" runs inside queue(heavy) // hint: remove the with: the service's queue setting already puts every run on heavy
   queue heavy
   on_run proc(run: afkd.Run) {
     with (queue(heavy)) {
+      $ ./build.sh
+    }
+  }
+}
+
+weighed :: service(manual) { // error: every run of service "weighed" runs inside queue(heavy) // hint: remove the with: the service's queue setting already puts every run on heavy
+  queue heavy(weight=3)
+  on_run proc(run: afkd.Run) {
+    with queue(heavy) {
       $ ./build.sh
     }
   }

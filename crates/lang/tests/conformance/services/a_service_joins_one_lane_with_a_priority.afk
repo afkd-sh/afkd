@@ -1,16 +1,16 @@
 // case: check
-// spec: 11, 11.1, 11.2
+// spec: 11, 11.1, 11.2, 15.2
 // §11's example: a lane with a capacity, a bare one of capacity 1, and services that
-// join one each, with and without a priority.
+// join one each, bare or at a place of their own: a level, a weight or both. A proc's
+// block takes a place of its own on a lane the same way.
 import "afkd"; import "svc:fswatch"; import "svc:manual"
 
 heavy :: queue { capacity 2 }
 light :: queue                      // capacity 1
 
 builder :: service(fswatch) {
-  paths    "src"
-  queue    heavy
-  priority high
+  paths "src"
+  queue heavy(priority=.high, weight=99)
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./build.sh
@@ -18,16 +18,29 @@ builder :: service(fswatch) {
 }
 
 tidy :: service(manual) {
-  queue    light
-  priority low
+  queue light
   on_run proc(run: afkd.Run) {
     $ echo "整頓 ✓"
   }
 }
 
 lint :: service(manual) {
-  queue heavy
+  queue heavy(priority=.low)
   on_run proc(run: afkd.Run) {
     $ ./lint.sh
+  }
+}
+
+// Checks the docs on the heavy lane, a little at a time.
+docs :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    check_docs()
+  }
+}
+
+// Runs the checker on one place of the heavy lane, behind every normal waiter.
+check_docs :: proc() {
+  with queue(heavy, priority=.low, weight=2) {
+    $ ./check-docs.sh "ドキュメント"
   }
 }

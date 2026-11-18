@@ -26,7 +26,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
 use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::worker::Worker;
-use afkd_lang::{Agent, EnvBinding, QueuePriority, Secrets, Workflow};
+use afkd_lang::{Agent, EnvBinding, Secrets, Workflow};
 
 use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
@@ -502,10 +502,6 @@ impl ServiceRunner {
         }
         let started = self.clock.now();
         let declared = self.queues.declared();
-        let priority = self
-            .lane
-            .as_ref()
-            .map_or(QueuePriority::Normal, Lane::priority);
         let facts = afkd_engine::recover::recovered(|| {
             panic_on_request(ctx, on_lane);
             Interpreter::new(
@@ -525,7 +521,7 @@ impl ServiceRunner {
                 &self.skill_prep,
             )
             .with_queues(&declared)
-            .with_lanes(&self.queues, priority)
+            .with_lanes(&self.queues)
             .with_plugin_calls(&*self.plugin_calls)
             .with_tools(&self.tools)
             .with_secrets(&self.secrets)
@@ -687,12 +683,15 @@ fn panic_on_request(_ctx: &RunContext, _on_lane: bool) {}
 mod tests {
     use super::*;
     use afkd_engine::log::{RUN_LOG_FILE, TRACE_FILE};
+    use afkd_engine::queue::Place;
     use afkd_engine::testutil::{
         call_stmt, code_body, send_stmt, shell_body, shell_stmt, worktree_stmt, RecordingWorker,
     };
     use afkd_engine::worker::RunOutcome;
+    use afkd_lang::QueuePriority;
     use afkd_lang::SettingsTree;
     use std::fmt::Write as _;
+    use std::num::NonZeroU32;
     use std::time::Duration;
     use tempfile::TempDir;
 
@@ -2384,7 +2383,11 @@ $ touch never"#;
         let work = TempDir::new().unwrap();
         let runner = site_runner(&work, &config)
             .with_queues(Arc::clone(&queues))
-            .with_lane(Some(Lane::new(Arc::clone(&slot), QueuePriority::High)))
+            .with_lane(Some(Lane::new(
+                Arc::clone(&slot),
+                "site",
+                Place::new(QueuePriority::High, NonZeroU32::MIN),
+            )))
             .with_naming_clock(fixed_clock());
         let base = base_in(&work);
         let inside = work.path().join("inside — 重い");

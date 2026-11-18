@@ -3,20 +3,22 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Block, Callee, Expr};
-use afkd_lang::Value;
+use afkd_lang::{QueuePriority, Value, MAX_QUEUE_WEIGHT};
 
 use super::frame::Frame;
 use super::node::{Flow, Node};
 use super::stdlib::{def, optional_string, string, write_reason};
 use super::value::Val;
-use super::{vars, Ctl, Evaluator, Fault, Interpreter};
+use super::{expected, vars, Ctl, Evaluator, Fault, Interpreter};
 use crate::clock::WaitOutcome;
 use crate::context::RunContext;
+use crate::queue::Place;
 use crate::signal::Signal;
 use crate::trace::{NodeKind, NodeStatus};
 
@@ -27,8 +29,9 @@ const LOCK_POLL: Duration = Duration::from_millis(25);
 pub(super) enum Withable {
     /// `sandbox(s)`: the sandbox's identity.
     Sandbox(String),
-    /// `queue(q)`: the lane's identity.
-    Queue(String),
+    /// `queue(q, ~priority, ~weight)`: the lane's identity, and the place the block takes on
+    /// it.
+    Queue { lane: String, place: Place },
     /// `git.worktree(rev, ~repo)`: the revision the worktree is cut from, and the checkout it
     /// is cut in as the call wrote it, `None` for the run's own.
     Worktree { rev: String, repo: Option<String> },
@@ -45,6 +48,47 @@ pub(super) enum Withable {
         withable: String,
         args: Vec<(Option<String>, Value)>,
     },
+}
+
+/// The place `with queue(q, ~priority, ~weight)` takes on `lane` (§9.2): `.normal` at weight 1
+/// unless the call says otherwise. A weight outside 1 to [`MAX_QUEUE_WEIGHT`], which only a
+/// value known at run time reaches past the checker, fails at the `with`.
+fn place(
+    frame: &Frame,
+    lane: &str,
+    priority: Option<Val>,
+    weight: Option<Val>,
+) -> Result<Place, Fault> {
+    let priority = match priority {
+        None => QueuePriority::Normal,
+        Some(Val::Str(word)) => QueuePriority::from_word(&word)
+            .ok_or_else(|| frame.fault(format!("queue({lane}): {word} is no priority")))?,
+        Some(other) => {
+            let fault = expected(
+                &format!("queue({lane})'s priority"),
+                "an afkd.Priority",
+                &other,
+            );
+            return Err(frame.fault(fault));
+        }
+    };
+    let weight = match weight {
+        None => NonZeroU32::MIN,
+        Some(Val::Int(n)) => u32::try_from(n)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .filter(|weight| weight.get() <= MAX_QUEUE_WEIGHT)
+            .ok_or_else(|| {
+                frame.fault(format!(
+                    "queue({lane}): weight must be 1 to {MAX_QUEUE_WEIGHT}, not {n}"
+                ))
+            })?,
+        Some(other) => {
+            let fault = expected(&format!("queue({lane})'s weight"), "an int", &other);
+            return Err(frame.fault(fault));
+        }
+    };
+    Ok(Place::new(priority, weight))
 }
 
 impl Evaluator<'_, '_> {
@@ -102,7 +146,7 @@ impl Evaluator<'_, '_> {
         };
         let signal = match withable {
             Withable::Sandbox(name) => self.seams.in_sandbox(&name, ctx, run),
-            Withable::Queue(lane) => self.seams.in_queue(&lane, ctx, run),
+            Withable::Queue { lane, place } => self.seams.in_queue(&lane, place, ctx, run),
             Withable::Worktree { rev, repo } => {
                 self.seams.in_worktree(&rev, repo.as_deref(), ctx, run)
             }
@@ -145,10 +189,13 @@ impl Evaluator<'_, '_> {
                 ns: None,
                 name: "queue",
             } => {
-                let [queue] = self.bind(frame, args, ["q"], ctx)?;
+                let [queue, priority, weight] =
+                    self.bind(frame, args, ["q", "priority", "weight"], ctx)?;
                 let lane = def(frame, queue, DefKind::Queue)?;
                 // The lane its configuration declares, the one the daemon's registry holds.
-                Ok(Withable::Queue(ctx.qualified(&lane)))
+                let lane = ctx.qualified(&lane);
+                let place = place(frame, &lane, priority, weight)?;
+                Ok(Withable::Queue { lane, place })
             }
             Callee::Std {
                 ns: Some("git"),
@@ -257,10 +304,11 @@ impl Interpreter<'_> {
         .signal
     }
 
-    /// Runs `body` on one place of the lane `lane` for `with queue(q)` (lang-v2 §15.2): a
-    /// `Queue` node and its narration around `body`, the place given back however `body`
-    /// ends. A lane the run already holds, through its service or an enclosing block, is
-    /// gone straight through, taking no second place.
+    /// Runs `body` on one place of the lane `lane` for `with queue(q, …)` (lang-v2 §15.2),
+    /// waiting at `place` as its service's member of the lane: a `Queue` node and its
+    /// narration around `body`, the place given back however `body` ends. A lane the run
+    /// already holds, through its service or an enclosing block, is gone straight through,
+    /// taking no second place.
     ///
     /// A block that has to wait opens a `QueueWait` node and announces the wait to the
     /// reporter until its place is taken. A stop that cuts the wait fails at the `with`,
@@ -268,6 +316,7 @@ impl Interpreter<'_> {
     pub(super) fn in_queue(
         &self,
         lane: &str,
+        place: Place,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
@@ -279,8 +328,11 @@ impl Interpreter<'_> {
             return Signal::Fault(format!("queue({lane}) has no lanes outside the daemon"));
         };
         let slot = lanes.slot(lane);
+        // A copy spends its service's share, as the service's own runs on the lane do.
+        let member = ctx.service.as_deref().unwrap_or_default();
+        let member = afkd_lang::instance_base(member).unwrap_or(member);
         let mut wait = None;
-        let guard = slot.acquire_notifying(self.lane_priority, &ctx.stop, || {
+        let guard = slot.acquire_notifying(member, place, &ctx.stop, || {
             let id = ctx.trace.opened(
                 ctx.trace_node,
                 NodeKind::QueueWait,
@@ -610,7 +662,7 @@ mod tests {
                     }
                     lane.set_capacity(1);
                 });
-                interp.in_queue("ops.重い-lane", c, |inner| {
+                interp.in_queue("ops.重い-lane", Place::default(), c, |inner| {
                     Interpreter::narrate(inner, "OK", "inside");
                     Signal::Proceed
                 });
@@ -635,7 +687,9 @@ mod tests {
         let p = Parts::new();
         let signal = p
             .interp()
-            .in_queue("heavy", &ctx(), |inner| run(&p, "x", inner));
+            .in_queue("heavy", Place::default(), &ctx(), |inner| {
+                run(&p, "x", inner)
+            });
         assert_eq!(
             signal,
             Signal::Fault("queue(heavy) has no lanes outside the daemon".into())

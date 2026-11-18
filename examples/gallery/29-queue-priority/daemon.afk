@@ -1,4 +1,4 @@
-// 29 — Queues and priority: never run at once, and say who goes first
+// 29 — Queues, priority and weight: never run at once, and say who goes first
 //
 // A `queue` is a named lane spanning services: the way to say "these share one
 // expensive thing". Declare it at the top level, and a service joins it with its
@@ -10,25 +10,30 @@
 //     heavy :: queue { capacity 2 }     a whole number, 0 to 32; 1 by default, 0 pauses the lane
 //
 // By default a lane is granted in plain arrival order, which is fine while it carries
-// one kind of job. When it carries two, the service's own `priority` setting says
-// which matters more:
+// one kind of job. When it carries more, the service's `queue` setting calls the lane
+// with the place the service takes on it, two named arguments:
 //
-//     priority high                  high > normal > low; `priority` needs a `queue`
+//     queue heavy(priority=.high)    .high > .normal > .low; .normal by default
+//     queue heavy(weight=3)          1 to 1000, 1 by default: a share within a level
 //
-// No `priority` means `normal`. When the lane frees it goes to the waiting run with
-// the highest level, ties broken by arrival order, so below, a hotfix takes the lane
-// ahead of a reindex that came due first, while two `low` runs are served
-// oldest-first.
+// When the lane frees it goes to the waiting run with the highest level, so below, a
+// hotfix takes the lane ahead of a reindex that came due first. Within one level the
+// lane is shared by weight: while the builder and the docs build both keep coming, the
+// builder at weight 3 gets three turns to every one of the docs build's at 1. Of two
+// runs that have had an equal share, the one that arrived first goes.
 //
-// Four rules go with that, and they are the whole of it:
+// Five rules go with that, and they are the whole of it:
 //
 //   * Nothing is preempted. Priority decides who goes NEXT, never who is interrupted:
 //     the half-hour reindex below holds the lane for its whole half hour.
 //   * A free lane is taken by whoever asks, at any level.
 //   * Only lane-mates are compared. There is no global scheduler.
-//   * Priority is STRICT: a `low` service behind a lane-mate that is always ready at a
-//     higher level can wait indefinitely. There is no ageing rule. Do not put work that
-//     must eventually run behind an always-ready `high` service.
+//   * Priority is STRICT: a `.low` service behind a lane-mate that is always ready at a
+//     higher level can wait indefinitely. There is no ageing rule, and no weight lifts
+//     a waiter over a higher level. Do not put work that must eventually run behind an
+//     always-ready `.high` service.
+//   * Time away banks no turns: a service that comes back after an idle hour is put
+//     level with its lane-mates' share, not an hour ahead of it.
 //
 // `on_start` and `on_stop` never count against the capacity (the lane serializes the
 // jobs, not the brackets around them), so a service on a busy lane still starts at once and `r`
@@ -38,19 +43,18 @@ import "svc:fswatch"
 import "svc:interval"
 import "svc:manual"
 
-// The lane, capacity 1: the default, and what these three want. A per-lane default
-// LEVEL would only say "everyone here is important", so the level belongs to each
+// The lane, capacity 1: the default, and what these four want. A per-lane default
+// place would only say "everyone here is important", so the place belongs to each
 // service; the capacity is the shared thing's own, so it belongs here.
 heavy :: queue
 
-// The lowest of the three: a long rebuild that may always give way. It still holds
+// The lowest of the four: a long rebuild that may always give way. It still holds
 // the lane for its whole run once it has it.
 reindexer :: service(interval) {
   every 30m
 
   work_dir "/path/to/repo"
-  queue    heavy
-  priority low
+  queue    heavy(priority=.low)
 
   on_run proc(run) {
     match sh("./reindex.sh", timeout=45m) {
@@ -60,13 +64,13 @@ reindexer :: service(interval) {
   }
 }
 
-// No `priority` at all: the default `normal`. It goes ahead of the reindexer and
-// behind the hotfix.
+// The default level, `.normal`, at weight 3: it goes ahead of the reindexer and
+// behind the hotfix, and gets three of every four turns it shares with the docs build.
 builder :: service(fswatch) {
   paths "src"
 
   work_dir "/path/to/repo"
-  queue    heavy
+  queue    heavy(weight=3)
 
   on_run proc(run, changes) {
     match sh("./build.sh", timeout=10m) {
@@ -76,13 +80,27 @@ builder :: service(fswatch) {
   }
 }
 
+// A bare `queue heavy`: `.normal` at weight 1, the builder's lane-mate at its level.
+docs :: service(fswatch) {
+  paths "docs"
+
+  work_dir "/path/to/repo"
+  queue    heavy
+
+  on_run proc(run, changes) {
+    match sh("./build-docs.sh", timeout=10m) {
+      .ok(_) => { }
+      .err(r) => fail("docs: #{r.message}")
+    }
+  }
+}
+
 // The one you run by hand when production is on fire. `manual` gives it no schedule
-// of its own, and `priority high` means the lane is its the moment it frees, however
+// of its own, and `priority=.high` means the lane is its the moment it frees, however
 // long the line in front of it is.
 hotfix :: service(manual) {
   work_dir "/path/to/repo"
-  queue    heavy
-  priority high
+  queue    heavy(priority=.high)
 
   on_run proc(run) {
     match sh("./ship-hotfix.sh", timeout=10m) {

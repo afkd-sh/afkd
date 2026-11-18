@@ -520,7 +520,7 @@ qualified_name = identifier [ '.' identifier ]
 - `unknown type "string"`, for `string` where a type is written. Hint: `write str` (§2.2).
 - `unknown type "List"`, `unknown type "Map"` and `unknown type "Result"`, for `List`, `Map` or `Result` where a type is written, a type alias's included. Hint: `write list`, `write map` or `write result`. Each word is reported once, nested ones too, and the file is checked on as if it said `list`, `map` or `result`.
 - `unknown type "queue"`, and the same for `sandbox`, `scope` and `service`. Hint: ``built-in types live in afkd: write `afkd.Queue` ``. For `agent` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
-- `unknown type "afkd.<name>"`, for a name `afkd` does not declare. Hint: `the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error`, or the nearest of them, as in `did you mean "afkd.Run"?`.
+- `unknown type "afkd.<name>"`, for a name `afkd` does not declare. Hint: `the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error`, or the nearest of them, as in `did you mean "afkd.Run"?`.
 
 ### 2.2 Primitive types
 
@@ -2522,7 +2522,7 @@ The bodies of a queue, a sandbox, a service, an agent and a schema instance are 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
 - **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member as code writes it, `.high` or `Stage.canary`, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
-- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, `priority high`, or as code writes it, `priority .high`. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member either way, `stage canary` or `stage .canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A quoted word is an error, and `afkd fmt` keeps a member as it is written.
+- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, or as code writes it, `keep_runs .always`. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member either way, `stage canary` or `stage .canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A quoted word is an error, and `afkd fmt` keeps a member as it is written.
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`. A word among them may be written as code writes it, `events .create, .modify`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
@@ -2585,8 +2585,7 @@ heavy :: queue { capacity 2 }
 docs :: service(fswatch) {
   paths     "docs"
   events    .create, .modify
-  queue     heavy
-  priority  .high
+  queue     heavy(priority=.high)
   keep_runs .always
 
   on_run proc(run, changes) {
@@ -2626,9 +2625,9 @@ repo_jail :: sandbox {
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of canary or stable`.
-- `<key> has no value "<word>"`, with the note `priority takes low, normal or high`. Hint: `did you mean "high"?`, or `write one of its words, such as priority low`.
-- `<key> takes a bare word`, for a value of a key of afkd's or a plugin's words that is no word: no type names those words, so no constant or call holds one. Hint: `write one of low, normal or high`.
-- `<word> is a bare word here`, for a quoted word. Hint: `write high, without quotes`.
+- `<key> has no value "<word>"`, with the note `keep_runs takes always or on_fail`. Hint: `did you mean "always"?`, or `write one of its words, such as keep_runs always`.
+- `<key> takes a bare word`, for a value of a key of afkd's or a plugin's words that is no word: no type names those words, so no constant or call holds one. Hint: `write one of always or on_fail`.
+- `<word> is a bare word here`, for a quoted word. Hint: `write always, without quotes`.
 - `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: jail :: sandbox { … }` where the key takes a definition.
 - `<key> must be <min> to <max>, not <n>`, as in `capacity must be 0 to 32, not 33`, or `<key> must be at least 1, not 0` for a key with no upper bound.
 - `<key> takes an absolute path, not "<path>"`. Hint: `start it with /; a relative path, "." included, is an error here`.
@@ -3995,11 +3994,17 @@ frozen :: queue { capacity 0 }
 ### 9.2 Joining a queue
 
 - A service joins at most one lane with its `queue` setting, `queue heavy`, or `queue shared.heavy` for a lane of another package (§10.2).
-- `priority` orders the runs waiting on the lane: `low`, `normal` or `high`, `normal` by default. A `priority` without a `queue` is an error.
+- **Its place.** The setting may call the lane with the place the service takes on it, `queue heavy(priority=.high, weight=99)`, or `queue shared.heavy(priority=.low)` across packages. The arguments are the prelude `queue`'s two named-only parameters (§14.2), so a block takes its place the same way (§9.4):
+  - `priority=`, an `afkd.Priority`: `.low`, `.normal` or `.high`, `.normal` by default.
+  - `weight=`, an `int` from 1 to 1000, 1 by default.
+
+  A bare `queue heavy` is `.normal` at weight 1. The call runs nothing: it only names the place, and a lane is called nowhere else.
 - **What counts.** Every run of a service on the lane holds one of its places while it runs, and so does every `with queue(…)` block on it (§9.4). `on_start` and `on_stop` never take their service's lane.
-- **Who goes next.** When a run leaves the lane, the waiting run with the highest priority starts, and of equal priorities the one that arrived first. Nothing is preempted, so a `low` service may wait as long as higher ones keep arriving.
+- **Who goes next.** When a place frees, the highest level waiting goes next, always: nothing is preempted, so a `.low` service may wait as long as higher ones keep arriving, and no weight lifts a waiter over a higher level.
+- **The share within a level.** Of the waiters at one level, the lane is shared by weight. Each service keeps a pass, how much of the lane it has had: every turn adds 1/weight of a stride to it, and the waiter with the lowest pass goes next, of equal passes the one that arrived first. Two services that both keep waiting, one at weight 99 and one at 1, get the lane 99 times out of 100.
+- **No banked turns.** A service that joins the line again after time away is lifted to the pass its level last granted at, so its time away banks no turns. A block on a lane its run already holds takes no turn (§9.4). A beat of a trigger that claims work takes the lane before it polls, and gives its turn back when it claims nothing, so a tracker service that polls often spends its weight on work, not on empty checks.
 - **One pending run.** A service has at most one run waiting, so a paused lane holds one run per service, not one per missed trigger.
-- A service's instance copies share its lane and priority (§10.6).
+- A service's instance copies share its lane, its place and its pass: together they spend one service's share (§10.6).
 
 ```afk
 import "svc:fswatch"
@@ -4008,9 +4013,8 @@ import "svc:interval"
 heavy :: queue { capacity 2 }
 
 builder :: service(fswatch) {
-  paths    "src"
-  queue    heavy
-  priority high
+  paths "src"
+  queue heavy(priority=.high)
 
   on_run proc(run, changes) {
     $ ./build.sh #{len(changes)}
@@ -4018,9 +4022,8 @@ builder :: service(fswatch) {
 }
 
 indexer :: service(interval) {
-  every    15m
-  queue    heavy
-  priority low
+  every 15m
+  queue heavy(priority=.low)
 
   on_run proc(run) {
     $ ./reindex.sh --lang ja
@@ -4030,10 +4033,14 @@ indexer :: service(interval) {
 
 **Errors**
 
-- `priority needs a queue`, at `priority`. Hint: `add queue <lane>: priority orders the runs waiting on a lane`.
+- `priority is an argument of the queue, not a service setting`, at a service's `priority` key. Hint: `write queue heavy(priority=.high)`, the service's own `queue` call with the level added after any argument it already passes, `<lane>` for a service on no lane, and `priority=…` for a value that is no level.
+- `weight must be 1 to 1000, not 0`, at the value, for a weight known at load. A weight known only at run time fails the run at the `with`: `queue(heavy): weight must be 1 to 1000, not 0`.
+- `priority is named-only`, for an argument passed by position. Hint: `pass it by name: priority=.high`.
+- `heavy has no parameter "colour"`. Hint: `its parameters are priority and weight`.
+- `afkd.Priority has no member "urgent"`. Hint: `its members are .low, .normal and .high`.
 - `unknown name "<name>"`, for a lane that is not declared. Hint: `did you mean "lane" (daemon.afk:3)?`, or `declare it: lane :: queue { … }`.
 - `expected afkd.Queue, found afkd.Sandbox`, with the note `setting "queue" takes an afkd.Queue`.
-- `priority has no value "urgent"`, with the note `priority takes low, normal or high` (§5.3).
+- `queue "heavy" is not callable`, for a lane called in code. Hint: `remove the ( ) to read it: heavy`.
 
 ### 9.3 Capacity at run time
 
@@ -4061,7 +4068,7 @@ _ = afkd.reset_capacity("heavy")
 `with queue(q) { … }` runs one block of a run on one place of lane `q`, so a run that needs the lane for one step, a build or a GPU job, takes it for that step alone and the rest of the run stays off it.
 
 - **Wait, hold, give back.** The block waits for a place on the lane, holds it while it runs, and gives it back when it ends for any reason, as every withable's teardown runs (§4.12): success, `return`, `break`, `continue`, `fail(…)`, a failure, a timeout or a stop.
-- **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line: by its service's `priority`, `normal` when the service has none, then by arrival.
+- **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line, at its own call's place: `with queue(heavy, priority=.high, weight=4)`, `.normal` at weight 1 unless the call says otherwise, whatever place its service's own runs take. Its turns count against its service's pass, as the service's runs do.
 - **Capacity.** A block holding a place counts against the lane's capacity as a run does. A paused lane holds the block, and a capacity set by `afkd.set_capacity`, the CLI or the dashboard lets it in (§9.3).
 - **A lane the run holds.** A block on a lane the run already holds, through its service's `queue` or an enclosing `with queue(…)`, goes straight through and takes no second place, so a lane of capacity 1 never waits on itself. The `parallel` branches inside such a block hold it too. `on_start` and `on_stop` hold no lane, so a block in them waits for its place.
 - **The wait is part of the run.** The run has started when its block waits, so the wait counts in the run's time, in `afkd runs` and the dashboard alike, and it has no bound of its own. A stop or a drain during the wait ends it: the run fails at the `with` with `stopped while waiting on queue <lane>`, and the block does not run. A block whose lane is free still runs after a stop, as every other statement does (§17.6).
@@ -4173,8 +4180,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `on_stop` | slot | empty | once when it stops; passed nothing |
 | `work_dir` | `str`, an absolute path | afkd's working directory | where each run starts; a relative path is an error, `"."` included |
 | `sandbox` | a sandbox | unconfined | confines every slot (§8.2) |
-| `queue` | a queue | no lane | the lane the service's runs take turns on (§9.2) |
-| `priority` | `low`, `normal` or `high` | `normal` | its place among the lane's waiting runs; needs a `queue` |
+| `queue` | a queue, or a call of one, `heavy(priority=.high, weight=99)` | no lane | the lane the service's runs take turns on, and their place among its waiting runs (§9.2) |
 | `env` | `map[str, str]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
 | `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
 | `keep_runs` | `always` or `on_fail` | `on_fail` | which run directories are kept (§10.5) |
@@ -4191,7 +4197,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 **Errors**
 
 - `work_dir takes an absolute path, not "."`. Hint: `start it with /; a relative path, "." included, is an error here`.
-- `priority needs a queue` (§9.2).
+- `priority is an argument of the queue, not a service setting` (§9.2).
 - `"GH-TOKEN" is not an environment variable name` (§5.3).
 - `instances must be 1 to 10 or auto, not 11`, and `auto is a bare word here`, hint `write auto, without quotes`.
 - `keep_runs has no value "never"`, with the note `keep_runs takes always or on_fail`. Hint: `write one of its words, such as keep_runs always`.
@@ -4334,7 +4340,7 @@ Under a tracker trigger each attempt is a run of its own, so an item that fails 
 - **`instances auto`** runs an elastic pool of up to 10 copies, named `.N` from the start. `develop.0` always runs. Another copy starts, at the lowest free index, when no copy is idle, and a copy idle for 10 minutes while another copy is idle stops, so an index is reused. A copy waiting at its lane before it claims anything counts as idle, its wait leaving its 10-minute clock running; a copy waiting with a run already due is never stopped for age. A pool copy has `AFKD_INSTANCE` only.
 - A pool adds capacity only behind a trigger that claims work, where another copy claims the next item. Behind any other trigger every copy runs its own schedule, which is a warning, and so is a pool on a lane of capacity 1.
 - **Addressing.** A daemon call names the service as a string (§14.6): the plain name addresses every copy, `afkd.stop("develop", wait=true)`, a copy is `"develop.1"`, and a computed copy `"develop.#{i}"`. As values, a copy is `develop.1` and a computed one `develop[i]`, each an `afkd.Service`. The names `develop.0` to `develop.9` are reserved whenever `instances` is above 1 or `auto`.
-- The copies share the service's lane and priority (§9.2).
+- The copies share the service's lane, place and pass (§9.2).
 
 <!-- validate: steps -->
 ```afk
@@ -4984,7 +4990,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| `import "afkd"` | `afkd` | the runtime's types, `afkd.Run`, `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error` and `afkd.Daemon_Error`, the daemon's calls, `afkd.start`, `afkd.stop`, `afkd.restart`, `afkd.run`, `afkd.reload`, `afkd.quit`, `afkd.get_capacity`, `afkd.set_capacity`, `afkd.reset_capacity` and `afkd.connect`, and `afkd.is_stopping` | §2.8, §2.9, §14.6, §14.7 |
+| `import "afkd"` | `afkd` | the runtime's types, `afkd.Run`, `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, `afkd.Priority`, `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error` and `afkd.Daemon_Error`, the daemon's calls, `afkd.start`, `afkd.stop`, `afkd.restart`, `afkd.run`, `afkd.reload`, `afkd.quit`, `afkd.get_capacity`, `afkd.set_capacity`, `afkd.reset_capacity` and `afkd.connect`, and `afkd.is_stopping` | §2.8, §2.9, §14.6, §14.7 |
 | `import "std:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.sha256`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3, §14.13 |
 | `import "std:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "std:env"` | `env` | `env.get`, `env.vars` | §14.5 |
@@ -5527,7 +5533,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` warns at each (§16.4) | no |
 | `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
 | `sandbox(s: afkd.Sandbox) -> afkd.Scope` | a withable: confines its block to `s` (§8.2) | no |
-| `queue(q: afkd.Queue) -> afkd.Scope` | a withable: runs its block on one place of lane `q` (§9.4) | no |
+| `queue(q: afkd.Queue, ~priority: afkd.Priority = .normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
 | `delete_key(m, key)` | removes `key` from a map that a local holds (§4.4); a statement only | no |
 | `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) | yes |
@@ -7241,7 +7247,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
 | Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
-| Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
+| Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; a `priority` setting on a service; a queue weight outside 1 to 1000 | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
 | Habits | words and spellings of other languages | §1.6, §3.3 |

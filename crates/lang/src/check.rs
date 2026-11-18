@@ -29,6 +29,7 @@ use crate::endpoint::daemon_endpoint;
 use crate::frames::{Frames, Named};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
+use crate::model::MAX_QUEUE_WEIGHT;
 use crate::namespace::fold_name;
 use crate::package::{
     is_main, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PluginShape, Program,
@@ -1587,7 +1588,7 @@ impl<'a> Checker<'a> {
         else {
             return;
         };
-        let Some((call, arg)) = self.queue_scope(sc.file, scope) else {
+        let Some((call, arg, place)) = self.queue_scope(sc.file, scope) else {
             return;
         };
         // A slot parameter of the same name hides the lane, and the read is the parameter's,
@@ -1603,8 +1604,17 @@ impl<'a> Checker<'a> {
         };
         let lane_text = self.text(sc.file, arg.span);
         let hint = match setting("queue").map(|s| &s.value) {
-            None => format!("write queue {lane_text} on the service, which puts every run on the lane"),
-            Some(SettingValue::Expr(own)) => match self.def_ref(sc, own) {
+            None => {
+                // The wrap's place moves onto the setting with its lane.
+                let place: Vec<&str> = place.iter().map(|a| self.text(sc.file, a.span)).collect();
+                let queue = if place.is_empty() {
+                    lane_text.to_owned()
+                } else {
+                    format!("{lane_text}({})", place.join(", "))
+                };
+                format!("write queue {queue} on the service, which puts every run on the lane")
+            }
+            Some(SettingValue::Expr(own)) => match self.def_ref(sc, lane_of(own)) {
                 Some(own) if std::ptr::eq(own, lane) => format!(
                     "remove the with: the service's queue setting already puts every run on {lane_text}"
                 ),
@@ -1624,8 +1634,9 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// The prelude `queue(q)` call `expr` enters, parens stripped, and its one argument.
-    fn queue_scope(&self, file: FileId, expr: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+    /// The prelude `queue(q, …)` call `expr` enters, parens stripped, its lane and the named
+    /// arguments of the place it takes (§9.2).
+    fn queue_scope(&self, file: FileId, expr: &'a Expr) -> Option<(&'a Expr, &'a Expr, &'a [Arg])> {
         let call = strip_parens(expr);
         let ExprKind::Call { callee, args } = &call.kind else {
             return None;
@@ -1633,12 +1644,15 @@ impl<'a> Checker<'a> {
         let ExprKind::Name(name) = &callee.kind else {
             return None;
         };
-        let (Some(Target::Prelude("queue")), [arg]) =
+        let (Some(Target::Prelude("queue")), [arg, place @ ..]) =
             (self.lookup(file, name, callee.span), args.as_slice())
         else {
             return None;
         };
-        Some((call, &arg.value))
+        if arg.name.is_some() || place.iter().any(|a| a.name.is_none()) {
+            return None;
+        }
+        Some((call, &arg.value, place))
     }
 
     /// `sandbox(…)` or `env.vars(…)`, the scope `expr` enters, if it is one of them: not when
@@ -7939,6 +7953,11 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            (None, "queue") => {
+                if let Some(weight) = arg("weight") {
+                    self.queue_weight(sc, &weight.value);
+                }
+            }
             (Some("afkd"), "connect") => {
                 if let Some(endpoint) = arg("endpoint") {
                     self.daemon_endpoint_literal(sc, &endpoint.value);
@@ -8437,6 +8456,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A queue place's `weight` (§9.2), when known at load: 1 to [`MAX_QUEUE_WEIGHT`].
+    fn queue_weight(&mut self, sc: &Scope<'a>, weight: &Expr) {
+        let range = 1..=i64::from(MAX_QUEUE_WEIGHT);
+        if let Some(n) = self.load_int(sc, weight).filter(|n| !range.contains(n)) {
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    weight.span,
+                    format!("weight must be 1 to {MAX_QUEUE_WEIGHT}, not {n}"),
+                ),
+            );
+        }
+    }
+
     /// `expr` as an int known at load: a literal, a negated one, or an int constant,
     /// local (§4.4) or top-level.
     fn load_int(&self, sc: &Scope<'a>, expr: &Expr) -> Option<i64> {
@@ -8793,6 +8826,15 @@ fn bind_locals(head: &ForHead, types: Vec<Type>, branch: usize) -> Vec<Local<'_>
             declared: Declared::Loop,
         })
         .collect()
+}
+
+/// The lane a service's `queue` setting names: the callee of a place, `heavy(…)` (§9.2),
+/// else the value itself.
+pub(crate) fn lane_of(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Call { callee, .. } => callee,
+        _ => expr,
+    }
 }
 
 pub(crate) fn strip_parens(mut expr: &Expr) -> &Expr {

@@ -1111,12 +1111,43 @@ fn trailing_comments_align_in_a_run() {
 }
 
 #[test]
+fn a_queue_place_is_one_value_aligned_with_its_siblings() {
+    // The call is the setting's value whole: its arguments keep their order and take the
+    // spacing a call's do, and the column the run's keys align to counts the key alone.
+    let before = r#"builder :: service(fswatch) {
+  paths "src — 日本"
+  queue   heavy( priority = .high,weight=99 )
+  autostart false
+
+  on_run proc(run: afkd.Run, changes: list[str]) {
+    with queue( heavy,weight = 2 ) {
+      $ ./build.sh
+    }
+  }
+}
+"#;
+    let after = r#"builder :: service(fswatch) {
+  paths     "src — 日本"
+  queue     heavy(priority=.high, weight=99)
+  autostart false
+
+  on_run proc(run: afkd.Run, changes: list[str]) {
+    with queue(heavy, weight=2) {
+      $ ./build.sh
+    }
+  }
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn a_blank_line_comment_or_multiline_item_ends_a_run() {
     let before = r#"svc :: service(interval) {
   every 1h // a
   queue heavy // b
 
-  priority high // c
+  autostart false // c
   // on its own line
   timeout 30m // d
   tags "nightly" // e
@@ -1133,7 +1164,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   every 1h    // a
   queue heavy // b
 
-  priority high // c
+  autostart false // c
   // on its own line
   timeout 30m       // d
   tags    "nightly" // e
@@ -3476,9 +3507,9 @@ staging :: Target {
 }
 
 docs :: service(fswatch) {
-  paths    "docs — 日本"
-  priority .high
-  events   [ .create, .modify ]
+  paths     "docs — 日本"
+  keep_runs .always
+  events    [ .create, .modify ]
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
@@ -3501,9 +3532,9 @@ staging :: Target {
 }
 
 docs :: service(fswatch) {
-  paths    "docs — 日本"
-  priority .high
-  events   .create, .modify
+  paths     "docs — 日本"
+  keep_runs .always
+  events    .create, .modify
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs

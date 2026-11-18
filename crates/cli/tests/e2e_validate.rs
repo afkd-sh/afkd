@@ -15,7 +15,7 @@
 //! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
 //! `work_dir` it gives is judged against the sandbox's binds by `afkd lint` alone. A chain of
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
-//! A setting takes a word as code writes it, `priority .high`, and a schema's enum field a
+//! A setting takes a word as code writes it, `keep_runs .always`, and a schema's enum field a
 //! member in full or a constant of it, while code keeps its own spelling. A provider's settings
 //! file takes `nil` for an optional key, and refuses it, with the nil hint, for any other. A
 //! `fail(…)` on the right of `??` in a constant, a setting or a plugin's settings file fails the
@@ -1129,7 +1129,7 @@ fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
 
 #[test]
 fn a_setting_takes_codes_spelling_and_code_keeps_its_own() {
-    // A setting takes a word as code writes it beside its own spelling, `.high` for `high`,
+    // A setting takes a word as code writes it beside its own spelling, `.always` for `always`,
     // and an enum field of a schema takes a member in full or a constant of it (lang-v2 §5.2);
     // code keeps its own, so a bare word for `effort` in the call that makes an agent is still
     // an unknown name hinted with its dot.
@@ -1137,7 +1137,7 @@ fn a_setting_takes_codes_spelling_and_code_keeps_its_own() {
     let ship = service(
         "ship",
         "manual",
-        "  queue     heavy\n  priority  .high\n  keep_runs .always",
+        "  queue     heavy\n  keep_runs .always",
         "    $ echo \"出荷 — ship ✓\"\n",
     );
     let docs = service(

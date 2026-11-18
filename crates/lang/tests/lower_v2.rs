@@ -597,8 +597,14 @@ fn a_wide_program_lowers() {
     assert_eq!(nightly.sandbox.as_deref(), Some("jail"));
     let lane = nightly.queue.as_ref().expect("a lane");
     assert_eq!(
-        (lane.name.as_str(), lane.priority),
-        ("heavy", QueuePriority::High)
+        (lane.name.as_str(), lane.priority, lane.weight.get()),
+        ("heavy", QueuePriority::High, 99)
+    );
+    // A bare lane is a place at `.normal` and weight 1, each copy's alike.
+    let lane = after.services[1].queue.as_ref().expect("a lane");
+    assert_eq!(
+        (lane.name.as_str(), lane.priority, lane.weight.get()),
+        ("light", QueuePriority::Normal, 1)
     );
     let env: Vec<(&str, &str)> = nightly
         .env

@@ -7,8 +7,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use afkd_lang::{Agent, Workflow};
 
-use afkd_lang::QueuePriority;
-
 use super::Interpreter;
 use crate::context::{RunContext, RunToken};
 use crate::log::{CapturedOutput, LogSink};
@@ -104,7 +102,7 @@ impl Parts {
             &self.skill_prep,
         );
         match &self.lanes {
-            Some(lanes) => interp.with_lanes(lanes, QueuePriority::Normal),
+            Some(lanes) => interp.with_lanes(lanes),
             None => interp,
         }
     }

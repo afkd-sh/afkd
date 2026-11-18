@@ -5,10 +5,6 @@ import "@test/plain"
 
 bare :: service(manual) // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run) { … }
 
-queued :: service(manual) { // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run) { … }
-  priority high // error: priority needs a queue // hint: add queue <lane>: priority orders the runs waiting on a lane
-}
-
 none :: service(manual) {
   instances 0 // error: instances must be 1 to 10 or auto, not 0
   on_run proc(run: afkd.Run) {

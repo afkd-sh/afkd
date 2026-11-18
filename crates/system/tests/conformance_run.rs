@@ -38,7 +38,7 @@ use afkd_lang::manifest;
 use afkd_lang::schema::wire::{to_json, typed_fields, FieldFault};
 use afkd_lang::schema::{ParamType, PluginSchema, Secrets};
 use afkd_lang::types::Type;
-use afkd_lang::{Config, QueuePriority, Value};
+use afkd_lang::{Config, Value};
 
 use afkd_system::clock::SystemClock;
 use afkd_system::command::ShellCommandRunner;
@@ -354,7 +354,7 @@ fn run(
         &skill_prep,
     )
     .with_queues(&config.queues)
-    .with_lanes(&lanes, QueuePriority::Normal)
+    .with_lanes(&lanes)
     .with_plugin_calls(calls);
     let ctx = RunContext::new(&work, &scratch, RunToken::new(RUN_TOKEN)).with_service(name);
     // On a stack of its own, as the daemon runs a service's code, so a case may nest every

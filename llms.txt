@@ -678,11 +678,18 @@ an error with a did-you-mean), and every one of its runs counts against the lane
 capacity while it runs — `on_start` and `on_stop` never do. A run that comes due on a full
 lane **waits**; nothing is dropped.
 
-- `priority` — `low`, `normal` (the default) or `high` — is a separate service setting,
-  and requires `queue`. When a run leaves the lane, the waiting run with the highest level
-  goes next, ties by arrival. **Nothing is preempted**, a free lane is taken by whoever asks,
-  only lane-mates are compared, and priority is strict, so a `low` service can wait
-  indefinitely behind an always-ready `high` one.
+- `queue heavy(priority=.high)` — `.low`, `.normal` (the default) or `.high` — gives the
+  service a level on its lane. When a run leaves the lane, the waiting run with the highest
+  level goes next. **Nothing is preempted**, a free lane is taken by whoever asks, only
+  lane-mates are compared, and the level is strict, so a `.low` service can wait
+  indefinitely behind an always-ready `.high` one.
+- `queue heavy(weight=3)` — 1 to 1000, default 1 — shares the lane within a level. Each
+  service keeps a pass, a turn adds one stride divided by its weight, and of the waiters at
+  one level the lowest pass goes next, ties by arrival: two services that both keep
+  waiting, at weights 99 and 1, get the lane 99 times out of 100. A service that joins the
+  line again is lifted to the pass its level last granted at, so time away banks no turns,
+  and a claim-bearing beat that claims nothing gives its turn back. No weight lifts a
+  waiter over a higher level. `queue heavy(priority=.high, weight=99)` writes both.
 - A service has at most one pending run, so a paused lane banks one run per member, not
   one per missed beat.
 - `capacity 0` **pauses** the lane: every member's run waits (`▷ Queued` in `afkd top`,
@@ -693,7 +700,7 @@ lane **waits**; nothing is dropped.
 - A blocked run eats its own schedule: `interval` re-anchors after the late run, and
   `daily`/`hourly`/`monthly` **skip** a civil instant a wait spans. Do not put a `daily`
   service on a busy lane. The lane is process-local: two daemons share nothing.
-- `instances` copies inherit their base's lane and level.
+- `instances` copies inherit their base's lane and place, and spend one share between them.
 
 The capacity is also a runtime lever: `afkd.get_capacity("heavy")` reads it from code, and
 `afkd.set_capacity("heavy", 1)` and `afkd.reset_capacity("heavy")` change it there,
@@ -731,15 +738,16 @@ to `● Idle`. None of that is billed as run time. The info view (`i`) names the
 `Queue` row, `shared.heavy (normal) · capacity 2`.
 
 A run that needs the lane for one step takes it for one block: `with queue(heavy) { … }`
-waits for a place in the same line, at its service's `priority`, holds it while the block
-runs, and gives it back however the block ends; the steps around it stay off the lane. A
-block on a lane the run already holds — its service's own, or an enclosing block's — goes
-straight through, so a lane of one never waits on itself. Wrapping a whole `on_run` in one
-`with queue(…)` is a load error: write `queue heavy` on the service. While a block waits,
-its service reads `▷ Queued` in `afkd top`, `(waiting on heavy)` on its info page, and
-`afkd runs` lists the run as `waiting on heavy`; unlike a wait at the door, this wait is part
-of the run and counts as run time. A stop during it fails the run at the `with`, its block
-not run.
+waits for a place in the same line, at its own call's place —
+`with queue(heavy, priority=.high)` — `.normal` and weight 1 unless it says otherwise, holds
+it while the block runs, and gives it back however the block ends; the steps around it stay
+off the lane. A block on a lane the run already holds — its service's own, or an enclosing
+block's — goes straight through, so a lane of one never waits on itself. Wrapping a whole
+`on_run` in one `with queue(…)` is a load error: write `queue heavy` on the service. While a
+block waits, its service reads `▷ Queued` in `afkd top`, `(waiting on heavy)` on its info
+page, and `afkd runs` lists the run as `waiting on heavy`; unlike a wait at the door, this
+wait is part of the run and counts as run time. A stop during it fails the run at the
+`with`, its block not run.
 
 ```conf
 import "afkd"
@@ -766,8 +774,7 @@ reindexer :: service(interval) {
   every 30m
 
   work_dir "/srv/search"
-  queue    heavy
-  priority low
+  queue    heavy(priority=.low)
 
   on_run proc(run) {
     $ ./reindex.sh
@@ -776,8 +783,7 @@ reindexer :: service(interval) {
 
 hotfix :: service(manual) {
   work_dir "/srv/app"
-  queue    heavy
-  priority high
+  queue    heavy(priority=.high)
 
   on_run proc(run) {
     // Hold the lane down for the swap.
@@ -809,21 +815,20 @@ A **service** is a supervised unit: one trigger, named in its header, and up to 
 slots. The trigger's settings and the service's own share one flat block — by convention
 the trigger's first, a blank line, the service's, then the slots.
 
-| Key            | Type                              | Default                  |
-|----------------|-----------------------------------|--------------------------|
-| `on_run`       | slot, passed what the kind passes | **required**             |
-| `on_start`     | slot, no parameters               | empty                    |
-| `on_stop`      | slot, no parameters               | empty                    |
-| `work_dir`     | `str`, absolute                   | afkd's working directory |
-| `sandbox`      | a sandbox's name                  | unconfined               |
-| `queue`        | a lane's name                     | no lane                  |
-| `priority`     | `low`, `normal` or `high`         | `normal`                 |
-| `env`          | `map[str, str]`                   | empty                    |
-| `autostart`    | `bool`                            | `true`                   |
-| `keep_runs`    | `always` or `on_fail`             | `on_fail`                |
-| `stop_on_fail` | `bool`                            | `false`                  |
-| `instances`    | `int` 1 to 10, or `auto`          | `1`                      |
-| `description`  | `str`, 1 to 200 characters        | none                     |
+| Key            | Type                                     | Default                  |
+|----------------|------------------------------------------|--------------------------|
+| `on_run`       | slot, passed what the kind passes        | **required**             |
+| `on_start`     | slot, no parameters                      | empty                    |
+| `on_stop`      | slot, no parameters                      | empty                    |
+| `work_dir`     | `str`, absolute                          | afkd's working directory |
+| `sandbox`      | a sandbox's name                         | unconfined               |
+| `queue`        | a lane, or `heavy(priority=…, weight=…)` | no lane                  |
+| `env`          | `map[str, str]`                          | empty                    |
+| `autostart`    | `bool`                                   | `true`                   |
+| `keep_runs`    | `always` or `on_fail`                    | `on_fail`                |
+| `stop_on_fail` | `bool`                                   | `false`                  |
+| `instances`    | `int` 1 to 10, or `auto`                 | `1`                      |
+| `description`  | `str`, 1 to 200 characters               | none                     |
 
 No trigger kind may declare one of these keys; every other key in the block is the
 kind's (§8), and an unknown key is an error with a did-you-mean over both sets.
@@ -955,8 +960,7 @@ nightly :: service(daily) {
 
   work_dir     REPO
   sandbox      repo_jail
-  queue        heavy
-  priority     high
+  queue        heavy(priority=.high)
   keep_runs    always
   stop_on_fail true
   instances    1
@@ -1427,9 +1431,9 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
   `on_stop proc()`.
 - **settings and services**: unknown and duplicate keys, missing required ones, enum
   values, a single value where a list is wanted, relative paths, bad jitter ranges, a
-  missing kind or `on_run`, `priority` without `queue`, a slot without `proc` or
-  short of its typed signature or with too many parameters, `self` outside a service's
-  slots.
+  missing kind or `on_run`, `priority=` written as a service setting, a weight outside 1
+  to 1000, a slot without `proc` or short of its typed signature or with too many
+  parameters, `self` outside a service's slots.
 - **agents, scopes, daemon and plugins**: the old `agent(kind) { … }` form, an argument
   invalid for the kind, `session=.per_item` under a trigger that claims nothing, a
   non-scope after `with`, every slot wrapped in one sandbox, a `daemon` block outside

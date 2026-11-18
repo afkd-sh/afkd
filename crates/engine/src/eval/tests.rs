@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -49,7 +50,7 @@ use crate::log::LogStream;
 use crate::logclock::EpochLogClock;
 use crate::payload::{Item, Payload, WebhookRequest};
 use crate::process::ProcessGroups;
-use crate::queue::{Lane, QueueRegistry, QueueSlot, QueuedRunner};
+use crate::queue::{Lane, Place, QueueRegistry, QueueSlot, QueuedRunner, STRIDE};
 use crate::report::ReportHandle;
 use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
@@ -532,8 +533,6 @@ struct Harness {
     /// The lanes a `with queue(…)` block takes its place on, at the program's declared
     /// capacities; shared with another harness by [`Harness::on_lanes`].
     lanes: Arc<QueueRegistry>,
-    /// The level the run's `with queue(…)` blocks wait at.
-    lane_priority: QueuePriority,
     worktrees: MockWorktrees,
     process: MockProcessGroups,
     sandboxes: Vec<(String, SandboxPolicy)>,
@@ -588,7 +587,6 @@ impl Harness {
             reporter: RecordingReporter::shared(),
             queues,
             lanes,
-            lane_priority: QueuePriority::Normal,
             worktrees: MockWorktrees::new(),
             process: MockProcessGroups::new(),
             sandboxes,
@@ -620,10 +618,9 @@ impl Harness {
         self
     }
 
-    /// This harness taking its `with queue(…)` places on `lanes`, at `priority`.
-    fn on_lanes(mut self, lanes: &Arc<QueueRegistry>, priority: QueuePriority) -> Self {
+    /// This harness taking its `with queue(…)` places on `lanes`.
+    fn on_lanes(mut self, lanes: &Arc<QueueRegistry>) -> Self {
         self.lanes = Arc::clone(lanes);
-        self.lane_priority = priority;
         self
     }
 
@@ -771,7 +768,7 @@ impl Harness {
             &self.skill_prep,
         )
         .with_queues(&self.queues)
-        .with_lanes(&self.lanes, self.lane_priority)
+        .with_lanes(&self.lanes)
         .with_secrets(&self.config.secrets);
         match &self.calls {
             Some(calls) => interp.with_plugin_calls(calls),
@@ -10712,12 +10709,14 @@ impl StepsRunner for LowRun {
 fn blocks_take_the_lane_by_priority_then_arrival_beside_service_runs() {
     // One line for blocks and runs: a `normal` block arrives first, a `high` block after it
     // and a `low` service run last; the freed lane goes to the `high`, then the `normal`,
-    // then the `low`, each alone on the lane of one.
-    let body = |tag: &str| format!("with queue(heavy) {{\n  $ echo in-{tag}\n}}\n$ echo done");
+    // then the `low`, each alone on the lane of one. A block waits at its own call's place.
+    let body = |tag: &str, place: &str| {
+        format!("with queue(heavy{place}) {{\n  $ echo in-{tag}\n}}\n$ echo done")
+    };
     let lanes = QueueRegistry::new();
-    let normal = lane_run(&body("normal"), 1).on_lanes(&lanes, QueuePriority::Normal);
+    let normal = lane_run(&body("normal", ""), 1).on_lanes(&lanes);
     lanes.apply_capacity(&normal.config.queues);
-    let high = lane_run(&body("high"), 1).on_lanes(&lanes, QueuePriority::High);
+    let high = lane_run(&body("high", ", priority=.high"), 1).on_lanes(&lanes);
     let lane = lanes.slot("heavy");
     let log = Arc::default();
     let (normal_probe, high_probe) = (
@@ -10726,7 +10725,11 @@ fn blocks_take_the_lane_by_priority_then_arrival_beside_service_runs() {
     );
     let low = QueuedRunner::new(
         Arc::new(LowRun(Arc::clone(&log), Arc::clone(&lane))),
-        Lane::new(Arc::clone(&lane), QueuePriority::Low),
+        Lane::new(
+            Arc::clone(&lane),
+            "low",
+            Place::new(QueuePriority::Low, NonZeroU32::MIN),
+        ),
         ReportHandle::noop(),
     );
     let stop = StopToken::new();
@@ -10760,6 +10763,54 @@ fn blocks_take_the_lane_by_priority_then_arrival_beside_service_runs() {
             ("low".to_owned(), 1),
         ]
     );
+}
+
+#[test]
+fn a_blocks_weight_reaches_the_lane_under_its_service() {
+    // A block spends its service's share of the lane at its own call's weight: one grant at
+    // weight 4 adds a quarter of a stride to `site`'s pass, and a bare block a whole one.
+    let h = lane_run(
+        "with queue(heavy, weight=4) {\n  $ echo in\n}\n$ echo out",
+        1,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.lane("heavy").pass("site"), Some(STRIDE.div_ceil(4)));
+    let h = lane_run("with queue(heavy) {\n  $ echo in\n}\n$ echo out", 1);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.lane("heavy").pass("site"), Some(STRIDE));
+}
+
+#[test]
+fn a_block_weight_outside_its_range_at_run_time_fails_at_the_with() {
+    // A weight only known at run time is judged at the `with`: the block takes no place and
+    // its body does not run.
+    for (weight, shown) in [("0", "0"), ("1001", "1001"), ("-3", "-3")] {
+        let h = Harness::new(
+            &format!("fill({weight})"),
+            "heavy :: queue { capacity 1 }\n\
+             fill :: proc(w: int) {\n  with queue(heavy, weight=w) {\n    $ echo in\n  }\n}\n",
+        );
+        assert_eq!(
+            h.run(),
+            h.fault(
+                "with queue(heavy, weight=w)",
+                &format!("queue(heavy): weight must be 1 to 1000, not {shown}")
+            ),
+            "weight {weight}"
+        );
+        assert_eq!(
+            h.lane("heavy").pass("site"),
+            None,
+            "weight {weight} took a place"
+        );
+        assert!(
+            !h.opened()
+                .iter()
+                .any(|(.., kind, _)| *kind == NodeKind::Queue),
+            "weight {weight} ran its block: {:?}",
+            h.opened()
+        );
+    }
 }
 
 #[test]

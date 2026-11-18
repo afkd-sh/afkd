@@ -1,9 +1,9 @@
 // case: fail
 // spec: 4.3, 11.1, 11.2, 13.1
 // A setting's value that does not fit says what fits: a quoted number, a constant of
-// another type, a missing required setting, a priority that is not a word, and a queue or
-// sandbox name nothing declares each hint their fix. A priority written as code writes it,
-// `.high`, fits.
+// another type, a missing required setting, a keep_runs that is not a word, and a queue or
+// sandbox name nothing declares each hint their fix. A word written as code writes it,
+// `.always`, fits.
 import "afkd"; import "svc:interval"; import "svc:manual"
 
 heavy :: queue { capacity "4"; size 2 } // error: expected int, found str // note: setting "capacity" takes an int // hint: write 4 without quotes // error: unknown setting "size" for queue // hint: its settings are capacity
@@ -16,16 +16,16 @@ ticker :: service(interval) { // error: missing required setting "every" for ser
 }
 
 ranked :: service(manual) {
-  queue    heavy
-  priority 3 // error: priority takes a bare word // hint: write one of low, normal or high
+  queue     heavy
+  keep_runs 3 // error: keep_runs takes a bare word // hint: write one of always or on_fail
   on_run proc(run: afkd.Run) {
     $ echo "順位"
   }
 }
 
 dotted :: service(manual) {
-  queue    heavy
-  priority .high
+  queue     heavy
+  keep_runs .always
   on_run proc(run: afkd.Run) {
     $ echo "#{run.id}"
   }

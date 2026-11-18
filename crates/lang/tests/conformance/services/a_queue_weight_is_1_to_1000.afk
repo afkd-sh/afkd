@@ -1,0 +1,48 @@
+// case: fail
+// spec: 11.2, 15.2
+// A place's weight is 1 to 1000, on a service's queue and on a block's alike, judged
+// wherever it is known at load. A weight read from a proc's parameter is judged when the
+// block runs.
+import "afkd"; import "svc:manual"
+
+heavy :: queue { capacity 2 }
+
+LIGHT :: 0
+
+none :: service(manual) {
+  queue heavy(weight=0) // error: weight must be 1 to 1000, not 0
+  on_run proc(run: afkd.Run) {
+    $ ./build.sh
+  }
+}
+
+negative :: service(manual) {
+  queue heavy(priority=.high, weight=-3) // error: weight must be 1 to 1000, not -3
+  on_run proc(run: afkd.Run) {
+    $ ./build.sh
+  }
+}
+
+past :: service(manual) {
+  queue heavy(weight=1001) // error: weight must be 1 to 1000, not 1001
+  on_run proc(run: afkd.Run) {
+    $ ./build.sh
+  }
+}
+
+ends :: service(manual) {
+  queue heavy(weight=1000)
+  on_run proc(run: afkd.Run) {
+    with queue(heavy, weight=LIGHT) { // error: weight must be 1 to 1000, not 0
+      $ ./build.sh "軽い"
+    }
+    weighed(7)
+  }
+}
+
+// Runs the build at a weight its caller gives.
+weighed :: proc(w: int) {
+  with queue(heavy, weight=w) {
+    $ ./build.sh
+  }
+}

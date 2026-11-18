@@ -29,6 +29,8 @@ enum StdTy {
     Env,
     Sandbox,
     Queue,
+    /// `afkd.Priority`
+    Priority,
     /// A daemon call's service: its identity as a string, or `self`.
     ServiceName,
     /// A daemon call's lane: its identity as a string.
@@ -161,6 +163,7 @@ impl StdTy {
             Self::Env => Type::Map(Box::new(Type::String), Box::new(Type::String)),
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
+            Self::Priority => Type::priority(),
             Self::Daemon => Type::Daemon,
             Self::OptDaemon => Type::optional(Type::Daemon),
             Self::Nil => Type::Nil,
@@ -525,6 +528,18 @@ const fn loads(f: StdFn) -> StdFn {
     StdFn { at_load: true, ..f }
 }
 
+/// A place's level on a lane, `.normal` unless it says otherwise (§9.2).
+const PRIORITY: StdParam = named_default("priority", StdTy::Priority, ".normal");
+
+/// A place's share of a lane within its level, 1 unless it says otherwise (§9.2).
+const WEIGHT: StdParam = named_default("weight", StdTy::Int, "1");
+
+/// What a service's `queue heavy(…)` binds its arguments against: the prelude `queue`'s
+/// place, without the lane, which the call's callee names (§9.2).
+pub(crate) fn queue_place() -> Signature {
+    fun(None, "queue", &[PRIORITY, WEIGHT], None, "").signature()
+}
+
 /// A pattern call's first parameters: the pattern, then the text it reads (§14.14).
 const RE_READ: &[StdParam] = &[pos("pattern", StdTy::Str), pos("s", StdTy::Str)];
 
@@ -631,9 +646,10 @@ static FUNCTIONS: &[StdFn] = &[
     fun(
         None,
         "queue",
-        &[pos("q", StdTy::Queue)],
+        &[pos("q", StdTy::Queue), PRIORITY, WEIGHT],
         Some(StdTy::Scope),
-        "a withable: runs its block on one place of lane `q` (§9.4)",
+        "a withable: runs its block on one place of lane `q`, at its `priority=` and \
+         `weight=` (§9.4)",
     ),
     loads(fun(
         None,
@@ -1891,6 +1907,26 @@ mod tests {
             _ => None,
         };
         (p.name.as_str(), ty, p.named_only, p.presence)
+    }
+
+    #[test]
+    fn queue_takes_its_lane_then_a_named_priority_and_weight() {
+        let queue = lookup(None, "queue").unwrap().signature();
+        let shapes: Vec<_> = queue.params.iter().map(shape).collect();
+        let priority = Type::priority();
+        assert_eq!(
+            shapes,
+            [
+                ("q", Some(&Type::Queue), false, Presence::Required),
+                ("priority", Some(&priority), true, Presence::Default),
+                ("weight", Some(&Type::Int), true, Presence::Default),
+            ]
+        );
+        assert_eq!(queue.rets, [Type::Scope]);
+        // A service's `queue heavy(…)` binds the same place, without the lane.
+        let place = queue_place();
+        let place: Vec<_> = place.params.iter().map(shape).collect();
+        assert_eq!(place, shapes[1..]);
     }
 
     #[test]

@@ -505,7 +505,7 @@ heavy :: queue { capacity 0 }
 Every member's run that comes due now waits, announced exactly as a wait on a full lane is —
 the `▷ Queued` badge in `afkd top`, `queued (heavy)` in the daemon log. Nothing is lost and
 nothing is cut: runs already holding the lane run to their own end, and putting the capacity
-back to 1 or more releases the waiters at once, in priority-then-arrival order. Pausing is an
+back to 1 or more releases the waiters at once, by level, then share, then arrival. Pausing is an
 edit plus a reload, `afkd queue heavy 0` for a hold that lasts until the next reload, or
 `afkd.set_capacity("heavy", 0)` from code. `afkd lint` names a lane declared paused, so a hold
 is never a silent one, and `afkd validate` passes it. That is the move for the
@@ -519,12 +519,20 @@ claim-bearing (tracker) trigger takes the lane *above* its poll, so a paused lan
 **no claims** at all rather than claiming work it then stalls; and `on_start`/`on_stop` never
 take the lane, so members still start, reload and restart normally — only their runs wait.
 
-### Priority
+### Priority and weight
 
 By default every service on a lane is equal and the lane is granted in plain arrival order.
-When a lane carries more than one kind of job, say which matters more with the service
-setting `priority` — `high`, `normal` or `low`, default `normal`. `priority` without a
-`queue` is an error.
+A service says otherwise with the place it takes on the lane, two named arguments of the
+queue:
+
+- `priority=` — `.high`, `.normal` or `.low`, default `.normal` — says which kind of job
+  matters more: `queue heavy(priority=.high)`.
+- `weight=` — an integer from 1 to 1000, default 1 — says how much of the lane a service
+  gets beside the others at its level: `queue heavy(weight=3)`.
+
+`queue heavy(priority=.high, weight=99)` writes both, and a bare `queue heavy` is
+`.normal` at weight 1. Written as a service setting of its own, the level is an error whose
+hint writes the queue call; a weight below 1 or above 1000 is an error too.
 
 ```conf
 import "svc:interval"
@@ -536,8 +544,7 @@ reindexer :: service(interval) {
   every 30m
 
   work_dir "/srv/search"
-  queue    heavy
-  priority low
+  queue    heavy(priority=.low)
 
   on_run proc(run) {
     $ ./reindex.sh
@@ -546,8 +553,7 @@ reindexer :: service(interval) {
 
 hotfix :: service(manual) {
   work_dir "/srv/app"
-  queue    heavy
-  priority high
+  queue    heavy(priority=.high)
 
   on_run proc(run) {
     $ ./ship-hotfix.sh
@@ -555,33 +561,50 @@ hotfix :: service(manual) {
 }
 ```
 
-When the lane frees it goes to the waiting run with the **highest** level, ties broken by
-**arrival order**:
+When the lane frees it goes to the waiting run with the **highest** level; within a level,
+to the one that has had least of the lane for its weight, ties broken by **arrival order**:
 
 ```text
 lane `heavy` is held by `builder`; three runs arrive while it is held
 
-  arrival   service      priority
-  1         reindexer    low
-  2         hotfix       high
-  3         docs         low
+  arrival   service      queue
+  1         reindexer    heavy(priority=.low)
+  2         hotfix       heavy(priority=.high)
+  3         docs         heavy(priority=.low)
 
-  builder finishes    ->  hotfix     (highest priority, however late it arrived)
-  hotfix finishes     ->  reindexer  (both low; the earlier arrival wins)
+  builder finishes    ->  hotfix     (highest level, however late it arrived)
+  hotfix finishes     ->  reindexer  (both .low and new to the lane; the earlier arrival wins)
   reindexer finishes  ->  docs
 ```
 
 - **Nothing is preempted.** Priority decides who goes *next*, never who is interrupted.
 - **A free lane is taken by whoever asks**, at any level.
 - **Only lane-mates are compared**: a `high` on one lane means nothing on another.
-- **Priority is strict, so a `low` service can wait indefinitely** behind a lane-mate that
+- **Priority is strict, so a `.low` service can wait indefinitely** behind a lane-mate that
   is always ready at a higher level — a busy board poller re-joins the line after every
-  beat. There is no ageing rule that eventually lets a long wait win.
+  beat. There is no ageing rule that eventually lets a long wait win, and no weight lifts a
+  waiter over a higher level.
 
-The level belongs to the member and the capacity to the lane, so no member can talk
-the lane up. An `instances` copy inherits its base's lane and level. Changing a service's
-lane or level marks the running service stale on reload, and the new one takes effect when
-it restarts.
+**Weight shares the lane within a level.** Each service keeps a pass, how much of the lane it
+has had: every turn adds one stride divided by its weight, and of the waiters at one level the
+one with the lowest pass goes next. Two services that both keep waiting, one at
+`weight=99` and one at the default, get the lane 99 times out of 100; at 3 and 1, three
+turns to one.
+
+- **Time away banks no turns.** A service that joins the line again is lifted to the pass
+  its level last granted at, so a service that sat idle for an hour does not then take the
+  lane for an hour.
+- **Only work spends a turn.** A block on a lane its run already holds takes no turn, and a
+  claim-bearing beat that wins the lane but claims nothing gives its turn back, so a tracker
+  service that polls often spends its weight on work, not on empty checks.
+- **A block takes its own place.** `with queue(heavy, priority=.high, weight=4) { … }` waits
+  at the place its call writes, `.normal` at weight 1 unless it says otherwise, whatever its
+  service's runs take, and its turns count against its service's pass.
+
+The place belongs to the member and the capacity to the lane, so no member can talk the
+lane up. An `instances` copy inherits its base's lane and place, and the copies spend one
+share between them. Changing a service's lane or place marks the running service stale on
+reload, and the new one takes effect when it restarts.
 
 For a **claim-bearing** trigger the lane covers the **poll and the claim** as well as the
 run. Such a trigger takes an item on the tracker's side (a comment, a list move, a member
@@ -598,7 +621,7 @@ for work, then to `▶ Busy` if it claimed something or back to `● Idle` if it
 `Queued` service can be stopped (`x`), which abandons the wait; it cannot be run now (`t`),
 since its turn is already pending. The info view (`i`) names the lane on a `Queue` row under
 `Group`, reading `shared.heavy (high) · capacity 2` — the resolved name, the level
-(always shown, `normal` included) and the lane's **live** capacity, read off the
+(always shown, `.normal` included) and the lane's **live** capacity, read off the
 running daemon.
 
 ### Widening a lane from the dashboard
@@ -710,21 +733,20 @@ nightly :: service(daily) {
 These keys belong to every service, whatever its trigger; no trigger kind, compiled in or a
 plugin's, may declare one:
 
-| Key            | Type                                   | Default                  | Notes |
-|----------------|----------------------------------------|--------------------------|-------|
-| `on_run`       | slot                                   | required                 | once per run, passed what the kind passes |
-| `on_start`     | slot                                   | empty                    | once when the service starts; no parameters |
-| `on_stop`      | slot                                   | empty                    | once when it stops, always; no parameters |
-| `work_dir`     | `str`, absolute                        | afkd's working directory | a relative one is an error, even `"."` |
-| `sandbox`      | a sandbox's name                       | unconfined               | wraps every slot, hooks included ([Sandboxes](#sandboxes)) |
-| `queue`        | a lane's name                          | no lane                  | [Queues](#queues) |
-| `priority`     | `low`, `normal` or `high`              | `normal`                 | requires `queue` |
-| `env`          | `map[str, str]`                        | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
-| `autostart`    | `bool`                                 | `true`                   | `false` keeps the service stopped at boot |
-| `keep_runs`    | `always` or `on_fail`                  | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
-| `stop_on_fail` | `bool`                                 | `false`                  | stop the service after its first faulted run |
-| `instances`    | `int` 1 to 10, or `auto`               | `1`                      | copies of the service ([below](#instances)) |
-| `description`  | `str`                                  | none                     | 1 to 200 characters, no control characters |
+| Key            | Type                                     | Default                  | Notes |
+|----------------|------------------------------------------|--------------------------|-------|
+| `on_run`       | slot                                     | required                 | once per run, passed what the kind passes |
+| `on_start`     | slot                                     | empty                    | once when the service starts; no parameters |
+| `on_stop`      | slot                                     | empty                    | once when it stops, always; no parameters |
+| `work_dir`     | `str`, absolute                          | afkd's working directory | a relative one is an error, even `"."` |
+| `sandbox`      | a sandbox's name                         | unconfined               | wraps every slot, hooks included ([Sandboxes](#sandboxes)) |
+| `queue`        | a lane, or `heavy(priority=…, weight=…)` | no lane                  | [Queues](#queues) |
+| `env`          | `map[str, str]`                          | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
+| `autostart`    | `bool`                                   | `true`                   | `false` keeps the service stopped at boot |
+| `keep_runs`    | `always` or `on_fail`                    | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
+| `stop_on_fail` | `bool`                                   | `false`                  | stop the service after its first faulted run |
+| `instances`    | `int` 1 to 10, or `auto`                 | `1`                      | copies of the service ([below](#instances)) |
+| `description`  | `str`                                    | none                     | 1 to 200 characters, no control characters |
 
 Every other key belongs to the trigger kind in the header ([Triggers](#triggers)), and an
 unknown key is an error with a did-you-mean over both sets. A service must name a kind and
@@ -1680,7 +1702,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
-| services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
+| services | a missing kind or `on_run`, an unknown kind, `priority=` written as a service setting, a queue weight outside 1 to 1000, `instances` out of range, `description` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
 | agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |

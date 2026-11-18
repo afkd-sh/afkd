@@ -55,8 +55,7 @@ nightly :: service(monthly) {
   timezone "Europe/Berlin"
 
   work_dir     "/srv/runs/nightly"
-  queue        heavy
-  priority     high
+  queue        heavy(priority=.high, weight=99)
   sandbox      jail
   keep_runs    on_fail
   stop_on_fail true

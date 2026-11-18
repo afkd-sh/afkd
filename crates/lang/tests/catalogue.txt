@@ -936,7 +936,7 @@ reviewer :: claude.agent()
 daemon.afk:3:16: error: unknown type "afkd.Agent"
 ask :: proc(a: afkd.Agent) { }
                ^^^^^^^^^^
-  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
+  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 == resolve/plugin_named_like_a_package ==
 daemon.afk:2:8: error: plugin name "tools" is also a package imported in this file
 import "@test/tools"
@@ -2742,16 +2742,16 @@ daemon.afk:3:9: error: a jitter range runs from low to high
         ^^^^^
   hint: write 1m~5m
 == settings/enum_has_no_value ==
-daemon.afk:6:12: error: priority has no value "urgent"
-  priority urgent
-           ^^^^^^
-  hint: write one of its words, such as priority low
-  note: priority takes low, normal or high
+daemon.afk:3:13: error: keep_runs has no value "urgent"
+  keep_runs urgent
+            ^^^^^^
+  hint: write one of its words, such as keep_runs always
+  note: keep_runs takes always or on_fail
 == settings/quoted_enum_word ==
-daemon.afk:6:12: error: high is a bare word here
-  priority "high"
-           ^^^^^^
-  hint: write high, without quotes
+daemon.afk:3:13: error: always is a bare word here
+  keep_runs "always"
+            ^^^^^^^^
+  hint: write always, without quotes
 == settings/quoted_word_of_a_value ==
 daemon.afk:3:13: error: auto is a bare word here
   instances "auto"
@@ -2823,10 +2823,10 @@ daemon.afk:3:9: error: a path in paths cannot start with ~
         ^^^^^^^^^^^^
   hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
 == settings/takes_a_bare_word ==
-daemon.afk:6:12: error: priority takes a bare word
-  priority 3
-           ^
-  hint: write one of low, normal or high
+daemon.afk:3:13: error: keep_runs takes a bare word
+  keep_runs 3
+            ^
+  hint: write one of always or on_fail
 == settings/unknown_bare_word ==
 daemon.afk:5:9: error: unknown name "hevy"
   queue hevy
@@ -2876,11 +2876,15 @@ daemon.afk:4:12: error: unknown timezone "Mars/Olympus"
 daemon.afk:3:6: error: Invalid daily setting `at`: `25:00` is not a `HH:MM` time
   at "25:00"
      ^^^^^^^
-== settings/priority_needs_a_queue ==
-daemon.afk:3:3: error: priority needs a queue
+== settings/priority_is_an_argument_of_the_queue ==
+daemon.afk:6:3: error: priority is an argument of the queue, not a service setting
   priority high
   ^^^^^^^^
-  hint: add queue <lane>: priority orders the runs waiting on a lane
+  hint: write queue heavy(weight=2, priority=.high)
+== settings/queue_weight_out_of_range ==
+daemon.afk:5:38: error: weight must be 1 to 1000, not 0
+  queue heavy(priority=.high, weight=0)
+                                     ^
 == settings/description_empty ==
 daemon.afk:3:15: error: description is empty
   description ""

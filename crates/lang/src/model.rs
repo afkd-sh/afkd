@@ -2,6 +2,7 @@
 //! settings stay in an uninterpreted [`SettingsTree`] each provider reads itself; the
 //! model holds no logic, does no I/O and names no vendor.
 
+use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -225,8 +226,8 @@ pub struct Service {
     /// sandbox scope, so it composes by the meet with any inner one and never widens it.
     pub sandbox: Option<String>,
     /// The cross-service lane this service's runs take, or `None`; `init`/`cleanup` do not
-    /// take it. The [`QueuePriority`] rides here because it is the service's own place on the
-    /// lane. Stored resolved, unlike `sandbox`.
+    /// take it. The [`QueuePriority`] and the weight ride here because they are the service's
+    /// own place on the lane. Stored resolved, unlike `sandbox`.
     pub queue: Option<QueueRef>,
     /// The body run once at service start, before the trigger arms; its fault keeps the
     /// trigger from arming.
@@ -394,11 +395,14 @@ pub struct PluginConfig {
 /// against.
 pub const MAX_QUEUE_CAPACITY: usize = 32;
 
+/// The inclusive upper bound on a place's weight on a lane; its lower bound is 1.
+pub const MAX_QUEUE_WEIGHT: u32 = 1000;
+
 /// A named cross-service mutual-exclusion lane, at most [`capacity`](Self::capacity) runs
-/// wide. The capacity is the shared thing's property, so it lives here; the priority is
-/// each service's, on its [`QueueRef`]. A declaration is required so a misspelt reference
-/// is a load-time fault rather than a private lane of one, and so names go through
-/// namespace resolution.
+/// wide. The capacity is the shared thing's property, so it lives here; the priority and
+/// the weight are each service's, on its [`QueueRef`]. A declaration is required so a
+/// misspelt reference is a load-time fault rather than a private lane of one, and so names
+/// go through namespace resolution.
 #[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct Queue {
     /// The queue's unique top-level name.
@@ -440,6 +444,9 @@ pub enum QueuePriority {
 }
 
 impl QueuePriority {
+    /// Every level, lowest first: the members of the language's `afkd.Priority`.
+    pub const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
+
     /// The level `word` spells, or `None`.
     #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
@@ -462,8 +469,8 @@ impl QueuePriority {
     }
 }
 
-/// A service's place on a lane: the queue it joined and how badly it wants it. One value,
-/// because neither half means anything alone.
+/// A service's place on a lane: the queue it joined, how badly it wants it and its share
+/// within that level. One value, because none of it means anything alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueRef {
     /// The lane's name, stored resolved, so a bare cross-namespace reference and its
@@ -471,6 +478,8 @@ pub struct QueueRef {
     pub name: String,
     /// The level this service waits at; only waiters on the same lane are compared.
     pub priority: QueuePriority,
+    /// Its share of the lane against lane-mates at the same level, `1..=MAX_QUEUE_WEIGHT`.
+    pub weight: NonZeroU32,
 }
 
 /// A generic, vendor-blind trigger shell: the `kind` to route by and an opaque
@@ -657,6 +666,9 @@ nightly :: service(interval) {
             assert_eq!(level.word(), word, "{level:?}");
             assert_eq!(QueuePriority::from_word(level.word()), Some(level));
         }
+        let mut sorted = QueuePriority::ALL;
+        sorted.sort();
+        assert_eq!(sorted, QueuePriority::ALL, "`ALL` runs lowest first");
     }
 
     #[test]

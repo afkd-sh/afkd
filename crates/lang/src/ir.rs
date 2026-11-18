@@ -275,6 +275,9 @@ pub enum SettingValue {
     Jitter(Value, Value),
     /// A sandbox or queue, by identity.
     Ref(DefRef),
+    /// A queue and the place taken on it, `queue heavy(priority=.high)` (§9.2): the lane by
+    /// identity, then each named argument's value at load, a level as its word.
+    Place(DefRef, Vec<(String, Value)>),
     /// A code slot (§12.3).
     Code(Code),
     /// A nested settings body of a plugin config file.

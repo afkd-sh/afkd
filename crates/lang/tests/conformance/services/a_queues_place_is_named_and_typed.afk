@@ -1,0 +1,39 @@
+// case: fail
+// spec: 11.2, 15.2
+// A place's arguments are named, `priority=` an afkd.Priority and `weight=` an int; a
+// lane is not called anywhere else, so a call of one in code is no value.
+import "afkd"; import "svc:manual"
+
+heavy :: queue { capacity 2 }
+jail  :: sandbox { network "localhost:*" }
+
+positional :: service(manual) {
+  queue heavy(.high) // error: priority is named-only // hint: pass it by name: priority=.high
+  on_run proc(run: afkd.Run) { }
+}
+
+urgent :: service(manual) {
+  queue heavy(priority=.urgent) // error: afkd.Priority has no member "urgent" // hint: its members are .low, .normal and .high
+  on_run proc(run: afkd.Run) { }
+}
+
+quoted :: service(manual) {
+  queue heavy(weight="2") // error: expected int, found str // note: parameter weight of heavy takes an int // hint: write 2 without quotes
+  on_run proc(run: afkd.Run) { }
+}
+
+coloured :: service(manual) {
+  queue heavy(colour=1) // error: heavy has no parameter "colour" // hint: its parameters are priority and weight
+  on_run proc(run: afkd.Run) { }
+}
+
+jailed :: service(manual) {
+  queue jail(weight=2) // error: expected afkd.Queue, found afkd.Sandbox // note: setting "queue" takes an afkd.Queue
+  on_run proc(run: afkd.Run) { }
+}
+
+called :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    x := heavy(weight=2) // error: queue "heavy" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: remove the ( ) to read it: heavy
+  }
+}
