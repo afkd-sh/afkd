@@ -7966,7 +7966,7 @@ mod tests {
     /// `Stop` still SETTLES, whatever it lands on: a front-end applies the optimistic
     /// `Stopping` badge to whatever name it sent a Stop for and folds `service_paused(true)`,
     /// not the ack, into a `Stopped` settle, so without the emit a badge strands, for a
-    /// ghost (`instances N` makes one reachable) and for an
+    /// ghost (`instances per_config(N)` makes one reachable) and for an
     /// already-stopped service alike.
     #[test]
     fn a_guard_no_op_acks_at_once_and_a_stop_still_settles() {
@@ -8709,7 +8709,7 @@ mod tests {
     fn a_family_verb_reaches_the_base_and_every_live_copy() {
         // Decision #8 over the **real** select loop: naming the base acts on the base and
         // on every live copy of it, and the members' acks fold into the one answer the
-        // waiting step hears. The fourth copy is minted the way an `instances auto` pool
+        // waiting step hears. The fourth copy is minted the way an `auto_per_machine` pool
         // mints one — `Insert` then `Start`, at run time, with no load-time expansion — so
         // the rule is shown to be lexical: neither the dispatch nor this fixture knows the
         // word `instances`.
@@ -8847,7 +8847,7 @@ mod tests {
 
     #[test]
     fn a_family_operand_reaches_its_live_members() {
-        // One row per operand: an `instances auto` pool with nothing minted yet, where only
+        // One row per operand: an `auto_per_machine` pool with nothing minted yet, where only
         // `bosse.0` is live, so the family of `bosse` has one member that is **not** the
         // operand's own name (the single dispatch would look `bosse` up, find nothing and
         // answer `NoOp`; the family dispatch reaches copy 0 and parks it). The fall-through

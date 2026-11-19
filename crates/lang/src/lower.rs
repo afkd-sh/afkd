@@ -16,9 +16,9 @@ use crate::agent::AgentDecl;
 use crate::ast::KindForm;
 use crate::ir::{self, Kind};
 use crate::model::{
-    instance_name, Agent, BindSetting, Config, EnvBinding, PluginConfig, PoolSpec, Queue,
-    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow,
-    ENV_INSTANCE, HOOK_SLOTS, MAX_QUEUE_WEIGHT,
+    instance_name, Agent, BindSetting, Config, EnvBinding, Instances, PluginConfig, PoolSpec,
+    Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Trigger, TriggerHook,
+    Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_QUEUE_WEIGHT,
 };
 use crate::package::MAIN;
 use crate::schema;
@@ -82,17 +82,6 @@ const AGENT_TYPED: [&str; 2] = ["timeout", "skills"];
 
 /// An agent's deadline when it names none (§9.1).
 const DEFAULT_TIMEOUT: Duration = Duration::from_hours(1);
-
-/// A service's `instances` operand as written: a fixed count expands at load, while
-/// `auto` yields copy 0 alone and leaves the rest to the app's pool controller.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum RawInstances {
-    /// `instances N`: exactly N copies, materialized at load. The checker holds the count
-    /// to `1..=MAX_INSTANCES`.
-    Fixed(usize),
-    /// `instances auto`: the elastic pool.
-    Auto,
-}
 
 /// The count each fixed-count copy carries beside its `AFKD_INSTANCE` index.
 const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
@@ -240,21 +229,24 @@ pub fn agent_for_call(
 /// Materializes each lowered service into its `instances` copies, after all validation ran
 /// over the single authored block.
 ///
-/// `Fixed(1)` keeps the bare name; `Fixed(N)` pushes N copies named by
-/// [`instance_name`], each with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` on its
-/// baseline. `Auto` pushes copy 0 alone, stamped with [`Service::pool`], and no count: a
-/// `hash % COUNT` shard cannot be sound over a pool whose size changes. Every copy keeps
-/// the authored `line`, so all copies go stale on reload together.
+/// A count of 1, `per_config(1)` or `per_machine(1)`, keeps the bare name; a count of N
+/// pushes N copies named by [`instance_name`], each with `AFKD_INSTANCE` and
+/// `AFKD_INSTANCE_COUNT` on its baseline. `auto_per_machine` pushes copy 0 alone, stamped
+/// with [`Service::pool`], and no count: a `hash % COUNT` shard cannot be sound over a pool
+/// whose size changes. Every copy of `per_machine(N)` and `auto_per_machine` carries
+/// [`Service::per_machine`]. Every copy keeps the authored `line`, so all copies go stale on
+/// reload together.
 fn expand_instances(
     services: Vec<Service>,
-    instances: &HashMap<String, RawInstances>,
+    instances: &HashMap<String, Instances>,
 ) -> Vec<Service> {
     let mut out = Vec::with_capacity(services.len());
-    for svc in services {
+    for mut svc in services {
         let sizing = instances
             .get(&svc.name)
             .copied()
-            .unwrap_or(RawInstances::Fixed(1));
+            .unwrap_or(Instances::PerConfig(1));
+        svc.per_machine = matches!(sizing, Instances::PerMachine(_) | Instances::AutoPerMachine);
         // `AFKD_INSTANCE_COUNT` is fixed-only, so it is pushed per branch.
         let instance_var = |index: usize| EnvBinding {
             name: ENV_INSTANCE.to_owned(),
@@ -263,8 +255,10 @@ fn expand_instances(
         };
         match sizing {
             // No suffix and no injected vars.
-            RawInstances::Fixed(count) if count <= 1 => out.push(svc),
-            RawInstances::Fixed(count) => {
+            Instances::PerConfig(count) | Instances::PerMachine(count) if count <= 1 => {
+                out.push(svc);
+            }
+            Instances::PerConfig(count) | Instances::PerMachine(count) => {
                 for i in 0..count {
                     let mut copy = svc.clone();
                     copy.name = instance_name(&svc.name, i);
@@ -277,7 +271,7 @@ fn expand_instances(
                     out.push(copy);
                 }
             }
-            RawInstances::Auto => {
+            Instances::AutoPerMachine => {
                 let mut copy0 = svc.clone();
                 copy0.name = instance_name(&svc.name, 0);
                 copy0.env.push(instance_var(0));
@@ -504,6 +498,11 @@ impl Lowering {
             // Only a service's `queue` takes a place, and `service` reads it itself.
             ir::SettingValue::Place(..) => {
                 self.error(at, format!("{key}: a queue place has no v1 spelling"));
+                return None;
+            }
+            // Only a service's `instances` takes a form, and `service` reads it itself.
+            ir::SettingValue::Instances(_) => {
+                self.error(at, format!("{key}: an instances form has no v1 spelling"));
                 return None;
             }
         };
@@ -814,7 +813,7 @@ impl Lowering {
         &mut self,
         service: &ir::Service,
         reserved: &[String],
-    ) -> Option<(Service, RawInstances)> {
+    ) -> Option<(Service, Instances)> {
         let origin = &service.origin;
         let errors = self.errors.len();
         let kind = kind_key(&service.kind);
@@ -841,8 +840,9 @@ impl Lowering {
             group: namespace(origin),
             description: String::new(),
             pool: None,
+            per_machine: false,
         };
-        let mut sizing = RawInstances::Fixed(1);
+        let mut sizing = Instances::PerConfig(1);
         let mut trigger = Vec::new();
         for setting in &service.settings.entries {
             let at = At {
@@ -899,12 +899,8 @@ impl Lowering {
                     lowered.persist_runs = self.word(at, key, value) == Some("always");
                 }
                 "instances" => match value {
-                    ir::SettingValue::Value(Value::Int(n)) => match usize::try_from(*n) {
-                        Ok(n) => sizing = RawInstances::Fixed(n),
-                        Err(_) => self.error(at, format!("instances: {n} is not a count")),
-                    },
-                    ir::SettingValue::Word(word) if word == "auto" => sizing = RawInstances::Auto,
-                    _ => self.error(at, "instances: expected a count or auto"),
+                    ir::SettingValue::Instances(form) => sizing = *form,
+                    _ => self.error(at, "instances: expected a form"),
                 },
                 "description" => {
                     if let Some(text) = self.text(at, key, value) {

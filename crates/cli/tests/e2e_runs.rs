@@ -636,7 +636,7 @@ fn named_runs_daemon() -> (tempfile::TempDir, Daemon) {
                 r##"import "afkd"; import "std:fs"; import "svc:interval"
 develop :: service(interval) {{
   every     1h
-  instances 2
+  instances per_config(2)
   keep_runs always
 
   on_run proc(run: afkd.Run) {{

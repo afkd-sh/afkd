@@ -4185,7 +4185,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
 | `keep_runs` | `always` or `on_fail` | `on_fail` | which run directories are kept (§10.5) |
 | `stop_on_fail` | `bool` | `false` | `true` stops the service after its first faulted run |
-| `instances` | `int` from 1 to 10, or `auto` | `1` | copies of the service (§10.6) |
+| `instances` | `per_config(N)`, `per_machine(N)` or `auto_per_machine`, N an `int` from 1 to 10 | `per_config(1)` | copies of the service, for the configuration or for each machine (§10.6) |
 | `description` | `str` | none | what the service is for: 1 to 200 characters, no control characters |
 
 - Every other key of the body belongs to the trigger kind (§11.1). An unknown key is an error whose did-you-mean looks at both sets.
@@ -4199,7 +4199,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 - `work_dir takes an absolute path, not "."`. Hint: `start it with /; a relative path, "." included, is an error here`.
 - `priority is an argument of the queue, not a service setting` (§9.2).
 - `"GH-TOKEN" is not an environment variable name` (§5.3).
-- `instances must be 1 to 10 or auto, not 11`, and `auto is a bare word here`, hint `write auto, without quotes`.
+- `per_config takes 1 to 10 copies, not 11`, and `auto_per_machine is a bare word here`, hint `write auto_per_machine, without quotes` (§10.6).
 - `keep_runs has no value "never"`, with the note `keep_runs takes always or on_fail`. Hint: `write one of its words, such as keep_runs always`.
 - `description is empty`. Hint: `describe the service, or drop the setting`.
 - `description is 202 characters long, over the 200 allowed`.
@@ -4336,11 +4336,51 @@ Under a tracker trigger each attempt is a run of its own, so an item that fails 
 
 ### 10.6 Instances
 
-- **`instances N`**, N from 2 to 10, runs N independent copies of the service, named `develop.0` to `develop.<N-1>`: `selfdev.develop.0` and so on in another package. Each copy has `AFKD_INSTANCE`, its index, and `AFKD_INSTANCE_COUNT` in its commands' environment. With `instances 1`, the default, the service keeps its plain name.
-- **`instances auto`** runs an elastic pool of up to 10 copies, named `.N` from the start. `develop.0` always runs. Another copy starts, at the lowest free index, when no copy is idle, and a copy idle for 10 minutes while another copy is idle stops, so an index is reused. A copy waiting at its lane before it claims anything counts as idle, its wait leaving its 10-minute clock running; a copy waiting with a run already due is never stopped for age. A pool copy has `AFKD_INSTANCE` only.
+`instances` takes one of three forms, each written bare or with a dot as a word is (§5.2), and says whether its count is for the whole configuration or for each machine in it. N is an `int` from 1 to 10 known at load, a constant included. A service with no `instances` is `per_config(1)`.
+
+- **`per_config(N)`** runs N copies in the configuration, shared out over its machines.
+- **`per_machine(N)`** runs N copies on every machine of the configuration.
+- **`auto_per_machine`** runs an elastic pool on every machine, each machine growing its own.
+- **Names.** With a count of 1 the service keeps its plain name. Above 1, the N copies of `per_config(N)` and of `per_machine(N)` are named `develop.0` to `develop.<N-1>`: `selfdev.develop.0` and so on in another package. Each copy has `AFKD_INSTANCE`, its index, and `AFKD_INSTANCE_COUNT` in its commands' environment.
+- **Machines.** On a machine of its own, `per_config(N)` and `per_machine(N)` both run their N copies, and `auto_per_machine` runs its pool. On a machine joined to a configuration with others, `per_config(N)` copy `n` runs where the machine's share holds `n`, and a single copy where the share holds its placement hash, so each copy runs on one machine only, while every machine runs all N copies of `per_machine(N)` and a pool of `auto_per_machine` of its own.
+- **The pool.** `auto_per_machine` runs up to 10 copies, named `.N` from the start. `develop.0` always runs. Another copy starts, at the lowest free index, when no copy is idle, and a copy idle for 10 minutes while another copy is idle stops, so an index is reused. A copy waiting at its lane before it claims anything counts as idle, its wait leaving its 10-minute clock running; a copy waiting with a run already due is never stopped for age. A pool copy has `AFKD_INSTANCE` only.
 - A pool adds capacity only behind a trigger that claims work, where another copy claims the next item. Behind any other trigger every copy runs its own schedule, which is a warning, and so is a pool on a lane of capacity 1.
-- **Addressing.** A daemon call names the service as a string (§14.6): the plain name addresses every copy, `afkd.stop("develop", wait=true)`, a copy is `"develop.1"`, and a computed copy `"develop.#{i}"`. As values, a copy is `develop.1` and a computed one `develop[i]`, each an `afkd.Service`. The names `develop.0` to `develop.9` are reserved whenever `instances` is above 1 or `auto`.
+- **Addressing.** A daemon call names the service as a string (§14.6): the plain name addresses every copy, `afkd.stop("develop", wait=true)`, a copy is `"develop.1"`, and a computed copy `"develop.#{i}"`. As values, a copy is `develop.1` and a computed one `develop[i]`, each an `afkd.Service`. The names `develop.0` to `develop.9` are reserved whenever `instances` is `auto_per_machine` or a count above 1.
 - The copies share the service's lane, place and pass (§9.2).
+
+A pacer that every machine of the configuration runs, each on its own load:
+
+```afk
+import "afkd"
+import "svc:interval"
+
+pacer :: service(interval) {
+  every     5m
+  instances per_machine(1)
+
+  on_run proc(run) {
+    $ uptime >> pacer.log
+  }
+}
+```
+
+A build that runs on one machine you name: every machine loads it stopped, and it runs only where it is started, with `afkd start develop/build` on that machine or `afkd @orion start develop/build` from another.
+
+```afk
+import "afkd"
+import "svc:manual"
+
+build :: service(manual) {
+  instances per_machine(1)
+  autostart false
+
+  on_run proc(run) {
+    $ make release
+  }
+}
+```
+
+The copies of a `develop`, addressed from another service's code:
 
 <!-- validate: steps -->
 ```afk
@@ -4356,9 +4396,12 @@ for i in 0..<3 {
 
 **Errors**
 
-- `instances must be 1 to 10 or auto, not 0`.
-- Warning: `instances auto behind service(manual) adds runs, not capacity`, with the note `an auto pool grows with claimed work, and service(manual) claims nothing`.
-- Warning: `instances auto on a lane of capacity 1 never grows`, with the note `queue "lane" (daemon.afk:3) admits one run at a time`. Hint: `give the lane more capacity, or drop instances auto`.
+- `per_machine takes 1 to 10 copies, not 0`, and `per_config takes 1 to 10 copies, not 11`, at the count.
+- `per_config takes one int, the count of copies`, for a form of a count written with no argument, two, or a named one.
+- `instances takes per_config(N), per_machine(N) or auto_per_machine`, for any other value. Hint, for a bare count such as `instances 3`: `write per_config(N) to share N copies over the machines, or per_machine(N) for N on each`.
+- `auto_per_machine is a bare word here`, for `"auto_per_machine"`. Hint: `write auto_per_machine, without quotes`.
+- Warning: `instances auto_per_machine behind service(manual) adds runs, not capacity`, with the note `an auto_per_machine pool grows with claimed work, and service(manual) claims nothing`.
+- Warning: `instances auto_per_machine on a lane of capacity 1 never grows`, with the note `queue "lane" (daemon.afk:3) admits one run at a time`. Hint: `give the lane more capacity, or drop instances auto_per_machine`.
 - `.1 selects a service's instance copy`, for `.1` on a value that is not a service (§3.6).
 
 ### 10.7 `self` and service values
@@ -4432,7 +4475,7 @@ The compiled-in kinds' slots:
 | `fswatch` | `on_run` | `run: afkd.Run, changes: list[str]` |
 | `webhook` | `on_run` | `run: afkd.Run, request: webhook.Request` |
 
-A compiled-in kind claims nothing, so none of them takes `session=.per_item` agents (§7.5) or grows an `instances auto` pool (§10.6).
+A compiled-in kind claims nothing, so none of them takes `session=.per_item` agents (§7.5) or grows an `auto_per_machine` pool (§10.6).
 
 **Errors**
 
@@ -7277,8 +7320,8 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `scratch-dir-bound` | `the run's scratch dir is bound automatically` | §8.1 |
 | `work-dir-unbound` | `work_dir "<path>" is not under a path the sandbox binds` | §8.2 |
 | `paused-queue` | `queue "<name>" is paused at capacity 0` | §9.1 |
-| `instances-auto` | `instances auto behind service(<kind>) adds runs, not capacity` | §10.6 |
-| `instances-auto` | `instances auto on a lane of capacity 1 never grows` | §10.6 |
+| `instances-auto` | `instances auto_per_machine behind service(<kind>) adds runs, not capacity` | §10.6 |
+| `instances-auto` | `instances auto_per_machine on a lane of capacity 1 never grows` | §10.6 |
 | `monthly-day` | `day 31 never runs in a month shorter than 31 days`, and `fifth_fri never runs in a month with only four Fridays` | §11.5 |
 | `short-webhook-secret` | `webhook secret is shorter than 32 characters` | §11.7 |
 | `unread-file` | `<plugin> is a conf pack, which reads no config file, so this file is ignored`, and the same for a plugin that is not installed and a plugin with no config schema | §13.9 |
@@ -7313,7 +7356,7 @@ There is no ambient run. A run's data arrives as its slots' parameters (§10.3),
 | the trigger's payload | as its kind passes it | `changes`, `request`, or a plugin's claimed item (§11.6, §11.7, §11.9) |
 | `$AFKD_SCRATCH_DIR` | every command and agent a run slot starts | the run's scratch directory, as `run.scratch_dir` holds it |
 | `$AFKD_INSTANCE` | every command of an instance copy (§10.6) | the copy's index |
-| `$AFKD_INSTANCE_COUNT` | every command of a copy of `instances N` | `N` |
+| `$AFKD_INSTANCE_COUNT` | every command of a copy of `per_config(N)` or `per_machine(N)`, N above 1 | `N` |
 
 - **The scratch directory** is the run's own directory (§10.5), and every sandbox binds it read-write (§8.1). Its path stays the same for the whole run, whatever directory the code is in.
 - `on_start`, `on_stop` and a hook that runs before the run, such as `on_claim`, have no run (§10.3).

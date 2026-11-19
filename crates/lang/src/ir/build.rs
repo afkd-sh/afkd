@@ -32,6 +32,7 @@ use crate::consts::{
 };
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
+use crate::model::Instances;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::parser::{self, result_member};
 use crate::reply::ReplyShape;
@@ -39,7 +40,9 @@ use crate::resolve::{
     enums, flatten, identity, member_key, provider_schema, provider_type, slot_identity, structs,
     Declared, LocalDef, Resolved, Target,
 };
-use crate::schema::{self, listed_scratch, PluginSchema, Schema, StructSchema, Timing, ValueType};
+use crate::schema::{
+    self, listed_scratch, InstancesForm, PluginSchema, Schema, StructSchema, Timing, ValueType,
+};
 use crate::stdlib;
 use crate::tool::{Tool, ToolDef};
 use crate::types::EFFORT;
@@ -1024,15 +1027,19 @@ impl<'a> Builder<'a> {
     /// word, bare or as code writes it, stays a word where `ty` takes one (§5.2, §17.1), an
     /// optional key's value is read as the type it holds, a map literal of words holds each
     /// word as its name, any other value of an enum is folded to the member it is, a sandbox
-    /// or queue is a reference, and anything else is evaluated.
+    /// or queue is a reference, an `instances` form is its form, and anything else is
+    /// evaluated.
     fn typed(&mut self, cx: &mut Cx<'_>, ty: &ValueType, expr: &ast::Expr) -> SettingValue {
-        // A word, bare or `.word`, is a word. A key that takes a value or words, such as
-        // `instances`, reads only a written one so: a quoted "auto", a constant holding it or
-        // an `env.get(…)` reading it is a string (§12.1).
+        // A word, bare or `.word`, is a word. A key that takes a value or words, such as a
+        // monthly `day`, reads only a written one so: a quoted word, a constant holding it or
+        // an `env.get(…)` reading it is a string (§13.4).
         if let Some(word) = schema::setting_word(ty, expr) {
             return SettingValue::Word(word.to_owned());
         }
         match (ty, &expr.kind) {
+            // Read only as written, as a word is: a quoted "auto_per_machine", a constant
+            // holding it or an `env.get(…)` reading it is no form (§12.5).
+            (ValueType::Instances, _) => self.instances(cx, expr),
             (ValueType::Optional(inner, _), _) => self.typed(cx, inner, expr),
             (ValueType::List(item), ExprKind::List(items)) if takes_words(item) => {
                 SettingValue::List(items.iter().map(|i| self.typed(cx, item, i)).collect())
@@ -1093,6 +1100,35 @@ impl<'a> Builder<'a> {
             }
             _ => SettingValue::Value(self.fold(cx, expr)),
         }
+    }
+
+    /// `expr`, a service's `instances` value, as the form it is written in, its count folded
+    /// at load (§12.5); nothing is built where the count does not fold, which is reported.
+    fn instances(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> SettingValue {
+        let (form, count): (fn(usize) -> Instances, _) = match schema::instances_form(expr) {
+            Some(InstancesForm::AutoPerMachine) => {
+                return SettingValue::Instances(Instances::AutoPerMachine);
+            }
+            Some(InstancesForm::PerConfig(count)) => (Instances::PerConfig, count),
+            Some(InstancesForm::PerMachine(count)) => (Instances::PerMachine, count),
+            None => {
+                self.not_known(cx.file, expr.span);
+                return SettingValue::Value(poisoned());
+            }
+        };
+        // A count that does not fold is reported there.
+        let Some(value) = self.fold_value(cx, count) else {
+            return SettingValue::Value(poisoned());
+        };
+        let copies = match value {
+            Value::Int(n) => usize::try_from(n).ok(),
+            _ => None,
+        };
+        let Some(copies) = copies else {
+            self.not_known(cx.file, count.span);
+            return SettingValue::Value(poisoned());
+        };
+        SettingValue::Instances(form(copies))
     }
 
     /// `expr`'s value at load, a fault reported.

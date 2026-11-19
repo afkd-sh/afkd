@@ -90,7 +90,7 @@ pub enum Lint {
     WorkDirUnbound,
     /// A queue declared at capacity 0.
     PausedQueue,
-    /// `instances auto` where the pool cannot grow.
+    /// `instances auto_per_machine` where the pool cannot grow.
     InstancesAuto,
     /// A `monthly` day some months lack.
     MonthlyDay,

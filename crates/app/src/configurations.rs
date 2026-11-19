@@ -3,8 +3,8 @@
 //! that both declare a `builder` run two. One that does not load, or does not build beside the
 //! ones admitted before it, or would share a webhook route with one of them, is its own fault
 //! alone: it keeps its last good config, or runs nothing, and the others run as sent. A
-//! configuration on several machines runs on each only the copies of its services that the
-//! machine's share holds.
+//! configuration on several machines runs on each only the `per_config` copies of its services
+//! that the machine's share holds, and every `per_machine` copy and `auto_per_machine` pool.
 
 use std::collections::BTreeMap;
 use std::iter;
@@ -133,11 +133,12 @@ pub(crate) fn prepare(
 }
 
 /// Whether the machine's `share` holds `service`, one of a configuration's services before it
-/// is named under the configuration: copy `n` of an `instances N` service when the share holds
-/// `n`, a one-instance service when it holds the service's [`placement_hash`], and an
-/// `instances auto` pool on every machine, each growing a pool of its own.
+/// is named under the configuration: copy `n` of an `instances per_config(N)` service when the
+/// share holds `n`, a one-instance service when it holds the service's [`placement_hash`], and
+/// every copy of `per_machine(N)` and of an `auto_per_machine` pool on every machine, each
+/// growing a pool of its own.
 fn holds(share: Share, service: &Service) -> bool {
-    if service.pool.is_some() {
+    if service.per_machine {
         return true;
     }
     match instance_split(&service.name) {
@@ -571,8 +572,9 @@ kick :: service(manual) {
         assert!(state.path().join("runs/nightly-2/.work").is_dir());
     }
 
-    /// A configuration of three `builder` copies, the one-instance `triage`, an `instances auto`
-    /// `pool` and its `jobs` package's `writer`.
+    /// A configuration of three `per_config` `builder` copies, the one-instance `triage`, two
+    /// `per_machine` `twin` copies, the `per_machine(1)` `pacer`, an `auto_per_machine` `pool`
+    /// and its `jobs` package's `writer`.
     fn spread() -> BTreeMap<String, String> {
         let daemon = r#"import "afkd"; import "svc:interval"
 import "jobs"
@@ -580,22 +582,39 @@ import "jobs"
 // 分散 — builds spread over the configuration's machines
 builder :: service(interval) {
   every     1h
-  instances 3
+  instances per_config(3)
   on_run proc(run: afkd.Run) {
     $ echo "ビルド $AFKD_INSTANCE"
   }
 }
 
 triage :: service(interval) {
-  every 1h
+  every     1h
+  instances per_config(1)
   on_run proc(run: afkd.Run) {
     $ echo "トリアージ"
   }
 }
 
+twin :: service(interval) {
+  every     1h
+  instances per_machine(2)
+  on_run proc(run: afkd.Run) {
+    $ echo "双子 $AFKD_INSTANCE"
+  }
+}
+
+pacer :: service(interval) {
+  every     1h
+  instances per_machine(1)
+  on_run proc(run: afkd.Run) {
+    $ echo "ペース"
+  }
+}
+
 pool :: service(interval) {
   every     1h
-  instances auto
+  instances auto_per_machine
   on_run proc(run: afkd.Run) {
     $ true
   }
@@ -632,13 +651,23 @@ writer :: service(interval) {
             [
                 "develop/builder.0",
                 "develop/builder.2",
+                "develop/pacer",
                 "develop/pool.0",
-                "develop/triage"
+                "develop/triage",
+                "develop/twin.0",
+                "develop/twin.1"
             ]
         );
         assert_eq!(
             services(Share::new(1, 2).unwrap()),
-            ["develop/builder.1", "develop/jobs.writer", "develop/pool.0"]
+            [
+                "develop/builder.1",
+                "develop/jobs.writer",
+                "develop/pacer",
+                "develop/pool.0",
+                "develop/twin.0",
+                "develop/twin.1"
+            ]
         );
         assert_eq!(
             services(Share::WHOLE),
@@ -647,8 +676,11 @@ writer :: service(interval) {
                 "develop/builder.1",
                 "develop/builder.2",
                 "develop/jobs.writer",
+                "develop/pacer",
                 "develop/pool.0",
-                "develop/triage"
+                "develop/triage",
+                "develop/twin.0",
+                "develop/twin.1"
             ]
         );
         // A copy keeps its count whatever machine it lands on.

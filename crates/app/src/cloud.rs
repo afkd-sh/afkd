@@ -155,7 +155,7 @@ pub(crate) trait Daemon {
     /// Removes `plugin`, one installed for the organization's configurations, as `afkd uninstall
     /// <name>` does: why not, when the removal is refused.
     fn uninstall(&self, plugin: &str) -> Result<(), String>;
-    /// The services armed now, `instances auto` copies under their own names.
+    /// The services armed now, `auto_per_machine` copies under their own names.
     fn live(&self) -> HashSet<String>;
     /// Arms `service`.
     fn start(&self, service: &str);
@@ -266,7 +266,7 @@ fn lane_of(configuration: &str, queue: &str, lanes: &[String]) -> Option<String>
         .cloned()
 }
 
-/// Whether the live `name` is `service` or one of its `instances auto` copies, `service.2`.
+/// Whether the live `name` is `service` or one of its `auto_per_machine` copies, `service.2`.
 fn of_family(name: &str, service: &str) -> bool {
     name.strip_prefix(service)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
@@ -850,7 +850,7 @@ impl Machine {
     }
 
     /// The copies of `configuration`'s service `name` this machine runs, by their names here and
-    /// sorted: each one the last reload loaded or `live` holds, so an `instances auto` pool's
+    /// sorted: each one the last reload loaded or `live` holds, so an `auto_per_machine` pool's
     /// minted copies too, whose name under the configuration folds to `name` or is a copy of it,
     /// and none a reload removed that is still stopping.
     fn copies(&self, configuration: &str, name: &str, live: &HashSet<String>) -> Vec<String> {
@@ -3776,7 +3776,7 @@ mod tests {
     }
 
     /// A machine running `develop`, whose share holds `builder.0` and `builder.2` of its three
-    /// copies, its `writer`, and its `instances auto` pool's base `pool.0`, beside `ops`, which
+    /// copies, its `writer`, and its `auto_per_machine` pool's base `pool.0`, beside `ops`, which
     /// runs a `builder.0` of its own; all live, the pool with a copy it minted, `pool.3`.
     fn building_copies() -> (Machine, Recorder) {
         let services = names(&[

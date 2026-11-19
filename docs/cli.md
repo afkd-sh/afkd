@@ -375,7 +375,7 @@ by hand, and `unknown-model` reads each agent of the loaded config.
 | `scratch-dir-bound` | No sandbox lists the run's scratch dir, which every sandbox binds. |
 | `work-dir-unbound` | A sandboxed service's `work_dir` is under a path its sandbox binds. |
 | `paused-queue` | No queue is declared at capacity 0, which pauses it. |
-| `instances-auto` | `instances auto` is on a service that claims work, on a lane that admits more than one run. |
+| `instances-auto` | `instances auto_per_machine` is on a service that claims work, on a lane that admits more than one run. |
 | `monthly-day` | No `monthly` day is one some months lack: a day past 28 or a fifth weekday. |
 | `short-webhook-secret` | Every webhook `secret` is at least 32 characters long. |
 | `password-nil` | No `daemon` block binds its TCP endpoint unauthenticated with `password nil`. |
@@ -513,7 +513,7 @@ afkd trace lunchbox.develop/260905-101831-card-DW0mkCWQ-1
 Bare, it lists every service that has runs. Given a service it narrows to that one,
 named by its identity, `lunchbox.develop` — the one spelling the config, the
 dashboard, the `SERVICE` column and the run directory all use. It is also the only
-way to name a copy from an `instances auto` pool, which no config lists.
+way to name a copy from an `auto_per_machine` pool, which no config lists.
 
 Each service lists its newest **20** runs. A run directory that recorded no run —
 a service that armed and never ran, or the lifecycle pass a reload of a sandboxed
@@ -1602,19 +1602,56 @@ configuration again.
 
 **Several machines in one configuration.** The machines of one configuration share its services
 out rather than each run them all. The server sends each machine its place among them, counted
-from the first put in, and the machine runs only its share. Copy `n` of a service with `instances
-N` runs on place `n` mod the count of machines, so of two machines, the first runs `builder.0` and
-`builder.2` of an `instances 3` builder, and the second `builder.1`. A service of one instance runs
-on one place, picked by its name as the configuration writes it: the first 8 bytes of the name's
-SHA-256, read as a number, mod the count of machines, so every machine agrees without asking the
-others. An `instances auto` pool runs on every machine, each growing its own. A service of which
-the machine holds no copy is not loaded there and is not in its `afkd status`, while the queues,
-agents and sandboxes it names still are. A configuration of one machine runs everything on it.
-The places follow who is in the configuration, not who is online: an offline machine's share
-does not move to another, and its copies wait for it. A machine put in or taken out changes the
-share of every machine in that configuration, and each reloads that configuration alone: a copy
-that leaves its share lets its run finish and then goes, a copy that joins it starts, and the
-copies that stay run on without a restart.
+from the first put in, and the machine runs only its share. A service's `instances` says whether
+its count is for the whole configuration or for each machine
+([configuration.md](configuration.md#instances)). Copy `n` of a service with
+`instances per_config(N)` runs on place `n` mod the count of machines, so of two machines, the
+first runs `builder.0` and `builder.2` of a `per_config(3)` builder, and the second `builder.1`. A
+service of one instance, `per_config(1)` or no `instances` at all, runs on one place, picked by its
+name as the configuration writes it: the first 8 bytes of the name's SHA-256, read as a number,
+mod the count of machines, so every machine agrees without asking the others. A `per_machine(N)`
+service runs its N copies on every machine, and an `auto_per_machine` pool runs on every machine,
+each growing its own. A service of which the machine holds no copy is not loaded there and is not
+in its `afkd status`, while the queues, agents and sandboxes it names still are. A configuration
+of one machine runs everything on it. The places follow who is in the configuration, not who is
+online: an offline machine's share does not move to another, and its copies wait for it. A
+machine put in or taken out changes the share of every machine in that configuration, and each
+reloads that configuration alone: a copy that leaves its share lets its run finish and then goes,
+a copy that joins it starts, and the copies that stay run on without a restart.
+
+A `pacer` that every machine runs, each on its own load:
+
+```conf
+import "afkd"
+import "svc:interval"
+
+pacer :: service(interval) {
+  every     5m
+  instances per_machine(1)
+
+  on_run proc(run) {
+    $ uptime >> pacer.log
+  }
+}
+```
+
+A `build` that runs on one machine you name: every machine loads it stopped, and it starts only
+where you start it, with `afkd start develop/build` on that machine, or
+`afkd @orion start develop/build` from another.
+
+```conf
+import "afkd"
+import "svc:manual"
+
+build :: service(manual) {
+  instances per_machine(1)
+  autostart false
+
+  on_run proc(run) {
+    $ make release
+  }
+}
+```
 
 **An organization not paid for.** Each organization on app.afkd.sh is paid for on its own, and
 while one is not, the server sends its machines no configuration and says why. A machine does
@@ -1885,8 +1922,9 @@ dim.
 page reads `Queued for 2m (waiting on <lane>)`, and the `b` lens keeps it, since its run is
 in flight. The block's wait and its place show in the run view's tree as `⏳` and `🚦`.
 
-A service that runs as copies (`instances 3`, or an `instances auto` pool) is **one row**,
-named by its base and followed by its live copy count: `develop ×3`, never `develop.0`.
+A service that runs as copies (`instances per_config(3)`, or an `auto_per_machine` pool) is
+**one row**, named by its base and followed by its live copy count: `develop ×3`, never
+`develop.0`.
 The row wears its copies' most urgent state — `Crashed`, then `Busy`, `Queued`,
 `Checking`, `Starting`, `Stopping`, `Idle`, `Stopped` — so a crash is never hidden behind
 a busy copy, and its `State` cell reads as one service's would: that state and the

@@ -2234,9 +2234,26 @@ impl<'p> Resolver<'p, '_> {
             // scratch dir.
             let paths = def == Some(DefKind::Sandbox)
                 && matches!(setting.key.name.as_str(), "read_write" | "read_only");
+            // A service's `instances` form, `per_config(3)`, whose word is the schema's as a
+            // bare word is (§12.5): only its count is a value.
+            let form = def == Some(DefKind::Service)
+                && setting.key.name == "instances"
+                && matches!(
+                    &setting.value,
+                    SettingValue::Expr(Expr {
+                        kind: ExprKind::Call { callee, .. },
+                        ..
+                    }) if matches!(callee.kind, ExprKind::Name(_))
+                );
             match &setting.value {
                 SettingValue::Expr(value) => match &value.kind {
                     ExprKind::Name(_) => self.walk_expr(w, value, SETTING),
+                    ExprKind::Call { callee, args } if form => {
+                        self.walk_expr(w, callee, SETTING);
+                        for arg in args {
+                            self.walk_expr(w, &arg.value, VALUE);
+                        }
+                    }
                     ExprKind::List(items) => {
                         for item in items {
                             if paths && listed_scratch(item) && w.local("run").is_none() {
@@ -2306,6 +2323,15 @@ impl<'p> Resolver<'p, '_> {
             // Every name in the value is resolved, so its calls run now.
             if at_load {
                 match &setting.value {
+                    // A form's word names no proc, so a proc of its name never runs here.
+                    SettingValue::Expr(Expr {
+                        kind: ExprKind::Call { args, .. },
+                        ..
+                    }) if form => {
+                        for arg in args {
+                            self.load_calls_in(w.file, site, &arg.value);
+                        }
+                    }
                     SettingValue::Expr(value) => self.load_calls_in(w.file, site, value),
                     SettingValue::Jitter { lo, hi, .. } => {
                         self.load_calls_in(w.file, site, lo);

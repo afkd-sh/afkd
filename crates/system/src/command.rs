@@ -1254,13 +1254,14 @@ mod tests {
                 format!("{}\n0\n", sub.display()),
                 &[],
             ),
-            // A dir the shell cannot enter fails the call before the command runs.
+            // A dir the shell cannot enter fails the call before the command runs. The
+            // stderr names it, though bash outside a UTF-8 locale escapes its `✗`.
             (
                 in_dir(&dir.path().join("gone ✗"), sh("echo ran")),
                 &[],
                 None,
                 String::new(),
-                &["gone ✗"],
+                &["gone "],
             ),
             (
                 argv(&adversarial),

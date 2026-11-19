@@ -364,8 +364,8 @@ pub const CORPUS_SEGMENT: &str = "lunchbox.develop";
 /// second run dir beside the first.
 pub const CORPUS_SHOUTED: &str = "LUNCHBOX.DEVELOP";
 
-/// The corpus fixture's `instances auto` pool copy: a real service no config lists, so its
-/// segment is the *only* name anything can give it.
+/// The corpus fixture's `instances auto_per_machine` pool copy: a real service no config lists,
+/// so its segment is the *only* name anything can give it.
 pub const CORPUS_POOL_COPY: &str = "afkd.discuss.1";
 
 /// A closed run root — one work node, so `records_a_run` says *run*. The label is
@@ -446,8 +446,8 @@ pub fn write_corpus_run(
 ///   both stamped **newer** than every run it holds, so a reader that capped before filtering
 ///   would list the service as empty;
 /// - a flat single-run service, so the grouping has a second group to order against;
-/// - an `instances auto` **pool copy** (`afkd.discuss.1`), a service no config lists and only
-///   its segment can name;
+/// - an `instances auto_per_machine` **pool copy** (`afkd.discuss.1`), a service no config
+///   lists and only its segment can name;
 /// - a `Skipped` root (a false guard, which the daemon reported as a successful run).
 ///
 /// Returns the home; the corpus is at `home/runs`.

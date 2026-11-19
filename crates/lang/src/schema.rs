@@ -35,6 +35,10 @@ pub mod wire;
 pub const MAX_DESCRIPTION_LEN: usize = 200;
 /// A webhook `secret` shorter than this warns (§13.6).
 pub const MIN_SECRET_LEN: usize = 32;
+/// The words a service's `instances` takes (§12.5), `per_config(N)`, `per_machine(N)` and
+/// `auto_per_machine`: the one list every reader of a form, and every message naming one,
+/// takes them from.
+pub const INSTANCES_FORMS: [&str; 3] = ["per_config", "per_machine", "auto_per_machine"];
 
 /// The keys one settings body may hold.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -149,8 +153,7 @@ pub enum ValueType {
     /// One of these words of afkd's or a plugin's, which no type names (§5.2): bare in a
     /// setting, `keep_runs always`, or as code writes it, `keep_runs .always`.
     Enum(Vec<String>),
-    /// A value of the type, or one of these words, bare or `.word`: `instances auto`, a
-    /// monthly day token.
+    /// A value of the type, or one of these words, bare or `.word`: a monthly day token.
     Or(Box<Self>, Vec<String>),
     /// A `list` of the type: a list literal, a bare comma list, a lone item, or a value
     /// that already is a list (§4.3).
@@ -164,6 +167,10 @@ pub enum ValueType {
     Sandbox,
     /// A queue's name.
     Queue,
+    /// A service's `instances` (§12.5): one of the [`INSTANCES_FORMS`], `per_config(N)`,
+    /// `per_machine(N)` with a count known at load, or `auto_per_machine`, each bare or as
+    /// code writes it, `.per_config(N)`.
+    Instances,
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
     /// A value of a user schema's field (§5.11), of its written type: a constant, a
@@ -231,7 +238,7 @@ impl ValueType {
                 install: of.install.clone(),
                 name: of.name.clone(),
             },
-            Self::Enum(_) | Self::Slot(_) => return None,
+            Self::Enum(_) | Self::Instances | Self::Slot(_) => return None,
         })
     }
 
@@ -974,17 +981,7 @@ pub fn service_reserved() -> Schema {
         Key::new("keep_runs", ValueType::words(&["always", "on_fail"]))
             .default(str_value("on_fail")),
         Key::new("stop_on_fail", ValueType::Bool).default(Value::Bool(false)),
-        Key::new(
-            "instances",
-            ValueType::Or(
-                Box::new(ValueType::Int {
-                    min: 1,
-                    max: MAX_INSTANCES as i64,
-                }),
-                vec!["auto".into()],
-            ),
-        )
-        .default(Value::Int(1)),
+        Key::new("instances", ValueType::Instances),
         Key::new("description", ValueType::string()),
     ])
 }
@@ -1392,8 +1389,85 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             check_value(cx, key, callee, &key.ty, &key.name);
             cx.place(callee, args, *span);
         }
+        (ValueType::Instances, SettingValue::Expr(expr)) => instances(cx, key, expr),
         (ty, SettingValue::Expr(expr)) => check_value(cx, key, expr, ty, &key.name),
     }
+}
+
+/// A service's `instances` value (§12.5): one of the [`INSTANCES_FORMS`], each count an int
+/// of 1 to [`MAX_INSTANCES`].
+fn instances<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
+    let [per_config, per_machine, auto] = INSTANCES_FORMS;
+    if quoted_word(cx, expr, &[auto.to_owned()]) {
+        return;
+    }
+    let (form, count) = match instances_form(expr) {
+        Some(InstancesForm::AutoPerMachine) => return,
+        Some(InstancesForm::PerConfig(count)) => (per_config, count),
+        Some(InstancesForm::PerMachine(count)) => (per_machine, count),
+        None => {
+            not_instances(cx, expr);
+            return;
+        }
+    };
+    let found = cx.ty(count, Some(&Type::Int));
+    if !found.fits(&Type::Int) {
+        cx.mismatch(count, key, &Type::Int, &found);
+        return;
+    }
+    // A count that does not read, such as one past the load's read bound, is reported there.
+    match cx.value(count) {
+        Some(Value::Int(n)) if !(1..=MAX_INSTANCES as i64).contains(&n) => {
+            cx.push(Diagnostic::error(
+                count.span,
+                format!("{form} takes 1 to {MAX_INSTANCES} copies, not {n}"),
+            ));
+        }
+        _ => {}
+    }
+}
+
+/// An `instances` value that [`instances_form`] does not read: a form of a count written
+/// with other arguments than its one count, or a value written in none of the forms.
+fn not_instances<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
+    let [per_config, per_machine, _] = INSTANCES_FORMS;
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        if written_word(expr).is_none() {
+            cx.ty(expr, None);
+        }
+        not_a_form(cx, expr);
+        return;
+    };
+    for arg in args {
+        cx.ty(&arg.value, None);
+    }
+    match written_word(callee) {
+        Some(form) if form == per_config || form == per_machine => {
+            cx.push(Diagnostic::error(
+                expr.span,
+                format!("{form} takes one int, the count of copies"),
+            ));
+        }
+        _ => not_a_form(cx, expr),
+    }
+}
+
+/// An `instances` value written in none of the [`INSTANCES_FORMS`]; a lone count is pointed at
+/// the two forms that take one.
+fn not_a_form<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
+    let [per_config, per_machine, auto] = INSTANCES_FORMS;
+    let diag = Diagnostic::error(
+        expr.span,
+        format!("instances takes {per_config}(N), {per_machine}(N) or {auto}"),
+    );
+    cx.push(if matches!(expr.kind, ExprKind::Int(_)) {
+        diag.hint(format!(
+            "write {per_config}(N) to share N copies over the machines, or {per_machine}(N) \
+             for N on each"
+        ))
+    } else {
+        diag
+    });
 }
 
 /// `lo~hi` of setting `key`: two durations, `lo < hi` (§2.6).
@@ -1908,6 +1982,41 @@ pub(crate) fn written_word(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// The form a service's `instances` value is written in (§12.5), with the count it is
+/// written with.
+pub(crate) enum InstancesForm<'e> {
+    /// `per_config(count)`.
+    PerConfig(&'e Expr),
+    /// `per_machine(count)`.
+    PerMachine(&'e Expr),
+    /// `auto_per_machine`.
+    AutoPerMachine,
+}
+
+/// The form `expr`, an `instances` value, is written in: one of the [`INSTANCES_FORMS`], bare
+/// or as code writes it, `.auto_per_machine` and `.per_config(3)`, a count's form called with
+/// one positional argument. Any other value is `None`.
+pub(crate) fn instances_form(expr: &Expr) -> Option<InstancesForm<'_>> {
+    let [per_config, per_machine, auto] = INSTANCES_FORMS;
+    if written_word(expr) == Some(auto) {
+        return Some(InstancesForm::AutoPerMachine);
+    }
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    let [ast::Arg {
+        name: None, value, ..
+    }] = args.as_slice()
+    else {
+        return None;
+    };
+    match written_word(callee)? {
+        word if word == per_config => Some(InstancesForm::PerConfig(value)),
+        word if word == per_machine => Some(InstancesForm::PerMachine(value)),
+        _ => None,
+    }
+}
+
 /// The word `expr` is, a setting's value or an item of one, where a key or item of type
 /// `ty` takes words (§5.2, §17.1): one of them, bare or `.word`. Any other value, a
 /// constant's name included, is `None`.
@@ -2108,6 +2217,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Map(..) => "{ … }".into(),
         ValueType::Sandbox => "<sandbox>".into(),
         ValueType::Queue => "<queue>".into(),
+        ValueType::Instances => format!("{}(1)", INSTANCES_FORMS[0]),
         ValueType::Slot(sig) => format!("{} {{ … }}", sig.value()),
         ValueType::Typed(ty) => match ty.non_nil() {
             Type::Int => "1".into(),

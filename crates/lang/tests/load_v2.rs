@@ -423,7 +423,7 @@ fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
 
 /// A file with `main` and services: `tick` before `main`, a three-copy `pool` after it,
 /// and daemon calls in both kinds of code.
-const MIXED: &str = "import \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances 3\n  description \"工作 — a pool of three, each its own copy\"\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n";
+const MIXED: &str = "import \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances per_config(3)\n  description \"工作 — a pool of three, each its own copy\"\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n";
 
 /// The service names a config lowered.
 fn service_names(outcome: &LoadOutcome) -> Vec<String> {

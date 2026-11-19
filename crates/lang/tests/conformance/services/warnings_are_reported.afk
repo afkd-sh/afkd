@@ -24,7 +24,7 @@ long_hook :: service(webhook) {
 
 pool :: service(interval) {
   every     5m
-  instances auto // warning: instances auto behind service(interval) adds runs, not capacity // note: an auto pool grows with claimed work, and service(interval) claims nothing
+  instances auto_per_machine // warning: instances auto_per_machine behind service(interval) adds runs, not capacity // note: an auto_per_machine pool grows with claimed work, and service(interval) claims nothing
   on_run proc(run: afkd.Run) {
     $ make
   }
@@ -33,7 +33,7 @@ pool :: service(interval) {
 narrow :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     single
-  instances auto // warning: instances auto on a lane of capacity 1 never grows // note: queue "single" (daemon.afk:8) admits one run at a time // hint: give the lane more capacity, or drop instances auto
+  instances auto_per_machine // warning: instances auto_per_machine on a lane of capacity 1 never grows // note: queue "single" (daemon.afk:8) admits one run at a time // hint: give the lane more capacity, or drop instances auto_per_machine
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
@@ -42,7 +42,7 @@ narrow :: service(kanban) {
 held :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     paused
-  instances auto
+  instances auto_per_machine
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }
@@ -51,7 +51,7 @@ held :: service(kanban) {
 roomy :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     wide
-  instances auto
+  instances auto_per_machine
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make
   }

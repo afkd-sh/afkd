@@ -2753,10 +2753,27 @@ daemon.afk:3:13: error: always is a bare word here
             ^^^^^^^^
   hint: write always, without quotes
 == settings/quoted_word_of_a_value ==
-daemon.afk:3:13: error: auto is a bare word here
-  instances "auto"
-            ^^^^^^
-  hint: write auto, without quotes
+daemon.afk:3:13: error: auto_per_machine is a bare word here
+  instances "auto_per_machine"
+            ^^^^^^^^^^^^^^^^^^
+  hint: write auto_per_machine, without quotes
+== settings/instances_count_out_of_range ==
+daemon.afk:3:25: error: per_machine takes 1 to 10 copies, not 0
+  instances per_machine(0)
+                        ^
+== settings/instances_count_arguments ==
+daemon.afk:3:13: error: per_config takes one int, the count of copies
+  instances per_config(3, 4)
+            ^^^^^^^^^^^^^^^^
+== settings/instances_unknown_form ==
+daemon.afk:3:13: error: instances takes per_config(N), per_machine(N) or auto_per_machine
+  instances per_host(2)
+            ^^^^^^^^^^^
+== settings/instances_lone_count ==
+daemon.afk:3:13: error: instances takes per_config(N), per_machine(N) or auto_per_machine
+  instances 3
+            ^
+  hint: write per_config(N) to share N copies over the machines, or per_machine(N) for N on each
 == settings/env_name ==
 daemon.afk:4:5: error: "GH-TOKEN" is not an environment variable name
     "GH-TOKEN": "ghp_日本",
@@ -3054,16 +3071,16 @@ daemon.afk:3:10: warning: webhook secret is shorter than 32 characters
          ^^^^^^
   note: the secret is the only credential the trigger has
 == warn/auto_instances_without_claims ==
-daemon.afk:3:13: warning: instances auto behind service(manual) adds runs, not capacity
-  instances auto
-            ^^^^
-  note: an auto pool grows with claimed work, and service(manual) claims nothing
+daemon.afk:3:13: warning: instances auto_per_machine behind service(manual) adds runs, not capacity
+  instances auto_per_machine
+            ^^^^^^^^^^^^^^^^
+  note: an auto_per_machine pool grows with claimed work, and service(manual) claims nothing
 == warn/auto_instances_on_a_lane_of_capacity_one ==
-daemon.afk:11:13: warning: instances auto on a lane of capacity 1 never grows
-  instances auto
-            ^^^^
+daemon.afk:11:13: warning: instances auto_per_machine on a lane of capacity 1 never grows
+  instances auto_per_machine
+            ^^^^^^^^^^^^^^^^
   note: queue "lane" (daemon.afk:3) admits one run at a time
-  hint: give the lane more capacity, or drop instances auto
+  hint: give the lane more capacity, or drop instances auto_per_machine
 == warn/monthly_day ==
 daemon.afk:3:7: warning: day 31 never runs in a month shorter than 31 days
   day 31

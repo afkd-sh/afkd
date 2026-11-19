@@ -33,7 +33,7 @@ over :: proc() -> int {
 
 tick :: service(interval) {
   every     1h
-  instances ONE
+  instances per_config(ONE)
 
   on_run proc(run: afkd.Run) {
     $ echo hi

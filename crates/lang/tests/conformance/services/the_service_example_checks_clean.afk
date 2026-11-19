@@ -25,7 +25,7 @@ nightly :: service(daily) {
   autostart    false
   keep_runs    on_fail
   stop_on_fail true
-  instances    1
+  instances    per_config(1)
   description  "the nightly ship — 夜間 ✓"
   env {
     LOG_LEVEL:      "info",

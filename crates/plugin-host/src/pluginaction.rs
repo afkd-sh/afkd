@@ -644,6 +644,7 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<Value> {
         SettingValue::Jitter(..)
         | SettingValue::Ref(_)
         | SettingValue::Place(..)
+        | SettingValue::Instances(_)
         | SettingValue::Code(_) => return None,
     })
 }

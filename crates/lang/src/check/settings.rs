@@ -29,7 +29,7 @@ use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
     self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, MapKeys, Schema,
-    Schemas, SettingsCx, SlotParam, SlotSig, Timing, UnknownSetting, ValueType,
+    Schemas, SettingsCx, SlotParam, SlotSig, Timing, UnknownSetting, ValueType, INSTANCES_FORMS,
     MAX_DESCRIPTION_LEN, MIN_SECRET_LEN,
 };
 use crate::settings::{SettingsEntry, SettingsTree};
@@ -661,6 +661,14 @@ fn strings_written(value: &SettingValue) -> bool {
 /// Whether `expr` is word `word` as a setting writes it, bare or `.word` (§5.2).
 fn is_word(expr: &Expr, word: &str) -> bool {
     schema::written_word(expr) == Some(word)
+}
+
+/// Whether `expr`, an `instances` value, is the pool, `auto_per_machine` (§12.5).
+fn is_pool(expr: &Expr) -> bool {
+    matches!(
+        schema::instances_form(expr),
+        Some(schema::InstancesForm::AutoPerMachine)
+    )
 }
 
 /// Whether `expr` is the enum member `.member` (§5.2), parentheses stripped.
@@ -1616,7 +1624,7 @@ impl<'a> Checker<'a> {
                 self.description(sc, description.span, &text);
             }
         }
-        if let Some(instances) = expr_of(&set, "instances").filter(|e| is_word(e, "auto")) {
+        if let Some(instances) = expr_of(&set, "instances").filter(|e| is_pool(e)) {
             self.auto_instances(
                 sc,
                 instances,
@@ -1725,7 +1733,8 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
-    /// §12.5, §18.3: `instances auto` grows with claimed work, one copy per free slot.
+    /// §12.5, §18.3: `instances auto_per_machine` grows with claimed work, one copy per free
+    /// slot.
     fn auto_instances(
         &mut self,
         sc: &Scope<'a>,
@@ -1734,16 +1743,17 @@ impl<'a> Checker<'a> {
         claims: bool,
         queue: Option<&'a Expr>,
     ) {
+        let auto = INSTANCES_FORMS[2];
         if !claims {
             self.push(
                 sc.file,
                 Diagnostic::warning(
                     Lint::InstancesAuto,
                     instances.span,
-                    format!("instances auto behind service({kind}) adds runs, not capacity"),
+                    format!("instances {auto} behind service({kind}) adds runs, not capacity"),
                 )
                 .note(format!(
-                    "an auto pool grows with claimed work, and service({kind}) claims nothing"
+                    "an {auto} pool grows with claimed work, and service({kind}) claims nothing"
                 )),
             );
             return;
@@ -1763,10 +1773,12 @@ impl<'a> Checker<'a> {
                 Diagnostic::warning(
                     Lint::InstancesAuto,
                     instances.span,
-                    "instances auto on a lane of capacity 1 never grows",
+                    format!("instances {auto} on a lane of capacity 1 never grows"),
                 )
                 .note(note)
-                .hint("give the lane more capacity, or drop instances auto"),
+                .hint(format!(
+                    "give the lane more capacity, or drop instances {auto}"
+                )),
             );
         }
     }

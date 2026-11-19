@@ -303,15 +303,16 @@ const MIN_CONF_SNIPPETS: usize = 15;
 /// [`seed_v2_plugins`]' plugins installed.
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
-    ("docs/configuration.md", CONFIGURATION_MD, 27),
+    ("docs/configuration.md", CONFIGURATION_MD, 29),
     // The front door keeps exactly two: the config example a stranger reads first, and the
     // `welcome` service the first run seeds. The worked examples belong to
     // `docs/configuration.md` and `examples/gallery/`, which is where the README sends a
     // reader who wants more than a shape.
     ("README.md", README, 2),
     ("docs/concepts.md", CONCEPTS_MD, 4),
-    // The companion's settings file, where the page explains how a companion is armed.
-    ("docs/cli.md", CLI_MD, 1),
+    // The companion's settings file, where the page explains how a companion is armed, and
+    // the `per_machine(1)` pacer and build of several machines in one configuration.
+    ("docs/cli.md", CLI_MD, 3),
     // A floor of 0: the page carries no `conf` fence today, and any it grows is validated.
     ("docs/getting-started.md", GETTING_STARTED_MD, 0),
     // Likewise: none today, any it grows is validated.
@@ -513,7 +514,8 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
 
 /// The words a manual may name without an allowlist entry, and need not: every bare enum
 /// word the live schemas accept as a value (`effort high`, `network []`, a monthly `day`
-/// token — sixty-odd of those in prose would be noise, not a reference), the fields every
+/// token — sixty-odd of those in prose would be noise, not a reference), the forms
+/// `instances` takes (`per_config`, `per_machine`, `auto_per_machine`), the fields every
 /// handle carries, the parameters the compiled-in kinds pass their slots (`run`,
 /// `changes`, `request`, `outcome`), the std collections (`std`, `svc`, `ai`), and the case
 /// everything but a type or a constant is written in. All read live, so a renamed word
@@ -528,6 +530,9 @@ fn language_words() -> BTreeSet<String> {
                 walk(base, into);
             }
             ValueType::List(item) | ValueType::Map(item, _) => walk(item, into),
+            ValueType::Instances => {
+                into.extend(schema::INSTANCES_FORMS.iter().map(ToString::to_string));
+            }
             _ => {}
         }
     }

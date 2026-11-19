@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn an_instance_copys_name_cuts_a_real_branch() {
-        // The branch side (lang-v2 §3.6/§12.5): an `instances N` copy's
+        // The branch side (lang-v2 §3.6/§12.5): an `instances per_config(N)` copy's
         // name becomes the worktree namespace (`afkd-app`'s `with_worktree_namespace`), and
         // `name_segment` folds it to the `pkg.name` segment — so `develop` × 3 in package
         // `selfdev` cuts `afkd/run/selfdev.develop.1/<token>` for copy 1. Real repo, real
@@ -776,7 +776,7 @@ mod tests {
 
 develop :: service(interval) {
   every     1h
-  instances 3
+  instances per_config(3)
 
   on_run proc(run: afkd.Run) {
     $ true
@@ -785,7 +785,7 @@ develop :: service(interval) {
 
 bosse :: service(interval) {
   every     1h
-  instances 10
+  instances per_config(10)
 
   on_run proc(run: afkd.Run) {
     $ true

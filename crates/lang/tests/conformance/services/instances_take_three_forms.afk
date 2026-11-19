@@ -1,0 +1,86 @@
+// case: fail
+// spec: 12.5
+// `instances` takes three forms, each bare or as code writes it: `per_config(N)` shares N
+// copies over the configuration's machines, `per_machine(N)` runs N on every machine, and
+// `auto_per_machine` grows a pool on each. A count is an int of 1 to 10 known at load; any
+// other value is an error.
+import "afkd"; import "svc:manual"
+
+N :: 2
+
+shared :: service(manual) {
+  instances per_config(3)
+  on_run proc(run: afkd.Run) {
+    $ echo "共有 $AFKD_INSTANCE of $AFKD_INSTANCE_COUNT"
+  }
+}
+
+dotted :: service(manual) {
+  instances .per_config(2)
+  on_run proc(run: afkd.Run) {
+    $ echo "点 $AFKD_INSTANCE"
+  }
+}
+
+pacer :: service(manual) {
+  instances per_machine(1)
+  on_run proc(run: afkd.Run) {
+    $ echo "歩調"
+  }
+}
+
+twin :: service(manual) {
+  instances per_machine(N)
+  on_run proc(run: afkd.Run) {
+    $ echo "双子 $AFKD_INSTANCE"
+  }
+}
+
+pool :: service(manual) {
+  instances auto_per_machine // warning: instances auto_per_machine behind service(manual) adds runs, not capacity // note: an auto_per_machine pool grows with claimed work, and service(manual) claims nothing
+  on_run proc(run: afkd.Run) {
+    $ echo "池 $AFKD_INSTANCE"
+  }
+}
+
+dotted_pool :: service(manual) {
+  instances .auto_per_machine // warning: instances auto_per_machine behind service(manual) adds runs, not capacity // note: an auto_per_machine pool grows with claimed work, and service(manual) claims nothing
+  on_run proc(run: afkd.Run) {
+    $ echo "池 $AFKD_INSTANCE"
+  }
+}
+
+none :: service(manual) {
+  instances per_machine(0) // error: per_machine takes 1 to 10 copies, not 0
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+many :: service(manual) {
+  instances per_machine(11) // error: per_machine takes 1 to 10 copies, not 11
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+unknown :: service(manual) {
+  instances per_host(2) // error: instances takes per_config(N), per_machine(N) or auto_per_machine
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+counted :: service(manual) {
+  instances 3 // error: instances takes per_config(N), per_machine(N) or auto_per_machine // hint: write per_config(N) to share N copies over the machines, or per_machine(N) for N on each
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+quoted :: service(manual) {
+  instances "auto_per_machine" // error: auto_per_machine is a bare word here // hint: write auto_per_machine, without quotes
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}

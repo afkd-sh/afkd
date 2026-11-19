@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"
 
 develop :: service(manual) {
-  instances 3
+  instances per_config(3)
   on_run proc(run: afkd.Run) {
     $ echo "開発 $AFKD_INSTANCE of $AFKD_INSTANCE_COUNT"
   }

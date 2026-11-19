@@ -193,8 +193,8 @@ struct Entry {
     /// The run in flight, its start and its issue, while there is one: what a wait inside it
     /// comes back to.
     run: Option<(u64, Option<Issue>)>,
-    /// Whether the service is armed: one the last reload did not load, an `instances auto` copy,
-    /// is listed only while it is.
+    /// Whether the service is armed: one the last reload did not load, an `auto_per_machine`
+    /// copy, is listed only while it is.
     armed: bool,
     /// How many runs in a row ended failed: one more at each failed end, back to 0 when a run
     /// ends ok or the service is armed.
@@ -1358,7 +1358,7 @@ mod tests {
         reporter.step_entered("develop/triage", "claim");
         assert_eq!(taken(&feed), Vec::<Json>::new());
 
-        // An `instances auto` copy armed is listed until it stops.
+        // An `auto_per_machine` copy armed is listed until it stops.
         reporter.service_armed("develop/bosse.1");
         assert_eq!(
             taken(&feed)[0]["instances"]["develop"]["bosse.1"],
@@ -1842,7 +1842,7 @@ mod tests {
         reporter.check_finished("develop/triage");
         agree("the poll's end");
 
-        // An `instances auto` copy armed is an instance of both, until it crashes: the line
+        // An `auto_per_machine` copy armed is an instance of both, until it crashes: the line
         // leaves the lines at the crash, the row stays `crashed` until the pool drops it.
         headless.seed_status("develop/bosse.1");
         reporter.service_armed("develop/bosse.1");

@@ -93,8 +93,10 @@ impl StripSpans for Service {
             // Cosmetic, not identity, so zeroed: a re-wording is never stale, and the reload's
             // wire-metadata diff carries the new sentence to the card.
             description,
-            // Not a span: `instances 3 → auto` changes when copies exist.
+            // Not a span: `per_config(3) → auto_per_machine` changes when copies exist.
             pool: _,
+            // Not a span: flipping it changes which machines of a configuration hold the copy.
+            per_machine: _,
         } = self;
         *line = 0;
         *file = PathBuf::new();
@@ -218,7 +220,7 @@ svc :: service(interval) {
   work_dir  "/repo"
   sandbox   strict
   queue     heavy(priority=.high)
-  instances 3
+  instances per_config(3)
   env       { TOKEN: "t", LOG: "1" }
 
   on_start proc() {

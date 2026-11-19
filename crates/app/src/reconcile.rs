@@ -501,7 +501,13 @@ mod tests {
         // definition; `1→2` is the one count change that renames (lang-v2 §12.5). ADR-0043:
         // `autostart` is initial-state-only, so flipping it on a running service is a
         // `changed` replace that is not stale and issues no stop.
-        let count = |n: usize| program(&[service("bosse", &format!("  instances {n}\n"), "x")]);
+        let count = |n: usize| {
+            program(&[service(
+                "bosse",
+                &format!("  instances per_config({n})\n"),
+                "x",
+            )])
+        };
         let autostart = |on: bool| program(&[service("web", &format!("  autostart {on}\n"), "x")]);
         let copies = |range: std::ops::Range<usize>| -> Vec<String> {
             range.map(|k| format!("bosse.{k}")).collect()
@@ -623,7 +629,7 @@ mod tests {
                 ]),
             ),
             (
-                "instances 4 → 6",
+                "instances per_config(4) → per_config(6)",
                 count(4),
                 count(6),
                 &[],
@@ -634,7 +640,7 @@ mod tests {
                 ]),
             ),
             (
-                "instances 6 → 3",
+                "instances per_config(6) → per_config(3)",
                 count(6),
                 count(3),
                 &[],
@@ -645,7 +651,7 @@ mod tests {
                 ]),
             ),
             (
-                "instances 1 → 2",
+                "instances per_config(1) → per_config(2)",
                 count(1),
                 count(2),
                 &[],
@@ -678,11 +684,11 @@ mod tests {
         // the reload needs no running-set subtraction: there is nothing to subtract.
         //
         // The companion fact, in the same test, is what makes that non-vacuous: put the
-        // same name **in** the new config (the `auto → instances 2` edit) and it does land
-        // — as `adopted` + `changed` + `stale`, restaged and marked 🕸️, never as `added`.
-        // A subtraction would convert that honest verdict into a bogus `added`, which then
-        // narrates "added service `bosse.1` (parked; start to arm)" about a running one.
-        let auto = service("bosse", "  instances auto\n", "x");
+        // same name **in** the new config (the `auto_per_machine → per_config(2)` edit) and it
+        // does land — as `adopted` + `changed` + `stale`, restaged and marked 🕸️, never as
+        // `added`. A subtraction would convert that honest verdict into a bogus `added`, which
+        // then narrates "added service `bosse.1` (parked; start to arm)" about a running one.
+        let auto = service("bosse", "  instances auto_per_machine\n", "x");
         let old = cor(&program(std::slice::from_ref(&auto)));
         let live = running(&["bosse.0", "bosse.1"]);
 
@@ -705,7 +711,11 @@ mod tests {
 
         // The companion: the same running name, now configured.
         let fixed = cor(&program(&[auto]));
-        let two = load_src(&program(&[service("bosse", "  instances 2\n", "x")]));
+        let two = load_src(&program(&[service(
+            "bosse",
+            "  instances per_config(2)\n",
+            "x",
+        )]));
         let r = reconcile(&fixed, &two, &live);
         assert!(r.adopted.contains(&"bosse.1".to_owned()), "{:?}", r.adopted);
         assert!(r.stale.contains(&"bosse.1".to_owned()), "{:?}", r.stale);

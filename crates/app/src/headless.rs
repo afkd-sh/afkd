@@ -3112,7 +3112,7 @@ mod tests {
     }
 
     /// A pool controller for a reload call site, over an empty config: with no
-    /// `instances auto` service it holds no pool, so `live_order` is plain config order
+    /// `auto_per_machine` service it holds no pool, so `live_order` is plain config order
     /// and the hand-off is inert — exactly the shape every pre-existing reload test wants.
     fn test_autoscale(
         reporter: &Arc<HeadlessReporter>,
@@ -4121,7 +4121,7 @@ mod tests {
         drop(host);
     }
 
-    /// A reload over a **live `instances auto` pool**, through the real `headless_reload`
+    /// A reload over a **live `auto_per_machine` pool**, through the real `headless_reload`
     /// with a real `SocketHost` attached, returning the order the broadcast left in the
     /// host's seed registry — the very list a late attach snapshots, and the same one the
     /// `Meta::Reloaded` frame carries to every attached client.
@@ -4214,7 +4214,7 @@ mod tests {
         host.registry_order()
     }
 
-    /// The config a live pool reloads from and onto: an `instances auto` base with an
+    /// The config a live pool reloads from and onto: an `auto_per_machine` base with an
     /// alphabetically-later sibling, so "spliced after its base" and "appended at the end"
     /// are different answers.
     fn pooled_pair(every: &str) -> String {
@@ -4223,7 +4223,7 @@ mod tests {
 
             bosse :: service(interval) {{
               every     {every}
-              instances auto
+              instances auto_per_machine
               on_run proc(run: afkd.Run) {{
                 $ true
               }}

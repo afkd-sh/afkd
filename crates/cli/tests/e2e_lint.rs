@@ -4,10 +4,10 @@
 //! at column 101, in text and in JSON; a line of exactly 100 characters passes, ASCII or
 //! two-byte `å`; a config `validate` refuses gets `validate`'s output byte for byte and no rule
 //! runs; a stray `// fmt: on` and a marker inside a call are each a `fmt-marker` finding at
-//! the marker; a package file the entry imports is linted too; the `monthly` day, `instances auto`
-//! and webhook secret findings hold their words and their boundaries; and a claude agent's
-//! model is found unknown at its own file, hinted with no older generation, while the newest
-//! models pass.
+//! the marker; a package file the entry imports is linted too; the `monthly` day,
+//! `instances auto_per_machine` and webhook secret findings hold their words and their
+//! boundaries; and a claude agent's model is found unknown at its own file, hinted with no
+//! older generation, while the newest models pass.
 //!
 //! `lint` is a non-interactive read-only mode, so each case is a straight spawn-and-capture
 //! (no PTY) over the default entry [`dir_with_config`] seeds. Every long line is built with
@@ -258,11 +258,11 @@ fn cases() -> Vec<Case> {
             tree: entry(main(&service(
                 "bosse",
                 "interval",
-                "  every     1m\n  instances auto\n",
+                "  every     1m\n  instances auto_per_machine\n",
                 "    $ true\n",
             ))),
-            headline: "daemon.afk:5:13: warning: instances-auto: instances auto behind \
-                       service(interval) adds runs, not capacity",
+            headline: "daemon.afk:5:13: warning: instances-auto: instances auto_per_machine \
+                       behind service(interval) adds runs, not capacity",
         },
         Case {
             rule: "monthly-day",
@@ -626,19 +626,20 @@ fn instances_auto_without_claims_is_a_finding_and_stays_valid() {
     let block = lone_finding(&main(&service(
         "bosse",
         "interval",
-        "  every     1m\n  instances auto\n",
+        "  every     1m\n  instances auto_per_machine\n",
         "    $ true\n",
     )));
     assert!(
         block.starts_with(
-            "daemon.afk:5:13: warning: instances-auto: instances auto behind service(interval) \
-             adds runs, not capacity\n"
+            "daemon.afk:5:13: warning: instances-auto: instances auto_per_machine behind \
+             service(interval) adds runs, not capacity\n"
         ),
         "{block}"
     );
     assert!(
         block.contains(
-            "note: an auto pool grows with claimed work, and service(interval) claims nothing"
+            "note: an auto_per_machine pool grows with claimed work, and service(interval) \
+             claims nothing"
         ),
         "{block}"
     );

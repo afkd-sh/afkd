@@ -15,7 +15,7 @@ note :: proc(run: afkd.Run, text: str) {
 }
 
 develop :: service(manual) {
-  instances 2
+  instances per_config(2)
   on_run proc(run: afkd.Run) {
     note(run, "日本 ✓ run #{run.id}")
     $ ls "$AFKD_SCRATCH_DIR" "#{run.scratch_dir}"

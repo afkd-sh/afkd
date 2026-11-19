@@ -4,7 +4,7 @@
 import "afkd"; import "svc:manual"
 
 develop :: service(manual) {
-  instances 2
+  instances per_config(2)
   on_run proc(run: afkd.Run) {
     name: str = run.instance // error: expected str, found int // note: local name is declared here (daemon.afk:9) // hint: interpolate it: "#{run.instance}"
     copy: int = run.service // error: expected int, found str // note: local copy is declared here (daemon.afk:10)

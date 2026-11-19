@@ -196,6 +196,11 @@ impl std::fmt::Debug for EnvBinding {
 /// A service: a working location, a [`Trigger`], and its code slots: `init` once at
 /// start, the run body each run, `cleanup` once at stop, and the trigger's hooks.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "autostart, persist_runs, stop_on_error and per_machine are facts of their own a \
+              service's settings set apart, not states of one enum"
+)]
 pub struct Service {
     /// The service's unique top-level name.
     pub name: String,
@@ -247,11 +252,16 @@ pub struct Service {
     /// The service's own sentence, the `About` band of its info page; empty for none.
     /// Cosmetic, not identity: a reload that changes it repaints the card without restaging.
     pub description: String,
-    /// The elastic pool this service is copy 0 of (`instances auto`), or `None`; a fixed
-    /// count expands at load and leaves nothing here. The one leak of `instances` past
-    /// validation, because the app's pool controller mints and retires copies at run time.
-    /// Semantic, so `3 → auto` marks the running copy stale.
+    /// The elastic pool this service is copy 0 of (`instances auto_per_machine`), or `None`;
+    /// a fixed count expands at load and leaves nothing here. One of the two leaks of
+    /// `instances` past validation, because the app's pool controller mints and retires
+    /// copies at run time. Semantic, so `per_config(3) → auto_per_machine` marks the running
+    /// copy stale.
     pub pool: Option<PoolSpec>,
+    /// Whether every machine of a configuration runs this copy, set on every copy of
+    /// `instances per_machine(N)` and of `instances auto_per_machine`; `false` for a
+    /// `per_config(N)` copy, which a joined machine holds only where its share does.
+    pub per_machine: bool,
 }
 
 impl Service {
@@ -283,9 +293,24 @@ pub struct TriggerHook {
 /// a later spelling is an added variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolSpec {
-    /// `instances auto`: keep one copy idle and warm, growing to `MAX_INSTANCES` while every
-    /// copy is busy and retiring one idle past the cool-down while another is idle.
+    /// `instances auto_per_machine`: keep one copy idle and warm, growing to
+    /// `MAX_INSTANCES` while every copy is busy and retiring one idle past the cool-down
+    /// while another is idle. Each machine grows its own.
     Auto,
+}
+
+/// A service's `instances` setting, the form it is written in: whether its count is for the
+/// whole configuration or for each machine in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Instances {
+    /// `per_config(N)`: N copies in the configuration, shared out over its machines. The
+    /// form of a service without `instances`, at a count of 1.
+    PerConfig(usize),
+    /// `per_machine(N)`: N copies on every machine of the configuration.
+    PerMachine(usize),
+    /// `auto_per_machine`: an elastic [`PoolSpec::Auto`] pool on every machine, each machine
+    /// growing its own.
+    AutoPerMachine,
 }
 
 /// The env var each instance copy carries, its own index. Public because the app's pool
@@ -293,13 +318,13 @@ pub enum PoolSpec {
 /// whose size changes.
 pub const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 
-/// The inclusive upper bound on a service's `instances` copies, an `auto` pool's ceiling
-/// too.
+/// The inclusive upper bound on the count of `per_config(N)` and `per_machine(N)`, an
+/// `auto_per_machine` pool's ceiling too.
 pub const MAX_INSTANCES: usize = 10;
 
 /// The name of a service's instance copy, `<base>.<index>` from index 0: the one naming
-/// rule, shared by a fixed count's load-time expansion and an `auto` pool's runtime mint
-/// so the two cannot drift. A service with `instances 1` keeps its bare name.
+/// rule, shared by a fixed count's load-time expansion and an `auto_per_machine` pool's
+/// runtime mint so the two cannot drift. A service with a count of 1 keeps its bare name.
 #[must_use]
 pub fn instance_name(base: &str, index: usize) -> String {
     format!("{base}.{index}")
@@ -326,7 +351,7 @@ pub fn instance_base(name: &str) -> Option<&str> {
 
 /// Every live member of `base`'s instance family, in index order: `base` itself when
 /// live, and each `base.<index>` in `names`. Defined lexically, so a fixed count and an
-/// `auto` pool read alike.
+/// `auto_per_machine` pool read alike.
 ///
 /// A family is anchored on its copy 0, the bare `base` or `base.0`; with neither the
 /// answer is empty even if other copies are present. `base` matches folded, while members

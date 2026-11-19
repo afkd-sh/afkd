@@ -1752,7 +1752,7 @@ const CLOUD_COPIES: &str = r#"import "afkd"; import "svc:interval"
 // @MARKER@ — 二つの写し
 builder :: service(interval) {
   every     200ms
-  instances 2
+  instances per_config(2)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -1873,7 +1873,7 @@ const CLOUD_SPREAD: &str = r#"import "afkd"; import "svc:interval"
 // @MARKER@ — 二台に分ける
 builder :: service(interval) {
   every     200ms
-  instances 2
+  instances per_config(2)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -1891,6 +1891,53 @@ triage :: service(interval) {
 }
 "#;
 
+/// A configuration of each form of `instances`: a `per_machine(1)` `pacer` writing `pacer` to
+/// `pacer-ticks`, three `per_config(3)` `builder` copies each writing `builder.<copy>` to
+/// `copies`, a `per_config(1)` `triage` writing `triage-ticks`, and an `auto_per_machine`
+/// `pool` behind `service(manual)`, which claims nothing and so never grows past its copy 0.
+const CLOUD_FORMS: &str = r#"import "afkd"; import "svc:interval"; import "svc:manual"
+
+// @MARKER@ — 機械ごとと構成ごと
+pacer :: service(interval) {
+  every     200ms
+  instances per_machine(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo pacer >> pacer-ticks"
+  }
+}
+
+builder :: service(interval) {
+  every     200ms
+  instances per_config(3)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo builder.$AFKD_INSTANCE >> copies"
+  }
+}
+
+triage :: service(interval) {
+  every     200ms
+  instances per_config(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo トリアージ >> triage-ticks"
+  }
+}
+
+pool :: service(manual) {
+  instances auto_per_machine
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ true
+  }
+}
+"#;
+
 #[test]
 fn two_machines_in_one_configuration_each_run_their_own_copies() {
     // Two machines in `develop`, each with a server of its own that sends it its own place.
@@ -1904,7 +1951,7 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
     for (index, (server, home)) in (0..).zip(&machines) {
         server.set(&shared_frame(
             home.path(),
-            &[("develop", (index, 2), &[("daemon.afk", CLOUD_SPREAD)])],
+            &[("develop", (index, 2), &[("daemon.afk", CLOUD_FORMS)])],
         ));
     }
     let daemons: Vec<Daemon> = machines
@@ -1913,27 +1960,53 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
         .collect();
     let (first, second) = (&machines[0].1, &machines[1].1);
 
-    // Each runs its own `builder` copy; `triage`'s name hashes to the first machine's place.
+    // Each runs its own `pacer` and its own pool. The `per_config(3)` copies are split by the
+    // share, `builder.0` and `builder.2` here and `builder.1` there, and `triage`'s name hashes
+    // to the first machine's place.
     eventually_logged(
         first.path(),
-        "the first machine runs builder.0 and triage",
+        "the first machine runs pacer, builder.0, builder.2 and triage",
         || {
-            lines(first.path(), "copies").contains(&"builder.0".to_owned())
+            let copies = lines(first.path(), "copies");
+            !lines(first.path(), "pacer-ticks").is_empty()
+                && copies.contains(&"builder.0".to_owned())
+                && copies.contains(&"builder.2".to_owned())
                 && !lines(first.path(), "triage-ticks").is_empty()
         },
     );
-    eventually_logged(second.path(), "the second machine runs builder.1", || {
-        lines(second.path(), "copies").contains(&"builder.1".to_owned())
-    });
+    eventually_logged(
+        second.path(),
+        "the second machine runs pacer and builder.1",
+        || {
+            !lines(second.path(), "pacer-ticks").is_empty()
+                && lines(second.path(), "copies").contains(&"builder.1".to_owned())
+        },
+    );
     std::thread::sleep(QUIET);
     let mut names = status_names(first.path());
     names.sort();
-    assert_eq!(names, ["develop/builder.0", "develop/triage"], "{names:?}");
-    assert_eq!(status_names(second.path()), ["develop/builder.1"]);
+    assert_eq!(
+        names,
+        [
+            "develop/builder.0",
+            "develop/builder.2",
+            "develop/pacer",
+            "develop/pool.0",
+            "develop/triage"
+        ],
+        "{names:?}"
+    );
+    let mut names = status_names(second.path());
+    names.sort();
+    assert_eq!(
+        names,
+        ["develop/builder.1", "develop/pacer", "develop/pool.0"],
+        "{names:?}"
+    );
     assert!(
         lines(first.path(), "copies")
             .iter()
-            .all(|line| line == "builder.0"),
+            .all(|line| line == "builder.0" || line == "builder.2"),
         "the first machine ran another copy: {:?}",
         lines(first.path(), "copies")
     );

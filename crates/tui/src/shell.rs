@@ -13528,11 +13528,11 @@ mod tests {
 
     #[test]
     fn a_fixed_family_renders_one_row_with_its_count_and_longest_time() {
-        // The `instances 3` pool is one row, `develop ×3`, busy as its longest-running copy:
+        // The `per_config(3)` pool is one row, `develop ×3`, busy as its longest-running copy:
         // copy 0 since the seed (`4m 10s`), not copy 1 since `+70s` (`3m 0s`), and no share of
-        // how many copies are busy. The `auto` pool down to copy 0 is one row too. The lane
-        // under them still counts its two held slots per copy. (A wide glyph's spare cell reads
-        // as a space here: `row_text` joins cell symbols.)
+        // how many copies are busy. The `auto_per_machine` pool down to copy 0 is one row too.
+        // The lane under them still counts its two held slots per copy. (A wide glyph's spare
+        // cell reads as a space here: `row_text` joins cell symbols.)
         let flat = crate::model::testkit::family_board();
         assert_eq!(
             family_body(&flat, 100),

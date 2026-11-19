@@ -10,7 +10,7 @@ import "lunchbox"
 heavy :: queue { capacity 2 }
 
 develop :: service(manual) {
-  instances 3
+  instances per_config(3)
   queue heavy
   on_run proc(run: afkd.Run) {
     $ echo 開発

@@ -5,7 +5,7 @@ import "afkd"; import "std:fs"; import "svc:manual"; import "ai:codex"
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 develop :: service(manual) {
-  instances 2
+  instances per_config(2)
   on_run proc(run: afkd.Run) {
     $ notify "#{self.name} as #{develop.1.name}"
     code := (sh("cargo test") ?? fail("no tests")).exit // error: afkd.Process_Result has no field "exit" // hint: its fields are stdout, stderr and duration

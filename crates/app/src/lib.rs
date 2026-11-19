@@ -868,7 +868,7 @@ fn build_services(
     )
 }
 
-/// [`build_services`] narrowed to the one service `only` names (an `instances auto` mint),
+/// [`build_services`] narrowed to the one service `only` names (an `auto_per_machine` mint),
 /// so a mint does not re-run every other trigger factory. `config` stays the config of
 /// record, so the roster and the console column width still see the whole daemon.
 #[expect(
@@ -1832,7 +1832,7 @@ mod tests {
             kinds: &["interval"],
         },
         ExpectedConfig {
-            // Three `interval` copies from the fixed `instances 3` block: the count is
+            // Three `interval` copies from the fixed `per_config(3)` block: the count is
             // pinned here, and the `.<i>` names and instance variables by the lowering
             // (`the_run_corpus_lands_under_each_anchor_per_service` holds them).
             entry: "gallery/25-service-instances/daemon.afk",
@@ -2096,7 +2096,7 @@ mod tests {
             Path::new("/central/deploy.nightly")
         );
 
-        // A package's service with `instances 3` runs copies `.0 … .2`, copy 0 included, each
+        // A package's service with `per_config(3)` runs copies `.0 … .2`, copy 0 included, each
         // under the one `pkg.name` segment (lang-v2 §3.6) under either anchor, carrying its own
         // index and the copy count — the `hash % COUNT == INSTANCE` sharding those exist for.
         let tree = |daemon: &str| {
@@ -2104,7 +2104,7 @@ mod tests {
                 ("daemon.afk", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
                     "selfdev/selfdev.afk",
-                    "import \"afkd\"; import \"svc:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
+                    "import \"afkd\"; import \"svc:manual\"\n\ndevelop :: service(manual) {\n  instances per_config(3)\n  \
                      on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n".to_owned(),
                 ),
             ])
@@ -2174,7 +2174,7 @@ mod tests {
                 r#"import "afkd"; import "svc:manual"
 
                 develop :: service(manual) {
-                  instances 3
+                  instances per_config(3)
                   on_run proc(run: afkd.Run) {
                     $ true
                   }

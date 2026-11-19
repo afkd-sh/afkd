@@ -883,6 +883,22 @@ fn a_called_name_nothing_declares_is_framed_as_an_agent() {
 }
 
 #[test]
+fn an_instances_form_is_framed_as_nothing() {
+    // The word after an `instances` key is its form, so `per_machine(1)` and `per_config(3)`
+    // frame no agent, while an agent called beside them still does.
+    let decl = "pacer :: service(interval) {\n  every 1m\n  instances per_machine(1)\n  \
+                on_run proc(run: afkd.Run) {\n    _ = critic(\"歩調 — check it\")\n  }\n}\n\
+                build :: service(manual) {\n  instances per_config(3)\n  \
+                on_run proc(run: afkd.Run) { }\n}\n";
+    assert_eq!(
+        frame_definitions(decl, support::agents()),
+        "critic :: agent(claude)\n"
+    );
+    let settings = "instances per_machine(1)\ninstances per_config(3)\n";
+    assert_eq!(frame_definitions(settings, support::agents()), "");
+}
+
+#[test]
 fn a_proc_declared_with_type_parameters_is_framed_as_nothing() {
     // `first[T] ::` declares `first` as `first ::` does, so its calls, with brackets or
     // without, frame nothing; brackets that do not close before `::` declare nothing.

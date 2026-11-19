@@ -1107,6 +1107,60 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
 }
 
 #[test]
+fn each_instances_form_lowers_to_its_copies() {
+    // A count of 1 keeps the plain name, a count above it names copies `.0` to `.<N-1>` with
+    // both vars, and a pool is copy 0 alone with only its index (§12.5). Every copy of
+    // `per_machine` and of `auto_per_machine` runs on every machine of a configuration.
+    let service = |name: &str, instances: &str| {
+        format!(
+            "{name} :: service(manual) {{\n{instances}  on_run proc(run: afkd.Run) {{\n    $ echo \"写し — {name}\"\n  }}\n}}\n"
+        )
+    };
+    let src = [
+        "import \"afkd\"; import \"svc:manual\"\n".to_owned(),
+        service("a", ""),
+        service("b", "  instances per_config(3)\n"),
+        service("c", "  instances per_machine(1)\n"),
+        service("d", "  instances per_machine(2)\n"),
+        service("e", "  instances auto_per_machine\n"),
+    ]
+    .join("\n");
+    let config = v2(&src, &[]);
+    let copies: Vec<_> = config
+        .services
+        .iter()
+        .map(|svc| {
+            let var = |name: &str| {
+                svc.env
+                    .iter()
+                    .find(|binding| binding.name == name)
+                    .map(|binding| binding.value.as_str())
+            };
+            (
+                svc.name.as_str(),
+                var("AFKD_INSTANCE"),
+                var("AFKD_INSTANCE_COUNT"),
+                svc.pool.is_some(),
+                svc.per_machine,
+            )
+        })
+        .collect();
+    assert_eq!(
+        copies,
+        [
+            ("a", None, None, false, false),
+            ("b.0", Some("0"), Some("3"), false, false),
+            ("b.1", Some("1"), Some("3"), false, false),
+            ("b.2", Some("2"), Some("3"), false, false),
+            ("c", None, None, false, true),
+            ("d.0", Some("0"), Some("2"), false, true),
+            ("d.1", Some("1"), Some("2"), false, true),
+            ("e.0", Some("0"), None, true, true),
+        ]
+    );
+}
+
+#[test]
 fn trigger_hook_slots_lower_to_the_services_hooks() {
     let config = v2(
         r#"import "afkd"

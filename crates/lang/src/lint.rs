@@ -152,7 +152,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     load_rule(
         Lint::InstancesAuto,
-        "`instances auto` is on a service that claims work, on a lane that admits more than one run.",
+        "`instances auto_per_machine` is on a service that claims work, on a lane that admits more than one run.",
     ),
     load_rule(
         Lint::MonthlyDay,

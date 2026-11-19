@@ -1,4 +1,4 @@
-// An elastic pool: `instances auto` keeps one copy idle and warm, minting
+// An elastic pool: `instances auto_per_machine` keeps one copy idle and warm, minting
 // `docs_intake.1`, `.2`, … while every copy is busy and retiring a spare that has
 // cooled. It loads as ONE service — copy 0, `docs_intake.0` — because the copies are
 // minted at run time, not at load. Behind a trigger that claims no work (this watch)
@@ -17,10 +17,10 @@ docs_intake :: service(fswatch) {
   debounce 2s
 
   work_dir  "/home/user/Projects/acme"
-  instances auto
+  instances auto_per_machine
 
   // `AFKD_INSTANCE` is injected on every copy (0 on copy 0); `AFKD_INSTANCE_COUNT` is
-  // deliberately absent under `auto` — the pool resizes, so a `hash % COUNT` shard could
+  // deliberately absent under `auto_per_machine` — the pool resizes, so a `hash % COUNT` shard could
   // land on a copy that is not alive.
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./scripts/handle-doc.sh --worker $AFKD_INSTANCE

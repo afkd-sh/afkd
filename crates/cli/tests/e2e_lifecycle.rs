@@ -272,8 +272,8 @@ driver :: service(interval) {
 
 /// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so an
 /// `afkd.stop("bosse", wait=true)` in another service parks **all four** copies of
-/// `bosse :: service(interval) { instances 4 … }`, not one copy while the other three run
-/// on, silently, under a satisfied narration.
+/// `bosse :: service(interval) { instances per_config(4) … }`, not one copy while the other three
+/// run on, silently, under a satisfied narration.
 ///
 /// The wait covers the whole family too, and that is what the ordering proves:
 /// each copy's `on_stop` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5), the
@@ -287,7 +287,7 @@ fn daemon_stop_of_a_base_parks_every_instance_copy() {
 bosse :: service(interval) {
   every 100ms
 
-  instances 4
+  instances per_config(4)
 
   on_run proc(run: afkd.Run) {
     $ true

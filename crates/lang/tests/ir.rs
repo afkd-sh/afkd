@@ -346,7 +346,7 @@ fn code_resolves_words_absence_and_instance_copies() {
 import "@test/kanban"
 
 develop :: service(manual) {
-  instances 2
+  instances per_config(2)
   on_run proc(run: afkd.Run) {
     $ true
   }
@@ -2614,7 +2614,7 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
     let interval = "site :: service(interval) {\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
     let tracker = "site :: service(tracker) {\n  team \"ENG — 開発\"\n  @\n  on_run proc(run, workspace, issue) { }\n}\n";
     let queue = "lane :: queue {\n  @\n}\nsite :: service(manual) {\n  queue lane\n  on_run proc(run: afkd.Run) { }\n}\n";
-    let rows: [(&str, &str, &str, &[&str]); 22] = [
+    let rows: [(&str, &str, &str, &[&str]); 23] = [
         (
             "afkd's word",
             manual,
@@ -2628,10 +2628,16 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
             &["keep_runs .always"],
         ),
         (
-            "a word beside a value",
+            "an instances form",
             manual,
-            "instances auto",
-            &["instances .auto"],
+            "instances auto_per_machine",
+            &["instances .auto_per_machine"],
+        ),
+        (
+            "an instances form of a count",
+            manual,
+            "instances per_config(2)",
+            &["instances .per_config(2)", "instances per_config(CAP)"],
         ),
         (
             "a list of afkd's words",

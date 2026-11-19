@@ -68,7 +68,7 @@ pub use loader::{load_v2, load_v2_from, V2Options};
 pub use lower::{agent_for_call, lower, lower_agent, v2_trigger_key, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
-    EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
+    EnvBinding, Instances, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
     RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
     MAX_INSTANCES, MAX_QUEUE_CAPACITY, MAX_QUEUE_WEIGHT,
 };

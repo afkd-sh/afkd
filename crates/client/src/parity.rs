@@ -62,7 +62,7 @@
 //!
 //! 13. [`a_pool_spawn_folds_like_a_reload_add_on_both_surfaces`] — the add twin of criterion 8:
 //!     one service's card is *minted* by two frames, a reload's `added` verdict and the
-//!     out-of-band [`Meta::Spawned`](afkd_wire::proto::Meta::Spawned) an `instances auto` pool
+//!     out-of-band [`Meta::Spawned`](afkd_wire::proto::Meta::Spawned) an `auto_per_machine` pool
 //!     broadcasts. Same verdict, different trigger, so the two folds must leave the same card
 //!     set **in the same order** (the spliced pool order is what puts the copy beside its base)
 //!     and the same group rollups, over the shared group fixture.
@@ -1080,7 +1080,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     );
 }
 
-/// A minted `instances auto` copy of the fixture's `older.chore_backup` base: namespaced,
+/// A minted `auto_per_machine` copy of the fixture's `older.chore_backup` base: namespaced,
 /// `.1`-suffixed, and carrying the base's own group and trigger — the seed the daemon
 /// builds through `service_state` and pushes on a spawn.
 fn minted_copy() -> ServiceState {
@@ -1097,7 +1097,7 @@ fn minted_copy() -> ServiceState {
 
 #[test]
 fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
-    // One verdict, two frames: an `instances auto` mint pushes `Meta::Spawned`, while a
+    // One verdict, two frames: an `auto_per_machine` mint pushes `Meta::Spawned`, while a
     // reload's `added` list rides `Meta::Reloaded`. Both mean "here is a new card with its
     // full seed, and here is where it goes", so they must fold identically — asserted over
     // one shared adversarial fixture (a namespaced, wide-unicode-named base whose leaf

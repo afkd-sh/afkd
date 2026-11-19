@@ -805,7 +805,7 @@ where
             model.apply(ServiceEvent::Dropped { service }, Instant::now());
             Repaint::Now
         }
-        // An `instances auto` mint, folded like a reload's `added`, then re-sorted so it
+        // An `auto_per_machine` mint, folded like a reload's `added`, then re-sorted so it
         // lands beside its base. No flash: a footer message per mint would be noise.
         Frame::Meta(Meta::Spawned { service, order }) => {
             let now = Instant::now();

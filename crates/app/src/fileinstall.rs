@@ -201,7 +201,7 @@ mod tests {
 
     /// A file to install: `main` and services, a pool of two among them, and one that does
     /// not start with the daemon.
-    const UPDATE: &str = "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"更新 #{a}\"\n  }\n}\n\nupdate :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo update\n  }\n}\n\npool :: service(manual) {\n  instances 2\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n\nlater :: service(manual) {\n  autostart false\n  on_run proc(run: afkd.Run) {\n    $ echo later\n  }\n}\n";
+    const UPDATE: &str = "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"更新 #{a}\"\n  }\n}\n\nupdate :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo update\n  }\n}\n\npool :: service(manual) {\n  instances per_config(2)\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n\nlater :: service(manual) {\n  autostart false\n  on_run proc(run: afkd.Run) {\n    $ echo later\n  }\n}\n";
 
     /// A config folder holding `files`, and a file `name` holding `text` outside it.
     fn setup(
