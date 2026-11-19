@@ -1,0 +1,19 @@
+// case: fail
+// spec: 5.2, 16.1
+// A service whose plugin is not installed has no schema to type its settings, which the import
+// already reports: a word written as code writes it, `.auto`, is taken as the bare `auto` is,
+// not reported again as a member of no enum.
+import "afkd"
+import "@zz/board" // error: plugin "@zz/board" is not installed // hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+
+dotted :: service(board) {
+  team      "チーム"
+  every     1m~3m
+  instances .auto
+}
+
+bare :: service(board) {
+  team      "チーム"
+  every     1m~3m
+  instances auto
+}

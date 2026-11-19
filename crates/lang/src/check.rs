@@ -1460,7 +1460,9 @@ impl<'a> Checker<'a> {
     }
 
     /// A setting's value with no schema to check it against: typed for its own
-    /// consistency, and code walked as a slot of no service's.
+    /// consistency, and code walked as a slot of no service's. Why no schema checks it is
+    /// already reported, so no type is expected of it: a word written as code writes it,
+    /// `.auto`, is not reported again as a member of no enum.
     fn untyped(
         &mut self,
         sc: &mut Scope<'a>,
@@ -1470,13 +1472,13 @@ impl<'a> Checker<'a> {
         match value {
             SettingValue::Expr(value) => {
                 self.in_code(sc, Site::Setting, Code::None, |this, sc| {
-                    this.expr(sc, value, None, VALUE);
+                    this.expr(sc, value, Some(&Type::Unknown), VALUE);
                 });
             }
             SettingValue::Jitter { lo, hi, .. } => {
                 self.in_code(sc, Site::Setting, Code::None, |this, sc| {
-                    this.expr(sc, lo, None, VALUE);
-                    this.expr(sc, hi, None, VALUE);
+                    this.expr(sc, lo, Some(&Type::Unknown), VALUE);
+                    this.expr(sc, hi, Some(&Type::Unknown), VALUE);
                 });
             }
             SettingValue::Block(block) => {
