@@ -850,14 +850,15 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     // Validate the whole config before the supervisor starts, so a bad vendor or trigger
     // setting faults on the findings card rather than after the run has begun.
     let json = matches!(format, afkd_app::LogFormat::Json);
+    // JSON omits the human verdict: the stream must be pure JSON, and exit 1 says it.
+    let verdict_to = if json {
+        VerdictTo::Omitted
+    } else {
+        VerdictTo::Stdout
+    };
     let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
-        render::validate_report(
-            &path.display().to_string(),
-            &report,
-            json,
-            VerdictTo::Stdout,
-        );
+        render::validate_report(&path.display().to_string(), &report, json, verdict_to);
         return Ok(Outcome::Failure);
     }
     // The collecting pass is not a provable superset of the strict `load`: where it
@@ -865,7 +866,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     let config = match afkd_app::load(&path, &providers) {
         Ok(config) => config,
         Err(err) => {
-            render::config_fault(&path, err, json, VerdictTo::Stdout);
+            render::config_fault(&path, err, json, verdict_to);
             return Ok(Outcome::Failure);
         }
     };

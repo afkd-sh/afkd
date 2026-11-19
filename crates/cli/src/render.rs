@@ -810,13 +810,15 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
     )
 }
 
-/// The stream a findings card's verdict goes to; its findings always go to stderr.
+/// The stream a findings card's verdict goes to, or none; its findings always go to stderr.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VerdictTo {
     /// Stdout, apart from the findings: every card but a script's.
     Stdout,
     /// Stderr, after the findings: a script's, whose stdout is what the script prints.
     Stderr,
+    /// Nowhere: the run under `--log-format json`, whose stdout holds JSON records alone.
+    Omitted,
 }
 
 /// Renders the local `validate` report of the config at `path` through [`validate_card`].
@@ -825,8 +827,8 @@ pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool,
 }
 
 /// Renders one composed findings card, the one renderer both transports end at, so a config's
-/// faults cannot be worded twice. The findings go to stderr, the verdict where `to` says;
-/// under `json` each row is its JSON object instead.
+/// faults cannot be worded twice. The findings go to stderr, the verdict where `to` says, or
+/// none; under `json` each row is its JSON object instead.
 pub(crate) fn validate_card(card: &ValidateCard, json: bool, to: VerdictTo) {
     let mut err = stderr_buffered();
     let _ = write_findings(&mut err, &card.rows, json);
@@ -837,6 +839,9 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool, to: VerdictTo) {
         }
         VerdictTo::Stderr => {
             let _ = write_verdict(&mut err, card);
+            let _ = err.flush();
+        }
+        VerdictTo::Omitted => {
             let _ = err.flush();
         }
     }

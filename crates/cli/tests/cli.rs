@@ -297,6 +297,55 @@ fn a_missing_main_config_is_a_finding_on_every_path() {
 }
 
 #[test]
+fn a_json_run_on_an_invalid_config_keeps_its_stdout_for_records() {
+    // Under `--log-format=json` the run's stdout holds JSON records alone, so an invalid
+    // config prints no human verdict: its findings are JSON objects on stderr, one per error,
+    // and exit 1 is the verdict. The errors span two files, one with a non-ASCII name; the
+    // console run of the same config still prints its verdict on stdout.
+    let home = empty_home();
+    let dir = dir_with(&[
+        ("daemon.afk", INVALID),
+        (
+            "媒体.afk",
+            "import \"svc:interval\"\n\nt :: service(interval) {\n  every 1s\n}\n",
+        ),
+    ]);
+    let entry = dir.path().join("daemon.afk").display().to_string();
+
+    let out = cmd_with_home(&home)
+        .arg("--log-format=json")
+        .arg(&entry)
+        .assert()
+        .code(1);
+    let out = out.get_output();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "", "no verdict on a JSON run's stdout");
+    let mut files = Vec::new();
+    for line in stderr.lines() {
+        let v: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line:?}"));
+        assert!(v.is_object(), "{line:?}");
+        for key in ["file", "severity", "message"] {
+            assert!(v[key].is_string(), "no {key} in {line:?}");
+        }
+        assert_eq!(v["severity"], "error", "{line:?}");
+        files.push(v["file"].as_str().expect("a file").to_owned());
+    }
+    assert_eq!(files.len(), 2, "one object per error in:\n{stderr}");
+    assert!(
+        files.iter().any(|f| f.ends_with("媒体.afk")),
+        "the non-ASCII file is named: {files:?}"
+    );
+
+    cmd_with_home(&home)
+        .arg(&entry)
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(": invalid — 2 errors"));
+}
+
+#[test]
 fn no_anchor_fails_exit_1_naming_the_directory() {
     // ADR-0020 §2/§7/§9, ADR-0075: with NO anchor at all (`cmd_in` removes `$HOME`,
     // `$AFKD_HOME` and both `$XDG_*_HOME`) the directory a command needs cannot be formed,
