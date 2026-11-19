@@ -499,6 +499,8 @@ impl Evaluator<'_, '_> {
                 Ok(match name {
                     "lines" => list(str::lines(&s)),
                     "trim" => Val::Str(s.trim().to_owned()),
+                    "trim_start" => Val::Str(s.trim_start().to_owned()),
+                    "trim_end" => Val::Str(s.trim_end().to_owned()),
                     "lower" => Val::Str(s.to_lowercase()),
                     _ => Val::Str(s.to_uppercase()),
                 })
@@ -706,8 +708,8 @@ impl Evaluator<'_, '_> {
             }
             (
                 Some("str"),
-                "split" | "join" | "lines" | "trim" | "replace" | "contains" | "starts_with"
-                | "ends_with" | "lower" | "upper",
+                "split" | "join" | "lines" | "trim" | "trim_start" | "trim_end" | "replace"
+                | "contains" | "starts_with" | "ends_with" | "lower" | "upper",
             ) => self.str(frame, name, args, ctx),
             (Some("rnd"), "int" | "float" | "uuid_v4") => self.rnd(frame, name, args, ctx),
             (Some("fn"), "map" | "filter" | "any" | "all" | "find" | "sort_by" | "compose") => {

@@ -5006,7 +5006,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
 | `import "std:net"` | `net` | `net.http_get`, `net.http_post`, `net.http_request`, `net.Http_Response`, `net.Http_Error` | §14.17 |
 | `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
-| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.sha256` | §14.19, §14.13 |
+| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.trim_start`, `str.trim_end`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.sha256` | §14.19, §14.13 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
 | `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose`, `fn.partial` | §14.21 |
 | `import "svc:interval"` | `interval` | the service kind `interval` | §11.2 |
@@ -6945,6 +6945,8 @@ main :: proc(args: list[str]) {
 | `str.join(xs: list[str], sep: str) -> str` | the strings of `xs` with `sep` between each two | yes |
 | `str.lines(s: str) -> list[str]` | the lines of `s`, each without its `\n` or `\r\n`; no empty last line after a final line end | yes |
 | `str.trim(s: str) -> str` | `s` without the whitespace at either end | yes |
+| `str.trim_start(s: str) -> str` | `s` without the whitespace at its start | yes |
+| `str.trim_end(s: str) -> str` | `s` without the whitespace at its end | yes |
 | `str.replace(s: str, old: str, new: str) -> str` | `s` with every `old` replaced by `new`, left to right | yes |
 | `str.contains(s: str, sub: str) -> bool` | whether `sub` occurs in `s` | yes |
 | `str.starts_with(s: str, prefix: str) -> bool` | whether `s` begins with `prefix` | yes |
@@ -6957,12 +6959,12 @@ main :: proc(args: list[str]) {
 - **`str.split` cuts at every `sep`**, left to right and without overlap, and gives one more item than `sep` occurs: `str.split("a,b,,c", ",")` is `[ "a", "b", "", "c" ]`, and `str.split("", ",")` is `[ "" ]`. So `str.join(str.split(s, sep), sep)` is `s` again. An empty `sep` gives the characters: `str.split("日本ü", "")` is `[ "日", "本", "ü" ]`, and `str.split("", "")` is `[ ]`. A run of spaces is not one separator, so `str.split("a  b", " ")` is `[ "a", "", "b" ]`.
 - **`str.join` puts `sep` between each two items** and nothing at either end: `str.join([ ], ",")` is `""`, and `str.join([ "a" ], ",")` is `"a"`.
 - **`str.lines` ends a line at `\n` or `\r\n`** and drops it, so a command's output with Windows line ends splits as cleanly as one without. A lone `\r` is not a line end and stays in its line. A line end that ends `s` gives no empty last line: `"a\r\nb\n\nc\n"` gives `[ "a", "b", "", "c" ]`, `""` gives `[ ]` and `"\n"` gives `[ "" ]`.
-- **`str.trim` drops Unicode whitespace from both ends**: spaces, tabs, `\r`, `\n`, a no-break space and an ideographic space U+3000 go. A zero-width space U+200B is not whitespace and stays.
+- **`str.trim` drops Unicode whitespace from both ends**, `str.trim_start` from the start only and `str.trim_end` from the end only: spaces, tabs, `\r`, `\n`, a no-break space and an ideographic space U+3000 go. A zero-width space U+200B is not whitespace and stays. `str.trim_start("  a b \n")` is `"a b \n"`, and `str.trim_end("  a b \n")` is `"  a b"`.
 - **`str.replace` replaces every `old`**, left to right and without overlap: `str.replace("aaa", "aa", "b")` is `"ba"`. An empty `old` puts `new` before every character and at the end: `str.replace("abc", "", "-")` is `"-a-b-c-"`.
 - **`str.contains`, `str.starts_with` and `str.ends_with` find an empty `sub`, `prefix` or `suffix`** in every string, `""` included.
 - **`str.lower` and `str.upper` use Unicode's default case mapping**, with no locale's: `str.upper("straße")` is `"STRASSE"`, longer than what it was given, `str.lower("ΟΔΟΣ")` is `"οδος"` with a final sigma, and `str.lower("İ")` is `"i̇"`, an `i` and a combining dot.
 - **`str.sha256`** gives the checksum of the string's UTF-8 bytes (§14.13).
-- **None of the eleven can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
+- **None of the thirteen can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
 - **A local or a parameter named `str` shadows `std:str`** in a file that imports it (§4.3, §12.6): in its scope `str.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `str` is still `"str" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
 
 ```afk
@@ -6982,15 +6984,15 @@ main :: proc(args: list[str]) {
 
 **Errors**
 
-- `missing argument sep of str.split`, for `str.split("a")`; `missing argument new of str.replace`, for `str.replace("a", "b")`; `missing argument sub of str.contains`, `missing argument prefix of str.starts_with` and `missing argument suffix of str.ends_with` for one argument to those; and `missing argument s of str.trim`, for `str.trim()`, with `str.lines`, `str.lower` and `str.upper` reading the same. `str.join()` gives `missing arguments xs and sep of str.join`.
+- `missing argument sep of str.split`, for `str.split("a")`; `missing argument new of str.replace`, for `str.replace("a", "b")`; `missing argument sub of str.contains`, `missing argument prefix of str.starts_with` and `missing argument suffix of str.ends_with` for one argument to those; and `missing argument s of str.trim`, for `str.trim()`, with `str.trim_start`, `str.trim_end`, `str.lines`, `str.lower` and `str.upper` reading the same. `str.join()` gives `missing arguments xs and sep of str.join`.
 - `expected list[str], found str`, with the note `parameter xs of str.join takes a list[str]`, for one string given to `str.join`, such as `str.join("a, 日本", ", ")`. Hint: `write [ "a, 日本" ]` for that literal.
 - `expected str, found int`, for an item of another type in the list given to `str.join`, such as the `7` of `str.join([ "日本", 7 ], ",")`. Hint: `write "7"` for that literal.
 - `expected str, found int`, with the note `parameter s of str.split takes a str`, for text of another type, such as `str.split(42, ",")`. Hint: `write "42"` for that literal.
-- `str.trim takes 1 positional argument`, for a second argument to `str.trim`. Hint: `remove the extra argument`.
+- `str.trim takes 1 positional argument`, for a second argument to `str.trim`, and `str.trim_start takes 1 positional argument` and `str.trim_end takes 1 positional argument` for one to those. Hint: `remove the extra argument`.
 - `expected int, found list[str]`, for `n: int = str.lines(s)`, with the note `local n is declared here (<file>:<line>)`.
-- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, replace, contains, starts_with, ends_with, lower, upper and sha256`.
+- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, trim_start, trim_end, replace, contains, starts_with, ends_with, lower, upper and sha256`.
 - `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
-- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `sha256(…)` hints `did you mean "str.sha256()"?` (§14.13).
+- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `trim_start`, `trim_end`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `sha256(…)` hints `did you mean "str.sha256()"?` (§14.13).
 - `expected a list, found str`, for a bare `contains(…)` given a string, such as `contains("abc", "b")`: a bare `contains` is the prelude's, which tests a list's items (§14.2). Hint: `did you mean "str.contains()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file`.
 - `unknown name "str"`, for `str.trim(…)` in a file that imports `std:str` under another name. Hint: `this file imports "std:str" as text: write text.trim`.
 - `str is not imported in this file` (§12.5).

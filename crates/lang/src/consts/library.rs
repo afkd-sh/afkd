@@ -542,12 +542,14 @@ fn str(name: &str, args: Args<'_>) -> Given {
                 _ => Value::Bool(s.ends_with(&other)),
             }
         }
-        "lines" | "trim" | "lower" | "upper" => {
+        "lines" | "trim" | "trim_start" | "trim_end" | "lower" | "upper" => {
             let [s] = bind(args, ["s"])?;
             let s = string(s)?;
             match name {
                 "lines" => strings_value(stdcore::str::lines(&s)),
                 "trim" => Value::Str(s.trim().to_owned()),
+                "trim_start" => Value::Str(s.trim_start().to_owned()),
+                "trim_end" => Value::Str(s.trim_end().to_owned()),
                 "lower" => Value::Str(s.to_lowercase()),
                 _ => Value::Str(s.to_uppercase()),
             }

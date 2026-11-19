@@ -263,6 +263,13 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("str.lines", one(text("a\r\nb\n\nc\rd\n"))),
         ("str.trim", one(text("\u{3000} rapport ✓\t\n"))),
         (
+            "str.trim_start",
+            one(text("\u{3000}\t rapport ✓\u{a0}\r\n")),
+        ),
+        ("str.trim_start", one(text("\u{200b} ü "))),
+        ("str.trim_end", one(text("\u{a0} rapport ✓\t\r\n"))),
+        ("str.trim_end", one(text(" ü\u{200b}"))),
+        (
             "str.replace",
             args([text("aaa — 日本"), text("aa"), text("b")]),
         ),

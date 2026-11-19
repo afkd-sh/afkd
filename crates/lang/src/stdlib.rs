@@ -1614,6 +1614,20 @@ static FUNCTIONS: &[StdFn] = &[
     )),
     loads(fun(
         Some("str"),
+        "trim_start",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::Str),
+        "`s` without the whitespace at its start",
+    )),
+    loads(fun(
+        Some("str"),
+        "trim_end",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::Str),
+        "`s` without the whitespace at its end",
+    )),
+    loads(fun(
+        Some("str"),
         "replace",
         &[
             pos("s", StdTy::Str),
@@ -2212,6 +2226,8 @@ mod tests {
             "join",
             "lines",
             "trim",
+            "trim_start",
+            "trim_end",
             "replace",
             "contains",
             "starts_with",
@@ -3008,6 +3024,8 @@ mod tests {
             ),
             ("lines", vec![req("s")], xs.clone()),
             ("trim", vec![req("s")], Type::String),
+            ("trim_start", vec![req("s")], Type::String),
+            ("trim_end", vec![req("s")], Type::String),
             (
                 "replace",
                 vec![req("s"), req("old"), req("new")],
@@ -3260,6 +3278,8 @@ mod tests {
                 "str.join",
                 "str.lines",
                 "str.trim",
+                "str.trim_start",
+                "str.trim_end",
                 "str.replace",
                 "str.contains",
                 "str.starts_with",
