@@ -88,6 +88,22 @@ pub fn missing_plugins(
     plugins: &Plugins,
     agents: &'static [AgentDecl],
 ) -> Vec<String> {
+    imported_versions(files, plugins, agents)
+        .into_iter()
+        .filter_map(|(plugin, version)| version.is_none().then_some(plugin))
+        .collect()
+}
+
+/// Each plugin `files`, a configuration's files as [`strict_memory`] takes them, import, by the
+/// name they import it by, with the version `plugins` holds of it as `afkd plugins` shows it,
+/// `None` for one it does not hold: what a joined machine tells its server of each configuration.
+/// A file that does not load still names its imports.
+#[must_use]
+pub fn imported_versions(
+    files: &BTreeMap<String, String>,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> BTreeMap<String, Option<String>> {
     let outcome = collect(
         Tree::Memory(files),
         Path::new(ENTRY_FILENAME),
@@ -96,16 +112,16 @@ pub fn missing_plugins(
         false,
         &process_env,
     );
-    let installed = plugins.lang_installed();
-    let mut missing: Vec<String> = outcome
+    outcome
         .imports
         .into_iter()
-        .map(|edge| edge.plugin)
-        .filter(|plugin| !installed.iter().any(|have| have.name == *plugin))
-        .collect();
-    missing.sort();
-    missing.dedup();
-    missing
+        .map(|edge| {
+            let version = plugins
+                .installed_by_install_name(&edge.plugin)
+                .map(|installed| installed.version.clone());
+            (edge.plugin, version)
+        })
+        .collect()
 }
 
 /// [`strict`], the entry file run by hand when `by_hand`.
@@ -512,6 +528,47 @@ mod tests {
         assert_eq!(
             missing_plugins(&tree(&[("daemon.afk", V2_MAIN)]), &plugins, agents()),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn imported_versions_names_each_import_once_with_the_version_installed_or_none() {
+        // `@acme/kanban` is installed at 0.1.0, and a flat `webui/` answers to `@local/webui`.
+        let kanban = crate::testutil::manifest_v2::kanban_fixture("@acme/kanban");
+        let webui =
+            "name = \"webui\"\nversion = \"2.0.0-rc.1\"\nproto = 2\nshape = \"conf-pack\"\n\
+                     source = \"https://example.com/afkd-webui\"\n";
+        let (machine, _) = write_tree(&[
+            ("@acme/kanban/afkd-plugin.toml", kanban.as_str()),
+            ("webui/afkd-plugin.toml", webui),
+        ]);
+        let (plugins, faults) = Plugins::load_from(machine.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        // The entry and a package both import `@acme/jobs`, which is not installed, and the
+        // entry does not load: an unknown setting still leaves its imports named.
+        let files = BTreeMap::from([
+            (
+                "daemon.afk".to_owned(),
+                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\nimport \"@acme/kanban\"\nimport \"@local/webui\"\nimport \"jobs\"\n\n// 監視 — the configuration\nhello :: service(manual) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n".to_owned(),
+            ),
+            (
+                "jobs/jobs.afk".to_owned(),
+                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n".to_owned(),
+            ),
+        ]);
+        assert_eq!(
+            imported_versions(&files, &plugins, agents()),
+            BTreeMap::from([
+                ("@acme/jobs".to_owned(), None),
+                ("@acme/kanban".to_owned(), Some("0.1.0".to_owned())),
+                ("@local/webui".to_owned(), Some("2.0.0-rc.1".to_owned())),
+            ])
+        );
+        assert_eq!(missing_plugins(&files, &plugins, agents()), ["@acme/jobs"]);
+        assert_eq!(
+            imported_versions(&BTreeMap::new(), &plugins, agents()),
+            BTreeMap::new(),
+            "no files import nothing"
         );
     }
 

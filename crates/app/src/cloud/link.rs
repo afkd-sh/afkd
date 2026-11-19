@@ -1,12 +1,12 @@
-//! The link a joined daemon keeps to its server: one thread that opens it, hands on each
-//! assignment the server pushes and each call to start, stop or restart a service or to set a
-//! queue's capacity, sends the machine's [`Report`] of its problems back and then what its
-//! [`Feed`] holds, the instances' lines, the runs' trace and the answers to the calls, and opens
-//! it again after a growing pause when it drops. It never polls: each side sends a frame on open
-//! and on every change, so a problem the machine had while the link was down goes on the next
-//! open. A frame of a kind the daemon does not read is passed over and the link kept, so a server
-//! that adds a frame does not cut off a daemon that predates it; the upgrade names the frames the
-//! daemon reads, so the server sends it no other.
+//! The link a joined daemon keeps to its server: one thread that opens it, hands on each assignment
+//! the server pushes and each call to start, stop or restart a service, to set a queue's capacity
+//! or to update a plugin, sends the machine's [`Report`] of its problems back and then what its
+//! [`Feed`] holds, the instances' lines, the runs' trace and the answers to the calls, and opens it
+//! again after a growing pause when it drops. It never polls: each side sends a frame on open and
+//! on every change, so a problem the machine had while the link was down goes on the next open. A
+//! frame of a kind the daemon does not read is passed over and the link kept, so a server that adds
+//! a frame does not cut off a daemon that predates it; the upgrade names the frames the daemon
+//! reads, so the server sends it no other.
 
 use std::collections::BTreeSet;
 use std::sync::{mpsc, Arc};
@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::sync::StopToken;
 use afkd_wire::cloud::{
-    link_url, Assignment, Membership, QueueCapacityCall, QueueCapacityFrame, Report, ServiceCall,
-    ServiceFrame, QUEUE_CAPACITY_FRAME, SERVICE_FRAME,
+    link_url, Assignment, Membership, PluginUpdateCall, PluginUpdateFrame, QueueCapacityCall,
+    QueueCapacityFrame, Report, ServiceCall, ServiceFrame, PLUGIN_UPDATE_FRAME,
+    QUEUE_CAPACITY_FRAME, SERVICE_FRAME,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
@@ -49,6 +50,9 @@ pub(crate) enum LinkEvent {
     Service(ServiceCall),
     /// The server asks the machine to set a queue's capacity, and waits for its answer.
     QueueCapacity(QueueCapacityCall),
+    /// The server asks the machine to update a plugin a configuration imports, and waits for its
+    /// answer.
+    PluginUpdate(PluginUpdateCall),
     /// The server sent a frame this daemon does not read, or a call that does not parse, which
     /// the link passes over and stays open: what the frame was.
     Skipped(String),
@@ -242,11 +246,11 @@ fn read(
 }
 
 /// What the server's text frame `text` tells the daemon, told apart by the keys it holds: an
-/// assignment for either of its keys, `configurations` or `unpaid`, a call for [`SERVICE_FRAME`]
-/// or [`QUEUE_CAPACITY_FRAME`], and a frame passed over for any other, or for a call that does
-/// not parse, which leaves the server's ask unanswered and the link open. A frame that is not a
-/// JSON object, or an assignment that does not parse, is the link's fault, why it ends: the
-/// machine cannot know what to run.
+/// assignment for either of its keys, `configurations` or `unpaid`, a call for [`SERVICE_FRAME`],
+/// [`QUEUE_CAPACITY_FRAME`] or [`PLUGIN_UPDATE_FRAME`], and a frame passed over for any other, or
+/// for a call that does not parse, which leaves the server's ask unanswered and the link open. A
+/// frame that is not a JSON object, or an assignment that does not parse, is the link's fault, why
+/// it ends: the machine cannot know what to run.
 fn frame_event(text: &str) -> Result<LinkEvent, String> {
     let unparsed =
         |err: serde_json::Error| format!("the server sent a frame that does not parse: {err}");
@@ -266,6 +270,12 @@ fn frame_event(text: &str) -> Result<LinkEvent, String> {
         return Ok(match serde_json::from_str::<QueueCapacityFrame>(text) {
             Ok(frame) => LinkEvent::QueueCapacity(frame.queue_capacity),
             Err(err) => LinkEvent::Skipped(format!("{QUEUE_CAPACITY_FRAME}: {err}")),
+        });
+    }
+    if keys.contains(PLUGIN_UPDATE_FRAME) {
+        return Ok(match serde_json::from_str::<PluginUpdateFrame>(text) {
+            Ok(frame) => LinkEvent::PluginUpdate(frame.plugin_update),
+            Err(err) => LinkEvent::Skipped(format!("{PLUGIN_UPDATE_FRAME}: {err}")),
         });
     }
     Ok(LinkEvent::Skipped(if keys.is_empty() {
@@ -323,8 +333,8 @@ fn send_report(
 }
 
 /// Sends over `session` what `feed` holds: on the first call of an open (`opened` false) what an
-/// open sends, the current lines and the steps open in each run, and after it each frame queued
-/// since, in order.
+/// open sends, the current lines, the steps open in each run and the plugins' versions, and after
+/// it each frame queued since, in order.
 fn send_feed(session: &mut dyn Session, feed: &Feed, opened: &mut bool) -> Result<(), LinkFault> {
     let frames = if *opened {
         feed.pending()
@@ -811,6 +821,51 @@ mod tests {
         );
     }
 
+    /// A call as the server sends it: an update of `develop`'s `@acme/jobs`.
+    const PLUGIN_UPDATE: &str = r#"{"plugin_update":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:4","configuration":"develop","plugin":"@acme/jobs"}}"#;
+
+    #[test]
+    fn a_plugin_update_frame_reaches_the_daemon_as_an_event_and_one_naming_a_source_is_passed_over()
+    {
+        let call = PLUGIN_UPDATE
+            .replace(r#""develop""#, r#""媒体 builds""#)
+            .replace("@acme/jobs", "@acme/ジョブ");
+        // A server naming the source to fetch from asks what this machine never does: it
+        // fetches only the source the plugin was installed from.
+        let sourced = PLUGIN_UPDATE.replace(
+            r#""plugin":"@acme/jobs"}"#,
+            r#""plugin":"@acme/jobs","source":"https://example.com/jobs.tar.gz"}"#,
+        );
+        let connect = Scripted::new([Opened::Session(vec![
+            Ok(Received::Frame(sourced)),
+            Ok(Received::Frame(call)),
+            Err(LinkFault::Closed("the server closed the link".to_owned())),
+        ])]);
+        let clock = Arc::new(FakeClock::new([]));
+        let (link, recorded) = started(&connect, &clock);
+        let events = after_pauses(&clock, 1, &recorded);
+        link.stop();
+        let [LinkEvent::Connected, LinkEvent::Skipped(sourced), update, LinkEvent::Lost(why)] =
+            events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert!(
+            sourced.starts_with("plugin_update: unknown field `source`"),
+            "{sourced}"
+        );
+        assert_eq!(
+            *update,
+            LinkEvent::PluginUpdate(PluginUpdateCall {
+                id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:4".to_owned(),
+                configuration: "媒体 builds".to_owned(),
+                plugin: "@acme/ジョブ".to_owned(),
+            }),
+            "the link read on past the frame it passed over"
+        );
+        assert_eq!(why, "the server closed the link");
+    }
+
     #[test]
     fn stop_ends_a_link_parked_in_a_pause_or_in_a_read() {
         // A pause: the script is empty, so the first wait parks until the stop.
@@ -992,7 +1047,7 @@ mod tests {
         let connect = Scripted::new([Opened::Quiet]);
         let (feed, reporter) = develop_feed();
         let (link, _) = started_with(&connect, &Arc::new(FakeClock::new([])), feed);
-        let sent = after_sends(&connect, 2);
+        let sent = after_sends(&connect, 3);
         assert_eq!(
             (sent[0].0, sent[0].1.as_str()),
             (1, r#"{"problems":[]}"#),
@@ -1003,12 +1058,16 @@ mod tests {
             Some("idle"),
             "{sent:?}"
         );
+        assert_eq!(
+            sent[2].1, r#"{"plugins":{}}"#,
+            "the plugins' versions close what an open sends"
+        );
 
         reporter.run_started("develop/builder.0");
         reporter.run_ok("develop/builder.0", Duration::ZERO);
-        let sent = after_sends(&connect, 4);
+        let sent = after_sends(&connect, 5);
         link.stop();
-        let states: Vec<Option<String>> = sent[2..]
+        let states: Vec<Option<String>> = sent[3..]
             .iter()
             .map(|(_, text)| builder_state(text))
             .collect();
@@ -1043,7 +1102,7 @@ mod tests {
             "develop/builder.0",
             &afkd_engine::payload::Item::new("ENG-1718", "linear:ENG-1718"),
         );
-        let sent = after_sends(&connect, 4);
+        let sent = after_sends(&connect, 6);
         link.stop();
         assert_eq!(
             sent.iter()
@@ -1052,15 +1111,21 @@ mod tests {
             [
                 (1, None),
                 (1, Some("idle".to_owned())),
+                (1, None),
                 (3, None),
                 (3, Some("running".to_owned())),
+                (3, None),
             ],
-            "each open sends its report and the lines as they are then: {sent:?}"
+            "each open sends its report, the lines as they are then and the plugins: {sent:?}"
         );
         assert!(
-            sent[3].1.contains(r#""issue":{"id":"ENG-1718"}"#),
+            sent[4].1.contains(r#""issue":{"id":"ENG-1718"}"#),
             "{}",
-            sent[3].1
+            sent[4].1
+        );
+        assert_eq!(
+            (sent[2].1.as_str(), sent[5].1.as_str()),
+            (r#"{"plugins":{}}"#, r#"{"plugins":{}}"#)
         );
     }
 

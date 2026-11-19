@@ -3012,7 +3012,7 @@ fn the_server_stops_starts_and_restarts_one_configurations_service_alone() {
     });
     assert_eq!(
         server.reads(),
-        [Some("service, queue_capacity".to_owned())],
+        [Some("service, queue_capacity, plugin_update".to_owned())],
         "the upgrade names the frames this afkd reads"
     );
     assert_eq!(lines(home, "develop-starts"), ["起動"]);
@@ -3209,7 +3209,7 @@ fn the_server_sets_one_configurations_queue_capacity_and_no_other() {
     });
     assert_eq!(
         server.reads(),
-        [Some("service, queue_capacity".to_owned())],
+        [Some("service, queue_capacity, plugin_update".to_owned())],
         "the upgrade names the frames this afkd reads"
     );
     let lane_table = |rows: &[(&str, &str)]| {
@@ -3355,6 +3355,267 @@ fn the_server_sets_one_configurations_queue_capacity_and_no_other() {
         assert!(!said.contains(never), "{never:?} in\n{said}");
     }
     fs::write(home.join("gate"), "").expect("open the gate");
+    drain(daemon);
+}
+
+// --- the server updates a plugin a configuration imports ---
+
+/// A conf pack's `jobs.afk` whose `packer` runs one build at a time: it writes `started` to
+/// `pack-log`, waits for the file `gate`, then writes `@WORD@`.
+const PACK_LONG: &str = r#"import "afkd"; import "svc:interval"
+
+// ジョブ — the pack's own build
+packer :: service(interval) {
+  every    200ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo started >> pack-log; while [ ! -f gate ]; do sleep 0.1; done; echo @WORD@ >> pack-log"
+  }
+}
+"#;
+
+/// A configuration's `daemon.afk` importing `@acme/jobs`, beside a `cloud_ticker` that writes
+/// `cloud-ticks` and says each start in `develop-starts`: its own files never change.
+const CLOUD_STARTING: &str = r#"import "afkd"; import "svc:interval"
+import "@acme/jobs"
+
+// @MARKER@ — a configuration importing a plugin
+cloud_ticker :: service(interval) {
+  every    300ms
+  work_dir "@HOME@"
+
+  on_start proc() {
+    $ sh -c "echo 起動 >> develop-starts"
+  }
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo 監視 >> cloud-ticks"
+  }
+}
+"#;
+
+/// Writes the conf pack `@acme/jobs` at `version` into its repository `source`, its build
+/// ending with `word`.
+fn publish_long_pack(source: &Path, home: &Path, version: &str, word: &str) {
+    fs::write(
+        source.join("afkd-plugin.toml"),
+        pack_manifest("jobs", version),
+    )
+    .expect("write the pack's manifest");
+    let jobs = PACK_LONG
+        .replace("@HOME@", &home.display().to_string())
+        .replace("@WORD@", word);
+    fs::write(source.join("jobs.afk"), jobs).expect("write the pack's file");
+}
+
+/// The plugin update frame of the `n`th call, asking to update `configuration`'s `plugin`.
+fn plugin_update_frame(n: u32, configuration: &str, plugin: &str) -> String {
+    format!(
+        r#"{{"plugin_update":{{"id":"{LINK_ID}:{n}","configuration":"{configuration}","plugin":"{plugin}"}}}}"#
+    )
+}
+
+#[test]
+fn the_server_updates_a_configurations_plugin_and_a_running_build_finishes() {
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let dir = joined_home(server.base_url());
+    let home = dir.path();
+    let sources = tempfile::tempdir().expect("a sources dir");
+    let jobs = sources.path().join("jobs");
+    fs::create_dir_all(&jobs).expect("mk the pack's source");
+    publish_long_pack(&jobs, home, "1.2.0", "finished-1.2.0");
+    git_repo(&jobs);
+    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
+    // `develop` imports the plugin and `ops`, beside it, does not.
+    let ops_jobs = ARMED_JOBS.replace("@CONF@", "ops");
+    server.set(&frame(
+        home,
+        &[
+            ("develop", &[("daemon.afk", CLOUD_STARTING)]),
+            (
+                "ops",
+                &[("daemon.afk", JOBS_ALONE), ("jobs/jobs.afk", &ops_jobs)],
+            ),
+        ],
+    ));
+    let daemon = start_daemon_indexed(home, &index.url);
+    eventually_logged(home, "the pack's build starts and ops writes", || {
+        lines(home, "pack-log") == ["started"] && !lines(home, "ops-words").is_empty()
+    });
+    assert_eq!(lines(home, "develop-starts"), ["起動"]);
+    assert_eq!(lines(home, "ops-starts"), ["起動"]);
+    assert_eq!(
+        server.reads(),
+        [Some("service, queue_capacity, plugin_update".to_owned())],
+        "the upgrade names the frames this afkd reads"
+    );
+    let versions = |version: &str| serde_json::json!({"plugins": {"develop": {"@acme/jobs": version}, "ops": {}}});
+    eventually_logged(home, "the server is told the version installed", || {
+        server.plugins().last() == Some(&versions("1.2.0"))
+    });
+    assert_eq!(
+        server.plugins(),
+        [
+            serde_json::json!({"plugins": {}}),
+            serde_json::json!({"plugins": {"develop": {"@acme/jobs": null}, "ops": {}}}),
+            versions("1.2.0"),
+        ],
+        "the open says no configuration yet, then the plugin is missing, then installed"
+    );
+
+    // Its source declares the version installed: nothing moves.
+    server.push(&plugin_update_frame(1, "develop", "@acme/jobs"));
+    assert_eq!(
+        answer_to(home, &server, 1),
+        serde_json::json!({"answer": {
+            "id": format!("{LINK_ID}:1"),
+            "done": "already current at 1.2.0",
+            "version": "1.2.0",
+        }})
+    );
+
+    // Its source raises its version: the plugin moves, and the build in flight keeps going.
+    publish_long_pack(&jobs, home, "1.3.0", "finished-1.3.0");
+    git_commit(&jobs, "1.3.0");
+    server.push(&plugin_update_frame(2, "develop", "@acme/jobs"));
+    assert_eq!(
+        answer_to(home, &server, 2),
+        serde_json::json!({"answer": {
+            "id": format!("{LINK_ID}:2"),
+            "done": "1.2.0 → 1.3.0",
+            "from": "1.2.0",
+            "version": "1.3.0",
+        }})
+    );
+    assert_eq!(
+        installed_version(home, "@acme/jobs").as_deref(),
+        Some("1.3.0")
+    );
+    eventually_logged(home, "the server is told the version it moved to", || {
+        server.plugins().last() == Some(&versions("1.3.0"))
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        lines(home, "pack-log"),
+        ["started"],
+        "the build in flight was not cut short"
+    );
+    // It ends as it began, on the version it started with; then the service runs the new one.
+    fs::write(home.join("gate"), "").expect("open the gate");
+    eventually_logged(home, "the build finishes", || {
+        lines(home, "pack-log").get(1).map(String::as_str) == Some("finished-1.2.0")
+    });
+    eventually_logged(home, "the new version runs", || {
+        lines(home, "pack-log").contains(&"finished-1.3.0".to_owned())
+    });
+    // `develop`'s own service, whose files did not change, was restarted on the new plugin too;
+    // `ops`, which does not import it, was not.
+    eventually_logged(home, "develop's ticker starts again", || {
+        lines(home, "develop-starts").len() == 2
+    });
+    assert_eq!(lines(home, "ops-starts"), ["起動"]);
+    let log_text = log(home);
+    for line in [
+        format!(
+            "cloud: {} asks to update develop's plugin @acme/jobs",
+            server.base_url()
+        ),
+        "cloud: @acme/jobs is already current at 1.2.0".to_owned(),
+        "cloud: updated @acme/jobs 1.2.0 → 1.3.0".to_owned(),
+    ] {
+        assert!(log_text.contains(&line), "no `{line}` in\n{log_text}");
+    }
+
+    // A new version that does not load the configuration is refused, named by its file and line,
+    // and the one installed runs on.
+    fs::write(
+        jobs.join("afkd-plugin.toml"),
+        pack_manifest("jobs", "1.4.0"),
+    )
+    .expect("bump the pack");
+    fs::write(
+        jobs.join("jobs.afk"),
+        "import \"afkd\"\n\npacker :: service(\n",
+    )
+    .expect("break the pack");
+    git_commit(&jobs, "1.4.0");
+    server.push(&plugin_update_frame(3, "develop", "@acme/jobs"));
+    // The file is named where it is placed, not where the update staged it.
+    let placed = plugins_root(home).join("@acme/jobs/jobs.afk");
+    assert_eq!(
+        answer_to(home, &server, 3),
+        answered(
+            3,
+            "refused",
+            &format!(
+                "1.4.0 does not load develop: {}:4:1: error: expected the kind, found the end of \
+                 the file",
+                placed.display()
+            )
+        )
+    );
+    assert_eq!(
+        installed_version(home, "@acme/jobs").as_deref(),
+        Some("1.3.0")
+    );
+    let ran = lines(home, "pack-log").len();
+    eventually_logged(home, "the version installed runs on", || {
+        lines(home, "pack-log").len() > ran + 1
+    });
+    assert_eq!(
+        lines(home, "pack-log").last().map(String::as_str),
+        Some("finished-1.3.0")
+    );
+
+    // A source that is gone cannot be fetched: refused, and the version installed stays.
+    fs::remove_dir_all(&jobs).expect("remove the source");
+    server.push(&plugin_update_frame(4, "develop", "@acme/jobs"));
+    let gone = answer_to(home, &server, 4);
+    assert!(
+        gone["answer"]["refused"]
+            .as_str()
+            .is_some_and(|why| why.contains(&jobs.display().to_string())),
+        "{gone}"
+    );
+    assert_eq!(
+        installed_version(home, "@acme/jobs").as_deref(),
+        Some("1.3.0")
+    );
+
+    // A plugin the configuration does not import, and a configuration the machine is not in.
+    server.push(&plugin_update_frame(5, "develop", "@acme/notes"));
+    server.push(&plugin_update_frame(6, "nightly", "@acme/jobs"));
+    assert_eq!(
+        answer_to(home, &server, 5),
+        answered(5, "refused", "develop imports no plugin @acme/notes")
+    );
+    assert_eq!(
+        answer_to(home, &server, 6),
+        answered(6, "refused", "this machine is not in nightly")
+    );
+    assert_eq!(
+        server.plugins().last(),
+        Some(&versions("1.3.0")),
+        "a refused update moves no version"
+    );
+    assert_eq!(
+        (
+            lines(home, "develop-starts").len(),
+            lines(home, "ops-starts").len()
+        ),
+        (2, 1),
+        "a refused update restarts nothing"
+    );
+    assert_eq!(
+        index.hits(),
+        1,
+        "an update fetches the source the plugin came from"
+    );
     drain(daemon);
 }
 

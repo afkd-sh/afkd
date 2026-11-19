@@ -1,7 +1,8 @@
 //! The three install verbs: `afkd install`, `afkd update` and `afkd uninstall`, the only writer of
-//! the plugins tree. They are reachable from an operator's terminal, and [`install_plugin`] from a
+//! the plugins tree. They are reachable from an operator's terminal, [`install_plugin`] from a
 //! daemon joined to an organization, for each plugin its configuration imports that is not
-//! installed; no config key, and no reload of a daemon on its own files, calls here. Placement is
+//! installed, and [`update_imported`] from such a daemon, for a plugin a member of the organization
+//! updates; no config key, and no reload of a daemon on its own files, calls here. Placement is
 //! atomic: every fetch lands in a staging directory, is validated there, and arrives by one
 //! `rename(2)`; any early return, a panic included, drops [`StagingDir`] and clears it. A plugin
 //! arrives finished, holding only what it runs, and nothing on this host compiles it: a manifest
@@ -11,11 +12,13 @@
 //! `update` uses the recorded source, save the one bounded lookup that moves a plugin an older afkd
 //! installed as source onto its finished release ([`legacy_source`]). An unscoped plugin installs
 //! under `@local`. `update` refuses a held plugin only when the config would not load against its
-//! new version, and never touches a plugin's state directory; `uninstall` refuses while a service
-//! holds one of the plugin's kinds, and otherwise takes its state directory with it. A joined
-//! daemon's install marks the plugin as installed for its organization's configurations
-//! ([`INSTALLED_FOR_FILENAME`]), and `update` keeps the mark.
+//! new version, a joined daemon's when it adds a load error to a configuration importing it, and
+//! never touches a plugin's state directory; `uninstall` refuses while a service holds one of the
+//! plugin's kinds, and otherwise takes its state directory with it. A joined daemon's install marks
+//! the plugin as installed for its organization's configurations ([`INSTALLED_FOR_FILENAME`]), and
+//! `update` keeps the mark.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write as _};
@@ -133,14 +136,16 @@ pub enum UpdateOutcome {
         /// The version both sides agree on.
         version: String,
     },
-    /// Its new version would not load the config of record, which holds one of its kinds;
-    /// nothing was placed.
+    /// Its new version would not load the config of record, which holds one of its kinds, or
+    /// adds a load error to a configuration a joined daemon runs that imports it; nothing was
+    /// placed.
     Refused {
         /// The version that would have been placed.
         version: String,
-        /// One sentence per holder, each naming the service that holds the kind.
+        /// One sentence per holder, each naming the service that holds the kind, or the
+        /// configuration that imports it.
         holders: Vec<String>,
-        /// One headline per load error the new version causes.
+        /// One headline per load error the new version causes, a configuration's after its name.
         problems: Vec<String>,
     },
     /// The fetch, manifest or validation failed; the plugin is as it was.
@@ -435,7 +440,7 @@ fn advance_one(
         entry,
         plugins_root,
         config_dir,
-        holders,
+        Check::Record(holders),
         agents,
         groups,
         progress,
@@ -447,13 +452,76 @@ fn advance_one(
     }
 }
 
-/// The fetch-and-swap half of [`advance_one`]. `holders` are the services holding one of
-/// its kinds, each a sentence.
+/// Advances the installed plugin `name`, as the configurations a daemon joined to an organization
+/// runs import it, from its recorded source as `afkd update <name>` does: the same fetch, the same
+/// version gate and the same placement, the installed-for mark kept. Its new version is checked
+/// against `configurations`, each the name and files of one that imports it, loaded knowing the
+/// agent kinds `agents`, in place of the config of record: one that gains a load error refuses
+/// it. Every fault is an outcome: no config directory to name, `name` not installed, and a
+/// fetch, manifest or placement that fails are each [`UpdateOutcome::Failed`].
+#[must_use]
+pub fn update_imported(
+    name: &str,
+    configurations: &[(String, BTreeMap<String, String>)],
+    agents: &'static [AgentDecl],
+) -> UpdateOutcome {
+    match config_dir() {
+        Some(config_dir) => update_imported_under(name, &config_dir, configurations, agents),
+        None => UpdateOutcome::Failed {
+            problem: PluginVerbError::HomeUnset.to_string(),
+        },
+    }
+}
+
+/// [`update_imported`] under the config directory `config_dir`.
+fn update_imported_under(
+    name: &str,
+    config_dir: &Path,
+    configurations: &[(String, BTreeMap<String, String>)],
+    agents: &'static [AgentDecl],
+) -> UpdateOutcome {
+    let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
+    let installed = installed_under(&plugins_root);
+    // Matched as a configuration names it, so a flat `webui/` answers to `@local/webui`.
+    let Some(entry) = installed
+        .iter()
+        .find(|plugin| install_name(&plugin.name) == name)
+    else {
+        return UpdateOutcome::Failed {
+            problem: format!("{name} is not installed on this machine"),
+        };
+    };
+    let outcome = advance(
+        entry,
+        &plugins_root,
+        config_dir,
+        Check::Configurations(configurations),
+        agents,
+        &ChildProcessGroups::new(),
+        &|_| {},
+    );
+    outcome.unwrap_or_else(|problem| UpdateOutcome::Failed {
+        problem: problem.to_string(),
+    })
+}
+
+/// What a staged version is checked against before it is placed.
+enum Check<'a> {
+    /// The config of record, by the services holding one of the plugin's kinds, each a sentence:
+    /// with any, an error the entry file raises against the staged version refuses it.
+    Record(Vec<String>),
+    /// The configurations a joined daemon runs that import the plugin, each its name and its
+    /// files held in memory: a load error the staged version adds to any of them refuses it.
+    Configurations(&'a [(String, BTreeMap<String, String>)]),
+}
+
+/// The fetch-and-swap half of [`advance_one`] and [`update_imported`]: the staged version is
+/// placed once `check` passes.
 fn advance(
     entry: &InstalledPlugin,
     plugins_root: &Path,
     config_dir: &Path,
-    holders: Vec<String>,
+    check: Check<'_>,
     agents: &'static [AgentDecl],
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
@@ -487,17 +555,25 @@ fn advance(
         .map_or(InstalledFor::Operator, InstalledFor::Organization);
     let prepared = prepare(&root, &facts, &entry.name, &recorded, installed_for, &stage)?;
 
-    // A held plugin advances only if the config still loads against what was staged.
-    if !holders.is_empty() {
-        let entry_file = config_dir.join(ENTRY_FILENAME);
-        let problems = staged_load_errors(&entry_file, plugins_root, &stage.named(), agents);
-        if !problems.is_empty() {
-            return Ok(UpdateOutcome::Refused {
-                version: facts.version,
-                holders,
-                problems,
-            });
+    // A held plugin advances only if the config still loads against what was staged, and an
+    // imported one only if no configuration importing it gains a load error.
+    let refused = match check {
+        Check::Record(holders) if !holders.is_empty() => {
+            let entry_file = config_dir.join(ENTRY_FILENAME);
+            let problems = staged_load_errors(&entry_file, plugins_root, &stage.named(), agents);
+            (!problems.is_empty()).then_some((holders, problems))
         }
+        Check::Record(_) => None,
+        Check::Configurations(configurations) => {
+            added_load_errors(configurations, &entry.name, plugins_root, &stage, agents)
+        }
+    };
+    if let Some((holders, problems)) = refused {
+        return Ok(UpdateOutcome::Refused {
+            version: facts.version,
+            holders,
+            problems,
+        });
     }
 
     // Old out, new in: between the two renames there is no plugin directory, never a
@@ -539,6 +615,54 @@ fn staged_load_errors(
         .iter()
         .map(crate::configload::headline)
         .collect()
+}
+
+/// The configurations of `configurations`, each its name and its files held in memory, that the
+/// plugin `name` staged in `stage` adds a load error to, each a sentence, and the headline of each
+/// error it adds, after the configuration's name; `None` when it adds none. An error a
+/// configuration raises against the plugins installed under `plugins_root` already is not the
+/// staged version's, so an update meant to fix a configuration that does not load is not refused
+/// for what it fixes. A file of the staged plugin is named where it is to be placed, as the
+/// installed one's is.
+fn added_load_errors(
+    configurations: &[(String, BTreeMap<String, String>)],
+    name: &str,
+    plugins_root: &Path,
+    stage: &StagingDir,
+    agents: &'static [AgentDecl],
+) -> Option<(Vec<String>, Vec<String>)> {
+    let installed = Plugins::load_from(plugins_root).0;
+    let trial = Plugins::load_from(plugins_root)
+        .0
+        .with_staged(Plugins::load_from(&stage.named()).0);
+    let staged = stage.named().join(name).display().to_string();
+    let placed = plugins_root.join(name).display().to_string();
+    let headlines = |files: &BTreeMap<String, String>, plugins: &Plugins| -> Vec<String> {
+        crate::configload::collecting_memory(files, plugins, agents)
+            .errors
+            .iter()
+            .map(|finding| crate::configload::headline(finding).replace(&staged, &placed))
+            .collect()
+    };
+    let mut holders = Vec::new();
+    let mut problems = Vec::new();
+    for (configuration, files) in configurations {
+        let before = headlines(files, &installed);
+        let added: Vec<String> = headlines(files, &trial)
+            .into_iter()
+            .filter(|headline| !before.contains(headline))
+            .collect();
+        if added.is_empty() {
+            continue;
+        }
+        holders.push(format!("configuration {configuration} imports it"));
+        problems.extend(
+            added
+                .into_iter()
+                .map(|headline| format!("{configuration}: {headline}")),
+        );
+    }
+    (!holders.is_empty()).then_some((holders, problems))
 }
 
 /// Removes the installed plugin `name`'s directory, by `rename(2)` into staging, and its state
@@ -2150,7 +2274,7 @@ standup :: service(manual) {
             entry,
             &plugins_root,
             &root.join("config"),
-            holders,
+            Check::Record(holders),
             crate::testutil::agents(),
             &ChildProcessGroups::new(),
             &|_| {},
@@ -2398,6 +2522,203 @@ standup :: service(manual) {
                 "{label}"
             );
         }
+    }
+
+    /// The configurations a joined daemon runs, each `(name, daemon.afk)`.
+    fn held(configurations: &[(&str, &str)]) -> Vec<(String, BTreeMap<String, String>)> {
+        configurations
+            .iter()
+            .map(|(name, daemon)| {
+                let files = BTreeMap::from([(ENTRY_FILENAME.to_owned(), (*daemon).to_owned())]);
+                ((*name).to_owned(), files)
+            })
+            .collect()
+    }
+
+    /// [`update_imported_under`] of `name` under `root`'s config directory, checked against
+    /// `configurations`.
+    fn update_held(
+        root: &Path,
+        name: &str,
+        configurations: &[(String, BTreeMap<String, String>)],
+    ) -> UpdateOutcome {
+        update_imported_under(
+            name,
+            &root.join("config"),
+            configurations,
+            crate::testutil::agents(),
+        )
+    }
+
+    #[test]
+    fn a_joined_update_moves_an_imported_plugin_once_keeping_its_mark() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let name = "@acme/kanban";
+        let entry = placed_for_update(root.path(), name, name, name, &|m| m);
+        fs::write(entry.dir.join(INSTALLED_FOR_FILENAME), "acme\n").expect("mark placed");
+        let configurations = held(&[
+            ("develop", KANBAN_HOLDING_CONFIG),
+            ("媒体 builds", KANBAN_HOLDING_CONFIG),
+        ]);
+        assert_eq!(
+            update_held(root.path(), name, &configurations),
+            UpdateOutcome::Advanced {
+                from: "0.1.0".into(),
+                to: "0.2.0".into()
+            }
+        );
+        assert_eq!(placed_version(root.path(), name), "0.2.0");
+        assert_eq!(organization_of(&entry.dir).as_deref(), Some("acme"));
+        assert!(!root.path().join("config").join(STAGING_LEAF).exists());
+
+        // The source changes without raising its version: nothing moves, a byte included.
+        let upstream = root.path().join("upstream").join(MANIFEST_FILENAME);
+        let mut edited = fs::read_to_string(&upstream).expect("the source's manifest");
+        edited.push_str("# 監視 — an edit that raises no version\n");
+        fs::write(&upstream, edited).expect("edit the source");
+        let placed = fs::read(entry.dir.join(MANIFEST_FILENAME)).expect("placed manifest");
+        assert_eq!(
+            update_held(root.path(), name, &configurations),
+            UpdateOutcome::AlreadyCurrent {
+                version: "0.2.0".into()
+            }
+        );
+        assert_eq!(
+            fs::read(entry.dir.join(MANIFEST_FILENAME)).expect("placed manifest"),
+            placed
+        );
+
+        // A flat plugin answers to the name a configuration imports it by.
+        let flat = tempfile::tempdir().expect("tempdir");
+        placed_for_update(flat.path(), "kanban", "kanban", "kanban", &|m| m);
+        assert_eq!(
+            update_held(flat.path(), "@local/kanban", &[]),
+            UpdateOutcome::Advanced {
+                from: "0.1.0".into(),
+                to: "0.2.0".into()
+            }
+        );
+        assert_eq!(placed_version(flat.path(), "kanban"), "0.2.0");
+    }
+
+    #[test]
+    fn a_joined_update_adding_a_load_error_is_refused_and_one_fixing_an_error_moves() {
+        // 0.2.0 drops the worker kind `fast`: `develop` holds it and gains an error, while
+        // `quiet` imports the plugin and uses none of its kinds, so it gains none.
+        let root = tempfile::tempdir().expect("tempdir");
+        let name = "@acme/kanban";
+        let entry = placed_for_update(root.path(), name, name, name, &|m| {
+            without_table(&m, "[[kind]]\nname = \"fast\"\n")
+        });
+        let quiet = QUIET_CONFIG.replace(
+            "import \"ai:claude\"\n",
+            "import \"ai:claude\"\nimport \"@acme/kanban\"\n",
+        );
+        let before = fs::read(entry.dir.join(MANIFEST_FILENAME)).expect("placed manifest");
+        let outcome = update_held(
+            root.path(),
+            name,
+            &held(&[("develop", KANBAN_HOLDING_CONFIG), ("quiet", &quiet)]),
+        );
+        let UpdateOutcome::Refused {
+            version,
+            holders,
+            problems,
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(version, "0.2.0");
+        assert_eq!(holders, ["configuration develop imports it"]);
+        assert!(
+            problems
+                .iter()
+                .all(|problem| problem.starts_with("develop: daemon.afk:")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(
+                |problem| problem.starts_with("develop: daemon.afk:5:15: error: ")
+                    && problem.contains("\"kanban.fast\"")
+            ),
+            "{problems:?}"
+        );
+        assert_eq!(
+            fs::read(entry.dir.join(MANIFEST_FILENAME)).expect("placed manifest"),
+            before,
+            "untouched"
+        );
+        assert!(!root.path().join("config").join(STAGING_LEAF).exists());
+
+        // 0.2.0 adds the setting `swimlane` the configuration already sets: 0.1.0 refuses it, so
+        // the configuration does not load before the update, and the update fixes it. An error
+        // of its own beside it, `evrey`, is one it had already.
+        let root = tempfile::tempdir().expect("tempdir");
+        let board = "  [[kind.setting]]\n  name = \"board\"\n";
+        placed_for_update(root.path(), name, name, name, &|m| {
+            m.replacen(
+                board,
+                &format!("  [[kind.setting]]\n  name = \"swimlane\"\n  type = \"str\"\n\n{board}"),
+                1,
+            )
+        });
+        let swimming = KANBAN_HOLDING_CONFIG
+            .replace(
+                "  board \"https://kanban.example/b/42/看板\"\n",
+                "  board \"https://kanban.example/b/42/看板\"\n  swimlane \"泳ぐ — ops\"\n",
+            )
+            .replace(
+                "quiet :: service(manual) {\n",
+                "quiet :: service(manual) {\n  evrey 1h\n",
+            );
+        let configurations = held(&[("develop", &swimming)]);
+        let installed = Plugins::load_from(&root.path().join("config").join(PLUGINS_SUBDIR_LEAF)).0;
+        let had: Vec<String> = crate::configload::collecting_memory(
+            &configurations[0].1,
+            &installed,
+            crate::testutil::agents(),
+        )
+        .errors
+        .iter()
+        .map(crate::configload::headline)
+        .collect();
+        assert!(
+            had.iter().any(|error| error.contains("swimlane"))
+                && had.iter().any(|error| error.contains("evrey")),
+            "the configuration does not load against 0.1.0: {had:?}"
+        );
+        assert_eq!(
+            update_held(root.path(), name, &configurations),
+            UpdateOutcome::Advanced {
+                from: "0.1.0".into(),
+                to: "0.2.0".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_joined_update_of_a_plugin_not_installed_or_whose_source_is_gone_fails_and_leaves_it() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let name = "@acme/kanban";
+        placed_for_update(root.path(), name, name, name, &|m| m);
+        assert_eq!(
+            update_held(root.path(), "@acme/jobs", &[]),
+            UpdateOutcome::Failed {
+                problem: "@acme/jobs is not installed on this machine".into()
+            }
+        );
+
+        let upstream = root.path().join("upstream");
+        fs::remove_dir_all(&upstream).expect("remove the source");
+        let UpdateOutcome::Failed { problem } = update_held(root.path(), name, &[]) else {
+            panic!("a gone source fails");
+        };
+        assert!(
+            problem.contains(&upstream.display().to_string()),
+            "the fault names the source: {problem}"
+        );
+        assert_eq!(placed_version(root.path(), name), "0.1.0");
+        assert!(!root.path().join("config").join(STAGING_LEAF).exists());
     }
 
     #[test]

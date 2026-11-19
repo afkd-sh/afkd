@@ -12,8 +12,12 @@
 //! start`, `afkd stop` and `afkd restart` do on the control socket, and answers whether it did.
 //! The server may also ask it to set how many runs one of a configuration's queues admits at
 //! once: it sets its lane of that configuration's queue alone, as `afkd queue` does, and answers
-//! with the capacity the lane holds now. An organization not paid for runs nothing: its machine
-//! drains, then removes the plugins it installed for the configurations.
+//! with the capacity the lane holds now. It tells the server the version of each plugin each of
+//! its configurations imports, and the server may ask it to update one: it does so as `afkd
+//! update` does, refused when the new version adds a load error to a configuration importing it,
+//! then reads each of those configurations again and restarts their live services, each run
+//! finishing first, and answers with the version it holds now. An organization not paid for runs
+//! nothing: its machine drains, then removes the plugins it installed for the configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -25,7 +29,7 @@ use afkd_engine::control::{LifecycleOutcome, QUIT_REFUSAL};
 use afkd_lang::{fold_name, instance_base, unqualified, MAX_QUEUE_CAPACITY};
 use afkd_wire::cloud::{
     Answer, AnswerFrame, Assignment, CloudInstall, CloudStatus, Configuration, LinkState,
-    Membership, ProblemKind, QueueCapacityCall, Said, ServiceCall, ServiceVerb,
+    Membership, PluginUpdateCall, ProblemKind, QueueCapacityCall, Said, ServiceCall, ServiceVerb,
 };
 use afkd_wire::status::now_ms;
 
@@ -101,6 +105,23 @@ pub(crate) struct Installed {
     pub outcome: InstallOutcome,
 }
 
+/// How the update of a plugin a configuration imports fared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Updated {
+    /// It moved from one version to another.
+    Moved {
+        /// The version that was installed.
+        from: String,
+        /// The version installed now.
+        to: String,
+    },
+    /// Its source declares the version installed, which it stays at.
+    Current(String),
+    /// It stays at the version it was, and why: its source could not be fetched, or its new
+    /// version does not load a configuration importing it.
+    Kept(String),
+}
+
 /// The daemon a [`Machine`] drives: its reload, its plugins, its running set and its control
 /// channel.
 pub(crate) trait Daemon {
@@ -109,6 +130,21 @@ pub(crate) trait Daemon {
     fn reload(&mut self, source: ConfigSource<'_>) -> Result<Applied, String>;
     /// The plugins a configuration's `files` import that are not installed, sorted, each once.
     fn missing_plugins(&self, files: &BTreeMap<String, String>) -> Vec<String>;
+    /// Each plugin a configuration's `files` import, with the version installed, as `afkd
+    /// plugins` shows it, `None` for one not installed.
+    fn plugin_versions(&self, files: &BTreeMap<String, String>)
+        -> BTreeMap<String, Option<String>>;
+    /// Updates the installed `plugin` off the caller's thread, as `afkd update <name>` does,
+    /// refused when its new version adds a load error to any of `configurations`, each the name
+    /// and files of one importing it, and hands how it fared to [`Machine::on_updated`] with
+    /// `generation` and `ticket`.
+    fn update(
+        &self,
+        generation: u64,
+        ticket: u64,
+        plugin: &str,
+        configurations: Vec<(String, BTreeMap<String, String>)>,
+    );
     /// Installs `plugins` off the caller's thread, as `afkd install <name>` does each, marking
     /// each one it places as installed for `organization`'s configurations, and hands what each
     /// did to [`Machine::on_installed`] with `generation` and `ticket`.
@@ -245,6 +281,15 @@ struct Install {
     waiting: Option<Waiting>,
 }
 
+/// The update in flight, one at a time: its ticket, the id of the server's call it answers, and
+/// the plugin it updates.
+#[derive(Debug)]
+struct Update {
+    ticket: u64,
+    id: String,
+    plugin: String,
+}
+
 /// The configurations that wait for an install, by name, as each imports a plugin it installs,
 /// and those plugins.
 #[derive(Debug, PartialEq, Eq)]
@@ -291,8 +336,9 @@ impl Fault {
 /// tells the server besides its report, the last assignment the server sent, the files and share
 /// each configuration was applied with and the ones whose config runs, the configurations
 /// draining and the services leaving, the plugins it tried to install and the install in flight,
-/// why each configuration it was last sent that does not run does not, whether the organization
-/// is paid for, and the plugins installed for the configurations it could not remove.
+/// the plugin update in flight, why each configuration it was last sent that does not run does
+/// not, whether the organization is paid for, and the plugins installed for the configurations it
+/// could not remove.
 #[derive(Debug)]
 pub(crate) struct Machine {
     membership: Membership,
@@ -324,7 +370,11 @@ pub(crate) struct Machine {
     /// tried once, until the next save, move or reapply.
     attempted: BTreeMap<String, Option<String>>,
     install: Option<Install>,
-    /// The last install ticket handed out.
+    update: Option<Update>,
+    /// The configurations read again because a plugin they import moved, while the take that
+    /// reads them runs: each of their live services restarts.
+    renewed: BTreeSet<String>,
+    /// The last install or update ticket handed out.
     tickets: u64,
     /// Each configuration whose config does not run as sent, and why.
     faults: BTreeMap<String, Fault>,
@@ -384,6 +434,8 @@ impl Machine {
             reload_due: false,
             attempted: BTreeMap::new(),
             install: None,
+            update: None,
+            renewed: BTreeSet::new(),
             tickets: 0,
             faults: BTreeMap::new(),
             unpaid: false,
@@ -486,6 +538,7 @@ impl Machine {
             LinkEvent::Assignment(frame) => self.take(frame, &|_| false, daemon),
             LinkEvent::Service(call) => self.obey(call, daemon),
             LinkEvent::QueueCapacity(call) => self.obey_capacity(call, daemon),
+            LinkEvent::PluginUpdate(call) => self.obey_update(call, daemon),
             LinkEvent::Skipped(what) => {
                 daemon.note(&format!(
                     "cloud: {server} sent a frame this daemon passes over ({what})"
@@ -531,6 +584,8 @@ impl Machine {
                     id: id.clone(),
                     said: Said::Refused(why),
                     capacity: None,
+                    from: None,
+                    version: None,
                 },
             });
         };
@@ -558,6 +613,8 @@ impl Machine {
                         id,
                         said,
                         capacity: None,
+                        from: None,
+                        version: None,
                     },
                 });
             }),
@@ -584,8 +641,174 @@ impl Machine {
             Err(why) => (Said::Refused(why), None),
         };
         self.feed.answer(&AnswerFrame {
-            answer: Answer { id, said, capacity },
+            answer: Answer {
+                id,
+                said,
+                capacity,
+                from: None,
+                version: None,
+            },
         });
+    }
+
+    /// Updates the plugin the server's `call` names, one the configuration it names imports, as
+    /// `afkd update <name>` does, off the main loop, and answers once it ended, by
+    /// [`on_updated`](Self::on_updated). A configuration the machine is not in, a plugin the
+    /// configuration does not import or that is not installed here, and an update while another is
+    /// under way are refused, checked in that order, and answered at once.
+    fn obey_update(&mut self, call: PluginUpdateCall, daemon: &dyn Daemon) {
+        let PluginUpdateCall {
+            id,
+            configuration,
+            plugin,
+        } = call;
+        daemon.note(&format!(
+            "cloud: {} asks to update {configuration}'s plugin {plugin}",
+            self.membership.server
+        ));
+        if let Err(why) = self.updatable(&configuration, &plugin, daemon) {
+            self.feed.answer(&AnswerFrame {
+                answer: Answer {
+                    id,
+                    said: Said::Refused(why),
+                    capacity: None,
+                    from: None,
+                    version: None,
+                },
+            });
+            return;
+        }
+        self.tickets += 1;
+        let importing = self.importing(&plugin, daemon);
+        daemon.update(self.generation, self.tickets, &plugin, importing);
+        self.update = Some(Update {
+            ticket: self.tickets,
+            id,
+            plugin,
+        });
+    }
+
+    /// Why this machine does not update `configuration`'s `plugin`, as it answers the server;
+    /// `Ok` when it may. Only a configuration of the last assignment is its to update, whether its
+    /// config runs or not, since an update may be what makes it run: one taken out, draining or
+    /// of an organization not paid for is not.
+    fn updatable(
+        &self,
+        configuration: &str,
+        plugin: &str,
+        daemon: &dyn Daemon,
+    ) -> Result<(), String> {
+        let files = self
+            .held
+            .as_ref()
+            .and_then(|held| held.configurations.get(configuration))
+            .map(|sent| &sent.files)
+            .ok_or_else(|| format!("this machine is not in {configuration}"))?;
+        match daemon.plugin_versions(files).get(plugin) {
+            None => return Err(format!("{configuration} imports no plugin {plugin}")),
+            Some(None) => return Err(format!("{plugin} is not installed on this machine")),
+            Some(Some(_)) => {}
+        }
+        match &self.update {
+            Some(update) => Err(format!(
+                "an update of {} is under way on this machine; ask again once it is done",
+                update.plugin
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Each configuration of the last assignment whose files import `plugin`: its name and its
+    /// files.
+    fn importing(
+        &self,
+        plugin: &str,
+        daemon: &dyn Daemon,
+    ) -> Vec<(String, BTreeMap<String, String>)> {
+        self.held
+            .iter()
+            .flat_map(|held| &held.configurations)
+            .filter(|(_, sent)| daemon.plugin_versions(&sent.files).contains_key(plugin))
+            .map(|(name, sent)| (name.clone(), sent.files.clone()))
+            .collect()
+    }
+
+    /// Takes what the update of `generation` and `ticket` did: answers the server and says so,
+    /// and once the plugin moved, reads again each configuration of the last assignment that
+    /// imports it and restarts each of their live services, its run finishing first, as a save
+    /// does a service it changed. An update of a link already replaced, or not the one in flight,
+    /// is dropped.
+    pub(crate) fn on_updated(
+        &mut self,
+        generation: u64,
+        ticket: u64,
+        outcome: Updated,
+        daemon: &mut dyn Daemon,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        let Some(Update { id, plugin, .. }) = self.update.take_if(|update| update.ticket == ticket)
+        else {
+            return;
+        };
+        let moved = matches!(outcome, Updated::Moved { .. });
+        let (said, line, from, version) = match outcome {
+            Updated::Moved { from, to } => (
+                Said::Done(format!("{from} → {to}")),
+                format!("cloud: updated {plugin} {from} → {to}"),
+                Some(from),
+                Some(to),
+            ),
+            Updated::Current(version) => (
+                Said::Done(format!("already current at {version}")),
+                format!("cloud: {plugin} is already current at {version}"),
+                None,
+                Some(version),
+            ),
+            Updated::Kept(why) => (
+                Said::Refused(why.clone()),
+                format!("cloud: {plugin} could not be updated: {why}"),
+                None,
+                None,
+            ),
+        };
+        daemon.note(&line);
+        self.feed.answer(&AnswerFrame {
+            answer: Answer {
+                id,
+                said,
+                capacity: None,
+                from,
+                version,
+            },
+        });
+        if let (true, Some(held)) = (moved, self.held.clone()) {
+            self.renewed = self
+                .importing(&plugin, daemon)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            let renewed = self.renewed.clone();
+            self.take(held, &|name| renewed.contains(name), daemon);
+            self.renewed.clear();
+        }
+        if self.unpaid && !self.is_pending() {
+            self.drop_placed(daemon);
+        }
+        self.report_plugins(daemon);
+    }
+
+    /// Tells the feed the version of each plugin each configuration of the last assignment
+    /// imports, as `afkd plugins` shows it.
+    fn report_plugins(&self, daemon: &dyn Daemon) {
+        let plugins = self
+            .held
+            .iter()
+            .flat_map(|held| &held.configurations)
+            .map(|(name, sent)| (name.clone(), daemon.plugin_versions(&sent.files)))
+            .collect();
+        self.feed.plugins(plugins);
     }
 
     /// Sets this machine's lane of `configuration`'s `queue` to admit `capacity` runs at once:
@@ -698,6 +921,7 @@ impl Machine {
         if self.unpaid && !self.is_pending() {
             self.drop_placed(daemon);
         }
+        self.report_plugins(daemon);
     }
 
     /// Forgets each removed service once nothing of it is live, or starts it again if the config
@@ -893,6 +1117,7 @@ impl Machine {
         if self.unpaid && !self.is_pending() {
             self.drop_placed(daemon);
         }
+        self.report_plugins(daemon);
     }
 
     /// Records whether the organization is paid for, as `unpaid` says, and says so when that
@@ -1063,7 +1288,23 @@ impl Machine {
                 daemon.start(service);
             }
         }
-        for service in applied.stale.iter().filter(|s| under(&edited, s)) {
+        // A configuration read again because a plugin it imports moved restarts each live
+        // service too, its run finishing first: the reload sees no plugin's version, so none of
+        // them went stale for it. A stale one restarts once.
+        let armed = daemon.live();
+        let renewed = applied.services.iter().filter(|service| {
+            self.renewed
+                .iter()
+                .any(|name| of_configuration(service, name))
+                && armed.iter().any(|live| of_family(live, service))
+                && !(under(&edited, service) && applied.stale.contains(*service))
+        });
+        for service in applied
+            .stale
+            .iter()
+            .filter(|s| under(&edited, s))
+            .chain(renewed)
+        {
             daemon.restart(service);
         }
         // A dropped configuration's services are orphans too: each is stopped, its run
@@ -1487,6 +1728,8 @@ mod tests {
         imports: BTreeMap<String, Vec<String>>,
         /// The plugins installed.
         installed: HashSet<String>,
+        /// The version of each plugin installed, `1.2.0` for one not named.
+        versions: BTreeMap<String, String>,
         /// The plugins whose removal is refused, and why.
         pinned: BTreeMap<String, String>,
         /// The plugins installed for an organization's configurations, and its name.
@@ -1589,6 +1832,41 @@ mod tests {
                 .filter(|plugin| !self.installed.contains(*plugin))
                 .cloned()
                 .collect()
+        }
+
+        fn plugin_versions(
+            &self,
+            files: &BTreeMap<String, String>,
+        ) -> BTreeMap<String, Option<String>> {
+            files
+                .get("daemon.afk")
+                .and_then(|text| self.imports.get(text))
+                .into_iter()
+                .flatten()
+                .map(|plugin| {
+                    let version = self.installed.contains(plugin).then(|| {
+                        self.versions
+                            .get(plugin)
+                            .cloned()
+                            .unwrap_or_else(|| "1.2.0".to_owned())
+                    });
+                    (plugin.clone(), version)
+                })
+                .collect()
+        }
+
+        fn update(
+            &self,
+            generation: u64,
+            ticket: u64,
+            plugin: &str,
+            configurations: Vec<(String, BTreeMap<String, String>)>,
+        ) {
+            let names: Vec<String> = configurations.into_iter().map(|(name, _)| name).collect();
+            self.calls.lock().unwrap().push(format!(
+                "update {generation}.{ticket} {plugin} for {}",
+                names.join(" ")
+            ));
         }
 
         fn install(&self, generation: u64, ticket: u64, _: &str, plugins: Vec<String>) {
@@ -3993,6 +4271,310 @@ mod tests {
         assert_eq!(
             answers(&machine),
             [answered(9, "refused", "this machine does not run develop")]
+        );
+    }
+
+    /// The plugins frames queued for the link since it last took the feed's frames, parsed.
+    fn reported(machine: &Machine) -> Vec<serde_json::Value> {
+        machine
+            .feed
+            .pending()
+            .iter()
+            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+            .filter(|frame| frame.get("plugins").is_some())
+            .collect()
+    }
+
+    #[test]
+    fn a_machine_reports_each_configurations_plugins_and_an_installs_end_reports_what_it_placed() {
+        let mut daemon = importing();
+        daemon.imports.insert(
+            "jobs-notes".to_owned(),
+            names(&["@acme/jobs", "@acme/notes"]),
+        );
+        daemon.installed.insert("@acme/jobs".to_owned());
+        daemon
+            .versions
+            .insert("@acme/jobs".to_owned(), "1.0.0".to_owned());
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("develop", "jobs-notes"), ("ops", "a")])),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [
+                "install 3.1 @acme/notes",
+                "reload configuration ops Some(\"a\")",
+                "start ops/ticker"
+            ],
+            "`ops` runs while `develop` waits for its plugin"
+        );
+        assert_eq!(
+            reported(&machine),
+            [serde_json::json!({"plugins": {
+                "develop": {"@acme/jobs": "1.0.0", "@acme/notes": null},
+                "ops": {},
+            }})]
+        );
+
+        // The install placed the plugin missing: its version goes, and the configuration loads.
+        daemon.installed.insert("@acme/notes".to_owned());
+        daemon
+            .versions
+            .insert("@acme/notes".to_owned(), "0.4.0-β".to_owned());
+        machine.on_installed(
+            3,
+            1,
+            vec![Installed {
+                plugin: "@acme/notes".to_owned(),
+                outcome: InstallOutcome::Placed("0.4.0-β".to_owned()),
+            }],
+            &mut daemon,
+        );
+        assert_eq!(
+            reported(&machine),
+            [serde_json::json!({"plugins": {
+                "develop": {"@acme/jobs": "1.0.0", "@acme/notes": "0.4.0-β"},
+                "ops": {},
+            }})]
+        );
+
+        // A machine taken out of every configuration imports nothing.
+        machine.on_event(3, LinkEvent::Assignment(no_configuration()), &mut daemon);
+        assert_eq!(reported(&machine), [serde_json::json!({"plugins": {}})]);
+    }
+
+    /// The server's `n`th call on a link, asking to update `configuration`'s `plugin`.
+    fn update_call(n: u32, configuration: &str, plugin: &str) -> LinkEvent {
+        LinkEvent::PluginUpdate(PluginUpdateCall {
+            id: format!("5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:{n}"),
+            configuration: configuration.to_owned(),
+            plugin: plugin.to_owned(),
+        })
+    }
+
+    /// A machine running `develop` and `ops`, which import `@acme/jobs` at 1.2.0, and `nightly`,
+    /// which imports none, each with its live `ticker`.
+    fn updating_machine() -> (Machine, Recorder) {
+        let mut daemon = importing();
+        daemon.installed.insert("@acme/jobs".to_owned());
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[
+                ("develop", "jobs"),
+                ("nightly", "// 夜\n"),
+                ("ops", "jobs-2"),
+            ])),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.notes();
+        daemon.live = live(&["develop/ticker", "nightly/ticker", "ops/ticker"]);
+        answers(&machine);
+        (machine, daemon)
+    }
+
+    #[test]
+    fn a_plugin_that_moved_is_answered_with_its_versions_and_its_configurations_restart() {
+        let (mut machine, mut daemon) = updating_machine();
+        machine.on_event(3, update_call(1, "develop", "@acme/jobs"), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            ["update 3.1 @acme/jobs for develop ops"],
+            "the new version is checked against every configuration importing it"
+        );
+        assert_eq!(
+            daemon.notes(),
+            ["cloud: https://app.afkd.sh asks to update develop's plugin @acme/jobs"],
+            "the daemon log says who asked for what"
+        );
+        assert_eq!(
+            answers(&machine),
+            Vec::<String>::new(),
+            "it answers once done"
+        );
+
+        // It moved: both configurations importing it are read again and each live service of
+        // theirs restarts, its run finishing first, `develop`'s stale ticker once; `nightly`
+        // runs on unread.
+        daemon
+            .versions
+            .insert("@acme/jobs".to_owned(), "1.3.0".to_owned());
+        let unchanged = || Applied {
+            added: Vec::new(),
+            ..ticking().applies.expect("applies")
+        };
+        daemon.applies = Some(Applied {
+            stale: names(&["develop/ticker"]),
+            ..unchanged()
+        });
+        let moved = Updated::Moved {
+            from: "1.2.0".to_owned(),
+            to: "1.3.0".to_owned(),
+        };
+        machine.on_updated(3, 1, moved, &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration develop Some(\"jobs\"); keep configuration nightly; reload configuration ops Some(\"jobs-2\")",
+                "restart develop/ticker",
+                "restart ops/ticker",
+            ]
+        );
+        // The answer, then the versions the server shows for each configuration.
+        let id = "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1";
+        let sent: Vec<String> = machine
+            .feed
+            .pending()
+            .into_iter()
+            .filter(|frame| !frame.starts_with(r#"{"instances":"#))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                format!(
+                    r#"{{"answer":{{"id":"{id}","done":"1.2.0 → 1.3.0","from":"1.2.0","version":"1.3.0"}}}}"#
+                ),
+                r#"{"plugins":{"develop":{"@acme/jobs":"1.3.0"},"nightly":{},"ops":{"@acme/jobs":"1.3.0"}}}"#.to_owned(),
+            ]
+        );
+        assert_eq!(daemon.notes(), ["cloud: updated @acme/jobs 1.2.0 → 1.3.0"]);
+
+        // A later read of the configurations restarts nothing the update did not ask for.
+        machine.on_event(3, update_call(2, "ops", "@acme/jobs"), &mut daemon);
+        daemon.calls();
+        daemon.applies = Some(unchanged());
+        machine.on_updated(3, 2, Updated::Current("1.3.0".to_owned()), &mut daemon);
+        machine.reapply(&mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            ["reload configuration develop Some(\"jobs\"); reload configuration nightly Some(\"// 夜\\n\"); reload configuration ops Some(\"jobs-2\")"]
+        );
+    }
+
+    #[test]
+    fn a_plugin_already_current_or_kept_is_answered_and_nothing_is_read_or_restarted() {
+        let (mut machine, mut daemon) = updating_machine();
+        let id = |n: u32| format!("5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:{n}");
+        machine.on_event(3, update_call(1, "develop", "@acme/jobs"), &mut daemon);
+        machine.on_updated(3, 1, Updated::Current("1.2.0".to_owned()), &mut daemon);
+        let why = "1.3.0 does not load develop: daemon.afk:4:3: error: \"jobs.packer\" — 監視";
+        machine.on_event(3, update_call(2, "ops", "@acme/jobs"), &mut daemon);
+        machine.on_updated(3, 2, Updated::Kept(why.to_owned()), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "update 3.1 @acme/jobs for develop ops",
+                "update 3.2 @acme/jobs for develop ops"
+            ],
+            "nothing is read or restarted"
+        );
+        assert_eq!(
+            answers(&machine),
+            [
+                format!(
+                    r#"{{"answer":{{"id":"{}","done":"already current at 1.2.0","version":"1.2.0"}}}}"#,
+                    id(1)
+                ),
+                answered(2, "refused", why),
+            ]
+        );
+        assert_eq!(
+            daemon.notes()[1..],
+            [
+                "cloud: @acme/jobs is already current at 1.2.0".to_owned(),
+                "cloud: https://app.afkd.sh asks to update ops's plugin @acme/jobs".to_owned(),
+                format!("cloud: @acme/jobs could not be updated: {why}"),
+            ]
+        );
+
+        // An update of a link already replaced, or not the one in flight, is dropped.
+        machine.on_event(3, update_call(3, "develop", "@acme/jobs"), &mut daemon);
+        daemon.calls();
+        let moved = || Updated::Moved {
+            from: "1.2.0".to_owned(),
+            to: "1.3.0".to_owned(),
+        };
+        machine.on_updated(2, 3, moved(), &mut daemon);
+        machine.on_updated(3, 2, moved(), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(answers(&machine), Vec::<String>::new());
+        machine.on_updated(3, 3, moved(), &mut daemon);
+        assert_eq!(answers(&machine).len(), 1, "the one in flight is answered");
+    }
+
+    #[test]
+    fn a_plugin_update_of_a_configuration_not_sent_a_plugin_not_imported_or_installed_or_during_another_is_refused(
+    ) {
+        let (mut machine, mut daemon) = updating_machine();
+        daemon.imports.insert(
+            "jobs-notes".to_owned(),
+            names(&["@acme/jobs", "@acme/notes"]),
+        );
+        // A save whose config does not run is still the machine's to update: a new version may
+        // be what makes it run.
+        daemon.refusal = "daemon.afk:5:9: error: invalid duration `soon`".to_owned();
+        daemon.applies = None;
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[
+                ("develop", "jobs"),
+                ("nightly", "// 夜\n"),
+                ("ops", "jobs-notes"),
+            ])),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.notes();
+        answers(&machine);
+        // A configuration the machine is not in, one importing no such plugin, a plugin named
+        // as it is not imported, one not installed here, then one in flight and a second ask.
+        for (n, (configuration, plugin)) in (1..).zip([
+            ("staging", "@acme/jobs"),
+            ("nightly", "@acme/jobs"),
+            ("develop", "@acme/Jobs"),
+            ("develop", "@acme/notes"),
+            ("ops", "@acme/notes"),
+            ("ops", "@acme/jobs"),
+            ("develop", "@acme/jobs"),
+        ]) {
+            machine.on_event(3, update_call(n, configuration, plugin), &mut daemon);
+        }
+        assert_eq!(
+            daemon.calls(),
+            ["update 3.2 @acme/jobs for develop ops"],
+            "the first it may update is the one asked"
+        );
+        assert_eq!(
+            answers(&machine),
+            [
+                answered(1, "refused", "this machine is not in staging"),
+                answered(2, "refused", "nightly imports no plugin @acme/jobs"),
+                answered(3, "refused", "develop imports no plugin @acme/Jobs"),
+                answered(4, "refused", "develop imports no plugin @acme/notes"),
+                answered(5, "refused", "@acme/notes is not installed on this machine"),
+                answered(
+                    7,
+                    "refused",
+                    "an update of @acme/jobs is under way on this machine; ask again once it is done"
+                ),
+            ]
+        );
+        assert_eq!(daemon.notes().len(), 7, "each ask is logged");
+
+        // An organization not paid for runs nothing, so it updates nothing either.
+        machine.on_updated(3, 2, Updated::Current("1.2.0".to_owned()), &mut daemon);
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        daemon.calls();
+        answers(&machine);
+        machine.on_event(3, update_call(8, "develop", "@acme/jobs"), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(
+            answers(&machine),
+            [answered(8, "refused", "this machine is not in develop")]
         );
     }
 }

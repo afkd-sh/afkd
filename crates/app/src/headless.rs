@@ -45,7 +45,7 @@ use crate::cloud::link::LinkEvent;
 use crate::cloud::transport::{Connect, Tungstenite};
 use crate::cloud::{
     of_configuration, Applied, ConfigSource, Daemon as CloudDaemon, InstallOutcome, Installed,
-    Machine, Settled, ANSWER_WAIT,
+    Machine, Settled, Updated, ANSWER_WAIT,
 };
 use crate::companion::{Companions, Limits};
 use crate::configurations::{self, Admitted, Candidate};
@@ -61,7 +61,8 @@ use crate::{
 };
 use afkd_plugin_host::configload;
 use afkd_plugin_host::install::{
-    install_plugin, installed_for, uninstall_plugin, InstalledFor, PluginVerbError,
+    install_plugin, installed_for, uninstall_plugin, update_imported, InstalledFor,
+    PluginVerbError, UpdateOutcome,
 };
 use afkd_plugin_host::plugincall::ProviderSettings;
 use afkd_plugin_host::plugins::PluginsRoot;
@@ -89,6 +90,15 @@ enum Wake {
         ticket: u64,
         /// How each plugin fared.
         results: Vec<Installed>,
+    },
+    /// A joined daemon's update of a plugin its configurations import ended.
+    Updated {
+        /// The generation of the link whose machine asked for it.
+        generation: u64,
+        /// The update's ticket.
+        ticket: u64,
+        /// How it fared.
+        outcome: Updated,
     },
 }
 
@@ -670,6 +680,15 @@ pub fn run_headless(
                     machine.on_installed(generation, ticket, results, &mut side);
                 }
             }
+            Some(Wake::Updated {
+                generation,
+                ticket,
+                outcome,
+            }) => {
+                if let Some(machine) = &mut machine {
+                    machine.on_updated(generation, ticket, outcome, &mut side);
+                }
+            }
             Some(Wake::Problems) | None => {}
         }
         if let Some(machine) = &mut machine {
@@ -1164,8 +1183,8 @@ fn link_connector(daemon: &DaemonLog) -> Option<Arc<dyn Connect>> {
 
 /// The daemon as a [`Machine`] drives it: the one reload closure, the plugins it reloads
 /// against, the control channel, the running set, the live lanes and the control socket that
-/// tells the dashboards of each change, and the main loop's wake, which an install's end reaches
-/// it by.
+/// tells the dashboards of each change, and the main loop's wake, which an install's or an
+/// update's end reaches it by.
 struct MachineSide<'a> {
     reload: &'a mut dyn FnMut(ConfigSource<'_>) -> Result<Applied, String>,
     plugins_root: &'a PluginsRoot,
@@ -1186,6 +1205,34 @@ impl CloudDaemon for MachineSide<'_> {
         // A manifest that does not discover is the reload's fault to say, not a missing plugin.
         let (plugins, _) = self.plugins_root.discover();
         configload::missing_plugins(files, &plugins, crate::agents())
+    }
+
+    fn plugin_versions(
+        &self,
+        files: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, Option<String>> {
+        let (plugins, _) = self.plugins_root.discover();
+        configload::imported_versions(files, &plugins, crate::agents())
+    }
+
+    fn update(
+        &self,
+        generation: u64,
+        ticket: u64,
+        plugin: &str,
+        configurations: Vec<(String, BTreeMap<String, String>)>,
+    ) {
+        // Detached, as an install is: a fetch takes minutes at worst.
+        let wake = self.wake.clone();
+        let plugin = plugin.to_owned();
+        thread::spawn(move || {
+            let outcome = updated(update_imported(&plugin, &configurations, crate::agents()));
+            let _ = wake.send(Wake::Updated {
+                generation,
+                ticket,
+                outcome,
+            });
+        });
     }
 
     fn install(&self, generation: u64, ticket: u64, organization: &str, plugins: Vec<String>) {
@@ -1363,6 +1410,20 @@ fn install_imported(plugin: &str, organization: &str) -> InstallOutcome {
             InstallOutcome::Present
         }
         Err(err) => InstallOutcome::Failed(err.to_string()),
+    }
+}
+
+/// How the update of a plugin a configuration imports fared, as a machine answers its server: a
+/// new version that does not load is kept from each configuration it breaks, named with each
+/// error it adds there.
+fn updated(outcome: UpdateOutcome) -> Updated {
+    match outcome {
+        UpdateOutcome::Advanced { from, to } => Updated::Moved { from, to },
+        UpdateOutcome::AlreadyCurrent { version } => Updated::Current(version),
+        UpdateOutcome::Refused {
+            version, problems, ..
+        } => Updated::Kept(format!("{version} does not load {}", problems.join("; "))),
+        UpdateOutcome::Failed { problem } => Updated::Kept(problem),
     }
 }
 

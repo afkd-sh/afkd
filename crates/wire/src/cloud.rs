@@ -3,11 +3,13 @@
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
 //! never in a `.afk` file, readable by its owner alone. A joined daemon's link to the server,
 //! [`LINK_PATH`], carries the [`Assignment`] it runs, each [`ServiceFrame`] that asks it to start,
-//! stop or restart a service and each [`QueueCapacityFrame`] that asks it to set a queue's
-//! capacity, and back the machine's [`Report`] of each [`Problem`] it has, the [`Instances`]
-//! frame that holds each instance's [`Line`], each run's [`TraceFrame`]s and its [`AnswerFrame`]
-//! to each call, with the capacity a queue's lane holds now. The link's upgrade names the frames
-//! the daemon reads ([`READS_HEADER`]).
+//! stop or restart a service, each [`QueueCapacityFrame`] that asks it to set a queue's capacity
+//! and each [`PluginUpdateFrame`] that asks it to update a plugin, and back the machine's
+//! [`Report`] of each [`Problem`] it has, the [`Instances`] frame that holds each instance's
+//! [`Line`], each run's [`TraceFrame`]s, the [`PluginsFrame`] of the version of each plugin its
+//! configurations import, and its [`AnswerFrame`] to each call, with the capacity a queue's lane
+//! holds now or the versions a plugin moved between. The link's upgrade names the frames the
+//! daemon reads ([`READS_HEADER`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -52,13 +54,14 @@ impl fmt::Debug for Membership {
 
 /// The path of the WebSocket a joined daemon opens to its server, which pushes it an
 /// [`Assignment`] on open and again whenever what it runs changes, a [`ServiceFrame`] for each
-/// start, stop or restart it asks and a [`QueueCapacityFrame`] for each queue capacity it sets,
-/// each if the upgrade's [`READS_HEADER`] named it. The machine sends its [`Report`] and its
-/// [`Instances`] on each open and again whenever either changes, a [`TraceFrame`] for each trace
-/// event of a run while the link is open, and an [`AnswerFrame`] to each service or queue
-/// capacity frame on the link that carried it. On each open, right after its `Instances`, it
-/// sends the opening event of each step still open in each run in flight, so the server knows
-/// where every run is without the events it missed.
+/// start, stop or restart it asks, a [`QueueCapacityFrame`] for each queue capacity it sets and a
+/// [`PluginUpdateFrame`] for each plugin it updates, each if the upgrade's [`READS_HEADER`] named
+/// it. The machine sends its [`Report`] and its [`Instances`] on each open and again whenever
+/// either changes, a [`TraceFrame`] for each trace event of a run while the link is open, and an
+/// [`AnswerFrame`] to each service, queue capacity or plugin update frame on the link that carried
+/// it. On each open, right after its `Instances`, it sends the opening event of each step still
+/// open in each run in flight, so the server knows where every run is without the events it
+/// missed, then its [`PluginsFrame`], which it sends again whenever a version in it changes.
 pub const LINK_PATH: &str = "/api/machine/link";
 
 /// The close code the server ends a link with when its credential no longer names a machine.
@@ -75,10 +78,13 @@ pub const SERVICE_FRAME: &str = "service";
 /// The name of the [`QueueCapacityFrame`], the frame's one key and its name in [`READS_HEADER`].
 pub const QUEUE_CAPACITY_FRAME: &str = "queue_capacity";
 
+/// The name of the [`PluginUpdateFrame`], the frame's one key and its name in [`READS_HEADER`].
+pub const PLUGIN_UPDATE_FRAME: &str = "plugin_update";
+
 /// The frames this afkd reads beside its [`Assignment`], by the names [`READS_HEADER`] gives
 /// them. A frame named here is parsed with `deny_unknown_fields`, so a field added to one later
 /// needs a frame of a new name, which an afkd that does not read it never names.
-pub const READ_FRAMES: &[&str] = &[SERVICE_FRAME, QUEUE_CAPACITY_FRAME];
+pub const READ_FRAMES: &[&str] = &[SERVICE_FRAME, QUEUE_CAPACITY_FRAME, PLUGIN_UPDATE_FRAME];
 
 /// The server asking a machine to start, stop or restart a service of a configuration, as one
 /// text frame carries it: `{"service":{…}}`. Sent only to a link whose [`READS_HEADER`] named
@@ -158,10 +164,48 @@ pub struct QueueCapacityCall {
     pub capacity: u32,
 }
 
+/// The server asking a machine to update one plugin a configuration imports, as `afkd update
+/// <name>` does, as one text frame carries it: `{"plugin_update":{…}}`. Sent only to a link whose
+/// [`READS_HEADER`] named [`PLUGIN_UPDATE_FRAME`], and answered with an [`AnswerFrame`] of its
+/// id, which carries the version the machine holds now and, when the plugin moved, the one it
+/// moved from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginUpdateFrame {
+    /// What the server asks.
+    pub plugin_update: PluginUpdateCall,
+}
+
+/// What a [`PluginUpdateFrame`] asks: one plugin of one configuration, advanced from the source
+/// it was installed from, and every configuration on the machine importing it read again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginUpdateCall {
+    /// The server's own name for the call, which the answer carries back word for word.
+    pub id: String,
+    /// The configuration that imports the plugin, by its name.
+    pub configuration: String,
+    /// The plugin as the configuration imports it, `@scope/leaf`.
+    pub plugin: String,
+}
+
+/// What a machine tells its server of the plugins its configurations import, as one text frame
+/// carries it whole: each configuration it is in, by name, with each plugin its files import, by
+/// the name they import it by, and the version installed on the machine, as `afkd plugins` shows
+/// it, `null` for one not installed. A frame is the whole of it, never a change to the last one,
+/// so the server takes it in place of the machine's last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginsFrame {
+    /// Each configuration's plugins' versions, by the configuration's name, then the plugin's.
+    pub plugins: BTreeMap<String, BTreeMap<String, Option<String>>>,
+}
+
 /// A machine's answer to a call of its server's, as one text frame carries it:
-/// `{"answer":{"id":…,"done":…}}` or `{"answer":{"id":…,"refused":…}}`, and on a done answer to a
-/// [`QueueCapacityFrame`] `{"answer":{"id":…,"done":…,"capacity":…}}`. The machine writes it and
-/// never reads one, so it serializes only.
+/// `{"answer":{"id":…,"done":…}}` or `{"answer":{"id":…,"refused":…}}`, on a done answer to a
+/// [`QueueCapacityFrame`] `{"answer":{"id":…,"done":…,"capacity":…}}`, and on a done answer to a
+/// [`PluginUpdateFrame`] `{"answer":{"id":…,"done":…,"from":…,"version":…}}`, `from` only when the
+/// plugin moved. The machine writes it and never reads one, so it serializes only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AnswerFrame {
     /// The answer.
@@ -169,7 +213,7 @@ pub struct AnswerFrame {
 }
 
 /// The answer to one call: its id, then what the machine said of it, then the capacity a queue
-/// capacity call left its lane at.
+/// capacity call left its lane at, then the versions a plugin update moved between.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Answer {
     /// The call's id, as its frame held it.
@@ -181,6 +225,14 @@ pub struct Answer {
     /// from every other answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capacity: Option<u32>,
+    /// The version the plugin moved from, on a done answer to a [`PluginUpdateFrame`] that moved
+    /// it; absent from every other answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The version of the plugin installed now, on a done answer to a [`PluginUpdateFrame`];
+    /// absent from every other answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// What a machine said of a call: written as the answer's `done` or `refused` key.
@@ -1237,8 +1289,8 @@ mod tests {
     fn a_service_frame_and_its_answers_are_the_links_literals() {
         assert_eq!(
             READ_FRAMES.join(", "),
-            "service, queue_capacity",
-            "the upgrade's header names the service frame and the queue capacity frame"
+            "service, queue_capacity, plugin_update",
+            "the upgrade's header names the service, queue capacity and plugin update frames"
         );
         assert_eq!(READS_HEADER, "afkd-reads");
         for (word, verb) in [
@@ -1302,6 +1354,8 @@ mod tests {
                 id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1".to_owned(),
                 said,
                 capacity: None,
+                from: None,
+                version: None,
             },
         };
         assert_eq!(
@@ -1423,6 +1477,8 @@ mod tests {
                 id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1".to_owned(),
                 said,
                 capacity,
+                from: None,
+                version: None,
             },
         };
         assert_eq!(
@@ -1438,6 +1494,164 @@ mod tests {
             .unwrap(),
             ANSWER_NO_QUEUE,
             "afkd.sh parses this frame"
+        );
+    }
+
+    /// A plugin update frame as afkd.sh knows it: `develop`'s `@acme/jobs`.
+    const PLUGIN_UPDATE: &str = r#"{"plugin_update":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:3","configuration":"develop","plugin":"@acme/jobs"}}"#;
+
+    /// The three answers a machine sends to it, as afkd.sh knows them: a move, a plugin
+    /// already current, and a new version that does not load the configuration.
+    const ANSWER_MOVED: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:3","done":"1.2.0 → 1.3.0","from":"1.2.0","version":"1.3.0"}}"#;
+    const ANSWER_CURRENT: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:3","done":"already current at 1.3.0","version":"1.3.0"}}"#;
+    const ANSWER_KEPT: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:3","refused":"1.4.0 does not load develop: jobs/ジョブ.afk:3:1: error: \"packer\" is defined twice"}}"#;
+
+    /// A plugins frame as afkd.sh knows it: `develop` imports two plugins, one of them not
+    /// installed, and `媒体 builds` imports none.
+    const PLUGINS: &str =
+        r#"{"plugins":{"develop":{"@acme/jobs":"1.3.0","@acme/notes":null},"媒体 builds":{}}}"#;
+
+    #[test]
+    fn a_plugin_update_frame_its_answers_and_the_plugins_frame_are_the_links_literals() {
+        assert!(
+            READ_FRAMES.contains(&PLUGIN_UPDATE_FRAME),
+            "the upgrade's header names the plugin update frame"
+        );
+        assert_eq!(PLUGIN_UPDATE_FRAME, "plugin_update");
+        let frame: PluginUpdateFrame = serde_json::from_str(PLUGIN_UPDATE).unwrap();
+        assert_eq!(
+            frame,
+            PluginUpdateFrame {
+                plugin_update: PluginUpdateCall {
+                    id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:3".to_owned(),
+                    configuration: "develop".to_owned(),
+                    plugin: "@acme/jobs".to_owned(),
+                },
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&frame).unwrap(),
+            PLUGIN_UPDATE,
+            "the frame round-trips byte for byte"
+        );
+        let past_ascii = PLUGIN_UPDATE
+            .replace(r#""develop""#, r#""媒体 builds""#)
+            .replace("@acme/jobs", "@acme/ジョブ");
+        let read: PluginUpdateFrame = serde_json::from_str(&past_ascii).unwrap();
+        assert_eq!(read.plugin_update.configuration, "媒体 builds");
+        assert_eq!(read.plugin_update.plugin, "@acme/ジョブ");
+
+        let refused = [
+            (
+                PLUGIN_UPDATE.replace(
+                    r#""plugin":"@acme/jobs"}"#,
+                    r#""plugin":"@acme/jobs","version":"1.3.0"}"#,
+                ),
+                "a version the server names",
+            ),
+            (
+                PLUGIN_UPDATE.replace(
+                    r#""plugin":"@acme/jobs"}"#,
+                    r#""plugin":"@acme/jobs","source":"https://example.com/jobs.tar.gz"}"#,
+                ),
+                "a source the server names",
+            ),
+            (
+                PLUGIN_UPDATE.replace("}}", r#"},"capacity":3}"#),
+                "a key beside the call",
+            ),
+            (
+                PLUGIN_UPDATE.replace(r#","plugin":"@acme/jobs""#, ""),
+                "a call naming no plugin",
+            ),
+            (
+                PLUGIN_UPDATE.replace(r#","configuration":"develop""#, ""),
+                "a call naming no configuration",
+            ),
+        ];
+        for (text, what) in refused {
+            assert!(
+                serde_json::from_str::<PluginUpdateFrame>(&text).is_err(),
+                "{what}: {text}"
+            );
+        }
+
+        let answer = |said: Said, from: Option<&str>, version: Option<&str>| AnswerFrame {
+            answer: Answer {
+                id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:3".to_owned(),
+                said,
+                capacity: None,
+                from: from.map(str::to_owned),
+                version: version.map(str::to_owned),
+            },
+        };
+        for (frame, text) in [
+            (
+                answer(
+                    Said::Done("1.2.0 → 1.3.0".to_owned()),
+                    Some("1.2.0"),
+                    Some("1.3.0"),
+                ),
+                ANSWER_MOVED,
+            ),
+            (
+                answer(
+                    Said::Done("already current at 1.3.0".to_owned()),
+                    None,
+                    Some("1.3.0"),
+                ),
+                ANSWER_CURRENT,
+            ),
+            (
+                answer(
+                    Said::Refused(
+                        "1.4.0 does not load develop: jobs/ジョブ.afk:3:1: error: \"packer\" is \
+                         defined twice"
+                            .to_owned(),
+                    ),
+                    None,
+                    None,
+                ),
+                ANSWER_KEPT,
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&frame).unwrap(),
+                text,
+                "afkd.sh parses this frame"
+            );
+        }
+
+        let plugins: PluginsFrame = serde_json::from_str(PLUGINS).unwrap();
+        assert_eq!(
+            plugins.plugins["develop"],
+            BTreeMap::from([
+                ("@acme/jobs".to_owned(), Some("1.3.0".to_owned())),
+                ("@acme/notes".to_owned(), None),
+            ])
+        );
+        assert!(plugins.plugins["媒体 builds"].is_empty());
+        assert_eq!(
+            serde_json::to_string(&plugins).unwrap(),
+            PLUGINS,
+            "the frame round-trips byte for byte"
+        );
+        assert_eq!(
+            serde_json::to_string(&PluginsFrame {
+                plugins: BTreeMap::new()
+            })
+            .unwrap(),
+            r#"{"plugins":{}}"#,
+            "a machine in no configuration imports no plugin"
+        );
+        // Each frame is read as itself alone, so the server tells them apart by their key.
+        assert!(serde_json::from_str::<PluginsFrame>(r#"{"problems":[]}"#).is_err());
+        assert!(serde_json::from_str::<Report>(PLUGINS).is_err());
+        assert!(serde_json::from_str::<Instances>(PLUGINS).is_err());
+        assert!(
+            serde_json::from_str::<PluginsFrame>(r#"{"plugins":{"develop":{"@acme/jobs":1}}}"#)
+                .is_err(),
+            "a version is a string"
         );
     }
 

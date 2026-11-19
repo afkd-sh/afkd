@@ -1563,7 +1563,11 @@ Before it loads the configuration's files, when it is put in the configuration, 
 saved there and when its daemon restarts, the machine installs each such plugin as `afkd install
 <name>` does: it looks the name up in the plugin index, fetches what the plugin's source holds
 at that moment and places it in its plugins directory. A plugin installed already is left as it
-is, so two machines of one configuration can run different versions of it. While a plugin
+is until a member updates it on the configuration's Settings page on app.afkd.sh (*What the
+server may ask*, below), so two machines of one configuration can run different versions of it.
+The machine tells the server the version of each plugin each of its configurations imports, as
+`afkd plugins` shows it, or that one is not installed, as its link opens and again whenever one
+changes, and the Settings page lists them by machine. While a plugin
 installs, the configuration importing it runs what it ran, the machine's other configurations
 run as sent, and `afkd cloud` says so:
 
@@ -1718,10 +1722,35 @@ cloud: https://app.afkd.sh asks to set develop's queue heavy to capacity 3
 control from the server: queue develop/heavy capacity 3
 ```
 
+The server may also ask the machine to update one plugin a configuration imports, as a member
+does with the Update on the plugin's row of the configuration's Settings page, which asks every
+machine of the configuration. The machine updates it as `afkd update @acme/jobs` does: it fetches
+the source the plugin was installed from, never one the server names, and moves it only when that
+source declares another version in its manifest, so a push that does not raise the version
+changes nothing. Before it places the new version, the machine loads each of its configurations
+that import the plugin against it, and refuses it when it adds a load error to any of them; an
+error a configuration already had with the version installed does not refuse it, so an update can
+mend a configuration that does not load. Once the plugin moved, the machine reads each of those
+configurations again, as a change saved there is read, and restarts each of their running
+services, a run in flight finishing first on the version it started with; its other
+configurations run on untouched. It answers with what it did, `1.2.0 → 1.3.0` or `already current
+at 1.3.0`, and the version it holds now, or why not: it is not in that configuration, the
+configuration imports no such plugin, the plugin is not installed on it, another update is under
+way, the source could not be fetched, or the new version does not load a configuration, named
+with each error it adds. A plugin it could not update stays at the version it had. The daemon log
+names each ask and what came of it:
+
+```text
+cloud: https://app.afkd.sh asks to update develop's plugin @acme/jobs
+cloud: updated @acme/jobs 1.2.0 → 1.3.0
+cloud: @acme/jobs could not be updated: 1.4.0 does not load develop: /home/you/.config/afkd/plugins/@acme/jobs/jobs.afk:4:1: error: expected the kind, found the end of the file
+```
+
 As its link opens, the daemon names the frames it reads besides its configurations, with the
-header `afkd-reads: service, queue_capacity`, so the server sends an afkd only the frames it
-names, and none to an afkd older than these frames. A frame of a kind the daemon does not read is
-passed over, and the daemon log says so, while the link and everything the machine runs carry on.
+header `afkd-reads: service, queue_capacity, plugin_update`, so the server sends an afkd only the
+frames it names, and none to an afkd older than these frames. A frame of a kind the daemon does
+not read is passed over, and the daemon log says so, while the link and everything the machine
+runs carry on.
 
 A link that drops is opened again after a pause that grows from one second to a minute, and
 the machine is sent its configuration anew once it is back; the services it runs keep running
