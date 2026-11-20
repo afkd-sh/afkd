@@ -52,6 +52,7 @@ mod e2e_script;
 mod e2e_self_uninstall;
 mod e2e_self_update;
 mod e2e_service_sandbox;
+mod e2e_session_follows_item;
 mod e2e_status;
 mod e2e_stdout;
 mod e2e_steps;

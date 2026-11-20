@@ -3,10 +3,21 @@
 //! which `std:path` reads (lang-v2 §14.18).
 
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
 use afkd_engine::host::Host;
 
 use crate::readiness::is_executable_file;
+
+/// The daemon user's home directory from the passwd database, where a child that has no
+/// `HOME` finds its own; `None` when the lookup fails or finds no entry.
+#[must_use]
+pub fn passwd_home() -> Option<PathBuf> {
+    nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .map(|user| user.dir)
+}
 
 /// The [`Host`] afkd runs on.
 #[derive(Debug, Default, Clone, Copy)]
@@ -203,6 +214,12 @@ mod tests {
         let kernel = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
         assert_eq!(SystemHost.hostname(), kernel.trim_end());
         assert_ne!(SystemHost.hostname(), "");
+    }
+
+    #[test]
+    fn the_passwd_home_is_an_absolute_path() {
+        let home = passwd_home().expect("the test's user has a passwd entry");
+        assert!(home.is_absolute(), "{}", home.display());
     }
 
     #[test]

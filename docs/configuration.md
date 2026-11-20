@@ -274,8 +274,9 @@ claimed card, issue or merge request its own conversation, resumed whenever that
 back — valid only under a claim-bearing trigger, so an agent with it used by a service
 whose trigger claims nothing is an error. `session=.shared` keeps one conversation for this
 agent in this service. Conversations are always scoped by service and agent. A claude
-session is scoped to its working directory too, so a service that calls from a fresh
-`git.worktree` every run resumes within a run, never across runs.
+conversation follows its item across working directories: claude keeps it under the
+directory it ran in, and afkd moves it to the call's directory before resuming, so a
+service that calls from a fresh `git.worktree` every run resumes across runs.
 
 Underneath, claude is told an id afkd derives, while codex mints its own, so afkd remembers
 each codex conversation id in `~/.local/state/afkd/codex-sessions.json`. A conversation the

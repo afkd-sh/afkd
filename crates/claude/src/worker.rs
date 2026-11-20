@@ -337,11 +337,14 @@ impl Worker for ClaudeWorker {
             )
         };
 
-        // A session run tries `--resume` first, and on a miss respawns once under the same
-        // id in create mode. The miss fails before any API call, so it costs no tokens.
+        // A session run first moves its conversation into the folder claude reads for this
+        // working directory, should an earlier run have left it under another, then tries
+        // `--resume`, and on a miss respawns once under the same id in create mode. The miss
+        // fails before any API call, so it costs no tokens.
         let collected = match &session {
             None => self.spawn_and_collect(task, mk_args(None), delivery),
             Some(resume) => {
+                self.relocate_conversation(task, &resume.id);
                 let first = self.spawn_and_collect(task, mk_args(Some(resume)), delivery);
                 if is_resume_miss(&first) {
                     let create = crate::args::SessionArgs {
@@ -419,17 +422,15 @@ fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::arg
 }
 
 impl ClaudeWorker {
-    /// Spawns `args`, drains, reaps and classifies, self-contained so the session dispatch can
-    /// call it twice. It does not log stderr; the caller logs the final outcome only.
-    fn spawn_and_collect(
+    /// The spec `task` launches `args` from. The chokepoint builds and confines the
+    /// `Command` from it, so a launcher prefix can never strand the piped stdio.
+    fn spawn_spec(
         &self,
         task: &WorkerTask,
         args: Vec<String>,
         delivery: PromptDelivery,
-    ) -> Collected {
-        // The chokepoint builds and confines the `Command` from this spec, so a launcher
-        // prefix can never strand the piped stdio.
-        let spec = SpawnSpec::new(&self.program)
+    ) -> SpawnSpec {
+        SpawnSpec::new(&self.program)
             .args(args)
             .current_dir(&task.working_dir)
             // Structural dirs a confining backend binds read-write; not `add_dir_paths()`,
@@ -448,7 +449,50 @@ impl ClaudeWorker {
             .stdio(match delivery {
                 PromptDelivery::Positional => SpawnStdio::PipedCapture,
                 PromptDelivery::Streamed => SpawnStdio::PipedDuplex,
-            });
+            })
+    }
+
+    /// Moves conversation `id` into the folder claude reads for `task`'s working directory
+    /// when an earlier run left it under another, here in the daemon before the spawn, so
+    /// outside any jail. The projects root is the one the child's claude reads, from the
+    /// environment it gets. Best-effort: a root or a folder afkd cannot work out moves
+    /// nothing, and the resume falls back to a cold start as before.
+    fn relocate_conversation(&self, task: &WorkerTask, id: &str) {
+        let spec = self.spawn_spec(task, Vec::new(), PromptDelivery::Positional);
+        // A stack that does not compose fails the spawn closed anyway.
+        let Ok(passed) = spec.passed_env(&task.sandbox) else {
+            return;
+        };
+        let Some(projects) = crate::projects::projects_dir_from(
+            |name| spec.child_var(passed.as_deref(), name, |name: &str| std::env::var_os(name)),
+            afkd_system::host::passwd_home().as_deref(),
+        ) else {
+            return;
+        };
+        let Some(target) = std::fs::canonicalize(&task.working_dir)
+            .ok()
+            .and_then(|dir| crate::projects::project_dir_name(&dir))
+        else {
+            return;
+        };
+        if let Err(err) = crate::projects::relocate(&projects, &target, id) {
+            eprintln!(
+                "afkd: could not move the conversation of agent '{}' into {}: {err} (it starts cold)",
+                task.agent_name,
+                projects.join(&target).display(),
+            );
+        }
+    }
+
+    /// Spawns `args`, drains, reaps and classifies, self-contained so the session dispatch can
+    /// call it twice. It does not log stderr; the caller logs the final outcome only.
+    fn spawn_and_collect(
+        &self,
+        task: &WorkerTask,
+        args: Vec<String>,
+        delivery: PromptDelivery,
+    ) -> Collected {
+        let spec = self.spawn_spec(task, args, delivery);
 
         // The pump owns the child's stdin: it writes the prompt, relays the inbox, and
         // closes the pipe, which makes the child exit. Its count is not logged, since the
@@ -1196,6 +1240,118 @@ mod tests {
             !is_resume_miss(&finished_with_marker),
             "a finished run is never a miss, marker or not"
         );
+    }
+
+    /// A stub that keeps its conversations per directory as claude does, under
+    /// `<config>/projects/<the physical working directory, each other byte as ->/`: a
+    /// `--session-id` writes `<id>.jsonl` there, and a `--resume` finds it there or misses
+    /// with the marker. Each launch's argv goes to `log`. The rule matches claude's on an
+    /// ASCII path only.
+    fn per_directory_stub(log: &std::path::Path) -> (tempfile::TempDir, std::path::PathBuf) {
+        shell_stub(&format!(
+            r#"echo "$@" >> '{log}'
+dir="${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/$(printf '%s' "$(pwd -P)" | tr -c 'A-Za-z0-9' '-')"
+prev=''
+for a in "$@"; do
+  [ "$a" = -- ] && break
+  case "$prev" in
+    --resume) [ -f "$dir/$a.jsonl" ] || {{ echo "No conversation found with session ID: $a" >&2; exit 1; }} ;;
+    --session-id) mkdir -p "$dir" && printf '{{}}\n' > "$dir/$a.jsonl" ;;
+  esac
+  prev="$a"
+done
+printf '%s\n' '{SUCCESS_ENVELOPE}'"#,
+            log = log.display(),
+        ))
+    }
+
+    /// The folder the stub keeps `dir`'s conversations in.
+    fn stub_folder(dir: &std::path::Path) -> String {
+        dir.to_str()
+            .expect("an ASCII path")
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+    }
+
+    /// A per-item conversation an earlier run kept under `wt-1` is resumed from `wt-2` by a
+    /// confined call whose sandbox passes none of the daemon's variables: the move is made
+    /// before the spawn, under the root the child's own `CLAUDE_CONFIG_DIR` or `HOME` names.
+    #[test]
+    fn a_confined_resume_reaches_a_conversation_kept_under_another_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let id = crate::session::session_id(Some("svc"), "bot", "card-42");
+        for (var, under, projects) in [
+            ("CLAUDE_CONFIG_DIR", "config", "projects"),
+            ("HOME", "home", ".claude/projects"),
+        ] {
+            let row = root.join(var);
+            let (wt1, wt2) = (row.join("wt-1"), row.join("wt-2"));
+            std::fs::create_dir_all(&wt1).unwrap();
+            std::fs::create_dir_all(&wt2).unwrap();
+            let projects = row.join(under).join(projects);
+            let (old, new) = (
+                projects.join(stub_folder(&wt1)),
+                projects.join(stub_folder(&wt2)),
+            );
+            std::fs::create_dir_all(old.join(&id).join("subagents")).unwrap();
+            std::fs::write(old.join(format!("{id}.jsonl")), "{}\n").unwrap();
+
+            let log = row.join("argv.log");
+            let (_stub_dir, stub) = per_directory_stub(&log);
+            let marker = row.join("confined");
+            let launcher = row.join("fake-confiner");
+            std::fs::write(
+                &launcher,
+                format!("#!/bin/sh\ntouch '{}'\nexec \"$@\"\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let worker = ClaudeWorker::with_program(
+                stub.to_string_lossy().into_owned(),
+                ChildProcessGroups::with_confiner(Box::new(MarkingRecorder {
+                    seen: Arc::default(),
+                    launcher,
+                })),
+                BTreeMap::from([(
+                    "bot".to_owned(),
+                    ClaudeAgentConfig {
+                        session: Some("@{run:thread}".into()),
+                        ..ClaudeAgentConfig::default()
+                    },
+                )]),
+            );
+            let task = WorkerTask {
+                run_token: "run-moved".into(),
+                service_name: Some("svc".into()),
+                claim: Some("card-42".into()),
+                sandbox: sandboxed_stack(),
+                extra_env: BTreeMap::from([(
+                    var.to_owned(),
+                    row.join(under).to_string_lossy().into_owned(),
+                )]),
+                ..WorkerTask::new("bot", crate::WORKER_KIND, "go", &wt2)
+            };
+
+            let outcome = run_until_launched(&worker, &task);
+            assert!(
+                matches!(outcome, RunOutcome::Finished { .. }),
+                "{var}: {outcome:?}"
+            );
+            assert!(marker.exists(), "{var}: the call ran confined");
+            let lines = std::fs::read_to_string(&log).unwrap();
+            let lines: Vec<&str> = lines.lines().collect();
+            assert_eq!(lines.len(), 1, "{var}: one launch: {lines:?}");
+            assert!(
+                lines[0].contains(&format!("--resume {id}")),
+                "{var}: {lines:?}"
+            );
+            assert!(!lines[0].contains("--session-id"), "{var}: {lines:?}");
+            assert!(new.join(format!("{id}.jsonl")).is_file(), "{var}");
+            assert!(new.join(&id).join("subagents").is_dir(), "{var}");
+            assert!(!old.join(format!("{id}.jsonl")).exists(), "{var}");
+            assert!(!old.join(&id).exists(), "{var}");
+        }
     }
 
     // --- The streamed launch (`crate::pump`) ---

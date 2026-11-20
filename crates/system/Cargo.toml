@@ -27,7 +27,7 @@ afkd-sandbox.workspace = true
 # `std:rnd`'s source (lang-v2 §14.20).
 getrandom.workspace = true
 jiff = "0.2.29"
-nix = { version = "0.31", features = ["signal", "process", "fs", "hostname"] }
+nix = { version = "0.31", features = ["signal", "process", "fs", "hostname", "user"] }
 notify = "8"
 signal-hook = "0.4"
 # The private directory each send's tool server puts its socket in (lang-v2 §9.8).

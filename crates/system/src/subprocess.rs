@@ -18,7 +18,7 @@ use afkd_engine::context::RunToken;
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::{LaunchPlan, SandboxStack, SpawnDirs};
 use afkd_engine::sync::lock;
-use afkd_sandbox::{compose, Confiner};
+use afkd_sandbox::{compose, Confiner, ResolvedPolicy};
 use nix::errno::Errno;
 use nix::sys::signal::{killpg, Signal};
 pub use nix::unistd::Pid;
@@ -201,6 +201,51 @@ impl SpawnSpec {
             .with_carveouts(absolute(&self.read_only_carveouts)?)
             .with_read_only_paths(absolute(&self.read_only_paths)?)
             .with_context(self.context.clone()))
+    }
+
+    /// The policy `sandbox` composes to for this spec, or `None` for an unconfined spawn.
+    /// Fails when the spec's dirs cannot be made absolute or the stack does not compose, so
+    /// the spawn fails closed.
+    fn composed(&self, sandbox: &SandboxStack) -> std::io::Result<Option<ResolvedPolicy>> {
+        // An empty stack binds nothing, so it never reads the current directory.
+        let dirs = if sandbox.0.is_empty() {
+            SpawnDirs::default()
+        } else {
+            self.spawn_dirs()?
+        };
+        compose(sandbox, &dirs).map_err(|err| std::io::Error::other(err.to_string()))
+    }
+
+    /// The names of the daemon's environment variables a child spawned under `sandbox`
+    /// starts from: `None` for an unconfined spawn, which inherits them all, else the
+    /// composed policy's `env`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] [`ChildProcessGroups::spawn_in_group`] would fail
+    /// closed with before confining.
+    pub fn passed_env(&self, sandbox: &SandboxStack) -> std::io::Result<Option<Vec<String>>> {
+        Ok(self.composed(sandbox)?.map(|policy| policy.env))
+    }
+
+    /// The value of `name` the child gets, without spawning it: the spec's own value,
+    /// else the daemon's, read through `daemon`, when `passed` (from
+    /// [`Self::passed_env`]) is `None` or lists the name, else unset. The launch plan's
+    /// variables are not included, since the confiner adds them only at the spawn.
+    #[must_use]
+    pub fn child_var(
+        &self,
+        passed: Option<&[String]>,
+        name: &str,
+        daemon: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<OsString> {
+        if let Some(value) = self.env.get(name) {
+            return Some(value.into());
+        }
+        match passed {
+            Some(names) if !names.iter().any(|passed| passed == name) => None,
+            _ => daemon(name),
+        }
     }
 
     /// Builds the `Command` for this spec with `plan`'s launcher prefix and env additions;
@@ -439,14 +484,7 @@ impl ChildProcessGroups {
         spec: &SpawnSpec,
         sandbox: &SandboxStack,
     ) -> std::io::Result<(Child, Pid)> {
-        // An empty stack binds nothing, so it never reads the current directory.
-        let dirs = if sandbox.0.is_empty() {
-            SpawnDirs::default()
-        } else {
-            spec.spawn_dirs()?
-        };
-        let resolved =
-            compose(sandbox, &dirs).map_err(|err| std::io::Error::other(err.to_string()))?;
+        let resolved = spec.composed(sandbox)?;
         let explicit = resolved
             .as_ref()
             .map_or((None, None), |policy| (policy.memory, policy.swap));
@@ -927,6 +965,7 @@ mod tests {
         assert_eq!(ours("CARGO_PKG_VERSION"), env!("CARGO_PKG_VERSION"));
         let unset = "AFKD_TEST_NEVER_SET_ENV_7c1";
         assert_eq!(std::env::var_os(unset), None, "no process sets {unset}");
+        let daemon = |name: &str| std::env::var_os(name);
         let level = |env: &[&str]| {
             SandboxPolicy::new(SettingsTree::from_entries(vec![
                 SettingsEntry {
@@ -1008,10 +1047,10 @@ mod tests {
                 &[("CARGO_MANIFEST_DIR", manifest.as_str())],
             ),
         ];
-        for (label, stack, daemon) in cases {
+        for (label, stack, inherited) in cases {
             let expected: BTreeMap<String, String> = config
                 .iter()
-                .chain(daemon)
+                .chain(inherited)
                 .map(|&(name, value)| (name.to_owned(), value.to_owned()))
                 .collect();
             let got = child_env(&stack);
@@ -1023,10 +1062,39 @@ mod tests {
                 "{label}"
             );
             assert_eq!(got, expected, "{label}");
+            // The prediction a caller makes before spawning agrees with what the child got,
+            // but for the plan's own variables, which it does not cover.
+            let passed = spec.passed_env(&stack).expect("the stack composes");
+            assert!(passed.is_some(), "{label}");
+            for (name, value) in got.iter().filter(|(name, _)| *name != "AFKD_PLAN_ENV") {
+                assert_eq!(
+                    spec.child_var(passed.as_deref(), name, daemon),
+                    Some(OsString::from(value)),
+                    "{label}: {name}"
+                );
+            }
+            assert_eq!(
+                spec.child_var(passed.as_deref(), unset, daemon),
+                None,
+                "{label}"
+            );
         }
 
         // The same spec unconfined: the daemon's variables, the spec's over them, no plan.
         let unconfined = child_env(&SandboxStack::default());
+        let passed = spec
+            .passed_env(&SandboxStack::default())
+            .expect("an empty stack composes");
+        assert_eq!(passed, None);
+        // `PATH` is left out, since `readiness`'s tests change it under this one.
+        for (name, value) in unconfined.iter().filter(|(name, _)| *name != "PATH") {
+            assert_eq!(
+                spec.child_var(None, name, daemon),
+                Some(OsString::from(value)),
+                "unconfined: {name}"
+            );
+        }
+        assert_eq!(spec.child_var(None, unset, daemon), None);
         for (name, value) in [
             ("CARGO_MANIFEST_DIR", manifest.as_str()),
             ("CARGO_PKG_VERSION", env!("CARGO_PKG_VERSION")),

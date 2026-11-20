@@ -22,6 +22,7 @@ pub use worker::ClaudeWorker;
 
 pub mod args;
 pub mod plugin;
+pub(crate) mod projects;
 pub(crate) mod pump;
 pub mod session;
 pub mod settings;

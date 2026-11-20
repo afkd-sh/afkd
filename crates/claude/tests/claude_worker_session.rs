@@ -17,6 +17,8 @@
 //!    conversation.
 //! 4. **made agents** — a task carrying an agent a local's call made as its code ran
 //!    (lang-v2 §9.1) launches with that agent's model, not the one built for its name.
+//! 5. **moved conversations** — a stub that keeps its conversations per directory, as
+//!    claude does, resumes one from another directory: the worker moved it there first.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -103,12 +105,52 @@ fn worker_with(stub: &std::path::Path, session: &str) -> ClaudeWorker {
     )
 }
 
+/// claude's config dir pinned under `dir`, so a session call looks for its conversation
+/// there and never in the developer's own `~/.claude`.
+fn pinned_config(dir: &std::path::Path) -> BTreeMap<String, String> {
+    BTreeMap::from([(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        dir.join("claude-config").to_string_lossy().into_owned(),
+    )])
+}
+
 fn session_task(dir: &std::path::Path) -> WorkerTask {
     WorkerTask {
         run_token: "run-session".into(),
         service_name: Some("svc".into()),
+        extra_env: pinned_config(dir),
         ..WorkerTask::new("bot", WORKER_KIND, "go", dir)
     }
+}
+
+/// A stub that keeps its conversations per directory as claude does, under
+/// `<config>/projects/<the physical working directory, each other byte as ->/`: a
+/// `--session-id` writes `<id>.jsonl` there, and a `--resume` finds it there or misses with
+/// the marker. Each launch's argv goes to `log`. The rule matches claude's on an ASCII path
+/// only.
+fn per_directory_stub(log: &std::path::Path) -> (tempfile::TempDir, std::path::PathBuf) {
+    shell_stub(&format!(
+        r#"echo "$@" >> '{log}'
+dir="${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/$(printf '%s' "$(pwd -P)" | tr -c 'A-Za-z0-9' '-')"
+prev=''
+for a in "$@"; do
+  [ "$a" = -- ] && break
+  case "$prev" in
+    --resume) [ -f "$dir/$a.jsonl" ] || {{ echo "No conversation found with session ID: $a" >&2; exit 1; }} ;;
+    --session-id) mkdir -p "$dir" && printf '{{}}\n' > "$dir/$a.jsonl" ;;
+  esac
+  prev="$a"
+done
+printf '%s\n' '{SUCCESS_ENVELOPE}'"#,
+        log = log.display(),
+    ))
+}
+
+/// The folder the per-directory stub keeps `dir`'s conversations in.
+fn stub_folder(dir: &std::path::Path) -> String {
+    dir.to_str()
+        .expect("an ASCII path")
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
 }
 
 #[test]
@@ -233,6 +275,7 @@ exit 0"#,
         run_token: run.into(),
         service_name: Some("svc".into()),
         session: Some(key.into()),
+        extra_env: pinned_config(dir.path()),
         ..WorkerTask::new("bot", WORKER_KIND, "go", dir.path())
     };
     let chat = session_id(Some("svc"), "bot", "run1/session-1");
@@ -275,6 +318,126 @@ exit 0"#,
     );
     // The mint is labelled with the key.
     assert_eq!(value_after(&lines[1], "-n"), Some("run1/session-1"));
+}
+
+#[test]
+fn a_conversation_follows_its_item_into_another_directory() {
+    // Each run of a service that cuts a fresh worktree calls from another directory, where
+    // claude keeps no conversation. Whatever names the key, the second run's call resumes
+    // the first's conversation with no miss, moved into its own directory's folder, and
+    // another key still starts cold.
+    // (the agent's `session` setting, the task's claim, its session value's key, the key the
+    // conversation is under).
+    type Key<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>, &'a str);
+    let worker = |stub: &std::path::Path, session: Option<&str>| match session {
+        Some(session) => worker_with(stub, session),
+        None => ClaudeWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        ),
+    };
+    // (label, the key resumed across directories, another with no conversation).
+    let rows: [(&str, Key<'_>, Key<'_>); 3] = [
+        (
+            "a per_item setting",
+            (Some("@{run:thread}"), Some("card-42"), None, "card-42"),
+            (Some("@{run:thread}"), Some("card-7"), None, "card-7"),
+        ),
+        (
+            "a .shared constant",
+            (Some("shared"), Some("card-42"), None, "shared"),
+            (Some("other"), Some("card-42"), None, "other"),
+        ),
+        (
+            "a session value's key",
+            (None, None, Some("notes — メモ ✓"), "notes — メモ ✓"),
+            (None, None, Some("card-7 — 別 ✓"), "card-7 — 別 ✓"),
+        ),
+    ];
+    for (label, first, fresh) in rows {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let root = std::fs::canonicalize(temp.path()).expect("canonical tempdir");
+        let (wt1, wt2) = (root.join("wt-1"), root.join("wt-2"));
+        std::fs::create_dir_all(&wt1).expect("wt-1");
+        std::fs::create_dir_all(&wt2).expect("wt-2");
+        let projects = root.join("claude-config/projects");
+        let log = root.join("argv.log");
+        let (_stub_dir, stub) = per_directory_stub(&log);
+        let call = |(setting, claim, session, _): Key<'_>, run: &str, dir: &std::path::Path| {
+            let task = WorkerTask {
+                run_token: run.into(),
+                claim: claim.map(str::to_owned),
+                session: session.map(str::to_owned),
+                working_dir: dir.to_path_buf(),
+                ..session_task(&root)
+            };
+            run_until_finished(&worker(&stub, setting), &task)
+        };
+        let launches = |from: usize| -> Vec<(String, String)> {
+            argv_lines(&log)[from..]
+                .iter()
+                .map(|line| {
+                    let flag = ["--resume", "--session-id"]
+                        .into_iter()
+                        .find(|flag| value_after(line, flag).is_some())
+                        .unwrap_or("");
+                    (
+                        flag.to_owned(),
+                        value_after(line, flag).unwrap_or("").to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let pair = |flag: &str, id: &str| (flag.to_owned(), id.to_owned());
+        let id = session_id(Some("svc"), "bot", first.3);
+        let fresh_id = session_id(Some("svc"), "bot", fresh.3);
+        let file = format!("{id}.jsonl");
+
+        // Run 1, from wt-1: no conversation yet, so a miss and a mint.
+        let outcome = call(first, "run1", &wt1);
+        assert!(
+            matches!(&outcome, RunOutcome::Finished { session: Some(s), .. } if *s == id),
+            "{label}: {outcome:?}"
+        );
+        assert_eq!(
+            launches(0),
+            [pair("--resume", &id), pair("--session-id", &id)],
+            "{label}"
+        );
+        assert!(
+            projects.join(stub_folder(&wt1)).join(&file).is_file(),
+            "{label}"
+        );
+
+        // Run 2, from wt-2: one launch, which resumes.
+        let outcome = call(first, "run2", &wt2);
+        assert!(
+            matches!(&outcome, RunOutcome::Finished { session: Some(s), .. } if *s == id),
+            "{label}: {outcome:?}"
+        );
+        assert_eq!(launches(2), [pair("--resume", &id)], "{label}");
+        assert!(
+            projects.join(stub_folder(&wt2)).join(&file).is_file(),
+            "{label}"
+        );
+        assert!(
+            !projects.join(stub_folder(&wt1)).join(&file).exists(),
+            "{label}"
+        );
+
+        // Another key from wt-2 has no conversation anywhere, so it starts cold.
+        let outcome = call(fresh, "run2", &wt2);
+        assert!(
+            matches!(&outcome, RunOutcome::Finished { session: Some(s), .. } if *s == fresh_id),
+            "{label}: {outcome:?}"
+        );
+        assert_eq!(
+            launches(3),
+            [pair("--resume", &fresh_id), pair("--session-id", &fresh_id)],
+            "{label}"
+        );
+    }
 }
 
 #[test]

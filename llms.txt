@@ -445,9 +445,10 @@ one fits its own `[T]` or `[T?]`, never a plain `claude.Agent`, which replies wi
 gives each claimed card, issue or merge request its own conversation, resumed whenever
 that item comes back — valid only under a claim-bearing trigger, so an agent with it used
 by a service whose trigger claims nothing is an error. `.shared` keeps one conversation
-for this agent in this service. Conversations are always scoped by service and agent, and
-a claude session also by working directory, so a service calling from a fresh
-`git.worktree` every run resumes within a run, never across runs. Codex mints its own
+for this agent in this service. Conversations are always scoped by service and agent. A
+claude conversation follows its item across working directories: afkd moves it to the
+call's directory before resuming, so a service calling from a fresh `git.worktree` every
+run resumes across runs. Codex mints its own
 ids, which afkd remembers in `~/.local/state/afkd/codex-sessions.json`; a conversation
 the CLI has pruned is not an error, that call just starts cold.
 

@@ -144,11 +144,14 @@ pub(crate) fn daemon_log(home: &Path) -> PathBuf {
 /// Without this a developer with `$AFKD_HOME` or any `$XDG_*_HOME` exported gets a
 /// suite that resolves — and writes — outside its temp dir, which is precisely the
 /// failure mode a lone `.env_remove("AFKD_HOME")` would prevent for only one of the
-/// three. Every spawn helper in this module routes through it.
+/// three. Every spawn helper in this module routes through it. `$CLAUDE_CONFIG_DIR`
+/// goes too, so a claude call resolves its conversations under the pinned `$HOME`
+/// and afkd never moves one in the developer's own.
 pub(crate) fn clear_layout_env(cmd: &mut Command) -> &mut Command {
     cmd.env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
 }
 
 /// Arms `PR_SET_PDEATHSIG(SIGKILL)` on `cmd` so the **kernel** SIGKILLs the spawned
