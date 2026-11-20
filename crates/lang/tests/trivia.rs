@@ -9,7 +9,7 @@ use std::path::Path;
 
 use afkd_lang::ast::{
     Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt, Item, ParallelBody,
-    SettingValue, Stmt, StmtKind, StrKind, StrLit,
+    SettingValue, Stmt, StmtKind, StrKind, StrLit, Trivia,
 };
 use afkd_lang::{lex, parse, parse_settings, Span};
 
@@ -451,8 +451,8 @@ blank=1 {"p :: proc() {"}
     assert!(parsed.file.end.is_empty());
 }
 
-/// A file whose `///` lines describe a struct, an enum and their fields, top-level and
-/// local, beside every comment that describes nothing.
+/// A file whose `///` lines describe declarations and their fields, top-level and local,
+/// beside every comment that describes nothing.
 const DESCRIBED: &str = "\
 /// A file afkd found wrong.
 ///
@@ -492,7 +492,7 @@ Level :: enum {
 // A plain comment only.
 Plain :: struct { a: int }
 
-/// A proc stays a plain comment.
+/// A proc is described by its lines.
 sweep :: proc() {
   /// A local row.
   Row :: struct {
@@ -504,11 +504,11 @@ sweep :: proc() {
   $ true
 }
 
-/// A constant stays a plain comment.
+/// A constant is described too.
 LIMIT :: 3
 
 Target :: schema {
-  /// A schema field stays a plain comment.
+  /// A schema field is described too.
   retries := 3,
 }
 ";
@@ -523,12 +523,12 @@ fn a_doc_comment_describes_the_struct_enum_or_field_below_it() {
         r#"Bad_File :: struct { path: str /// "Where it is, from the repo root.", reason: str, lines: map[str, int], owner: str, team: str /// "Only this line.", four: str, block: str, late: bool, next: bool } /// "A file afkd found wrong.\n\n Indented once more.\nパス — ünï"
 Level :: enum { low /// "Worth a look.", high, failed(str, int) /// "The gate said no: why, and the exit code." } /// "How bad a finding is."
 Plain :: struct { a: int }
-sweep :: proc()
+sweep :: proc() /// "A proc is described by its lines."
   Row :: struct { cell: str /// "Its cell." } /// "A local row."
   Mark :: enum { on, off } /// "A local mark."
   $ true
-LIMIT :: 3
-Target :: schema { retries: <none> = 3 }
+LIMIT :: 3 /// "A constant is described too."
+Target :: schema { retries: <none> = 3 /// "A schema field is described too." }
 "#
     );
 }
@@ -817,4 +817,258 @@ fn comments_change_nothing_after_parsing() {
     let (checked_blanked, ir_blanked) = run(&blanked);
     assert_eq!(checked_blanked, checked);
     assert_eq!(ir_blanked, ir);
+}
+
+/// Two `///` lines, wide and unicode, the second an `@param` line, which only a proc reads
+/// as a tag.
+const DOC: &str = "\
+/// Where 日本 ✓ jobs run, however ｗｉｄｅ this line is, and how long it goes on.
+/// @param name is text here, and so is this line.
+";
+
+/// What [`DOC`] describes.
+const DOC_TEXT: &str =
+    "Where 日本 ✓ jobs run, however ｗｉｄｅ this line is, and how long it goes on.\n\
+@param name is text here, and so is this line.";
+
+/// The declaration `src` makes named `name`, top-level or in a proc's block, after
+/// asserting `src` parses without a diagnostic.
+#[track_caller]
+fn declaration(src: &str, name: &str) -> Decl {
+    let parsed = parse(src, support::agents());
+    assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
+    let in_block = |block: &Block| {
+        block.stmts.iter().find_map(|stmt| match &stmt.kind {
+            StmtKind::Decl(decl) if decl.name.name == name => Some((**decl).clone()),
+            _ => None,
+        })
+    };
+    parsed
+        .file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Decl(decl) if decl.name.name == name => Some(decl.clone()),
+            Item::Decl(decl) => match &decl.value {
+                DeclValue::Proc(proc) => in_block(&proc.body),
+                _ => None,
+            },
+            Item::Daemon(_) => None,
+        })
+        .unwrap_or_else(|| panic!("no declaration {name} in {src:?}"))
+}
+
+/// The description of declaration `name` of `src`.
+#[track_caller]
+fn description_of(src: &str, name: &str) -> Option<String> {
+    declaration(src, name).description
+}
+
+/// `text` with each line indented one level, as a proc's body holds it.
+fn indented(text: &str) -> String {
+    text.lines().flat_map(|line| ["  ", line, "\n"]).collect()
+}
+
+/// Asserts `decl`, a declaration named `name` written after `prelude`, reads [`DOC`] as its
+/// description at the top level and in a proc's block.
+#[track_caller]
+fn assert_described_top_and_local(prelude: &str, decl: &str, name: &str) {
+    let top = format!("{prelude}{DOC}{decl}\n");
+    assert_eq!(
+        description_of(&top, name).as_deref(),
+        Some(DOC_TEXT),
+        "at the top level of {top:?}"
+    );
+    let local = format!(
+        "{prelude}holder :: proc() {{\n{}{}}}\n",
+        indented(DOC),
+        indented(decl)
+    );
+    assert_eq!(
+        description_of(&local, name).as_deref(),
+        Some(DOC_TEXT),
+        "in the block of {local:?}"
+    );
+}
+
+#[test]
+fn a_constant_takes_a_description() {
+    assert_described_top_and_local("", "LIMIT :: 3", "LIMIT");
+}
+
+#[test]
+fn a_schema_and_its_fields_and_slots_take_descriptions() {
+    let schema = "\
+Target :: schema {
+  /// The host.
+  /// @param kept as text
+  host: str,
+  // not a description
+  retries := 3,
+  /// What runs when it is done.
+  on_done: proc(),
+  /// Set apart.
+
+  plain: int = 1,
+  /// 日本 ✓
+  pick: proc(hosts: list[str]) -> str,
+}";
+    assert_described_top_and_local("", schema, "Target");
+    let fields = |src: &str| -> Vec<(String, Option<String>)> {
+        let DeclValue::Schema(decl) = declaration(src, "Target").value else {
+            panic!("a schema in {src:?}");
+        };
+        decl.fields
+            .into_iter()
+            .map(|field| (field.name.name, field.description))
+            .collect()
+    };
+    let expected = [
+        ("host", Some("The host.\n@param kept as text")),
+        ("retries", None),
+        ("on_done", Some("What runs when it is done.")),
+        ("plain", None),
+        ("pick", Some("日本 ✓")),
+    ]
+    .map(|(name, text)| (name.to_owned(), text.map(str::to_owned)));
+    assert_eq!(fields(&format!("{schema}\n")), expected);
+    let local = format!("holder :: proc() {{\n{}}}\n", indented(schema));
+    assert_eq!(fields(&local), expected);
+    // A `:=` field reads its description as a field with a type does.
+    let walked = "Target :: schema {\n  /// Tries.\n  retries := 3,\n}\n";
+    let DeclValue::Schema(decl) = declaration(walked, "Target").value else {
+        panic!("a schema");
+    };
+    assert_eq!(decl.fields[0].description.as_deref(), Some("Tries."));
+}
+
+#[test]
+fn a_schema_instance_takes_a_description() {
+    assert_described_top_and_local(
+        "Target :: schema { host: str }\n\n",
+        "staging :: Target {\n  host \"staging.example.com\"\n}",
+        "staging",
+    );
+}
+
+#[test]
+fn a_queue_takes_a_description() {
+    assert_described_top_and_local("", "heavy :: queue { capacity 2 }", "heavy");
+}
+
+#[test]
+fn a_sandbox_takes_a_description() {
+    assert_described_top_and_local("", "jail :: sandbox {\n  read_only \"/usr\"\n}", "jail");
+}
+
+#[test]
+fn an_agent_block_takes_a_description() {
+    assert_described_top_and_local(
+        "import \"ai:claude\"\n\n",
+        "builder :: agent(claude) {\n  model \"opus\"\n}",
+        "builder",
+    );
+}
+
+#[test]
+fn an_agent_made_by_a_call_takes_a_description() {
+    assert_described_top_and_local(
+        "import \"ai:claude\"\n\n",
+        "reviewer :: claude.agent(model=\"opus\")",
+        "reviewer",
+    );
+}
+
+#[test]
+fn a_service_takes_a_description() {
+    let service = "\
+nightly :: service(manual) {
+  description \"Shown by the dashboard\"
+  on_run proc(run) {
+    $ true
+  }
+}";
+    assert_described_top_and_local("import \"svc:manual\"\n\n", service, "nightly");
+    // The `description` setting is a setting, not the `///` description.
+    let plain = format!("import \"svc:manual\"\n\n{service}\n");
+    assert_eq!(description_of(&plain, "nightly"), None);
+}
+
+/// Asserts `///` above what `src` holds is a plain comment: `held` finds the trivia of the
+/// node it leads in the parsed file, whose leading comments are exactly `comments`.
+#[track_caller]
+fn assert_plain_comment(src: &str, comments: &[&str], held: impl Fn(&File) -> &Trivia) {
+    let parsed = parse(src, support::agents());
+    assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
+    let texts: Vec<&str> = held(&parsed.file)
+        .leading()
+        .iter()
+        .map(|comment| comment.text.as_str())
+        .collect();
+    assert_eq!(texts, comments, "for {src:?}");
+}
+
+#[test]
+fn a_doc_comment_is_a_plain_comment_above_anything_that_is_no_declaration() {
+    // Above a statement.
+    let src = "p :: proc() {\n  /// x\n  y := 1\n}\n";
+    assert_plain_comment(src, &["/// x"], |file| {
+        let Item::Decl(decl) = &file.items[0] else {
+            panic!("a declaration");
+        };
+        let DeclValue::Proc(proc) = &decl.value else {
+            panic!("a proc");
+        };
+        &proc.body.stmts[0].trivia
+    });
+    assert_eq!(description_of(src, "p"), None);
+
+    // Above an import.
+    assert_plain_comment("/// x\nimport \"std:fs\"\n", &["/// x"], |file| {
+        &file.imports[0].trivia
+    });
+
+    // Above a setting inside a service's body.
+    let src = "\
+import \"svc:manual\"
+
+s :: service(manual) {
+  /// x
+  description \"d\"
+  on_run proc(run) { }
+}
+";
+    assert_plain_comment(src, &["/// x"], |file| {
+        let Item::Decl(decl) = &file.items[0] else {
+            panic!("a declaration");
+        };
+        let DeclValue::Def(def) = &decl.value else {
+            panic!("a service");
+        };
+        &def.body.as_ref().expect("a body").settings[0].trivia
+    });
+    assert_eq!(description_of(src, "s"), None);
+
+    // Above the `daemon` block.
+    let src = "/// x\ndaemon {\n  state_dir \"d\"\n}\n";
+    assert_plain_comment(src, &["/// x"], |file| {
+        let Item::Daemon(daemon) = &file.items[0] else {
+            panic!("the daemon block");
+        };
+        &daemon.trivia
+    });
+
+    // A `////` line above a constant, and a blank line between `///` lines and one.
+    for (src, comments) in [
+        ("//// x\nA :: 1\n", &["//// x"][..]),
+        ("/// x\n/// y\n\nA :: 1\n", &["/// x", "/// y"][..]),
+    ] {
+        assert_plain_comment(src, comments, |file| {
+            let Item::Decl(decl) = &file.items[0] else {
+                panic!("a declaration");
+            };
+            &decl.trivia
+        });
+        assert_eq!(description_of(src, "A"), None, "for {src:?}");
+    }
 }

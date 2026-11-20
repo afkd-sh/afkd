@@ -195,6 +195,18 @@ impl ProcDoc {
     }
 }
 
+/// The description a proc's `///` lines give it: the lines before the first tag, joined with
+/// line breaks, as [`ProcDoc::read`] reads them; `None` when there is no such line.
+pub(crate) fn proc_description(trivia: &Trivia) -> Option<String> {
+    let lines: Vec<&str> = trivia
+        .doc_lines()
+        .iter()
+        .map(doc_text)
+        .take_while(|line| tag_word(line).is_none())
+        .collect();
+    joined(&lines)
+}
+
 /// The tag `line` starts, as its word and the rest of the line with the blanks before it
 /// dropped; `None` for a line that starts no tag.
 fn tag_word(line: &str) -> Option<(&str, &str)> {
@@ -314,6 +326,34 @@ mod tests {
         let doc = doc_of("/// @return One.\r\n/// Two.\r\nf :: proc() -> int { 1 }\n");
         let returns: Vec<&str> = doc.returns.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(returns, ["One.\nTwo."], "{doc:?}");
+    }
+
+    #[test]
+    fn a_procs_description_is_what_its_doc_reads() {
+        for src in [
+            "/// Runs one make target — 日本 ✓.\n\
+             /// It says whether it passed.\n\
+             ///\n\
+             /// @param name The make target,\n\
+             ///   such as lint or test.\n\
+             /// @param dir Where to run it.\n\
+             /// @return Whether it passed,\n\
+             /// and what it printed.\n\
+             run_check :: proc(name: str, dir: str) -> bool { true }\n",
+            "/// @param x Lost.\n\n/// Kept.\r\nf :: proc(x: int) { }\n",
+            "/// @return One.\r\n/// Two.\r\nf :: proc() -> int { 1 }\n",
+        ] {
+            let parsed = parse(src, crate::agent::fixture());
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let crate::ast::Item::Decl(decl) = &parsed.file.items[0] else {
+                panic!("no declaration first");
+            };
+            assert_eq!(
+                proc_description(&decl.trivia),
+                ProcDoc::read(&decl.trivia, &decl.name.name).description,
+                "{src}"
+            );
+        }
     }
 
     #[test]

@@ -1263,7 +1263,6 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::Proc) => DeclValue::Alias(AliasDecl {
                 type_params: Vec::new(),
                 ty: self.proc_type(Some(&name.name), ProcTypeAt::Type)?,
-                description: None,
             }),
             TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
             TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
@@ -1272,7 +1271,6 @@ impl<'s> Parser<'s> {
                 Some(ty) => DeclValue::Alias(AliasDecl {
                     type_params: Vec::new(),
                     ty,
-                    description: None,
                 }),
                 None => self.value_decl(&name.name)?,
             },
@@ -1301,6 +1299,7 @@ impl<'s> Parser<'s> {
             name,
             value,
             trivia: Trivia::NONE,
+            description: None,
         })
     }
 
@@ -1720,7 +1719,6 @@ impl<'s> Parser<'s> {
             fields,
             span,
             end: Trivia::NONE,
-            description: None,
         })
     }
 
@@ -1828,6 +1826,7 @@ impl<'s> Parser<'s> {
                 ty: None,
                 default: Some(default),
                 trivia: Trivia::NONE,
+                description: None,
             });
         }
         let ty = self.item_part(
@@ -1851,6 +1850,7 @@ impl<'s> Parser<'s> {
             ty: Some(ty),
             default,
             trivia: Trivia::NONE,
+            description: None,
         })
     }
 
@@ -2024,7 +2024,6 @@ impl<'s> Parser<'s> {
             members,
             span,
             end: Trivia::NONE,
-            description: None,
         })
     }
 
@@ -2943,6 +2942,7 @@ impl<'s> Parser<'s> {
             name,
             value: DeclValue::Def(def),
             trivia: Trivia::NONE,
+            description: None,
         })))
     }
 

@@ -2668,25 +2668,29 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The declaration of struct type `ty`; `None` when `ty` is not a struct.
-    fn struct_decl(&self, ty: &Type) -> Option<&'a ast::StructDecl> {
+    /// The declaration of struct type `ty` and its struct, which holds the fields; `None`
+    /// when `ty` is not a struct.
+    fn struct_decl(&self, ty: &Type) -> Option<(&'a ast::Decl, &'a ast::StructDecl)> {
         let Type::Struct {
             pkg, name, local, ..
         } = ty
         else {
             return None;
         };
-        match &self.type_decl(pkg, name, *local)?.0.value {
-            DeclValue::Struct(decl) => Some(decl),
+        let decl = self.type_decl(pkg, name, *local)?.0;
+        match &decl.value {
+            DeclValue::Struct(st) => Some((decl, st)),
             _ => None,
         }
     }
 
-    /// The declaration of enum `e`; `None` for afkd's and a plugin's sets of words.
-    fn enum_decl(&self, e: &EnumType) -> Option<&'a ast::EnumDecl> {
+    /// The declaration of enum `e` and its enum, which holds the members; `None` for afkd's
+    /// and a plugin's sets of words.
+    fn enum_decl(&self, e: &EnumType) -> Option<(&'a ast::Decl, &'a ast::EnumDecl)> {
         let (pkg, name) = e.name.as_ref()?;
-        match &self.type_decl(pkg, name, e.local)?.0.value {
-            DeclValue::Enum(decl) => Some(decl),
+        let decl = self.type_decl(pkg, name, e.local)?.0;
+        match &decl.value {
+            DeclValue::Enum(en) => Some((decl, en)),
             _ => None,
         }
     }

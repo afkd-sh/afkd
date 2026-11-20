@@ -529,7 +529,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         let alias_file = self.sites.get(&key(decl))?.file;
-        Some((alias_file, &alias.ty, alias.description.as_deref()))
+        Some((alias_file, &alias.ty, decl.description.as_deref()))
     }
 
     /// The shape of a map's key of type `key`: its members for an enum whose members carry
@@ -573,7 +573,7 @@ impl<'a> Checker<'a> {
                     return Ok(Shape::Struct(i));
                 }
                 let fields = self.struct_fields(ty).ok_or(Misfit::Unknown)?;
-                let decl = self.struct_decl(ty).ok_or(Misfit::Unknown)?;
+                let (decl, st) = self.struct_decl(ty).ok_or(Misfit::Unknown)?;
                 let (_, file) = self
                     .type_decl(pkg, declared, *local)
                     .ok_or(Misfit::Unknown)?;
@@ -590,7 +590,7 @@ impl<'a> Checker<'a> {
                 defs.structs.push((ty.clone(), placed));
                 let mut shaped = Vec::with_capacity(fields.len());
                 // The fields are typed from the declaration's, one for one and in order.
-                for ((field, field_ty, ..), declared) in fields.iter().zip(&decl.fields) {
+                for ((field, field_ty, ..), declared) in fields.iter().zip(&st.fields) {
                     let written = declared.ty.as_ref().map(|ty| (file, ty));
                     let shape = self.shape_written(field_ty, written, defs);
                     let shape = shape.map_err(|misfit| match misfit {
@@ -618,9 +618,9 @@ impl<'a> Checker<'a> {
     /// then a blank line and a `name: text` line for each described member, or either alone;
     /// `None` for afkd's and a plugin's sets of words.
     fn plain_description(&self, e: &EnumType) -> Option<String> {
-        let decl = self.enum_decl(e)?;
+        let (decl, en) = self.enum_decl(e)?;
         let lines = member_lines(
-            decl.members
+            en.members
                 .iter()
                 .map(|member| (member.name.name.as_str(), member.description.as_deref())),
         );
@@ -638,7 +638,7 @@ impl<'a> Checker<'a> {
             return Ok(Shape::Tagged(i));
         }
         let members = self.enum_members(e).ok_or(Misfit::Unknown)?;
-        let decl = self.enum_decl(e).ok_or(Misfit::Unknown)?;
+        let (decl, en) = self.enum_decl(e).ok_or(Misfit::Unknown)?;
         let name = ty.to_string();
         let def = defs.def(&name);
         let i = defs.enums.len();
@@ -652,7 +652,7 @@ impl<'a> Checker<'a> {
         defs.enums.push((ty.clone(), placed));
         let mut shaped = Vec::with_capacity(members.len());
         // The members are typed from the declaration's, one for one and in order.
-        for ((member, values), declared) in members.iter().zip(&decl.members) {
+        for ((member, values), declared) in members.iter().zip(&en.members) {
             let mut carried = Vec::with_capacity(values.len());
             for (place, value_ty) in values.iter().enumerate() {
                 let shape = self.shape(value_ty, defs).map_err(|misfit| match misfit {

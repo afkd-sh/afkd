@@ -113,8 +113,16 @@ block_comment = '/*' { block_comment | any character } '*/'
 - `/* … */` is a block comment. Block comments nest, so commenting out code that already holds one works.
 - Neither is a comment inside a string, or on the part of a `$` line that belongs to the shell (§4.10). There, `//` and `/*` are the text the shell gets.
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
-- `///` lines directly above a struct, an enum, a type alias, a struct field or an enum's member are its description, which the JSON schema a typed agent is handed carries (§7.4), an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A `////` line is a plain comment, and so is `///` above anything else but a proc. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
-- `///` lines directly above a proc, top-level or local, are its description, read the same way, and in them a line that starts with `@` and a word of ASCII letters, then a space or the end of the line, is a tag, as Javadoc writes one: `@param <name> <text>` says what a parameter is, and `@return <text>` what the proc returns. A line after a tag that is no tag continues it, and the lines before the first tag, less the empty lines that end them, are the proc's description, so `/// @local/inbox/triage` is text. The checker holds every proc's tags to its signature, below, and an agent is handed a proc in its `tools` with its description and tags (§7.6). A struct's, enum's, alias's, field's or member's `///` text takes no tags.
+- `///` lines directly above any declaration are its description: a constant, a struct, an enum, a type alias, a schema, a schema instance, a queue, a sandbox, an agent, a service or a proc, top-level or local (§5.6). So are those above a struct field, a schema field or slot, and an enum's member. A typed agent's JSON schema carries a struct's, an enum's, a field's and a member's description (§7.4), and an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
+- `///` lines directly above a proc, top-level or local, are read the same way, and in them a line that starts with `@` and a word of ASCII letters, then a space or the end of the line, is a tag, as Javadoc writes one: `@param <name> <text>` says what a parameter is, and `@return <text>` what the proc returns. A line after a tag that is no tag continues it, and the lines before the first tag, less the empty lines that end them, are the proc's description, so `/// @local/inbox/triage` is text. The checker holds every proc's tags to its signature, below, and an agent is handed a proc in its `tools` with its description and tags (§7.6). Every other description takes no tags: its `@param` line is text.
+- A `////` line is a plain comment, and so is `///` above a statement, an import, a setting or the `daemon` block: it describes nothing.
+
+<!-- validate: decl -->
+```afk
+/// How many builds run at once — 同時実行数.
+/// @param is text here, not a tag.
+MAX_BUILDS :: 4
+```
 
 ```afk
 // The nightly build. A line comment runs to the end of the line.
@@ -2450,6 +2458,7 @@ A constant names a value that is known at load.
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
 - **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS += [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
 - **Faults are load errors.** A division by zero, an overflow, an index out of range and a missing key of a literal key path (§3.6) fail the load where code would fail the run.
+- **Descriptions.** `///` lines directly above a constant, top-level or local, are its description (§1.2).
 
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
@@ -2692,6 +2701,7 @@ A schema is a settings type of the config's own: an agent or a service is a body
 - **Slots.** A field whose whole type is a proc type, `on_done: proc()` or `pick: proc(xs: list[str]) -> str`, is a code slot, with each parameter written `name: T`. A slot field has no default, in either spelling, and is never optional.
 - **Proc values.** A value field may hold proc values inside a list or a map, `checks: list[proc(dir: str) -> bool]`, which an instance fills by name (§6.4).
 - A field may be of any type a struct field may: a primitive, a list or map, an enum, a struct, another schema, and a `T?` of any of them.
+- **Descriptions.** `///` lines directly above a schema, or above one of its fields or slots, are its description (§1.2).
 
 <!-- validate: decl -->
 ```afk
@@ -2747,6 +2757,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is the node a run's tree shows. A call of it is a proc call, which counts toward the depth limit (§6.3), so a slot may call back into the proc that called it. It is a node of the call graph, and a call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
 - A slot that names a proc runs as that proc, under the proc's own name, so a run's tree shows `first_host`. The slot still has its node in the call graph, with an edge to the proc (§6.3).
 - An instance runs nothing by itself: it has no trigger and no lifecycle, and only code calls its slots.
+- **Descriptions.** `///` lines directly above an instance are its description (§1.2).
 
 ```afk
 import "svc:manual"
@@ -2834,6 +2845,7 @@ A constant, struct, enum, type alias, agent, sandbox or proc may be declared ins
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
 - **No shadowing.** A local definition whose name is already in scope is an error: a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports, so unlike a local (§4.3) it never shadows a top-level or imported name. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs capture nothing.** A local proc sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4).
+- **Descriptions.** `///` lines directly above a local definition of any kind are its description, as above a top-level one (§1.2). The parser reads them on a service, queue, schema or instance too, though §5.6 refuses those declared here.
 - **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity shows where an agent's or a proc's name does, in a run's tree and in a worker's task, and it keys a local agent's conversations (§7.5). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them.
 
 ```afk
@@ -3345,6 +3357,7 @@ An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a p
 - **Plugin kinds.** A plugin that provides worker kinds makes agents of them in the files that import it: `echoer.agent(…)` for the kind its manifest marks main, and `echoer.deep_agent(…)` for any other. How a manifest declares a kind is §13.4's.
 - **What makes an agent.** `claude.agent(…)` and `codex.agent(…)` make one, and so does a call of that shape whose leaf is an agent package or a plugin the file imports, or a name nothing binds, which is an unknown kind. Where the leaf is a declaration of the file's package, a package, a conf pack, a std package that provides no agent kind, a parameter or a local, the call is a call like any other: declared with `::`, it is a constant (§5.2), so `K :: team.new_agent()` is an error, since a constant cannot hold a call, and so is `K :: TEAM.agent()` where the package declares a constant `TEAM`.
 - An agent's name is `lower_snake`.
+- **Descriptions.** `///` lines directly above an agent, made by a block or by a call, are its description (§1.2).
 - An agent is a value of its kind's agent type: `claude.Agent`, `codex.Agent`, `echoer.Agent` for a plugin's main kind and `echoer.Deep_Agent` for its kind `deep` (§2.8). There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 
 ```afk
@@ -3876,6 +3889,7 @@ A sandbox is a named confinement policy for the commands and agents that run ins
 - A plugin's state directory is bound read-write for that plugin's own confined children, whatever the sandbox lists: a child for one action call, a scope's child and a plugin worker (§13.5). Nothing else of afkd's state is added.
 - A `read_write` path at or under `/dev` is bound as a device, and a `read_only` one as a plain file.
 - A sandbox is a value of type `afkd.Sandbox` (§2.8). Its name is `lower_snake`, and it may be declared in a block of code as a local definition (§5.6).
+- **Descriptions.** `///` lines directly above a sandbox, top-level or local, are its description (§1.2).
 
 The network:
 
@@ -4005,6 +4019,7 @@ A queue is a named lane that services take turns on: at most its capacity of the
 - `name :: queue` declares a lane of capacity 1, and `name :: queue { capacity 3 }` one of capacity 3.
 - `capacity 0` declares the lane paused: no run on it starts until code or the CLI gives it capacity (§9.3). It is a warning.
 - A queue is a value of type `afkd.Queue` (§2.8). Its name is `lower_snake`, and it is declared at the top level only.
+- **Descriptions.** `///` lines directly above a queue are its description (§1.2).
 
 <!-- validate: decl -->
 ```afk
@@ -4150,6 +4165,7 @@ A service is a supervised unit of work: one trigger kind, named in its header, d
 - By convention, not enforced, the body lists the trigger's settings first, then a blank line and the service settings, then the slots. `afkd fmt` sets each slot apart with one blank line.
 - A service is declared at the top level only, and its name is `lower_snake`. Its identity is `pkg.name`, or the plain name in package main: the name the CLI, the dashboard, its run directories and its worktree branches use (§12.7).
 - A service is a value of type `afkd.Service` (§10.7).
+- **Descriptions.** `///` lines directly above a service are its description (§1.2). It is separate from the `description` setting (§10.2), which is what the dashboard shows.
 
 ```afk
 import "std:fs"

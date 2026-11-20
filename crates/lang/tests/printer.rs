@@ -1903,7 +1903,7 @@ fn doc_comments_stay_where_they_stand() {
     // Every `///` line keeps its place above its node, re-indented, and gives the same
     // description after the print. A described field breaks its struct onto lines, as
     // any comment inside it does, and a described one-line struct stays on its line.
-    let before = r"  /// A point.
+    let before = r#"  /// A point.
 Point :: struct {   /// Across.
 x: int,
       /// Down, in 画素.
@@ -1918,10 +1918,34 @@ sweep :: proc() {
 /// A local row.
       ///
   Row :: struct { cell: str }
+      /// A local cap.
+  CAP   ::   4
+        /// A local critic.
+  critic :: claude.agent(model=  "opus")
   $ true
 }
-";
-    let after = r"/// A point.
+
+    /// The cap.
+LIMIT   ::   3
+
+Target :: schema {
+      /// The host.
+  host: str,
+   /// What runs after.
+    on_done: proc(),
+}
+
+  /// The lane.
+heavy :: queue { capacity 2 }
+
+     /// Runs by hand.
+nightly :: service(manual) {
+  on_run proc(run) {
+    $ true
+  }
+}
+"#;
+    let after = r#"/// A point.
 Point :: struct {
   /// Across.
   x: int,
@@ -1941,15 +1965,46 @@ sweep :: proc() {
   /// A local row.
   ///
   Row :: struct { cell: str }
+  /// A local cap.
+  CAP :: 4
+  /// A local critic.
+  critic :: claude.agent(model="opus")
   $ true
 }
-";
+
+/// The cap.
+LIMIT :: 3
+
+Target :: schema {
+  /// The host.
+  host: str,
+  /// What runs after.
+  on_done: proc(),
+}
+
+/// The lane.
+heavy :: queue { capacity 2 }
+
+/// Runs by hand.
+nightly :: service(manual) {
+  on_run proc(run) {
+    $ true
+  }
+}
+"#;
     assert_format_keeps_values(before, after);
-    assert!(
-        tree(after).contains(r#"Point :: struct { x: int /// "Across.", y: int /// "Down, in 画素." } /// "A point.""#),
-        "{}",
-        tree(after)
-    );
+    let dump = tree(after);
+    for described in [
+        r#"Point :: struct { x: int /// "Across.", y: int /// "Down, in 画素." } /// "A point.""#,
+        r#"CAP :: 4 /// "A local cap.""#,
+        r#"/// "A local critic.""#,
+        r#"LIMIT :: 3 /// "The cap.""#,
+        r#"Target :: schema { host: str /// "The host.", on_done: proc() /// "What runs after." }"#,
+        r#"heavy :: queue /// "The lane.""#,
+        r#"nightly :: service(manual) /// "Runs by hand.""#,
+    ] {
+        assert!(dump.contains(described), "{described} in {dump}");
+    }
 }
 
 #[test]

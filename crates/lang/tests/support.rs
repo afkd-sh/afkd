@@ -216,7 +216,7 @@ fn line(out: &mut String, depth: usize, text: &str) {
     out.push('\n');
 }
 
-/// A struct's, an enum's or a field's description as the dump writes it after the node,
+/// A declaration's, a field's or a member's description as the dump writes it after the node,
 /// nothing for none.
 fn described(description: Option<&str>) -> String {
     description.map_or_else(String::new, |text| format!(" /// {text:?}"))
@@ -252,11 +252,12 @@ fn dump_item(item: &Item, depth: usize, out: &mut String) {
 
 fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
     let name = &decl.name.name;
+    let doc = described(decl.description.as_deref());
     match &decl.value {
-        DeclValue::Const(value) => line(out, depth, &format!("{name} :: {}", expr(value))),
+        DeclValue::Const(value) => line(out, depth, &format!("{name} :: {}{doc}", expr(value))),
         DeclValue::Def(def) if def.call.is_some() => {
             let call = def.call.as_deref().expect("matched above");
-            line(out, depth, &format!("{name} :: {}", expr(call)));
+            line(out, depth, &format!("{name} :: {}{doc}", expr(call)));
         }
         DeclValue::Def(def) => {
             let arg = def
@@ -264,7 +265,8 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                 .as_ref()
                 .map(|q| format!("({})", qname(q)))
                 .unwrap_or_default();
-            line(out, depth, &format!("{name} :: {}{arg}", def.kind.as_str()));
+            let kind = def.kind.as_str();
+            line(out, depth, &format!("{name} :: {kind}{arg}{doc}"));
             if let Some(body) = &def.body {
                 dump_settings(body, depth + 1, out);
             }
@@ -286,7 +288,7 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
             line(
                 out,
                 depth,
-                &format!("{name}{types} :: proc({}){ret}", params.join(", ")),
+                &format!("{name}{types} :: proc({}){ret}{doc}", params.join(", ")),
             );
             dump_stmts(&proc.body, depth + 1, out);
         }
@@ -300,7 +302,6 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                     format!("{}: {t}{doc}", field.name.name)
                 })
                 .collect();
-            let doc = described(decl.description.as_deref());
             line(
                 out,
                 depth,
@@ -322,7 +323,6 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                     format!("{}{values}{doc}", member.name.name)
                 })
                 .collect();
-            let doc = described(decl.description.as_deref());
             line(
                 out,
                 depth,
@@ -335,24 +335,30 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                 .iter()
                 .map(|field| {
                     let t = field.ty.as_ref().map_or_else(|| "<none>".into(), ty);
+                    let doc = described(field.description.as_deref());
                     match &field.default {
-                        Some(default) => format!("{}: {t} = {}", field.name.name, expr(default)),
-                        None => format!("{}: {t}", field.name.name),
+                        Some(default) => {
+                            format!("{}: {t} = {}{doc}", field.name.name, expr(default))
+                        }
+                        None => format!("{}: {t}{doc}", field.name.name),
                     }
                 })
                 .collect();
             line(
                 out,
                 depth,
-                &format!("{name} :: schema {{ {} }}", fields.join(", ")),
+                &format!("{name} :: schema {{ {} }}{doc}", fields.join(", ")),
             );
         }
         DeclValue::Instance(decl) => {
-            line(out, depth, &format!("{name} :: {}", qname(&decl.schema)));
+            line(
+                out,
+                depth,
+                &format!("{name} :: {}{doc}", qname(&decl.schema)),
+            );
             dump_settings(&decl.body, depth + 1, out);
         }
         DeclValue::Alias(decl) => {
-            let doc = described(decl.description.as_deref());
             line(out, depth, &format!("{name} :: type {}{doc}", ty(&decl.ty)));
         }
     }

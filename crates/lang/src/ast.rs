@@ -72,6 +72,10 @@ pub enum ImportKind {
 
 /// One top-level item.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every item is a declaration, so boxing it would only add an allocation each"
+)]
 pub enum Item {
     /// `name :: value`.
     Decl(Decl),
@@ -112,6 +116,9 @@ pub struct Decl {
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
+    /// The text of the `///` lines directly above it (reference §1.2), whatever it declares;
+    /// for a proc, the lines before its first tag.
+    pub description: Option<String>,
 }
 
 /// What a declaration declares.
@@ -178,8 +185,6 @@ pub struct AliasDecl {
     pub type_params: Vec<Ident>,
     /// The type it names.
     pub ty: Type,
-    /// The text of the `///` lines directly above it (reference §1.2).
-    pub description: Option<String>,
 }
 
 /// A definition: its kind, the kind argument in parentheses, and its settings. An agent is
@@ -419,8 +424,6 @@ pub struct StructDecl {
     pub span: Span,
     /// The comments and blank lines before its closing `}`.
     pub end: Trivia,
-    /// The text of the `///` lines directly above it (reference §1.2).
-    pub description: Option<String>,
 }
 
 /// One field of a struct: `name: type`.
@@ -448,8 +451,6 @@ pub struct EnumDecl {
     pub span: Span,
     /// The comments and blank lines before its closing `}`.
     pub end: Trivia,
-    /// The text of the `///` lines directly above it (reference §1.2).
-    pub description: Option<String>,
 }
 
 /// One member of an enum: `queued`, or `failed(str, int)`.
@@ -520,6 +521,8 @@ pub struct SchemaField {
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
+    /// The text of the `///` lines directly above it (reference §1.2).
+    pub description: Option<String>,
 }
 
 impl SchemaField {
@@ -1749,9 +1752,9 @@ pub(crate) fn doc_text(comment: &Comment) -> &str {
 /// - anything else, such as a comment before an operator, trails the innermost node
 ///   it sits in.
 ///
-/// The last run of `///` lines leading a struct, an enum or a struct field, with no
-/// blank line inside it or after it, is also that node's description
-/// ([`Trivia::description`]).
+/// The last run of `///` lines leading a declaration of any kind, a struct field, a
+/// schema field or slot, or an enum member, with no blank line inside it or after it, is
+/// also that node's description ([`Trivia::description`]; a proc's stops at its first tag).
 ///
 /// Blank lines are counted per gap, uncapped: before each comment, before each line's
 /// outermost node and before each `end`. A blank line anywhere else, inside an

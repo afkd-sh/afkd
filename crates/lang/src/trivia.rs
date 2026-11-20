@@ -6,8 +6,8 @@
 //! tokens around it: the one before it on its line, the one after it, or the closer it
 //! sits before. Attachment is total: every comment lands on exactly one node or `end`,
 //! the file's own if nothing else fits, so a broken file loses none either. Last, each
-//! struct, enum, struct field and enum member takes its description from the comments
-//! leading it.
+//! declaration of any kind, struct field, schema field or slot, and enum member takes its
+//! description from the comments leading it.
 
 use crate::ast::{
     Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
@@ -15,6 +15,7 @@ use crate::ast::{
     Trivia,
 };
 use crate::diag::Span;
+use crate::doc::proc_description;
 use crate::lexer::{Token, TokenKind};
 
 /// Attaches the comments and blank lines of a `package` file to its tree. `tokens` are
@@ -40,12 +41,30 @@ pub(crate) fn attach_settings(body: &mut Body, src: &str, tokens: &[Token], comm
     tree.attach(src, tokens, comments, &mut body.end);
 }
 
+/// A description a node's leading comments fill, and how it reads them.
+enum Described<'t> {
+    /// The plain text of the `///` lines, [`Trivia::description`].
+    Plain(&'t mut Option<String>),
+    /// The lines before a proc's first tag, [`proc_description`].
+    Proc(&'t mut Option<String>),
+}
+
+impl<'t> Described<'t> {
+    /// How the declaration with value `value` reads its description into `description`.
+    fn of(value: &DeclValue, description: &'t mut Option<String>) -> Self {
+        match value {
+            DeclValue::Proc(_) => Self::Proc(description),
+            _ => Self::Plain(description),
+        }
+    }
+}
+
 /// A node that carries trivia, and the description its leading comments fill, for a
-/// struct, an enum or a struct field.
+/// declaration of any kind, a struct field, a schema field or slot, or an enum member.
 struct Slot<'t> {
     span: Span,
     trivia: &'t mut Trivia,
-    description: Option<&'t mut Option<String>>,
+    description: Option<Described<'t>>,
 }
 
 /// Every trivia carrier of a tree, in pre-order, and every closing `}` with an `end`.
@@ -82,7 +101,7 @@ impl<'t> Tree<'t> {
         self.nodes.push(Slot {
             span,
             trivia,
-            description: Some(description),
+            description: Some(Described::Plain(description)),
         });
     }
 
@@ -103,13 +122,13 @@ impl<'t> Tree<'t> {
     fn decl(&mut self, decl: &'t mut Decl) {
         let at = self.nodes.len();
         self.node(decl.span, &mut decl.trivia);
-        self.nodes[at].description = self.decl_parts(&mut decl.value);
+        self.nodes[at].description = Some(Described::of(&decl.value, &mut decl.description));
+        self.decl_parts(&mut decl.value);
     }
 
     /// A declaration's parts, without the declaration itself: a local one's statement
-    /// is the node, at the same span (reference §5.6). Returns the description a struct,
-    /// an enum or an alias takes from that node's comments.
-    fn decl_parts(&mut self, value: &'t mut DeclValue) -> Option<&'t mut Option<String>> {
+    /// is the node, at the same span (reference §5.6), and takes its description.
+    fn decl_parts(&mut self, value: &'t mut DeclValue) {
         match value {
             DeclValue::Const(value) => self.expr(value),
             DeclValue::Def(def) => {
@@ -134,7 +153,6 @@ impl<'t> Tree<'t> {
                     self.described(field.span, &mut field.trivia, &mut field.description);
                 }
                 self.end(decl.span, &mut decl.end);
-                return Some(&mut decl.description);
             }
             DeclValue::Enum(decl) => {
                 for member in &mut decl.members {
@@ -144,11 +162,10 @@ impl<'t> Tree<'t> {
                     }
                 }
                 self.end(decl.span, &mut decl.end);
-                return Some(&mut decl.description);
             }
             DeclValue::Schema(decl) => {
                 for field in &mut decl.fields {
-                    self.node(field.span, &mut field.trivia);
+                    self.described(field.span, &mut field.trivia, &mut field.description);
                     if let Some(default) = &mut field.default {
                         self.expr(default);
                     }
@@ -156,9 +173,8 @@ impl<'t> Tree<'t> {
                 self.end(decl.span, &mut decl.end);
             }
             DeclValue::Instance(decl) => self.body(&mut decl.body),
-            DeclValue::Alias(decl) => return Some(&mut decl.description),
+            DeclValue::Alias(_) => {}
         }
-        None
     }
 
     fn body(&mut self, body: &'t mut Body) {
@@ -233,7 +249,11 @@ impl<'t> Tree<'t> {
                 }
             }
             StmtKind::Block(block) => self.block(block),
-            StmtKind::Decl(decl) => self.nodes[at].description = self.decl_parts(&mut decl.value),
+            StmtKind::Decl(decl) => {
+                self.nodes[at].description =
+                    Some(Described::of(&decl.value, &mut decl.description));
+                self.decl_parts(&mut decl.value);
+            }
             // A string's `#{…}`s hold no recorded comment.
             StmtKind::Break | StmtKind::Continue | StmtKind::Shell(_) => {}
         }
@@ -406,8 +426,12 @@ impl<'t> Tree<'t> {
             }
         }
         for slot in &mut self.nodes {
-            if let Some(description) = &mut slot.description {
-                **description = slot.trivia.description();
+            match &mut slot.description {
+                Some(Described::Plain(description)) => **description = slot.trivia.description(),
+                Some(Described::Proc(description)) => {
+                    **description = proc_description(slot.trivia);
+                }
+                None => {}
             }
         }
     }
