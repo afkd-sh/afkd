@@ -143,7 +143,7 @@ pub struct ServiceRunner {
     /// registration a no-op.
     active_runs: Option<Arc<ActiveRuns>>,
     /// The text of each plugin struct's `secret` field the config's values known at load
-    /// hold, which every run masks from its start (lang-v2 §16.3).
+    /// hold, which every run masks from its start (reference §13.3).
     secrets: Secrets,
 }
 
@@ -434,7 +434,7 @@ impl ServiceRunner {
         };
         // A run masks with a copy of what its trigger's mask holds, on both policies: the base
         // lives as long as the arming, so a secret a run registers goes with the run instead of
-        // piling up there for every later run to scan (lang-v2 §16.3).
+        // piling up there for every later run to scan (reference §13.3).
         ctx.mask = base.mask.detached();
         // After the match, so it reaches both scratch policies; it wins a clash with a
         // wiring-injected base var, and an enclosing `env.vars` scope later wins over it.
@@ -1449,7 +1449,7 @@ mod tests {
             for value in ctx.extra_env.values() {
                 assert!(!value.contains("@{run:"), "literal survived: {value}");
             }
-            // What the trigger passes its run slots (lang-v2 §12.6) reaches the run too.
+            // What the trigger passes its run slots (reference §10.3) reaches the run too.
             assert_eq!(ctx.payload.as_ref(), Some(&payload), "{label}");
         }
     }
@@ -1643,7 +1643,7 @@ mod tests {
         // A trigger hands every run of its arming one base context, for as long as it stays
         // armed. Each run's mask starts as a copy of the base's, so what one run registers
         // goes when it ends: the base and the next run never hold it, while the clones within
-        // the run, its procs and `parallel` branches, share it (lang-v2 §16.3). The secrets a
+        // the run, its procs and `parallel` branches, share it (reference §13.3). The secrets a
         // config held at load are registered by each run anew.
         let load: Secrets = ["tok-load".to_owned()].into_iter().collect();
         for (label, scratch) in [
@@ -1763,7 +1763,7 @@ mod tests {
         );
     }
 
-    // ---- v2 code, from source to a real `/bin/sh` (lang-v2 §7.11, §14.1) ----
+    // ---- v2 code, from source to a real `/bin/sh` (reference §4.10, §14.2) ----
 
     /// No plugin is installed, so none has a schema; the agent kinds are claude's and codex's.
     struct NoPlugins;

@@ -555,7 +555,7 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
     drain(daemon);
 }
 
-// --- A daemon call on another machine's daemon (lang-v2 §14.3, §14.4) -------------------
+// --- A daemon call on another machine's daemon (reference §14.6, §14.7) -------------------
 
 /// `say`, which prints a daemon call's error as `[service] message`, or `nil`, and the `main`
 /// of a script whose body is `body`.
@@ -824,7 +824,7 @@ fn reload_reads_the_same_either_side_of_the_wire() {
 
 /// A file of `main` that breaks a lint rule and changes nothing for it: `stray.afk`, written
 /// beside the stock tree, declares the lane `stray_lane` at capacity 0, the `paused-queue`
-/// finding of `afkd lint` (lang-v2 §18.3).
+/// finding of `afkd lint` (reference §16.4).
 const STRAY: &str = "stray.afk";
 
 /// Plants [`STRAY`] in the config dir of `dir`.

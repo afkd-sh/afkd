@@ -1068,7 +1068,7 @@ mod tests {
             (&["-V"], Route::Version),
             (&["--version"], Route::Version),
             // `validate` and `doctor`: an optional PATH locally — a later command word is
-            // that PATH — `--log-format` for their diagnostics (lang-v2 §18.1), and a target
+            // that PATH — `--log-format` for their diagnostics (reference §16.2), and a target
             // for the remote arm (ADR-0079 §2f/§2g).
             (&["validate"], validate(None, None, false)),
             (

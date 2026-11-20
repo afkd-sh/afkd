@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::common::*;
 
 /// One interrupt drains **every** service loop (ADR-0009 broadcasts the stop to all),
-/// and each service runs its `on_stop` exactly **once** on the way out (lang-v2 §12.3):
+/// and each service runs its `on_stop` exactly **once** on the way out (reference §10.4):
 /// two independent services each run once, then a single interrupt drains both before
 /// the process exits 0. `cleanup.txt` is appended by both `on_stop`s, so its sorted
 /// lines are both services' marks, each once.
@@ -110,7 +110,7 @@ beta :: service(interval) {
     );
 }
 
-// --- the per-service lifecycle verbs (ADR-0052, lang-v2 §14.3) ----------------
+// --- the per-service lifecycle verbs (ADR-0052, reference §14.6) ----------------
 //
 // Each of these drives one verb through the **whole** chain — load → the evaluator's
 // `afkd.*` call → the supervisor's `dispatch_control` → the by-name registry — with
@@ -118,7 +118,7 @@ beta :: service(interval) {
 // (guarded by a marker, so the interval's reruns are harmless) against a target service
 // that could not have produced the artifact on its own.
 
-/// ADR-0052 §4/§5a, lang-v2 §14.3: a waiting stop (`wait=true` on *another* service)
+/// ADR-0052 §4/§5a, reference §14.6: a waiting stop (`wait=true` on *another* service)
 /// blocks until the supervisor confirms the target reached its terminal state — drained and
 /// `on_stop` done. So `afkd.stop("db", wait=true)` followed by another statement
 /// **orders** `db`'s `on_stop` before that statement — the whole point of the wait, and
@@ -194,7 +194,7 @@ driver :: service(interval) {
     );
 }
 
-/// lang-v2 §14.3: a stop without `wait=true` sends the action and returns at once, even on
+/// reference §14.6: a stop without `wait=true` sends the action and returns at once, even on
 /// another service. So the driver's next statements run while `db`'s `on_stop` is still going.
 ///
 /// The proof is a happens-before chain through the shared, append-only log: `db`'s `on_stop`
@@ -270,7 +270,7 @@ driver :: service(interval) {
     );
 }
 
-/// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so an
+/// ADR-0047 #8, end to end: a base name addresses the whole family (reference §10.6), so an
 /// `afkd.stop("bosse", wait=true)` in another service parks **all four** copies of
 /// `bosse :: service(interval) { instances per_config(4) … }`, not one copy while the other three
 /// run on, silently, under a satisfied narration.
@@ -358,9 +358,9 @@ deploy :: service(interval) {
     );
 }
 
-/// ADR-0052 §4, lang-v2 §14.3: `timeout` bounds the wait, and on expiry the call
+/// ADR-0052 §4, reference §14.6: `timeout` bounds the wait, and on expiry the call
 /// **fails**: it returns an `afkd.Daemon_Error`, which the driver checks and fails the run with
-/// (lang-v2 §7.9). `wait=true` is spelled out because a `timeout` with no wait to bound is
+/// (reference §4.13). `wait=true` is spelled out because a `timeout` with no wait to bound is
 /// a load error. The target's `on_stop` outlives the bound, so the driver's check fails the
 /// run; the run ends there (`never.marker` is not written) and the daemon stays up and
 /// drains cleanly.

@@ -1,5 +1,5 @@
-//! Name resolution over real config trees (lang-v2 §2.4, §2.5, §3.5, §7.2, §7.3,
-//! §16.1, §16.2): what a name binds to, its identity, and each file's scope. The §18.2
+//! Name resolution over real config trees (reference §1.4, §1.6, §12.6, §4.3, §4.4,
+//! §13.1, §13.2): what a name binds to, its identity, and each file's scope. The §16.3
 //! "Names" checks and the per-file plugin rules are the conformance cases in
 //! `tests/conformance/names/`.
 

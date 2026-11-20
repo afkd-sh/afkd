@@ -1,4 +1,4 @@
-//! The std collections (lang-v2 §3.4, §14): `std`, the library, `svc`, its compiled-in
+//! The std collections (reference §12.5, §14): `std`, the library, `svc`, its compiled-in
 //! service kinds, and `ai`, the agent kinds the load declares, beside `afkd`, the
 //! runtime's own package, each imported by path as any package is. Nothing
 //! beyond the keywords and the prelude is ambient. The resolver and the checker read every

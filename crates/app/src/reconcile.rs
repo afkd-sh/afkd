@@ -498,7 +498,7 @@ mod tests {
         // `stale` only while it runs. ADR-0047: a changed `instances` count is plain
         // add/remove of the suffixed copies — no reconcile code knows `instances` — and the
         // copies it keeps are `changed`, since each one's instance count is part of its
-        // definition; `1→2` is the one count change that renames (lang-v2 §12.5). ADR-0043:
+        // definition; `1→2` is the one count change that renames (reference §10.6). ADR-0043:
         // `autostart` is initial-state-only, so flipping it on a running service is a
         // `changed` replace that is not stale and issues no stop.
         let count = |n: usize| {

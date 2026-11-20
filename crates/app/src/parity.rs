@@ -27,7 +27,7 @@ fn namespaced_service_writes_and_reads_one_segment() {
     // attaches to an empty pane from another. Assert it over one shared fixture: compose the
     // writer's dir, write the run *there*, then let the real reader find it from the qualified
     // name alone — no hand-written path on the reader side.
-    // The identity comes from a package (lang-v2 §3.6): `<package>.<name>`, with a digit and
+    // The identity comes from a package (reference §12.7): `<package>.<name>`, with a digit and
     // an underscore that must survive the encoding.
     const SERVICE: &str = "lunchbox.deploy_2";
 

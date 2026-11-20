@@ -1,5 +1,5 @@
-//! What the parser builds (lang-v2 §3-§8, §21.1): every declaration, setting and
-//! statement form, §6.1's precedence, and the span each node keeps. The trees are
+//! What the parser builds (reference §2-§6, §12): every declaration, setting and
+//! statement form, §3.1's precedence, and the span each node keeps. The trees are
 //! `support::tree` goldens, where every operator is parenthesised.
 
 use std::fmt::Write as _;
@@ -481,7 +481,7 @@ return (reply.value == "yes")"#,
 
 #[test]
 fn fail_written_as_a_keyword_reads_as_the_call() {
-    // The keyword form fail was (lang-v2 §7.10) is an error each time, whose hint writes
+    // The keyword form fail was (reference §4.9) is an error each time, whose hint writes
     // the call (`conformance/syntax/fail_is_a_call.afk`), and it still reads as that
     // call, so the checker reports nothing more; `fmt` refuses it.
     let keyword = r#"import "afkd"

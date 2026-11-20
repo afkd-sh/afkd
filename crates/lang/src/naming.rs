@@ -1,4 +1,4 @@
-//! Naming conventions (lang-v2 §2.4): the §18.2 "Names" check that every declared
+//! Naming conventions (reference §1.5): the §16.3 "Names" check that every declared
 //! name is written in its case.
 //!
 //! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct,

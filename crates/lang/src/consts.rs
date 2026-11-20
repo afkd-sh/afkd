@@ -1,4 +1,4 @@
-//! Load-time values (lang-v2 §4.1, §5.7, §6, §19.2): the constant evaluator, which
+//! Load-time values (reference §5.2, §2.6, §3, §17.1): the constant evaluator, which
 //! [`resolve`](crate::resolve()) drives. A constant evaluates to a [`Value`] known whole
 //! at load, lazily and memoized, so one may read another declared after it; a cycle is
 //! one error naming the chain. Type errors are left to the checker and a failed constant

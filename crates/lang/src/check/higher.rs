@@ -1,7 +1,7 @@
-//! The `fn` package's calls (lang-v2 §14.21). Each proc an `fn` function is passed fits the
+//! The `fn` package's calls (reference §14.21). Each proc an `fn` function is passed fits the
 //! shape its parameter writes as §2.7 fits a proc to a proc type: `T` is the item type of the
 //! call's list, and `U`, `K`, `B` and `C` are the type of the one value the proc passed
-//! returns. The six that call their proc call it as a call through a value does (§8.2), and
+//! returns. The six that call their proc call it as a call through a value does (§6.4), and
 //! a call through `compose`'s value reaches what a call through each of its procs reaches.
 
 use std::sync::Arc;

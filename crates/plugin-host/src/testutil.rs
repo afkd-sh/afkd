@@ -1,6 +1,6 @@
 //! The fixtures the plugin host's and the daemon's tests share: realistic proto 2 manifests
 //! ([`manifest_v2`]), a config tree written to disk ([`write_tree`], [`installed_tree`]),
-//! since the loader reads only from disk (lang-v2 §20.3: a package is a directory), and the
+//! since the loader reads only from disk (reference §12.1: a package is a directory), and the
 //! agent kinds a load knows ([`agents`]).
 
 #![allow(

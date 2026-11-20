@@ -1,4 +1,4 @@
-//! `std:str`'s text calls (lang-v2 §14.19) whose result is a choice beyond Rust's own
+//! `std:str`'s text calls (reference §14.19) whose result is a choice beyond Rust's own
 //! `str`: `split` by an empty separator, and `lines`. The other eight calls are Rust's `str`
 //! methods as they stand, so a run and a call at load call those directly.
 

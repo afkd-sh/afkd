@@ -1,4 +1,4 @@
-//! `parallel` (lang-v2 §7.7): each branch on a thread of its own, under a run token
+//! `parallel` (reference §4.11): each branch on a thread of its own, under a run token
 //! of its own, at most `max` at once, and the first failure cancelling the rest.
 
 use std::collections::BTreeMap;

@@ -108,7 +108,7 @@ impl CommandOutcome {
     }
 }
 
-/// An `sh(...)` or `exec(...)` call's command (lang-v2 §14.1), which `/bin/sh` runs either
+/// An `sh(...)` or `exec(...)` call's command (reference §14.2), which `/bin/sh` runs either
 /// way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellCommand {

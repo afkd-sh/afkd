@@ -1,4 +1,4 @@
-//! User schemas (lang-v2 §5.11): `Name :: schema { field: type, … }` declares a settings
+//! User schemas (reference §5.4): `Name :: schema { field: type, … }` declares a settings
 //! type whose fields may carry a default, be optional, or be a code slot typed
 //! `proc(params) -> T`, filled in at the top level as `name :: Name { key value … }` under
 //! every rule of a settings body. An instance is a value of its schema's type: its fields
@@ -17,7 +17,7 @@ use crate::support::{
     tree, with_env,
 };
 
-/// The lang-v2 §5.11 example with a proc that ships every instance: the case that checks it
+/// The reference §5.4 example with a proc that ships every instance: the case that checks it
 /// clean.
 const EXAMPLE: &str = include_str!("conformance/schemas/the_card_example_validates.afk");
 

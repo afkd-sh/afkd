@@ -1,4 +1,4 @@
-//! A script run (lang-v2 §3.7): a `.afk` file with a `main` proc, run once in the
+//! A script run (reference §18): a `.afk` file with a `main` proc, run once in the
 //! foreground with no daemon. Its `main` runs through the daemon's own runner as one
 //! caller-prepared run, its arguments the run's payload, under a fresh scratch dir in the
 //! temp dir. Its commands write to the terminal as they would from a shell, so stdout holds

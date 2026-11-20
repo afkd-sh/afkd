@@ -1,4 +1,4 @@
-//! Type aliases in messages (lang-v2 §5.12): a mismatch names the type its place wants as
+//! Type aliases in messages (reference §2.14): a mismatch names the type its place wants as
 //! the code wrote it, the alias where an alias was written, `Slot[int]` for one written with
 //! its types, with a note under it for each alias that writes out the type it stands for and
 //! where it is declared. A struct literal and an enum member written through an alias name it

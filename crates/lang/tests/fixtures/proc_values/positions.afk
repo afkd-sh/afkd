@@ -1,4 +1,4 @@
-// A proc type in every position a type goes (lang-v2 §5.1, §8.1), each called once
+// A proc type in every position a type goes (reference §2.7, §6.4), each called once
 // from go with the position's name.
 
 Steps :: struct {

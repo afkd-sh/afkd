@@ -1,7 +1,7 @@
-//! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
+//! The signatures of reference §14: the prelude and the std namespaces' functions, as the
 //! checker binds calls against them. A std function that can fail returns its result or
 //! its package's error, and the only faults it raises are the run-time faults its section
-//! lists, such as `int`'s range and `math.min` of an empty list (§7.9). Every optional
+//! lists, such as `int`'s range and `math.min` of an empty list (§4.13). Every optional
 //! parameter writes its default in its signature, as a proc's does. The table also carries
 //! each function's one-line description and its defaults' values, which the site's lexicon
 //! of the standard library is generated from ([`std_lexicon`]).

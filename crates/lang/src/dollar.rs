@@ -1,4 +1,4 @@
-//! Where each `#{…}` of a `$` line stands in the shell's quoting (lang-v2 §7.11), so its value
+//! Where each `#{…}` of a `$` line stands in the shell's quoting (reference §4.10), so its value
 //! can be quoted for that place: as a word of its own, or as text inside the `"…"` or `'…'` it
 //! is written in. The line is read in one forward pass, as POSIX sh, bash and dash all read it:
 //! its quotes, escapes, line continuations, comment, here-documents, and the `$(…)`, `${…}`,

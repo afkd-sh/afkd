@@ -1,4 +1,4 @@
-//! The IR of a checked program (lang-v2 §4-§17, §19.1): settings shaped by their schema
+//! The IR of a checked program (reference §2-§15, §17.1): settings shaped by their schema
 //! and evaluated at load, code with every name resolved, and a program with any error
 //! giving its errors instead.
 
@@ -2231,7 +2231,7 @@ site :: service(manual) {
 
 #[test]
 fn a_fail_in_an_expression_lowers_to_a_fail_expression() {
-    // Inside an expression `fail(…)` is its own form (lang-v2 §7.10); on a line of its
+    // Inside an expression `fail(…)` is its own form (reference §4.9); on a line of its
     // own, parenthesized or not, it stays the statement.
     let program = ir_of(
         r#"import "afkd"; import "svc:manual"

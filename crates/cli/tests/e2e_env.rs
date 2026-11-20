@@ -1,8 +1,8 @@
-//! End-to-end **environment** test through the real binary: `env.get` (lang-v2 §14.6)
+//! End-to-end **environment** test through the real binary: `env.get` (reference §14.5)
 //! reads the daemon's own process environment at every site it may stand — a constant
 //! and a setting at load, code when the line runs — and the service-level `env { … }`
 //! baseline carries a load-time read to a spawned `$` line, and the `PATH` `os.which`
-//! (lang-v2 §14.12) searches.
+//! (reference §14.12) searches.
 //!
 //! It uses the sentinel-guard + `wait_or_kill` idioms from `common`, so its assertions
 //! are invariant to how many times the interval runs.

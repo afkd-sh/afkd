@@ -1,4 +1,4 @@
-//! Settings-only files (lang-v2 §16.4): a plugin config file parses as top-level `key value`
+//! Settings-only files (reference §13.9): a plugin config file parses as top-level `key value`
 //! settings, read here as the body `parse_settings` builds and the file `load_settings`
 //! finds. That a `package` line, an import, a declaration or code in one is an error is the
 //! conformance cases in `tests/conformance/config_files/`.

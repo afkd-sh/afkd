@@ -52,7 +52,7 @@ impl std::fmt::Display for Family {
 }
 
 /// The config's entry filename, named for the daemon it configures, in the language's extension
-/// (lang-v2 §3.2).
+/// (reference §12.2).
 pub const ENTRY_FILENAME: &str = "daemon.afk";
 
 /// The v1 entry file, never read. While one is present the first-run seed writes nothing, so

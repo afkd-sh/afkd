@@ -1,4 +1,4 @@
-//! The parser's recovery from the parse-level errors of lang-v2 §18.2: what it still
+//! The parser's recovery from the parse-level errors of reference §16.3: what it still
 //! reads around each one, as declaration names and syntax trees. Which source gives
 //! which error, with its hint, is the conformance suite's (`conformance/syntax/`).
 

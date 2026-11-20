@@ -1,4 +1,4 @@
-//! `std:rnd`'s draws (lang-v2 §14.20), each over the random words or bytes its caller reads
+//! `std:rnd`'s draws (reference §14.20), each over the random words or bytes its caller reads
 //! off the [`Random`](crate::random::Random) seam, so no draw is ever seeded. None hands back
 //! an error: each failure is a fault, returned here as its reason, which the caller prefixes
 //! with the function's name.

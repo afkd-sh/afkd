@@ -1,4 +1,4 @@
-//! A script run end to end (lang-v2 §3.7): `afkd FILE [ARGS...]`, or the file executed
+//! A script run end to end (reference §18): `afkd FILE [ARGS...]`, or the file executed
 //! through its `#!` line, runs its `main` once in the foreground with no daemon. Each case
 //! runs the real binary on a script in a temp dir of its own, under a temp `HOME` and a
 //! temp `TMPDIR`, so the scratch dirs it mints are this test's to read.
@@ -249,7 +249,7 @@ main :: proc(args: list[str]) {
 
 #[test]
 fn continue_skips_the_rest_of_an_iteration_in_a_script() {
-    // lang-v2 §7.5: `continue` ends the innermost `for`'s iteration and goes on with the
+    // reference §4.7: `continue` ends the innermost `for`'s iteration and goes on with the
     // next. The empty argument and the commented one are skipped, an inner loop's
     // `continue` leaves the outer loop running, and one inside a `with` ends the scope first.
     let place = Place::new();
@@ -303,7 +303,7 @@ main :: proc(args: list[str]) {
 
 #[test]
 fn a_scripts_constant_holds_a_generic_proc_in_a_struct_field() {
-    // lang-v2 §8.7: a proc with type parameters in a constant's struct field takes its types
+    // reference §6.7: a proc with type parameters in a constant's struct field takes its types
     // from the field's proc type, so the script validates, and its `main` calls the proc
     // through the constant as a list of strings and, through a second one, of ints.
     let place = Place::new();
@@ -2359,7 +2359,7 @@ main :: proc() {
 
 #[test]
 fn a_generic_proc_decodes_json_as_the_type_its_call_gives() {
-    // lang-v2 §8.7: a proc with type parameters is built once per list of types its uses give
+    // reference §6.7: a proc with type parameters is built once per list of types its uses give
     // it, so `json.decode[T]` inside `parse` reads the text as the `list[int]` the local gives
     // `T`; `afkd validate` finds the file valid and the run prints what both procs gave.
     let place = Place::new();
@@ -2400,7 +2400,7 @@ main :: proc() {
 
 #[test]
 fn a_generic_struct_holds_any_type_through_a_script() {
-    // lang-v2 §5.8: a struct takes type parameters in brackets on its name; a literal reads
+    // reference §2.5: a struct takes type parameters in brackets on its name; a literal reads
     // them from its fields or from the local it goes to, and a generic proc takes one, so
     // `afkd validate` finds the file valid and the run prints what each box holds.
     let place = Place::new();
@@ -2435,7 +2435,7 @@ main :: proc() {
 
 #[test]
 fn a_type_alias_with_type_parameters_through_a_script() {
-    // lang-v2 §5.12: an alias takes type parameters on its name, `Slot[str]` is `Box[str]`,
+    // reference §2.14: an alias takes type parameters on its name, `Slot[str]` is `Box[str]`,
     // an alias with none fills in a generic struct's types, `Ints`, and one fills in one of
     // `result`'s, so `afkd validate` finds the file valid and the run prints each value.
     let place = Place::new();
@@ -2472,7 +2472,7 @@ main :: proc() {
 
 #[test]
 fn a_type_alias_with_type_parameters_is_read_at_load() {
-    // lang-v2 §5.12 at load (§4.1): constants built through an alias of a struct, with type
+    // reference §2.14 at load (§5.2): constants built through an alias of a struct, with type
     // parameters or none, a proc run at load that builds one, a schema instance whose fields
     // are typed through aliases with type parameters, so a lone item is a list and a bare
     // word a member, and math.sum's zero of an empty list typed so.

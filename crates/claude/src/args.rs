@@ -50,7 +50,7 @@ pub(crate) enum PromptDelivery {
 /// turn bound is the result subtype plus the engine's deadline. The session flags sit
 /// among the options before `--`; only a create carries the `-n` label. `schema` is the
 /// JSON schema of a typed agent's reply, as `--json-schema` takes it, and `tools` the server
-/// of the procs the agent may call (lang-v2 §9.8).
+/// of the procs the agent may call (reference §7.6).
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per launch fact the worker decides"
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(streamed, expected, "streamed");
     }
 
-    /// The server of an agent's procs (lang-v2 §9.8) rides as one inline `--mcp-config`
+    /// The server of an agent's procs (reference §7.6) rides as one inline `--mcp-config`
     /// among the options, its path and arguments verbatim, and its tools are allowed without
     /// a prompt: alone when `allow` is unset, last in the group when it is set, and under any
     /// permission mode, `deny` still beside it.

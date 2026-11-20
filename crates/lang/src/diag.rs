@@ -1,4 +1,4 @@
-//! Diagnostics: the lang-v2 §18.1 error shape, as text and as JSON.
+//! Diagnostics: the reference §16.2 error shape, as text and as JSON.
 //!
 //! A [`Diagnostic`] names a byte [`Span`] of one file and carries its message and any
 //! `hint:`/`note:` [`Label`]s. It holds no path or line numbers of its own: those come

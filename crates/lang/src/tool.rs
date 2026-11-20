@@ -1,4 +1,4 @@
-//! A proc as an agent's tool (lang-v2 §9.8): what the agent is handed for each proc in its
+//! A proc as an agent's tool (reference §7.6): what the agent is handed for each proc in its
 //! `~tools`, the tool's name, its description and the JSON schema of what it takes, and the
 //! shape its answer is written in. The checker builds it at load from the proc's declaration
 //! and its `///` lines. Vendor-blind: a provider hands it to its CLI however the CLI takes
@@ -10,10 +10,10 @@ use crate::consts::Value;
 use crate::reply::ReplyShape;
 
 /// The parameter of an agent of a declared kind, and of a call to one, that takes the
-/// procs it calls as tools (lang-v2 §9.8).
+/// procs it calls as tools (reference §7.6).
 pub(crate) const TOOLS: &str = "tools";
 
-/// The tool a proc is (lang-v2 §9.8).
+/// The tool a proc is (reference §7.6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolDef {
     /// Its name: the proc's, as declared, `run_check`.

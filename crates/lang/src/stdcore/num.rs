@@ -1,4 +1,4 @@
-//! The number and bool packages' text readers (lang-v2 §14.9), shared by a run and a call at
+//! The number and bool packages' text readers (reference §14.9), shared by a run and a call at
 //! load: `int.from_str`, `float.from_str`, `bool.from_str` and `bool.parse_str`, each over the
 //! text as the literals spell it, and the reasons a `from_str` hands back.
 

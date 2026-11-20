@@ -1,7 +1,8 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.20) and `float`, `int`, `has_key`,
-//! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
-//! the seam or the interpreter's leaf that does it, its outcome a value, or a result of a
-//! value or `nil` and a package's error; and the agent packages' `session` (§9.5), which
+//! The std namespaces (reference §14.3, §14.4, §14.6, §14.7, §14.8-§14.20) and `float`,
+//! `int`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values`
+//! (§14.2): each over the seam or the interpreter's leaf that does it, its outcome a value,
+//! or a result of a value or `nil` and a package's error; and the agent packages' `session`
+//! (§7.5), which
 //! only makes a value. `time.now` reads both clocks, and it, the other `time` calls but
 //! `time.sleep`, `json.decode` and `json.encode`, `afkd.get_capacity` in a daemon's run,
 //! `afkd.is_stopping`, which reads the run's stop token, `io.read_line`, which asks the

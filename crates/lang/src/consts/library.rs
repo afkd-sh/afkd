@@ -1,4 +1,4 @@
-//! The std functions that run at load (lang-v2 §5.2, §14): each one's twin over the load-time
+//! The std functions that run at load (reference §5.2, §14): each one's twin over the load-time
 //! [`Value`], computed from the same arguments as the engine computes it, over the cores in
 //! [`crate::stdcore`], [`crate::csv`] and [`crate::re`]. A twin binds its arguments as the
 //! engine does, gives the value or the std error a run's call gives, and fails with the

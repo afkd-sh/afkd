@@ -1,6 +1,6 @@
 //! Loading a config from text in a unit test.
 //!
-//! The loader reads only from disk (lang-v2 §20.3: a package is a directory), so a
+//! The loader reads only from disk (reference §12.1: a package is a directory), so a
 //! test's text goes through a temp dir: [`write_tree`] writes the files, and
 //! [`load_src`] / [`load_tree`] load them through the daemon's own seam
 //! ([`configload::collecting`]) and hand back the lowered [`Config`].
@@ -15,7 +15,7 @@ use crate::factories::ProviderRegistry;
 pub(crate) use afkd_plugin_host::testutil::write_tree;
 
 /// The std imports a one-service fixture of `service(<kind>)` writes on its first line:
-/// `afkd`, for its slot's `afkd.Run`, and the package the kind comes from (lang-v2 §3.4).
+/// `afkd`, for its slot's `afkd.Run`, and the package the kind comes from (reference §12.5).
 /// A plugin's kind needs its plugin's import, which the fixture writes itself.
 pub(crate) fn kind_imports(kind: &str) -> String {
     match kind {

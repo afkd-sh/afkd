@@ -1,4 +1,4 @@
-//! The v2 lexer (lang-v2 §2, §7.11, §21.2 "Tokens"). [`lex`] turns one file's text into
+//! The v2 lexer (reference §1, §4.10). [`lex`] turns one file's text into
 //! [`Token`]s with byte [`Span`]s and collects every lexical error rather than stopping
 //! at the first. A malformed literal still yields one [`TokenKind::Invalid`], so the
 //! parser sees one operand where the user wrote one and nothing cascades. Comments become

@@ -1,7 +1,7 @@
 //! The vocabulary contract: **the text a user reads spells none of the words the v2
 //! language retired.**
 //!
-//! `docs/lang-v2.md` §1.4 keeps one word per concept and retires the v1 spelling of
+//! `docs/glossary.md` keeps one word per concept and retires the v1 spelling of
 //! each: a run is not a "fire", a proc is not a `workflow`, a service's lifecycle slots
 //! are `on_start` and `on_stop`, not `init { }` and `cleanup { }` bodies, a package
 //! is joined by `import`, not `include "…"`, and a lane's size is its capacity, not its
@@ -22,9 +22,9 @@
 //!   kind, the plugin protocol's `fire` field) is a change of its own, so a literal that
 //!   is one snake-case identifier, a wire or kind name, is not text either.
 //! - **History**: `docs/adr/` and the internal `docs/` notes.
-//! - **A table's `Retires` column** (the glossary's, §1.4's), which names the retired
+//! - **A table's `Retires` column** (the glossary's), which names the retired
 //!   words on purpose. The rest of its row is read.
-//! - **Words §1.4 retires that still mean something else.** `namespace` had no v1
+//! - **Words the glossary retires that still mean something else.** `namespace` had no v1
 //!   keyword and today names the std namespace, a pid namespace or a plugin's. `thread`
 //!   is an OS thread, a plugin's wire field or a comment thread, and its v1 spelling
 //!   `@{run:thread}` is still the runtime's session-key template. `stamp` was never a
@@ -44,7 +44,7 @@
 //! the one case that pins the arrow's error ([`ARROW_CASE`]).
 //!
 //! So are the retired result words: no manual page and no `.afk` file writes `Ok(` or
-//! `Err(`, which a result's members `.ok(…)` and `.err(…)` replaced (§5.4), but for the
+//! `Err(`, which a result's members `.ok(…)` and `.err(…)` replaced (§2.13), but for the
 //! lines of the one case that pins their errors ([`RESULT_WORD_CASE`]).
 //!
 //! So is the retired std package: no manual page and no `.afk` file writes `strconv`,
@@ -54,7 +54,7 @@
 //!
 //! So are the retired tool settings: no manual page and no `.afk` file writes
 //! `allowed_tools`, `disallowed_tools` or a `tools=` list of strings, whose lists an agent's
-//! `allow` and `deny` took over (§9.1), since `tools` takes procs (§9.8), but for the case
+//! `allow` and `deny` took over (§7.2), since `tools` takes procs (§7.6), but for the case
 //! that pins their errors ([`GONE_TOOL_CASE`]), the manual's lines that quote them and the
 //! case of a plugin kind's own setting `tools` ([`GONE_TOOL_LINES`]).
 //!
@@ -77,7 +77,7 @@
 //!
 //! So are the old reads of a failure: no manual page and no `.afk` file reads a call's
 //! failure off `nil` or `.error`, which its result's `.err`, read with `match` or `??`,
-//! replaced (§5.4). That is an `.error` read off anything but a base named for an outcome,
+//! replaced (§2.13). That is an `.error` read off anything but a base named for an outcome,
 //! which keeps its `error`, and a nil comparison of a call that gives a result now
 //! ([`RESULT_CALLS`] and a plugin's actions) or of a local bound from one, but for a case's
 //! lines whose marker expects the read's error and the manual's lines that name it
@@ -964,8 +964,8 @@ fn no_retired_word_in_user_facing_text() {
     }
     assert!(
         hit_lines.is_empty(),
-        "retired v1 words in user-facing text (docs/lang-v2.md §1.4):\n{}\n\nReword each one \
-         in §1.4's terms: a run, not a fire; a proc, not a workflow; `on_start`/`on_stop`, \
+        "retired v1 words in user-facing text (docs/glossary.md):\n{}\n\nReword each one \
+         in the glossary's terms: a run, not a fire; a proc, not a workflow; `on_start`/`on_stop`, \
          not init/cleanup; `import`, not include. If a line uses the word in another \
          sense, add it to ALLOWED_LINES in crates/cli/tests/no_retired_words.rs with a \
          comment saying which.",

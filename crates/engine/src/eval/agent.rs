@@ -1,4 +1,4 @@
-//! Agent sends (lang-v2 §9.3): `agent(prompt)`, and a send on a session value (§9.5),
+//! Agent sends (reference §7.3): `agent(prompt)`, and a send on a session value (§7.5),
 //! run as an `Agent` node over the worker seam. The deadline is core-guaranteed: the
 //! worker call races the agent's `timeout` on a scoped thread, and on expiry the run's
 //! process group is killed, so even a hung provider is bounded.
@@ -360,10 +360,10 @@ fn prompt_token(prompt: &str) -> String {
     format!("  prompt={snippet}...")
 }
 
-/// The procs a send's agent may call as tools (lang-v2 §9.8), and what runs a call of one.
+/// The procs a send's agent may call as tools (reference §7.6), and what runs a call of one.
 pub(crate) type Tools<'t> = (&'t [LiveTool], &'t (dyn ToolCalls + Sync));
 
-/// How the agent a send named ended, for its result (lang-v2 §9.3).
+/// How the agent a send named ended, for its result (reference §7.3).
 pub(crate) enum AgentEnd {
     /// The worker was never handed the task, and why: an unknown agent.
     NotRun(String),
@@ -390,12 +390,12 @@ pub(crate) struct Sent {
 }
 
 impl Interpreter<'_> {
-    /// Sends `prompt` to the agent named `agent` (lang-v2 §9.3) as an `Agent` node, so
+    /// Sends `prompt` to the agent named `agent` (reference §7.3) as an `Agent` node, so
     /// the task carries the agent's facts, skills and deadline. `session` is the
-    /// conversation key of a send on a session value (§9.5), `None` for a plain send;
-    /// `made` the agent when a local's call made it as its code ran (§9.1), or the one a
-    /// call runs with its own `timeout`, `model` or `effort` (§9.3), `None` for a declared
-    /// one as it is declared; `tools` the procs it may call in this send (§9.8), with what
+    /// conversation key of a send on a session value (§7.5), `None` for a plain send;
+    /// `made` the agent when a local's call made it as its code ran (§7.1), or the one a
+    /// call runs with its own `timeout`, `model` or `effort` (§7.3), `None` for a declared
+    /// one as it is declared; `tools` the procs it may call in this send (§7.6), with what
     /// runs a call of one, `None` for none.
     pub(crate) fn send(
         &self,

@@ -17,7 +17,7 @@ use crate::settings::SettingsTree;
 pub struct Config {
     /// The procs, as workflows.
     pub workflows: Vec<Workflow>,
-    /// A script's `main` (lang-v2 §3.7), shaped as a run slot so a run passes it the run
+    /// A script's `main` (reference §18.2), shaped as a run slot so a run passes it the run
     /// and the arguments as a trigger's payload; `None` for a daemon config.
     pub main: Option<Arc<crate::ir::Code>>,
     /// Services the run mode supervises, one trigger each.
@@ -125,7 +125,7 @@ pub struct RunsDirSetting {
     pub line: usize,
 }
 
-/// A proc (lang-v2 §8), lowered: its identity and its code.
+/// A proc (reference §6), lowered: its identity and its code.
 #[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct Workflow {
     /// The workflow's unique top-level name.
@@ -561,7 +561,7 @@ pub struct Agent {
     /// The shape its reply is decoded into, declared in brackets, `claude.agent[T](…)`;
     /// `None` for text.
     pub reply: Option<crate::reply::ReplyShape>,
-    /// The procs it calls as tools, its `~tools` (lang-v2 §9.8), each with the proc an
+    /// The procs it calls as tools, its `~tools` (reference §7.6), each with the proc an
     /// `fn.partial` set values of; empty for an agent made with none.
     pub tools: Vec<crate::tool::Tool>,
     /// The declaration of its kind, which a call to it lowers its settings by (§9.3); `None`

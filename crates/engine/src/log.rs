@@ -92,7 +92,7 @@ pub fn stdio_sink() -> Arc<dyn LogSink> {
 }
 
 /// A sink that shows every secret its run's [`Mask`] holds as `***` before a line reaches
-/// the sink it wraps, whatever stream or tag the line carries (lang-v2 §16.3).
+/// the sink it wraps, whatever stream or tag the line carries (reference §13.3).
 pub struct MaskedSink {
     inner: Arc<dyn LogSink>,
     mask: Mask,

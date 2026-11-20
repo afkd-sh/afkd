@@ -1,4 +1,4 @@
-//! End-to-end plugin actions from any slot (lang-v2 §16.3): the real `afkd` binary on a v2
+//! End-to-end plugin actions from any slot (reference §13.5): the real `afkd` binary on a v2
 //! config where an interval service calls a proto 2 plugin's action from its `on_run` and
 //! from a proc, and a service of that plugin's own trigger kind calls it from its `on_run`.
 //!
@@ -12,7 +12,7 @@
 //! no values.
 //!
 //! The plugin declares a `[config]`, and its settings file `plugins/@test/kanban.afk` sets
-//! it (lang-v2 §16.4): each per-call child is sent the file's settings, typed, in its
+//! it (reference §13.9): each per-call child is sent the file's settings, typed, in its
 //! request, and the trigger child none, its `hello` carrying its service's own.
 //!
 //! A second plugin, `@test/chat`, has an action that returns what it made: `send` answers
@@ -926,7 +926,7 @@ safe :: service(interval) {{
 
 #[test]
 fn a_secret_field_is_never_printed_even_by_a_failed_call() {
-    // A plugin struct's `secret` field (lang-v2 §16.3) is shown as `***` in everything afkd
+    // A plugin struct's `secret` field (reference §13.3) is shown as `***` in everything afkd
     // writes: the daemon's transcript and console, the run's `run.log` and `trace.jsonl`,
     // `afkd runs`, `afkd trace` and `afkd top`. Here a token is built into an account, a
     // second one is assigned to a copy's field, both are echoed, and the plugin writes the

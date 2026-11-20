@@ -282,7 +282,7 @@ fn main(rest: &str) -> String {
 
 #[test]
 fn none_is_no_settings_word_and_password_nil_stays() {
-    // lang-v2 §9.4, §10.1, §17.1: `nil` is the one spelling of an absent value, so a sandbox
+    // reference §7.5, §8.1, §15.1: `nil` is the one spelling of an absent value, so a sandbox
     // with no network is an empty list, an agent that starts a new conversation every send
     // is `session fresh`, and a written `none` for either is an error whose hint names the
     // word to write. `password nil` stays valid.
@@ -326,7 +326,7 @@ fn none_is_no_settings_word_and_password_nil_stays() {
 
 #[test]
 fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
-    // lang-v2 §10.1: `network` lists the `name:port` entries a sandbox reaches. Each old
+    // reference §8.1: `network` lists the `name:port` entries a sandbox reaches. Each old
     // word, and each entry that is not one, is an error whose hint says how to write it.
     let jail = |network: &str| {
         main(&format!(
@@ -401,7 +401,7 @@ fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
 
 #[test]
 fn a_sandbox_env_lists_variable_names_and_says_how_to_write_one() {
-    // lang-v2 §10.1: `env` lists the names of the daemon's variables a sandbox passes on.
+    // reference §8.1: `env` lists the names of the daemon's variables a sandbox passes on.
     // Each entry that is not a name is one error whose hint writes the name it meant.
     let jail = |env: &str| {
         main(&format!(
@@ -478,7 +478,7 @@ fn a_sandbox_env_lists_variable_names_and_says_how_to_write_one() {
 
 #[test]
 fn continue_outside_a_for_is_a_load_error_and_inside_one_validates() {
-    // lang-v2 §7.5: `continue` goes on with the innermost `for`'s next iteration, so outside
+    // reference §4.7: `continue` goes on with the innermost `for`'s next iteration, so outside
     // one it is one error with its hint, and moved into the loop the same tree validates.
     let config = |body: &str| main(&service("notes", "manual", "", body));
     let dir = dir_with_config(&config(
@@ -504,7 +504,7 @@ fn continue_outside_a_for_is_a_load_error_and_inside_one_validates() {
 
 #[test]
 fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
-    // lang-v2 §3.4: the service kinds are the `svc` collection, so `import
+    // reference §12.5: the service kinds are the `svc` collection, so `import
     // "core:daily"` is one error at the import whose hint is the `svc` import, and the
     // file's `service(daily)` still resolves through it, with no missing-import error.
     // Rewritten as the hint says, the same tree validates.
@@ -539,7 +539,7 @@ fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
 
 #[test]
 fn days_is_unknown_and_day_validates() {
-    // lang-v2 §13.2, §13.3: `daily` and `hourly` name the days they run on `day`, as
+    // reference §11.3, §11.4: `daily` and `hourly` name the days they run on `day`, as
     // `monthly` does, so a `days` list is an unknown setting whose hint names `day`.
     let config = |key: &str| {
         let digest = service(
@@ -585,7 +585,7 @@ fn days_is_unknown_and_day_validates() {
 
 #[test]
 fn icon_is_an_unknown_setting_like_any_other() {
-    // lang-v2 §12.1: a service takes no `icon`, so it is refused the way a word afkd never
+    // reference §10.2: a service takes no `icon`, so it is refused the way a word afkd never
     // knew is, here `logo`, of the same width and with no did-you-mean: the same message,
     // hint and rendering, with nothing that tells the two words apart.
     let run = |key: &str| {
@@ -884,7 +884,7 @@ fn a_bad_effort_or_permission_mode_still_fails() {
 
 #[test]
 fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
-    // lang-v2 §6.6, §9.1, §9.3: a positional argument past an agent call's prompt, or any
+    // reference §3.7, §7.1, §7.3: a positional argument past an agent call's prompt, or any
     // positional one to `claude.agent`, is the error of the first setting that takes its
     // type, so a string names `model` and a duration `timeout`. A list no setting takes
     // counts the positional parameters, and its hint lists the settings and writes no fix.
@@ -924,7 +924,7 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
 
 #[test]
 fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
-    // lang-v2 §6.6, §9.1, §9.3: an empty `[ ]` or `{ }` past the positional parameters is the
+    // reference §3.7, §7.1, §7.3: an empty `[ ]` or `{ }` past the positional parameters is the
     // error of the first setting that takes a list or a map, typed against it, so
     // `claude.agent([ ])` names `skills` and adds no error for the literal's type. When no
     // setting takes one, the error counts the positional parameters, and its hint lists the
@@ -977,7 +977,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
 
 #[test]
 fn a_constant_runs_a_proc_on_the_loading_host() {
-    // lang-v2 §5.2: a proc a constant calls runs at load, on the machine that loads the
+    // reference §5.2: a proc a constant calls runs at load, on the machine that loads the
     // config, so `os.hostname()` in it is the validating host's own name, which a `fail`
     // at load carries into its one error. A proc that reaches `sh`, through another, does
     // not run: its one error names `sh`, its file and line, and the procs in between.
@@ -1037,7 +1037,7 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
 
 #[test]
 fn a_setting_runs_a_proc_on_the_loading_host() {
-    // lang-v2 §5.3: a setting calls a proc as a constant does, at load on the machine that
+    // reference §5.3: a setting calls a proc as a constant does, at load on the machine that
     // loads the config. Its `fail` carries `os.hostname()`, the validating host's own name,
     // into one error, and `doctor`, whose front half is `validate`'s, reports it byte for
     // byte. A config that loads is judged on what the proc gave: its work_dir, named after
@@ -1131,7 +1131,7 @@ fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
 #[test]
 fn a_setting_takes_codes_spelling_and_code_keeps_its_own() {
     // A setting takes a word as code writes it beside its own spelling, `.always` for `always`,
-    // and an enum field of a schema takes a member in full or a constant of it (lang-v2 §5.2);
+    // and an enum field of a schema takes a member in full or a constant of it (reference §2.4);
     // code keeps its own, so a bare word for `effort` in the call that makes an agent is still
     // an unknown name hinted with its dot.
     let lane = "heavy :: queue { capacity 2 }\n";
@@ -1180,7 +1180,7 @@ fn a_setting_takes_codes_spelling_and_code_keeps_its_own() {
 #[test]
 fn a_provider_settings_file_takes_each_word_as_code_writes_it() {
     // A provider's settings file takes `.word` wherever it takes the bare word, and loads it
-    // (lang-v2 §5.2, §16.4): an optional key of the plugin's enum or of an `enum` of words, an
+    // (reference §2.4, §13.9): an optional key of the plugin's enum or of an `enum` of words, an
     // optional list of the enum, lone, bare or in brackets, and a map's entries.
     const OPT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1218,7 +1218,7 @@ fn a_provider_settings_file_takes_each_word_as_code_writes_it() {
 #[test]
 fn a_provider_settings_file_takes_nil_for_an_optional_key() {
     // A provider's settings file takes `nil` for a key whose type is optional, and loads it
-    // (lang-v2 §5.7, §16.4): an optional key of the plugin's enum, an `enum?` of words with a
+    // (reference §2.6, §13.9): an optional key of the plugin's enum, an `enum?` of words with a
     // default and an optional list of the enum, each alone and all three together. For a key
     // that is not optional, `nil` is one error with the hint that names the optional type.
     const OPT: &str = include_str!(concat!(
@@ -1271,7 +1271,7 @@ fn a_provider_settings_file_takes_nil_for_an_optional_key() {
 #[test]
 fn a_plugin_kinds_setting_takes_each_word_bare() {
     // A plugin trigger kind's setting takes each of its words bare wherever it takes `.word`,
-    // and builds it (lang-v2 §5.2, §16.3): an optional key of the plugin's enum or of an
+    // and builds it (reference §2.4, §11.9): an optional key of the plugin's enum or of an
     // `enum` of words, an optional list of the enum, lone, as a comma list or in brackets,
     // and a map's entries.
     const PROBE: &str = include_str!(concat!(
@@ -1340,8 +1340,8 @@ fn a_hook_afkd_runs_at_no_moment_cites_the_reference() {
 #[test]
 fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
     // A `fail(…)` on the right of `??` fails the load at the `fail` when its variable is
-    // unset, with its reason, and gives the variable's value when it is set (lang-v2 §4.1,
-    // §16.4). It does so in a constant, which the resolver reports, in a plugin's settings
+    // unset, with its reason, and gives the variable's value when it is set (reference §5.2,
+    // §13.9). It does so in a constant, which the resolver reports, in a plugin's settings
     // file, which the check reports, and in a setting, which the IR build reports, so each
     // layer is driven through the real binary, one variable left out at a time.
     const WEB_UI: &str = "name = \"@examples/web_ui\"\nversion = \"0.1.0\"\nproto = 2\n\
@@ -1422,7 +1422,7 @@ fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
 #[test]
 fn a_settings_range_check_reads_a_results_ok_value() {
     // A setting whose value is a result's `?? fallback` is checked as the value it loads to,
-    // as a run's `??` gives it (lang-v2 §6.4, §11.1): an unset variable's `"99"` parses to an
+    // as a run's `??` gives it (reference §3.5, §9.1): an unset variable's `"99"` parses to an
     // `.ok(99)`, out of a lane's range, and is one error at the value; a variable in range, and
     // one that is no number, whose `.err` takes the fallback, are valid.
     let config = "import \"std:env\"; import \"std:int\"\n\n\
@@ -1459,7 +1459,7 @@ fn a_settings_range_check_reads_a_results_ok_value() {
 #[test]
 fn a_load_a_missing_variable_fails_hints_at_setting_it() {
     // A load that fails because a variable is unset hints at setting it before anything else
-    // (lang-v2 §4.1, §4.3, §17.1): a webhook `secret` that calls a top-level proc reaching
+    // (reference §5.2, §5.3, §15.1): a webhook `secret` that calls a top-level proc reaching
     // `fail(…)` on the unset variable, and a `daemon` block whose computed password is `nil`.
     // Each is one error, with the same hint in the text form and in both spellings of the JSON
     // form.

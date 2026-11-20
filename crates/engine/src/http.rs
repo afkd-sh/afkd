@@ -1,8 +1,8 @@
-//! The http seam: [`HttpClient`], which sends the requests `std:net` makes (lang-v2
+//! The http seam: [`HttpClient`], which sends the requests `std:net` makes (reference
 //! §14.17). Satisfied in `afkd-system` and faked in tests, so the engine never opens a
 //! socket itself. A request is afkd's own, sent from the daemon rather than from a confined
 //! child, so the client is handed the run's [`SandboxStack`] and applies its network list
-//! (§10.2) to every place it sends to, before it sends there.
+//! (§8.1) to every place it sends to, before it sends there.
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -1,4 +1,4 @@
-//! End-to-end tests for a typed agent's reply (lang-v2 §9.3), through the real binary.
+//! End-to-end tests for a typed agent's reply (reference §7.4), through the real binary.
 //!
 //! One leg per compiled-in kind. A service sends one `[list[Bad_File]]` agent a prompt
 //! per answer a fake CLI on the child's `PATH` gives: one that fits, one in prose instead

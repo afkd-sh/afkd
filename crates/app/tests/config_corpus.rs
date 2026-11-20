@@ -33,7 +33,7 @@ const REGISTERED_TRIGGER_KINDS: [&str; 6] = [
 ];
 
 /// The bind the lowering adds to every sandbox's `read_write` after what was written
-/// (lang-v2 §10.1), which a case never lists.
+/// (reference §8.1), which a case never lists.
 const SCRATCH_BIND: &str = "@{run:scratch_dir}";
 
 /// The file a case's header lives in, and the entry its load starts from.

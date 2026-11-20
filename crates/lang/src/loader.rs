@@ -1,6 +1,6 @@
-//! Loading a v2 tree (lang-v2 §21.3) into the one [`LoadOutcome`] every surface renders.
+//! Loading a v2 tree into the one [`LoadOutcome`] every surface renders.
 //! [`load_v2`] runs the pipeline over the entry file and lowers the result, every finding
-//! carrying its §18.1 rendering, since the source text is gone once the load returns.
+//! carrying its §16.2 rendering, since the source text is gone once the load returns.
 //! Load, resolve and check report together; build and lowering run only over a clean
 //! program, so a construct the model cannot hold is reported only once nothing else is
 //! wrong.
@@ -17,7 +17,7 @@ use crate::{
     LoadedFile, Program, ResolveOptions, Schemas, Severity, SourceFile, Span, Tree,
 };
 
-/// The extension every config file ends in (lang-v2 §2.1).
+/// The extension every config file ends in (reference §1.1).
 const AFK_EXT: &str = "afk";
 
 /// What [`load_v2`] needs besides the entry file.

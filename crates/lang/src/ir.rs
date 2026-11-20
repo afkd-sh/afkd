@@ -1,4 +1,4 @@
-//! A checked program as data (lang-v2 §4-§17, §19): what [`fn@build`] returns once
+//! A checked program as data (reference §2-§15, §17): what [`fn@build`] returns once
 //! [`check`](crate::check()) finds no error, for [`lower()`](crate::lower()) and the
 //! engine's evaluator. It owns everything it holds, so it outlives the parsed program.
 //! Settings are evaluated, as written, with no defaults filled, and enum words stay words;

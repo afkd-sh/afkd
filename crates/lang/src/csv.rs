@@ -1,4 +1,4 @@
-//! `std:csv` (lang-v2 §14.16): comma-separated values read and written as RFC 4180 has them,
+//! `std:csv` (reference §14.16): comma-separated values read and written as RFC 4180 has them,
 //! shared by a run and a call at load, and the one place a separator is judged and its fault
 //! worded, so a literal the checker refuses at load reads the same message a computed separator
 //! fails the run with when the call runs.

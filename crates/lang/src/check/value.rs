@@ -1,6 +1,6 @@
-//! The values blocks give (lang-v2 §7.1): an `if` with an `else`, a `match` and a `with`
+//! The values blocks give (reference §4.1): an `if` with an `else`, a `match` and a `with`
 //! give the value of the block that runs where a value is used, a block's value its last
-//! statement when that is an expression (§7.4, §7.8, §7.12). A branch that ends its path
+//! statement when that is an expression (§4.5, §4.12, §4.14). A branch that ends its path
 //! with `return`, `break`, `continue` or a statement that is a call typed `!`, `fail(…)` or a
 //! call of a proc that returns `!`, gives `!`, which fits beside any value.
 

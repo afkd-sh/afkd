@@ -82,16 +82,16 @@ pub struct WorkerTask {
     /// setting; `None` for a plain send.
     pub session: Option<String>,
     /// The shape the agent's reply is decoded into, declared in brackets, `claude.agent[T](…)`
-    /// (lang-v2 §9.3), which a provider whose CLI takes a JSON schema hands on; `None` for
+    /// (reference §7.4), which a provider whose CLI takes a JSON schema hands on; `None` for
     /// text.
     pub reply: Option<ReplyShape>,
     /// The whole agent when a local's call made it as its code ran,
-    /// `writer := claude.agent(model=m)` (lang-v2 §9.1), or when a call runs it with its own
-    /// `timeout`, `model` or `effort`, `critic(prompt, model="opus")` (§9.3): its settings,
+    /// `writer := claude.agent(model=m)` (reference §7.1), or when a call runs it with its own
+    /// `timeout`, `model` or `effort`, `critic(prompt, model="opus")` (§7.3): its settings,
     /// which the provider reads in place of the ones it was built with for
     /// [`agent_name`](Self::agent_name). `None` for a declared agent as it is declared.
     pub made: Option<Arc<Agent>>,
-    /// The server of the procs the agent may call as tools in this run (lang-v2 §9.8), as
+    /// The server of the procs the agent may call as tools in this run (reference §7.6), as
     /// its CLI starts it; `None` for an agent given none.
     pub tools: Option<ToolMount>,
 }
@@ -166,7 +166,7 @@ impl WorkerTask {
     /// The directories the agent is permitted to reach: the scratch dir, then
     /// [`Self::granted_dirs`]. Wider than the bind set, because the flag must hold on an
     /// unconfined run, which reads no policy. A sandbox from a loaded config binds the scratch
-    /// dir read-write anyway (lang-v2 §10.1, ADR-0011 §4.3 as amended 2026-10-31), so the flag
+    /// dir read-write anyway (reference §8.1, ADR-0011 §4.3 as amended 2026-10-31), so the flag
     /// and the namespace agree for every sandbox a user can write.
     #[must_use]
     pub fn add_dir_paths(&self) -> Vec<PathBuf> {
@@ -355,7 +355,7 @@ mod tests {
     /// claim, session value) → key. `@{run:thread}` substitutes the claim wherever it
     /// appears (an empty claim is substituted, not refused); a constant and a lookalike
     /// pass through as literal text; a named reference with no claim, or no setting, is
-    /// the cold-start `None`; and a session value (lang-v2 §9.5) names its key already
+    /// the cold-start `None`; and a session value (reference §7.5) names its key already
     /// resolved, so it wins over the setting and the claim.
     #[test]
     fn session_key_resolves_claim_constant_and_override() {

@@ -1,4 +1,4 @@
-//! `std:math`'s functions over a run's values (lang-v2 §14.15): `abs`, `sum`, `min` and
+//! `std:math`'s functions over a run's values (reference §14.15): `abs`, `sum`, `min` and
 //! `max`, which take an int or a float and add or compare as the operators do. The float
 //! functions are [`afkd_lang::stdcore::math`]'s. None hands back an error: each failure is a
 //! fault, returned here as its reason, which the caller prefixes with the function's name.

@@ -1,4 +1,4 @@
-//! Membership (lang-v2 §6.3, §6.7): `has_key(m, key)` and `contains(xs, x)` format as
+//! Membership (reference §3.3, §14.2): `has_key(m, key)` and `contains(xs, x)` format as
 //! written. Whether a program's membership checks (the calls' rules, and `in`, which is
 //! no operator) is the conformance cases in `tests/conformance/calls/`.
 

@@ -1,4 +1,4 @@
-//! `with` (lang-v2 §15): a block run inside a scope, set up before it and torn down
+//! `with` (reference §4.12): a block run inside a scope, set up before it and torn down
 //! after it however it ends.
 
 use std::collections::BTreeMap;
@@ -269,7 +269,7 @@ impl Evaluator<'_, '_> {
 
 impl Interpreter<'_> {
     /// Runs `body` inside a worktree cut from `rev` for `with git.worktree(rev, ~repo)`
-    /// (lang-v2 §15.2), of the checkout at `repo` when it names one: a `Worktree` node, its
+    /// (reference §4.12), of the checkout at `repo` when it names one: a `Worktree` node, its
     /// narration and teardown. The node closes by `body`'s signal; the signal returned is
     /// `body`'s, or the fault that kept it from running. A worktree inside another of the
     /// same repository, with no `parallel` branch or tool call between the two, fails at the
@@ -290,7 +290,7 @@ impl Interpreter<'_> {
     }
 
     /// Runs `body` confined by the sandbox named `name` for `with sandbox(s)`
-    /// (lang-v2 §15.2): a `Sandbox` node and its narration, as [`Self::in_worktree`]'s.
+    /// (reference §4.12): a `Sandbox` node and its narration, as [`Self::in_worktree`]'s.
     pub(super) fn in_sandbox(
         &self,
         name: &str,
@@ -304,7 +304,7 @@ impl Interpreter<'_> {
         .signal
     }
 
-    /// Runs `body` on one place of the lane `lane` for `with queue(q, …)` (lang-v2 §15.2),
+    /// Runs `body` on one place of the lane `lane` for `with queue(q, …)` (reference §4.12),
     /// waiting at `place` as its service's member of the lane: a `Queue` node and its
     /// narration around `body`, the place given back however `body` ends. A lane the run
     /// already holds, through its service or an enclosing block, is gone straight through,
@@ -376,7 +376,7 @@ impl Interpreter<'_> {
         .signal
     }
 
-    /// Runs `body` in a new directory for `with fs.temp_dir()` (lang-v2 §15.2): an `Fs` node
+    /// Runs `body` in a new directory for `with fs.temp_dir()` (reference §4.12): an `Fs` node
     /// labelled with the directory once it is made, `temp-<n>` under the run's scratch dir
     /// with the first free `n` from 1, as the current directory of `body`, removed after it
     /// however it ends. A directory that cannot be made fails at the `with`, `body` not run;
@@ -434,7 +434,7 @@ impl Interpreter<'_> {
     }
 
     /// Runs `body` holding an exclusive lock on the file `path` for `with fs.lock(path)`
-    /// (lang-v2 §15.2): an `Fs` node labelled `lock <path>` around the wait and `body`, the
+    /// (reference §4.12): an `Fs` node labelled `lock <path>` around the wait and `body`, the
     /// lock released however `body` ends. A file the run already holds the lock on, through an
     /// enclosing block, is gone straight through, taking no second lock.
     ///

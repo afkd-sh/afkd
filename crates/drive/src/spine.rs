@@ -266,7 +266,7 @@ pub trait UnitsHalf: Send + Sync {
 
     /// The values the unit hands every slot of its kind between the run and the item, in
     /// the order the slots name them, with each secret they hold, which the unit's runs and
-    /// hooks mask (lang-v2 §16.3). None by default.
+    /// hooks mask (reference §11.9). None by default.
     fn unit_values(&self, _unit: &Self::Unit) -> (Vec<Value>, Secrets) {
         (Vec::new(), Secrets::default())
     }
@@ -1362,7 +1362,7 @@ mod tests {
         /// terminal lifecycle — so "the rounds all ran before `finish`" is a direct
         /// reading rather than an inference from two counts.
         timeline: Mutex<Vec<String>>,
-        /// The double runs lang-v2 §13.8 hooks while set: `before_run` and
+        /// The double runs reference §11.9 hooks while set: `before_run` and
         /// `after_finish` each write a line into `timeline` and their context into
         /// `hook_contexts`. Unset — the default — they are the trait's no-ops.
         hooks: AtomicBool,
@@ -2292,7 +2292,7 @@ mod tests {
 
     #[test]
     fn every_attempt_and_hook_context_carries_the_units_trigger_child() {
-        // lang-v2 §16.3: an attempt's `on_run` reaches its trigger's plugin over the
+        // reference §13.5: an attempt's `on_run` reaches its trigger's plugin over the
         // running child exactly as a hook does, so both contexts carry the double's
         // handle. Two attempts, so a stamp only on the first is caught.
         let script = hooked(ScriptUnit::new("acme/widgets", 7), None);

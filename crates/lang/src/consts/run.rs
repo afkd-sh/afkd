@@ -1,4 +1,4 @@
-//! Calls at load (lang-v2 §5.2): what a constant's value calls, run as the constant is evaluated,
+//! Calls at load (reference §5.2): what a constant's value calls, run as the constant is evaluated,
 //! and what a setting or a parameter's default calls (§5.3, §6.2), run as it is walked, before the
 //! checker and the IR exist. A std function that runs at load (§14), such as `len` or `str.lower`,
 //! gives the value the engine's evaluator would, through its twin in [`super::library`], and so do

@@ -1,4 +1,4 @@
-//! End-to-end plugin withables (lang-v2 §15.2): the real `afkd` binary on a v2 config where
+//! End-to-end plugin withables (reference §13.8): the real `afkd` binary on a v2 config where
 //! a service of a proto 2 plugin's own trigger kind opens the plugin's `lock` around its
 //! `on_run`'s action, and an interval service opens its `hold` around one of its own.
 //!

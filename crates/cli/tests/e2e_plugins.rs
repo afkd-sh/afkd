@@ -1,6 +1,6 @@
 //! End-to-end `afkd plugins` and plugin-kind resolution against the **real binary**
 //! (ADR-0082): a hand-placed `<config dir>/plugins/@scope/<name>/` with a valid proto 2
-//! manifest, a `daemon.afk` that imports it (lang-v2 §16), and the four surfaces that have
+//! manifest, a `daemon.afk` that imports it (reference §13), and the four surfaces that have
 //! to agree about it — `validate`, `doctor`, a run, and the listing verb itself.
 //!
 //! The discovery cases are straight spawn-and-capture runs under a controlled `$HOME`,
@@ -24,7 +24,7 @@ use crate::common::*;
 
 /// Hand-places `<config dir>/plugins/<name>/afkd-plugin.toml` holding `body` — exactly
 /// what an operator does before the install verbs exist. `name` is the install name: an
-/// unscoped plugin sits under `@local/`, where `afkd install` puts it (lang-v2 §16.2).
+/// unscoped plugin sits under `@local/`, where `afkd install` puts it (reference §13.1).
 fn install(home: &Path, name: &str, body: &str) {
     let dir = plugins_root(home).join(name);
     std::fs::create_dir_all(&dir).expect("mk the plugin dir");

@@ -21,7 +21,7 @@
 //! action that returns none is ignored.
 //!
 //! A plugin's enum member crosses as its name, and its struct as an object holding every
-//! field, defaults filled (lang-v2 §16.3). A fault about a value whose type holds a struct
+//! field, defaults filled (reference §13.6). A fault about a value whose type holds a struct
 //! names the field that is wrong and never quotes the value, so it cannot print a secret.
 //!
 //! `nil` crosses as `null`, and only where the manifest writes the type `T?`: an argument
@@ -690,7 +690,7 @@ mod tests {
 
     #[test]
     fn a_settings_files_word_reaches_the_plugin_as_its_name_however_it_is_written() {
-        // A provider's settings file (lang-v2 §5.2, §16.4): a word written bare or as code
+        // A provider's settings file (reference §2.4, §13.9): a word written bare or as code
         // writes it, in an optional key, an `enum?`, an optional list and a map's entries,
         // is sent as the member's name, and a lone item of the list as a list of one.
         const DAEMON: &str = include_str!(
@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     fn a_settings_files_nil_reaches_the_plugin_as_null_over_any_default() {
-        // A provider's settings file (lang-v2 §5.7, §16.4): a key whose type is optional,
+        // A provider's settings file (reference §2.6, §13.9): a key whose type is optional,
         // written `nil`, is sent as `null`, `mode`'s default not filled in, where a key left
         // out takes its default, or is not sent when it has none.
         const DAEMON: &str = include_str!(
@@ -1512,7 +1512,7 @@ mod tests {
     fn a_container_of_structs_answered_with_the_wrong_json_names_the_container() {
         // A list or map that holds a struct, answered with another JSON container, is faulted
         // by the container it should have been, never by quoting the JSON: the struct inside it
-        // may hold a secret afkd has not met yet (lang-v2 §16.3).
+        // may hold a secret afkd has not met yet (reference §13.3).
         let schema = tracker();
         let workspace = ValueType::PluginStruct(Arc::clone(&schema.structs["Workspace"]));
         let one = json!({"api_key": KEY, "base_url": "https://eu.tracker.example.com",
@@ -1554,7 +1554,7 @@ mod tests {
     #[test]
     fn a_reply_that_breaks_the_plugins_own_types_is_malformed_and_quotes_no_secret() {
         // The reply of an action that returns one of the plugin's types is typed against it
-        // (lang-v2 §16.3): a member it lacks, a struct short of a field, holding one it does not
+        // (reference §13.5): a member it lacks, a struct short of a field, holding one it does not
         // declare or one of another type, and an ok reply with no `value`. A fault about a
         // struct names the field, never the value, so the key never shows.
         let schema = tracker();
@@ -1696,7 +1696,7 @@ mod tests {
 
     #[test]
     fn a_scalar_or_list_result_is_typed_as_its_manifest_says() {
-        // An action may return any type a manifest writes (lang-v2 §16.3): the reply's `value`
+        // An action may return any type a manifest writes (reference §13.5): the reply's `value`
         // is typed against it, `null` or none reads `nil` for a `T?`, and a time crosses as
         // unix milliseconds read to the whole second.
         let schema = afkd_lang::manifest::read(

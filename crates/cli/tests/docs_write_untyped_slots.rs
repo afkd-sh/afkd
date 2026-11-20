@@ -1,5 +1,5 @@
 //! The slot-head contract: **the manual and the examples write a slot's head without the types
-//! its kind fixes** (lang-v2 §12.6).
+//! its kind fixes** (reference §10.3).
 //!
 //! A slot written in place takes each parameter's type from its kind or its schema, so the
 //! manual writes `on_run proc(run) { … }`, and a typed head drifting back would teach the long

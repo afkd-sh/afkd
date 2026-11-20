@@ -1,4 +1,4 @@
-//! An agent's tools at run time (lang-v2 §9.8): each proc of its `~tools`, with the values an
+//! An agent's tools at run time (reference §7.6): each proc of its `~tools`, with the values an
 //! `fn.partial` copied, the server a send opens for them while its agent runs, and a tool call run
 //! as a call of that proc, in the context of the code that made the agent. A tool call that
 //! fails answers the agent with why, and never fails the run. A tool call that runs long tells

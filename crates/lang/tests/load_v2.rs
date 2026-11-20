@@ -1,5 +1,5 @@
-//! `load_v2` (lang-v2 §21.3): a v2 tree loaded into the collecting load's outcome, each
-//! diagnostic carried rendered in the §18.1 shape — the load's and the checker's, and a
+//! `load_v2`: a v2 tree loaded into the collecting load's outcome, each
+//! diagnostic carried rendered in the §16.2 shape — the load's and the checker's, and a
 //! lowering error too — and the files it read listed `main` first, with every plugin import
 //! they write. An entry that is missing or not named `.afk` is refused before anything
 //! is read.

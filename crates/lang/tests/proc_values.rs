@@ -1,4 +1,4 @@
-//! Procs as values (lang-v2 §5.1, §8.1, §8.2) as the IR lowers them: a call through a
+//! Procs as values (reference §2.7, §6.4) as the IR lowers them: a call through a
 //! value of a `proc(…)` type, and a named or local proc held as a value. Whether a
 //! program's proc values check (where a proc type goes, what fits it, what is no value)
 //! is the conformance cases in `tests/conformance/procs/`.
@@ -9,7 +9,7 @@ use afkd_lang::Value;
 
 use crate::support::{assert_text, build_ir, config_dir, provider, typecheck};
 
-/// lang-v2 §8.1's example (the case `procs/the_spec_proc_values_example.afk`) as
+/// The example of reference §6.4 (the case `procs/the_spec_proc_values_example.afk`) as
 /// `afkd fmt` keeps it, with a failure report, which the engine runs too.
 const CHECKS: &str = include_str!("fixtures/proc_values/checks.afk");
 

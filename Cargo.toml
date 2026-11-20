@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     # core: pure logic, vendor-blind
-    "crates/lang",     # the afk language (docs/lang-v2.md): lexer to checked IR, the runtime config model it lowers onto, and the load
+    "crates/lang",     # the afk language (docs/language/reference.md): lexer to checked IR, the runtime config model it lowers onto, and the load
     "crates/lang-derive", # proc-macro: derive StripSpans over the runtime config model
     "crates/engine",   # step interpreter, triggers, supervisor
     "crates/sandbox",  # ResolvedPolicy algebra + Confiner port (ADR-0011)
@@ -154,7 +154,7 @@ afkd-client = { path = "crates/client" }
 afkd-app = { path = "crates/app" }
 
 anyhow = "1"
-# `std:rnd`'s source (lang-v2 §14.20): the operating system's secure random source, read in
+# `std:rnd`'s source (reference §14.20): the operating system's secure random source, read in
 # afkd-system.
 getrandom = { version = "0.4", features = ["std"] }
 lexopt = "0.3"
@@ -162,7 +162,7 @@ libc = "0.2"
 proc-macro2 = "1"
 serde = "1"
 serde_json = "1"
-# `str.sha256`'s and `fs.sha256`'s digests (lang-v2 §14.13): a text's in afkd-lang, run at
+# `str.sha256`'s and `fs.sha256`'s digests (reference §14.13): a text's in afkd-lang, run at
 # load too, and a file's in afkd-engine.
 sha2 = "0.10"
 tempfile = "3"
@@ -174,7 +174,7 @@ thiserror = "2"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 unicode-width = "0.2"
 # The HTTP client of the plugin tarball fetch (ADR-0082 §11) and of `std:net`'s requests
-# (lang-v2 §14.17).
+# (reference §14.17).
 ureq = "3"
 # The WebSocket a joined daemon keeps to its server, framing and handshake only: afkd opens
 # the TCP and TLS under it, so the crate brings no TLS stack of its own. The tests' stand-in

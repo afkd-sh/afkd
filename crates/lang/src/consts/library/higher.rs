@@ -1,4 +1,4 @@
-//! The `fn` functions' twins (lang-v2 §14.21): each over the load-time [`Value`], calling its
+//! The `fn` functions' twins (reference §14.21): each over the load-time [`Value`], calling its
 //! proc on the items of its list as the engine's call does, in order, and `any`, `all` and
 //! `find` no further than the first item that settles them. A std value and an `fn.compose`
 //! of procs run here; a proc of the program runs through the caller's [`CallProc`].

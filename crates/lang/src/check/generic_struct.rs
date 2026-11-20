@@ -1,8 +1,8 @@
-//! Structs that take type parameters (lang-v2 §5.8), `Box[T] :: struct { value: T }`, and
-//! type aliases that take them (§5.12), `Slot[T] :: Box[T]`. Where a type is written either
+//! Structs that take type parameters (reference §2.5), `Box[T] :: struct { value: T }`, and
+//! type aliases that take them (§2.14), `Slot[T] :: Box[T]`. Where a type is written either
 //! is written with its types, `Box[int]`, `Slot[int]`, and a literal reads a struct's from the
 //! brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it
-//! stands, then from its fields' values, as a proc's call reads its own (§8.7). A struct holds
+//! stands, then from its fields' values, as a proc's call reads its own (§6.7). A struct holds
 //! itself only with its own type parameters, and an alias's type stays within an instance's
 //! bounds, so no type either names grows without end.
 

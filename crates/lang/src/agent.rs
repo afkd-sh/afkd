@@ -1,4 +1,4 @@
-//! The agent kinds a load knows (lang-v2 §9.2), each an [`AgentDecl`]: everything lang reads
+//! The agent kinds a load knows (reference §7.1), each an [`AgentDecl`]: everything lang reads
 //! about the kind and its `ai` package. A load reads its set from
 //! [`Schemas::agents`](crate::schema::Schemas::agents) and nowhere else, so the package
 //! table, the session procs, the settings checks and lowering all agree on it.

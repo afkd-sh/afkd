@@ -1,5 +1,5 @@
 //! End-to-end **statement** tests through the real binary for the two sandbox crossings
-//! pinned nowhere else at the process boundary (lang-v2 §3.5): a bare sandbox name inside a
+//! pinned nowhere else at the process boundary (reference §12.6): a bare sandbox name inside a
 //! package resolves to that package's own sandbox and confines the command, and a
 //! `with env.vars` overlay reaches a command run inside a `with sandbox(…)` push.
 //!
@@ -14,7 +14,7 @@ use crate::common::*;
 /// `trace.jsonl` (ADR-0068), in path order.
 ///
 /// A reference's trace label **is** the identity load resolved it to (`pkg.name`,
-/// lang-v2 §3.6), so this is where a resolved sandbox name is observable —
+/// reference §12.7), so this is where a resolved sandbox name is observable —
 /// without a real worker, and without depending on the statement succeeding.
 /// `service` is the run-corpus segment, the service's own identity.
 fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {

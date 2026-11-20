@@ -1,4 +1,4 @@
-//! The proto 2 plugin manifest (lang-v2 §16.2-§16.4, `docs/plugins.md`): its typed
+//! The proto 2 plugin manifest (reference §13.2-§13.9, `docs/plugins.md`): its typed
 //! tables read into [`PluginSchema`], the checker's schema interface; the header is the
 //! app's discovery's. [`read`] also holds the rules that make a manifest usable by a
 //! config, so each is an install refusal too: every declared name must be spellable in a
@@ -441,8 +441,8 @@ fn declared(what: &str, name: &str, owner: &str) -> Result<(), String> {
 }
 
 /// Holds the name of a type the plugin declares, a `what` (`enum`, `struct` or `handle
-/// type`), to what every declared name follows, to the case every type is written in (lang-v2
-/// §2.4), so a config names it as it names its own structs, and to a name afkd does not
+/// type`), to what every declared name follows, to the case every type is written in (reference
+/// §1.5), so a config names it as it names its own structs, and to a name afkd does not
 /// provide for every plugin itself.
 fn type_name(what: &str, name: &str) -> Result<(), String> {
     declared(what, name, "")?;
@@ -466,8 +466,8 @@ fn type_name(what: &str, name: &str) -> Result<(), String> {
 }
 
 /// Holds `name`, a `what` declared `owner` (`member` `` on enum `Priority` ``), to what every
-/// declared name follows and to the case a config writes a member or a field in (lang-v2
-/// §2.4).
+/// declared name follows and to the case a config writes a member or a field in (reference
+/// §1.5).
 fn lower_snake(what: &str, name: &str, owner: &str) -> Result<(), String> {
     declared(what, name, owner)?;
     if Case::Lower.fits(name) {
@@ -952,7 +952,7 @@ fn shown_values(values: &SlotValues) -> String {
 }
 
 /// One `[[kind.slot]]` of a kind that `claims` work or not: when it runs, its parameters,
-/// held to what afkd passes a slot run then (lang-v2 §12.6, §13.8), and the values among
+/// held to what afkd passes a slot run then (reference §10.3, §11.9), and the values among
 /// them. `owner` is `" on kind `card`"`.
 fn read_slot(
     slot: &SlotDecl,
@@ -1063,7 +1063,7 @@ fn read_slot(
             "declares slot `{name}`{owner} taking {taking}; afkd passes a slot its values {place}"
         ));
     }
-    // What afkd passes, by position (lang-v2 §12.6), the item, when the kind claims one,
+    // What afkd passes, by position (reference §10.3), the item, when the kind claims one,
     // standing in as `Unknown` for whatever its handle type is. The values are set aside.
     let by_place: Vec<&SlotParam> = params
         .iter()

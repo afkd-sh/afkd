@@ -1,4 +1,4 @@
-//! The shape of an agent's typed reply (lang-v2 §9.3): what `claude.agent[T](…)` declares,
+//! The shape of an agent's typed reply (reference §7.4): what `claude.agent[T](…)` declares,
 //! as the JSON a reply of it is, and the JSON schemas the agent's CLI is handed so it
 //! answers in that shape. Vendor-blind: a provider picks the [`SchemaForm`] its CLI
 //! takes, and the engine decodes every reply against the one shape.
@@ -37,7 +37,7 @@ pub struct ReplyStruct {
     pub def: String,
     /// Its fields, in declaration order, each required.
     pub fields: Vec<ShapeField>,
-    /// Its description, from the `///` lines above its declaration (lang-v2 §2.2).
+    /// Its description, from the `///` lines above its declaration (reference §1.2).
     pub description: Option<String>,
 }
 
@@ -48,11 +48,11 @@ pub struct ShapeField {
     pub name: String,
     /// Its type's shape.
     pub shape: Shape,
-    /// Its description, from the `///` lines above it (lang-v2 §2.2).
+    /// Its description, from the `///` lines above it (reference §1.2).
     pub description: Option<String>,
 }
 
-/// One enum of a [`ReplyShape`] with a member that carries values (lang-v2 §5.2).
+/// One enum of a [`ReplyShape`] with a member that carries values (reference §2.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyEnum {
     /// Its name as a message writes it: `Build`.
@@ -62,7 +62,7 @@ pub struct ReplyEnum {
     pub def: String,
     /// Its members, in declaration order.
     pub members: Vec<ShapeMember>,
-    /// Its description, from the `///` lines above its declaration (lang-v2 §2.2).
+    /// Its description, from the `///` lines above its declaration (reference §1.2).
     pub description: Option<String>,
 }
 
@@ -84,7 +84,7 @@ pub struct ShapeMember {
     pub name: String,
     /// The shapes of the values it carries, in order; none for a member that carries none.
     pub values: Vec<Shape>,
-    /// Its description, from the `///` lines above it (lang-v2 §2.2).
+    /// Its description, from the `///` lines above it (reference §1.2).
     pub description: Option<String>,
 }
 
@@ -112,7 +112,7 @@ pub enum Shape {
     Enum {
         /// Its members' names, in declaration order.
         members: Vec<String>,
-        /// Its description, from the `///` lines above its declaration (lang-v2 §2.2).
+        /// Its description, from the `///` lines above its declaration (reference §1.2).
         description: Option<String>,
     },
     /// `list[T]`
@@ -127,7 +127,7 @@ pub enum Shape {
     /// member that carries none is its name, and one that carries values an object of its
     /// one key, holding its one value or an object of its values keyed by position.
     Tagged(usize),
-    /// A position whose type is written as a described type alias (lang-v2 §5.12): `shape`,
+    /// A position whose type is written as a described type alias (reference §2.14): `shape`,
     /// carrying the alias's description. It is decoded as `shape` is.
     Described {
         /// The shape of the type the alias names.
@@ -188,7 +188,7 @@ impl ReplyShape {
         root
     }
 
-    /// The JSON schema of a tool's input (lang-v2 §9.8), when this shape's root is the
+    /// The JSON schema of a tool's input (reference §7.6), when this shape's root is the
     /// struct of the parameters the agent sets: an object of its fields, each written as a
     /// struct's field is in the open form of [`schema`](Self::schema), listing as required
     /// those `required` marks, in order, and allowing no other property. The other structs

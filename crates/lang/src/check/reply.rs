@@ -1,4 +1,4 @@
-//! The checker's half of an agent's reply type (lang-v2 §9.3): the `[T]` of
+//! The checker's half of an agent's reply type (reference §7.4): the `[T]` of
 //! `claude.agent[T](…)` names JSON data, on a kind whose CLI takes a schema, and its shape
 //! is what the IR hands the engine to decode a reply with. The `[T]` of a written agent,
 //! session or reply type, `claude.Agent[T]`, is judged here too, and so are the type
@@ -614,7 +614,7 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The description of enum `e`, whose members carry nothing (lang-v2 §2.2): its own text,
+    /// The description of enum `e`, whose members carry nothing (reference §1.2): its own text,
     /// then a blank line and a `name: text` line for each described member, or either alone;
     /// `None` for afkd's and a plugin's sets of words.
     fn plain_description(&self, e: &EnumType) -> Option<String> {

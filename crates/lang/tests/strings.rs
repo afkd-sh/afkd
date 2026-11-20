@@ -1,4 +1,4 @@
-//! `"…"` strings and backtick strings (lang-v2 §2.6): escapes, interpolation, and the
+//! `"…"` strings and backtick strings (reference §1.8): escapes, interpolation, and the
 //! closing fence's dedent, over the spec's own examples and text that breaks naive
 //! lexers — nested strings, wide glyphs, blank lines, backticks inside a fence.
 

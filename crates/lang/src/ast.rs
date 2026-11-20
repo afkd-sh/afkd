@@ -1,4 +1,4 @@
-//! The v2 syntax tree (lang-v2 §3-§8, grammar sketch §21.1): purely syntactic, every node
+//! The v2 syntax tree (reference §2-§6, §12): purely syntactic, every node
 //! keeping the byte [`Span`] it was parsed from. Where the parser met an error the node is
 //! still built, with [`ExprKind::Error`] standing in, and the comments and blank lines
 //! between nodes ride as [`Trivia`] for the printer.
@@ -59,7 +59,7 @@ pub struct Import {
     pub trivia: Trivia,
 }
 
-/// What an `import` names (lang-v2 §3.4).
+/// What an `import` names (reference §12.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportKind {
     /// A package of the config tree: `import "shared"`.
@@ -75,7 +75,7 @@ pub enum ImportKind {
 pub enum Item {
     /// `name :: value`.
     Decl(Decl),
-    /// The `daemon { … }` block (lang-v2 §17.1).
+    /// The `daemon { … }` block (reference §15.1).
     Daemon(Daemon),
 }
 
@@ -124,22 +124,22 @@ pub enum DeclValue {
     Def(Definition),
     /// A `proc`.
     Proc(Proc),
-    /// A struct type: `struct { field: type, … }` (lang-v2 §5.8).
+    /// A struct type: `struct { field: type, … }` (reference §2.5).
     Struct(StructDecl),
-    /// An enum type: `enum { member, … }` (lang-v2 §5.2).
+    /// An enum type: `enum { member, … }` (reference §2.4).
     Enum(EnumDecl),
-    /// A schema: `schema { field: type, … }` (lang-v2 §5.11).
+    /// A schema: `schema { field: type, … }` (reference §5.4).
     Schema(SchemaDecl),
-    /// An instance of a schema: `Target { key value … }` (lang-v2 §5.11).
+    /// An instance of a schema: `Target { key value … }` (reference §5.5).
     Instance(InstanceDecl),
-    /// A type alias: `Paths :: list[str]`, a second name for the type written (lang-v2
-    /// §5.12).
+    /// A type alias: `Paths :: list[str]`, a second name for the type written (reference
+    /// §2.14).
     Alias(AliasDecl),
 }
 
 impl Decl {
-    /// The type parameters in brackets after the name, `first[T] :: proc(…)` (lang-v2
-    /// §8.7), `Box[T] :: struct { … }` (§5.8) or `Slot[T] :: Box[T]` (§5.12): a proc's, a
+    /// The type parameters in brackets after the name, `first[T] :: proc(…)` (reference
+    /// §6.7), `Box[T] :: struct { … }` (§2.5) or `Slot[T] :: Box[T]` (§2.14): a proc's, a
     /// struct's or a type alias's, and none for any other declaration.
     #[must_use]
     pub fn type_params(&self) -> &[Ident] {
@@ -169,22 +169,22 @@ impl DeclValue {
     }
 }
 
-/// `Name :: type` (lang-v2 §5.12): a second name for exactly the type written, or
+/// `Name :: type` (reference §2.14): a second name for exactly the type written, or
 /// `Name[T] :: type`, the type written with the types it is given in place of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AliasDecl {
-    /// The type parameters in brackets after its name, `Slot[T] :: Box[T]` (lang-v2 §5.12);
+    /// The type parameters in brackets after its name, `Slot[T] :: Box[T]` (reference §2.14);
     /// none for an alias that takes none.
     pub type_params: Vec<Ident>,
     /// The type it names.
     pub ty: Type,
-    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    /// The text of the `///` lines directly above it (reference §1.2).
     pub description: Option<String>,
 }
 
 /// A definition: its kind, the kind argument in parentheses, and its settings. An agent is
 /// declared as a block, `agent(claude) -> T { … }`, or in a block also made by a call,
-/// `claude.agent[T](…)` (lang-v2 §9.1), whose kind, reply type and span are read off the
+/// `claude.agent[T](…)` (reference §7.1), whose kind, reply type and span are read off the
 /// call, which it keeps. A block written as a local's value, `x := agent(claude) { … }`, is
 /// read as a block, so it is refused once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,7 +214,7 @@ pub struct Definition {
 }
 
 impl Definition {
-    /// The arguments of the call that makes an agent: its settings (lang-v2 §9.2); none for
+    /// The arguments of the call that makes an agent: its settings (reference §7.2); none for
     /// any other definition.
     #[must_use]
     pub fn args(&self) -> &[Arg] {
@@ -225,28 +225,28 @@ impl Definition {
     }
 }
 
-/// The four definition kinds (lang-v2 §4.2).
+/// The four definition kinds (reference §5.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefKind {
     /// `queue`
     Queue,
     /// `sandbox`
     Sandbox,
-    /// `agent(kind)`, or in a block also an agent made by `claude.agent(…)` (lang-v2 §9.1).
+    /// `agent(kind)`, or in a block also an agent made by `claude.agent(…)` (reference §7.1).
     Agent,
     /// `service(kind)`
     Service,
 }
 
 /// The member of an agent package or plugin that makes an agent of its main kind:
-/// `claude.agent(…)`, `kanban.agent(…)` (lang-v2 §9.1).
+/// `claude.agent(…)`, `kanban.agent(…)` (reference §7.1).
 pub const AGENT_CALL: &str = "agent";
 
 /// What a member makes an agent of another worker kind ends with: `kanban.fast_agent(…)`.
 pub const AGENT_CALL_SUFFIX: &str = "_agent";
 
 /// Where a kind is named: in the call that makes an agent, `kanban.fast_agent(…)`, or in the
-/// parentheses of a definition, `agent(kanban.fast)` and `service(kanban.pr)` (§4.2, §9.1).
+/// parentheses of a definition, `agent(kanban.fast)` and `service(kanban.pr)` (§5.1, §7.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KindForm {
     /// The call that makes an agent.
@@ -267,7 +267,7 @@ impl KindForm {
 
 /// How kind `kind` of plugin or package `first` is named in role `role` and form `form`,
 /// its main kind with no `kind`: an agent's call by its callee, `kanban.fast_agent` and
-/// `kanban.agent` (§9.1), and a definition by its kind, `kanban.fast` and `kanban`.
+/// `kanban.agent` (§7.1), and a definition by its kind, `kanban.fast` and `kanban`.
 pub(crate) fn kind_spelled(
     role: DefKind,
     form: KindForm,
@@ -301,7 +301,7 @@ pub(crate) fn kind_written(
 }
 
 /// The parts of a call that makes an agent, as written: `claude.agent[T](…)`,
-/// `kanban.fast_agent(…)` (lang-v2 §9.1).
+/// `kanban.fast_agent(…)` (reference §7.1).
 #[derive(Debug, Clone, Copy)]
 pub struct AgentCallee<'a> {
     /// The package or plugin before the `.`: `claude`, `kanban`.
@@ -343,7 +343,7 @@ impl AgentCallee<'_> {
 }
 
 /// Whether a member named `member` makes an agent, by its name: `agent`, or a worker
-/// kind's word before [`AGENT_CALL_SUFFIX`], `fast_agent` (lang-v2 §9.1).
+/// kind's word before [`AGENT_CALL_SUFFIX`], `fast_agent` (reference §7.1).
 #[must_use]
 pub fn makes_agent(member: &str) -> bool {
     member == AGENT_CALL
@@ -407,7 +407,7 @@ impl DefKind {
     }
 }
 
-/// `struct { field: type, … }` (lang-v2 §5.8).
+/// `struct { field: type, … }` (reference §2.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDecl {
     /// The type parameters in brackets after its name, `Box[T] :: struct { … }`; none for
@@ -419,7 +419,7 @@ pub struct StructDecl {
     pub span: Span,
     /// The comments and blank lines before its closing `}`.
     pub end: Trivia,
-    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    /// The text of the `///` lines directly above it (reference §1.2).
     pub description: Option<String>,
 }
 
@@ -434,11 +434,11 @@ pub struct FieldDecl {
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
-    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    /// The text of the `///` lines directly above it (reference §1.2).
     pub description: Option<String>,
 }
 
-/// `enum { member, … }` (lang-v2 §5.2): each member a name alone, or a name with the
+/// `enum { member, … }` (reference §2.4): each member a name alone, or a name with the
 /// types of the values it carries, `failed(str, int)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDecl {
@@ -448,7 +448,7 @@ pub struct EnumDecl {
     pub span: Span,
     /// The comments and blank lines before its closing `}`.
     pub end: Trivia,
-    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    /// The text of the `///` lines directly above it (reference §1.2).
     pub description: Option<String>,
 }
 
@@ -463,7 +463,7 @@ pub struct EnumMember {
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
-    /// The text of the `///` lines directly above it (lang-v2 §2.2).
+    /// The text of the `///` lines directly above it (reference §1.2).
     pub description: Option<String>,
 }
 
@@ -495,7 +495,7 @@ pub fn built_member(name: &str, values: usize) -> String {
     format!("{name}({})", vec!["…"; values].join(", "))
 }
 
-/// `schema { field: type, … }` (lang-v2 §5.11).
+/// `schema { field: type, … }` (reference §5.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaDecl {
     /// The fields, in order; the parser reports an empty list.
@@ -533,7 +533,7 @@ impl SchemaField {
     }
 }
 
-/// `Target { key value … }`, an instance of a schema (lang-v2 §5.11).
+/// `Target { key value … }`, an instance of a schema (reference §5.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceDecl {
     /// The schema: `Target`, `deploy.Target`.
@@ -544,11 +544,11 @@ pub struct InstanceDecl {
     pub span: Span,
 }
 
-/// `proc(params) -> T { body }` (lang-v2 §8).
+/// `proc(params) -> T { body }` (reference §6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
     /// The type parameters written in brackets after the name it is declared under,
-    /// `first[T] :: proc(…)` (lang-v2 §8.7); empty for a proc that takes none.
+    /// `first[T] :: proc(…)` (reference §6.7); empty for a proc that takes none.
     pub type_params: Vec<Ident>,
     /// The parameters, in order.
     pub params: Vec<Param>,
@@ -561,7 +561,7 @@ pub struct Proc {
 }
 
 /// A proc parameter: `name: T`, `name := default` or `name: T = default`, with an
-/// optional leading `~` (lang-v2 §8.1).
+/// optional leading `~` (reference §6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
     /// The `~` that makes it named-only.
@@ -578,7 +578,7 @@ pub struct Param {
     pub trivia: Trivia,
 }
 
-/// A written type (lang-v2 §5.1).
+/// A written type (reference §2.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Type {
     /// Which type.
@@ -604,17 +604,17 @@ pub enum TypeKind {
     List(Box<Type>),
     /// `map[K, V]`: its key type, then its value type.
     Map(Box<Type>, Box<Type>),
-    /// `result[T, E]`: a `T` that worked or an `E` that did not (lang-v2 §5.4).
+    /// `result[T, E]`: a `T` that worked or an `E` that did not (reference §2.13).
     Result(Box<Type>, Box<Type>),
-    /// `T?`, a `T` or `nil` (lang-v2 §5.7).
+    /// `T?`, a `T` or `nil` (reference §2.6).
     Optional(Box<Type>),
     /// A named type: a std type such as `afkd.Run` or `claude.Agent`, a plugin's
     /// handle type such as `kanban.Card`, or a user struct, enum, schema or type alias,
     /// bare (`Repo`) or of another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
     /// A named type with types in brackets: an agent, session or reply type and the type of
-    /// its reply's value, `claude.Agent[list[Bad_File]]` (lang-v2 §9.3), or a struct that
-    /// takes type parameters with its types, `Pair[int, str]` (§5.8). The checker judges
+    /// its reply's value, `claude.Agent[list[Bad_File]]` (reference §7.3), or a struct that
+    /// takes type parameters with its types, `Pair[int, str]` (§2.5). The checker judges
     /// which the name is and how many types it takes.
     Applied {
         /// The named type; boxed, so no type grows.
@@ -622,21 +622,21 @@ pub enum TypeKind {
         /// The types in the brackets, in order: at least one.
         args: Vec<Type>,
     },
-    /// `proc(params) -> T`: a proc value's type (lang-v2 §5.1), or a code slot's signature
-    /// as the whole type of a schema's field (lang-v2 §5.11). Boxed, so no type grows.
+    /// `proc(params) -> T`: a proc value's type (reference §2.7), or a code slot's signature
+    /// as the whole type of a schema's field (reference §5.4). Boxed, so no type grows.
     Proc(Box<ProcType>),
-    /// `!`: the return type of a proc that never returns (lang-v2 §8.1), written only alone
+    /// `!`: the return type of a proc that never returns (reference §6.1), written only alone
     /// after the `->` of a proc or a proc type.
     Never,
     /// `nil`: the value type of a result that gives nothing, as in `result[nil, fs.Error]`
-    /// (lang-v2 §5.4), and written nowhere else.
+    /// (reference §2.13), and written nowhere else.
     Nil,
     /// Stands in for a type that could not be read; the error is already reported.
     Error,
 }
 
-/// `proc(name: T, ~name: T = _, …) -> R`: a proc value's type (lang-v2 §5.1), or the
-/// signature of a schema's code slot (lang-v2 §5.11), whose parameters are positional and
+/// `proc(name: T, ~name: T = _, …) -> R`: a proc value's type (reference §2.7), or the
+/// signature of a schema's code slot (reference §5.4), whose parameters are positional and
 /// required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcType {
@@ -647,7 +647,7 @@ pub struct ProcType {
 }
 
 /// A proc type's parameter: `name: T`, with an optional leading `~` and a trailing `= _`
-/// that says a call may leave it out (lang-v2 §5.1).
+/// that says a call may leave it out (reference §2.7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeParam {
     /// The `~` that makes it named-only.
@@ -715,7 +715,7 @@ impl ForIter {
     }
 }
 
-/// A settings body, `{ key value … }` (lang-v2 §4.3).
+/// A settings body, `{ key value … }` (reference §5.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Body {
     /// The settings, in source order.
@@ -759,7 +759,7 @@ pub enum SettingValue {
     /// block too, so the checker takes an empty `Block` for an empty map or body where
     /// its schema wants one; a code slot written this way lacks its proc.
     Block(Block),
-    /// A code slot: `on_run proc(run, card) { … }` (lang-v2 §12.6).
+    /// A code slot: `on_run proc(run, card) { … }` (reference §10.3).
     Slot(Slot),
     /// A nested settings body: `panels { board { limit 50 } }`.
     Body(Body),
@@ -793,7 +793,7 @@ pub struct Slot {
 }
 
 /// A slot parameter: `name`, whose type is the one its kind or schema passes there, or
-/// `name: T`, whose type must be that one (lang-v2 §12.6).
+/// `name: T`, whose type must be that one (reference §10.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotParam {
     /// The parameter's name; `_` skips it.
@@ -806,7 +806,7 @@ pub struct SlotParam {
     pub trivia: Trivia,
 }
 
-/// `{ statements }` (lang-v2 §7.1).
+/// `{ statements }` (reference §4.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     /// The statements, in order.
@@ -908,10 +908,10 @@ impl Stmt {
     }
 }
 
-/// The statements of lang-v2 §7.
+/// The statements of reference §4.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
-    /// `name := value`, or `name: T = value` when `ty` is set (lang-v2 §7.2).
+    /// `name := value`, or `name: T = value` when `ty` is set (reference §4.3).
     Let {
         /// The new local.
         name: Ident,
@@ -920,7 +920,7 @@ pub enum StmtKind {
         /// Its value.
         value: Expr,
     },
-    /// `a, b := value` (lang-v2 §7.2): one new local per value; `_` drops one.
+    /// `a, b := value` (reference §4.3): one new local per value; `_` drops one.
     LetMany {
         /// The new locals, in order; a `_` drops its value.
         names: Vec<Ident>,
@@ -937,7 +937,7 @@ pub enum StmtKind {
         /// The new value.
         value: Expr,
     },
-    /// `a, b = value` (lang-v2 §7.3): each target as for `=`; `_` drops one.
+    /// `a, b = value` (reference §4.4): each target as for `=`; `_` drops one.
     AssignMany {
         /// What is assigned, in order.
         targets: Vec<Expr>,
@@ -946,7 +946,7 @@ pub enum StmtKind {
     },
     /// `if … { } else …`.
     If(IfStmt),
-    /// `match value { pattern => statement … }` (lang-v2 §7.12).
+    /// `match value { pattern => statement … }` (reference §4.14).
     Match(MatchStmt),
     /// `for binds in iter { }`.
     For(ForStmt),
@@ -974,9 +974,9 @@ pub enum StmtKind {
     Block(Block),
     /// An expression statement: a call, which the checker enforces.
     Expr(Expr),
-    /// A `$` line run as a statement (lang-v2 §7.11).
+    /// A `$` line run as a statement (reference §4.10).
     Shell(ShellLine),
-    /// A local `name :: value` (lang-v2 §4.4). Boxed, so no statement grows; its
+    /// A local `name :: value` (reference §5.6). Boxed, so no statement grows; its
     /// trivia is the statement's, and the inner [`Decl::trivia`] stays empty.
     Decl(Box<Decl>),
 }
@@ -1056,7 +1056,7 @@ pub enum Else {
     Block(Block),
 }
 
-/// `match value { arms }` (lang-v2 §7.12): a statement, or a value where an expression
+/// `match value { arms }` (reference §4.14): a statement, or a value where an expression
 /// stands ([`ExprKind::Match`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchStmt {
@@ -1083,7 +1083,7 @@ pub struct MatchArm {
     pub trivia: Trivia,
 }
 
-/// A match arm's pattern (lang-v2 §7.12).
+/// A match arm's pattern (reference §4.14).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pattern {
     /// Which pattern.
@@ -1193,16 +1193,16 @@ impl Expr {
         }
     }
 
-    /// Whether it is the discard `_` (lang-v2 §2.4), as the whole of a target.
+    /// Whether it is the discard `_` (reference §1.4), as the whole of a target.
     #[must_use]
     pub fn is_discard(&self) -> bool {
         matches!(&self.kind, ExprKind::Name(name) if name == "_")
     }
 
-    /// A call to the prelude's `fail` (lang-v2 §7.10), which ends the run: `Some` with
+    /// A call to the prelude's `fail` (reference §4.9), which ends the run: `Some` with
     /// the reason, if one is given, when this is `fail(…)`, parentheses stripped. It reads
     /// the call as written: a local or a parameter named `fail` shadows the prelude's in its
-    /// scope (§3.5), so a caller whose scope may hold one asks that first.
+    /// scope (§12.6), so a caller whose scope may hold one asks that first.
     #[must_use]
     #[expect(
         clippy::option_option,
@@ -1218,7 +1218,7 @@ impl Expr {
         }
     }
 
-    /// Whether it is a call whose first argument a `|>` hands in (lang-v2 §6.8).
+    /// Whether it is a call whose first argument a `|>` hands in (reference §3.8).
     #[must_use]
     pub fn is_piped_call(&self) -> bool {
         matches!(&self.kind, ExprKind::Call { args, .. } if piped_args(args) == 1)
@@ -1338,7 +1338,7 @@ impl Expr {
     /// The root of a literal key path, with its name: a name, then only literal-key
     /// indexes and `.field` members (`SITES["blog"]["dir"]`, `SITES["web-ui"]`,
     /// `AFKD_REPO.path`). Off a constant every key along one is checked at load, and one
-    /// the constant does not have is a load error (lang-v2 §5.7). The value decides, not the
+    /// the constant does not have is a load error (reference §3.6). The value decides, not the
     /// spelling: parentheses around the root, a part of the path or a key are seen
     /// through, so `(SITES["blog"])["dir"]` is one too. `None` for a
     /// computed or name-taken key and for any other root: a call, a map literal, `self`.
@@ -1356,7 +1356,7 @@ impl Expr {
     }
 }
 
-/// The expressions of lang-v2 §6.
+/// The expressions of reference §3.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprKind {
     /// An integer literal.
@@ -1374,7 +1374,7 @@ pub enum ExprKind {
     Str(StrLit),
     /// `true` or `false`.
     Bool(bool),
-    /// `nil`, the value of a `T?` that holds nothing (lang-v2 §5.7).
+    /// `nil`, the value of a `T?` that holds nothing (reference §2.6).
     Nil,
     /// `self`.
     SelfRef,
@@ -1384,7 +1384,7 @@ pub enum ExprKind {
     List(Vec<Expr>),
     /// `{ key: value }`.
     Map(Vec<MapEntry>),
-    /// `Name{ field: value }`, a struct literal (lang-v2 §5.8).
+    /// `Name{ field: value }`, a struct literal (reference §2.5).
     StructLit {
         /// The struct's name: `Repo`, `shared.Repo`; boxed, so no expression grows.
         name: Box<QName>,
@@ -1394,7 +1394,7 @@ pub enum ExprKind {
         /// The fields, in source order.
         fields: Vec<FieldInit>,
     },
-    /// `.member`, an enum value whose type its context gives (lang-v2 §5.2). The
+    /// `.member`, an enum value whose type its context gives (reference §2.4). The
     /// expression's span covers the dot, the ident's the name.
     EnumValue(Ident),
     /// `( expr )`, kept so the tree records the grouping as written.
@@ -1432,30 +1432,30 @@ pub enum ExprKind {
         index: Box<Expr>,
     },
     /// `callee(args)`: a proc's or a function's call, or an agent's or a session's with
-    /// its prompt (lang-v2 §9.3), which only the checker tells apart.
+    /// its prompt (reference §7.3), which only the checker tells apart.
     Call {
         /// What is called.
         callee: Box<Expr>,
         /// The arguments, in order.
         args: Vec<Arg>,
     },
-    /// A `$` command as a value (lang-v2 §7.11): the whole right side of a `:=`, `=`
+    /// A `$` command as a value (reference §4.10): the whole right side of a `:=`, `=`
     /// or `return`; an `afkd.Process_Result`.
     Shell(ShellLine),
-    /// A type written as a call's argument where it is not also an expression (lang-v2
+    /// A type written as a call's argument where it is not also an expression (reference
     /// §3.7): `list[Row?]`.
     Type(Box<Type>),
     /// The types in the brackets of a call of a proc that takes type parameters, where
-    /// they are two or more (lang-v2 §8.7): `pair[int, str](…)`. One type is an
+    /// they are two or more (reference §6.7): `pair[int, str](…)`. One type is an
     /// [`ExprKind::Type`] or the expression that spells it.
     Types(Vec<Type>),
-    /// `if … { } else { }` where a value stands (lang-v2 §7.4): the value of the branch
+    /// `if … { } else { }` where a value stands (reference §4.5): the value of the branch
     /// that runs. Boxed, so no expression grows.
     If(Box<IfStmt>),
-    /// `match value { arms }` where a value stands (lang-v2 §7.12): the value of the arm
+    /// `match value { arms }` where a value stands (reference §4.14): the value of the arm
     /// that runs.
     Match(Box<MatchStmt>),
-    /// `with scope { }` where a value stands (lang-v2 §7.8): its block's value, given
+    /// `with scope { }` where a value stands (reference §4.12): its block's value, given
     /// once the scope is torn down.
     With(Box<WithExpr>),
     /// Stands in for what could not be parsed; the error is already reported.
@@ -1482,7 +1482,7 @@ impl UnaryOp {
     }
 }
 
-/// A binary operator (lang-v2 §6.1).
+/// A binary operator (reference §3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {
     /// `||`
@@ -1552,7 +1552,7 @@ impl BinaryOp {
 pub enum Member {
     /// `.name`
     Name(Ident),
-    /// `.1`, one of a service's instance copies (lang-v2 §12.5).
+    /// `.1`, one of a service's instance copies (reference §10.6).
     Copy {
         /// The copy's index.
         index: i64,
@@ -1572,7 +1572,7 @@ pub struct Arg {
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
-    /// The `|>` that hands this value in as the call's first argument (lang-v2 §6.8), whose
+    /// The `|>` that hands this value in as the call's first argument (reference §3.8), whose
     /// value is written before the callee: `x |> f(a)` is `f(x, a)`.
     pub pipe: Option<Span>,
 }
@@ -1610,7 +1610,7 @@ pub struct FieldInit {
     pub trivia: Trivia,
 }
 
-/// A map key: literal, never looked up (lang-v2 §2.6).
+/// A map key: literal, never looked up (reference §1.7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapKey {
     /// The key's text.
@@ -1662,7 +1662,7 @@ impl StrLit {
     }
 }
 
-/// A `$` line (lang-v2 §7.11): the options it takes, and its command.
+/// A `$` line (reference §4.10): the options it takes, and its command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellLine {
     /// The options written in its `$(…)`, bound as `sh`'s named parameters; empty for a line
@@ -1726,7 +1726,7 @@ pub struct Comment {
 }
 
 /// The text of `///` line `comment`: the comment without the `///`, one space after it and
-/// its trailing blanks (lang-v2 §2.2).
+/// its trailing blanks (reference §1.2).
 pub(crate) fn doc_text(comment: &Comment) -> &str {
     let line = &comment.text["///".len()..];
     let line = line.strip_prefix(' ').unwrap_or(line);
@@ -1795,7 +1795,7 @@ impl Trivia {
         self.0.is_none()
     }
 
-    /// The description the leading comments give the node (lang-v2 §2.2): the
+    /// The description the leading comments give the node (reference §1.2): the
     /// [`doc_lines`](Self::doc_lines), each written as [`doc_text`] writes it and joined
     /// with `\n`. `None` where no such run leads it.
     pub(crate) fn description(&self) -> Option<String> {
@@ -1808,7 +1808,7 @@ impl Trivia {
     }
 
     /// The last run of `///` line comments leading the node, with no blank line inside it
-    /// or between it and the node (lang-v2 §2.2); empty where no such run leads it.
+    /// or between it and the node (reference §1.2); empty where no such run leads it.
     pub(crate) fn doc_lines(&self) -> &[Comment] {
         if self.blank_lines() > 0 {
             return &[];

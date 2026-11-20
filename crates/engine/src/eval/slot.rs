@@ -1,4 +1,4 @@
-//! What a run passes its slot (lang-v2 §12.6, §13.8, §16.3): the run, except to a hook run
+//! What a run passes its slot (reference §10.3, §11.9, §13.3): the run, except to a hook run
 //! before the run, which none exists for yet; then the values a plugin trigger's unit hands
 //! its kind's slots; then the trigger's payload; then after the run the outcome, each the
 //! value its built-in, plugin or handle type reads as. A struct is a map at run time, so

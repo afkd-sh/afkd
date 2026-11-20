@@ -51,8 +51,8 @@ impl SignalListener {
         Self::listen(&[SIGINT, SIGTERM, SIGHUP], observer)
     }
 
-    /// Installs the shutdown handlers alone, for a script run in the foreground (lang-v2
-    /// §3.7): SIGHUP keeps its default, so closing the terminal still ends the process.
+    /// Installs the shutdown handlers alone, for a script run in the foreground (reference
+    /// §18.3): SIGHUP keeps its default, so closing the terminal still ends the process.
     ///
     /// # Errors
     ///

@@ -1,5 +1,5 @@
-//! A checked v2 program lowered onto the runtime model (lang-v2 §20, ADR-0083 step 11):
-//! its declarative half lands in the model's fields under the names §20.2 maps, and its
+//! A checked v2 program lowered onto the runtime model (ADR-0083 step 11):
+//! its declarative half lands in the model's fields under the names the lowering gives it, and its
 //! code lands whole in the slots it was written in.
 
 use std::collections::BTreeMap;
@@ -276,8 +276,8 @@ fn code(slot: Option<&Arc<afkd_lang::ir::Code>>) -> &afkd_lang::ir::Code {
 
 #[test]
 fn a_sandbox_binds_the_dirs_a_proc_computes_at_load() {
-    // lang-v2 §5.2: the proc a constant calls runs at load on the machine that loads the
-    // config, and the sandbox binds what it returned, then the run's scratch dir (§10.1):
+    // reference §5.2: the proc a constant calls runs at load on the machine that loads the
+    // config, and the sandbox binds what it returned, then the run's scratch dir (§8.1):
     // on `build-01` its `if` takes the fixed path, elsewhere the dir `REPO_DIR` names, or
     // one under `HOME`.
     let src = r##"import "std:env"
@@ -336,7 +336,7 @@ repo_jail :: sandbox {
 
 #[test]
 fn a_setting_binds_what_a_proc_gives_on_each_load() {
-    // lang-v2 §5.3: a setting calls a proc as a constant does, and it runs again on each
+    // reference §5.3: a setting calls a proc as a constant does, and it runs again on each
     // load, on the machine that loads the config. Two loads of one tree on two hosts bind
     // two answers: the sandbox's dirs, the service's work_dir and the queue's capacity.
     let src = r##"import "afkd"; import "svc:manual"
@@ -431,7 +431,7 @@ site :: service(manual) {
 
 #[test]
 fn settings_and_defaults_bind_what_std_calls_give_at_load() {
-    // lang-v2 §5.3, §6.2: a setting and a parameter's default call the std functions that
+    // reference §5.3, §6.2: a setting and a parameter's default call the std functions that
     // compute as a constant does, at each load. Two loads under two environments bind two
     // answers: the sandbox's dirs and the queue's capacity, a result's `.ok` value or, for
     // its `.err`, the right of its `??`. The work_dir and the default are the same in both.
@@ -761,7 +761,7 @@ fn package_identities_name_the_model() {
 
 #[test]
 fn local_definitions_lower_under_their_hidden_identities() {
-    // A local agent, sandbox and proc (lang-v2 §4.4) are ordinary items of the model,
+    // A local agent, sandbox and proc (reference §5.6) are ordinary items of the model,
     // named `<owner>::<name>` in the owner's namespace; the daemon's services are only
     // the top-level one.
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -879,7 +879,7 @@ groom :: service(kanban) {
 
 #[test]
 fn a_plugin_struct_setting_lowers_to_a_block_of_every_field_and_a_list_of_them_to_one_each() {
-    // A setting of a plugin's struct (lang-v2 §16.3) lowers as the block of its fields, each
+    // A setting of a plugin's struct (reference §13.3) lowers as the block of its fields, each
     // left out its default, as `hello` sends it; a list of them is one block per struct
     // under the one key, a member of its enum a bare word, and an optional field or setting
     // `nil` a `nil` entry. The secret a constant holds is one the config's runs mask.

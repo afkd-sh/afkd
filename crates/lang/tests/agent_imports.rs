@@ -1,4 +1,4 @@
-//! Agent kinds are agent packages (lang-v2 §3.4, §5.10, §9.3, §16.3): the repo gate's
+//! Agent kinds are agent packages (reference §12.5, §2.8, §14.23): the repo gate's
 //! predicate over a missing agent import. Every agent kind's own agent and reply types
 //! are the conformance cases in `tests/conformance/types/`, and whether a kind reaches
 //! its agent package (missing imports, clashes, `as`, unknown agent packages) those in

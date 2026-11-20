@@ -271,7 +271,7 @@ impl DeclaresHostNeeds for ClaudeWorker {
 
 impl ClaudeWorker {
     /// The configuration `task` runs with: its made agent's, validated now, when a local's
-    /// call made it as its code ran (lang-v2 §9.1), else the one validated for its agent
+    /// call made it as its code ran (reference §7.1), else the one validated for its agent
     /// at construction, or none.
     fn config_for(&self, task: &WorkerTask) -> Result<Cow<'_, ClaudeAgentConfig>, WorkerError> {
         if let Some(made) = &task.made {

@@ -1,5 +1,5 @@
-//! Expressions (lang-v2 §6): each evaluated to a [`Val`] in a frame, a runtime
-//! failure (§6.2, §6.5) a located [`Fault`].
+//! Expressions (reference §3): each evaluated to a [`Val`] in a frame, a runtime
+//! failure (§3.2, §3.6) a located [`Fault`].
 
 use std::collections::BTreeMap;
 use std::env::VarError;

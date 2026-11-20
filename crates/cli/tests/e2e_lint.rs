@@ -647,7 +647,7 @@ fn instances_auto_without_claims_is_a_finding_and_stays_valid() {
 
 #[test]
 fn a_short_webhook_secret_is_one_finding_in_text_and_json() {
-    // lang-v2 §11.7: a webhook `secret` under 32 characters is one finding at its span, in
+    // reference §11.7: a webhook `secret` under 32 characters is one finding at its span, in
     // text and in JSON; 32 characters is clean. The length is counted in characters, so the
     // boundary rows are wide: 31 and 32 characters in 36 and 37 bytes, which a byte count
     // would get wrong both ways. `validate` prints no warning for any of them.

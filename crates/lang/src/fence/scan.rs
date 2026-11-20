@@ -34,8 +34,8 @@ impl Token<'_> {
 /// language rather than as text. Left out are comments, a `#!` first line, the text of an
 /// interpolated `"…"` string, of backtick-fenced strings and of `$` commands, numbers and
 /// durations, and what does not lex. Each `#{…}` interpolation inside a string or a `$`
-/// command, and a `$` command's `$(…)` options, **is** code and is read as such (lang-v2
-/// §2.2, §2.6, §7.11). A `"…"` string with no interpolation is one token, its quotes included,
+/// command, and a `$` command's `$(…)` options, **is** code and is read as such (reference
+/// §1.2, §1.8, §4.10). A `"…"` string with no interpolation is one token, its quotes included,
 /// which no reader takes for a name: it is how a daemon call names a service or a lane.
 fn code_tokens(source: &str) -> Vec<Token<'_>> {
     let file = SourceFile::new("", source);
@@ -94,8 +94,8 @@ fn push_code<'a>(
 }
 
 /// Every top-level name `tokens` declare, with the line it is first declared on: a
-/// flush-left `name ::` (lang-v2 §4), or a proc's `name[A, B] ::` with its type parameters
-/// (§8.7).
+/// flush-left `name ::` (reference §5), or a proc's `name[A, B] ::` with its type parameters
+/// (§6.7).
 fn declarations<'a>(tokens: &[Token<'a>]) -> BTreeMap<&'a str, usize> {
     let mut declared = BTreeMap::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -335,8 +335,8 @@ pub struct DefineBeforeUse {
 /// **within the body**, so the caller adds the fence's own line to report a file line (a
 /// body's first line is the opening fence + 1).
 ///
-/// v2 has one declaration form (`name :: …`) and a bare word is always a name (lang-v2
-/// §1.1), so a use is any `code_tokens` identifier spelling a declared name, on any line
+/// v2 has one declaration form (`name :: …`) and a bare word is always a name (reference
+/// §1.4), so a use is any `code_tokens` identifier spelling a declared name, on any line
 /// but its declaration's, that `is_use` reads as one. A name the body does not declare is
 /// ignored: a fence is read on its own, and a name it never shows is illustrative rather
 /// than out of order.

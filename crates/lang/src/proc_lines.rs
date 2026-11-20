@@ -1,4 +1,4 @@
-//! The `too-many-lines` lint (lang-v2 §18.3): a proc's body holds at most [`MAX_PROC_LINES`]
+//! The `too-many-lines` lint (reference §16.4): a proc's body holds at most [`MAX_PROC_LINES`]
 //! lines of code, as clippy's `too_many_lines` holds a function, since a reader has to hold a
 //! long body whole to follow any of it. Counted are the lines between the body's opening and
 //! closing brace that hold a token: a blank line and a line of nothing but a comment hold none.

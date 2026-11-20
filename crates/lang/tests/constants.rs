@@ -1,6 +1,6 @@
-//! The constant evaluator over real config trees (lang-v2 §4.1, §5.7, §6, §14.6,
-//! §19.2): values as `Display` prints them, and the constants left without one. The
-//! §18.2 "Constants" checks are the conformance cases in `tests/conformance/constants/`.
+//! The constant evaluator over real config trees (reference §5.2, §2.6, §3, §14.5,
+//! §17.1): values as `Display` prints them, and the constants left without one. The
+//! §16.3 "Constants" checks are the conformance cases in `tests/conformance/constants/`.
 
 use std::fmt::Write as _;
 
@@ -313,7 +313,7 @@ TYPE  :: "a" + 1
 
 #[test]
 fn a_proc_at_load_reads_a_std_errors_field() {
-    // lang-v2 §5.2, §5.4: a std function a proc calls at load returns its error as a run's
+    // reference §5.2, §2.13: a std function a proc calls at load returns its error as a run's
     // call does, and the proc reads the error's message.
     let dir = config_dir(&[(
         "daemon.afk",

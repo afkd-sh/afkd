@@ -1,9 +1,9 @@
-//! `fn.partial(p, name=value, …)` (lang-v2 §8.6): a proc value of proc `p` with the parameters
+//! `fn.partial(p, name=value, …)` (reference §6.6): a proc value of proc `p` with the parameters
 //! the call names set, each to a copy of its value. `p` is named directly, since the call
 //! sets parameters by the names `p`'s declaration writes and a proc type keeps no positional
 //! one's (§2.7).
 //! The call uses `p` as a value of the type it gives, so a call through a value of that
-//! type reaches `p` (§8.2).
+//! type reaches `p` (§6.4).
 
 use std::sync::Arc;
 

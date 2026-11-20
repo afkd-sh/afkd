@@ -3432,9 +3432,9 @@ pub(crate) mod testkit {
         m
     }
 
-    /// Seven services under a **v2** config (lang-v2 §3.6), where every identity is
+    /// Seven services under a **v2** config (reference §12.7), where every identity is
     /// `package.name` and the package is its group. Adversarial where a `.` split would go
-    /// wrong: a pool's copies `selfdev.develop.0`/`.1` (§12.5 — two dots, the last one part of
+    /// wrong: a pool's copies `selfdev.develop.0`/`.1` (§10.6 — two dots, the last one part of
     /// the leaf), a wide-unicode leaf `harbour.夜間_backup`, a main-package service `nightly`
     /// and a main-package pool copy `develop.0` (both top level, group `""`), and an **orphan**
     /// `lunchbox.digest` whose package is gone, so it too stands at top level, qualified behind

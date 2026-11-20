@@ -1,4 +1,4 @@
-//! The cores of the std functions that compute from their arguments alone (lang-v2 §14), shared
+//! The cores of the std functions that compute from their arguments alone (reference §14), shared
 //! by a call at load ([`crate::consts::call_at_load`]) and the engine's run, so the two give one
 //! answer. The csv codec is [`crate::csv`]'s and the `re` calls are [`crate::re`]'s.
 

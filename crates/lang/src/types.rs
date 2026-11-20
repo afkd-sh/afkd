@@ -1,4 +1,4 @@
-//! The types the checker gives expressions (lang-v2 §5.1), and how they relate. [`Type`]
+//! The types the checker gives expressions (reference §2.1), and how they relate. [`Type`]
 //! is richer than the written type: it also has `afkd.Scope`, which only `with` takes,
 //! [`Type::Unknown`] for whatever is already reported, which fits everywhere so it only
 //! silences, and [`Type::Never`], `!`, for `fail(…)` and a proc that never returns. Enums,
@@ -2654,7 +2654,7 @@ mod tests {
 
     #[test]
     fn a_generic_struct_carries_its_types_and_matches_them_exactly() {
-        // lang-v2 §5.8: `Box[T]` is written and compared with its types, which a type
+        // reference §2.5: `Box[T]` is written and compared with its types, which a type
         // parameter stands in for and `unify` reads, and which match exactly, as a proc
         // type's parameter types do.
         let boxed = |ty: Type| Type::Struct {

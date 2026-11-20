@@ -1,4 +1,4 @@
-//! The real [`HttpClient`]: `std:net`'s requests (lang-v2 §14.17), sent by afkd itself
+//! The real [`HttpClient`]: `std:net`'s requests (reference §14.17), sent by afkd itself
 //! through one `ureq` agent. A request is not a confined process, so the sandbox's network
 //! lists are applied here, to the URL before anything is sent and to every redirect before
 //! it is followed: a request goes only where every list names. The check reads the URL, not

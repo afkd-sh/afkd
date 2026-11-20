@@ -1,6 +1,6 @@
-//! The v2 parser (lang-v2 §3-§8, grammar sketch §21.1). [`parse`] lexes one file and
+//! The v2 parser (reference §2-§6, §12). [`parse`] lexes one file and
 //! parses it into a [`File`], reporting every syntax error rather than stopping at the
-//! first (§18.1): on an error it skips to the next terminator or closing brace, and the
+//! first (§16.2): on an error it skips to the next terminator or closing brace, and the
 //! nodes around the error are still built, with [`ExprKind::Error`] where a value could
 //! not be read, so nothing cascades. The decisions the spec leaves to the parser are
 //! pinned by its tests.
@@ -143,7 +143,7 @@ pub(crate) fn is_global_type(name: &str) -> bool {
 }
 
 /// The error for the brackets of the call written `shown` that makes an agent, at
-/// `span`, when they hold no type (lang-v2 §9.3).
+/// `span`, when they hold no type (reference §7.4).
 pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
     Diagnostic::error(
         span,
@@ -2845,7 +2845,7 @@ impl<'s> Parser<'s> {
         )
     }
 
-    /// `fail "reason"` or a bare `fail`, the keyword `fail` was (lang-v2 §7.10). It is an
+    /// `fail "reason"` or a bare `fail`, the keyword `fail` was (reference §4.9). It is an
     /// error whose hint writes the call `fail("reason")` or `fail()`, and the statement
     /// still reads as that call, so nothing cascades: a statement of a name followed by a
     /// string or nothing is otherwise never valid, so this takes nothing a call could mean.

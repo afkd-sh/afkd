@@ -396,8 +396,8 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
         ));
     }
     // The agent kinds' one parameter that is no setting: the procs an agent calls as
-    // tools, which no schema holds, since a proc is not data (lang-v2 §9.8).
-    rows.push(("lang-v2 §9.8: tools".to_owned(), words(&["tools"])));
+    // tools, which no schema holds, since a proc is not data (reference §7.6).
+    rows.push(("reference §7.6: tools".to_owned(), words(&["tools"])));
     rows.push((
         "schema::service_reserved()".to_owned(),
         names(&schema::service_reserved()),
@@ -447,16 +447,16 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
             .map(|keyword| keyword.as_str().to_owned())
             .collect(),
     )];
-    // lang-v2 §2.5's reserved words the keyword table does not hold.
+    // Reference §1.6's reserved words the keyword table does not hold.
     for (source, reserved) in [
         // `match` is a keyword the lexer reads as a name, so it still keys a setting.
-        ("lang-v2 §2.5: match", &["match"][..]),
+        ("reference §1.6: match", &["match"][..]),
         (
-            "lang-v2 §2.5: definition kinds",
+            "reference §1.6: definition kinds",
             &["sandbox", "queue", "service"][..],
         ),
         (
-            "lang-v2 §2.5: prelude",
+            "reference §1.6: prelude",
             &[
                 "sh",
                 "exec",
@@ -486,26 +486,27 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         rows.push((source.to_owned(), words(reserved)));
     }
     rows.extend([
-        // lang-v2 §3.4: the names the std imports bind (`afkd`, `fs`, `git`, …), which are
+        // Reference §12.5: the names the std imports bind (`afkd`, `fs`, `git`, …), which are
         // not reserved but are the language's own words.
         (
-            "lang-v2 §3.4: std package names".to_owned(),
+            "reference §12.5: std package names".to_owned(),
             words(&afkd_lang::std_names(afkd_app::agents())),
         ),
-        // lang-v2 §17.1: the word that opens the daemon's settings block, which no schema keys.
+        // Reference §15.1: the word that opens the daemon's settings block, which no schema
+        // keys.
         (
-            "lang-v2 §17.1: the daemon block".to_owned(),
+            "reference §15.1: the daemon block".to_owned(),
             words(&["daemon"]),
         ),
-        // lang-v2 §5.1: the primitive type words, which a type position reads bare.
+        // Reference §2.2: the primitive type words, which a type position reads bare.
         (
-            "lang-v2 §5.1: primitive types".to_owned(),
+            "reference §2.2: primitive types".to_owned(),
             words(&["int", "float", "bool", "str", "duration"]),
         ),
-        // lang-v2 §5.1: the global types that take other types in brackets, written in small
+        // Reference §2.1: the global types that take other types in brackets, written in small
         // letters as the primitives are.
         (
-            "lang-v2 §5.1: global types".to_owned(),
+            "reference §2.1: global types".to_owned(),
             words(&["list", "map", "result"]),
         ),
     ]);
@@ -575,7 +576,7 @@ fn language_words() -> BTreeSet<String> {
 /// justifies it. An example name — a service, a lane, a package — never belongs here: the
 /// prose names it inside a longer span (`develop.0`, `shared.heavy`) instead.
 const NON_KEY_TOKENS: &[&str] = &[
-    // The fields of the built-in types (lang-v2 §5.4, §5.10; `crates/lang/src/types.rs`
+    // The fields of the built-in types (reference §2.8, §2.9; `crates/lang/src/types.rs`
     // `PROCESS_RESULT_FIELDS`, `ERROR_FIELDS`, `RUN_FIELDS`, `WEBHOOK_FIELDS` and the reply
     // fields), which the lang crate keeps private, and `ok`, which the manuals name as the
     // field no result, reply or outcome has. `text` is also the plugin wire's answer, which
@@ -599,17 +600,17 @@ const NON_KEY_TOKENS: &[&str] = &[
     "on_claim",
     "on_done",
     "on_park",
-    // `main`, the entry file's package (lang-v2 §3.2), and `as`, the contextual word of an
-    // import's rename (§3.4, §16.2), which the lexer does not reserve.
+    // `main`, the entry file's package (reference §12.2), and `as`, the contextual word of an
+    // import's rename (§12.4, §13.2), which the lexer does not reserve.
     "main",
     "as",
     // The binary itself, `afkd`, which the prose names bare; it names nothing in the
     // language since the runtime's types moved to `import "afkd"` (§3.4).
     "afkd",
-    // `password`'s refused bare word (lang-v2 §17.1), which the manuals name where they
+    // `password`'s refused bare word (reference §15.1), which the manuals name where they
     // list the password errors; no schema takes it as a word.
     "none",
-    // The ordinal half of a `monthly` day token and its class word (lang-v2 §13.4); the
+    // The ordinal half of a `monthly` day token and its class word (reference §11.5); the
     // composed tokens (`first_mon`, `last_weekday`) are schema words, and so is `last`.
     "first",
     "second",
@@ -1773,7 +1774,7 @@ fn reads_text(line: &str) -> bool {
 
 #[test]
 fn no_manual_reads_a_reply_s_text() {
-    // A reply's answer is its `value` (lang-v2 §9.3), read one way: no afk fence of a
+    // A reply's answer is its `value` (reference §7.4), read one way: no afk fence of a
     // published page or the spec reads `.text` off a value, the spec's unvalidated
     // untagged fences included, and no field table gives a reply a `text` row.
     let pages: &[(&str, &str)] = &[
@@ -1809,7 +1810,7 @@ fn no_manual_reads_a_reply_s_text() {
     }
     assert!(
         found.is_empty(),
-        "a call's answer is its result's value, as lang-v2 §9.3 says:\n{}",
+        "a call's answer is its result's value, as reference §7.4 says:\n{}",
         found.join("\n")
     );
     // The scan itself: a field read is one, a method's call and a longer name are not.
@@ -1827,7 +1828,7 @@ fn no_manual_reads_a_reply_s_text() {
 
 #[test]
 fn no_repo_afk_file_or_fence_lacks_a_std_import() {
-    // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
+    // The repo writes the std imports it uses (reference §12.5): no fence of a snippet page
     // and no package file it ships or tests with lacks one or writes a retired spelling,
     // so nothing a reader copies fails to load for it. Other errors are other tests'
     // business, as an invalid fixture fails on purpose; this picks out only these.
@@ -1843,7 +1844,7 @@ fn no_repo_afk_file_or_fence_lacks_a_std_import() {
 
 #[test]
 fn no_repo_afk_file_or_fence_imports_a_service_kind_from_core() {
-    // The service kinds are the `svc` collection (lang-v2 §3.4): no fence of a snippet
+    // The service kinds are the `svc` collection (reference §12.5): no fence of a snippet
     // page and no package file the repo ships or tests with imports one from `core`.
     let moved = found_in_repo(afkd_lang::imports_a_service_kind_from_core);
     assert!(
@@ -1856,7 +1857,7 @@ fn no_repo_afk_file_or_fence_imports_a_service_kind_from_core() {
 
 #[test]
 fn no_repo_afk_file_or_fence_imports_the_library_from_core() {
-    // The library is the `std` collection (lang-v2 §3.4, §14): no fence of a snippet page and
+    // The library is the `std` collection (reference §12.5, §14): no fence of a snippet page and
     // no package file the repo ships or tests with imports one of its packages from `core`.
     let moved = found_in_repo(afkd_lang::imports_the_library_from_core);
     assert!(
@@ -1869,7 +1870,7 @@ fn no_repo_afk_file_or_fence_imports_the_library_from_core() {
 
 #[test]
 fn no_repo_afk_file_or_fence_writes_core() {
-    // The runtime's own package is `afkd` (lang-v2 §3.4, §14): no fence of a snippet page and
+    // The runtime's own package is `afkd` (reference §12.5, §14): no fence of a snippet page and
     // no package file the repo ships or tests with imports `core` or `core:daemon`, writes a
     // `core.<Type>` or reads a daemon call off `daemon`.
     let retired = found_in_repo(afkd_lang::writes_core);
@@ -1886,7 +1887,7 @@ fn no_repo_afk_file_or_fence_writes_core() {
 fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
     // The agent kinds are the `ai` collection, a reply type is written in brackets, a
     // conversation is made by `claude.session`, a local agent by its call and a top-level one
-    // as its block (lang-v2 §3.4, §9.1, §9.3, §9.5): no fence of a snippet page and no
+    // as its block (reference §12.5, §7.1, §7.3, §7.5): no fence of a snippet page and no
     // package file the repo ships or tests with writes the old way.
     let retired = found_in_repo(|diagnostic| {
         afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_app::agents())
@@ -1927,12 +1928,12 @@ fn declares_a_top_level_agent_call(line: &str) -> bool {
 
 #[test]
 fn no_doc_or_afk_file_writes_a_top_level_agent_as_a_call() {
-    // A top-level agent is its block, `name :: agent(claude) { … }` (lang-v2 §9.1, decision
-    // 265): no page, manual or config file in the tree, untracked ones included, declares
-    // one by its call. A text scan, so lang-v2's bare fences and a file no fence test parses
-    // are read too. A conformance line that pins an error is the error's case. The one
+    // A top-level agent is its block, `name :: agent(claude) { … }` (reference §7.1, lang-v2
+    // decision 265): no page, manual or config file in the tree, untracked ones included,
+    // declares one by its call. A text scan, so lang-v2's bare fences and a file no fence test
+    // parses are read too. A conformance line that pins an error is the error's case. The one
     // directory exempt by path declares constants by calls on a package's and a plugin's
-    // leaves, which make no agent (§9, "What makes an agent").
+    // leaves, which make no agent (§7.1, "Making an agent").
     const EXEMPT: &str =
         "crates/lang/tests/conformance/agents/a_call_whose_leaf_is_no_agent_kind_declares_a_constant/";
     fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
@@ -2045,7 +2046,7 @@ fn vocabulary_in_call_arguments(text: &str) -> Vec<usize> {
 
 #[test]
 fn no_page_says_a_vendors_vocabulary_lives_in_an_agent_calls_arguments() {
-    // A top-level agent is its block (lang-v2 §9.1), whose settings are its lines, and only a
+    // A top-level agent is its block (reference §7.1), whose settings are its lines, and only a
     // local is made by a `<kind>.agent(…)` call: a vendor's vocabulary lives in an agent's
     // settings, which a call's named arguments are one way to write. No page of `docs/` and
     // not `llms.txt` puts it in a call's arguments alone; the design records, the archive and
@@ -2139,7 +2140,7 @@ fn no_page_says_a_vendors_vocabulary_lives_in_an_agent_calls_arguments() {
 #[test]
 fn no_repo_afk_file_or_fence_has_code_that_never_runs() {
     // No fence, example, gallery lesson or fixture holds a statement after a `return`,
-    // `break` or `fail(…)` that ends its block (lang-v2 §18.3): what a reader copies runs
+    // `break` or `fail(…)` that ends its block (reference §16.4): what a reader copies runs
     // every line it shows.
     let dead = found_in_repo(afkd_lang::is_code_that_never_runs);
     assert!(
@@ -2153,7 +2154,7 @@ fn no_repo_afk_file_or_fence_has_code_that_never_runs() {
 #[test]
 fn no_repo_afk_file_or_fence_writes_a_slot_without_proc() {
     // No fence, example, gallery lesson or fixture writes a slot as `key(params) { … }`:
-    // a slot is a setting whose value is a proc (lang-v2 §12.6), so what a reader copies
+    // a slot is a setting whose value is a proc (reference §10.3), so what a reader copies
     // loads.
     let old = found_in_repo(afkd_lang::writes_a_slot_without_proc);
     assert!(
@@ -2167,7 +2168,7 @@ fn no_repo_afk_file_or_fence_writes_a_slot_without_proc() {
 #[test]
 fn no_repo_afk_file_or_fence_takes_more_than_three_positionals() {
     // No fence, example, gallery lesson or fixture declares a proc or a proc type with more
-    // than three positional parameters (lang-v2 §18.3): what a reader copies passes `afkd
+    // than three positional parameters (reference §16.4): what a reader copies passes `afkd
     // lint`. A proc of four, checked the same way, is found, so the scan is not vacuous.
     fn too_many(diagnostic: &afkd_lang::Diagnostic) -> bool {
         diagnostic.lint == Some(afkd_lang::Lint::TooManyPositionals)
@@ -2194,7 +2195,7 @@ fn no_repo_afk_file_or_fence_takes_more_than_three_positionals() {
 #[test]
 fn no_repo_afk_file_or_fence_has_a_proc_over_100_lines() {
     // No fence, example, gallery lesson or fixture holds a proc or a slot whose body runs past
-    // 100 lines of code (lang-v2 §18.3): what a reader copies passes `afkd lint`. A proc of
+    // 100 lines of code (reference §16.4): what a reader copies passes `afkd lint`. A proc of
     // 101, checked the same way, is found, so the scan is not vacuous.
     fn too_long(diagnostic: &afkd_lang::Diagnostic) -> bool {
         diagnostic.lint == Some(afkd_lang::Lint::TooManyLines)
@@ -2222,7 +2223,7 @@ fn no_repo_afk_file_or_fence_has_a_proc_over_100_lines() {
 #[test]
 fn no_repo_afk_file_or_fence_pastes_a_value_into_sh() {
     // No fence, example, gallery lesson or fixture runs an `sh` string holding a `#{…}`, in
-    // the call or through a local (lang-v2 §18.3): what a reader copies passes `afkd lint`. A
+    // the call or through a local (reference §16.4): what a reader copies passes `afkd lint`. A
     // call that does, checked the same way, is found, so the scan is not vacuous.
     fn pastes(diagnostic: &afkd_lang::Diagnostic) -> bool {
         diagnostic.lint == Some(afkd_lang::Lint::ShInterpolation)
@@ -2650,7 +2651,7 @@ fn example_config_files() -> Vec<PathBuf> {
 fn every_shipped_example_defines_a_name_before_it_uses_it() {
     // `examples/README.md` promises that every example reads define-before-use: walking a
     // file top to bottom, a reader never meets a name the file has not shown yet. The
-    // language does not require it (a package's names are order-independent, lang-v2 §4);
+    // language does not require it (a package's names are order-independent, reference §5.1);
     // it is house style for the material we ship. Scoped per file, like the fences above:
     // a name another file of the package declares is that file's to show.
     let root = PathBuf::from(REPO_ROOT);
@@ -2690,7 +2691,7 @@ fn every_shipped_example_defines_a_name_before_it_uses_it() {
 /// line whose shell words spell a later name beside one whose `#{REPO}` is a real use, a
 /// map key and a struct field spelled like a later lane, a named argument spelled like a
 /// later proc, a `self`, unicode in strings, comments and shell words (names are ASCII,
-/// lang-v2 §2.4), and exactly one genuine violation.
+/// reference §1.4), and exactly one genuine violation.
 const DEFINE_BEFORE_USE_FIXTURE: &str = r#"// Adversarial fixture for the define-before-use scan. A comment that names
 // api_server and nightwatch, both declared below, is not a use of either.
 import "afkd"
@@ -6272,7 +6273,7 @@ fn no_home_anchored_dot_afkd_literal_survives_outside_the_record() {
 
 #[test]
 fn no_v2_file_is_spelled_conf() {
-    // lang-v2 §2.1: every file in the v2 language ends in `.afk`, and the loader reads no
+    // Reference §1.1: every file in the v2 language ends in `.afk`, and the loader reads no
     // other. A v2 fixture, example or asset left spelled `.conf` would be scanned by
     // nothing, so each `.conf` in the tree is v1: no line opens a v2 declaration.
     let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");

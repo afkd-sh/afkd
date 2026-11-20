@@ -1,5 +1,5 @@
-//! Naming conventions (lang-v2 §2.4): §2.4's example as a load reports it, and a clean
-//! pass over every v2 file in the repo. Each misnamed declaration's error is a
+//! Naming conventions (reference §1.5): the example of lang-v2 §2.4 as a load reports it,
+//! and a clean pass over every v2 file in the repo. Each misnamed declaration's error is a
 //! conformance case in `tests/conformance/names/`.
 
 use std::fs;

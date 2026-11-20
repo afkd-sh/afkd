@@ -1,9 +1,9 @@
-//! An agent's `~tools` (lang-v2 §9.8): a list written in place of the procs the agent calls,
+//! An agent's `~tools` (reference §7.6): a list written in place of the procs the agent calls,
 //! each named directly, set by an `fn.partial`, or held by a name known at load, a constant or
 //! a local never assigned again after its `:=`, followed to the proc it holds. So its name,
 //! description and parameters come from its declaration. Each is a described proc of JSON
 //! data, and its tool is kept for the IR by the item's place. Naming a proc there is no call
-//! of it and no use of it as a value (§8.2): the agent decides whether to call it, bounded by
+//! of it and no use of it as a value (§6.4): the agent decides whether to call it, bounded by
 //! its own timeout.
 
 use std::collections::{HashMap, HashSet};

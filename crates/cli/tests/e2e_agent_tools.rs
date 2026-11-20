@@ -1,4 +1,4 @@
-//! End-to-end test for an agent's own tools (lang-v2 §9.1), through the real binary.
+//! End-to-end test for an agent's own tools (reference §7.2), through the real binary.
 //!
 //! A service calls five claude agents: one allowed tool names, one a rule, one two rules on
 //! one tool, one denied rules beside allowed names under `.bypass_permissions`, and one with

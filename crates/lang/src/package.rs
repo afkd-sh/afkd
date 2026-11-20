@@ -1,4 +1,4 @@
-//! The package loader (lang-v2 §3, §16.6, §17): from an entry file to the packages it
+//! The package loader (reference §12, §13.10, §15): from an entry file to the packages it
 //! reaches. [`load`] reads the entry file's directory as package `main` and follows every
 //! file's imports, depth first in name and source order so a name clash reads the same on
 //! every load. Every file goes through a [`Tree`], the disk or memory for a browser, so

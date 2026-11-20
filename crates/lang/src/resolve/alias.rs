@@ -1,4 +1,4 @@
-//! Type aliases (lang-v2 §5.12): what an alias of a struct, enum or schema stands for where
+//! Type aliases (reference §2.14): what an alias of a struct, enum or schema stands for where
 //! a type name is looked up, and the check that no alias reaches itself.
 
 use std::collections::{HashMap, HashSet};

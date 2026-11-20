@@ -1,7 +1,7 @@
-//! The package loader over real directory trees (lang-v2 §3, §16.6, §17.1): a directory
+//! The package loader over real directory trees (reference §12, §13.10, §15.1): a directory
 //! is a package, imports are paths from the config root, per-file imports, conf packs and
 //! companion config files, what a load holds, and the trees no case can hold
-//! (permissions, symlinks, unreadable files). The `package` line's error and the §18.2
+//! (permissions, symlinks, unreadable files). The `package` line's error and the §16.3
 //! "Packages" errors are the conformance cases in `tests/conformance/packages/`; the
 //! `daemon` block's are in `tests/conformance/daemon/`, and what a companion's config
 //! file reports, and that a leftover `.conf` is not read, is in

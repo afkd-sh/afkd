@@ -1,6 +1,6 @@
-//! The type checker (lang-v2 §5-§17): the §18.2 "Types", "Procs", "Calls" and "Scopes"
-//! checks, and, against the [`schema`](crate::schema)s, the settings, services, agents,
-//! daemon and plugin checks and the §18.3 warnings. It runs after
+//! The type checker (reference §2-§11, §13-§15): the §16.3 "Types", "Procs", "Calls" and
+//! "Statements" checks, and, against the [`schema`](crate::schema)s, the settings, services,
+//! agents, daemon and plugin checks and the §16.4 warnings. It runs after
 //! [`resolve`](crate::resolve()) and gives each expression a [`Type`]. Where the resolver
 //! or the constant evaluator already reported, it gives [`Type::Unknown`], which fits
 //! everything, so one mistake is one error; the decisions the spec leaves to the checker

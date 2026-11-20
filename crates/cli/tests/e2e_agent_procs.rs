@@ -1,4 +1,4 @@
-//! End-to-end tests for procs as an agent's tools (lang-v2 §9.8), through the real binary.
+//! End-to-end tests for procs as an agent's tools (reference §7.6), through the real binary.
 //!
 //! A fake `claude` leads the child's `PATH`. Given the prompt `calls NAME`, it reads the
 //! JSON-RPC lines of `NAME.calls` in its working directory and pipes them, after the

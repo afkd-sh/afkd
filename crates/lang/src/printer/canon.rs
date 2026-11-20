@@ -1,8 +1,8 @@
 //! What `afkd fmt` settles in the tree before it prints: the import order, and the
-//! spellings lang-v2 leaves to it (§8.1, §2.6, §7.11, §4.3, §7.6). A default drops a type
+//! spellings the reference leaves to it (§6.2, §1.7, §4.10, §5.3, §4.8). A default drops a type
 //! its value already gives, an identifier map key loses its quotes, an `sh("…")` assigned
 //! whole becomes the `$` value that runs the same command, where no local or parameter of
-//! its proc or slot is named `sh` (§3.5), a setting's list of one
+//! its proc or slot is named `sh` (§12.6), a setting's list of one
 //! becomes its item, a struct field `x: x` becomes `x`, and a `return` that ends a proc's
 //! body becomes the value it returns, each only where the result reads back the same.
 //! Nothing between a `// fmt: off` and its `// fmt: on` is touched: it prints as written.

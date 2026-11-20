@@ -88,7 +88,7 @@ mod recursion;
 /// ~to)`, a handle after a value and an optional one by name, and `frobnicate()`, which the
 /// running plugin refuses. Beside it, `@test/tracker`, the conformance cases' tracker, read
 /// from its manifest: its enums `Priority` and `State_Type`, its struct `Workspace` with a
-/// secret `api_key`, and actions that take and return them (lang-v2 §16.3).
+/// secret `api_key`, and actions that take and return them (reference §13.3).
 struct Kanban(PluginSchema, PluginSchema);
 
 impl Kanban {
@@ -932,7 +932,7 @@ fn another_packages_slots_are_call_nodes_named_by_qualified_instance() {
 
 // --- §8.1: procs as values ------------------------------------------------------------
 
-/// lang-v2 §8.1's example as `afkd fmt` keeps it: checks held in a constant as proc
+/// The example of reference §6.4 as `afkd fmt` keeps it: checks held in a constant as proc
 /// values, run through `retry_with`, and `report`, a proc told of a failure.
 const PROC_CHECKS: &str = include_str!("../../../lang/tests/fixtures/proc_values/checks.afk");
 
@@ -4223,7 +4223,7 @@ fn runtime_arithmetic_matches_the_constant_folder() {
 
 #[test]
 fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
-    // lang-v2 §12.6: every run passes its slot `run`, an ordinary value a proc takes.
+    // reference §10.3: every run passes its slot `run`, an ordinary value a proc takes.
     let src = service(
         "$ echo #{run.id} #{run.scratch_dir}\nnote(run)",
         "note :: proc(r: afkd.Run) {\n  $ note #{r.id} in #{r.scratch_dir}\n}\n",
@@ -4256,7 +4256,7 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 
 #[test]
 fn machine_service_and_instance_reach_a_slot_and_a_proc_passed_run() {
-    // lang-v2 §14.7: a run names its machine, and its service and copy as `afkd trace` takes
+    // reference §17.2: a run names its machine, and its service and copy as `afkd trace` takes
     // them.
     let src = service(
         "$ echo #{run.machine} #{run.service} #{run.instance}\nnote(run)",
@@ -4303,7 +4303,7 @@ fn machine_service_and_instance_reach_a_slot_and_a_proc_passed_run() {
 
 #[test]
 fn a_slot_naming_a_proc_runs_it_in_the_services_sandbox_and_work_dir() {
-    // lang-v2 §12.6: `on_run build` runs `build` as the slot's code, built and confined
+    // reference §10.3: `on_run build` runs `build` as the slot's code, built and confined
     // as the daemon builds a service's body, in the service's work_dir; its `return`
     // ends the slot.
     let h = Harness::files(&[(
@@ -4351,7 +4351,7 @@ build :: proc(r: afkd.Run) {
 
 #[test]
 fn a_sandboxed_command_reaches_the_dirs_a_setting_computes_at_load() {
-    // lang-v2 §5.3: the sandbox's `read_write` and the service's `work_dir` call procs at
+    // reference §5.3: the sandbox's `read_write` and the service's `work_dir` call procs at
     // load, on this machine, `build-01`; the service's commands run in the dir they gave,
     // the `$` line confined by a policy that binds both computed dirs and the run's
     // scratch dir.
@@ -4699,8 +4699,8 @@ fn a_field_its_plugin_did_not_send_fails_the_run_naming_it() {
     assert_eq!(h.commands.seen(), ["echo run ''", "echo ran"]);
 }
 
-/// A sandbox that does not list the scratch dir still binds it read-write (lang-v2
-/// §10.1): the lowered policy carries the run's scratch dir as a deferred reference, and
+/// A sandbox that does not list the scratch dir still binds it read-write (reference
+/// §8.1): the lowered policy carries the run's scratch dir as a deferred reference, and
 /// the spawn chokepoint binds it against the run's own context
 /// (the deferred-scratch rows of `afkd-sandbox`'s `compose_meets_every_level`).
 #[test]
@@ -4789,7 +4789,7 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     assert_eq!(h.commands.seen(), ["echo worked"]);
 }
 
-/// The lang-v2 §4.4 example: `review` declares its agent and its bound locally.
+/// The reference §5.6 example: `review` declares its agent and its bound locally.
 const REVIEW: &str = r#"
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: claude.agent(
@@ -5298,7 +5298,7 @@ fn run_ctx(run: &str) -> RunContext {
     RunContext::new("/work", format!("/scratch/{run}"), RunToken::new(run)).with_service("site")
 }
 
-/// The lang-v2 §9.5 example over `@test/kanban`: two sends on `chat`, a third through
+/// The reference §7.5 example over `@test/kanban`: two sends on `chat`, a third through
 /// `review`, one on `memory` keyed by the card, and a plain send. Each task carries its
 /// conversation's key and the plain one none, so the agent's setting decides it.
 #[test]
@@ -6018,8 +6018,7 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
 
 // --- §14 std functions -----------------------------------------------------------------
 
-/// The std imports card's example (lang-v2 §3.4), its service named `site` as the harness
-/// runs it.
+/// The std imports example (reference §12.5), its service named `site` as the harness runs it.
 const STD_IMPORTS_EXAMPLE: &str = r##"import "afkd"
 import "std:fs"
 import "svc:daily"
@@ -11050,7 +11049,7 @@ fn masked_run(h: &Harness, calls: &(dyn PluginCalls + Sync)) -> (Signal, String,
 
 #[test]
 fn a_value_assigned_to_a_secret_field_is_masked_from_then_on() {
-    // A plugin struct's `secret` field (lang-v2 §16.3): its text is masked from the moment it
+    // A plugin struct's `secret` field (reference §13.3): its text is masked from the moment it
     // enters the field, whichever way it enters: a constant's literal, `=`, `+=` (the whole
     // text it stores), a nested place, and a destructuring's target. The command still gets
     // the real value; only what afkd shows is masked: the trace's labels, the narration, the
@@ -11152,7 +11151,7 @@ site :: service(manual) {
 #[test]
 fn a_struct_literal_registers_its_secret_and_a_plugin_returns_a_value_of_its_own_type() {
     // A secret written in a literal in code is masked from then on; an action that returns
-    // one of the plugin's own types gives `.ok` of the value it answered with (lang-v2 §16.3).
+    // one of the plugin's own types gives `.ok` of the value it answered with (reference §13.3).
     let h = Harness::files(&[(
         "daemon.afk",
         r#"import "afkd"; import "svc:manual"
@@ -11192,8 +11191,8 @@ site :: service(manual) {
 
 #[test]
 fn a_plugin_struct_through_an_alias_holds_its_defaults_and_masks_its_secret() {
-    // An alias of a plugin's struct builds it as the plugin's own name does (lang-v2 §5.12,
-    // §16.3), in a constant and in code, declared at the top level, in another package or in
+    // An alias of a plugin's struct builds it as the plugin's own name does (reference §2.14,
+    // §13.3), in a constant and in code, declared at the top level, in another package or in
     // a block: every field the literal leaves out holds its default, the fields run in the
     // order written, and the secret it holds is masked.
     let h = Harness::files(&[
@@ -11276,7 +11275,7 @@ site :: service(manual) {
 
 #[test]
 fn an_alias_of_a_plugin_enum_names_its_members() {
-    // An alias of a plugin's enum names its members as the enum does (lang-v2 §5.12, §16.3),
+    // An alias of a plugin's enum names its members as the enum does (reference §2.14, §13.3),
     // in a constant and in code, each the member's name at run time.
     let h = Harness::files(&[(
         "daemon.afk",
@@ -11306,7 +11305,7 @@ site :: service(manual) {
 fn a_secret_holding_quotes_and_a_backslash_is_masked_in_every_form_afkd_writes_it_in() {
     // A credential may hold `'`, `"` and `\`. afkd writes it shell-quoted into a `$` line,
     // each `'` as `'\''`, and in its source form, `"` and `\` escaped, into a plugin's
-    // refusal of a struct it was sent: neither form shows any of it (lang-v2 §16.3).
+    // refusal of a struct it was sent: neither form shows any of it (reference §13.3).
     let h = Harness::files(&[(
         "daemon.afk",
         r#"import "afkd"; import "svc:manual"
@@ -11386,7 +11385,7 @@ impl PluginCalls for ValueCalls {
 
 #[test]
 fn a_slot_is_passed_its_units_values_between_the_run_and_the_item() {
-    // A plugin trigger's unit hands every slot of its kind its values (lang-v2 §16.3): after
+    // A plugin trigger's unit hands every slot of its kind its values (reference §11.9): after
     // the run and before the item, a secret among them masked; a hook run before the run is
     // passed them first.
     let h = Harness::files(&[(

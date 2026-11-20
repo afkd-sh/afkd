@@ -1,4 +1,4 @@
-//! End-to-end test for a local agent (lang-v2 §9.1), through the real binary.
+//! End-to-end test for a local agent (reference §7.1), through the real binary.
 //!
 //! A service reads the model from a file in its work dir and makes
 //! `writer := claude.agent(model=…)` with it, so the model is known only when the run gets

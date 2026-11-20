@@ -1,4 +1,4 @@
-//! `$` commands (lang-v2 §7.11): the raw rest of the line, `\` continuations, and
+//! `$` commands (reference §4.10): the raw rest of the line, `\` continuations, and
 //! interpolation, lexed without any of the language's own comment, separator or brace
 //! rules, as a statement or as the `afkd.Process_Result` value of a `:=`, `=` or
 //! `return`, after the `$(…)` options a line may take.

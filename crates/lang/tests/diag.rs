@@ -1,6 +1,6 @@
-//! The lang-v2 §18.1 diagnostic shape: the text form, byte for byte against the spec's
-//! own example, and the JSON form read back against the text form of the same
-//! diagnostic.
+//! The reference §16.2 diagnostic shape: the text form, byte for byte against the
+//! example of lang-v2 §18.1, and the JSON form read back against the text form of the
+//! same diagnostic.
 
 use afkd_lang::{lex, Diagnostic, Lint, SourceFile, Span};
 

@@ -1,4 +1,4 @@
-//! The canonical printer (lang-v2 §23 `afkd fmt`): a file that parses clean, back as the
+//! The canonical printer (`afkd fmt`): a file that parses clean, back as the
 //! one style afkd writes, but for the lines between a `// fmt: off` and a `// fmt: on`
 //! (`verbatim`), which it keeps as written. [`fn@format`] settles the spellings the spec
 //! leaves to the formatter (`canon`), prints the tree with its comments and blank lines
@@ -75,7 +75,7 @@ pub fn format(src: &str, agents: &'static [AgentDecl]) -> Result<String, FormatE
 
 /// Where each `return` [`fn@format`] drops from package file `src` is written: one that
 /// ends the body of a proc of one return type, whose value the body returns without it
-/// (lang-v2 §7.6). A file that does not parse, which `format` refuses, is read off the
+/// (reference §4.8). A file that does not parse, which `format` refuses, is read off the
 /// tree the parser recovers, so its procs are found all the same.
 #[must_use]
 pub fn droppable_returns(src: &str) -> Vec<Span> {

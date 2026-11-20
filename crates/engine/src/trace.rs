@@ -249,7 +249,7 @@ impl TraceHandle {
     }
 
     /// This handle with every secret `mask` holds, now or later, shown as `***` in each
-    /// node's label and detail and each relabel (lang-v2 §16.3).
+    /// node's label and detail and each relabel (reference §13.3).
     #[must_use]
     pub fn masked(&self, mask: &Mask) -> Self {
         self.through(Arc::new(MaskedTrace {

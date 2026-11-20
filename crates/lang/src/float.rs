@@ -1,4 +1,4 @@
-//! The `float` value (lang-v2 §2.6, §5.1, §6.2): a 64-bit IEEE double that is never
+//! The `float` value (reference §1.7, §2.2, §3.2): a 64-bit IEEE double that is never
 //! NaN or infinite.
 //!
 //! A [`Float`] is built only through [`Float::new`], which refuses a non-finite value,

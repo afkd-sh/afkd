@@ -27,7 +27,7 @@ pub fn strict(
     strict_as(path, plugins, agents, false)
 }
 
-/// [`strict`] for a file run by hand, `afkd FILE` (lang-v2 §3.7).
+/// [`strict`] for a file run by hand, `afkd FILE` (reference §18).
 ///
 /// # Errors
 ///
@@ -191,7 +191,7 @@ pub fn collecting_memory(
 }
 
 /// [`collecting`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script
-/// even beside services (lang-v2 §3.7).
+/// even beside services (reference §18).
 #[must_use]
 pub fn collecting_script(
     path: &Path,

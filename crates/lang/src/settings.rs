@@ -42,7 +42,7 @@ pub enum SettingsValue {
     Scalar(#[strip_spans(keep)] String),
     /// A key with many space-separated atoms: `skills code/review git/commit`.
     List(#[strip_spans(keep)] Vec<String>),
-    /// A plugin's optional setting, or a field of its struct, set to `nil` (lang-v2 §16.3),
+    /// A plugin's optional setting, or a field of its struct, set to `nil` (reference §13.6),
     /// which its plugin is sent as `null`.
     Nil,
 }

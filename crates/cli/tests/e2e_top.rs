@@ -1869,7 +1869,7 @@ fn wedged_busy_daemon_with(
     // Both PRE-attach nodes are persisted: `cat wedge` opening implies the earlier
     // `echo PRE''MARK` already opened AND closed (the run body is sequential). A run that
     // keeps no dir of its own writes them under the live base until it ends, under its
-    // `pkg.name` identity (lang-v2 §3.6).
+    // `pkg.name` identity (reference §12.7).
     let runs = temp_runs_root(dir.path()).join("grp.busy");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)

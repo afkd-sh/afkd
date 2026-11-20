@@ -1,6 +1,6 @@
 //! The catalogue: every diagnostic the lexer, parser, package loader, std collections,
-//! resolver, naming check, constant evaluator and type checker raise (lang-v2 §18.1, §18.2, §18.3),
-//! each raised once by the smallest tree that shows it, rendered into one golden,
+//! resolver, naming check, constant evaluator and type checker raise (reference §16.2,
+//! §16.3, §16.4), each raised once by the smallest tree that shows it, rendered into one golden,
 //! `catalogue.txt`, so a reviewer reads every message in one place and a changed message
 //! shows up as a diff. `AFKD_BLESS=1 cargo test -p afkd-lang --test lang_tests catalogue::`
 //! rewrites the golden.

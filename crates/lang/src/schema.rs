@@ -1,5 +1,5 @@
-//! Settings schemas (lang-v2 §4.3, §9.1, §10.1, §11.1, §12.1, §13, §16.3, §16.4, §17):
-//! what each settings body may hold, and the §18.2 "Settings" checks every body shares. A
+//! Settings schemas (reference §5.3, §7.2, §8.1, §9.1, §10.2, §11, §13.3, §13.9, §15):
+//! what each settings body may hold, and the §16.3 "Settings" checks every body shares. A
 //! [`Schema`] lists a body's [`Key`]s; the compiled-in schemas transcribe the spec's
 //! tables, and a plugin's come from its manifest through [`Schemas`]. `check_body` holds
 //! every rule that does not depend on where a body lives, so a rule has one wording in a

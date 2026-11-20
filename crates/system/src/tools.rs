@@ -1,4 +1,4 @@
-//! The tool server an agent's CLI reaches its procs by (lang-v2 §9.8), on this machine: a
+//! The tool server an agent's CLI reaches its procs by (reference §7.6), on this machine: a
 //! Unix socket in a fresh `0700` directory per send, and the bridge the CLI starts as its
 //! stdio MCP server, `afkd tool-proxy <socket>`, which moves bytes between the two. A file
 //! socket, not a TCP port, so a confined agent whose network reaches nothing gets to it once its

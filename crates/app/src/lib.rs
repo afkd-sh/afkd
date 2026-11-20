@@ -227,7 +227,7 @@ pub fn load_memory(
 }
 
 /// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
-/// beside services, each skipped (lang-v2 §3.7).
+/// beside services, each skipped (reference §18).
 ///
 /// # Errors
 ///
@@ -281,7 +281,7 @@ pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> 
     validate_report_as(path.as_ref(), providers, false)
 }
 
-/// [`validate_report`], the entry file run by hand when `by_hand` (lang-v2 §3.7).
+/// [`validate_report`], the entry file run by hand when `by_hand` (reference §18).
 fn validate_report_as(
     path: &Path,
     providers: &ProviderRegistry,
@@ -321,7 +321,7 @@ pub fn validate_report_installed(path: impl AsRef<Path>) -> (ValidationReport, P
 }
 
 /// [`validate_report_installed`] for a file run by hand, `afkd FILE`: a `main` proc makes
-/// it a script even beside services (lang-v2 §3.7).
+/// it a script even beside services (reference §18).
 pub fn validate_script_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
     validate_from_root(path.as_ref(), &PluginsRoot::installed(), true)
 }
@@ -1942,7 +1942,7 @@ mod tests {
     #[test]
     fn the_default_config_template_runs_only_welcome_and_reads_clean() {
         // The embedded `assets/default-config.afk` is the commented template afkd seeds into
-        // the config directory on first run (ADR-0020 §5), in v2 syntax (lang-v2 §3.2). A
+        // the config directory on first run (ADR-0020 §5), in v2 syntax (reference §12.2). A
         // fresh `afkd` must do ONLY its harmless `welcome` echo — every realistic example is
         // commented out, so nothing can fail on a placeholder by default — through the same
         // load + build path `run` takes. It reads clean with zero edits: no error, no warning,
@@ -2097,7 +2097,7 @@ mod tests {
         );
 
         // A package's service with `per_config(3)` runs copies `.0 … .2`, copy 0 included, each
-        // under the one `pkg.name` segment (lang-v2 §3.6) under either anchor, carrying its own
+        // under the one `pkg.name` segment (reference §12.7) under either anchor, carrying its own
         // index and the copy count — the `hash % COUNT == INSTANCE` sharding those exist for.
         let tree = |daemon: &str| {
             load_tree(&[
@@ -4171,7 +4171,7 @@ role = "worker"
 
     #[test]
     fn a_services_env_and_sandbox_cover_its_trigger_hooks() {
-        // A service's `env` and `sandbox` cover every slot it has (lang-v2 §12.1): its
+        // A service's `env` and `sandbox` cover every slot it has (reference §10.2): its
         // trigger hooks are confined by its sandbox exactly as `init`/`cleanup` are, and
         // run with its env baseline, which `ServiceRunner::context_for` merges for every
         // body (`context_for_builds_each_runs_context`). The sandbox lists no

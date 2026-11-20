@@ -1,4 +1,4 @@
-//! The `fn` functions at load (lang-v2 §14.21): the procs a call that calls its proc runs,
+//! The `fn` functions at load (reference §14.21): the procs a call that calls its proc runs,
 //! found where the call writes them, so the scan, a constant's dependencies and the reach
 //! check see them as they see a direct call; and the call run through its library twin,
 //! which hands each proc of the program back here to run as a direct call runs it.

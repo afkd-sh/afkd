@@ -380,7 +380,7 @@ mod tests {
     }
 
     /// A single-element stack whose **sole** `read_write` line names the run scratch
-    /// dir — the bind every lowered sandbox carries (lang-v2 §10.1), and the one `doctor`
+    /// dir — the bind every lowered sandbox carries (reference §8.1), and the one `doctor`
     /// could not compose. `read_only` carries a *composite* deferred
     /// path (a subdir of the same ref) beside a literal, so the substitution is exercised
     /// where the reference is only part of the string.

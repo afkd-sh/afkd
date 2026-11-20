@@ -1,5 +1,5 @@
-//! `afkd.*` is the one std namespace for acting on the running daemon (lang-v2 §14.3,
-//! §14.4). Its load errors, and the old `svc.`, `queue.`, `afkd.` and `slots` spellings
+//! `afkd.*` is the one std namespace for acting on the running daemon (reference §14.6,
+//! §14.7). Its load errors, and the old `svc.`, `queue.`, `afkd.` and `slots` spellings
 //! they name it in, are the conformance cases in `tests/conformance/daemon/`; this is what
 //! the calls and a lane's capacity lower to.
 

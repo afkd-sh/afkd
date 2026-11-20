@@ -329,7 +329,7 @@ worker :: service(interval) {
 /// A sandbox pushed in the service's `on_run` confines commands that live **two proc
 /// levels below** it — the selfdev shape (`on_run → with sandbox(locked) →
 /// orchestrator() → phase_{a,b}()`). The sandbox rides in `ctx`, and a proc runs in
-/// its caller's context (lang-v2 §8.3), so the phase `$` lines must be confined even
+/// its caller's context (reference §6.5), so the phase `$` lines must be confined even
 /// though the `with sandbox` is two call levels up. Distinct from the nesting tests
 /// above (which nest *scope* constructs); here the proc call is the propagation seam.
 ///

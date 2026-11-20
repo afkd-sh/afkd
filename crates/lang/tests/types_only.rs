@@ -1,4 +1,4 @@
-//! A check that only types (lang-v2 §5.2, §14.6): a tree resolved and checked with
+//! A check that only types (reference §5.2, §14.5): a tree resolved and checked with
 //! [`Evaluation::TypesOnly`], or by [`check_types`], computes no constant, calls no proc and
 //! no std function and reads no variable, so a host whose environment and name panic when
 //! asked checks it. It reports every error that needs no value, and leaves one only a value

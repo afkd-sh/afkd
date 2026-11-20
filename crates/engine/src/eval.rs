@@ -1,7 +1,7 @@
-//! The v2 evaluator (lang-v2 §5-§9, §14, §19): runs the code a checked program lowers
+//! The v2 evaluator (reference §2-§4, §6, §7, §14, §17): runs the code a checked program lowers
 //! to, a proc body or a service slot, against a run's [`RunContext`]. [`Interpreter`]
 //! borrows the seams and never touches the outside world itself. No call or send fails
-//! the run by itself (§7.9); only a `$` line, `fail`, a failed proc and the always-fatal
+//! the run by itself (§4.13); only a `$` line, `fail`, a failed proc and the always-fatal
 //! faults do. The decisions the spec leaves to the evaluator are pinned in `tests.rs`.
 
 use std::collections::BTreeMap;
@@ -112,10 +112,10 @@ pub struct Interpreter<'a> {
     lanes: Option<&'a QueueRegistry>,
     /// Runs a plugin action no trigger child in the context serves, in a child of its own.
     plugin_calls: &'a (dyn PluginCalls + Sync),
-    /// Opens the server of the procs a send hands its agent as tools (lang-v2 §9.8).
+    /// Opens the server of the procs a send hands its agent as tools (reference §7.6).
     tools: &'a (dyn ToolHost + Sync),
     /// The text of each plugin struct's `secret` field the config's values known at load
-    /// hold, which every run masks from its start (lang-v2 §16.3).
+    /// hold, which every run masks from its start (reference §13.3).
     secrets: &'a Secrets,
 }
 
@@ -223,7 +223,7 @@ impl<'a> Interpreter<'a> {
     /// [`Signal`] plus the summed usage of its sends. A confined body runs inside its
     /// sandbox's `Sandbox` node. `duration` and `run_id` are left for the `ReportingRunner`
     /// and the `ServiceRunner`, which own the run span and the run dir. Every line, trace
-    /// node and fault the run writes shows each secret it meets as `***` (lang-v2 §16.3).
+    /// node and fault the run writes shows each secret it meets as `***` (reference §13.3).
     #[must_use]
     pub fn run(&self, body: &Body, ctx: &RunContext) -> RunFacts {
         let Some(code) = body.code() else {
@@ -340,7 +340,7 @@ enum Ctl {
 }
 
 /// Masks from now on the text the place `root` then `path` holds, a plugin struct's `secret`
-/// field just assigned (lang-v2 §16.3): what it stores, the whole of it after a `+=`.
+/// field just assigned (reference §13.3): what it stores, the whole of it after a `+=`.
 fn mask_stored(frame: &Frame, root: &str, path: &[PathStep], ctx: &RunContext) {
     if let Some(Val::Str(text)) = frame.stored(root, path) {
         ctx.mask.add(text);

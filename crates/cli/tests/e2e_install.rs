@@ -17,7 +17,7 @@
 //! thing under test removed still fails — which is the house rule for a claim about an
 //! absence.
 //!
-//! The plugins are proto 2 and the configs v2 (lang-v2 §16): a config imports what it uses,
+//! The plugins are proto 2 and the configs v2 (reference §13): a config imports what it uses,
 //! and the in-use refusals read what it uses — a service on a plugin's trigger kind, and a
 //! file that imports a plugin, whatever its shape.
 
@@ -639,7 +639,7 @@ fn plant_companion(root: &Path, version: &str) -> PathBuf {
 fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
     // `install` puts **nothing** in `~/.local/bin`, which afkd never writes to
     // (ADR-0082 §10/§12) — installing
-    // a companion is what runs it (lang-v2 §16.1), not a command on `PATH`.
+    // a companion is what runs it (reference §13.1), not a command on `PATH`.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     plant_companion(dir.path(), "1.0.0");
 
@@ -649,8 +649,8 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
         out.contains("Installed @local/web 1.0.0 (companion)"),
         "{out}"
     );
-    // Installing is what runs it (lang-v2 §16.1), so the hint points at its settings file
-    // (§16.4) rather than at a `plugin` block, which a v2 config has none of.
+    // Installing is what runs it (reference §13.1), so the hint points at its settings file
+    // (§13.9) rather than at a `plugin` block, which a v2 config has none of.
     assert!(
         out.contains(
             "\n  → the daemon runs it from its next start or reload, configured by \

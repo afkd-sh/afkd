@@ -1,6 +1,6 @@
-//! One proc built per list of types (lang-v2 §8.7). A proc that takes type parameters is
+//! One proc built per list of types (reference §6.7). A proc that takes type parameters is
 //! checked once, with each `T` a type it knows nothing of, and built once for each list of
-//! types its uses give it: an instance, named `first[str]` (§8.5). The walk records each call
+//! types its uses give it: an instance, named `first[str]` (§6.5). The walk records each call
 //! or value that gives a generic proc its types and each `json.decode[T]` whose type holds a
 //! type parameter; [`Checker::instantiate`] then makes an instance for each use outside every
 //! generic proc, and from each instance the instances its own body gives, shaping its decodes

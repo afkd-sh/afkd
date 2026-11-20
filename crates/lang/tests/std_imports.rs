@@ -1,9 +1,9 @@
-//! Std imports (lang-v2 §3.4, §3.5, §13, §14): the kinds and functions each package
+//! Std imports (reference §12.5, §12.6, §11, §14): the kinds and functions each package
 //! provides as the IR lowers them, and the repo gate's missing-import predicate. Whether
 //! a name reaches a std package (missing imports, clashes, `as`, unknown or retired
 //! packages, names nothing reserves) is the conformance cases in
 //! `tests/conformance/packages/`, and the std functions' signatures are those in
-//! `tests/conformance/calls/`. Every load result is the full §18.1 text a user reads.
+//! `tests/conformance/calls/`. Every load result is the full §16.2 text a user reads.
 
 use std::fmt::Write as _;
 

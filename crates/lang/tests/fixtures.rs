@@ -1,7 +1,7 @@
-//! lang-v2's two worked examples parse without an error: §24's selfdev package tree
-//! and §20.5's v2 half, copied under `fixtures/` with the tracker plugin renamed
-//! `kanban` and no `package` lines, since each file's directory names its package.
-//! This file checks both, and `ir.rs` builds them.
+//! The spec's two worked examples parse without an error: its selfdev package tree
+//! and the v2 half of its before-and-after pair, copied under `fixtures/` with the
+//! tracker plugin renamed `kanban` and no `package` lines, since each file's directory
+//! names its package. This file checks both, and `ir.rs` builds them.
 
 use std::fmt::Write as _;
 use std::fs;

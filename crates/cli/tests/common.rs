@@ -124,7 +124,7 @@ pub(crate) fn home_env(home: &Path) -> [(&'static str, PathBuf); 2] {
     [("HOME", home.to_owned()), ("TMPDIR", tmp)]
 }
 
-/// The default entry file under a temp `$HOME` — `<config dir>/daemon.afk` (lang-v2 §3.2).
+/// The default entry file under a temp `$HOME` — `<config dir>/daemon.afk` (reference §12.2).
 pub(crate) fn daemon_afk(home: &Path) -> PathBuf {
     config_dir(home).join("daemon.afk")
 }
@@ -316,7 +316,7 @@ pub(crate) fn proc_live(pid: i32) -> bool {
 }
 
 /// A directory that doubles as the controlled `$HOME`, seeded with the **default**
-/// entry at `<dir>/.config/afkd/daemon.afk` (lang-v2 §3.2, ADR-0075). The no-`[PATH]`
+/// entry at `<dir>/.config/afkd/daemon.afk` (reference §12.2, ADR-0075). The no-`[PATH]`
 /// spawn helpers point `HOME` at this dir, so headless `afkd`/`validate` resolve the default
 /// to this seeded file while the run's CWD stays `dir` (where sentinels/artifacts
 /// land), keeping these suites independent of the developer's real `$HOME`.
@@ -340,7 +340,7 @@ pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
 /// A home whose `daemon.afk` imports each package in `packages` and then holds `main`
 /// verbatim (which may open with its own plugin imports), with each package written to
 /// `<pkg>/<pkg>.afk`, its directory naming it — the shape every dashboard group takes, since a
-/// v2 group is its package (lang-v2 §3.6).
+/// v2 group is its package (reference §12.7).
 pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
     let dir = dir_with_config("");
     write_tree(dir.path(), main, packages);
@@ -398,7 +398,7 @@ pub(crate) fn package_file(body: &str) -> String {
 
 /// The one body behind [`dir_with_tree`], and the edit a reload test makes to the tree it
 /// seeded. A package dropped from `packages` stays on disk but is no longer imported, so it
-/// no longer loads (lang-v2 §3.4).
+/// no longer loads (reference §12.4).
 pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
     let imports: String = packages.iter().fold(String::new(), |mut out, (pkg, _)| {
         let _ = writeln!(out, "import \"{pkg}\"");
@@ -1579,7 +1579,7 @@ pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
 /// because each integration test file is its own crate, so a fixture private to one is
 /// unreachable from the other — and these three describe the *same* plugin from the two
 /// ends that must agree about it.
-/// A realistic proto 2 provider manifest (lang-v2 §16.3): a handle type, a claiming main
+/// A realistic proto 2 provider manifest (reference §13.3): a handle type, a claiming main
 /// trigger kind with a required credential, a required team and a list-typed filter, whose
 /// `on_run` and post-run `on_done` slots are each passed the issue; a worker kind; and two
 /// actions taking the issue first — one with a named-only list, one bare. The shape a real
@@ -1718,7 +1718,7 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
 }
 
 /// Places a **poller** trigger plugin, `@local/inbox`, under `home`'s plugins root — where
-/// `afkd install` puts an unscoped plugin (lang-v2 §16.2): a proto 2 cousin of the guide's
+/// `afkd install` puts an unscoped plugin (reference §13.1): a proto 2 cousin of the guide's
 /// `@local/inbox` (docs/plugins.md) with a slowed, never-draining poll, so a `◎ Checking`
 /// window is watchable and a pool always has work.
 ///

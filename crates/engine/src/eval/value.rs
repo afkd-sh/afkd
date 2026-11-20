@@ -1,4 +1,4 @@
-//! Run-time values (lang-v2 §5): what a local holds, how a load-time [`Value`]
+//! Run-time values (reference §2): what a local holds, how a load-time [`Value`]
 //! becomes one, and how one is written into text.
 
 use std::cmp::Ordering;

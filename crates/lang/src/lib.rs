@@ -1,4 +1,4 @@
-//! The afk language (`docs/lang-v2.md`, ADR-0083): lexer, parser, resolver, checker and
+//! The afk language (`docs/language/reference.md`, ADR-0083): lexer, parser, resolver, checker and
 //! printer, the runtime config model a checked program lowers onto, and the load that
 //! drives the whole pipeline from an entry `.afk` file.
 //!

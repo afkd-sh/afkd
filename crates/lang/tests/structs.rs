@@ -1,4 +1,4 @@
-//! User structs (lang-v2 §5.8, amendment §8): how a declaration and a literal parse, and
+//! User structs (reference §2.5): how a declaration and a literal parse, and
 //! the values a struct constant folds to. Whether a program's structs check (every field
 //! required, no defaults, `==` by fields, no interpolation of a whole struct) is the
 //! conformance cases in `tests/conformance/types/`.

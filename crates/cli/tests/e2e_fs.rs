@@ -1,6 +1,6 @@
 //! End to end through the real daemon: a service lists, globs, copies, moves, appends,
-//! links and stats with `std:fs` (lang-v2 §14.2), and runs blocks in a temp dir and under a
-//! lock (§15.2), on a work dir seeded with unicode names. The results land on disk, and each
+//! links and stats with `std:fs` (reference §14.3), and runs blocks in a temp dir and under a
+//! lock (§4.12), on a work dir seeded with unicode names. The results land on disk, and each
 //! write and each scope is an `fs` node of the run's `trace.jsonl`, a scope holding its
 //! block's nodes.
 

@@ -1,4 +1,4 @@
-//! End-to-end trigger hooks (lang-v2 §13.8, ADR-0083 step 17): the real `afkd` binary on a
+//! End-to-end trigger hooks (reference §11.9, ADR-0083 step 17): the real `afkd` binary on a
 //! v2 config whose `service(kanban)` fills the four hook slots of a proto 2 plugin's main
 //! trigger kind, driven by a headless daemon over the real plugin wire.
 //!
@@ -160,12 +160,12 @@ const HELLO: &str =
 const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify","attempt_failed"],"values":{"me":"afkd-bot ✓"}}"#;
 
 /// The v2 config: `develop` fills all four hooks, or the three post-run ones when
-/// `on_claim` is false, each naming the parameters its kind passes (lang-v2 §12.6) and
+/// `on_claim` is false, each naming the parameters its kind passes (reference §10.3) and
 /// passing the card it is handed to each action. `on_run` records the unit it ran for,
 /// from the unit's environment and from the item it is passed, into `ran.txt` and fails
 /// for a unit whose environment says so. Each post-run hook's comment names the item's key
 /// and the outcome it is passed. Each action's error is checked and fails its hook, naming
-/// the action, since no call fails the run by itself (§7.9).
+/// the action, since no call fails the run by itself (§4.13).
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
         "  on_claim proc(card: kanban.Card) {\n    match kanban.add_member(card) {\n      .ok(_) => { }\n      .err(added) => fail(\"@acme/kanban.add_member: #{added.message}\")\n    }\n    match kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top) {\n      .ok(_) => { }\n      .err(moved) => fail(\"@acme/kanban.move_to: #{moved.message}\")\n    }\n  }\n"

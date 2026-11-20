@@ -1,4 +1,4 @@
-//! Slots take parameters (lang-v2 §12.6, §14.7, amendment §11). What a slot's head may be
+//! Slots take parameters (reference §10.3, §17.2). What a slot's head may be
 //! written as, and the rest of its load errors, are the conformance cases in
 //! `tests/conformance/slots/`; this is what a sandbox's listed scratch dir lowers to.
 

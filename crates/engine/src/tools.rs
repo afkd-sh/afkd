@@ -1,4 +1,4 @@
-//! The tool-server seam (lang-v2 §9.8): where a send that hands its agent procs as tools
+//! The tool-server seam (reference §7.6): where a send that hands its agent procs as tools
 //! opens the server the agent's CLI reaches them by. The engine speaks the protocol over
 //! the lines a connection carries ([`crate::mcp`]); binding a socket, and the bridge the
 //! CLI starts, are the effectful crate's.
@@ -40,7 +40,7 @@ impl std::fmt::Debug for ToolConnection {
     }
 }
 
-/// What opens a tool server for one send (lang-v2 §9.8): the process that runs the agent,
+/// What opens a tool server for one send (reference §7.6): the process that runs the agent,
 /// script or daemon, serves its tools.
 pub trait ToolHost {
     /// Opens a server of its own for one send, reachable only through its mount.

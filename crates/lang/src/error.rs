@@ -65,9 +65,9 @@ pub enum ConfigError {
         problem: String,
     },
 
-    /// A fault the language pipeline reports (lang-v2 §18), carried already rendered because
+    /// A fault the language pipeline reports (reference §16), carried already rendered because
     /// the source text it renders against is gone once the load returns. `Display` is its
-    /// §18.1 headline.
+    /// §16.2 headline.
     #[error("{}", headline(rendered))]
     Lang {
         /// The line the diagnostic starts on.

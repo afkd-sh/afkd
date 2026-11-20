@@ -1,6 +1,6 @@
-//! Enum members that carry values (lang-v2 §5.2): building one, `.failed("red", 101)` or
+//! Enum members that carry values (reference §2.4): building one, `.failed("red", 101)` or
 //! `Build.failed(…)`, each value checked against its place's type, and reading the values
-//! by position in a match arm's pattern, `.failed(why, _)` (§7.12). The value types live
+//! by position in a match arm's pattern, `.failed(why, _)` (§4.14). The value types live
 //! in the declaration alone, read once an enum as struct fields are, so an enum that
 //! carries itself needs no cyclic type.
 

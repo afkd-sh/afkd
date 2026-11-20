@@ -1,4 +1,4 @@
-//! The canonical printer (`afkd_lang::format`, lang-v2 §23 `afkd fmt`): every v2 file
+//! The canonical printer (`afkd_lang::format`, `afkd fmt`): every v2 file
 //! in the repo prints to a fixed point that reparses to the same tree, and a
 //! before/after golden for each rule of the style.
 
@@ -866,7 +866,7 @@ fn a_jitter_range_written_with_to_is_refused() {
 
 #[test]
 fn a_slot_prints_as_a_proc() {
-    // A slot is a setting whose value is a proc (lang-v2 §12.6): however it is spaced,
+    // A slot is a setting whose value is a proc (reference §10.3): however it is spaced,
     // it prints `key proc(params) {`, its parameter list broken one to a line when it
     // runs past the width.
     assert_format_keeps_values(
@@ -881,7 +881,7 @@ fn a_slot_prints_as_a_proc() {
 
 #[test]
 fn an_old_form_slot_is_refused_not_rewritten() {
-    // A slot written without its proc is an error (lang-v2 §12.6), and `afkd fmt` leaves
+    // A slot written without its proc is an error (reference §10.3), and `afkd fmt` leaves
     // the file as written rather than add the proc behind the author's back.
     let src = "go :: service(manual) {\n  // 毎晩 ✓\n  on_run(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
@@ -912,7 +912,7 @@ fn an_old_form_slot_is_refused_not_rewritten() {
 
 #[test]
 fn a_queue_written_with_slots_is_refused_not_rewritten() {
-    // A queue's `slots N` is an unknown setting whose hint writes `capacity` (lang-v2 §11.1),
+    // A queue's `slots N` is an unknown setting whose hint writes `capacity` (reference §9.1),
     // and `afkd fmt` leaves the file as written rather than change the key behind the
     // author's back.
     let src = "// 共有 lane ✓\nheavy :: queue {\n  slots 2 // two at once\n}\n";
@@ -1339,7 +1339,7 @@ I :: xs[0]
 
 #[test]
 fn parentheses_in_a_constant_read_are_kept() {
-    // They do not change the read (lang-v2 §5.7), and fmt keeps them as written.
+    // They do not change the read (reference §3.6), and fmt keeps them as written.
     let src = r#"SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
 go :: proc() {
@@ -2282,7 +2282,7 @@ poll :: proc(cmd: str, limit := shared.TRIES, home := env.get("HOME"), tries := 
 
 #[test]
 fn a_proc_that_never_returns_prints_its_bang() {
-    // `-> !` (lang-v2 §8.1) prints as written, after a proc and after a proc type, and an
+    // `-> !` (reference §6.1) prints as written, after a proc and after a proc type, and an
     // optional proc type that returns `!` keeps its parentheses.
     let src = r#"stop :: proc(why: str) -> ! {
   fail("stopped: #{why} — 日本 ✓")
@@ -2301,7 +2301,7 @@ through :: proc(on_err: proc(why: str) -> !, later: (proc() -> !)?) -> ! {
 
 #[test]
 fn the_fail_expression_form_round_trips() {
-    // `fail(…)` inside an expression (lang-v2 §7.10) prints as written.
+    // `fail(…)` inside an expression (reference §4.9) prints as written.
     let src = r##"import "std:env"
 
 greet :: proc(name: str) { }

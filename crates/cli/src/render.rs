@@ -2021,7 +2021,7 @@ mod tests {
 
     #[test]
     fn a_v2_block_renders_verbatim_and_widens_no_column() {
-        // lang-v2 §18.1: a v2 fault's row is its rendered block, byte for byte, and the v1
+        // reference §16.2: a v2 fault's row is its rendered block, byte for byte, and the v1
         // row beside it keeps exactly the aligned columns it has without it: its long location
         // takes no part in the measurement.
         let v1_error = || {

@@ -1,5 +1,5 @@
 //! The extension contract: **every file of the afk language ends in `.afk`, and no text names
-//! one by the extension it had before** (lang-v2 §2.1, decision 232).
+//! one by the extension it had before** (reference §1.1, lang-v2 decision 232).
 //!
 //! The language was renamed from the daemon's name to its own, and a stray old spelling is a
 //! file the loader never reads or a doc that tells a reader to write one. So the gate reads

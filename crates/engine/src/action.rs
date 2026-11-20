@@ -1,4 +1,4 @@
-//! The plugin-action seam (lang-v2 §13.8, §16.3): how code reaches the plugin whose
+//! The plugin-action seam (reference §13.5, §13.8): how code reaches the plugin whose
 //! action or withable it calls. An action of the plugin whose trigger stamped a
 //! [`PluginActions`] on the context goes over that running child; every other one goes
 //! through the interpreter's [`PluginCalls`], which starts the plugin for that one call
@@ -26,12 +26,12 @@ pub struct ActionEnd {
     /// The call's wall-clock span, request to reply.
     pub duration: Duration,
     /// The text of each plugin struct's `secret` field the call's arguments and its reply
-    /// held, which the run masks from then on (lang-v2 §16.3).
+    /// held, which the run masks from then on (reference §13.3).
     pub secrets: Secrets,
 }
 
 /// What a plugin action's call gives besides its error, which its manifest's `returns`
-/// decides (lang-v2 §16.3).
+/// decides (reference §13.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Made {
     /// The action names no `returns`: the call gives `nil`, or its `<leaf>.Error`.
@@ -49,7 +49,7 @@ pub enum Made {
     Value(Option<Value>),
 }
 
-/// A plugin scope that is set up: what tears it down (lang-v2 §15.2).
+/// A plugin scope that is set up: what tears it down (reference §13.8).
 pub trait PluginScope {
     /// Asks the plugin to tear the scope down.
     ///
@@ -59,7 +59,7 @@ pub trait PluginScope {
     fn exit(self: Box<Self>) -> Result<(), String>;
 }
 
-/// The plugin a trigger's attempts and hooks reach over its running child (lang-v2 §16.3).
+/// The plugin a trigger's attempts and hooks reach over its running child (reference §13.5).
 ///
 /// The plugin a trigger's attempts and hooks reach over its running child. `Err` is a
 /// config fault the checker could not see and fails the call site; a refusal or a broken

@@ -1,4 +1,4 @@
-//! End-to-end test for what an agent has spent this run (lang-v2 §9.3), through the real
+//! End-to-end test for what an agent has spent this run (reference §7.4), through the real
 //! binary.
 //!
 //! A service runs a proc twice that reads its typed agent's reply with `??`, then prints

@@ -1,4 +1,4 @@
-//! A conversation is a value (lang-v2 §9.5): `claude.session(agent)` makes a new
+//! A conversation is a value (reference §7.5): `claude.session(agent)` makes a new
 //! one and `claude.session(agent, key=key)` resumes the one stored under `key`, each a
 //! `claude.Session` that is called with a prompt as an agent is, returning a result of
 //! the agent's reply type. A session is a handle: it is passed, returned and stored,
@@ -17,7 +17,7 @@ use crate::support::{
     provider, rendered, with_env, TestSchemas,
 };
 
-/// The lang-v2 §9.5 example, the case that checks it clean.
+/// The reference §7.5 example, the case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/agents/the_cards_example_validates.afk");
 
 /// A tree whose `daemon.afk` is `src`, with `@test/kanban`, `@test/scribe` and

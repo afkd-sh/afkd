@@ -2728,7 +2728,7 @@ mod tests {
 
     #[test]
     fn a_generic_proc_is_built_once_per_type_list() {
-        // lang-v2 §8.7, §8.5: one proc for each list of types the uses give a proc that takes
+        // reference §6.7, §6.5: one proc for each list of types the uses give a proc that takes
         // type parameters, named by its types, a package's by its package, two whose types
         // print alike told apart by `#2`; none under the proc's own name, none for a proc no
         // use names, and one for a call of itself with the same types.
@@ -2819,7 +2819,7 @@ report :: proc() -> str {
 
     #[test]
     fn a_generic_procs_local_definitions_are_built_once() {
-        // lang-v2 §8.7, §4.4: a proc that takes type parameters, built for two types, builds
+        // reference §6.7, §5.6: a proc that takes type parameters, built for two types, builds
         // its local proc, its local agent and the agent a local makes once, under its own
         // identity, so no `#2` copy is made.
         let daemon = r#"import "ai:claude"; import "std:json"
@@ -2862,7 +2862,7 @@ report :: proc() -> int {
 
     #[test]
     fn a_generic_structs_reply_shape_writes_its_types() {
-        // lang-v2 §5.8, §9.3: an agent that replies with a struct that takes type parameters
+        // reference §2.5, §7.4: an agent that replies with a struct that takes type parameters
         // gets the struct's shape with its types written in, under a `$defs` key of plain
         // word characters.
         let daemon = r#"import "ai:claude"
@@ -2897,7 +2897,7 @@ judge :: agent(claude) -> Box[int?] { model "haiku" }
 
     #[test]
     fn a_generic_procs_default_names_its_instance_per_enclosing_instance() {
-        // lang-v2 §8.7: a default whose proc type names the enclosing proc's own type
+        // reference §6.7: a default whose proc type names the enclosing proc's own type
         // parameter names the instance that type gives in each instance of the enclosing
         // proc, a proc named there and one a call gives at load alike.
         let daemon = r##"first[T] :: proc(xs: list[T]) -> T? {

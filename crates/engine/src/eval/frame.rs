@@ -11,7 +11,7 @@ use super::value::{binary, Val};
 use super::Fault;
 
 /// The fault of reading slot parameter `name`, which the run did not pass: a trigger
-/// that stamped no payload its kind names (lang-v2 §12.6).
+/// that stamped no payload its kind names (reference §10.3).
 pub(crate) fn not_passed(name: &str) -> String {
     format!("slot parameter {name} is not passed to this run")
 }
@@ -39,7 +39,7 @@ pub(crate) struct Frame {
     pub(crate) line: usize,
     /// The scopes, innermost last.
     scopes: Vec<BTreeMap<String, Val>>,
-    /// The slot parameters the run did not pass (lang-v2 §12.6): a slot names them,
+    /// The slot parameters the run did not pass (reference §10.3): a slot names them,
     /// and reading one fails the run.
     unpassed: Vec<String>,
 }

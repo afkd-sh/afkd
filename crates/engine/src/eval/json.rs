@@ -1,7 +1,7 @@
-//! `std:json`'s reading and writing (lang-v2 §14.10). [`decode`] reads the whole of a text as
-//! a type, as `json.decode[T](text)` does; [`reply`] reads a typed agent's reply (§9.3) the
+//! `std:json`'s reading and writing (reference §14.10). [`decode`] reads the whole of a text as
+//! a type, as `json.decode[T](text)` does; [`reply`] reads a typed agent's reply (§7.4) the
 //! same way, the value under [`REPLY_KEY`] of the object the reply is; and [`arguments`] reads
-//! a tool call's arguments (§9.8) as the parameters of its tool. [`encode`] writes the text
+//! a tool call's arguments (§7.6) as the parameters of its tool. [`encode`] writes the text
 //! `json.encode` makes, in the same shape, so `decode` reads it back as the value it was.
 //!
 //! - **The text** is RFC 8259 JSON, refused past [`MAX_TEXT`] bytes before it is read,
@@ -1282,7 +1282,7 @@ mod tests {
         assert!(decode(&"[".repeat(1_000_000), &nested(1)).is_err());
     }
 
-    /// `shape`, written as a type alias described by `text` (lang-v2 §5.12).
+    /// `shape`, written as a type alias described by `text` (reference §2.14).
     fn described(shape: Shape, text: &str) -> Shape {
         Shape::Described {
             shape: Box::new(shape),

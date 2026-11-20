@@ -1,4 +1,4 @@
-//! The agent kinds a load knows come from its `Schemas` (lang-v2 §9.2): a host that declares
+//! The agent kinds a load knows come from its `Schemas` (reference §7.1): a host that declares
 //! kinds of its own gets their packages, types, session procs, settings, spend fields,
 //! lowering, rules and reply, and not afkd's compiled-in ones. These tests load configs
 //! against two fixture kinds, `mock`, which has everything a kind may declare, and `stub`,

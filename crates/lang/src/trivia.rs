@@ -107,7 +107,7 @@ impl<'t> Tree<'t> {
     }
 
     /// A declaration's parts, without the declaration itself: a local one's statement
-    /// is the node, at the same span (lang-v2 §4.4). Returns the description a struct,
+    /// is the node, at the same span (reference §5.6). Returns the description a struct,
     /// an enum or an alias takes from that node's comments.
     fn decl_parts(&mut self, value: &'t mut DeclValue) -> Option<&'t mut Option<String>> {
         match value {

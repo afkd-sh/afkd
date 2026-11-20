@@ -1,4 +1,4 @@
-//! `std:fn`'s functions over a run's values (lang-v2 §14.21): each but `compose` calls its proc
+//! `std:fn`'s functions over a run's values (reference §14.21): each but `compose` calls its proc
 //! on the items of its list, in order, as a call through a value does, so each call is a node
 //! named after the proc it holds and its failure is the caller's; `any`, `all` and `find`
 //! call it no further than the first item that settles them. `compose` gives a value of its

@@ -24,15 +24,15 @@ testutil = []
 afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-sandbox.workspace = true
-# `std:rnd`'s source (lang-v2 §14.20).
+# `std:rnd`'s source (reference §14.20).
 getrandom.workspace = true
 jiff = "0.2.29"
 nix = { version = "0.31", features = ["signal", "process", "fs", "hostname", "user"] }
 notify = "8"
 signal-hook = "0.4"
-# The private directory each send's tool server puts its socket in (lang-v2 §9.8).
+# The private directory each send's tool server puts its socket in (reference §7.6).
 tempfile.workspace = true
-# `std:net`'s client (lang-v2 §14.17).
+# `std:net`'s client (reference §14.17).
 ureq.workspace = true
 
 [dev-dependencies]

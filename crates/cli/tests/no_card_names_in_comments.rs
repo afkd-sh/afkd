@@ -129,7 +129,7 @@ fn is_issue_id_at(bytes: &[u8], at: usize, key: &str) -> bool {
 
 /// The comment part of `line`: everything from its first `//` that does not follow a `:`,
 /// or `None` when it has none.
-fn comment_part(line: &str) -> Option<&str> {
+pub(crate) fn comment_part(line: &str) -> Option<&str> {
     line.match_indices("//")
         .find(|&(at, _)| !line[..at].ends_with(':'))
         .map(|(at, _)| &line[at..])

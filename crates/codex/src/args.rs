@@ -13,7 +13,7 @@ use crate::settings::CodexAgentConfig;
 /// `codex exec [resume <id>] --json --sandbox danger-full-access -c approval_policy=never
 /// --skip-git-repo-check [-c mcp_servers.afkd.command=<c> -c mcp_servers.afkd.args=<a>]
 /// [--output-schema <file>] [--model <m>] [-c model_reasoning_effort=<e>] -- <prompt>`,
-/// where `tools` is the server of the procs the agent may call (lang-v2 §9.8) and
+/// where `tools` is the server of the procs the agent may call (reference §7.6) and
 /// `schema_file` holds a typed agent's reply schema.
 ///
 /// `--json` on every run guarantees the `thread.started` line the worker records and

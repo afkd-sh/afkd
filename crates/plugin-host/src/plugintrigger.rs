@@ -242,7 +242,7 @@ impl ItemType {
     }
 }
 
-/// What every slot of a kind is passed between the run and the item (lang-v2 §16.3), each by
+/// What every slot of a kind is passed between the run and the item (reference §11.9), each by
 /// its manifest name: the values a unit hands over in its `args`.
 type SlotValues = Vec<(String, ValueType)>;
 
@@ -3210,7 +3210,7 @@ main = true
 
     #[test]
     fn a_kinds_bare_word_reaches_the_plugin_as_its_name() {
-        // A trigger kind's setting (lang-v2 §5.2, §16.3): a word written bare or as code
+        // A trigger kind's setting (reference §2.4, §11.9): a word written bare or as code
         // writes it, in an optional key, an `enum?`, an optional list and a map's entries, is
         // sent as the member's name, both in the `hello` the kind's plugin gets and as
         // `typed_settings` types the kind's keys, and a lone item of the list as a list of one.
@@ -5461,7 +5461,7 @@ main = true
         }
     }
 
-    // --- Trigger hooks (lang-v2 §13.8) -----------------------------------------------------
+    // --- Trigger hooks (reference §11.9) -----------------------------------------------------
 
     /// Hook `name` for [`HookRunner`]: one `$` line naming it, so the runner knows which
     /// hook the spine handed it.
@@ -6497,7 +6497,7 @@ main = true
     #[test]
     fn a_units_args_are_the_values_every_slot_is_passed_and_their_secrets_are_masked() {
         // A unit hands over what every slot of its kind is passed between the run and the
-        // item (lang-v2 §16.3): typed against the manifest, it reaches each run's context,
+        // item (reference §11.9): typed against the manifest, it reaches each run's context,
         // and its secret is masked there from the run's start.
         let reply = issue_reply(
             "urgent",
@@ -6648,7 +6648,7 @@ main = true
     #[test]
     fn a_secret_holding_a_quote_and_a_backslash_is_masked_as_the_child_echoes_it() {
         // A request crosses as JSON, so a key holding `"` and `\` reaches the child, and the
-        // child's stderr, escaped: that form of it is masked too (lang-v2 §16.3).
+        // child's stderr, escaped: that form of it is masked too (reference §13.3).
         const ODD: &str = r#"lin_api_"quoted"\秘密\0"#;
         let plugin = Plugin::tracker(&[("call", &[r#"{"ok":true}"#])]);
         let armed = Armed::new(&plugin, tracker_settings("lin_api_from_settings"));

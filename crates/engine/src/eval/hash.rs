@@ -1,4 +1,4 @@
-//! `fs.sha256`'s digest of a file (lang-v2 §14.13): the SHA-256 of a reader's bytes, as the 64
+//! `fs.sha256`'s digest of a file (reference §14.13): the SHA-256 of a reader's bytes, as the 64
 //! lowercase hex digits `sha256sum` prints, `str.sha256`'s of a text being
 //! [`afkd_lang::stdcore::hash::sha256_text`]. A reader is hashed in pieces, through
 //! `io::copy`'s fixed buffer, so its bytes are never held whole.

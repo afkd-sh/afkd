@@ -44,7 +44,7 @@ impl RunToken {
     }
 
     /// The token of this run's (or branch's) `n`th `parallel` branch: `run1+3`, and
-    /// `run1+3+5` for a branch nested inside it (lang-v2 §7.7).
+    /// `run1+3+5` for a branch nested inside it (reference §4.11).
     #[must_use]
     pub fn branch(&self, n: usize) -> Self {
         Self(format!("{}+{n}", self.0))
@@ -129,7 +129,7 @@ pub struct RunContext {
     /// `webhook`'s request, a tracker's claimed item.
     pub payload: Option<Payload>,
     /// The values a plugin trigger's unit hands every slot of its kind, between the run and
-    /// the item, in the order the kind's slots name them (lang-v2 §16.3).
+    /// the item, in the order the kind's slots name them (reference §11.9).
     pub slot_values: Vec<Value>,
     /// The secrets this run shows as `***`: every value a plugin struct's `secret` field held
     /// that the run has met. Clones share it, so one registered anywhere in the run is masked
@@ -266,7 +266,7 @@ impl RunContext {
 
     /// A copy of this context whose log, captured output, narration and trace show every
     /// secret its [`mask`](Self::mask) holds as `***`, those it learns later included
-    /// (lang-v2 §16.3).
+    /// (reference §13.3).
     #[must_use]
     pub fn masked(&self) -> Self {
         let mut masked = self.clone();

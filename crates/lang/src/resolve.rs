@@ -1,4 +1,4 @@
-//! Name resolution (lang-v2 §2.4, §2.5, §3.5, §7.2, §7.3, §16.1, §16.2): the §18.2
+//! Name resolution (reference §1.4, §1.6, §12.6, §4.3, §4.4, §13.1, §13.2): the §16.3
 //! "Names" checks, and the driver of the load-time evaluation in [`consts`](crate::consts).
 //! [`resolve`] binds each file's imports, builds every package's top-level table,
 //! evaluates the constants lazily so one may read another declared after it, then walks
@@ -3005,7 +3005,7 @@ impl<'p> Resolver<'p, '_> {
             )
     }
 
-    /// The parts of `call` when it makes an agent in code (lang-v2 §9.1): its leaf binds
+    /// The parts of `call` when it makes an agent in code (reference §7.1): its leaf binds
     /// an agent package or a plugin, which the checker tells apart.
     fn makes_agent(&self, w: &Walk<'p>, call: &'p Expr) -> Option<AgentCallee<'p>> {
         let made = ast::agent_callee(call)?;

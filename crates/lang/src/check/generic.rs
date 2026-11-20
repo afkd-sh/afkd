@@ -1,4 +1,4 @@
-//! Procs that take type parameters (lang-v2 §8.7), `first[T] :: proc(xs: list[T]) -> T?`.
+//! Procs that take type parameters (reference §6.7), `first[T] :: proc(xs: list[T]) -> T?`.
 //! Inside such a proc a `T` is a type it knows nothing of, so its body only passes, stores
 //! and returns one, or puts it in a list or a map. A call reads each type from the call's
 //! brackets, `first[int](nums)`, else from its arguments, and one that only its returns

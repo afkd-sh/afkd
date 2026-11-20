@@ -1,5 +1,5 @@
-//! The checker's half of the settings checks (lang-v2 §9-§13, §16.3, §16.4, §17.1,
-//! §18.2, §18.3): which schema each body is checked against, and the rules that need more
+//! The checker's half of the settings checks (reference §7-§11, §13.3, §13.9, §15.1,
+//! §16.3, §16.4): which schema each body is checked against, and the rules that need more
 //! than one body: a plugin's kinds through the file's imports, a service's lane and
 //! sandbox, which service or script reaches which agent for `session per_item`, and the
 //! plugins' config files. Value checks judge only values known at load and skip the rest.

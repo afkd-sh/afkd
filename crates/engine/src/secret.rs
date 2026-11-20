@@ -1,7 +1,7 @@
 //! The workspace's secret handling: its one constant-time compare, for the control wire's
 //! TCP password and the webhook capability id, and the run's [`Mask`], which shows every
-//! value a plugin struct's `secret` field holds as `***` in what a run writes (lang-v2
-//! §16.3).
+//! value a plugin struct's `secret` field holds as `***` in what a run writes (reference
+//! §13.3).
 //!
 //! The compare has one owner, because a copy edited to short-circuit on the first differing
 //! byte is a timing leak no authentication test catches.

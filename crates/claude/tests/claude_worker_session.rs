@@ -8,7 +8,7 @@
 //!    marker (a spawn *success* that classifies `NoReply`) is respawned once under the
 //!    same id in `--session-id` create mode, yielding `Finished` — proving the miss
 //!    detection, the respawn, and the stable id across both.
-//! 2. **session values** — a task sent on a v2 session value (lang-v2 §9.5) carries its
+//! 2. **session values** — a task sent on a v2 session value (reference §7.5) carries its
 //!    key, which an agent with no `session` setting folds into the id as a setting key
 //!    is: its first send mints the conversation, a later one resumes it, another key is
 //!    another conversation, and each outcome names the id that round-tripped through
@@ -16,7 +16,7 @@
 //! 3. **cold runs** — no setting, or a claimless `@{run:thread}` key, names no
 //!    conversation.
 //! 4. **made agents** — a task carrying an agent a local's call made as its code ran
-//!    (lang-v2 §9.1) launches with that agent's model, not the one built for its name.
+//!    (reference §7.1) launches with that agent's model, not the one built for its name.
 //! 5. **moved conversations** — a stub that keeps its conversations per directory, as
 //!    claude does, resumes one from another directory: the worker moved it there first.
 

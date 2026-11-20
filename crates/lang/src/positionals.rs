@@ -1,6 +1,6 @@
-//! The `too-many-positionals` lint (lang-v2 §18.3): a proc, or a proc type, that a config
+//! The `too-many-positionals` lint (reference §16.4): a proc, or a proc type, that a config
 //! writes takes at most [`MAX_POSITIONALS`] positional parameters, since a call names none of
-//! them (§8.1). A `~` parameter is never counted, and a defaulted positional one is. A proc
+//! them (§6.2). A `~` parameter is never counted, and a defaulted positional one is. A proc
 //! type is counted as a proc is, so a proc that fits a proc type fits the rule too.
 //!
 //! A slot written in place is its kind's or its schema's, which sets its signature, so its

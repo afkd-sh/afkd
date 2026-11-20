@@ -2364,7 +2364,7 @@ mod tests {
         )
     }
 
-    /// The whole `on_run` signature a `service(<kind>)` writes (lang-v2 §12.6).
+    /// The whole `on_run` signature a `service(<kind>)` writes (reference §10.3).
     fn on_run_head(kind: &str) -> &'static str {
         match kind {
             "fswatch" => "on_run proc(run: afkd.Run, changes: list[str])",

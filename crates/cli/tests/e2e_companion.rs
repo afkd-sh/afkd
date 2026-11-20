@@ -1,8 +1,8 @@
 //! End-to-end **companion plugins** against the real binary (ADR-0082 §1/§7): a controlled
 //! `$HOME`, a hand-placed (or really installed) companion, a headless daemon, and the one
 //! question the shape exists to answer — does the daemon run it, told what, and for how
-//! long. Installing a companion runs it (lang-v2 §16.1): no config line names it, and its
-//! settings come from its own `plugins/@scope/name.afk` (§16.4).
+//! long. Installing a companion runs it (reference §13.1): no config line names it, and its
+//! settings come from its own `plugins/@scope/name.afk` (§13.9).
 //!
 //! `e2e_plugins.rs` drives the *provider* halves of the same protocol, and `e2e_install.rs`
 //! drives the verbs that place a tree; this suite is the lifecycle in between. Everything is
@@ -24,7 +24,7 @@ use crate::common::*;
 // --- fixtures ----------------------------------------------------------------------
 
 /// A `daemon.afk` with one idle service and nothing about a companion: no config line
-/// names one (lang-v2 §16.1). The idle service makes the config a realistic whole rather than
+/// names one (reference §13.1). The idle service makes the config a realistic whole rather than
 /// an empty file, and gives the daemon something to supervise while the child runs.
 const MAIN: &str = "import \"afkd\"; import \"svc:interval\"\n\n\
      tick :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";

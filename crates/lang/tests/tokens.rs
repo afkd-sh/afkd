@@ -1,4 +1,4 @@
-//! Every token kind (lang-v2 §2, §21.2 "Tokens"), with the span each one carries.
+//! Every token kind (reference §1), with the span each one carries.
 
 use afkd_lang::{
     lex, Diagnostic, DurationUnit, Float, Keyword, LabelKind, Segment, SourceFile, Span, Token,

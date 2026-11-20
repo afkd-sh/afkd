@@ -1,5 +1,5 @@
 //! `afkd --install FILE`: a `.afk` file copied into the daemon's config folder, so its
-//! services run there by their own names (lang-v2 §3.7). The file joins package `main` beside
+//! services run there by their own names (reference §18). The file joins package `main` beside
 //! `daemon.afk`, and the config is validated with it in place; a config that does not
 //! validate gets the file removed again, so a refusal leaves the folder as it was. The client
 //! then hands it to a running daemon (`afkd_client::install_file_live`).
@@ -17,7 +17,7 @@ use afkd_wire::paths::{default_config_path, DefaultConfigPathError, ENTRY_FILENA
 use crate::factories::ProviderRegistry;
 use crate::{service_names, splice_manifest_faults, validate_report};
 
-/// The extension every config file ends in (lang-v2 §2.1).
+/// The extension every config file ends in (reference §1.1).
 const AFK_EXT: &str = "afk";
 
 /// A file `afkd --install` put in place, as data: the CLI owns the wording.

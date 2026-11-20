@@ -1,4 +1,4 @@
-//! A proc's description and its tags (lang-v2 §2.2): the `///` lines directly above a proc,
+//! A proc's description and its tags (reference §1.2): the `///` lines directly above a proc,
 //! read into the text that describes it, what each `@param <name> <text>` line says of a
 //! parameter and what an `@return <text>` line says the proc returns, as Javadoc writes
 //! them. A tag is a line that starts with `@` and a word of ASCII letters, then a space or
@@ -62,7 +62,7 @@ struct Open<'c> {
 }
 
 impl ProcDoc {
-    /// Reads the `///` lines leading a proc, `trivia` its declaration's (lang-v2 §2.2), the
+    /// Reads the `///` lines leading a proc, `trivia` its declaration's (reference §1.2), the
     /// proc's name being `proc` for the faults' words.
     pub(crate) fn read(trivia: &Trivia, proc: &str) -> Self {
         let mut doc = Self::default();

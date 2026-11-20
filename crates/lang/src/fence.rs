@@ -31,7 +31,7 @@ pub use stand_in::{doc_example, stand_ins, Plugins, StandIn};
 mod scan;
 mod stand_in;
 
-/// The entry file of a config tree (lang-v2 §3.2): where a complete, `decl` or `steps`
+/// The entry file of a config tree (reference §12.2): where a complete, `decl` or `steps`
 /// block is checked, and the `file` path that opens a package tree.
 pub const ENTRY_FILE: &str = "daemon.afk";
 
@@ -85,7 +85,7 @@ const STEPS_INDENT: &str = "    ";
 /// The directory under the config root that holds installed plugins.
 pub(crate) const PLUGINS_DIR: &str = "plugins";
 
-/// Where a `companion` block is checked: the [`COMPANION`]'s config file (lang-v2 §16.4).
+/// Where a `companion` block is checked: the [`COMPANION`]'s config file (reference §13.9).
 #[must_use]
 pub fn companion_path() -> String {
     format!("{PLUGINS_DIR}/{COMPANION}.afk")
@@ -103,7 +103,7 @@ pub enum Shape {
     Steps,
     /// One file of a package tree, at the path its directive names.
     File,
-    /// A companion plugin's config file (lang-v2 §16.4).
+    /// A companion plugin's config file (reference §13.9).
     Companion,
 }
 
@@ -148,7 +148,7 @@ impl Shape {
 }
 
 /// Why `path` cannot name a file of a package tree, or `None` when it can: it must be
-/// relative to the config directory, stay inside it, and end in `.afk` (lang-v2 §2.1).
+/// relative to the config directory, stay inside it, and end in `.afk` (reference §1.1).
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
     reason = "a package file ends in `.afk` exactly; `.AFK` is not one"
@@ -496,7 +496,7 @@ fn tree_found(program: &Program, diagnostics: Vec<FileDiagnostic>) -> Vec<Found>
 /// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
 /// environment, and builds it when that is clean, as `afkd validate` does: the program,
 /// every diagnostic, ordered by file, then by where it starts, and the IR when it built.
-/// `by_hand` loads the entry file as `afkd FILE` runs it (lang-v2 §3.7). Under
+/// `by_hand` loads the entry file as `afkd FILE` runs it (reference §18). Under
 /// [`Evaluation::TypesOnly`] nothing is evaluated and nothing is built.
 pub(crate) fn run(
     files: &BTreeMap<String, String>,

@@ -1,4 +1,4 @@
-//! A plugin's values as JSON (lang-v2 §16.3): the one spelling each manifest type has on the
+//! A plugin's values as JSON (reference §13.6): the one spelling each manifest type has on the
 //! plugin wire, written for what afkd sends and read back from what a plugin sends, so the
 //! plugin host and every stand-in for a plugin type a value the one way.
 //!

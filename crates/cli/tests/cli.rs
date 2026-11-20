@@ -8,12 +8,12 @@
 //!
 //! The boundary is mocked at the filesystem. Since ADR-0020 §2 the **default**
 //! config is absolute (not CWD-relative), and since ADR-0075 it lives in afkd's
-//! config directory — `$HOME/.config/afkd/daemon.afk` (lang-v2 §3.2) — so a no-`[PATH]`
+//! config directory — `$HOME/.config/afkd/daemon.afk` (reference §12.2) — so a no-`[PATH]`
 //! invocation must NOT depend on the developer's real `$HOME`: every such test runs the
 //! binary with `HOME` pointed at a fresh temp home and every other anchor cleared, seeded
 //! (or not) under `<home>/.config/afkd/`. Tests that operate on a *specific* file instead
 //! pass the explicit positional `[PATH]` (ADR-0018), which overrides the default and needs
-//! no `$HOME` control; it must end in `.afk` (lang-v2 §2.1). No real worker is ever
+//! no `$HOME` control; it must end in `.afk` (reference §1.1). No real worker is ever
 //! contacted — the run mode only describes services and the fault paths never reach
 //! the worker seam.
 
@@ -125,7 +125,7 @@ fn flat_entry_in(home: &TempDir) -> String {
 
 /// A binary command whose `HOME` is `home` (and whose CWD is also `home`, kept
 /// neutral). A no-`[PATH]` invocation resolves its default config to
-/// `<home>/.config/afkd/daemon.afk` (ADR-0020 §2, ADR-0075, lang-v2 §3.2).
+/// `<home>/.config/afkd/daemon.afk` (ADR-0020 §2, ADR-0075, reference §12.2).
 fn cmd_with_home(home: &TempDir) -> Command {
     let mut c = Command::cargo_bin("afkd").expect("binary builds");
     c.current_dir(home.path());
@@ -169,7 +169,7 @@ s :: service(interval) {
 }
 "#;
 
-/// A config with exactly one error: a service with no `on_run` (lang-v2 §12.2).
+/// A config with exactly one error: a service with no `on_run` (reference §10.1).
 const INVALID: &str = r#"import "svc:interval"
 
 s :: service(interval) {
@@ -212,7 +212,7 @@ fn info_flags_ignore_a_broken_config() {
 
 #[test]
 fn help_names_the_v2_entry_file_never_afkd_conf() {
-    // lang-v2 §3.2: afkd refuses the v1 `afkd.conf` entry file, so help that names it sends
+    // reference §12.2: afkd refuses the v1 `afkd.conf` entry file, so help that names it sends
     // the reader to a file afkd does not read. The examples name `daemon.afk`, the file
     // afkd loads when no PATH is given.
     for flag in ["--help", "-h"] {
@@ -733,7 +733,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
     // `sandbox` setting spells the policy — bare `scratch` inside package `ops`, qualified
     // `ops.scratch` from `main` — so every check line `doctor` prints, and its exit code,
     // must be byte-identical, whatever this host's confinement backend answers. The
-    // `work_dir` sits under the bound path, so no lang-v2 §10.1 warning leaks a temp path
+    // `work_dir` sits under the bound path, so no reference §8.2 warning leaks a temp path
     // into the compared lines.
     let doctor_output = |package_local: bool| -> (Option<i32>, String) {
         let home = TempDir::new().expect("tempdir");
@@ -915,7 +915,7 @@ const SANDBOX_EXAMPLES: [&str; 3] = [
 
 #[test]
 fn doctor_confines_the_shipped_example_sandboxes() {
-    // Each composes the scratch dir every sandbox binds (lang-v2 §10.1) against the
+    // Each composes the scratch dir every sandbox binds (reference §8.1) against the
     // stand-in run context (ADR-0014 §7), and `doctor` must report them confinable.
     //
     // The ROW is the assertion, never the exit code: the tour exits 3 on unrelated
@@ -1033,7 +1033,7 @@ fn plant_skill_manifest(home: &TempDir, name: &str, text: &str) {
 /// `@local/inbox`), carrying `skills`, and declaring `requires-executables: [<exe>]` on each
 /// (ADR-0044/ADR-0082 amendment). A proto 2 `conf-pack` shape, because a skill is data:
 /// the shape rules that gate `exec` do not apply, and the shape with no executable is the
-/// one that proves it. Its skills are named `<plugin>/<skill>` (lang-v2 §9.6).
+/// one that proves it. Its skills are named `<plugin>/<skill>` (reference §7.2).
 fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe: &str) {
     let dir = config_dir_in(home.path()).join("plugins").join(plugin);
     std::fs::create_dir_all(&dir).expect("mk the plugin dir");
@@ -1758,8 +1758,8 @@ s :: service(webhook) {
 
 #[test]
 fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
-    // The lowering renames a webhook's `secret` to `id` and an fswatch's `match` to `glob`
-    // (lang-v2 §20.2); every finding on those settings, `validate`'s and `afkd lint`'s, still
+    // The lowering renames a webhook's `secret` to `id` and an fswatch's `match` to `glob`;
+    // every finding on those settings, `validate`'s and `afkd lint`'s, still
     // names the key the config wrote.
     // The message after the `daemon.afk:<line>` location never holds the lowered key as a
     // word, so a reader is never sent looking for a setting the config does not have.
@@ -1854,7 +1854,7 @@ fn no_path_validate_resolves_the_home_default_config() {
 
 #[test]
 fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
-    // lang-v2 §2.1, §3.2: afkd never reads a v1 `afkd.conf`. A home holding only one fails
+    // reference §1.1, §12.2: afkd never reads a v1 `afkd.conf`. A home holding only one fails
     // every load with one error naming `daemon.afk` — `validate` and the daemon run alike,
     // and the run seeds no starter config in its place — and the file named outright is
     // refused by its name. Once `daemon.afk` exists it is the entry, and a leftover

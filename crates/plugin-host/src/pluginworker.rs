@@ -266,7 +266,7 @@ impl Worker for PluginWorker {
             // line.
             let empty = serde_json::Value::Object(serde_json::Map::new());
             // An agent a local's call made as its code ran sends the settings it was made
-            // with (lang-v2 §9.1).
+            // with (reference §7.1).
             let made = task
                 .made
                 .as_ref()
@@ -631,7 +631,7 @@ role = "worker"
 
     #[test]
     fn a_made_agent_sends_the_settings_it_was_made_with() {
-        // An agent a local's call made as its code ran (lang-v2 §9.1) rides on its task:
+        // An agent a local's call made as its code ran (reference §7.1) rides on its task:
         // its settings, typed as the wiring types a declared agent's, are the request's in
         // place of the ones built for its name.
         use afkd_lang::ir::SettingValue;
@@ -1378,7 +1378,7 @@ main = true
 
     #[test]
     fn a_reply_field_of_the_plugins_own_type_is_typed_and_left_out_reads_as_its_zero() {
-        // A reply field may be one of the plugin's enums or structs (lang-v2 §16.3): typed as
+        // A reply field may be one of the plugin's enums or structs (reference §13.3): typed as
         // the manifest declares it, a member it lacks is a malformed envelope, and one left
         // out reads as the enum's first member, or each field's default or zero.
         let manifest = MANIFEST_V2.replace(

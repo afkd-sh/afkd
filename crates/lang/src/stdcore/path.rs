@@ -1,4 +1,4 @@
-//! `std:path`'s text calls (lang-v2 §14.18): paths joined and taken apart as text alone, so
+//! `std:path`'s text calls (reference §14.18): paths joined and taken apart as text alone, so
 //! no file is read and no `.` or `..` is resolved. A separator is what
 //! [`std::path::is_separator`] takes, `/`, and `\` too on Windows, and `join` writes
 //! [`MAIN_SEPARATOR`]. Every cut falls beside a separator or a `.`, each one byte, so a name

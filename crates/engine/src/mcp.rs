@@ -1,4 +1,4 @@
-//! The Model Context Protocol an agent's CLI reaches its tools by (lang-v2 §9.8): one
+//! The Model Context Protocol an agent's CLI reaches its tools by (reference §7.6): one
 //! JSON-RPC message a line, read into the reply afkd sends or the tool call the agent asks
 //! for. Pure: the server that moves the lines, and the call that runs a tool's proc, are
 //! the caller's.

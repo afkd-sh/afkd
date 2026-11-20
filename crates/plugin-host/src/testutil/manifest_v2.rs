@@ -513,7 +513,7 @@ mod tests {
     }
 
     /// A `[config]` is its plugin's own settings file's schema: a companion's, and a
-    /// provider's — what each child afkd starts for one of its calls is sent (lang-v2 §16.4),
+    /// provider's — what each child afkd starts for one of its calls is sent (reference §13.9),
     /// read beside its kinds, actions and withables and listed as none of them. A duration
     /// default reads as its milliseconds. With no `[config]` there is no config schema.
     #[test]
@@ -2129,7 +2129,7 @@ mod tests {
 
     #[test]
     fn enums_and_structs_are_read_into_the_schema() {
-        // The manifest's `[[enum]]`s and `[[struct]]` are types of their own (lang-v2 §16.3),
+        // The manifest's `[[enum]]`s and `[[struct]]` are types of their own (reference §13.3),
         // which a handle field, a setting, a slot, an action's parameters and its `returns`
         // all name: one `EnumType` per enum, so every use of it is one type.
         let read = read(TRACKER, "@test/tracker", PluginShape::Provider)

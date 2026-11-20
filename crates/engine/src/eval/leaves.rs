@@ -1,4 +1,4 @@
-//! The interpreter's leaves the std namespaces run (lang-v2 §14.2-§14.4, §14.8): the
+//! The interpreter's leaves the std namespaces run (reference §14.3, §14.6, §14.7, §14.8): the
 //! `fs` writes, `time.sleep` and the `afkd.*` controls, each as its own trace node
 //! with its `[RUN]`/`[OK]`/`[ERR]` narration, its fault the caller's error `message`. A
 //! script's `afkd.*` controls leave the process for its daemon through the run's reporter.

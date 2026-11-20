@@ -1,4 +1,4 @@
-//! End-to-end test for the settings a call to an agent sets for itself (lang-v2 §9.3),
+//! End-to-end test for the settings a call to an agent sets for itself (reference §7.3),
 //! through the real binary.
 //!
 //! A service calls a claude session and a codex agent and session, each once with `model`

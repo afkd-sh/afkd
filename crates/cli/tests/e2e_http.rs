@@ -1,4 +1,4 @@
-//! End to end through the real daemon: a service's `net.http_get` calls (lang-v2 §14.17)
+//! End to end through the real daemon: a service's `net.http_get` calls (reference §14.17)
 //! under sandboxes whose network lists name the loopback server's port or not. Where a list
 //! does not name it nothing reaches the server and the call's error names the sandbox; where
 //! it does, and outside any sandbox, the request is answered. Each call is an `http` node of

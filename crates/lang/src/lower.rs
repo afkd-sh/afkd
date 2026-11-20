@@ -1,4 +1,4 @@
-//! Lowering a checked v2 program onto the runtime model (lang-v2 §20.2): [`lower`] turns
+//! Lowering a checked v2 program onto the runtime model: [`lower`] turns
 //! the [`ir::Program`] a clean [`build`](crate::build()) returns into the [`Config`] the
 //! engine runs. Declarative settings map onto the providers' settings trees key for key, in
 //! v1's spelling, so a provider reads a lowered tree as it reads a parsed one; code is carried

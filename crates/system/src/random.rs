@@ -1,5 +1,5 @@
 //! The real [`Random`] adapter: the operating system's secure random source, which `std:rnd`
-//! draws from (lang-v2 §14.20).
+//! draws from (reference §14.20).
 
 use std::io;
 

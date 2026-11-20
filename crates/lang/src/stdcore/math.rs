@@ -1,4 +1,4 @@
-//! `std:math`'s functions over a float (lang-v2 §14.15), shared by a run and a call at load.
+//! `std:math`'s functions over a float (reference §14.15), shared by a run and a call at load.
 //! None hands back an error: each failure is a fault, returned here as its reason, which the
 //! caller prefixes with the function's name. A rounding gives no `-0.0`, since its result is
 //! for display, where a sign on zero only misleads.

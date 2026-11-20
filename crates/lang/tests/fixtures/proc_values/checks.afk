@@ -1,4 +1,4 @@
-// lang-v2 §8.1's example: checks kept in a constant as proc values, each run through
+// The example of reference §6.4: checks kept in a constant as proc values, each run through
 // retry_with, which takes a proc, and an optional proc told of a failure.
 
 Check :: struct {

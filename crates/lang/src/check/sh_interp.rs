@@ -1,4 +1,4 @@
-//! The `sh-interpolation` rule (lang-v2 §7.11, §14.1, §18.3). `sh` runs its string as the
+//! The `sh-interpolation` rule (reference §4.10, §14.2, §16.4). `sh` runs its string as the
 //! shell reads it, so a `#{…}` in it pastes its value into the command unquoted, where the
 //! same `#{…}` on a `$` line passes it as exactly one argument. The rule warns at each `#{…}`
 //! of a string written in an `sh` call. Moving the string into a local changes nothing, so it

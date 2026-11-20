@@ -1,4 +1,4 @@
-//! `std:re`'s patterns (lang-v2 §14.14): the one place a pattern is judged and its error
+//! `std:re`'s patterns (reference §14.14): the one place a pattern is judged and its error
 //! worded, so a literal the checker refuses at load reads the same message a computed pattern
 //! hands back as its `re.Error` when the call runs.
 //!
