@@ -1,0 +1,51 @@
+// case: check
+// spec: 6.8, 9.3
+// `x |> f` is the call `f(x)` and `x |> f(a, b=c)` the call `f(x, a, b=c)`: the right side is
+// a proc, a std proc, a prelude conversion, a proc-typed parameter, an agent or a session, or
+// a call of one, and the pipe has that call's type, so each local takes the type it is
+// annotated with. `|>` sits between `+ -` and `??`, and `!` binds tighter, and a chain trims
+// and then parses as the `match` subject it reads as.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"; import "std:str"
+
+critic :: agent(claude) { model "opus" }
+
+label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
+  "#{name}#{sep}#{n}"
+}
+
+shout :: proc(s: str) -> str {
+  str.upper(s)
+}
+
+apply :: proc(s: str, step: proc(s: str) -> str) -> str {
+  s |> step
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    named: str = "日本" |> label(3, sep=" — ")
+    plain: str = "ü" |> label(1)
+    loud: str = "ok ✓" |> shout
+    trimmed: str = "  x  " |> str.trim
+    whole: int = 2.5 |> int
+    stepped: str = "naïve" |> apply(shout)
+    p := "review the diff — レビュー"
+    reply: str = p |> critic ?? ""
+    chat := claude.session(critic)
+    _ = "go on — 続けて" |> chat
+    chained: str = " x " |> str.trim |> shout
+    xs := [ 3, 1 ]
+    ys := [ 2 ]
+    joined: list[int] = xs + ys |> sort
+    n: int = "42" |> int.from_str ?? 0
+    empty: bool = xs |> len == 0
+    missing: bool = !(xs |> contains(5))
+    out := (sh("df -k .") ?? fail("no df")).stdout
+    lines := str.lines(out)
+    match lines[1] |> str.trim |> int.from_str {
+      .ok(kib) => $ echo free #{kib} KiB
+      .err(_) => fail("df printed no figure: #{out}")
+    }
+    $ echo #{named} #{plain} #{loud} #{trimmed} #{whole} #{stepped} #{reply} #{chained} #{len(joined)} #{n} #{empty} #{missing}
+  }
+}

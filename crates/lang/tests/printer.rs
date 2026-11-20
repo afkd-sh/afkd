@@ -1369,6 +1369,110 @@ fn named_args_stay_unspaced() {
 }
 
 #[test]
+fn a_pipe_gets_one_space_each_side_and_a_short_chain_one_line() {
+    // Empty parentheses after `|>` say nothing the tree keeps (§6.8), but after a name with
+    // types in brackets they make it a call.
+    let before = r#"go :: proc(text: str, xs: list[int]) {
+  n := xs|>len
+  m := xs  |>  sort()
+  k := xs |> slice(1,2)
+  rows := text|>json.decode[ list[str] ]()
+  parts := text |> str.trim
+    |> str.split("-") |> len
+  if !( xs|>contains(n) ) { fail(text |> str.trim) }
+}
+"#;
+    let after = r#"go :: proc(text: str, xs: list[int]) {
+  n := xs |> len
+  m := xs |> sort
+  k := xs |> slice(1, 2)
+  rows := text |> json.decode[list[str]]()
+  parts := text |> str.trim |> str.split("-") |> len
+  if !(xs |> contains(n)) { fail(text |> str.trim) }
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_long_chain_breaks_before_each_pipe_one_step_a_line() {
+    // Each step one level under the line the chain starts on, in a block and as a call's
+    // argument alike; the wide glyphs count two columns each.
+    let before = r#"go :: proc(text: str) {
+  if text != "" {
+    parts := text |> str.trim |> str.split("、日本語の区切り文字、") |> sort |> unique |> slice(0, 10) |> str.join("・")
+    fail(text |> str.trim |> str.split("、日本語の区切り文字、") |> sort |> unique |> slice(0, 10) |> str.join("・"))
+  }
+}
+"#;
+    let after = r#"go :: proc(text: str) {
+  if text != "" {
+    parts := text
+      |> str.trim
+      |> str.split("、日本語の区切り文字、")
+      |> sort
+      |> unique
+      |> slice(0, 10)
+      |> str.join("・")
+    fail(
+      text
+        |> str.trim
+        |> str.split("、日本語の区切り文字、")
+        |> sort
+        |> unique
+        |> slice(0, 10)
+        |> str.join("・"),
+    )
+  }
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_chain_keeps_the_comments_between_its_steps() {
+    let before = r#"go :: proc(text: str) {
+  n := text
+      // trimmed first — 先に
+  |> str.trim   // then split
+      |> str.split("-")
+  m := n
+}
+"#;
+    let after = r#"go :: proc(text: str) {
+  n := text
+    // trimmed first — 先に
+    |> str.trim // then split
+    |> str.split("-")
+  m := n
+}
+"#;
+    assert_format(before, after);
+    assert_eq!(tree(before), tree(after));
+}
+
+#[test]
+fn a_piped_call_keeps_its_pipe_where_fmt_would_rewrite_the_call() {
+    // A piped `sh` stays a call, not a `$` line, and a returned map piped on keeps its
+    // `return`, whose value alone would start a block.
+    let src = r#"go :: proc() {
+  "make" |> sh
+  r := "make test" |> sh
+}
+
+ks :: proc() -> list[str] {
+  return { a: 1 } |> keys
+}
+"#;
+    assert_format_keeps_values(src, src);
+    // A returned pipe that reads back alone loses its `return`, as any value does.
+    assert_format(
+        "n :: proc(xs: list[int]) -> int {\n  return xs |> len\n}\n",
+        "n :: proc(xs: list[int]) -> int {\n  xs |> len\n}\n",
+    );
+}
+
+#[test]
 fn fmt_keeps_a_named_argument_of_its_own_name_whole() {
     // A call has no short form (§6.6): `x=x` is kept as written, as every other named argument
     // is, and only the spaces around its `=` go.

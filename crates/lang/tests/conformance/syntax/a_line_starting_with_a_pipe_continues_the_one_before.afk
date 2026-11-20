@@ -1,0 +1,20 @@
+// case: check
+// spec: 2.3, 6.8
+// A line whose first token is `|>` continues the line before, past blank and comment lines,
+// so a chain broken before each `|>` is one expression, as `afkd fmt` writes a long one.
+import "afkd"; import "svc:manual"; import "std:str"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    text := "  12, 7, 日本 ✓  "
+    parts: list[str] = text
+      |> str.trim
+      // then split on the commas — 区切り
+      |> str.split(",")
+
+      |> sort
+    n: int = parts
+      |> len
+    $ echo #{n} #{str.join(parts, "|")}
+  }
+}

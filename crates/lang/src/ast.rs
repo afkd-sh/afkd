@@ -1218,6 +1218,12 @@ impl Expr {
         }
     }
 
+    /// Whether it is a call whose first argument a `|>` hands in (lang-v2 §6.8).
+    #[must_use]
+    pub fn is_piped_call(&self) -> bool {
+        matches!(&self.kind, ExprKind::Call { args, .. } if piped_args(args) == 1)
+    }
+
     /// The expressions directly inside it, in source order. For an `if`, `match` or
     /// `with` value, its conditions, value or scope only, never the statements of its
     /// blocks, which [`Stmt::exprs`] reaches.
@@ -1235,9 +1241,16 @@ impl Expr {
                 base: lhs,
                 index: rhs,
             } => vec![lhs, rhs],
-            ExprKind::Call { callee, args } => std::iter::once(&**callee)
-                .chain(args.iter().map(|arg| &arg.value))
-                .collect(),
+            ExprKind::Call { callee, args } => {
+                // A piped first argument is written before the callee.
+                let (piped, rest) = args.split_at(piped_args(args));
+                piped
+                    .iter()
+                    .map(|arg| &arg.value)
+                    .chain(std::iter::once(&**callee))
+                    .chain(rest.iter().map(|arg| &arg.value))
+                    .collect()
+            }
             ExprKind::Str(lit) => lit.interps().collect(),
             ExprKind::Shell(line) => line.exprs().collect(),
             ExprKind::If(stmt) => stmt.conds(),
@@ -1273,9 +1286,16 @@ impl Expr {
                 base: lhs,
                 index: rhs,
             } => vec![lhs, rhs],
-            ExprKind::Call { callee, args } => std::iter::once(&mut **callee)
-                .chain(args.iter_mut().map(|arg| &mut arg.value))
-                .collect(),
+            ExprKind::Call { callee, args } => {
+                let at = piped_args(args);
+                let (piped, rest) = args.split_at_mut(at);
+                piped
+                    .iter_mut()
+                    .map(|arg| &mut arg.value)
+                    .chain(std::iter::once(&mut **callee))
+                    .chain(rest.iter_mut().map(|arg| &mut arg.value))
+                    .collect()
+            }
             ExprKind::Str(lit) => lit.interps_mut().collect(),
             ExprKind::Shell(line) => line.exprs_mut().collect(),
             ExprKind::If(stmt) => stmt.conds_mut(),
@@ -1552,6 +1572,14 @@ pub struct Arg {
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
+    /// The `|>` that hands this value in as the call's first argument (lang-v2 §6.8), whose
+    /// value is written before the callee: `x |> f(a)` is `f(x, a)`.
+    pub pipe: Option<Span>,
+}
+
+/// How many of a call's `args` are written before its callee: its first when piped.
+fn piped_args(args: &[Arg]) -> usize {
+    usize::from(args.first().is_some_and(|arg| arg.pipe.is_some()))
 }
 
 /// `key: value` in a map literal.

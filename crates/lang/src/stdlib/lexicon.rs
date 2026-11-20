@@ -22,6 +22,11 @@ how each function behaves in full.
 A function whose row says `yes` under At load also runs at load: in a constant, a setting or a \
 parameter's default, and in a proc one of them calls ([§5.2](reference.md#52-constants)), \
 computing what it computes in a run.
+
+Each function takes the value it works on as its first argument, so `x |> f(a)` is the call \
+`f(x, a)` and a chain of calls reads in the order it runs: \
+`lines[1] |> str.trim |> int.from_str` trims the line, then parses it \
+([§3.8](reference.md#38-pipes)).
 ";
 
 /// The lexicon of the standard library as one markdown page, for a load that knows the agent
@@ -335,6 +340,20 @@ mod tests {
             "{page}"
         );
         assert!(page.starts_with("# Standard library\n\n"), "{page}");
+    }
+
+    #[test]
+    fn the_intro_shows_a_chain_of_calls_piped() {
+        let page = std_lexicon(crate::agent::fixture()).unwrap();
+        let intro = &page[..page.find("\n## ").expect("a first section")];
+        assert!(
+            intro.contains(
+                "so `x |> f(a)` is the call `f(x, a)` and a chain of calls reads in the order it \
+                 runs: `lines[1] |> str.trim |> int.from_str` trims the line, then parses it \
+                 ([§3.8](reference.md#38-pipes))."
+            ),
+            "{intro}"
+        );
     }
 
     #[test]

@@ -1,0 +1,18 @@
+// case: fail
+// spec: 6.8
+// The right side of `|>` is a name or a call: a literal, an operation, an index or a name in
+// parentheses is none. Each is one error at the right side, and the pipe stands as one error,
+// so nothing more is reported of it.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    x := "日本 ✓"
+    xs := [ "a", "ü" ]
+    a := 1 |> 2 // error: right side of |> is not a call // hint: write a name or a call after `|>`: `x |> f` or `x |> f(a)`
+    b := x |> len + 1 // error: right side of |> is not a call // hint: write a name or a call after `|>`
+    c := x |> xs[0] // error: right side of |> is not a call // hint: write a name or a call after `|>`
+    d := x |> (len) // error: right side of |> is not a call // hint: write a name or a call after `|>`
+    $ echo #{a} #{b} #{c} #{d}
+  }
+}

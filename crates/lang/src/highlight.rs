@@ -211,6 +211,7 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
         | TokenKind::Star
         | TokenKind::Slash
         | TokenKind::Pipe
+        | TokenKind::PipeGt
         | TokenKind::LArrow
         | TokenKind::Newline
         | TokenKind::Invalid

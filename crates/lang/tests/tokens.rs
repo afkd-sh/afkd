@@ -21,7 +21,7 @@ LIMIT :: 1_000
 poll :: 500ms~4h
 gate :: proc(phase: str, ~build: str = "b", tries := 3) -> Verdict? {
   x := tries * 2 / 1 + 1 - 1_000.25
-  x += 1; x -= 1 | 1 => 1
+  x += 1; x -= 1 | 1 => 1 |> f
   for i in 0..<3 {
     if !(x == i) && x != 1 || x < 2 || x <= 3 || x > 4 || x >= 5 {
       break
@@ -109,7 +109,9 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 10:20 Int(1) "1"
 10:22 FatArrow "=>"
 10:25 Int(1) "1"
-10:26 Newline "\n"
+10:27 PipeGt "|>"
+10:30 Ident(f) "f"
+10:31 Newline "\n"
 11:3 Kw(for) "for"
 11:7 Ident(i) "i"
 11:9 Kw(in) "in"
@@ -300,6 +302,7 @@ fn name(kind: &TokenKind) -> &'static str {
         TokenKind::Star => "Star",
         TokenKind::Slash => "Slash",
         TokenKind::Pipe => "Pipe",
+        TokenKind::PipeGt => "PipeGt",
         TokenKind::Newline => "Newline",
         TokenKind::Invalid => "Invalid",
         TokenKind::Eof => "Eof",
@@ -307,7 +310,7 @@ fn name(kind: &TokenKind) -> &'static str {
 }
 
 /// Every name `name` can return, in its order.
-const ALL_NAMES: [&str; 48] = [
+const ALL_NAMES: [&str; 49] = [
     "Ident",
     "Kw",
     "Int",
@@ -353,6 +356,7 @@ const ALL_NAMES: [&str; 48] = [
     "Star",
     "Slash",
     "Pipe",
+    "PipeGt",
     "Newline",
     "Invalid",
     "Eof",
@@ -669,6 +673,33 @@ fn blank_and_comment_lines_collapse_into_one_newline_and_none_leads() {
         support::kinds("a\r\nb\r\n"),
         [id("a"), Newline, id("b"), Newline, Eof]
     );
+}
+
+#[test]
+fn a_line_starting_with_a_pipe_continues_the_line_before() {
+    // The comment and blank lines between push no token, so `|>` takes back the one
+    // `Newline` after `a`. Inside `( )` there was none to take, and a lone `|` takes none.
+    let src = "x := a\n// step\n\n  |> f\n(b\n|> g)\nc\n| d\n";
+    let expected = r#"1:1 Ident(x) "x"
+1:3 ColonEq ":="
+1:6 Ident(a) "a"
+4:3 PipeGt "|>"
+4:6 Ident(f) "f"
+4:7 Newline "\n"
+5:1 LParen "("
+5:2 Ident(b) "b"
+6:1 PipeGt "|>"
+6:4 Ident(g) "g"
+6:5 RParen ")"
+6:6 Newline "\n"
+7:1 Ident(c) "c"
+7:2 Newline "\n"
+8:1 Pipe "|"
+8:3 Ident(d) "d"
+8:4 Newline "\n"
+9:1 Eof ""
+"#;
+    assert_eq!(support::dump(src), expected);
 }
 
 #[test]

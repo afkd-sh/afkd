@@ -386,6 +386,10 @@ fn call_arg(arg: &mut Arg) {
         ident(name);
     }
     clear(&mut arg.span);
+    // Still `Some`, so a print that wrote a piped call out changes the shape.
+    if let Some(pipe) = &mut arg.pipe {
+        clear(pipe);
+    }
     arg.trivia = Trivia::NONE;
     expr(&mut arg.value);
 }

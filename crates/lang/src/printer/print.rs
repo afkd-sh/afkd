@@ -1266,6 +1266,7 @@ impl<'s> Printer<'s> {
                 let index = self.deeper(|p| p.expr(index));
                 Doc::Concat(vec![base, tight("[", index, "]")])
             }
+            ExprKind::Call { .. } if expr.is_piped_call() => self.pipe_chain(expr),
             ExprKind::Call { callee, args } => {
                 let args = self.deeper(|p| args.iter().map(|a| p.arg(a)).collect());
                 Doc::Concat(vec![
@@ -1282,6 +1283,63 @@ impl<'s> Printer<'s> {
             ExprKind::Match(stmt) => self.match_stmt(stmt),
             ExprKind::With(with) => self.with(&with.scope, &with.body),
         }
+    }
+
+    /// A call whose first argument a `|>` hands in (§6.8), with the piped calls that
+    /// argument holds: the value the chain starts from, then each call after `|> `, its
+    /// other arguments in parentheses when it has any or its callee is no name path. On
+    /// one line when it fits, else broken before every `|>`, each step on a line of its own
+    /// one level in. The comments on a piped argument, and on the step's call it holds,
+    /// which no other node prints, lead the chain or trail the step they follow.
+    fn pipe_chain(&mut self, expr: &Expr) -> Doc {
+        // Each step's piped argument, callee and other arguments, the outermost first,
+        // down to the value the chain starts from.
+        let mut steps = Vec::new();
+        let mut head = expr;
+        while let ExprKind::Call { callee, args } = &head.kind {
+            match args.split_first() {
+                Some((piped, rest)) if piped.pipe.is_some() => {
+                    steps.push((piped, &**callee, rest));
+                    head = &piped.value;
+                }
+                _ => break,
+            }
+        }
+        steps.reverse();
+        let mut leading = Vec::new();
+        let mut trailing = Vec::with_capacity(steps.len());
+        for (i, (piped, _, _)) in steps.iter().enumerate() {
+            leading.extend_from_slice(piped.trivia.leading());
+            let mut after = piped.trivia.trailing().to_vec();
+            // The value the first step takes prints its own.
+            if i > 0 {
+                let value = outside(&piped.value);
+                leading.extend_from_slice(value.leading());
+                after.extend_from_slice(value.trailing());
+            }
+            after.sort_by_key(|comment| comment.span.start);
+            trailing.push(after);
+        }
+        leading.sort_by_key(|comment| comment.span.start);
+        let head = self.expr(head);
+        let steps = self.deeper(|p| {
+            let mut docs = Vec::new();
+            for ((_, callee, rest), after) in steps.iter().zip(&trailing) {
+                docs.extend(p.trailing(after));
+                docs.extend([Doc::Line, Doc::text("|> "), p.expr(callee)]);
+                // Only a name path is called with no parentheses: `|> json.decode[T]()`
+                // keeps them.
+                if !rest.is_empty() || !crate::parser::name_path(callee) {
+                    let args = p.deeper(|p| rest.iter().map(|arg| p.arg(arg)).collect());
+                    docs.push(comma_group("(", ")", "()", args, false));
+                }
+            }
+            docs
+        });
+        let chain = Doc::Concat(vec![head, Doc::indent(Doc::Concat(steps))]);
+        let mut docs = self.leading(&leading);
+        docs.push(Doc::group(chain));
+        Doc::Concat(docs)
     }
 
     /// What `build` makes one indent deeper: the items of a group that breaks, each on a

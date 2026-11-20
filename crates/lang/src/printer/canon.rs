@@ -659,7 +659,8 @@ fn dollar(stmt: &mut Stmt) {
 }
 
 /// The `$` command an `sh("…")` call runs as written: one positional plain `"…"`
-/// argument, no comment anywhere in the call, and text a `$` line spells the same.
+/// argument, not piped in, no comment anywhere in the call, and text a `$` line spells
+/// the same.
 fn command(expr: &Expr) -> Option<StrLit> {
     let ExprKind::Call { callee, args } = &expr.kind else {
         return None;
@@ -667,6 +668,9 @@ fn command(expr: &Expr) -> Option<StrLit> {
     let [arg] = args.as_slice() else {
         return None;
     };
+    if arg.pipe.is_some() {
+        return None;
+    }
     let ExprKind::Str(lit) = &arg.value.kind else {
         return None;
     };
@@ -700,7 +704,8 @@ fn fits_a_dollar_line(text: &str) -> bool {
 /// same value written alone as the statement: not a `$` command, which as a statement
 /// fails the run (§7.11), not one with a comment of its own, and not one whose first
 /// word starts another statement: a map's `{` a block, an `if`, `match` or `with` that
-/// is only its left side that statement, and a name `match` a match.
+/// is only its left side that statement, and a name `match` a match. A piped call's first
+/// word is its piped value's.
 fn reads_back_alone(value: &Expr) -> bool {
     if !value.trivia.is_empty() || matches!(value.kind, ExprKind::Shell(_)) {
         return false;
@@ -714,6 +719,7 @@ fn reads_back_alone(value: &Expr) -> bool {
     let mut first = value;
     loop {
         first = match &first.kind {
+            ExprKind::Call { args, .. } if first.is_piped_call() => &args[0].value,
             ExprKind::Binary { lhs: inner, .. }
             | ExprKind::Field { base: inner, .. }
             | ExprKind::Index { base: inner, .. }

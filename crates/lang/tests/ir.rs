@@ -935,6 +935,61 @@ fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
     );
 }
 
+#[test]
+fn a_pipe_builds_the_code_of_the_call_written_out() {
+    // A pipe is the call written out (§6.8), so a tree that pipes builds every proc's code
+    // as the tree that writes the calls out does, each form on the same line in both.
+    const TREE: &str = r##"import "ai:claude"; import "std:int"; import "std:str"
+
+critic :: agent(claude) { model "opus" }
+
+label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
+  "#{name}#{sep}#{n}"
+}
+
+go :: proc(x: str, lines: list[str]) -> str {
+  a := FORM0
+  b := FORM1
+  c := FORM2 ?? ""
+  n := match FORM3 {
+    .ok(kib) => kib
+    .err(_) => 0
+  }
+  "#{a} #{b} #{c} #{n}"
+}
+"##;
+    let procs = |forms: [&str; 4]| {
+        let mut src = TREE.to_owned();
+        for (i, form) in forms.iter().enumerate() {
+            src = src.replace(&format!("FORM{i}"), form);
+        }
+        let program = ir_of(&src, &[]);
+        assert_eq!(program.procs.len(), 2, "{:?}", program.procs);
+        program
+            .procs
+            .into_iter()
+            .map(|mut proc| {
+                proc.code.strip_lines();
+                (proc.origin.identity, proc.code)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        procs([
+            "x |> str.trim",
+            "x |> label(3, sep=\" — 日本\")",
+            "x |> critic",
+            "lines[1] |> str.trim |> int.from_str",
+        ]),
+        procs([
+            "str.trim(x)",
+            "label(x, 3, sep=\" — 日本\")",
+            "critic(x)",
+            "int.from_str(str.trim(lines[1]))",
+        ])
+    );
+}
+
 /// A field of a reply shape with no description.
 fn shape_field(name: &str, shape: Shape) -> ShapeField {
     ShapeField {

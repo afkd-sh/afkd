@@ -124,6 +124,8 @@ pub enum TokenKind {
     Slash,
     /// `|`, read only to report a set of strings written as a type.
     Pipe,
+    /// `|>`, which hands its left side to the call on its right (§6.8).
+    PipeGt,
     /// A significant line end (§2.3).
     Newline,
     /// Stands in for a malformed literal or stray character already diagnosed.
@@ -511,7 +513,8 @@ impl<'a> Lexer<'a> {
     }
 
     /// A line end, significant unless inside `(` or `[` (§2.3), and never leading the
-    /// file or following another `Newline`.
+    /// file or following another `Newline`. A `|>` that starts the next line takes it back
+    /// in [`Lexer::punct`], so the line it starts continues this one.
     fn newline(&mut self, span: Span) {
         let significant = matches!(self.brackets.last(), None | Some(b'{'));
         let after_token = self
@@ -1256,6 +1259,19 @@ impl<'a> Lexer<'a> {
             (b'!', _) => (TokenKind::Bang, 1),
             (b'&', Some(b'&')) => (TokenKind::AndAnd, 2),
             (b'|', Some(b'|')) => (TokenKind::OrOr, 2),
+            (b'|', Some(b'>')) => {
+                // A line starting with `|>` continues the line before (§2.3); the comment
+                // and blank lines between pushed no token.
+                if self.line_start
+                    && self
+                        .tokens
+                        .last()
+                        .is_some_and(|t| t.kind == TokenKind::Newline)
+                {
+                    self.tokens.pop();
+                }
+                (TokenKind::PipeGt, 2)
+            }
             (b'|', _) => (TokenKind::Pipe, 1),
             (b'=', Some(b'=')) => (TokenKind::EqEq, 2),
             (b'=', Some(b'>')) => (TokenKind::FatArrow, 2),

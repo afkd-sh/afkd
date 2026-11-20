@@ -247,6 +247,17 @@ fn nil_paints_as_a_literal_as_a_results_value_type_too() {
 }
 
 #[test]
+fn a_pipe_paints_as_the_plain_operators_do() {
+    // `|>` takes the ink `+`, `==` and `&&` take, over a chain broken before each step.
+    let src = "go :: proc(xs: list[str]) {\n  n := xs |> len + 1\n    |> str.from_int // 日本 ✓\n  ok := n == \"2\" && xs |> contains(\"名\")\n}\n";
+    let plus = role_of(src, "+", 0);
+    for (needle, nth) in [("|>", 0), ("|>", 1), ("|>", 2), ("==", 0), ("&&", 0)] {
+        assert_eq!(role_of(src, needle, nth), plus, "{needle:?} #{nth}");
+    }
+    assert_tiles(src);
+}
+
+#[test]
 fn only_binding_and_the_shell_mark_are_the_operator() {
     // The two marks where a value moves take the operator role; every other operator
     // stays structure, on one line each so a multi-token mark cannot hide in a neighbour.

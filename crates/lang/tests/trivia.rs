@@ -353,6 +353,44 @@ fn a_comment_inside_an_expression_trails_its_innermost_node() {
 }
 
 #[test]
+fn a_comment_between_the_steps_of_a_pipe_trails_the_step_before() {
+    // A `|>` starting its line closes the step before it, so an own-line comment before
+    // it trails that step's piped value, as one after the step on its line does.
+    let src = "\
+p :: proc() {
+  n := lines[1]
+    // trimmed first — 先に
+    |> str.trim // then parsed
+    |> int.from_str
+}
+";
+    assert_attached(
+        src,
+        r#"trailing "lines[1]" <- "// trimmed first — 先に" blank=0
+trailing "lines[1]" <- "// then parsed" blank=0
+"#,
+    );
+    let parsed = parse(src, support::agents());
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    let StmtKind::Let { value, .. } = &proc.body.stmts[0].kind else {
+        panic!("a `:=`");
+    };
+    let ExprKind::Call { args, .. } = &value.kind else {
+        panic!("a call");
+    };
+    assert_eq!(args[0].trivia.trailing()[0].text, "// then parsed");
+    let ExprKind::Call { args, .. } = &args[0].value.kind else {
+        panic!("a call");
+    };
+    assert_eq!(args[0].trivia.trailing()[0].text, "// trimmed first — 先に");
+}
+
+#[test]
 fn block_comments() {
     let src = "\
 X :: a /* mid-line */ + b

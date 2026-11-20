@@ -320,8 +320,16 @@ impl<'t> Tree<'t> {
                 self.block(&mut with.body);
             }
             ExprKind::Call { callee, args } => {
+                // A piped first argument is written before the callee, so pre-order
+                // visits it first.
+                let piped = args.first().is_some_and(|arg| arg.pipe.is_some());
+                let (before, after) = args.split_at_mut(usize::from(piped));
+                for arg in before {
+                    self.node(arg.span, &mut arg.trivia);
+                    self.expr(&mut arg.value);
+                }
                 self.expr(callee);
-                for arg in args {
+                for arg in after {
                     self.node(arg.span, &mut arg.trivia);
                     self.expr(&mut arg.value);
                 }
@@ -495,10 +503,11 @@ impl Places<'_, '_> {
             }
             _ => {}
         }
-        // Before any other closer: the last item, a `,` after it skipped.
+        // Before any other closer: the last item, a `,` after it skipped. A `|>` that
+        // starts its line closes the step before it, so the piped value it ends holds it.
         if matches!(
             next.kind,
-            TokenKind::RBracket | TokenKind::RParen | TokenKind::RBrace
+            TokenKind::RBracket | TokenKind::RParen | TokenKind::RBrace | TokenKind::PipeGt
         ) {
             let last = prev.and_then(|prev| match self.tokens[prev].kind {
                 TokenKind::Comma => self.before(prev),

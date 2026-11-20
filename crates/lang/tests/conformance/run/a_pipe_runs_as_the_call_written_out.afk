@@ -1,0 +1,36 @@
+// case: run
+// spec: 6.8
+// A pipe runs as the call written out: each line prints a piped form, then the same call
+// written out, and the two halves read alike. Named arguments follow the piped one, the
+// trim-then-parse chain is a `match` subject, `+` joins before `|>` sorts, `??` falls back on
+// the parse, `==` compares the length, and `!` negates a pipe in parentheses.
+import "afkd"; import "svc:manual"; import "std:int"; import "std:str"
+
+label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
+  "#{name}#{sep}#{n}"
+}
+
+tidy :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{"日本" |> label(3, sep=" — ")} / #{label("日本", 3, sep=" — ")}
+    $ echo #{"ü" |> label(1)} / #{label("ü", 1)}
+    $ echo #{" ✓ x " |> str.trim} / #{str.trim(" ✓ x ")}
+    lines := [ "Filesystem 1K-blocks", "  2048 \t" ]
+    piped := match lines[1] |> str.trim |> int.from_str {
+      .ok(kib) => kib
+      .err(_) => -1
+    }
+    written := match int.from_str(str.trim(lines[1])) {
+      .ok(kib) => kib
+      .err(_) => -1
+    }
+    $ echo #{piped} / #{written}
+    $ echo #{"7" |> int.from_str ?? 0} #{"x — 日本" |> int.from_str ?? 0} / #{int.from_str("7") ?? 0} #{int.from_str("x — 日本") ?? 0}
+    names := [ "b", "ü" ]
+    more := [ "a" ]
+    $ echo #{str.join(names + more |> sort, ",")} / #{str.join(sort(names + more), ",")}
+    empty: list[str] = [ ]
+    $ echo #{names |> len == 0} #{empty |> len == 0} / #{len(names) == 0} #{len(empty) == 0}
+    $ echo #{!(names |> contains("ü"))} #{!(names |> contains("x"))} / #{!contains(names, "ü")} #{!contains(names, "x")}
+  }
+}

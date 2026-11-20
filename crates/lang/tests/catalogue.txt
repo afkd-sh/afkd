@@ -262,6 +262,11 @@ daemon.afk:5:21: error: unexpected `<-`
   reply := reviewer <- "review the diff — 差分"
                     ^^
   hint: an agent is called with its prompt: reviewer("review the diff — 差分")
+== parser/pipe_into_no_call ==
+daemon.afk:1:11: error: right side of |> is not a call
+X :: 1 |> 2
+          ^
+  hint: write a name or a call after `|>`: `x |> f` or `x |> f(a)`
 == parser/expected ==
 daemon.afk:1:9: error: expected an expression, found a line break
 X :: 1 +

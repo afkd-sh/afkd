@@ -37,7 +37,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 
 1. [Lexical structure](#1-lexical-structure): [source files](#11-source-files), [comments](#12-comments), [statements and separators](#13-statements-and-separators), [identifiers](#14-identifiers), [naming conventions](#15-naming-conventions), [reserved words](#16-reserved-words), [literals](#17-literals), [strings](#18-strings)
 2. [Types](#2-types): [the types](#21-the-types), [primitive types](#22-primitive-types), [lists and maps](#23-lists-and-maps), [enums](#24-enums), [structs](#25-structs), [optional types and nil](#26-optional-types-and-nil), [proc types](#27-proc-types), [runtime and agent types](#28-runtime-and-agent-types), [error types](#29-error-types), [plugin handle types](#210-plugin-handle-types), [inference and annotation](#211-inference-and-annotation), [value semantics](#212-value-semantics), [results](#213-results), [aliases](#214-aliases)
-3. [Expressions](#3-expressions): [precedence](#31-precedence), [arithmetic and joining](#32-arithmetic-and-joining), [comparison](#33-comparison), [conditions and logical operators](#34-conditions-and-logical-operators), [fallback](#35-fallback), [field access and indexing](#36-field-access-and-indexing), [calls](#37-calls)
+3. [Expressions](#3-expressions): [precedence](#31-precedence), [arithmetic and joining](#32-arithmetic-and-joining), [comparison](#33-comparison), [conditions and logical operators](#34-conditions-and-logical-operators), [fallback](#35-fallback), [field access and indexing](#36-field-access-and-indexing), [calls](#37-calls), [pipes](#38-pipes)
 4. [Statements](#4-statements): [blocks](#41-blocks), [expression statements](#42-expression-statements), [locals](#43-locals), [assignment](#44-assignment), [`if`](#45-if), [`for`](#46-for), [`break` and `continue`](#47-break-and-continue), [`return`](#48-return), [`fail`](#49-fail), [shell lines](#410-shell-lines), [`parallel`](#411-parallel), [`with`](#412-with), [failure rules](#413-failure-rules), [`match`](#414-match)
 
 **Part 2: declarations and definitions**
@@ -168,6 +168,7 @@ run_check :: proc(name: str, dir := ".") -> bool {
 - Two statements, two settings or two declarations on one line are separated by `;`.
 - Inside `( )`, `[ ]` and a map literal's `{ }`, line breaks are not significant. An expression that has to span lines is wrapped in parentheses.
 - A setting whose list value ends in `,` continues on the next line. Blank lines and comment lines in between are skipped, and the next item either ends the value or carries it on with another `,`.
+- A line whose first token is `|>` continues the line before, past blank and comment lines, so a chain of calls broken before each `|>` is one expression (§3.8).
 - `\` continues a line only on a `$` line, where it belongs to the shell (§4.10).
 
 `jail :: sandbox { network []; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
@@ -1337,17 +1338,19 @@ From tightest to loosest:
 | 2 | unary `-`, unary `!` | `-` on an `int`, `float` or `duration`; `!` on a `bool` |
 | 3 | `*` `/` | two `int`s, or two `float`s |
 | 4 | `+` `-` | §3.2 |
-| 5 | `??` | a `T?` on the left (§3.5) |
-| 6 | `==` `!=` `<` `<=` `>` `>=` | §3.3; never chained |
-| 7 | `&&` | `bool`s, short-circuit |
-| 8 | `\|\|` | `bool`s, short-circuit |
+| 5 | `\|>` | any value on the left, a name or a call on the right (§3.8) |
+| 6 | `??` | a `T?` on the left (§3.5) |
+| 7 | `==` `!=` `<` `<=` `>` `>=` | §3.3; never chained |
+| 8 | `&&` | `bool`s, short-circuit |
+| 9 | `\|\|` | `bool`s, short-circuit |
 
 ```text
 expr       = or_expr
 or_expr    = and_expr { '||' and_expr }
 and_expr   = comparison { '&&' comparison }
 comparison = coalesce [ ( '==' | '!=' | '<' | '<=' | '>' | '>=' ) coalesce ]
-coalesce   = sum { '??' sum }
+coalesce   = pipe { '??' pipe }
+pipe       = sum { '|>' sum }   (§3.8)
 sum        = product { ( '+' | '-' ) product }
 product    = unary { ( '*' | '/' ) unary }
 unary      = ( '-' | '!' ) unary | postfix
@@ -1359,6 +1362,7 @@ primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_st
 - `!` binds tighter than comparison: `!a == b` is `(!a) == b`. Write `!(a == b)`, or `a != b`. `!` applies to a whole call, so `!contains(xs, x)` needs no parentheses.
 - Comparisons do not chain: `a < b < c` is an error.
 - `+` binds tighter than `??`, and `??` tighter than comparison: `n ?? 0 + 1` is `n ?? (0 + 1)`, and `n ?? 0 > 3` is `(n ?? 0) > 3`.
+- `|>` sits between `+ -` and `??`: `a |> f |> g` is `g(f(a))`, `xs + ys |> sort` sorts the joined list, `s |> int.from_str ?? 0` falls back on the parse, and `xs |> len == 0` compares the length. `!` binds tighter, so a negated pipe is written `!(xs |> contains(x))`.
 - `&&` and `||` inside the text of a `$` line or an `sh("…")` string are the shell's.
 - An `if … else`, a `match` and a `with` where a value stands are values: the value of the block that runs (§4.5, §4.14, §4.12). `x := if ok { 1 } else { 0 }` is the local `x` the chosen branch gives.
 
@@ -1600,6 +1604,34 @@ nightly :: proc() {
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
 - `std namespace fs has no member "read"`, for `fs.read`. Hint: `write fs.read_file`.
 - `` missing `,` between arguments ``. Hint: ``separate arguments with `,` ``. And `` trailing `,` in a one-line argument list `` and `` missing trailing `,` in a multi-line argument list ``, as for lists.
+
+### 3.8 Pipes
+
+```text
+pipe = sum { '|>' sum }
+```
+
+- `x |> f` is the call `f(x)`, and `x |> f(a, b=c)` is the call `f(x, a, b=c)`: the left side goes in as the first positional argument, in front of any the call writes. The std packages take the value a call works on first, `str.trim(s)`, `int.from_str(s)`, `str.split(s, "-")`, `fs.stat(p)`, so a chain of calls reads in the order it runs.
+- The right side is a name of anything callable, as a call's callee is (§3.7): a proc, a package's or a std package's function (`str.trim`), a prelude conversion (`int`), a local or parameter of a proc type, an agent or a session, so `p |> critic` is `critic(p)`. Or it is a call of one, whose arguments follow the piped one. Empty parentheses add nothing, `x |> f()` is `x |> f`, and a call with a type in brackets keeps them: `text |> json.decode[Row]()`.
+- Everything after that is the call written out: how its arguments bind, defaults, named-only parameters, types, the value it gives, and every error, which names the callee as §3.7's do. An error about one argument is at that argument; one about the call as a whole spans the pipe from its left side.
+- `afkd fmt` writes one space on each side of `|>`. A chain too long for its line is broken before each `|>`, one step a line, each one indent in from the line the chain starts on; a line that starts with `|>` continues the line before (§1.3).
+
+<!-- validate: decl -->
+```afk
+free_kib :: proc() -> int {
+  out := (sh("df --output=avail -k .") ?? fail("df failed")).stdout
+  lines := str.lines(out)
+  match lines[1] |> str.trim |> int.from_str {
+    .ok(kib) => kib
+    .err(_) => fail("df printed no figure: #{out}")
+  }
+}
+```
+
+**Errors**
+
+- `right side of |> is not a call`, at a right side that is no name and no call, such as a literal, `a + b`, `xs[0]` or `(f)`. Hint: ``write a name or a call after `|>`: `x |> f` or `x |> f(a)` ``.
+- Every error of the call written out (§3.7): `expected str, found int` for a piped value of the wrong type, `missing argument sep of str.split` for `"a,b" |> str.split`.
 
 ## 4. Statements
 
@@ -3438,6 +3470,7 @@ call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 - **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, model="opus", effort=.high, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
 - **Known when it runs.** A setting's value may be any expression of its type, a parameter or a local included. One §7.2 refuses is an error where load knows it, as a `timeout` of `0s` written in, and fails the run when the call runs otherwise, as a local agent's does (§7.1).
 - The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`c.critic(prompt)`), or a session (§7.5).
+- `prompt |> critic` is `critic(prompt)` (§3.8), and gives what that call gives.
 - A prompt over several lines is a backtick string inside the parentheses (§1.8). Its closing fence stands alone on its line, so the `)` follows on the next, at the statement's indent, and `afkd fmt` prints it so.
 - **A call never fails the run by itself** (§4.13). A failed or timed-out agent is an `.err`: read it with `match critic(prompt) { .ok(v) => …; .err(e) => fail(e.message) }`, take the reply with a fallback, `critic(prompt) ?? ""`, or drop it on purpose with `_ =`. A call alone as a statement is a warning (§4.2).
 - A prompt read from a file is the text `fs.read_file(path)`'s result holds, read with `match` or `??` (§4.13).

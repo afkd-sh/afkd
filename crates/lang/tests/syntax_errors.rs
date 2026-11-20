@@ -38,6 +38,21 @@ fn a_chained_comparison_still_folds_left() {
 }
 
 #[test]
+fn a_pipe_into_no_call_is_one_error_the_expression_folds_on() {
+    // The pipe stands as one error, the `??` after it still folds onto it, and the
+    // declaration after it is read.
+    let src = "X :: a |> 2 ?? b\nOK :: 3\n";
+    assert_eq!(support::tree(src), "X :: (<error> ?? b)\nOK :: 3\n");
+    assert_eq!(decl_names(src), ["X", "OK"]);
+    assert_eq!(
+        support::parse_diagnostics(src).matches("error:").count(),
+        1,
+        "{}",
+        support::parse_diagnostics(src)
+    );
+}
+
+#[test]
 fn recovery_carries_on_past_three_errors_in_three_declarations() {
     // The clean declaration after them is there.
     let src = "X :: [ 1 2 ]\nY :: 1 2\nZ :: a < b < c\nOK :: 3\n";

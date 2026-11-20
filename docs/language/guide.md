@@ -2256,6 +2256,25 @@ match git.is_merged("HEAD", into="origin/master") {
 - `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `int.from_str` and `bool.from_str` work the same way.
 - To go on after an error, assign a fallback in the `.err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
+**A chain of calls.** A call whose argument is another call reads inside out: `int.from_str(str.trim(line))` trims first and parses second, but is written the other way round. `|>` hands the value on its left to the call on its right as that call's first argument, and the std calls take the value they work on first, so a chain reads in the order it runs. Here the free space `df` prints is read off its second line:
+
+<!-- validate: steps -->
+```afk
+df_ran := $ df --output=avail -k .
+out := match df_ran {
+  .ok(p) => p.stdout
+  .err(e) => fail("df: #{e.message}")
+}
+lines := str.lines(out)
+match lines[1] |> str.trim |> int.from_str {
+  .ok(kib) => $ echo #{kib} KiB free
+  .err(_) => fail("df printed no figure: #{out}")
+}
+```
+
+- `lines[1] |> str.trim |> int.from_str` is the call `int.from_str(str.trim(lines[1]))`: it trims the line, then parses it, and the `match` reads the parse's result. `x |> f(a)` is `f(x, a)`, so a call after `|>` writes only the arguments after the first.
+- A chain too long for its line is broken before each `|>`, one step a line, and `afkd fmt` writes a long one so.
+
 **Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and `json.decode` reads it whole as a type the config declares for it, so a loop over the rows of an answer is written in afk:
 
 <!-- validate: steps -->
@@ -2289,7 +2308,7 @@ for row in rows {
 - The `.err` arm runs when the answer cannot be read as a `Page`: text that is not JSON, a row whose `id` is missing or not a string, as in `items[1].id is missing, not a string`, or a key the struct does not declare, as in `items[0].note is not a field of Row`. A field typed `str?` is `nil` where the answer leaves it out or writes `null`.
 - The type goes in brackets after `json.decode`, or comes from a typed local when the decode is the left side of its `??`: an answer that is a bare array of rows reads as `rows: list[Row] = json.decode(page.stdout) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `items[1].id`.
 
-Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
+Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [pipes](reference.md#38-pipes), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
 
 ### 10.4 When a value is missing
 

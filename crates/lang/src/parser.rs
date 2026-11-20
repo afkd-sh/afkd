@@ -2866,6 +2866,7 @@ impl<'s> Parser<'s> {
                     value: Expr::new(ExprKind::Str(lit), span),
                     span,
                     trivia: Trivia::NONE,
+                    pipe: None,
                 };
                 (vec![arg], hint)
             }
@@ -3676,13 +3677,13 @@ impl<'s> Parser<'s> {
         ))
     }
 
-    /// The binary levels from `min` up, by precedence climbing; each level folds
+    /// The infix levels from `min` up, by precedence climbing; each level folds
     /// left, and a second comparison in a row is reported.
     fn binary(&mut self, min: u8) -> PResult<Expr> {
         let mut lhs = self.unary()?;
         let mut folds = 0;
         let result = loop {
-            let Some((op, prec)) = binary_op(self.peek_kind()) else {
+            let Some((op, prec)) = infix_op(self.peek_kind()) else {
                 break Ok(lhs);
             };
             if prec < min {
@@ -3697,12 +3698,15 @@ impl<'s> Parser<'s> {
                 Ok(rhs) => rhs,
                 Err(bail) => break Err(bail),
             };
-            lhs = fold(lhs, op, op_span, rhs);
-            if prec != COMPARISON || !matches!(binary_op(self.peek_kind()), Some((_, COMPARISON))) {
+            lhs = match op {
+                Infix::Binary(op) => fold(lhs, op, op_span, rhs),
+                Infix::Pipe => self.pipe(lhs, op_span, rhs),
+            };
+            if prec != COMPARISON || !matches!(infix_op(self.peek_kind()), Some((_, COMPARISON))) {
                 continue;
             }
             // `a < b < c`: fold the rest of the chain, then report it once.
-            while let Some((op, COMPARISON)) = binary_op(self.peek_kind()) {
+            while let Some((Infix::Binary(op), COMPARISON)) = infix_op(self.peek_kind()) {
                 if let Err(bail) = self.enter() {
                     self.depth -= folds;
                     return Err(bail);
@@ -3725,6 +3729,45 @@ impl<'s> Parser<'s> {
         };
         self.depth -= folds;
         result
+    }
+
+    /// `value |> rhs`, its `|>` at `op_span` (§6.8): the call `rhs` with `value` in front of
+    /// the arguments it writes, or `rhs(value)` when `rhs` is a name path. Any other right
+    /// side is reported, and the whole stands as one error; so does one that failed to
+    /// parse, its own error already reported.
+    fn pipe(&mut self, value: Expr, op_span: Span, rhs: Expr) -> Expr {
+        let span = Span::new(value.span.start, rhs.span.end);
+        let piped = Arg {
+            name: None,
+            span: value.span,
+            value,
+            trivia: Trivia::NONE,
+            pipe: Some(op_span),
+        };
+        let kind = if name_path(&rhs) {
+            let mut callee = rhs;
+            Self::retired_result_word(&mut callee);
+            ExprKind::Call {
+                callee: Box::new(callee),
+                args: vec![piped],
+            }
+        } else {
+            match rhs.kind {
+                ExprKind::Call { callee, mut args } => {
+                    args.insert(0, piped);
+                    ExprKind::Call { callee, args }
+                }
+                ExprKind::Error => ExprKind::Error,
+                _ => {
+                    self.diags.push(
+                        Diagnostic::error(rhs.span, "right side of |> is not a call")
+                            .hint("write a name or a call after `|>`: `x |> f` or `x |> f(a)`"),
+                    );
+                    ExprKind::Error
+                }
+            }
+        };
+        Expr::new(kind, span)
     }
 
     /// `-x` and `!x`.
@@ -4316,6 +4359,7 @@ impl<'s> Parser<'s> {
             value,
             span: self.since(start),
             trivia: Trivia::NONE,
+            pipe: None,
         })
     }
 
@@ -4355,6 +4399,7 @@ impl<'s> Parser<'s> {
             value,
             span,
             trivia: Trivia::NONE,
+            pipe: None,
         })
     }
 
@@ -4625,26 +4670,50 @@ impl<'s> Parser<'s> {
 /// The comparison level, whose operators never chain.
 const COMPARISON: u8 = 3;
 
-/// A binary operator and its level, loosest first (§6.1): `||` 1, `&&` 2,
-/// comparisons 3, `??` 4, `+ -` 5, `* /` 6.
-fn binary_op(kind: &TokenKind) -> Option<(BinaryOp, u8)> {
+/// An operator between two operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Infix {
+    /// One that folds into an [`ExprKind::Binary`].
+    Binary(BinaryOp),
+    /// `|>`, which folds into the call on its right (§6.8).
+    Pipe,
+}
+
+/// An infix operator and its level, loosest first (§6.1): `||` 1, `&&` 2,
+/// comparisons 3, `??` 4, `|>` 5, `+ -` 6, `* /` 7.
+fn infix_op(kind: &TokenKind) -> Option<(Infix, u8)> {
+    let binary = |op, level| (Infix::Binary(op), level);
     Some(match kind {
-        TokenKind::OrOr => (BinaryOp::Or, 1),
-        TokenKind::AndAnd => (BinaryOp::And, 2),
-        TokenKind::EqEq => (BinaryOp::Eq, COMPARISON),
-        TokenKind::BangEq => (BinaryOp::Ne, COMPARISON),
-        TokenKind::Lt => (BinaryOp::Lt, COMPARISON),
-        TokenKind::Le => (BinaryOp::Le, COMPARISON),
-        TokenKind::Gt => (BinaryOp::Gt, COMPARISON),
-        TokenKind::Ge => (BinaryOp::Ge, COMPARISON),
-        TokenKind::Kw(Keyword::In) => (BinaryOp::In, COMPARISON),
-        TokenKind::QuestionQuestion => (BinaryOp::Coalesce, 4),
-        TokenKind::Plus => (BinaryOp::Add, 5),
-        TokenKind::Minus => (BinaryOp::Sub, 5),
-        TokenKind::Star => (BinaryOp::Mul, 6),
-        TokenKind::Slash => (BinaryOp::Div, 6),
+        TokenKind::OrOr => binary(BinaryOp::Or, 1),
+        TokenKind::AndAnd => binary(BinaryOp::And, 2),
+        TokenKind::EqEq => binary(BinaryOp::Eq, COMPARISON),
+        TokenKind::BangEq => binary(BinaryOp::Ne, COMPARISON),
+        TokenKind::Lt => binary(BinaryOp::Lt, COMPARISON),
+        TokenKind::Le => binary(BinaryOp::Le, COMPARISON),
+        TokenKind::Gt => binary(BinaryOp::Gt, COMPARISON),
+        TokenKind::Ge => binary(BinaryOp::Ge, COMPARISON),
+        TokenKind::Kw(Keyword::In) => binary(BinaryOp::In, COMPARISON),
+        TokenKind::QuestionQuestion => binary(BinaryOp::Coalesce, 4),
+        TokenKind::PipeGt => (Infix::Pipe, 5),
+        TokenKind::Plus => binary(BinaryOp::Add, 6),
+        TokenKind::Minus => binary(BinaryOp::Sub, 6),
+        TokenKind::Star => binary(BinaryOp::Mul, 7),
+        TokenKind::Slash => binary(BinaryOp::Div, 7),
         _ => return None,
     })
+}
+
+/// Whether `expr` is a name path, a name or `self` and then any `.name` members (`a`,
+/// `str.trim`, `self.x`): a right side of `|>` that is called with its left (§6.8).
+pub(crate) fn name_path(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Name(_) | ExprKind::SelfRef => true,
+        ExprKind::Field {
+            base,
+            member: Member::Name(_),
+        } => name_path(base),
+        _ => false,
+    }
 }
 
 /// The `Error` type standing in over `span` for a type that failed to parse.

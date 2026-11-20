@@ -268,6 +268,24 @@ fn stdin_formats_to_stdout() {
 }
 
 #[test]
+fn stdin_keeps_a_short_pipe_chain_on_one_line_and_breaks_a_long_one() {
+    // Written by hand, so the printer is not the judge of its own output: one space each side
+    // of `|>`, a short chain joined onto one line, and a long one broken before each `|>`, a
+    // step a line one level in, the wide glyphs counting two columns each.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let messy = "go :: proc(text: str) {\n  n := text|>str.trim\n    |>len\n  \
+                 parts := text |> str.trim |> str.split(\"、日本語の区切り文字、\") |> sort |> unique |> slice(0, 10) |> str.join(\"・\")\n}\n";
+    let canonical = "go :: proc(text: str) {\n  n := text |> str.trim |> len\n  \
+                     parts := text\n    |> str.trim\n    |> str.split(\"、日本語の区切り文字、\")\n    \
+                     |> sort\n    |> unique\n    |> slice(0, 10)\n    |> str.join(\"・\")\n}\n";
+    let (code, out, err) = afkd_stdin(root, &["-"], messy);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), canonical, ""));
+    let (code, out, err) = afkd_stdin(root, &["--check", "-"], canonical);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+}
+
+#[test]
 fn fmt_prints_a_block_agent_as_a_block() {
     // The real binary keeps a block agent a block: its reply type after `->`, one setting a
     // line lined up as any body's, and a bare list kept bare; `--check` takes its own output.

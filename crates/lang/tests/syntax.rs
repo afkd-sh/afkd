@@ -602,6 +602,14 @@ fn precedence_follows_the_table() {
     assert_expr("x in xs && !(y in ys)", "((x in xs) && (!((y in ys))))");
     assert_expr("env.get(\"X\") ?? \"d\"", "(env.get(\"X\") ?? \"d\")");
     assert_expr("(a + b) * c", "(((a + b)) * c)");
+    // `|>` sits between `+ -` and `??`, folds left, and hands its left side to the call on
+    // its right as that call's first argument (§6.8); `!` stays tighter.
+    assert_expr("a |> f |> g", "g(f(a))");
+    assert_expr("xs + ys |> sort", "sort((xs + ys))");
+    assert_expr("s |> int.from_str ?? 0", "(int.from_str(s) ?? 0)");
+    assert_expr("xs |> len == 0", "(len(xs) == 0)");
+    assert_expr("!(xs |> contains(x))", "(!(contains(xs, x)))");
+    assert_expr("!xs |> f", "f((!xs))");
     // Postfix binds tightest, in any run.
     assert_expr("develop.1", "develop.1");
     assert_expr(
@@ -613,6 +621,31 @@ fn precedence_follows_the_table() {
         "TRUST + [ \"/etc/resolv.conf\" ]",
         "(TRUST + [\"/etc/resolv.conf\"])",
     );
+}
+
+#[test]
+fn a_pipe_parses_to_the_call_written_out() {
+    // The left side goes in as the first positional argument, in front of any the call
+    // writes (§6.8), so the tree is the written-out call's. A line starting with `|>`
+    // continues the one before, past a comment line (§2.3).
+    for (piped, written) in [
+        ("x |> f", "f(x)"),
+        ("x |> f(a, b=c)", "f(x, a, b=c)"),
+        ("p |> critic", "critic(p)"),
+        (
+            "match lines[1] |> str.trim |> int.from_str {\n  .ok(kib) => kib\n  .err(_) => fail(\"df printed no figure: #{out}\")\n}",
+            "match int.from_str(str.trim(lines[1])) {\n  .ok(kib) => kib\n  .err(_) => fail(\"df printed no figure: #{out}\")\n}",
+        ),
+        (
+            "n := lines[1]\n  |> str.trim\n  // then parse — 解析\n\n  |> int.from_str(base=10)\nm := n",
+            "n := int.from_str(str.trim(lines[1]), base=10)\nm := n",
+        ),
+    ] {
+        let piped = format!("p :: proc() {{\n{piped}\n}}\n");
+        let written = format!("p :: proc() {{\n{written}\n}}\n");
+        assert_eq!(support::parse_diagnostics(&piped), "", "for {piped:?}");
+        assert_eq!(support::tree(&piped), support::tree(&written), "for {piped:?}");
+    }
 }
 
 #[test]
@@ -730,6 +763,7 @@ fn every_node_keeps_its_span() {
     let src = r#"import "@test/kanban" as board
 retry :: proc(cmd: str, ~pause: duration = 5s) -> bool {
   r := probe("cargo test #{cmd}", timeout=10m)
+  n := r.log |> str.trim |> split("名前")
   return r.passed || r.log == "名前 🦀"
 }
 develop :: service(kanban) {
@@ -778,7 +812,25 @@ develop :: service(kanban) {
         panic!("an interpolation")
     };
     assert_eq!(text(interp.span), "cmd");
-    let StmtKind::Return(values) = &stmts[1].kind else {
+    // A pipe's call spans it whole, and its piped first argument holds the `|>`.
+    let StmtKind::Let { value, .. } = &stmts[1].kind else {
+        panic!("a `:=`")
+    };
+    assert_eq!(text(value.span), "r.log |> str.trim |> split(\"名前\")");
+    let ExprKind::Call { callee, args } = &value.kind else {
+        panic!("a call")
+    };
+    assert_eq!(text(callee.span), "split");
+    assert_eq!(text(args[0].span), "r.log |> str.trim");
+    assert_eq!(args[0].pipe.map(text), Some("|>"));
+    assert_eq!(args[0].pipe.map(|pipe| pipe.start), src.rfind("|>"));
+    assert_eq!(args[1].pipe, None);
+    let ExprKind::Call { args, .. } = &args[0].value.kind else {
+        panic!("a call")
+    };
+    assert_eq!(text(args[0].span), "r.log");
+    assert_eq!(args[0].pipe.map(|pipe| pipe.start), src.find("|>"));
+    let StmtKind::Return(values) = &stmts[2].kind else {
         panic!("a return")
     };
     let [ret] = values.as_slice() else {
@@ -825,7 +877,7 @@ proptest! {
                 Just("package"), Just("x"), Just("名前"), Just(" "), Just("\n"),
                 Just("::"), Just(":="), Just("="), Just("+="), Just("<-"), Just("->"),
                 Just("("), Just(")"), Just("["), Just("]"), Just("{"), Just("}"),
-                Just(","), Just(";"), Just(":"), Just("."), Just("~"), Just("|"),
+                Just(","), Just(";"), Just(":"), Just("."), Just("~"), Just("|"), Just("|>"),
                 Just("<"), Just("=="), Just("&&"), Just("??"), Just("-"), Just("!"),
                 Just("..<"), Just("1"), Just("5m"), Just("\"s #{x}\""), Just("\"#{"),
                 Just("`\n  t\n  `\n"), Just("$ echo\n"), Just("if"), Just("else"),

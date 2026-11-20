@@ -469,6 +469,11 @@ fn cases() -> Vec<Case> {
             "unexpected `<-`",
             "import \"ai:claude\"\nreviewer :: agent(claude)\n\ngo :: proc() {\n  reply := reviewer <- \"review the diff — 差分\"\n}\n",
         ),
+        main_case(
+            "parser/pipe_into_no_call",
+            "right side of |> is not a call",
+            "X :: 1 |> 2\n",
+        ),
         main_case("parser/expected", "expected an expression", "X :: 1 +\n")
             .bare("expected X, found Y names both; nothing more specific applies"),
         main_case(
@@ -3745,7 +3750,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 473;
+const SITES: usize = 474;
 
 #[test]
 fn the_catalogue_covers_every_site() {
