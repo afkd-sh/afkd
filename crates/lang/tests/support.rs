@@ -20,9 +20,9 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types;
 use afkd_lang::{
-    lex, load, manifest, parse, parse_settings, resolve, AgentDecl, CheckOptions, FileDiagnostic,
-    InstalledPlugin, LoadOptions, PluginShape, Program, ResolveOptions, Resolved, Segment,
-    SourceFile, Span, Token, TokenKind,
+    lex, load, manifest, parse, parse_settings, resolve, AgentDecl, CheckOptions, Evaluation,
+    FileDiagnostic, InstalledPlugin, LoadOptions, PluginShape, Program, ResolveOptions, Resolved,
+    Segment, SourceFile, Span, Token, TokenKind,
 };
 use tempfile::TempDir;
 
@@ -1202,6 +1202,7 @@ pub(crate) fn with_env<'a>(
         schemas: &*SCHEMAS,
         env,
         hostname: &test_hostname,
+        evaluation: Evaluation::Load,
     }
 }
 
@@ -1525,6 +1526,7 @@ pub(crate) fn typecheck(
         installed,
         schemas: &schemas,
         env: &env,
+        evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
     program.render_diagnostics()
@@ -1552,6 +1554,7 @@ pub(crate) fn check_diagnostics(dir: &Path) -> Vec<afkd_lang::Diagnostic> {
         installed: &[],
         schemas: &schemas,
         env: &env,
+        evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
     checked
@@ -1576,6 +1579,7 @@ pub(crate) fn build_ir(
         installed,
         schemas: &schemas,
         env: &env,
+        evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
     afkd_lang::build(&program, &resolved, &checked, &opts).map_err(|errors| {

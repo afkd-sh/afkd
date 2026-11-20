@@ -16,9 +16,9 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types::Type;
 use afkd_lang::{
-    lower, semantically_eq, CheckOptions, Config, InstalledPlugin, LoadOptions, PluginConfig,
-    PluginShape, QueuePriority, ReplyShape, ResolveOptions, SettingsEntry, SettingsTree,
-    SettingsValue, Shape, StripSpans,
+    lower, semantically_eq, CheckOptions, Config, Evaluation, InstalledPlugin, LoadOptions,
+    PluginConfig, PluginShape, QueuePriority, ReplyShape, ResolveOptions, SettingsEntry,
+    SettingsTree, SettingsValue, Shape, StripSpans,
 };
 
 use crate::support;
@@ -222,12 +222,14 @@ fn lower_on(
             schemas: &schemas,
             env: &env,
             hostname: &|| hostname.to_owned(),
+            evaluation: Evaluation::Load,
         },
     );
     let opts = CheckOptions {
         installed,
         schemas: &schemas,
         env: &env,
+        evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
     let ir = afkd_lang::build(&program, &resolved, &checked, &opts).map_err(|errors| {

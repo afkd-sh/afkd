@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::diag::{Diagnostic, Lint, SourceFile, Span};
 use crate::fence::{self, Found, Plugins};
 use crate::report::LintFinding;
+use crate::resolve::Evaluation;
 
 /// The longest line, in characters, the `line-length` rule passes.
 pub const MAX_LINE_CHARS: usize = 100;
@@ -268,10 +269,10 @@ pub fn lint_tree(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Found> {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, _) = fence::run(&files, plugins, env, false);
+    let (program, diagnostics, _) = fence::run(&files, plugins, env, false, Evaluation::Load);
     // Run by hand, a file with `main` skips its services. The rest of that load is the
     // script's, which `validate` does not ask about.
-    let (script, by_hand, _) = fence::run(&files, plugins, env, true);
+    let (script, by_hand, _) = fence::run(&files, plugins, env, true, Evaluation::Load);
     let mut shared: BTreeMap<String, Arc<SourceFile>> = BTreeMap::new();
     let mut source = |file: &SourceFile| {
         Arc::clone(

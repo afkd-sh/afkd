@@ -918,8 +918,15 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `node`'s value and its shape, evaluated where it is declared. Every node it reads
-    /// is forced already, so the shape reads theirs off the memo.
+    /// is forced already, so the shape reads theirs off the memo. A check that only types
+    /// gives it no value.
     fn eval_node(&mut self, node: Node<'p>) -> (Option<Value>, Shape<'p>) {
+        let (value, shape) = self.eval_node_walk(node);
+        (value.filter(|_| self.opts.evaluation.computes()), shape)
+    }
+
+    /// [`eval_node`](Self::eval_node), its value given whether or not values are computed.
+    fn eval_node_walk(&mut self, node: Node<'p>) -> (Option<Value>, Shape<'p>) {
         match node {
             Node::Const(pkg, name) => {
                 let top = &self.tables[pkg][name];
@@ -1328,8 +1335,17 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Evaluates `expr`; `None` is an error, reported already or the checker's.
+    /// Evaluates `expr`; `None` is an error, reported already or the checker's. A check that
+    /// only types walks it all the same, so every name in it resolves and every refusal is
+    /// reported, but gives no value, so nothing that needs one is: no index or key missed,
+    /// no fallback tripped.
     fn eval(&mut self, cx: Cx, expr: &'p Expr) -> Option<Value> {
+        let value = self.eval_walk(cx, expr);
+        value.filter(|_| self.opts.evaluation.computes())
+    }
+
+    /// [`eval`](Self::eval), its value given whether or not values are computed.
+    fn eval_walk(&mut self, cx: Cx, expr: &'p Expr) -> Option<Value> {
         match &expr.kind {
             ExprKind::Paren(inner) => self.eval(cx, inner),
             ExprKind::Field { .. } => self.eval_chain(cx, expr),
@@ -1726,7 +1742,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `env.get(name)` (§14.6): the variable, read as it is evaluated, which in a
-    /// constant is at load; `nil` when it is unset.
+    /// constant is at load; `nil` when it is unset. A check that only types reads none.
     fn env_get(&mut self, cx: Cx, args: &'p [Arg]) -> Option<Value> {
         // Arguments that do not bind are the checker's.
         let [arg] = args else {
@@ -1739,6 +1755,9 @@ impl<'p> Resolver<'p, '_> {
         let Value::Str(var) = self.eval(cx, &arg.value)? else {
             return None;
         };
+        if !self.opts.evaluation.computes() {
+            return None;
+        }
         Some((self.opts.env)(&var).map_or(Value::Nil, Value::Str))
     }
 
@@ -1923,7 +1942,8 @@ impl<'p> Resolver<'p, '_> {
                 Some((Some(arg.name.as_ref()?.name.as_str()), value?))
             })
             .collect();
-        if first.name.is_some() {
+        // A check that only types calls nothing.
+        if first.name.is_some() || !self.opts.evaluation.computes() {
             return None;
         }
         let mut passed = vec![(None, Value::Proc(proc?))];

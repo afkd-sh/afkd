@@ -2270,17 +2270,20 @@ pub(crate) fn or_list(words: &[String]) -> String {
     }
 }
 
+/// The environment a settings file's `env.get(…)` reads.
+type Env<'e> = dyn Fn(&str) -> Option<String> + 'e;
+
 /// Reads settings-only `file`, which checked clean against `schema`, as what it sets: a
 /// word, bare or `.word`, as a word, every other value evaluated, `nil` as `nil` and
 /// `env.get(…)` read from `env` (§16.4).
 pub(crate) fn file_settings(
     file: &SettingsFile,
     schema: &Schema,
-    env: &dyn Fn(&str) -> Option<String>,
+    env: &Env<'_>,
 ) -> Result<ir::Settings, Diagnostic> {
     let cx = FileCx {
         file,
-        env,
+        env: Some(env),
         diags: Vec::new(),
     };
     cx.settings(file.body.settings.iter(), Keys::Schema(schema))
@@ -2288,12 +2291,13 @@ pub(crate) fn file_settings(
 
 /// Checks settings-only `file` against `schema`: its values are literals, `nil` for a `T?`
 /// key, and `env.get(…)` only, whose `??` falls back on a literal or on a `fail(…)` that
-/// fails the load when the variable is unset (§16.4, §4.1).
+/// fails the load when the variable is unset (§16.4, §4.1). With no `env`, a check that
+/// only types, no variable is read and no `fail(…)` fallback fails the load.
 pub(crate) fn check_file(
     file: &SettingsFile,
     schema: &Schema,
     site: &BodySite,
-    env: &dyn Fn(&str) -> Option<String>,
+    env: Option<&Env<'_>>,
 ) -> Vec<Diagnostic> {
     let mut cx = FileCx {
         file,
@@ -2314,7 +2318,9 @@ const FILE_VALUE: &str = "a settings file value is a literal or env.get(…)";
 /// and a `fail(…)` only as the right side of `??`.
 struct FileCx<'f> {
     file: &'f SettingsFile,
-    env: &'f dyn Fn(&str) -> Option<String>,
+    /// The environment `env.get(…)` reads, or `None` in a check that only types, which reads
+    /// no variable and trips no fallback.
+    env: Option<&'f Env<'f>>,
     diags: Vec<Diagnostic>,
 }
 
@@ -2382,7 +2388,7 @@ impl FileCx<'_> {
                 self.not_a_string(reason, &ty, None);
             }
         }
-        if self.evaluate(lhs) != Some(Value::Nil) {
+        if self.env.is_none() || self.evaluate(lhs) != Some(Value::Nil) {
             return;
         }
         let text = match reason.map(|reason| self.evaluate(reason)) {
@@ -2556,7 +2562,8 @@ impl FileCx<'_> {
     }
 
     /// `expr`'s value at load: a literal, `nil` among them, or `env.get(…)` read from the
-    /// file's environment, `nil` when the variable is unset; `None` for anything else.
+    /// file's environment, `nil` when the variable is unset; `None` for anything else, and
+    /// for `env.get(…)` with no environment.
     fn evaluate(&self, expr: &Expr) -> Option<Value> {
         load_time_value(expr, &|expr| {
             if matches!(expr.kind, ExprKind::Nil) {
@@ -2565,7 +2572,7 @@ impl FileCx<'_> {
             let Value::Str(name) = self.evaluate(Self::env_get(expr)?)? else {
                 return None;
             };
-            Some((self.env)(&name).map_or(Value::Nil, Value::Str))
+            Some((self.env?)(&name).map_or(Value::Nil, Value::Str))
         })
     }
 }

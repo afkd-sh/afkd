@@ -13,8 +13,8 @@ use crate::lower::{lower, LowerError};
 use crate::model::Config;
 use crate::report::{Finding, ImportEdge, LintFinding, LoadOutcome};
 use crate::{
-    CheckOptions, Diagnostic, FileDiagnostic, FileId, InstalledPlugin, LoadOptions, LoadedFile,
-    Program, ResolveOptions, Schemas, Severity, SourceFile, Span, Tree,
+    CheckOptions, Diagnostic, Evaluation, FileDiagnostic, FileId, InstalledPlugin, LoadOptions,
+    LoadedFile, Program, ResolveOptions, Schemas, Severity, SourceFile, Span, Tree,
 };
 
 /// The extension every config file ends in (lang-v2 §2.1).
@@ -143,12 +143,14 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         schemas: opts.schemas,
         env: opts.env,
         hostname: opts.hostname,
+        evaluation: Evaluation::Load,
     };
     let resolved = crate::resolve(&program, &resolve);
     let check = CheckOptions {
         installed: opts.installed,
         schemas: opts.schemas,
         env: opts.env,
+        evaluation: Evaluation::Load,
     };
     let checked = crate::check(&program, &resolved, &check);
 

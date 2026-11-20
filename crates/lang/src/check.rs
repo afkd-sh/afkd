@@ -40,7 +40,8 @@ use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, named_in, reads, std_member_hint,
-    str_twin_hint, type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS, PRELUDE,
+    str_twin_hint, type_not_value, Evaluation, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS,
+    PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, StructSchema, ValueType, HANDLE_CORE,
@@ -137,6 +138,9 @@ pub struct CheckOptions<'a> {
     /// The daemon's environment, which `env.get(name)` reads at load (§14.6): the one
     /// [`ResolveOptions`](crate::ResolveOptions) had.
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// Whether the settings and the plugins' config files read values, as a machine's load
+    /// reads them, or are only typed: the one [`ResolveOptions`](crate::ResolveOptions) had.
+    pub evaluation: Evaluation,
 }
 
 impl<'a> CheckOptions<'a> {
@@ -146,6 +150,7 @@ impl<'a> CheckOptions<'a> {
             installed,
             schemas,
             env: &crate::resolve::process_env,
+            evaluation: Evaluation::Load,
         }
     }
 }
@@ -154,6 +159,7 @@ impl std::fmt::Debug for CheckOptions<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CheckOptions")
             .field("installed", &self.installed)
+            .field("evaluation", &self.evaluation)
             .finish_non_exhaustive()
     }
 }

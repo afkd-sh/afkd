@@ -1800,12 +1800,14 @@ mod tests {
             schemas: &NoPlugins,
             env: &env,
             hostname: &|| "build-01".to_owned(),
+            evaluation: afkd_lang::Evaluation::Load,
         };
         let resolved = afkd_lang::resolve(&program, &resolve);
         let opts = afkd_lang::CheckOptions {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
+            evaluation: afkd_lang::Evaluation::Load,
         };
         let checked = afkd_lang::check(&program, &resolved, &opts);
         let ir = afkd_lang::build(&program, &resolved, &checked, &opts).unwrap_or_else(|errors| {

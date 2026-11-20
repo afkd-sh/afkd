@@ -19,7 +19,7 @@ use crate::ast::{
 };
 use crate::collection::{self, PackageRef, StdBindings, StdFix, StdFixKey, StdType};
 use crate::consts::{LoadSite, Memo, ReadBudget, Size, Value};
-use crate::diag::{Diagnostic, Lint, Span};
+use crate::diag::{Diagnostic, Lint, Severity, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::naming;
 use crate::package::{
@@ -146,6 +146,27 @@ pub struct ResolveOptions<'a> {
     /// The name of the machine that loads the config, which `os.hostname()` gives a proc a
     /// constant calls at load (§5.2). It is asked only when such a proc reads it.
     pub hostname: &'a dyn Fn() -> String,
+    /// Whether the constants are computed as a machine's load computes them, or only typed.
+    pub evaluation: Evaluation,
+}
+
+/// How far a check goes into a config's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Evaluation {
+    /// Every constant, setting value, default and instance is computed as a machine's load
+    /// computes it: top-level procs and the std functions that run at load are called,
+    /// `env.get` is read and a `fail(…)` fallback that is reached fails the load.
+    Load,
+    /// Nothing is computed and nothing is called: every name, type and literal written in
+    /// place is checked, and an error only a value can show is left to the load.
+    TypesOnly,
+}
+
+impl Evaluation {
+    /// Whether values are computed.
+    pub(crate) fn computes(self) -> bool {
+        self == Self::Load
+    }
 }
 
 impl<'a> ResolveOptions<'a> {
@@ -162,6 +183,7 @@ impl<'a> ResolveOptions<'a> {
             schemas,
             env: &process_env,
             hostname,
+            evaluation: Evaluation::Load,
         }
     }
 }
@@ -170,6 +192,7 @@ impl fmt::Debug for ResolveOptions<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResolveOptions")
             .field("installed", &self.installed)
+            .field("evaluation", &self.evaluation)
             .finish_non_exhaustive()
     }
 }
@@ -724,6 +747,14 @@ impl<'p, 'o> Resolver<'p, 'o> {
 
     pub(crate) fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
         self.diags.push(FileDiagnostic { file, diagnostic });
+    }
+
+    /// How many errors it has reported so far.
+    pub(crate) fn errors(&self) -> usize {
+        self.diags
+            .iter()
+            .filter(|d| d.diagnostic.severity == Severity::Error)
+            .count()
     }
 
     /// The manifest of the provider plugin `file` imports as `name`, if it has one.

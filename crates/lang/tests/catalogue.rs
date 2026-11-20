@@ -17,8 +17,8 @@ use std::path::Path;
 
 use afkd_lang::package::{MAX_FILE_BYTES, MAX_IMPORT_DEPTH};
 use afkd_lang::{
-    check, load, resolve, CheckOptions, Diagnostic, InstalledPlugin, LabelKind, LoadOptions,
-    PluginShape, Severity,
+    check, load, resolve, CheckOptions, Diagnostic, Evaluation, InstalledPlugin, LabelKind,
+    LoadOptions, PluginShape, Severity,
 };
 
 use crate::support::{self, config_dir, env_of, rendered, with_env, TestSchemas};
@@ -140,6 +140,7 @@ impl Case {
             installed: &installed,
             schemas: &schemas,
             env: &env,
+            evaluation: Evaluation::Load,
         };
         let checked = check(&program, &resolved, &opts);
         let diagnostics = program

@@ -340,12 +340,14 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
             schemas: &schemas,
             env: &env,
             hostname: &|| "build-01".to_owned(),
+            evaluation: afkd_lang::Evaluation::Load,
         },
     );
     let opts = CheckOptions {
         installed: &installed,
         schemas: &schemas,
         env: &env,
+        evaluation: afkd_lang::Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
     let ir = afkd_lang::build(&program, &resolved, &checked, &opts).map_err(|errors| {

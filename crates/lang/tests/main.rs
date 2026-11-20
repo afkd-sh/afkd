@@ -38,4 +38,5 @@ mod syntax;
 mod syntax_errors;
 mod tokens;
 mod trivia;
+mod types_only;
 mod user_schemas;

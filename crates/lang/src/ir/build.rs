@@ -2693,12 +2693,14 @@ mod tests {
                 schemas: &NoPlugins,
                 env: &env,
                 hostname: &|| "build-01".to_owned(),
+                evaluation: crate::Evaluation::Load,
             },
         );
         let opts = CheckOptions {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
+            evaluation: crate::Evaluation::Load,
         };
         let checked = check(&program, &resolved, &opts);
         let errors: Vec<_> = checked

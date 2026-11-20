@@ -4,7 +4,7 @@
 //! its agent package (missing imports, clashes, `as`, unknown agent packages) those in
 //! `tests/conformance/packages/`.
 
-use afkd_lang::{needs_std_import, resolve, CheckOptions, Diagnostic, InstalledPlugin};
+use afkd_lang::{needs_std_import, resolve, CheckOptions, Diagnostic, Evaluation, InstalledPlugin};
 
 use crate::support::{config_dir, env_of, load_dir, with_env, TestSchemas};
 
@@ -19,6 +19,7 @@ fn diagnostics(dir: &std::path::Path, installed: &[InstalledPlugin]) -> Vec<Diag
         installed,
         schemas: &schemas,
         env: &env,
+        evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
     program

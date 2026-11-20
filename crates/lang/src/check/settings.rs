@@ -2329,7 +2329,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The value of `expr` that is not built from literals: `env.get(…)`, a constant,
-    /// `pkg.NAME`, or what a call the resolver ran at load gave.
+    /// `pkg.NAME`, or what a call the resolver ran at load gave. A check that only types
+    /// reads no variable, and finds no constant's value nor any call's.
     fn load_leaf(&self, sc: &Scope<'a>, expr: &Expr) -> Option<Value> {
         Some(match &expr.kind {
             ExprKind::Call { .. }
@@ -2341,6 +2342,9 @@ impl<'a> Checker<'a> {
                 let [arg] = args.as_slice() else {
                     return None;
                 };
+                if !self.opts.evaluation.computes() {
+                    return None;
+                }
                 let Value::Str(name) = self.load_value(sc, &arg.value)? else {
                     return None;
                 };
@@ -2549,7 +2553,9 @@ impl<'a> Checker<'a> {
                         what: format!("plugin {name}"),
                         span: Span::default(),
                     };
-                    for diagnostic in check_file(file, schema, &site, self.opts.env) {
+                    // A check that only types reads no variable.
+                    let env = self.opts.evaluation.computes().then_some(self.opts.env);
+                    for diagnostic in check_file(file, schema, &site, env) {
                         self.diags.push(FileDiagnostic {
                             file: id,
                             diagnostic,

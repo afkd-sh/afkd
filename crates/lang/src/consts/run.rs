@@ -566,9 +566,29 @@ impl<'p> Resolver<'p, '_> {
             }
             _ => return self.not_load_time(cx, span, "a call"),
         }
+        let call = self.text(cx.file, callee.span);
+        if !self.opts.evaluation.computes() {
+            // Nothing runs: its arguments are walked first, as a load evaluates them, so every
+            // name in them resolves, and then what refuses the call, which needs no value. An
+            // `fn` function's procs are looked at only when its arguments report no error, as
+            // a load stops at an argument without a value before it looks at them.
+            let before = self.errors();
+            for arg in args {
+                self.eval(cx, &arg.value);
+            }
+            match found {
+                Callee::Proc(proc) => {
+                    self.refused_at_load(cx.file, span, call, reader, proc, None);
+                }
+                Callee::Std(f) if f.calls_its_proc() && self.errors() == before => {
+                    self.higher_procs_at_load(cx, span, call, reader, &f, args);
+                }
+                _ => {}
+            }
+            return None;
+        }
         // Every value is evaluated, so every name in them resolves.
         let values: Vec<Option<Value>> = args.iter().map(|arg| self.eval(cx, &arg.value)).collect();
-        let call = self.text(cx.file, callee.span);
         let proc = match found {
             Callee::Proc(proc) => proc,
             Callee::Std(f) => {
@@ -584,18 +604,7 @@ impl<'p> Resolver<'p, '_> {
                     }
                 }
                 if f.calls_its_proc() {
-                    let procs = match self.higher_procs(cx.file, &|_| false, &f, args) {
-                        Ok(procs) => procs,
-                        Err(arg) => {
-                            let shown = format!("the proc value {}", self.text(cx.file, arg.span));
-                            return self.not_load_time(cx, arg.span, &shown);
-                        }
-                    };
-                    for &proc in &procs {
-                        if self.refused_at_load(cx.file, span, call, reader, proc, Some(call)) {
-                            return None;
-                        }
-                    }
+                    let procs = self.higher_procs_at_load(cx, span, call, reader, &f, args)?;
                     // A call before this one ran past the load's steps, and said so.
                     if self.memo.steps > MAX_LOAD_STEPS {
                         return None;
@@ -639,6 +648,35 @@ impl<'p> Resolver<'p, '_> {
         };
         self.stopped_at_load(cx.file, span, call, stop);
         None
+    }
+
+    /// The procs the `fn` function `f`, called as `call` at `span` with `args` in `cx`, calls at
+    /// load (§14.21), or `None` when the call is refused there, and reported: a proc value that
+    /// names no top-level proc is not known at load, and a proc refused as
+    /// [`refused_at_load`](Self::refused_at_load) says refuses the call.
+    fn higher_procs_at_load(
+        &mut self,
+        cx: Cx,
+        span: Span,
+        call: &str,
+        reader: Option<&'p ast::Decl>,
+        f: &StdFn,
+        args: &'p [Arg],
+    ) -> Option<Vec<ProcAt<'p>>> {
+        let procs = match self.higher_procs(cx.file, &|_| false, f, args) {
+            Ok(procs) => procs,
+            Err(arg) => {
+                let shown = format!("the proc value {}", self.text(cx.file, arg.span));
+                self.not_load_time(cx, arg.span, &shown);
+                return None;
+            }
+        };
+        for &proc in &procs {
+            if self.refused_at_load(cx.file, span, call, reader, proc, Some(call)) {
+                return None;
+            }
+        }
+        Some(procs)
     }
 
     /// Whether `proc`, which the call `call` at `span` in `file` runs at load, is refused

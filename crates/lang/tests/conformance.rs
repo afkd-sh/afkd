@@ -115,8 +115,8 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
-use afkd_lang::PluginShape;
+use afkd_lang::fence::{build_tree, check_types, Found, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
+use afkd_lang::{PluginShape, Severity};
 
 use crate::conformance_cases::{
     case, cases, check_case, header, installed, markers, own_plugin, shared, skipped,
@@ -400,6 +400,74 @@ fn check_cases() {
 #[test]
 fn fail_cases() {
     run(Kind::Fail);
+}
+
+/// A case's errors, each as its file, where it starts and its message.
+fn errors(found: &[Found]) -> Vec<(String, usize, String)> {
+    found
+        .iter()
+        .filter(|f| f.diagnostic.severity == Severity::Error)
+        .map(|f| {
+            let at = f.diagnostic.span.start;
+            (f.file.path().to_owned(), at, f.diagnostic.message.clone())
+        })
+        .collect()
+}
+
+/// A check that only types reports no error the check that evaluates does not: each error
+/// [`check_types`] finds in a case that does not run is among [`check_case`]'s for it, in the
+/// same file, at the same place, with the same message. So a check case types clean.
+#[test]
+fn checking_only_types_reports_no_error_a_load_would_not() {
+    let shared = shared();
+    let plugins = installed(&shared, &[]).unwrap_or_else(|err| panic!("{err}"));
+    let mut failures = Vec::new();
+    let mut ran = 0;
+    for case in cases(Path::new(ROOT)).into_iter().flatten() {
+        if case.kind == Kind::Run {
+            continue;
+        }
+        let own;
+        let plugins = if case.plugins.is_empty() && case.refused.is_none() {
+            &plugins
+        } else {
+            // A case whose own plugins are refused is never checked, as [`run`] reports.
+            match plugins_of(&case, &shared, &mut Vec::new()) {
+                Some(installed) => {
+                    own = installed;
+                    &own
+                }
+                None => continue,
+            }
+        };
+        ran += 1;
+        let typed = errors(&check_types(&case.files, plugins));
+        if case.kind == Kind::Check && case.skip.is_none() {
+            failures.extend(typed.iter().map(|(path, at, message)| {
+                format!(
+                    "{}: a check case types with an error: {path}@{at}: {message}",
+                    case.shown
+                )
+            }));
+            continue;
+        }
+        let evaluated = errors(&check_case(&case, plugins));
+        failures.extend(typed.iter().filter(|error| !evaluated.contains(error)).map(
+            |(path, at, message)| {
+                format!(
+                    "{}: only the check that types reports {path}@{at}: {message}",
+                    case.shown
+                )
+            },
+        ));
+    }
+    assert!(ran > 0, "no case under {SHOWN_ROOT}");
+    assert!(
+        failures.is_empty(),
+        "{} failure(s) in {ran} case(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// The failures of the in-memory case `text`, shown as `tests/conformance/t/x.afk`.

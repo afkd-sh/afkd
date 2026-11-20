@@ -3,8 +3,10 @@
 //! partial block is checked inside, the stand-in plugins, and the check itself, with every
 //! diagnostic mapped back into the block's text. It runs the language pipeline over files
 //! held in memory, so it runs in a browser, and is a subset of `afkd validate`: lowering
-//! and the app's wiring checks are not run. [`answer_check`] and [`answer_tokenize`] are
-//! the JSON protocol the site's checker module speaks, kept here so it is tested natively.
+//! and the app's wiring checks are not run. [`check`] and [`build_tree`] evaluate the
+//! config as a machine's load does; [`check_types`] only types a tree, and runs and
+//! evaluates none of it. [`answer_check`] and [`answer_tokenize`] are the JSON protocol
+//! the site's checker module speaks, kept here so it is tested natively.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -20,7 +22,7 @@ use crate::highlight::highlight;
 use crate::ir::{self, build};
 use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Tree};
 use crate::printer::{self, FormatError};
-use crate::resolve::{resolve, ResolveOptions};
+use crate::resolve::{resolve, Evaluation, ResolveOptions};
 use crate::schema::Schemas;
 
 pub use scan::{define_before_use, frame_definitions, frame_imports, DefineBeforeUse};
@@ -397,7 +399,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
             (path, files, Frame::new(shape, source, plugins.agents()))
         }
     };
-    let (program, diagnostics, _) = run(&files, plugins, &doc_env, false);
+    let (program, diagnostics, _) = run(&files, plugins, &doc_env, false, Evaluation::Load);
     let block = Arc::new(SourceFile::new(path.as_str(), source));
     let mut found: Vec<Found> = diagnostics
         .iter()
@@ -456,9 +458,28 @@ pub fn build_tree(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> (Vec<Found>, Option<ir::Program>) {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, built) = run(&files, plugins, env, false);
+    let (program, diagnostics, built) = run(&files, plugins, env, false, Evaluation::Load);
+    (tree_found(&program, diagnostics), built)
+}
+
+/// Checks a package tree's types as [`build_tree`] does, while running and evaluating none
+/// of it: no constant, setting value, default or schema instance is computed, no proc or
+/// std function is called, `env.get` and `os.hostname` included, no `fail(…)` fallback
+/// runs and nothing is built. Every error that needs no value is reported, each against
+/// the file it is about; one only a value can show is left to the machine that loads the
+/// config. Every name is unset in the environment the options are handed, which is never
+/// read.
+#[must_use]
+pub fn check_types(files: &[(String, String)], plugins: &Plugins) -> Vec<Found> {
+    let files: BTreeMap<String, String> = files.iter().cloned().collect();
+    let (program, diagnostics, _) = run(&files, plugins, &|_| None, false, Evaluation::TypesOnly);
+    tree_found(&program, diagnostics)
+}
+
+/// `diagnostics` of `program`, each against the file it is about.
+fn tree_found(program: &Program, diagnostics: Vec<FileDiagnostic>) -> Vec<Found> {
     let mut shared: BTreeMap<FileId, Arc<SourceFile>> = BTreeMap::new();
-    let found = diagnostics
+    diagnostics
         .into_iter()
         .map(|d| {
             let file = shared
@@ -469,19 +490,20 @@ pub fn build_tree(
                 diagnostic: d.diagnostic,
             }
         })
-        .collect();
-    (found, built)
+        .collect()
 }
 
 /// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
 /// environment, and builds it when that is clean, as `afkd validate` does: the program,
 /// every diagnostic, ordered by file, then by where it starts, and the IR when it built.
-/// `by_hand` loads the entry file as `afkd FILE` runs it (lang-v2 §3.7).
+/// `by_hand` loads the entry file as `afkd FILE` runs it (lang-v2 §3.7). Under
+/// [`Evaluation::TypesOnly`] nothing is evaluated and nothing is built.
 pub(crate) fn run(
     files: &BTreeMap<String, String>,
     plugins: &Plugins,
     env: &dyn Fn(&str) -> Option<String>,
     by_hand: bool,
+    evaluation: Evaluation,
 ) -> (Program, Vec<FileDiagnostic>, Option<ir::Program>) {
     let installed = plugins.installed();
     let program = load_from(
@@ -500,12 +522,14 @@ pub(crate) fn run(
             schemas: plugins,
             env,
             hostname: &doc_hostname,
+            evaluation,
         },
     );
     let opts = CheckOptions {
         installed,
         schemas: plugins,
         env,
+        evaluation,
     };
     let checked = check_program(&program, &resolved, &opts);
     let mut diagnostics: Vec<FileDiagnostic> = program
@@ -519,7 +543,7 @@ pub(crate) fn run(
         .iter()
         .any(|d| d.diagnostic.severity == Severity::Error);
     let mut built = None;
-    if clean {
+    if clean && evaluation.computes() {
         match build(&program, &resolved, &checked, &opts) {
             Ok(ir) => built = Some(ir),
             Err(errors) => diagnostics.extend(errors),

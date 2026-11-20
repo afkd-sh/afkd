@@ -10,7 +10,7 @@
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, Callee, DefRef, Expr, StmtKind};
-use afkd_lang::{resolve, CheckOptions, InstalledPlugin, Value};
+use afkd_lang::{resolve, CheckOptions, Evaluation, InstalledPlugin, Value};
 
 use crate::support::{
     assert_text, assert_typecheck, build_ir, case_source, config_dir, env_of, load_dir_as,
@@ -44,6 +44,7 @@ fn by_hand(dir: &std::path::Path, installed: &[InstalledPlugin]) -> String {
         installed,
         schemas: &schemas,
         env: &env,
+        evaluation: Evaluation::Load,
     };
     let checked = afkd_lang::check(&program, &resolved, &opts);
     program.render_diagnostics()
