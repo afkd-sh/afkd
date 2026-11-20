@@ -840,8 +840,21 @@ fn tracked() -> BTreeSet<String> {
     files
 }
 
-#[test]
-fn no_retired_word_in_user_facing_text() {
+/// The tracked files the gate reads, and the Rust literals among them outside test code.
+pub(crate) struct Sources {
+    /// Each tracked file of a [`Surface`] still in the tree, by repo-relative path.
+    texts: BTreeMap<String, String>,
+    /// The Rust files that are test modules, declared `#[cfg(test)] mod NAME;`: test code.
+    test_files: BTreeSet<String>,
+    /// Each line of every string literal outside test code under `crates/*/src`, as
+    /// `(path, line, text)`.
+    pub(crate) literals: Vec<(String, usize, String)>,
+}
+
+/// Reads every tracked file the gate reads, and the string literals of the Rust sources
+/// outside test code: [`rust_text`] drops a `#[cfg(test)]` item, and the walk a test module
+/// in a file of its own, through [`module_file`]. Panics unless the walk reaches the tree.
+pub(crate) fn sources() -> Sources {
     let root = Path::new(REPO_ROOT);
     let tracked = tracked();
     let files: BTreeSet<&str> = tracked.iter().map(String::as_str).collect();
@@ -850,7 +863,7 @@ fn no_retired_word_in_user_facing_text() {
     for &path in files.iter().filter(|path| surface(path).is_some()) {
         match std::fs::read_to_string(root.join(path)) {
             Ok(text) => {
-                texts.insert(path, text);
+                texts.insert(path.to_owned(), text);
             }
             // Deleted in the working tree but not yet from the index: not in the tree.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -859,9 +872,9 @@ fn no_retired_word_in_user_facing_text() {
     }
 
     // A test module in a file of its own is test code, as its declaration says.
-    let mut sources = BTreeMap::new();
+    let mut rust = BTreeMap::new();
     let mut test_files = BTreeSet::new();
-    for (&path, text) in texts
+    for (path, text) in texts
         .iter()
         .filter(|(path, _)| surface(path) == Some(Surface::Rust))
     {
@@ -869,22 +882,59 @@ fn no_retired_word_in_user_facing_text() {
         for (name, attr) in &source.test_mods {
             test_files.insert(module_file(path, name, attr.as_deref(), &files));
         }
-        sources.insert(path, source);
+        rust.insert(path.as_str(), source);
     }
 
+    let (mut literals, mut rust_files) = (Vec::new(), 0);
+    for (path, source) in rust
+        .into_iter()
+        .filter(|(path, _)| !test_files.contains(*path))
+    {
+        rust_files += 1;
+        for (line, text) in source.literals {
+            literals.push((path.to_owned(), line, text));
+        }
+    }
+    assert!(
+        rust_files > 150 && literals.len() > 3000,
+        "only {} literals in {rust_files} Rust files read — the lexer is not reaching the \
+         sources",
+        literals.len()
+    );
+    for module in [
+        "crates/app/src/parity.rs",
+        "crates/app/src/reconcile/reconcile_matrix.rs",
+        "crates/client/src/parity.rs",
+        "crates/engine/src/eval/tests.rs",
+    ] {
+        assert!(
+            test_files.contains(module),
+            "{module} is not read as a test module: {test_files:?}"
+        );
+    }
+    Sources {
+        texts,
+        test_files,
+        literals,
+    }
+}
+
+#[test]
+fn no_retired_word_in_user_facing_text() {
+    let Sources {
+        texts, test_files, ..
+    } = sources();
+
     let mut hit_lines = Vec::new();
-    let (mut pages, mut configs, mut rust_files, mut literals) = (Vec::new(), 0, 0, 0);
-    for (&path, text) in texts
+    let (mut pages, mut configs) = (Vec::new(), 0);
+    for (path, text) in texts
         .iter()
-        .filter(|(path, _)| !test_files.contains(**path))
+        .filter(|(path, _)| !test_files.contains(path.as_str()))
     {
         match surface(path) {
-            Some(Surface::Page) => pages.push(path),
+            Some(Surface::Page) => pages.push(path.as_str()),
             Some(Surface::Afk) => configs += 1,
-            Some(Surface::Rust) => {
-                rust_files += 1;
-                literals += sources[path].literals.len();
-            }
+            Some(Surface::Rust) => {}
             None => unreachable!("{path} was read for a surface"),
         }
         for (line, spelling, text) in hits(path, text) {
@@ -902,25 +952,9 @@ fn no_retired_word_in_user_facing_text() {
         configs > 500,
         "only {configs} .afk files read — the walk is not reaching the tree"
     );
-    assert!(
-        rust_files > 150 && literals > 3000,
-        "only {literals} literals in {rust_files} Rust files read — the lexer is not reaching \
-         the sources"
-    );
-    for module in [
-        "crates/app/src/parity.rs",
-        "crates/app/src/reconcile/reconcile_matrix.rs",
-        "crates/client/src/parity.rs",
-        "crates/engine/src/eval/tests.rs",
-    ] {
-        assert!(
-            test_files.contains(module),
-            "{module} is not read as a test module: {test_files:?}"
-        );
-    }
     for (path, allowed) in ALLOWED_LINES {
         let text = texts
-            .get(path)
+            .get(*path)
             .unwrap_or_else(|| panic!("ALLOWED_LINES names {path}, which the gate does not read"));
         assert!(
             found(path, text).iter().any(|(_, _, line)| line == allowed),

@@ -23,7 +23,8 @@
 //! is range-checked as the `.ok` value it loads to, and as its fallback on `.err`. The webhook
 //! lesson fails its load naming `DEPLOY_HOOK_SECRET` while that variable is unset. A load
 //! that a missing variable fails, through a proc a setting calls or a computed password that
-//! is `nil`, hints at setting the variable first, in the text and both JSON forms.
+//! is `nil`, hints at setting the variable first, in the text and both JSON forms. A hook a
+//! plugin's trigger kind declares and afkd runs at no moment is one error citing the reference.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -1297,6 +1298,43 @@ fn a_plugin_kinds_setting_takes_each_word_bare() {
         assert!(!stderr.contains("error: "), "{line}:\n{stderr}");
         assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
     }
+}
+
+#[test]
+fn a_hook_afkd_runs_at_no_moment_cites_the_reference() {
+    // A plugin trigger kind may declare a hook afkd never runs, and a config that fills it is
+    // one load error whose citation is the language reference's section on trigger kinds
+    // (reference §11.9), not the design record.
+    const KANBAN: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../lang/tests/conformance_plugins/@test/kanban/afkd-plugin.toml"
+    ));
+    let config = main(
+        "import \"afkd\"\n\nimport \"@test/kanban\"\n\n\
+         review :: service(kanban.pr) {\n  repo \"acme/web — 日本\"\n  \
+         on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {\n    $ true\n  }\n  \
+         on_merged proc(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {\n    \
+         $ true\n  }\n}\n",
+    );
+    let dir = dir_with_config(&config);
+    // An installed manifest names its source, which the conformance harness's does not.
+    let manifest = format!("source = \"https://example.com/afkd-test-kanban\"\n{KANBAN}");
+    write_sibling(
+        dir.path(),
+        "plugins/@test/kanban/afkd-plugin.toml",
+        &manifest,
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(
+            "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, \
+             on_park and on_fail (reference §11.9)"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("lang-v2"), "{stderr}");
 }
 
 #[test]

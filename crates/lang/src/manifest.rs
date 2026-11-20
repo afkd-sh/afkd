@@ -803,7 +803,7 @@ fn read_kind(decl: &KindDecl, types: &Types<'_>) -> Result<(KindSchema, bool), S
     let service_key = |key: &str| -> Result<(), String> {
         if !worker && reserved.key(key).is_some() {
             Err(format!(
-                "declares `{key}`{owner}, a key every service has (lang-v2 §12.1); a trigger \
+                "declares `{key}`{owner}, a key every service has (reference §10.2); a trigger \
              kind cannot redeclare it"
             ))
         } else {

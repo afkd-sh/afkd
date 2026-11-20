@@ -869,7 +869,7 @@ impl Lowering {
                     ir::SettingValue::Code(_) => self.error(
                         at,
                         format!(
-                            "trigger hook `{key}` has no moment afkd runs; afkd runs {} (lang-v2 §13.8)",
+                            "trigger hook `{key}` has no moment afkd runs; afkd runs {} (reference §11.9)",
                             hook_list()
                         ),
                     ),

@@ -18,6 +18,10 @@
 //! dated reviews and a changelog. So may two lines that name it as history, not for a rule
 //! ([`RECORD_LINES`]).
 //!
+//! The same holds of the messages afkd prints: a diagnostic or a fault that cites a rule cites
+//! the reference, as `reference §N.M`, and no string literal under `crates/*/src` outside test
+//! code names the record ([`RECORD_CITATION`]).
+//!
 //! Out of scope: a bare `§N` that means a section of the record. Once its page links the
 //! reference it reads as the reference's section, and only a reader can tell which is meant.
 
@@ -75,6 +79,10 @@ const RECORD_LINES: &[(&str, &str)] = &[
         "The [design record](../lang-v2.md) is the specification the language was built from",
     ),
 ];
+
+/// How a message cites the record: its short name, which the reference's own citations
+/// (`reference §N.M`) replace.
+const RECORD_CITATION: &str = "lang-v2";
 
 /// Whether the page at `path` is history, which may name the record: the record itself, an
 /// ADR, the archive, a dated review or a changelog.
@@ -455,4 +463,21 @@ fn a_line_names_the_record_by_link_path_or_section() {
     ] {
         assert!(!names_record(line), "{line:?} names no rule of the record");
     }
+}
+
+#[test]
+fn no_message_cites_the_design_record() {
+    let cites: Vec<String> = crate::no_retired_words::sources()
+        .literals
+        .iter()
+        .filter(|(_, _, text)| text.contains(RECORD_CITATION))
+        .map(|(path, line, text)| format!("{path}:{line}: {}", text.trim()))
+        .collect();
+    assert!(
+        cites.is_empty(),
+        "a message cites the design record, which is history:\n{}\n\nCite the language \
+         reference instead, as `reference §N.M`, at the section that states the rule \
+         (docs/language/reference.md)",
+        cites.join("\n")
+    );
 }

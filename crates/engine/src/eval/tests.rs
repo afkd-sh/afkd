@@ -2028,7 +2028,8 @@ fn lock_events(trace: &RecordingTrace) -> MutexGuard<'_, Vec<TraceEvent>> {
 
 /// What the checker keeps out of every program, built or run by hand: each row ends in
 /// one located fault rather than a panic or a silent proceed. A value called that is not
-/// a proc; a scope value (`git.worktree`) outside `with`; an error passed to a plugin
+/// a proc; a scope value (`git.worktree`) outside `with`; a std call the interpreter does
+/// not run, which cites the reference's section of its package; an error passed to a plugin
 /// action (the error `move_to` returns when refused, passed to `comment`); a proc's code
 /// with parameters run as a slot body; and a hook read past what its run passed (only a
 /// trigger bug gets there: every trigger stamps what its kind names).
@@ -2072,7 +2073,17 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
                 },
                 Vec::new(),
             ),
-            "an afkd.Scope is only valid directly after with (lang-v2 §15.1)",
+            "an afkd.Scope is only valid directly after with (reference §4.12)",
+        ),
+        (
+            call(
+                Callee::Std {
+                    ns: Some("fs"),
+                    name: "unknown",
+                },
+                Vec::new(),
+            ),
+            "`fs.unknown` cannot run yet (reference §14.3)",
         ),
         (
             call(

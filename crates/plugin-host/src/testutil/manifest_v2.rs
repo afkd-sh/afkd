@@ -777,21 +777,21 @@ mod tests {
                 Companion,
                 ok.clone(),
             ),
-            // A trigger kind may not, for §12.1's reason: every service has the key already,
-            // however it is passed.
+            // A trigger kind may not, for reference §10.2's reason: every service has the key
+            // already, however it is passed.
             (
                 trigger("card", &setting("work_dir", "type = \"str\"")),
                 kanban,
                 Provider,
-                no("declares `work_dir` on kind `card`, a key every service has (lang-v2 \
-                    §12.1); a trigger kind cannot redeclare it"),
+                no("declares `work_dir` on kind `card`, a key every service has (reference \
+                    §10.2); a trigger kind cannot redeclare it"),
             ),
             (
                 trigger("card", &slot("on_start", "pre", &[])),
                 kanban,
                 Provider,
-                no("declares `on_start` on kind `card`, a key every service has (lang-v2 \
-                    §12.1); a trigger kind cannot redeclare it"),
+                no("declares `on_start` on kind `card`, a key every service has (reference \
+                    §10.2); a trigger kind cannot redeclare it"),
             ),
             (
                 kind("card", "trigger", "main = true\n") + &kind("fast", "worker", "main = true\n"),

@@ -187,7 +187,7 @@ fn read_settings(decls: &[SettingDecl], owner: &str) -> Result<Vec<AgentSetting>
         };
         if common.key(name).is_some() {
             return Err(format!(
-                "declares setting `{name}`{owner}, a key every agent has (lang-v2 §9.1); an \
+                "declares setting `{name}`{owner}, a key every agent has (reference §7.2); an \
                  agent kind cannot redeclare it"
             ));
         }
@@ -488,7 +488,7 @@ type = "list[str]"
         assert_eq!(
             refused("[[agent.setting]]\nname = \"timeout\"\ntype = \"str\"\n"),
             "declares setting `timeout` on agent kind `mock`, a key every agent has \
-             (lang-v2 §9.1); an agent kind cannot redeclare it"
+             (reference §7.2); an agent kind cannot redeclare it"
         );
         assert_eq!(
             refused(

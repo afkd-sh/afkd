@@ -326,11 +326,11 @@ mod tests {
         let error = LowerError {
             file: PathBuf::from("/cfg/tools/tools.afk"),
             line: 3,
-            message: "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)".into(),
+            message: "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (reference §11.9)".into(),
         };
         assert_eq!(
             line_diagnostic(&error, &source).render(&source),
-            "tools/tools.afk:3:3: error: trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)\n  beat :: service(interval) {\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+            "tools/tools.afk:3:3: error: trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (reference §11.9)\n  beat :: service(interval) {\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
         );
     }
 }

@@ -912,7 +912,8 @@ impl Evaluator<'_, '_> {
             }
             // The withables are values only `with` takes, which reads them itself.
             (None, "sandbox" | "queue") | (Some("git"), "worktree") | (Some("env"), "vars") => {
-                Err(frame.fault("an afkd.Scope is only valid directly after with (lang-v2 §15.1)"))
+                Err(frame
+                    .fault("an afkd.Scope is only valid directly after with (reference §4.12)"))
             }
             (ns, name) => Err(cannot_run_yet(frame, ns, name)),
         }
@@ -1506,43 +1507,128 @@ fn expected_opt(what: &str, kind: &str, got: Option<Val>) -> String {
 }
 
 /// The fault of a call to std function `name` of namespace `ns`, or of the prelude when `ns` is
-/// `None`, that the interpreter does not run.
+/// `None`, that the interpreter does not run, citing the language reference's section on it.
 pub(super) fn cannot_run_yet(frame: &Frame, ns: Option<&str>, name: &str) -> Fault {
-    let (qualified, section) = match ns {
-        None => (name.to_owned(), "14.1"),
-        Some(ns) => (format!("{ns}.{name}"), std_section(ns, name)),
+    let qualified = match ns {
+        None => name.to_owned(),
+        Some(ns) => format!("{ns}.{name}"),
     };
-    frame.fault(format!("`{qualified}` cannot run yet (lang-v2 §{section})"))
+    let section = std_section(ns, name);
+    frame.fault(format!(
+        "`{qualified}` cannot run yet (reference §{section})"
+    ))
 }
 
-/// The section of lang-v2 std function `ns.name` is specified in.
-fn std_section(ns: &str, name: &str) -> &'static str {
+/// The section of the language reference (`docs/language/reference.md`) that documents std
+/// function `ns.name`, or the prelude's when `ns` is `None`: the subsection of §14 for its
+/// package. A test holds this table to the reference's headings.
+fn std_section(ns: Option<&str>, name: &str) -> &'static str {
     match (ns, name) {
-        ("fs" | "str", "sha256") => "14.13",
-        ("fs", _) => "14.2",
-        ("afkd", "start" | "stop" | "restart" | "run") => "14.3",
-        ("afkd", _) => "14.4",
-        ("git", _) => "14.5",
-        ("env", _) => "14.6",
-        ("time", _) => "14.8",
-        ("int" | "float" | "bool", _) => "14.9",
-        ("json", _) => "14.10",
-        ("io", _) => "14.11",
-        ("os", _) => "14.12",
-        ("re", _) => "14.14",
-        ("math", _) => "14.15",
-        ("csv", _) => "14.16",
-        ("net", _) => "14.17",
-        ("path", _) => "14.18",
-        ("str", _) => "14.19",
-        ("rnd", _) => "14.20",
+        (None, _) => "14.2",
+        (Some("fs"), _) => "14.3",
+        (Some("git"), _) => "14.4",
+        (Some("env"), _) => "14.5",
+        (Some("afkd"), "start" | "stop" | "restart" | "run") => "14.6",
+        (Some("afkd"), _) => "14.7",
+        (Some("time"), _) => "14.8",
+        (Some("int" | "float" | "bool"), _) => "14.9",
+        (Some("json"), _) => "14.10",
+        (Some("io"), _) => "14.11",
+        (Some("os"), _) => "14.12",
+        (Some("re"), _) => "14.14",
+        (Some("math"), _) => "14.15",
+        (Some("csv"), _) => "14.16",
+        (Some("net"), _) => "14.17",
+        (Some("path"), _) => "14.18",
+        (Some("str"), _) => "14.19",
+        (Some("rnd"), _) => "14.20",
+        (Some("fn"), _) => "14.21",
         _ => "14",
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+
+    /// `std_section` names, for every call a signature table of the reference's §14 lists,
+    /// the subsection that table is in: the table is read off the reference's headings, so a
+    /// renumbered reference fails here rather than leaving a fault citing the wrong section.
+    #[test]
+    fn every_std_section_is_the_reference_subsection_that_documents_the_call() {
+        let reference = include_str!("../../../../docs/language/reference.md");
+        let start = reference
+            .find("\n## 14. ")
+            .expect("the reference has a §14");
+        let end = reference
+            .find("\n## 15. ")
+            .expect("the reference has a §15");
+        let mut mismatches = Vec::new();
+        let mut read: BTreeMap<&str, usize> = BTreeMap::new();
+        for part in reference[start..end].split("\n### 14.").skip(1) {
+            let (number, body) = part.split_once(' ').expect("a subsection has a title");
+            let number = format!("14.{number}");
+            for row in body.lines().filter(|line| line.starts_with("| `")) {
+                let Some((code, _)) = row["| `".len()..].split_once('`') else {
+                    continue;
+                };
+                let Some(head) = code.split(['(', '[']).next().filter(|h| *h != code) else {
+                    continue;
+                };
+                let is_name = |s: &str| {
+                    !s.is_empty()
+                        && s.chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                };
+                let (ns, name) = match head.split_once('.') {
+                    Some((ns, name)) if is_name(ns) && is_name(name) => (Some(ns), name),
+                    None if is_name(head) => (None, head),
+                    _ => continue,
+                };
+                *read.entry(ns.unwrap_or("the prelude")).or_default() += 1;
+                let section = std_section(ns, name);
+                if section != number {
+                    mismatches.push(format!(
+                        "`{head}` is in §{number} but std_section gives §{section}"
+                    ));
+                }
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "std_section disagrees with the reference:\n{}",
+            mismatches.join("\n")
+        );
+        for package in [
+            "the prelude",
+            "afkd",
+            "fs",
+            "git",
+            "env",
+            "time",
+            "int",
+            "float",
+            "bool",
+            "json",
+            "io",
+            "os",
+            "re",
+            "math",
+            "csv",
+            "net",
+            "path",
+            "str",
+            "rnd",
+            "fn",
+        ] {
+            assert!(
+                read.get(package).is_some_and(|rows| *rows > 0),
+                "no signature row of {package} was read from §14: {read:?}"
+            );
+        }
+    }
 
     /// Each io failure as `fs.read_file` and `fs.write_file` name it: (kind, read reason,
     /// write reason). A missing path is a missing file to a read but a missing directory to
