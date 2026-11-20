@@ -199,8 +199,8 @@ exit code is documented in full in `docs/cli.md`, published at
 and `RUN` cells concatenate into the argument `afkd trace` takes, so reading a run's tree
 is a copy of two columns. `SERVICE` prints the on-disk directory name, which is the
 service's qualified identity (`selfdev.develop`, `selfdev.develop.1`), and the only way
-to name an `auto_per_machine` pool copy, which no config lists. A run directory that
-recorded no run is not a run and is never listed. It takes the same `@host[:port]`
+to name an `auto_per_machine` or `auto_per_config` pool copy, which no config lists. A run
+directory that recorded no run is not a run and is never listed. It takes the same `@host[:port]`
 target, and then the listing comes off that daemon's disk with every age computed on
 **its** clock; `afkd trace` stays offline and local. There is never an empty table: a
 missing anchor, a missing corpus, an unknown service, a service whose directories
@@ -828,7 +828,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `autostart`    | `bool`                                   | `true`                   |
 | `keep_runs`    | `always` or `on_fail`                    | `on_fail`                |
 | `stop_on_fail` | `bool`                                   | `false`                  |
-| `instances`    | one of three forms (below), N 1 to 10    | `per_config(1)`          |
+| `instances`    | one of four forms (below), N 1 to 10     | `per_config(1)`          |
 | `description`  | `str`, 1 to 200 characters               | none                     |
 
 No trigger kind may declare one of these keys; every other key in the block is the
@@ -873,10 +873,12 @@ in flight from `$TMPDIR/afkd/runs/` as well as the kept runs; a remote `afkd run
 | after a success | kept                        | deleted                                  |
 | after a fault   | kept                        | **moved** to `runs/<identity>/<run id>/` |
 
-**`instances`.** It takes one of three forms, bare or with a dot, and says whether its
+**`instances`.** It takes one of four forms, bare or with a dot, and says whether its
 count is for the whole configuration or for each machine: `per_config(N)` is N copies in
 the configuration, each on one of its live machines; `per_machine(N)` is N copies on every
-machine; `auto_per_machine` is an elastic pool on every machine, each growing its own. N is
+machine; `auto_per_machine` is an elastic pool on every machine, each growing its own;
+`auto_per_config` is an elastic pool of up to 10 copies in the whole configuration, with
+one always idle somewhere in it. N is
 an `int` from 1 to 10 known at load, and a service with no `instances` is `per_config(1)`;
 any other value, a bare `instances 3` too, is a load error. With a count of 1 the service
 keeps its plain name; above 1 the copies are `develop.0` … `develop.<N-1>`, on disk
@@ -888,15 +890,20 @@ highest first 8 bytes, read big-endian, of the SHA-256 of the copy's name, a NUL
 the id, and starts there only once no other machine runs it, so each runs on one machine
 only and a machine coming or going moves only the copies it wins or held; a machine stays
 live for 10 minutes after its link closes. `per_machine(N)` copies and an
-`auto_per_machine` pool run on every machine.
+`auto_per_machine` pool run on every machine. With `auto_per_config`, its `develop.0` is
+placed as a `per_config(1)` copy is, and every other copy starts and stops where the
+server asks, on whichever machine it asks.
 
 `auto_per_machine` runs an **elastic pool** of up to 10: `develop.0` always
 exists, the next copy starts at the lowest free index the moment no copy is idle, and a
-copy idle for **10 minutes** while another is idle is retired. It injects `AFKD_INSTANCE`
-only. A pool adds capacity only behind a claim-bearing trigger — on a clock, watch or
-webhook each copy runs its own schedule, which `afkd lint` reports, as it does
-`auto_per_machine` on a lane of capacity 1 — and a copy waiting at a lane's door is never
-counted as capacity. A copy waiting there before it has claimed anything counts as idle,
+copy idle for **10 minutes** while another is idle is retired. `auto_per_config` is the
+same pool for the whole configuration; on a machine of its own it grows as
+`auto_per_machine` does, and on a joined machine it grows only where the server asks.
+It injects `AFKD_INSTANCE` only. A pool adds capacity only behind a claim-bearing trigger —
+on a clock, watch or webhook each copy runs its own schedule, which `afkd lint` reports, as
+it does `auto_per_machine` or `auto_per_config` on a lane of capacity 1 — and a copy waiting
+at a lane's door is never counted as capacity. A copy waiting there before it has claimed
+anything counts as idle,
 its clock still running, so surplus waiters retire the same way and a paused lane shrinks
 the pool to `develop.0`; a copy waiting with a run already due is never retired for age.
 The plain name addresses every copy (`afkd.stop("develop", wait=true)`), `"develop.1"` one,
@@ -1498,8 +1505,9 @@ at once on a run's path, and the next one fails the run, naming the proc and the
 
 **Warnings** are `afkd lint` findings, `file:line:col: warning: <rule>: message`: no load
 prints one, and `afkd validate` passes a config that has them. `afkd lint` exits 1 on any:
-a paused lane, a short webhook `secret`, `instances auto_per_machine` behind a non-claiming
-trigger or a lane of capacity 1, a `monthly` day above 28 or a `fifth_mon` token, an
+a paused lane, a short webhook `secret`, `instances auto_per_machine` or `auto_per_config`
+behind a non-claiming trigger or a lane of capacity 1, a `monthly` day above 28 or a
+`fifth_mon` token, an
 unresolved skill, an unknown claude model, `password nil`, a sandboxed service whose `work_dir`
 is not bound, a sandbox listing the scratch dir, a companion file for a plugin not installed,
 an `sh` command a std function covers, code after `return`, `break`, `continue` or a call typed

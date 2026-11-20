@@ -1037,8 +1037,9 @@ impl<'a> Builder<'a> {
             return SettingValue::Word(word.to_owned());
         }
         match (ty, &expr.kind) {
-            // Read only as written, as a word is: a quoted "auto_per_machine", a constant
-            // holding it or an `env.get(…)` reading it is no form (§12.5).
+            // Read only as written, as a word is: a quoted "auto_per_machine" or
+            // "auto_per_config", a constant holding one or an `env.get(…)` reading one is no
+            // form (§12.5).
             (ValueType::Instances, _) => self.instances(cx, expr),
             (ValueType::Optional(inner, _), _) => self.typed(cx, inner, expr),
             (ValueType::List(item), ExprKind::List(items)) if takes_words(item) => {
@@ -1108,6 +1109,9 @@ impl<'a> Builder<'a> {
         let (form, count): (fn(usize) -> Instances, _) = match schema::instances_form(expr) {
             Some(InstancesForm::AutoPerMachine) => {
                 return SettingValue::Instances(Instances::AutoPerMachine);
+            }
+            Some(InstancesForm::AutoPerConfig) => {
+                return SettingValue::Instances(Instances::AutoPerConfig);
             }
             Some(InstancesForm::PerConfig(count)) => (Instances::PerConfig, count),
             Some(InstancesForm::PerMachine(count)) => (Instances::PerMachine, count),

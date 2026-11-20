@@ -252,15 +252,17 @@ pub struct Service {
     /// The service's own sentence, the `About` band of its info page; empty for none.
     /// Cosmetic, not identity: a reload that changes it repaints the card without restaging.
     pub description: String,
-    /// The elastic pool this service is copy 0 of (`instances auto_per_machine`), or `None`;
-    /// a fixed count expands at load and leaves nothing here. One of the two leaks of
-    /// `instances` past validation, because the app's pool controller mints and retires
-    /// copies at run time. Semantic, so `per_config(3) → auto_per_machine` marks the running
-    /// copy stale.
+    /// The elastic pool this service is copy 0 of (`instances auto_per_machine` or
+    /// `auto_per_config`), or `None`; a fixed count expands at load and leaves nothing here.
+    /// One of the two leaks of `instances` past validation, because the app's pool
+    /// controller mints and retires copies at run time, and a joined machine starts the
+    /// copies of an `auto_per_config` pool when the server asks. Semantic, so
+    /// `per_config(3) → auto_per_machine` marks the running copy stale.
     pub pool: Option<PoolSpec>,
     /// Whether every machine of a configuration runs this copy, set on every copy of
     /// `instances per_machine(N)` and of `instances auto_per_machine`; `false` for a
-    /// `per_config(N)` copy, which is placed on one live machine of the configuration.
+    /// `per_config(N)` copy, which is placed on one live machine of the configuration, and
+    /// for the `.0` of an `auto_per_config` pool, placed the same way.
     pub per_machine: bool,
 }
 
@@ -297,6 +299,11 @@ pub enum PoolSpec {
     /// `MAX_INSTANCES` while every copy is busy and retiring one idle past the cool-down
     /// while another is idle. Each machine grows its own.
     Auto,
+    /// `instances auto_per_config`: one pool of up to `MAX_INSTANCES` copies in the whole
+    /// configuration, one of them always idle somewhere in it. A machine of its own grows
+    /// it as it grows [`PoolSpec::Auto`]; on a joined machine its `.0` is placed as a
+    /// `per_config(1)` copy is, and every other copy runs only where the server asks.
+    AutoPerConfig,
 }
 
 /// A service's `instances` setting, the form it is written in: whether its count is for the
@@ -311,6 +318,9 @@ pub enum Instances {
     /// `auto_per_machine`: an elastic [`PoolSpec::Auto`] pool on every machine, each machine
     /// growing its own.
     AutoPerMachine,
+    /// `auto_per_config`: one elastic [`PoolSpec::AutoPerConfig`] pool in the whole
+    /// configuration, grown over its machines by the server.
+    AutoPerConfig,
 }
 
 /// The env var each instance copy carries, its own index. Public because the app's pool
@@ -318,13 +328,14 @@ pub enum Instances {
 /// whose size changes.
 pub const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 
-/// The inclusive upper bound on the count of `per_config(N)` and `per_machine(N)`, an
-/// `auto_per_machine` pool's ceiling too.
+/// The inclusive upper bound on the count of `per_config(N)` and `per_machine(N)`, the
+/// ceiling of an `auto_per_machine` and of an `auto_per_config` pool too.
 pub const MAX_INSTANCES: usize = 10;
 
 /// The name of a service's instance copy, `<base>.<index>` from index 0: the one naming
-/// rule, shared by a fixed count's load-time expansion and an `auto_per_machine` pool's
-/// runtime mint so the two cannot drift. A service with a count of 1 keeps its bare name.
+/// rule, shared by a fixed count's load-time expansion and an elastic pool's runtime mint
+/// (or a joined machine's start of a copy the server asked for) so they cannot drift.
+/// A service with a count of 1 keeps its bare name.
 #[must_use]
 pub fn instance_name(base: &str, index: usize) -> String {
     format!("{base}.{index}")
@@ -351,7 +362,7 @@ pub fn instance_base(name: &str) -> Option<&str> {
 
 /// Every live member of `base`'s instance family, in index order: `base` itself when
 /// live, and each `base.<index>` in `names`. Defined lexically, so a fixed count and an
-/// `auto_per_machine` pool read alike.
+/// elastic pool of either form read alike.
 ///
 /// A family is anchored on its copy 0, the bare `base` or `base.0`; with neither the
 /// answer is empty even if other copies are present. `base` matches folded, while members

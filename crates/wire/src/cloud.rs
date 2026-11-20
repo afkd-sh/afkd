@@ -373,7 +373,7 @@ pub struct Instances {
 
 /// One instance's line: whether it runs, waits or idles, the issue its run works on, since when,
 /// and, while it idles after a failed run, how many failed in a row and when its trigger tries
-/// next.
+/// next, and the form of the pool it is a copy of, when it is one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
@@ -395,6 +395,18 @@ pub struct Line {
     /// once the trigger has said; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_ms: Option<u64>,
+    /// The pool form of the pool this instance is a copy of; absent for every other instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<PoolForm>,
+}
+
+/// The form of a pool an instance is a copy of, on its [`Line`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolForm {
+    /// `instances auto_per_config`: one pool over the whole configuration, whose copies the
+    /// server starts and stops on the machines.
+    AutoPerConfig,
 }
 
 /// What an instance is doing.
@@ -1087,6 +1099,7 @@ mod tests {
                 since_ms: 1_762_900_000_000,
                 failures: None,
                 next_ms: None,
+                pool: None,
             }
         );
         assert_eq!(develop["builder.2"].state, LineState::Waiting);
@@ -1182,10 +1195,41 @@ mod tests {
                 since_ms: 1_762_899_000_000,
                 failures: None,
                 next_ms: None,
+                pool: None,
             })
             .unwrap(),
             r#"{"state":"idle","since_ms":1762899000000}"#,
             "a line without failures has neither field"
+        );
+    }
+
+    #[test]
+    fn a_pool_copys_line_carries_its_pool_form_and_any_other_has_no_key() {
+        const POOLED: &str = r#"{"instances":{"develop":{"pool.3":{"state":"running","since_ms":1762899000000,"pool":"auto_per_config"}}}}"#;
+        let lines: Instances = serde_json::from_str(POOLED).unwrap();
+        assert_eq!(
+            lines.instances["develop"]["pool.3"].pool,
+            Some(PoolForm::AutoPerConfig)
+        );
+        assert_eq!(
+            serde_json::to_string(&lines).unwrap(),
+            POOLED,
+            "the frame round-trips byte for byte"
+        );
+        let plain = serde_json::to_string(&Line {
+            state: LineState::Idle,
+            queue: None,
+            issue: None,
+            since_ms: 1,
+            failures: None,
+            next_ms: None,
+            pool: None,
+        })
+        .unwrap();
+        assert!(!plain.contains("pool"), "{plain}");
+        assert!(
+            serde_json::from_str::<Line>(r#"{"state":"idle","since_ms":1,"pool":"auto"}"#).is_err(),
+            "a pool form the line does not have"
         );
     }
 

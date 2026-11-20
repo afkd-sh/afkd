@@ -376,7 +376,7 @@ by hand, and `unknown-model` reads each agent of the loaded config.
 | `scratch-dir-bound` | No sandbox lists the run's scratch dir, which every sandbox binds. |
 | `work-dir-unbound` | A sandboxed service's `work_dir` is under a path its sandbox binds. |
 | `paused-queue` | No queue is declared at capacity 0, which pauses it. |
-| `instances-auto` | `instances auto_per_machine` is on a service that claims work, on a lane that admits more than one run. |
+| `instances-auto` | `instances auto_per_machine` or `auto_per_config` is on a service that claims work, on a lane that admits more than one run. |
 | `monthly-day` | No `monthly` day is one some months lack: a day past 28 or a fifth weekday. |
 | `short-webhook-secret` | Every webhook `secret` is at least 32 characters long. |
 | `password-nil` | No `daemon` block binds its TCP endpoint unauthenticated with `password nil`. |
@@ -521,7 +521,7 @@ afkd trace lunchbox.develop/260905-101831-card-DW0mkCWQ-1
 Bare, it lists every service that has runs. Given a service it narrows to that one,
 named by its identity, `lunchbox.develop` — the one spelling the config, the
 dashboard, the `SERVICE` column and the run directory all use. It is also the only
-way to name a copy from an `auto_per_machine` pool, which no config lists.
+way to name a copy from an `auto_per_machine` or `auto_per_config` pool, which no config lists.
 
 Each service lists its newest **20** runs. A run directory that recorded no run —
 a service that armed and never ran, or the lifecycle pass a reload of a sandboxed
@@ -1633,7 +1633,9 @@ every machine agrees without asking the others, and a machine coming or going mo
 copies it wins or held. A copy placed on this machine starts only once no other machine runs it:
 it rather waits than runs twice. A copy placed on another machine lets its run finish here and then
 goes. A `per_machine(N)` service runs its N copies on every machine, and an `auto_per_machine` pool
-runs on every machine, each growing its own, whatever the server sends. A service of which the
+runs on every machine, each growing its own, whatever the server sends. The base `.0` of an
+`auto_per_config` pool is placed as a `per_config(1)` copy is, and its other copies run only where
+the server asks for them: no machine grows or shrinks that pool itself. A service of which the
 machine runs no copy is not loaded there and is not in its `afkd status`, while the queues, agents
 and sandboxes it names still are. A configuration of one live machine runs everything on it. When
 its live machines or the copies run elsewhere change, the machine reloads that configuration
@@ -1699,7 +1701,8 @@ another's.
 
 **What it tells the server.** Over the same link the machine says what each instance it runs is
 doing, its line: `idle`, `running` with the issue its trigger claimed, its id and its title when
-the trigger claimed one, or `waiting` for a queue, and since when. It sends every line again
+the trigger claimed one, or `waiting` for a queue, and since when. A line of a copy of an
+`auto_per_config` pool is marked `pool` `auto_per_config`. It sends every line again
 whenever one changes and each time the link opens, so a configuration's page on app.afkd.sh lists
 each instance with the machine it runs on. It also sends each run's trace as `afkd top` gets it,
 every step as it opens and closes, with its label, the command of a `$` line as it ran included.
@@ -1752,7 +1755,11 @@ configuration's service of the same name runs on. It answers over the link what 
 was so already, or why not: it does not run that configuration, it holds no copy of the service,
 another command overtook it, the service was still stopping or had been force-abandoned, or its
 daemon is shutting down. A stop or a restart lets a run in flight finish first, and one
-still finishing after 10 seconds is answered as under way. The daemon log names each ask:
+still finishing after 10 seconds is answered as under way. A start naming `pool.3` of an
+`auto_per_config` pool starts that copy here, even on a machine that does not hold the pool's
+`.0`, and a stop of such a copy removes it once its run has finished. The machine forgets what
+it was asked when it restarts or leaves the configuration, and the server asks again. The daemon
+log names each ask:
 
 ```text
 cloud: https://app.afkd.sh asks to stop develop's jobs.writer
@@ -1944,9 +1951,9 @@ dim.
 page reads `Queued for 2m (waiting on <lane>)`, and the `b` lens keeps it, since its run is
 in flight. The block's wait and its place show in the run view's tree as `⏳` and `🚦`.
 
-A service that runs as copies (`instances per_config(3)`, or an `auto_per_machine` pool) is
-**one row**, named by its base and followed by its live copy count: `develop ×3`, never
-`develop.0`.
+A service that runs as copies (`instances per_config(3)`, or an `auto_per_machine` or
+`auto_per_config` pool) is **one row**, named by its base and followed by its live copy count:
+`develop ×3`, never `develop.0`.
 The row wears its copies' most urgent state — `Crashed`, then `Busy`, `Queued`,
 `Checking`, `Starting`, `Stopping`, `Idle`, `Stopped` — so a crash is never hidden behind
 a busy copy, and its `State` cell reads as one service's would: that state and the

@@ -6,7 +6,7 @@
 //! and exits 0, and the
 //! process manager relaunches into the new binary.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
 use afkd_engine::sync::{lock, StopToken};
-use afkd_lang::{Config, ConfigError, Service, StripSpans};
+use afkd_lang::{Config, ConfigError, PoolSpec, Service, StripSpans};
 use afkd_system::hostload::HostLoadSampler;
 use afkd_system::{
     ChildProcessGroups, SignalListener, SignalObserver, SystemClock, SystemLogClock,
@@ -330,6 +330,7 @@ pub fn run_headless(
         Arc::new(SystemClock),
         IDLE_COOL_DOWN,
         Arc::new(config.clone()),
+        joined.is_some(),
     );
     let observer: Arc<dyn Reporter> = Arc::clone(&autoscale) as Arc<dyn Reporter>;
 
@@ -869,6 +870,7 @@ fn headless_reload(
             configurations: sent,
             unchanged,
             refused,
+            asked,
         } => {
             let providers = discover()?;
             let Some(state_dir) = state_dir else {
@@ -890,6 +892,7 @@ fn headless_reload(
                     last_good: Some(config.clone()),
                 })
             });
+            let none = BTreeSet::new();
             let read = sent.iter().map(|(name, configuration)| {
                 log_detail(&format!("configuration {name}: config from {server}"));
                 let new = match refused.get(name) {
@@ -900,6 +903,7 @@ fn headless_reload(
                         &providers,
                         process_groups.has_confiner(),
                         state_dir,
+                        asked.get(name).unwrap_or(&none),
                     ),
                 };
                 Candidate {
@@ -936,8 +940,18 @@ fn headless_reload(
             config: new,
             services,
         }) => {
+            // First, above the no-op fast path: whether the daemon runs a server's
+            // configurations decides which pools the controller grows, and a reload that
+            // changes nothing still tells it.
+            autoscale.serve(!matches!(source, ConfigSource::Files(_)));
             let mut applied = Applied {
                 services: new.services.iter().map(|svc| svc.name.clone()).collect(),
+                pools: new
+                    .services
+                    .iter()
+                    .filter(|svc| svc.pool == Some(PoolSpec::AutoPerConfig))
+                    .map(|svc| svc.name.clone())
+                    .collect(),
                 autostart: new
                     .services
                     .iter()
@@ -3254,6 +3268,7 @@ mod tests {
             Arc::new(SystemClock),
             IDLE_COOL_DOWN,
             Arc::new(Config::default()),
+            false,
         )
     }
 
@@ -3640,6 +3655,7 @@ mod tests {
                 configurations: &configurations,
                 unchanged: &unchanged,
                 refused: &BTreeMap::new(),
+                asked: &BTreeMap::new(),
             },
             &PluginsRoot::default(),
             Some(state),
@@ -4474,6 +4490,7 @@ mod tests {
             Arc::new(SystemClock),
             IDLE_COOL_DOWN,
             Arc::new(old.clone()),
+            false,
         );
         for name in ["bosse.0", "bosse.1"] {
             autoscale.service_armed(name);

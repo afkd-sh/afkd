@@ -2669,7 +2669,7 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
     let interval = "site :: service(interval) {\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
     let tracker = "site :: service(tracker) {\n  team \"ENG — 開発\"\n  @\n  on_run proc(run, workspace, issue) { }\n}\n";
     let queue = "lane :: queue {\n  @\n}\nsite :: service(manual) {\n  queue lane\n  on_run proc(run: afkd.Run) { }\n}\n";
-    let rows: [(&str, &str, &str, &[&str]); 23] = [
+    let rows: [(&str, &str, &str, &[&str]); 24] = [
         (
             "afkd's word",
             manual,
@@ -2687,6 +2687,12 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
             manual,
             "instances auto_per_machine",
             &["instances .auto_per_machine"],
+        ),
+        (
+            "an instances form of the whole configuration",
+            manual,
+            "instances auto_per_config",
+            &["instances .auto_per_config"],
         ),
         (
             "an instances form of a count",

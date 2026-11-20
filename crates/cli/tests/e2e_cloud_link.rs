@@ -2381,6 +2381,172 @@ fn a_copy_follows_the_live_machines_and_never_runs_on_two() {
     drain(orbit_daemon);
 }
 
+/// A configuration of an `auto_per_config` `pool` whose every copy stays busy: each copy's run
+/// writes `pool.<copy>` to `started`, then waits for the file `gate-pool.<copy>`.
+const CLOUD_POOL: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 構成に一つの池
+pool :: service(interval) {
+  every     200ms
+  instances auto_per_config
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo pool.$AFKD_INSTANCE >> started; while [ ! -f gate-pool.$AFKD_INSTANCE ]; do sleep 0.1; done"
+  }
+}
+"#;
+
+#[test]
+fn an_auto_per_config_pool_grows_only_where_the_server_asks() {
+    // orbit and nova are live in `develop`, each with a server of its own that sends it its own
+    // id and nothing run elsewhere.
+    let members = ["orbit", "nova"];
+    let machines: Vec<(&str, CloudLink, tempfile::TempDir)> = members
+        .iter()
+        .map(|&id| {
+            let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+            let home = joined_home(server.base_url());
+            server.set(&placed_frame(
+                home.path(),
+                &[(
+                    "develop",
+                    (id, &members, &[]),
+                    &[("daemon.afk", CLOUD_POOL)],
+                )],
+            ));
+            (id, server, home)
+        })
+        .collect();
+    let holder = winner("pool.0", &members);
+    let at = |machine: &str| {
+        let (_, server, home) = machines
+            .iter()
+            .find(|(id, _, _)| *id == machine)
+            .expect("a machine");
+        (server, home.path())
+    };
+    let other = members
+        .iter()
+        .copied()
+        .find(|id| *id != holder)
+        .expect("another machine");
+    let ((held_server, held), (other_server, free)) = (at(holder), at(other));
+    let daemons: Vec<Daemon> = machines
+        .iter()
+        .map(|(_, _, home)| start_daemon(home.path()))
+        .collect();
+
+    // The line of `develop`'s `instance` in the last lines frame `server` was sent, `null` for
+    // none.
+    let line = |server: &CloudLink, instance: &str| {
+        server
+            .lines()
+            .last()
+            .map_or(serde_json::Value::Null, |frame| line_of(frame, instance))
+    };
+    // The instances of `develop` the last lines frame `server` was sent lists, sorted.
+    let listed = |server: &CloudLink| {
+        let mut names = lined(server).remove("develop").unwrap_or_default();
+        names.sort();
+        names
+    };
+
+    // Only the machine that holds `pool.0` starts it, which its lines list running and marked a
+    // pool copy; the other starts and lists nothing.
+    eventually_logged(held, "the machine that holds pool.0 runs it", || {
+        started_since(held, 0) == ["pool.0"] && sorted_status(held) == in_develop(&["pool.0"])
+    });
+    eventually_sent(
+        held,
+        held_server,
+        "pool.0 is listed running, marked",
+        || {
+            let line = line(held_server, "pool.0");
+            line["state"] == "running" && line["pool"] == "auto_per_config"
+        },
+    );
+    assert_eq!(listed(held_server), ["pool.0"]);
+
+    // Every copy is busy and the pool never grows itself: after a quiet stretch neither machine
+    // has started another copy or lists one.
+    std::thread::sleep(QUIET);
+    for (home, server, copies) in [
+        (held, held_server, vec!["pool.0"]),
+        (free, other_server, vec![]),
+    ] {
+        assert_eq!(started_since(home, 0), copies, "{}", log(home));
+        assert_eq!(sorted_status(home), in_develop(&copies), "{}", log(home));
+        assert_eq!(listed(server), copies);
+    }
+
+    // The server asks the other machine for `pool.1`: it starts there, though it does not hold
+    // `pool.0`, and lists only that copy, marked.
+    other_server.push(&service_frame(1, "develop", "pool.1", "start"));
+    assert_eq!(
+        answer_to(free, other_server, 1),
+        answered(1, "done", "armed")
+    );
+    eventually_logged(free, "the other machine runs pool.1", || {
+        started_since(free, 0) == ["pool.1"] && sorted_status(free) == in_develop(&["pool.1"])
+    });
+    eventually_sent(
+        free,
+        other_server,
+        "pool.1 is listed running, marked",
+        || {
+            let line = line(other_server, "pool.1");
+            line["state"] == "running" && line["pool"] == "auto_per_config"
+        },
+    );
+    assert_eq!(listed(other_server), ["pool.1"]);
+
+    // Nothing asks for another: neither machine starts a `pool.2`.
+    std::thread::sleep(QUIET);
+    assert_eq!(started_since(held, 0), ["pool.0"], "{}", log(held));
+    assert_eq!(started_since(free, 0), ["pool.1"], "{}", log(free));
+    assert_eq!(listed(held_server), ["pool.0"]);
+    assert_eq!(listed(other_server), ["pool.1"]);
+
+    // The server asks the other machine to stop it: the run finishes first, the copy leaves the
+    // machine's status and lines, and it does not run again.
+    other_server.push(&service_frame(2, "develop", "pool.1", "stop"));
+    open_gates(free, &["pool.1"]);
+    assert_eq!(
+        answer_to(free, other_server, 2),
+        answered(2, "done", "stopped")
+    );
+    eventually_sent(
+        free,
+        other_server,
+        "pool.1 leaves the other machine",
+        || sorted_status(free).is_empty() && listed(other_server).is_empty(),
+    );
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        lines(free, "started"),
+        ["pool.1"],
+        "pool.1 ran again: {}",
+        log(free)
+    );
+    assert_eq!(sorted_status(free), Vec::<String>::new());
+    assert_eq!(listed(held_server), ["pool.0"], "pool.0 was disturbed");
+    assert_eq!(lines(held, "started"), ["pool.0"]);
+    let said = log(free);
+    for verb in ["start", "stop"] {
+        let ask = format!(
+            "cloud: {} asks to {verb} develop's pool.1",
+            other_server.base_url()
+        );
+        assert!(said.contains(&ask), "no {ask:?} in\n{said}");
+    }
+
+    open_gates(held, &["pool.0"]);
+    for daemon in daemons {
+        drain(daemon);
+    }
+}
+
 // --- a joined machine installs the plugins its configuration imports ---
 
 /// A conf pack's `jobs.afk`: its `packer` writes `@TICKS@`.

@@ -6,18 +6,21 @@
 //! configuration on several machines places each `per_config` copy of its services on the live
 //! machine whose id scores highest with the copy's name, and runs it there only once no other
 //! machine runs it; every `per_machine` copy and `auto_per_machine` pool runs on every machine.
-//! A machine coming or going so moves only the copies it wins or held.
+//! The base `.0` of an `auto_per_config` pool is placed so too, and its other copies run only
+//! where the server asked for them, on any machine of the configuration. A machine coming or
+//! going so moves only the copies it wins or held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use afkd_lang::{Config, Service};
+use afkd_lang::{fold_name, instance_base, instance_split, Config, PoolSpec, Service};
 use afkd_wire::cloud::Configuration;
 use afkd_wire::paths::RUNS_LEAF;
 use sha2::{Digest, Sha256};
 
+use crate::autoscale::instance_copy;
 use crate::factories::webhook_route;
 use crate::{
     build_hermetic, confinement_fault, load_memory, select_confiner, ProviderRegistry, WEBHOOK_KIND,
@@ -85,8 +88,9 @@ fn is_configuration_name(name: &str) -> bool {
 /// checks it alone: its name, the settings only the machine has, and whether its sandboxes can
 /// be confined on a chokepoint that `has_confiner` or not. Keeps of its services the ones that
 /// [`runs_here`] says this machine runs now, among the configuration's live machines and beside
-/// the copies the others run, makes its working dir under `state` and returns its config named
-/// under it.
+/// the copies the others run, and adds the copies of each `auto_per_config` pool the server
+/// `asked` this machine for, by their declared names, whether or not it holds the pool's `.0`.
+/// Makes its working dir under `state` and returns its config named under it.
 ///
 /// # Errors
 ///
@@ -98,6 +102,7 @@ pub(crate) fn prepare(
     providers: &ProviderRegistry,
     has_confiner: bool,
     state: &Path,
+    asked: &BTreeSet<String>,
 ) -> Result<Config, Vec<String>> {
     if !is_configuration_name(name) {
         return Err(vec![format!(
@@ -122,11 +127,15 @@ pub(crate) fn prepare(
     if let Some(why) = confinement_fault(select_confiner(&config), has_confiner) {
         return Err(vec![why]);
     }
+    // Built before the retain, from a pool's base whether or not this machine holds it: the
+    // recipe is the base's.
+    let asked = asked_copies(&config, asked);
     // A service with no copy here is not loaded; its lanes, agents and sandboxes stay, since a
     // copy that is here may share them.
     config
         .services
         .retain(|service| runs_here(configuration, service));
+    config.services.extend(asked);
     let work_root = work_root(state, name);
     std::fs::create_dir_all(&work_root).map_err(|err| {
         vec![format!(
@@ -137,12 +146,44 @@ pub(crate) fn prepare(
     Ok(config.under(name, &work_root))
 }
 
+/// The copies the server `asked` for, by their declared names (`crew.2`), of each
+/// `auto_per_config` pool `config` declares: the base's recipe, copied at each asked index of 1
+/// or more of its family, matched as names fold. A name that is no copy of such a pool builds
+/// nothing, nor does the base's own `.0` or a name no copy has. A copy arms nothing at start:
+/// the call that asked for it arms it, so a reload never does.
+fn asked_copies(config: &Config, asked: &BTreeSet<String>) -> Vec<Service> {
+    let mut copies = Vec::new();
+    for base in &config.services {
+        if base.pool != Some(PoolSpec::AutoPerConfig) {
+            continue;
+        }
+        let Some(family) = instance_base(&base.name).map(fold_name) else {
+            continue;
+        };
+        let indices: BTreeSet<usize> = asked
+            .iter()
+            .filter_map(|name| instance_split(name))
+            .filter(|(of, index)| *index >= 1 && fold_name(of) == family)
+            .map(|(_, index)| index)
+            .collect();
+        for index in indices {
+            let mut copy = instance_copy(base, index);
+            copy.autostart = false;
+            copies.push(copy);
+        }
+    }
+    copies
+}
+
 /// Whether this machine runs `service` of `configuration` now, the service named as before it is
 /// named under the configuration (`builder.2`, `triage`, `jobs.writer`): every copy of
 /// `per_machine(N)` and of an `auto_per_machine` pool on every machine, each growing a pool of
-/// its own, whatever the frame says; a `per_config` copy only on the live machine it is placed
-/// on, the [`winner`] of its name among the configuration's `machines`, and there only while no
-/// other machine runs it, so a copy rather waits than runs twice. The one check of a copy's kind.
+/// its own, whatever the frame says; a `per_config` copy, and the `.0` of an `auto_per_config`
+/// pool, only on the live machine it is placed on, the [`winner`] of its name among the
+/// configuration's `machines`, and there only while no other machine runs it, so a copy rather
+/// waits than runs twice. The other copies of an `auto_per_config` pool are no service of the
+/// config here until the server asks for one: [`asked_copies`] adds them. The one check of a
+/// copy's kind.
 fn runs_here(configuration: &Configuration, service: &Service) -> bool {
     if service.per_machine {
         return true;
@@ -151,9 +192,9 @@ fn runs_here(configuration: &Configuration, service: &Service) -> bool {
         && !configuration.elsewhere.contains(&service.name)
 }
 
-/// The live machine among `machines` that `per_config` copy `copy` is placed on: the one of
-/// the highest [`placement_score`], the greater id on a tie, so every machine decides alike.
-/// `None` for no machines.
+/// The live machine among `machines` that `per_config` copy `copy`, or the `.0` of an
+/// `auto_per_config` pool, is placed on: the one of the highest [`placement_score`], the
+/// greater id on a tie, so every machine decides alike. `None` for no machines.
 fn winner<'a>(copy: &str, machines: &'a BTreeSet<String>) -> Option<&'a str> {
     machines
         .iter()
@@ -399,7 +440,14 @@ kick :: service(manual) {
         sent.iter()
             .map(|(name, files)| Candidate {
                 name: (*name).to_owned(),
-                new: prepare(name, &whole(files), providers, false, state),
+                new: prepare(
+                    name,
+                    &whole(files),
+                    providers,
+                    false,
+                    state,
+                    &BTreeSet::new(),
+                ),
                 last_good: None,
             })
             .collect()
@@ -534,7 +582,15 @@ kick :: service(manual) {
         let providers = ProviderRegistry::builtin();
         let develop = configuration("develop", state.path(), true, false);
         let refusal = |name: &str, files: &BTreeMap<String, String>| {
-            prepare(name, &whole(files), &providers, false, state.path()).expect_err(name)
+            prepare(
+                name,
+                &whole(files),
+                &providers,
+                false,
+                state.path(),
+                &BTreeSet::new(),
+            )
+            .expect_err(name)
         };
         // A name that would not be one path segment, or one the server never makes.
         for name in [
@@ -602,6 +658,7 @@ kick :: service(manual) {
             &providers,
             false,
             state.path(),
+            &BTreeSet::new(),
         )
         .expect("the configuration prepares");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
@@ -694,8 +751,15 @@ writer :: service(interval) {
         let state = tempfile::tempdir().expect("a state dir");
         let providers = ProviderRegistry::builtin();
         let services = |configuration: Configuration| {
-            let config = prepare("develop", &configuration, &providers, false, state.path())
-                .expect("the configuration prepares");
+            let config = prepare(
+                "develop",
+                &configuration,
+                &providers,
+                false,
+                state.path(),
+                &BTreeSet::new(),
+            )
+            .expect("the configuration prepares");
             let mut names: Vec<String> = config.services.into_iter().map(|s| s.name).collect();
             names.sort();
             names
@@ -777,6 +841,7 @@ writer :: service(interval) {
             &providers,
             false,
             state.path(),
+            &BTreeSet::new(),
         )
         .expect("the configuration prepares");
         let builder = config
@@ -791,6 +856,105 @@ writer :: service(interval) {
             .collect();
         assert!(env.contains(&("AFKD_INSTANCE", "2")), "{env:?}");
         assert!(env.contains(&("AFKD_INSTANCE_COUNT", "3")), "{env:?}");
+    }
+
+    #[test]
+    fn a_machine_builds_the_pool_copies_the_server_asked_it_for_whether_or_not_it_holds_the_base() {
+        let state = tempfile::tempdir().expect("a state dir");
+        let providers = ProviderRegistry::builtin();
+        let files = BTreeMap::from([(
+            "daemon.afk".to_owned(),
+            r#"import "afkd"; import "svc:interval"
+
+crew :: service(interval) {
+  every     1h
+  instances auto_per_config
+  on_run proc(run: afkd.Run) {
+    $ echo "班 $AFKD_INSTANCE"
+  }
+}
+
+twin :: service(interval) {
+  every     1h
+  instances per_machine(2)
+  on_run proc(run: afkd.Run) {
+    $ echo "双子 $AFKD_INSTANCE"
+  }
+}
+"#
+            .to_owned(),
+        )]);
+        let machines = ["nova", "orbit"];
+        let live = ids(&machines);
+        let holder = winner("crew.0", &live).expect("a winner");
+        let other = machines
+            .into_iter()
+            .find(|machine| *machine != holder)
+            .expect("another machine");
+        let built = |machine: &str, asked: &[&str]| {
+            let asked = asked.iter().map(|name| (*name).to_owned()).collect();
+            let configuration = placed(&files, machine, &machines, &[]);
+            let config = prepare(
+                "develop",
+                &configuration,
+                &providers,
+                false,
+                state.path(),
+                &asked,
+            )
+            .expect("the configuration prepares");
+            let mut services = config.services;
+            services.sort_by(|a, b| a.name.cmp(&b.name));
+            services
+        };
+        let names = |services: &[Service]| -> Vec<String> {
+            services.iter().map(|s| s.name.clone()).collect()
+        };
+
+        // Only the winner of `crew.0` loads it, and no other copy is built unasked.
+        assert_eq!(
+            names(&built(holder, &[])),
+            ["develop/crew.0", "develop/twin.0", "develop/twin.1"]
+        );
+        let unasked = names(&built(other, &[]));
+        assert_eq!(unasked, ["develop/twin.0", "develop/twin.1"]);
+
+        // A machine that does not hold `crew.0` builds the copy it is asked for, off the base.
+        let services = built(other, &["crew.2"]);
+        assert_eq!(
+            names(&services),
+            ["develop/crew.2", "develop/twin.0", "develop/twin.1"]
+        );
+        let copy = &services[0];
+        let env: Vec<(&str, &str)> = copy
+            .env
+            .iter()
+            .map(|binding| (binding.name.as_str(), binding.value.as_str()))
+            .collect();
+        assert!(env.contains(&("AFKD_INSTANCE", "2")), "{env:?}");
+        assert!(
+            env.iter().all(|(name, _)| *name != "AFKD_INSTANCE_COUNT"),
+            "{env:?}"
+        );
+        assert!(!copy.autostart, "the call that asked for it arms it");
+        assert_eq!(copy.pool, None, "a copy is no pool");
+        assert!(!copy.per_machine);
+
+        // The holder builds it beside its own `.0`, the name matched as names fold.
+        assert_eq!(
+            names(&built(holder, &["CREW.2"])),
+            [
+                "develop/crew.0",
+                "develop/crew.2",
+                "develop/twin.0",
+                "develop/twin.1"
+            ]
+        );
+
+        // The base, no index, no copy of the pool, and a copy of another kind build nothing.
+        for name in ["crew.0", "crew.x", "crew", "twin.1"] {
+            assert_eq!(names(&built(other, &[name])), unasked, "{name}");
+        }
     }
 
     #[test]
@@ -955,7 +1119,15 @@ writer :: service(interval) {
         let providers = ProviderRegistry::builtin();
         let prepared = |name: &str| {
             let files = configuration(name, state.path(), true, false);
-            prepare(name, &whole(&files), &providers, false, state.path()).expect(name)
+            prepare(
+                name,
+                &whole(&files),
+                &providers,
+                false,
+                state.path(),
+                &BTreeSet::new(),
+            )
+            .expect(name)
         };
         let develop = prepared("develop");
         let ops_good = prepared("ops");
@@ -1012,7 +1184,15 @@ writer :: service(interval) {
         let secret = "配備-7f3a-a-secret-long-enough-for-a-capability-url";
         let other = "運用-9c2e-another-secret-long-enough-for-a-capability";
         let prepared = |name: &str, files: &BTreeMap<String, String>| {
-            prepare(name, &whole(files), &providers, false, state.path()).expect(name)
+            prepare(
+                name,
+                &whole(files),
+                &providers,
+                false,
+                state.path(),
+                &BTreeSet::new(),
+            )
+            .expect(name)
         };
         let try_ops = |ops: &BTreeMap<String, String>, last_good: Option<Config>| {
             let develop = webhook(secret, "127.0.0.1:18787");

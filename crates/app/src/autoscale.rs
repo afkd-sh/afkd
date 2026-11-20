@@ -9,6 +9,11 @@
 //! every event and folding the ones it needs, and grows and retires through the existing
 //! seams, building each copy through [`crate::build_selected`], so a minted copy is
 //! indistinguishable from a configured one. The policy is the one pure [`decide`].
+//!
+//! An `instances auto_per_config` pool is grown the same way on a daemon of its own files. On a
+//! daemon that runs a server's configurations ([`Autoscale::serve`]) it is no pool here: the
+//! server grows and shrinks it over the machines by asking each for a copy, so the controller
+//! forgets it, and mints and retires nothing of it ([`grown_here`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -329,11 +334,15 @@ pub(crate) struct Autoscale {
     /// Whether the daemon is draining: no decisions, and no drops, so a quit leaves every
     /// card and sends no `Remove` into a supervisor already joining threads.
     draining: AtomicBool,
+    /// Whether the daemon runs a server's configurations: it grows no `auto_per_config` pool
+    /// then, the server does.
+    served: AtomicBool,
 }
 
 impl Autoscale {
-    /// Wraps `inner` in a controller seeded from `config`'s pools. Installed with or without
-    /// pools, since a reload may add an `auto_per_machine` service.
+    /// Wraps `inner` in a controller seeded from `config`'s pools, `served` saying whether the
+    /// daemon runs a server's configurations. Installed with or without pools, since a reload
+    /// may add an `auto_per_machine` or `auto_per_config` service.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per collaborator the controller holds"
@@ -347,8 +356,9 @@ impl Autoscale {
         clock: Arc<dyn Clock + Send + Sync>,
         cool_down: Duration,
         config: Arc<Config>,
+        served: bool,
     ) -> Arc<Self> {
-        let pools = pools_of(&config, &BTreeMap::new());
+        let pools = pools_of(&config, &BTreeMap::new(), served);
         Arc::new_cyclic(|me| Self {
             me: Weak::clone(me),
             inner,
@@ -362,7 +372,14 @@ impl Autoscale {
             config: Mutex::new(config),
             pools: Mutex::new(pools),
             draining: AtomicBool::new(false),
+            served: AtomicBool::new(served),
         })
+    }
+
+    /// Records whether the daemon runs a server's configurations, which the next reload reads:
+    /// an `auto_per_config` pool is grown here only while it does not.
+    pub(crate) fn serve(&self, served: bool) {
+        self.served.store(served, Ordering::SeqCst);
     }
 
     /// Hands the controller the run's build handles, once `build_first` minted them; the tick
@@ -477,13 +494,14 @@ impl Autoscale {
     }
 
     /// Snapshots `base`'s pool for this tick. A reload-forced drain ends with the last
-    /// ephemeral, so the flag clears, but only while the base is still `auto_per_machine`: one
+    /// ephemeral, so the flag clears, but only while the base is still a pool grown here: one
     /// whose base left keeps it and stays inert.
     fn snapshot(&self, base: &str, config: &Config) -> Option<Pool> {
+        let served = self.served.load(Ordering::SeqCst);
         let survives = config
             .services
             .iter()
-            .any(|s| s.name == base && s.pool == Some(PoolSpec::Auto));
+            .any(|s| s.name == base && grown_here(s, served));
         let mut pools = self.pools();
         let pool = pools.get_mut(base)?;
         if pool.retire_all && survives && pool.ephemerals().next().is_none() {
@@ -586,19 +604,20 @@ impl Autoscale {
     }
 
     /// Applies an applied reload: swaps the config, then per pool forgets it if the base is no
-    /// longer `auto_per_machine`, retires every ephemeral if the base's definition changed, else
+    /// longer a pool grown here, retires every ephemeral if the base's definition changed, else
     /// leaves it alone. A new pool pre-loads `taken` with the live copies the old config
     /// declared.
     pub(crate) fn on_reload(&self, new: &Config, result: &Reconcile, running: &HashSet<String>) {
         *lock(&self.config) = Arc::new(new.clone());
+        let served = self.served.load(Ordering::SeqCst);
         let mut pools = self.pools();
         pools.retain(
             |base, pool| match new.services.iter().find(|s| s.name == *base) {
-                Some(svc) if svc.pool == Some(PoolSpec::Auto) => {
+                Some(svc) if grown_here(svc, served) => {
                     pool.retire_all |= result.changed.contains(base);
                     true
                 }
-                // No longer `auto_per_machine`: its copies become ordinary services.
+                // No longer a pool grown here: its copies become ordinary services.
                 Some(_) => false,
                 // The base left: its copies clone a recipe that is gone. The base itself is
                 // reconcile's orphan.
@@ -608,7 +627,7 @@ impl Autoscale {
                 }
             },
         );
-        for (base, seeded) in pools_of(new, &live_by_base(new, running)) {
+        for (base, seeded) in pools_of(new, &live_by_base(new, running, served), served) {
             pools.entry(base).or_insert(seeded);
         }
     }
@@ -713,13 +732,28 @@ fn take_expired_retire(pool: &mut Pool, now: Instant) -> Option<usize> {
     Some(index)
 }
 
-/// Seeds a pool per `instances auto_per_machine` service, `taken` pre-loaded with the indices
-/// `live` already spells.
-fn pools_of(config: &Config, live: &BTreeMap<String, Vec<usize>>) -> BTreeMap<String, Pool> {
+/// Whether this daemon grows the pool `svc` is the base of: an `auto_per_machine` pool always,
+/// an `auto_per_config` pool only on a daemon of its own files, since a `served` daemon starts
+/// its copies when the server asks.
+fn grown_here(svc: &Service, served: bool) -> bool {
+    match svc.pool {
+        Some(PoolSpec::Auto) => true,
+        Some(PoolSpec::AutoPerConfig) => !served,
+        None => false,
+    }
+}
+
+/// Seeds a pool per service this daemon grows, `taken` pre-loaded with the indices `live`
+/// already spells.
+fn pools_of(
+    config: &Config,
+    live: &BTreeMap<String, Vec<usize>>,
+    served: bool,
+) -> BTreeMap<String, Pool> {
     config
         .services
         .iter()
-        .filter(|s| s.pool == Some(PoolSpec::Auto))
+        .filter(|s| grown_here(s, served))
         .map(|s| {
             let mut pool = Pool::new(s.name.clone());
             if let Some(indices) = live.get(&s.name) {
@@ -730,13 +764,17 @@ fn pools_of(config: &Config, live: &BTreeMap<String, Vec<usize>>) -> BTreeMap<St
         .collect()
 }
 
-/// The copy indices of each `auto_per_machine` base already spoken for by a live or configured
-/// service: the `per_config(N) → auto_per_machine` case.
-fn live_by_base(config: &Config, running: &HashSet<String>) -> BTreeMap<String, Vec<usize>> {
+/// The copy indices of each pool base this daemon grows already spoken for by a live or
+/// configured service: the `per_config(N) → auto_per_machine` case.
+fn live_by_base(
+    config: &Config,
+    running: &HashSet<String>,
+    served: bool,
+) -> BTreeMap<String, Vec<usize>> {
     config
         .services
         .iter()
-        .filter(|s| s.pool == Some(PoolSpec::Auto))
+        .filter(|s| grown_here(s, served))
         .map(|base| {
             let indices = running
                 .iter()
@@ -750,9 +788,10 @@ fn live_by_base(config: &Config, running: &HashSet<String>) -> BTreeMap<String, 
         .collect()
 }
 
-/// The copy of `source` a mint arms: renamed, its `AFKD_INSTANCE` rewritten, and its `pool`
-/// cleared, since a copy is never pooled itself.
-fn instance_copy(source: &Service, index: usize) -> Service {
+/// The copy of `source` a mint arms, or a joined machine builds for a copy the server asked
+/// for: renamed, its `AFKD_INSTANCE` rewritten, and its `pool` cleared, since a copy is never
+/// pooled itself.
+pub(crate) fn instance_copy(source: &Service, index: usize) -> Service {
     let mut copy = source.clone();
     copy.name = sibling(&source.name, index);
     copy.pool = None;
@@ -1118,6 +1157,7 @@ mod tests {
                 Arc::clone(&clock) as Arc<dyn Clock + Send + Sync>,
                 TEST_COOL_DOWN,
                 Arc::new(load_src(src)),
+                false,
             );
             // The real retained handles, so a mint genuinely goes through
             // `build_selected` rather than degrading to the "no handles" refusal — the
@@ -1691,6 +1731,7 @@ mod tests {
             ManualClock::new() as Arc<dyn Clock + Send + Sync>,
             TEST_COOL_DOWN,
             Arc::new(load_src(POOLED)),
+            false,
         );
         autoscale.run_started("bosse.1");
         autoscale.run_item("bosse.1", &Item::new("ENG-1718", "linear:ENG-1718"));
@@ -1720,6 +1761,7 @@ mod tests {
             ManualClock::new() as Arc<dyn Clock + Send + Sync>,
             TEST_COOL_DOWN,
             Arc::new(load_src(POOLED)),
+            false,
         );
         assert_eq!(
             autoscale.machine("bosse.1").as_deref(),
@@ -2959,6 +3001,69 @@ mod tests {
         assert_eq!(h.drain(), Vec::<String>::new());
     }
 
+    /// An `auto_per_config` pool, `bosse`, beside an `auto_per_machine` one, `kerl`, both on
+    /// triggers that claim work.
+    const BOTH_POOLS: &str = r#"import "afkd"; import "svc:interval"
+
+        bosse :: service(interval) {
+          every     50ms
+          instances auto_per_config
+          on_run proc(run: afkd.Run) {
+            $ true
+          }
+        }
+
+        kerl :: service(interval) {
+          every     50ms
+          instances auto_per_machine
+          on_run proc(run: afkd.Run) {
+            $ true
+          }
+        }
+        "#;
+
+    #[test]
+    fn an_auto_per_config_pool_grows_on_a_machine_of_its_own() {
+        let h = Harness::new(&BOTH_POOLS.replace("instances auto_per_machine", ""));
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.run_started("bosse.0");
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:bosse.1".to_owned(), "Start:bosse.1".to_owned()],
+            "a busy base mints copy 1, as an auto_per_machine pool does"
+        );
+    }
+
+    #[test]
+    fn a_served_daemon_forgets_an_auto_per_config_pool_and_keeps_an_auto_per_machine_one() {
+        let h = Harness::new(BOTH_POOLS);
+        for name in ["bosse.0", "kerl.0"] {
+            h.autoscale.service_armed(name);
+            h.autoscale.run_started(name);
+        }
+        h.autoscale.serve(true);
+        let running: HashSet<String> = ["bosse.0", "kerl.0"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let new = load_src(BOTH_POOLS);
+        let result = reconcile_of(&h.autoscale.config(), &new, &running);
+        h.autoscale.on_reload(&new, &result, &running);
+
+        assert_eq!(
+            h.autoscale.pools().keys().cloned().collect::<Vec<_>>(),
+            ["kerl.0"],
+            "only the auto_per_machine pool is still grown here"
+        );
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:kerl.1".to_owned(), "Start:kerl.1".to_owned()],
+            "a busy auto_per_config base mints nothing, a busy auto_per_machine one does"
+        );
+    }
+
     #[test]
     fn a_newly_auto_service_gets_a_pool_that_cannot_collide_with_its_live_copies() {
         // The `per_config(N) → auto_per_machine` edit: the previous config's copies are still
@@ -3052,6 +3157,7 @@ mod tests {
                 Arc::clone(&clock) as Arc<dyn Clock + Send + Sync>,
                 TEST_COOL_DOWN,
                 Arc::new(config.clone()),
+                false,
             );
             let observer = Arc::clone(&autoscale) as Arc<dyn Reporter>;
             let (process_groups, active_runs, queues, provider_settings, services) =

@@ -16,8 +16,12 @@
 //! its configurations imports, and the server may ask it to update one: it does so as `afkd
 //! update` does, refused when the new version adds a load error to a configuration importing it,
 //! then reads each of those configurations again and restarts their live services, each run
-//! finishing first, and answers with the version it holds now. An organization not paid for runs
-//! nothing: its machine drains, then removes the plugins it installed for the configurations.
+//! finishing first, and answers with the version it holds now. A start the server asks of a copy
+//! `pool.3` of an `auto_per_config` pool builds that copy here, whether or not the machine holds
+//! the pool's `.0`, and a stop of one removes it once its run has finished: the server grows and
+//! shrinks such a pool over its machines, and the machine never does. An organization not paid
+//! for runs nothing: its machine drains, then removes the plugins it installed for the
+//! configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -26,7 +30,7 @@ use std::time::Duration;
 
 use afkd_engine::clock::Clock;
 use afkd_engine::control::{LifecycleOutcome, QUIT_REFUSAL};
-use afkd_lang::{fold_name, instance_base, unqualified, MAX_QUEUE_CAPACITY};
+use afkd_lang::{fold_name, instance_base, instance_split, unqualified, MAX_QUEUE_CAPACITY};
 use afkd_wire::cloud::{
     Answer, AnswerFrame, Assignment, CloudInstall, CloudStatus, Configuration, LinkState,
     Membership, PluginUpdateCall, ProblemKind, QueueCapacityCall, Said, ServiceCall, ServiceVerb,
@@ -64,6 +68,10 @@ pub(crate) enum ConfigSource<'a> {
         /// per plugin they import that is not installed: each keeps its last good config, if it
         /// has one.
         refused: &'a BTreeMap<String, Vec<String>>,
+        /// The copies of an `auto_per_config` pool the server asked this machine for in each
+        /// configuration, by the configuration's name and then the copy's declared name
+        /// (`pool.3`): each is built beside the services the machine runs of it.
+        asked: &'a BTreeMap<String, BTreeSet<String>>,
     },
     /// No config: a joined machine in no configuration, which runs nothing.
     Nothing(&'a Membership),
@@ -76,6 +84,9 @@ pub(crate) struct Applied {
     pub services: Vec<String>,
     /// The new config's services that arm at start.
     pub autostart: Vec<String>,
+    /// The new config's services that are the base `.0` of an `auto_per_config` pool, each
+    /// named under its configuration.
+    pub pools: Vec<String>,
     /// The services the reload added, each started by the reload when it `autostart`s.
     pub added: Vec<String>,
     /// The services the reload removed while they ran, left running.
@@ -157,7 +168,7 @@ pub(crate) trait Daemon {
     /// Removes `plugin`, one installed for the organization's configurations, as `afkd uninstall
     /// <name>` does: why not, when the removal is refused.
     fn uninstall(&self, plugin: &str) -> Result<(), String>;
-    /// The services armed now, `auto_per_machine` copies under their own names.
+    /// The services armed now, a pool's copies, grown or asked for, under their own names.
     fn live(&self) -> HashSet<String>;
     /// Arms `service`.
     fn start(&self, service: &str);
@@ -270,7 +281,8 @@ fn lane_of(configuration: &str, queue: &str, lanes: &[String]) -> Option<String>
         .cloned()
 }
 
-/// Whether the live `name` is `service` or one of its `auto_per_machine` copies, `service.2`.
+/// Whether the live `name` is `service` or one of its pool's copies, `service.2`: grown by an
+/// `auto_per_machine` pool, or asked for by the server in an `auto_per_config` one.
 fn of_family(name: &str, service: &str) -> bool {
     name.strip_prefix(service)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
@@ -339,7 +351,8 @@ impl Fault {
 /// A joined daemon's cloud side: its membership, the link and where it stands, the feed of what it
 /// tells the server besides its report, the last assignment the server sent, what each
 /// configuration was applied with and the ones whose config runs, the configurations
-/// draining and the services leaving, the plugins it tried to install and the install in flight,
+/// draining and the services leaving, the pool copies the server asked it for and the ones it
+/// runs, the plugins it tried to install and the install in flight,
 /// the plugin update in flight, why each configuration it was last sent that does not run does
 /// not, whether the organization is paid for, and the plugins installed for the configurations it
 /// could not remove.
@@ -368,6 +381,15 @@ pub(crate) struct Machine {
     /// The services a reload removed while they ran, stopped: each goes once nothing of it is
     /// live, or starts again if a later reload put it back meanwhile.
     leaving: BTreeSet<String>,
+    /// The copies of an `auto_per_config` pool the server asked this machine to start, by their
+    /// configuration, then their declared names (`pool.3`): each is built on every reload of
+    /// the configuration until the server asks to stop it. Memory alone, so a restart forgets
+    /// them and the server asks again.
+    asked: BTreeMap<String, BTreeSet<String>>,
+    /// The pool copies the machine runs or that are still finishing a run, by their names here:
+    /// the `.0` of each `auto_per_config` pool it holds and each copy it was asked for. Their
+    /// lines are marked with the pool's form.
+    pooled: BTreeSet<String>,
     /// Whether the next take reloads though no configuration's files changed: a reapply asks
     /// for one, and after a refused reload what runs may still hold a configuration that left.
     reload_due: bool,
@@ -436,6 +458,8 @@ impl Machine {
             applied_services: Vec::new(),
             draining: BTreeMap::new(),
             leaving: BTreeSet::new(),
+            asked: BTreeMap::new(),
+            pooled: BTreeSet::new(),
             reload_due: false,
             attempted: BTreeMap::new(),
             install: None,
@@ -572,7 +596,13 @@ impl Machine {
     /// refused and why. A configuration the machine does not run, as a paused or unpaid machine
     /// runs none, and a name of which no copy is placed on this machine, are refused before
     /// anything is sent.
-    fn obey(&self, call: ServiceCall, daemon: &dyn Daemon) {
+    ///
+    /// The one name with no copy yet that a start still works on is a copy `<base>.<k>`, of
+    /// index 1 or more, of an `auto_per_config` pool: the machine records the ask, reads the
+    /// configuration again so the copy is built from the pool's base, and arms it as it arms
+    /// any copy. A stop of such a copy forgets the ask and reads the configuration again, so the
+    /// copy leaves once its run has finished.
+    fn obey(&mut self, call: ServiceCall, daemon: &mut dyn Daemon) {
         let ServiceCall {
             id,
             configuration,
@@ -584,8 +614,9 @@ impl Machine {
             self.membership.server,
             verb.control().word()
         ));
+        let feed = Arc::clone(&self.feed);
         let refuse = |why: String| {
-            self.feed.answer(&AnswerFrame {
+            feed.answer(&AnswerFrame {
                 answer: Answer {
                     id: id.clone(),
                     said: Said::Refused(why),
@@ -599,16 +630,29 @@ impl Machine {
             refuse(why);
             return;
         }
-        let live = daemon.live();
-        let targets = self.copies(&configuration, &name, &live);
+        let mut live = daemon.live();
+        let mut targets = self.copies(&configuration, &name, &live);
+        let new_copy = instance_split(&name).is_some_and(|(_, index)| index >= 1);
+        if targets.is_empty() && new_copy && matches!(verb, ServiceVerb::Start) {
+            self.asked
+                .entry(configuration.clone())
+                .or_default()
+                .insert(name.clone());
+            self.reread(&configuration, daemon);
+            live = daemon.live();
+            targets = self.copies(&configuration, &name, &live);
+            if targets.is_empty() {
+                self.forget_asked(&configuration, std::slice::from_ref(&name));
+            }
+        }
         if targets.is_empty() {
             refuse(format!(
                 "this machine runs no copy of {configuration}'s {name}"
             ));
             return;
         }
-        let feed = Arc::clone(&self.feed);
         let addressed = targets.clone();
+        let stopped = targets.clone();
         daemon.control(
             verb,
             targets,
@@ -625,6 +669,37 @@ impl Machine {
                 });
             }),
         );
+        // The stop is sent: the copies it asked to stop no longer stand asked for, so reading the
+        // configuration again orphans each one still running, which leaves once its run ends.
+        if matches!(verb, ServiceVerb::Stop) && self.forget_asked(&configuration, &stopped) {
+            self.reread(&configuration, daemon);
+        }
+    }
+
+    /// Reads `configuration` again from the assignment held, its asks as they stand now.
+    fn reread(&mut self, configuration: &str, daemon: &mut dyn Daemon) {
+        if let Some(held) = self.held.clone() {
+            self.take(held, &|name| name == configuration, daemon);
+        }
+    }
+
+    /// Forgets the copies of `configuration` among `names` the server asked for, each a name here
+    /// or a name under the configuration, matched as names fold: whether any was asked for.
+    fn forget_asked(&mut self, configuration: &str, names: &[String]) -> bool {
+        let Some(asked) = self.asked.get_mut(configuration) else {
+            return false;
+        };
+        let gone: BTreeSet<String> = names
+            .iter()
+            .map(|name| fold_name(unqualified(name)))
+            .collect();
+        let before = asked.len();
+        asked.retain(|ask| !gone.contains(&fold_name(ask)));
+        let forgot = asked.len() < before;
+        if asked.is_empty() {
+            self.asked.remove(configuration);
+        }
+        forgot
     }
 
     /// Sets this machine's lane of the queue the server's `call` names, in the configuration it
@@ -858,8 +933,9 @@ impl Machine {
 
     /// The copies of `configuration`'s service `name` this machine runs, by their names here and
     /// sorted: each one the last reload loaded or `live` holds, so an `auto_per_machine` pool's
-    /// minted copies too, whose name under the configuration folds to `name` or is a copy of it,
-    /// and none a reload removed that is still stopping.
+    /// minted copies too, and the copies of an `auto_per_config` pool the server asked for, whose
+    /// name under the configuration folds to `name` or is a copy of it, and none a reload removed
+    /// that is still stopping.
     fn copies(&self, configuration: &str, name: &str, live: &HashSet<String>) -> Vec<String> {
         let wanted = fold_name(name);
         self.applied_services
@@ -985,6 +1061,10 @@ impl Machine {
                 daemon.forget(&service);
             }
         }
+        // A pool copy that finished leaving is no pool copy of the machine's any more.
+        self.pooled.retain(|service| {
+            self.applied_services.contains(service) || self.leaving.contains(service)
+        });
         self.place();
         if self.unpaid && !self.is_pending() {
             self.drop_placed(daemon);
@@ -1023,6 +1103,10 @@ impl Machine {
         if frame.unpaid {
             frame.configurations.clear();
         }
+        // A copy the server asked for lives with its configuration: one that left the frame, as
+        // every one does of an organization not paid for, forgets what was asked of it.
+        self.asked
+            .retain(|name, _| frame.configurations.contains_key(name));
         self.paid_to(frame.unpaid, daemon);
         // A save or a move tries each plugin again; the same files, as a reconnect resends them
         // or as a machine coming or going sends them with its copies placed anew, do not.
@@ -1223,6 +1307,7 @@ impl Machine {
                 configurations: &configurations,
                 unchanged: &unchanged,
                 refused,
+                asked: &self.asked,
             }
         };
         let applied = match daemon.reload(source) {
@@ -1339,16 +1424,53 @@ impl Machine {
         self.leaving.retain(|service| {
             !applied.services.contains(service) || live.iter().any(|name| of_family(name, service))
         });
+        // A copy the server asked for that a configuration read again did not build, since it has
+        // no such pool any more, stands asked for no longer.
+        let built = |configuration: &str, ask: &str| {
+            applied.services.iter().any(|service| {
+                of_configuration(service, configuration)
+                    && fold_name(unqualified(service)) == fold_name(ask)
+            })
+        };
+        for (configuration, asks) in &mut self.asked {
+            if reading.contains(configuration) {
+                asks.retain(|ask| built(configuration, ask));
+            }
+        }
+        self.asked.retain(|_, asks| !asks.is_empty());
+        // The pool copies the machine runs: each pool's base, each copy built for an ask, and
+        // each of those that left while it ran, until its run ends.
+        let asked_copy = |service: &String| {
+            self.asked.iter().any(|(configuration, asks)| {
+                of_configuration(service, configuration)
+                    && asks
+                        .iter()
+                        .any(|ask| fold_name(unqualified(service)) == fold_name(ask))
+            })
+        };
+        self.pooled = applied
+            .pools
+            .iter()
+            .cloned()
+            .chain(applied.services.iter().filter(|s| asked_copy(s)).cloned())
+            .chain(
+                self.pooled
+                    .iter()
+                    .filter(|s| self.leaving.contains(*s))
+                    .cloned(),
+            )
+            .collect();
         self.applied_services = applied.services;
         self.place();
     }
 
-    /// Tells the feed what the machine runs: its configurations, and the services the last reload
-    /// loaded with those still finishing a run after it.
+    /// Tells the feed what the machine runs: its configurations, the services the last reload
+    /// loaded with those still finishing a run after it, and which of them are pool copies.
     fn place(&self) {
         self.feed.place(
             &self.running,
             self.applied_services.iter().chain(&self.leaving),
+            &self.pooled,
         );
     }
 
@@ -1790,6 +1912,7 @@ mod tests {
     fn of_those(mut applied: Applied, runs: &[String]) -> Applied {
         let runs_it = |name: &String| runs.iter().any(|run| of_configuration(name, run));
         applied.services.retain(runs_it);
+        applied.pools.retain(runs_it);
         applied.autostart.retain(runs_it);
         applied.added.retain(runs_it);
         applied.stale.retain(runs_it);
@@ -1805,6 +1928,7 @@ mod tests {
                     configurations,
                     unchanged,
                     refused,
+                    asked,
                     ..
                 } => {
                     let runs: Vec<String> = configurations
@@ -1849,6 +1973,12 @@ mod tests {
                                             write!(line, "; elsewhere {}", elsewhere.join(", "));
                                     }
                                     line.push(')');
+                                }
+                                // The pool copies the server asked for are named.
+                                if let Some(asks) = asked.get(name).filter(|asks| !asks.is_empty())
+                                {
+                                    let asks: Vec<&str> = asks.iter().map(String::as_str).collect();
+                                    let _ = write!(line, " asking {}", asks.join(", "));
                                 }
                                 line
                             }
@@ -4005,6 +4135,206 @@ mod tests {
         );
         assert_eq!(daemon.calls(), ["control stop develop/builder.0"]);
         assert_eq!(answers(&machine), [answered(1, "done", "stopped")]);
+    }
+
+    /// A machine, `orbit`, running `develop` beside `nova`, which holds the `auto_per_config`
+    /// pool's base `pool.0`: `orbit` runs only its `writer`. Its reload line is
+    /// [`pool_reload`].
+    fn asked_for_copies() -> (Machine, Recorder) {
+        let mut daemon = Recorder {
+            applies: Some(applied_building(&[])),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        let sent = placing(
+            frame(&[("develop", "// 監視\n")]),
+            "develop",
+            "orbit",
+            &["nova", "orbit"],
+            &[],
+        );
+        machine.on_event(3, LinkEvent::Assignment(sent), &mut daemon);
+        daemon.calls();
+        daemon.notes();
+        daemon.live = live(&["develop/writer"]);
+        answers(&machine);
+        (machine, daemon)
+    }
+
+    /// What a reload of `asked_for_copies`'s `develop` applies when it builds the pool `copies`
+    /// beside the `writer`: each one added, none armed at start.
+    fn applied_building(copies: &[&str]) -> Applied {
+        let mut services = names(&["develop/writer"]);
+        services.extend(names(copies));
+        Applied {
+            services,
+            autostart: names(&["develop/writer"]),
+            added: names(copies),
+            ..Applied::default()
+        }
+    }
+
+    /// The line the [`Recorder`] keeps of a read of `asked_for_copies`'s `develop`, `asking`
+    /// the pool copies the server asked for.
+    fn pool_reload(asking: &str) -> String {
+        format!(
+            "reload configuration develop {:?} (orbit of nova, orbit){asking}",
+            Some("// 監視\n")
+        )
+    }
+
+    #[test]
+    fn a_start_of_a_pool_copy_reads_its_configuration_with_the_ask_then_arms_the_copy() {
+        let (mut machine, mut daemon) = asked_for_copies();
+        daemon.applies = Some(applied_building(&["develop/pool.3"]));
+        machine.on_event(
+            3,
+            call(1, "develop", "pool.3", ServiceVerb::Start),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [
+                pool_reload(" asking pool.3"),
+                "control start develop/pool.3".to_owned()
+            ],
+            "the configuration is read with the ask before the copy is armed"
+        );
+        assert_eq!(answers(&machine), [answered(1, "done", "armed")]);
+        assert_eq!(
+            daemon.notes(),
+            ["cloud: https://app.afkd.sh asks to start develop's pool.3"]
+        );
+        assert_eq!(
+            machine.asked,
+            BTreeMap::from([("develop".to_owned(), BTreeSet::from(["pool.3".to_owned()]))])
+        );
+        assert_eq!(
+            machine.pooled,
+            BTreeSet::from(["develop/pool.3".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_stop_of_a_pool_copy_stops_it_then_reads_its_configuration_without_the_ask() {
+        let (mut machine, mut daemon) = asked_for_copies();
+        daemon.applies = Some(applied_building(&["develop/pool.3"]));
+        machine.on_event(
+            3,
+            call(1, "develop", "pool.3", ServiceVerb::Start),
+            &mut daemon,
+        );
+        daemon.calls();
+        answers(&machine);
+        daemon.live = live(&["develop/writer", "develop/pool.3"]);
+
+        // The read that no longer builds the copy orphans it, still running.
+        daemon.applies = Some(Applied {
+            orphaned: names(&["develop/pool.3"]),
+            ..applied_building(&[])
+        });
+        machine.on_event(
+            3,
+            call(2, "develop", "pool.3", ServiceVerb::Stop),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [
+                "control stop develop/pool.3".to_owned(),
+                pool_reload(""),
+                "stop develop/pool.3".to_owned()
+            ],
+            "the stop is sent, then the configuration is read without the ask"
+        );
+        assert_eq!(answers(&machine), [answered(2, "done", "stopped")]);
+        assert!(machine.asked.is_empty());
+        assert_eq!(
+            machine.leaving,
+            BTreeSet::from(["develop/pool.3".to_owned()])
+        );
+        assert_eq!(
+            machine.pooled,
+            BTreeSet::from(["develop/pool.3".to_owned()]),
+            "the copy is a pool copy until its run has finished"
+        );
+
+        // Once its run ended, it is forgotten.
+        daemon.live = live(&["develop/writer"]);
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), ["forget develop/pool.3"]);
+        assert!(machine.pooled.is_empty());
+    }
+
+    #[test]
+    fn a_start_of_a_base_a_name_that_is_no_copy_or_a_copy_the_read_builds_none_of_is_refused() {
+        let (mut machine, mut daemon) = asked_for_copies();
+        machine.on_event(
+            3,
+            call(1, "develop", "pool.0", ServiceVerb::Start),
+            &mut daemon,
+        );
+        machine.on_event(
+            3,
+            call(2, "develop", "builder", ServiceVerb::Start),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            Vec::<String>::new(),
+            "nothing is read for a base or a name that is no copy"
+        );
+        assert!(machine.asked.is_empty());
+
+        machine.on_event(
+            3,
+            call(3, "develop", "pool.4", ServiceVerb::Start),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [pool_reload(" asking pool.4")],
+            "a copy is read for, and nothing is armed when it is not built"
+        );
+        assert!(machine.asked.is_empty(), "the ask is forgotten");
+        assert_eq!(
+            answers(&machine),
+            [
+                answered(
+                    1,
+                    "refused",
+                    "this machine runs no copy of develop's pool.0"
+                ),
+                answered(
+                    2,
+                    "refused",
+                    "this machine runs no copy of develop's builder"
+                ),
+                answered(
+                    3,
+                    "refused",
+                    "this machine runs no copy of develop's pool.4"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_configuration_that_leaves_the_frame_forgets_the_copies_asked_of_it() {
+        let (mut machine, mut daemon) = asked_for_copies();
+        daemon.applies = Some(applied_building(&["develop/pool.3"]));
+        machine.on_event(
+            3,
+            call(1, "develop", "pool.3", ServiceVerb::Start),
+            &mut daemon,
+        );
+        assert!(!machine.asked.is_empty());
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("ops", "// 運用\n")])),
+            &mut daemon,
+        );
+        assert!(machine.asked.is_empty());
     }
 
     #[test]

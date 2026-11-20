@@ -17,7 +17,7 @@ use afkd_lang::schema::{
 use afkd_lang::types::Type;
 use afkd_lang::{
     lower, semantically_eq, CheckOptions, Config, Evaluation, InstalledPlugin, LoadOptions,
-    PluginConfig, PluginShape, QueuePriority, ReplyShape, ResolveOptions, SettingsEntry,
+    PluginConfig, PluginShape, PoolSpec, QueuePriority, ReplyShape, ResolveOptions, SettingsEntry,
     SettingsTree, SettingsValue, Shape, StripSpans,
 };
 
@@ -1112,7 +1112,8 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
 fn each_instances_form_lowers_to_its_copies() {
     // A count of 1 keeps the plain name, a count above it names copies `.0` to `.<N-1>` with
     // both vars, and a pool is copy 0 alone with only its index (§12.5). Every copy of
-    // `per_machine` and of `auto_per_machine` runs on every machine of a configuration.
+    // `per_machine` and of `auto_per_machine` runs on every machine of a configuration; the
+    // `.0` of `auto_per_config` is placed on one, as a `per_config(1)` copy is.
     let service = |name: &str, instances: &str| {
         format!(
             "{name} :: service(manual) {{\n{instances}  on_run proc(run: afkd.Run) {{\n    $ echo \"写し — {name}\"\n  }}\n}}\n"
@@ -1125,6 +1126,7 @@ fn each_instances_form_lowers_to_its_copies() {
         service("c", "  instances per_machine(1)\n"),
         service("d", "  instances per_machine(2)\n"),
         service("e", "  instances auto_per_machine\n"),
+        service("f", "  instances auto_per_config\n"),
     ]
     .join("\n");
     let config = v2(&src, &[]);
@@ -1142,7 +1144,7 @@ fn each_instances_form_lowers_to_its_copies() {
                 svc.name.as_str(),
                 var("AFKD_INSTANCE"),
                 var("AFKD_INSTANCE_COUNT"),
-                svc.pool.is_some(),
+                svc.pool,
                 svc.per_machine,
             )
         })
@@ -1150,14 +1152,15 @@ fn each_instances_form_lowers_to_its_copies() {
     assert_eq!(
         copies,
         [
-            ("a", None, None, false, false),
-            ("b.0", Some("0"), Some("3"), false, false),
-            ("b.1", Some("1"), Some("3"), false, false),
-            ("b.2", Some("2"), Some("3"), false, false),
-            ("c", None, None, false, true),
-            ("d.0", Some("0"), Some("2"), false, true),
-            ("d.1", Some("1"), Some("2"), false, true),
-            ("e.0", Some("0"), None, true, true),
+            ("a", None, None, None, false),
+            ("b.0", Some("0"), Some("3"), None, false),
+            ("b.1", Some("1"), Some("3"), None, false),
+            ("b.2", Some("2"), Some("3"), None, false),
+            ("c", None, None, None, true),
+            ("d.0", Some("0"), Some("2"), None, true),
+            ("d.1", Some("1"), Some("2"), None, true),
+            ("e.0", Some("0"), None, Some(PoolSpec::Auto), true),
+            ("f.0", Some("0"), None, Some(PoolSpec::AutoPerConfig), false),
         ]
     );
 }

@@ -2771,11 +2771,11 @@ daemon.afk:3:13: error: per_config takes one int, the count of copies
   instances per_config(3, 4)
             ^^^^^^^^^^^^^^^^
 == settings/instances_unknown_form ==
-daemon.afk:3:13: error: instances takes per_config(N), per_machine(N) or auto_per_machine
+daemon.afk:3:13: error: instances takes per_config(N), per_machine(N), auto_per_machine or auto_per_config
   instances per_host(2)
             ^^^^^^^^^^^
 == settings/instances_lone_count ==
-daemon.afk:3:13: error: instances takes per_config(N), per_machine(N) or auto_per_machine
+daemon.afk:3:13: error: instances takes per_config(N), per_machine(N), auto_per_machine or auto_per_config
   instances 3
             ^
   hint: write per_config(N) to share N copies over the machines, or per_machine(N) for N on each

@@ -1053,7 +1053,11 @@ mod tests {
     fn develop_feed() -> (Arc<Feed>, FeedReporter) {
         let feed = Arc::new(Feed::new());
         feed.start("orbit");
-        feed.place(&["develop".to_owned()], &["develop/builder.0".to_owned()]);
+        feed.place(
+            &["develop".to_owned()],
+            &["develop/builder.0".to_owned()],
+            &BTreeSet::new(),
+        );
         let reporter = FeedReporter::new(
             Arc::new(NoopReporter) as Arc<dyn Reporter>,
             Arc::clone(&feed),

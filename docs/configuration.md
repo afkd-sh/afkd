@@ -748,7 +748,7 @@ plugin's, may declare one:
 | `autostart`    | `bool`                                   | `true`                   | `false` keeps the service stopped at boot |
 | `keep_runs`    | `always` or `on_fail`                    | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                   | `false`                  | stop the service after its first faulted run |
-| `instances`    | `per_config(N)`, `per_machine(N)` or `auto_per_machine`, N 1 to 10 | `per_config(1)` | copies of the service, for the configuration or each machine ([below](#instances)) |
+| `instances`    | `per_config(N)`, `per_machine(N)`, `auto_per_machine` or `auto_per_config`, N 1 to 10 | `per_config(1)` | copies of the service, for the configuration or each machine ([below](#instances)) |
 | `description`  | `str`                                    | none                     | 1 to 200 characters, no control characters |
 
 Every other key belongs to the trigger kind in the header ([Triggers](#triggers)), and an
@@ -858,7 +858,7 @@ service's `Last activity`.
 ### `instances`
 
 `instances` says how many copies of the service run, and whether that count is for the
-whole configuration or for each of its machines. It takes one of three forms, each written
+whole configuration or for each of its machines. It takes one of four forms, each written
 bare or with a dot, as `.per_machine(2)`:
 
 | Form               | Runs |
@@ -866,6 +866,7 @@ bare or with a dot, as `.per_machine(2)`:
 | `per_config(N)`    | N copies in the configuration, each on one of its live machines |
 | `per_machine(N)`   | N copies on every machine of the configuration |
 | `auto_per_machine` | an elastic pool on every machine, each machine growing its own |
+| `auto_per_config`  | an elastic pool of up to 10 copies in the whole configuration, with one always idle somewhere in it |
 
 N runs from 1 to 10 and is any `int` known at load, a constant included. A service with no
 `instances` is `per_config(1)`. Any other value is an error, a bare count too: `instances 3`
@@ -885,7 +886,10 @@ whose id gives the highest first 8 bytes, read big-endian, of the SHA-256 of the
 NUL byte and the id, and starts there only once no other machine runs it, so each copy runs on
 one machine only and a machine coming or going moves only the copies it wins or held.
 `per_machine(N)` runs all N copies on every machine, and `auto_per_machine` runs a pool on
-every machine. A pacer that every machine runs, each on its own load:
+every machine. With `auto_per_config`, its `develop.0` is placed as a `per_config(1)` copy is,
+and every other copy starts and stops where the server asks, on whichever machine it asks: a
+machine never grows or shrinks that pool itself. A pacer that every machine runs, each on its
+own load:
 
 ```conf
 import "afkd"
@@ -928,11 +932,21 @@ the base stops the pool: it starts nothing more, and every copy retires on its o
 clock. `auto_per_machine` injects `AFKD_INSTANCE` only — a shard by `AFKD_INSTANCE_COUNT`
 cannot be sound over a pool that resizes.
 
+`instances auto_per_config` is the same pool for the whole configuration: up to 10 copies in
+all, one always idle somewhere in it. On a machine of its own it grows and shrinks exactly as
+`auto_per_machine` does. On a machine joined to a configuration with others, the machine grows
+nothing: the server asks for each copy `develop.N` where it wants it, and asks again to stop
+it, and the copy's run finishes first. A machine that does not hold `develop.0` runs a copy it
+is asked for all the same, and a machine forgets what it was asked when it restarts or leaves
+the configuration, which the server asks again. Its instance rows tell the copies of the pool
+apart from other instances, by marking each with the pool form `auto_per_config`.
+
 A pool only adds **capacity** behind a claim-bearing trigger, where an extra copy claims the
 next item; on a clock, watch or webhook trigger each copy runs its own schedule, which is an
-`afkd lint` finding, as is `auto_per_machine` on a lane of capacity 1 (the lane serializes
-the copies). A copy waiting at a lane's door is never counted as capacity, so on a lane of
-capacity `N` a pool settles at `N` running copies plus one waiting, and on a paused lane it grows nothing at all.
+`afkd lint` finding, as is `auto_per_machine` or `auto_per_config` on a lane of capacity 1
+(the lane serializes the copies). A copy waiting at a lane's door is never counted as capacity,
+so on a lane of capacity `N` a pool settles at `N` running copies plus one waiting, and on a
+paused lane it grows nothing at all.
 A copy waiting there before it has claimed anything — every tracker trigger takes its lane
 before it checks for work — is a spare like an idle one: waiting does not restart its
 10-minute clock, and surplus waiters retire on it, the one idle longest first, while the base
@@ -942,8 +956,8 @@ with a run already due is never retired for age, since stopping it would lose th
 The plain name addresses every copy — `afkd.stop("develop", wait=true)` stops them all, and
 `afkd restart develop` restarts them all — while `develop.1` addresses one, and
 `"develop.#{i}"` a computed one in code. The names `develop.0` to `develop.9` are reserved whenever
-`instances` is `auto_per_machine` or a count above 1. `afkd top` shows the copies as one row, `develop ×3`, whose
-keys reach every copy.
+`instances` is `auto_per_machine`, `auto_per_config` or a count above 1. `afkd top` shows the
+copies as one row, `develop ×3`, whose keys reach every copy.
 
 ### Slots and payloads
 
@@ -1777,8 +1791,9 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 `afkd validate` reports errors only. What loads and runs but may be a mistake is an
 `afkd lint` finding, `file:line:col: warning: <rule>: message`, and the
 [rule list](cli.md#afkd-lint-path--hold-a-config-to-its-lint-rules) names each: a paused lane,
-a short webhook `secret`, `instances auto_per_machine` behind a trigger that claims nothing or
-on a lane of capacity 1, a `monthly` day above 28 or a `fifth_<weekday>`, an unresolved skill, an unknown
+a short webhook `secret`, `instances auto_per_machine` or `auto_per_config` behind a trigger
+that claims nothing or on a lane of capacity 1, a `monthly` day above 28 or a
+`fifth_<weekday>`, an unresolved skill, an unknown
 claude model, `password nil`, a sandboxed service whose `work_dir` is not bound, a sandbox that
 lists the scratch dir, a config file for a plugin that is not installed or takes no config, an
 `sh` command a std function covers, code after `return`, `break`, `continue` or `fail(…)` that never runs,

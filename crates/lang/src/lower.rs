@@ -231,11 +231,12 @@ pub fn agent_for_call(
 ///
 /// A count of 1, `per_config(1)` or `per_machine(1)`, keeps the bare name; a count of N
 /// pushes N copies named by [`instance_name`], each with `AFKD_INSTANCE` and
-/// `AFKD_INSTANCE_COUNT` on its baseline. `auto_per_machine` pushes copy 0 alone, stamped
-/// with [`Service::pool`], and no count: a `hash % COUNT` shard cannot be sound over a pool
-/// whose size changes. Every copy of `per_machine(N)` and `auto_per_machine` carries
-/// [`Service::per_machine`]. Every copy keeps the authored `line`, so all copies go stale on
-/// reload together.
+/// `AFKD_INSTANCE_COUNT` on its baseline. `auto_per_machine` and `auto_per_config` push copy
+/// 0 alone, stamped with [`Service::pool`], and no count: a `hash % COUNT` shard cannot be
+/// sound over a pool whose size changes. Every copy of `per_machine(N)` and
+/// `auto_per_machine` carries [`Service::per_machine`], the `.0` of `auto_per_config` does
+/// not: it is placed on one machine as a `per_config(1)` copy is. Every copy keeps the
+/// authored `line`, so all copies go stale on reload together.
 fn expand_instances(
     services: Vec<Service>,
     instances: &HashMap<String, Instances>,
@@ -276,6 +277,13 @@ fn expand_instances(
                 copy0.name = instance_name(&svc.name, 0);
                 copy0.env.push(instance_var(0));
                 copy0.pool = Some(PoolSpec::Auto);
+                out.push(copy0);
+            }
+            Instances::AutoPerConfig => {
+                let mut copy0 = svc.clone();
+                copy0.name = instance_name(&svc.name, 0);
+                copy0.env.push(instance_var(0));
+                copy0.pool = Some(PoolSpec::AutoPerConfig);
                 out.push(copy0);
             }
         }

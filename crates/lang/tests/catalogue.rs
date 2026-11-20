@@ -2985,13 +2985,13 @@ fn cases() -> Vec<Case> {
         .bare("the message names the argument to pass"),
         main_case(
             "settings/instances_unknown_form",
-            "instances takes per_config(N), per_machine(N) or auto_per_machine",
+            "instances takes per_config(N), per_machine(N), auto_per_machine or auto_per_config",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances per_host(2)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
-        .bare("the message writes the three forms to choose from"),
+        .bare("the message writes the four forms to choose from"),
         main_case(
             "settings/instances_lone_count",
-            "instances takes per_config(N), per_machine(N) or auto_per_machine",
+            "instances takes per_config(N), per_machine(N), auto_per_machine or auto_per_config",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances 3\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(

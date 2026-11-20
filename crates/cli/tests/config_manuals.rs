@@ -515,8 +515,8 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
 /// The words a manual may name without an allowlist entry, and need not: every bare enum
 /// word the live schemas accept as a value (`effort high`, `network []`, a monthly `day`
 /// token — sixty-odd of those in prose would be noise, not a reference), the forms
-/// `instances` takes (`per_config`, `per_machine`, `auto_per_machine`), the fields every
-/// handle carries, the parameters the compiled-in kinds pass their slots (`run`,
+/// `instances` takes (`per_config`, `per_machine`, `auto_per_machine`, `auto_per_config`), the
+/// fields every handle carries, the parameters the compiled-in kinds pass their slots (`run`,
 /// `changes`, `request`, `outcome`), the std collections (`std`, `svc`, `ai`), and the case
 /// everything but a type or a constant is written in. All read live, so a renamed word
 /// reddens the manual that kept the old one.

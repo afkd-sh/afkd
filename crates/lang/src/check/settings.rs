@@ -663,12 +663,14 @@ fn is_word(expr: &Expr, word: &str) -> bool {
     schema::written_word(expr) == Some(word)
 }
 
-/// Whether `expr`, an `instances` value, is the pool, `auto_per_machine` (§12.5).
-fn is_pool(expr: &Expr) -> bool {
-    matches!(
-        schema::instances_form(expr),
-        Some(schema::InstancesForm::AutoPerMachine)
-    )
+/// The pool word `expr`, an `instances` value, is written in, `auto_per_machine` or
+/// `auto_per_config`; `None` for any other value (§12.5).
+fn is_pool(expr: &Expr) -> Option<&'static str> {
+    match schema::instances_form(expr)? {
+        schema::InstancesForm::AutoPerMachine => Some(INSTANCES_FORMS[2]),
+        schema::InstancesForm::AutoPerConfig => Some(INSTANCES_FORMS[3]),
+        schema::InstancesForm::PerConfig(_) | schema::InstancesForm::PerMachine(_) => None,
+    }
 }
 
 /// Whether `expr` is the enum member `.member` (§5.2), parentheses stripped.
@@ -1624,10 +1626,13 @@ impl<'a> Checker<'a> {
                 self.description(sc, description.span, &text);
             }
         }
-        if let Some(instances) = expr_of(&set, "instances").filter(|e| is_pool(e)) {
+        if let Some((instances, pool)) =
+            expr_of(&set, "instances").and_then(|e| Some((e, is_pool(e)?)))
+        {
             self.auto_instances(
                 sc,
                 instances,
+                pool,
                 &written,
                 found.claims,
                 expr_of(&set, "queue").map(lane_of),
@@ -1733,17 +1738,17 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
-    /// §12.5, §18.3: `instances auto_per_machine` grows with claimed work, one copy per free
-    /// slot.
+    /// §12.5, §18.3: `instances auto_per_machine` and `auto_per_config`, the pool word `auto`,
+    /// grow with claimed work, one copy per free slot.
     fn auto_instances(
         &mut self,
         sc: &Scope<'a>,
         instances: &'a Expr,
+        auto: &str,
         kind: &str,
         claims: bool,
         queue: Option<&'a Expr>,
     ) {
-        let auto = INSTANCES_FORMS[2];
         if !claims {
             self.push(
                 sc.file,

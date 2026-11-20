@@ -35,10 +35,15 @@ pub mod wire;
 pub const MAX_DESCRIPTION_LEN: usize = 200;
 /// A webhook `secret` shorter than this warns (§13.6).
 pub const MIN_SECRET_LEN: usize = 32;
-/// The words a service's `instances` takes (§12.5), `per_config(N)`, `per_machine(N)` and
-/// `auto_per_machine`: the one list every reader of a form, and every message naming one,
-/// takes them from.
-pub const INSTANCES_FORMS: [&str; 3] = ["per_config", "per_machine", "auto_per_machine"];
+/// The words a service's `instances` takes (§12.5), `per_config(N)`, `per_machine(N)`,
+/// `auto_per_machine` and `auto_per_config`: the one list every reader of a form, and every
+/// message naming one, takes them from.
+pub const INSTANCES_FORMS: [&str; 4] = [
+    "per_config",
+    "per_machine",
+    "auto_per_machine",
+    "auto_per_config",
+];
 
 /// The keys one settings body may hold.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -168,8 +173,8 @@ pub enum ValueType {
     /// A queue's name.
     Queue,
     /// A service's `instances` (§12.5): one of the [`INSTANCES_FORMS`], `per_config(N)`,
-    /// `per_machine(N)` with a count known at load, or `auto_per_machine`, each bare or as
-    /// code writes it, `.per_config(N)`.
+    /// `per_machine(N)` with a count known at load, `auto_per_machine` or `auto_per_config`,
+    /// each bare or as code writes it, `.per_config(N)`.
     Instances,
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
@@ -1397,12 +1402,12 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
 /// A service's `instances` value (§12.5): one of the [`INSTANCES_FORMS`], each count an int
 /// of 1 to [`MAX_INSTANCES`].
 fn instances<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
-    let [per_config, per_machine, auto] = INSTANCES_FORMS;
-    if quoted_word(cx, expr, &[auto.to_owned()]) {
+    let [per_config, per_machine, auto_machine, auto_config] = INSTANCES_FORMS;
+    if quoted_word(cx, expr, &[auto_machine.to_owned(), auto_config.to_owned()]) {
         return;
     }
     let (form, count) = match instances_form(expr) {
-        Some(InstancesForm::AutoPerMachine) => return,
+        Some(InstancesForm::AutoPerMachine | InstancesForm::AutoPerConfig) => return,
         Some(InstancesForm::PerConfig(count)) => (per_config, count),
         Some(InstancesForm::PerMachine(count)) => (per_machine, count),
         None => {
@@ -1430,7 +1435,7 @@ fn instances<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
 /// An `instances` value that [`instances_form`] does not read: a form of a count written
 /// with other arguments than its one count, or a value written in none of the forms.
 fn not_instances<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
-    let [per_config, per_machine, _] = INSTANCES_FORMS;
+    let [per_config, per_machine, ..] = INSTANCES_FORMS;
     let ExprKind::Call { callee, args } = &expr.kind else {
         if written_word(expr).is_none() {
             cx.ty(expr, None);
@@ -1455,10 +1460,12 @@ fn not_instances<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
 /// An `instances` value written in none of the [`INSTANCES_FORMS`]; a lone count is pointed at
 /// the two forms that take one.
 fn not_a_form<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
-    let [per_config, per_machine, auto] = INSTANCES_FORMS;
+    let [per_config, per_machine, auto_machine, auto_config] = INSTANCES_FORMS;
     let diag = Diagnostic::error(
         expr.span,
-        format!("instances takes {per_config}(N), {per_machine}(N) or {auto}"),
+        format!(
+            "instances takes {per_config}(N), {per_machine}(N), {auto_machine} or {auto_config}"
+        ),
     );
     cx.push(if matches!(expr.kind, ExprKind::Int(_)) {
         diag.hint(format!(
@@ -1991,15 +1998,19 @@ pub(crate) enum InstancesForm<'e> {
     PerMachine(&'e Expr),
     /// `auto_per_machine`.
     AutoPerMachine,
+    /// `auto_per_config`.
+    AutoPerConfig,
 }
 
 /// The form `expr`, an `instances` value, is written in: one of the [`INSTANCES_FORMS`], bare
 /// or as code writes it, `.auto_per_machine` and `.per_config(3)`, a count's form called with
 /// one positional argument. Any other value is `None`.
 pub(crate) fn instances_form(expr: &Expr) -> Option<InstancesForm<'_>> {
-    let [per_config, per_machine, auto] = INSTANCES_FORMS;
-    if written_word(expr) == Some(auto) {
-        return Some(InstancesForm::AutoPerMachine);
+    let [per_config, per_machine, auto_machine, auto_config] = INSTANCES_FORMS;
+    match written_word(expr) {
+        Some(word) if word == auto_machine => return Some(InstancesForm::AutoPerMachine),
+        Some(word) if word == auto_config => return Some(InstancesForm::AutoPerConfig),
+        _ => {}
     }
     let ExprKind::Call { callee, args } = &expr.kind else {
         return None;
