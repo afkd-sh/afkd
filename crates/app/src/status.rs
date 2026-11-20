@@ -419,7 +419,7 @@ impl StatusHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_wire::cloud::{LinkState, Share};
+    use afkd_wire::cloud::LinkState;
     use afkd_wire::status::render_status;
 
     #[test]
@@ -598,13 +598,7 @@ mod tests {
             server: "https://app.afkd.sh".to_owned(),
             link: LinkState::Waiting,
             configurations: vec!["媒体 builds".to_owned(), "ops".to_owned()],
-            shares: BTreeMap::from([
-                (
-                    "媒体 builds".to_owned(),
-                    Share::new(2, 3).expect("a place of three"),
-                ),
-                ("ops".to_owned(), Share::WHOLE),
-            ]),
+            live_machines: BTreeMap::from([("媒体 builds".to_owned(), 3), ("ops".to_owned(), 1)]),
             assigned: true,
             reason: Some("Connection refused (os error 111)".to_owned()),
             since_ms: 1_762_900_000_000,
@@ -637,10 +631,7 @@ mod tests {
                 "server": "https://app.afkd.sh",
                 "link": "waiting",
                 "configurations": ["媒体 builds", "ops"],
-                "shares": {
-                    "媒体 builds": {"index": 2, "of": 3},
-                    "ops": {"index": 0, "of": 1},
-                },
+                "live_machines": {"媒体 builds": 3, "ops": 1},
                 "assigned": true,
                 "reason": "Connection refused (os error 111)",
                 "since_ms": 1_762_900_000_000_u64,

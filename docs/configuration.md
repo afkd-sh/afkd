@@ -860,7 +860,7 @@ bare or with a dot, as `.per_machine(2)`:
 
 | Form               | Runs |
 |--------------------|------|
-| `per_config(N)`    | N copies in the configuration, shared out over its machines |
+| `per_config(N)`    | N copies in the configuration, each on one of its live machines |
 | `per_machine(N)`   | N copies on every machine of the configuration |
 | `auto_per_machine` | an elastic pool on every machine, each machine growing its own |
 
@@ -876,9 +876,11 @@ to `develop.0`.
 
 On a machine of its own, `per_config(N)` and `per_machine(N)` both run their N copies there.
 On a machine joined to a configuration with others ([Several machines in one
-configuration](cli.md#afkd-cloud--join-this-machine-to-an-organization)), `per_config(N)`
-copies are shared out by the machine's share: `develop.1` runs where the share holds 1, and a
-single copy where the share holds its placement hash, so each copy runs on one machine only.
+configuration](cli.md#afkd-cloud--join-this-machine-to-an-organization)), each
+`per_config(N)` copy, `develop.1` or a service of one instance, is placed on the live machine
+whose id gives the highest first 8 bytes, read big-endian, of the SHA-256 of the copy's name, a
+NUL byte and the id, and starts there only once no other machine runs it, so each copy runs on
+one machine only and a machine coming or going moves only the copies it wins or held.
 `per_machine(N)` runs all N copies on every machine, and `auto_per_machine` runs a pool on
 every machine. A pacer that every machine runs, each on its own load:
 

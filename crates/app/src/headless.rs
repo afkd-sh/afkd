@@ -893,8 +893,7 @@ fn headless_reload(
                     Some(lines) => Err(lines.clone()),
                     None => configurations::prepare(
                         name,
-                        &configuration.files,
-                        configuration.share,
+                        configuration,
                         &providers,
                         process_groups.has_confiner(),
                         state_dir,
@@ -1378,9 +1377,10 @@ fn apply_lane_capacity(
 const TEST_STOP_DELAY_ENV: &str = "AFKD_TEST_STOP_DELAY_MS";
 
 /// Waits the milliseconds [`TEST_STOP_DELAY_ENV`] names before a joined machine stops a
-/// service. A reload logs a copy that left its share before the stop that follows it reaches
-/// the copy, and on a loaded machine that gap is long enough to read: the e2e that reads the
-/// leaving copy's status after the line widens it with this, so the gap is there on every run.
+/// service. A reload logs a copy placed on another machine before the stop that follows it
+/// reaches the copy, and on a loaded machine that gap is long enough to read: the e2e that reads
+/// the leaving copy's status after the line widens it with this, so the gap is there on every
+/// run.
 #[cfg(debug_assertions)]
 fn delay_stop_on_request() {
     let delay = std::env::var(TEST_STOP_DELAY_ENV)
@@ -2118,7 +2118,7 @@ mod tests {
     use super::*;
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::RecordingReporter;
-    use afkd_wire::cloud::{Configuration, Share};
+    use afkd_wire::cloud::Configuration;
 
     use crate::testconfig::{broken_plugins_root, load_src, load_tree, load_tree_with, write_tree};
 
@@ -3463,7 +3463,9 @@ mod tests {
                 let files = BTreeMap::from([("daemon.afk".to_owned(), (*src).to_owned())]);
                 let configuration = Configuration {
                     files,
-                    share: Share::WHOLE,
+                    machine: "orbit".to_owned(),
+                    machines: BTreeSet::from(["orbit".to_owned()]),
+                    elsewhere: BTreeSet::new(),
                 };
                 ((*name).to_owned(), configuration)
             })

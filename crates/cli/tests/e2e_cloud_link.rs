@@ -143,35 +143,75 @@ const NO_CONFIGURATION: &str = r#"{"configurations":{}}"#;
 /// The frame of a machine whose organization is not paid for, as the server sends it.
 const UNPAID: &str = r#"{"configurations":{},"unpaid":true}"#;
 
-/// One configuration of a frame: its name, the machine's place among its machines and their
-/// count, and its files, each its path and its text.
-type Shared<'a> = (&'a str, (u32, u32), &'a [(&'a str, &'a str)]);
+/// Where a configuration's copies run, as a frame says it to one machine: the machine's id, the
+/// ids of the configuration's live machines, and the copies its other machines run now.
+type Placing<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
+
+/// The placing of a configuration whose only live machine is `orbit`.
+const ALONE: Placing<'static> = ("orbit", &["orbit"], &[]);
+
+/// One configuration of a frame: its name, its placing, and its files, each its path and its
+/// text.
+type Placed<'a> = (&'a str, Placing<'a>, &'a [(&'a str, &'a str)]);
 
 /// The frame assigning each configuration its files, each with `@HOME@` and `@MARKER@` filled
-/// in, to the configuration's only machine.
+/// in, to `orbit` as the configuration's only live machine.
 fn frame(home: &Path, configurations: &[(&str, &[(&str, &str)])]) -> String {
-    let whole: Vec<Shared<'_>> = configurations
+    let alone: Vec<Placed<'_>> = configurations
         .iter()
-        .map(|(name, files)| (*name, (0, 1), *files))
+        .map(|(name, files)| (*name, ALONE, *files))
         .collect();
-    shared_frame(home, &whole)
+    placed_frame(home, &alone)
 }
 
 /// The frame assigning each configuration its files, each with `@HOME@` and `@MARKER@` filled
-/// in, and the machine's share of it, its place and the count of the configuration's machines.
-fn shared_frame(home: &Path, configurations: &[Shared<'_>]) -> String {
+/// in, and its placing: the machine's id, the configuration's live machines and the copies the
+/// others run.
+fn placed_frame(home: &Path, configurations: &[Placed<'_>]) -> String {
     let configurations: BTreeMap<&str, serde_json::Value> = configurations
         .iter()
-        .map(|(name, (index, of), files)| {
+        .map(|(name, (machine, machines, elsewhere), files)| {
             let files: BTreeMap<&str, String> = files
                 .iter()
                 .map(|(path, text)| (*path, fill(home, text)))
                 .collect();
-            let share = serde_json::json!({ "index": index, "of": of });
-            (*name, serde_json::json!({ "files": files, "share": share }))
+            let configuration = serde_json::json!({
+                "files": files,
+                "machine": machine,
+                "machines": machines,
+                "elsewhere": elsewhere,
+            });
+            (*name, configuration)
         })
         .collect();
     serde_json::json!({ "configurations": configurations }).to_string()
+}
+
+/// The live machine of `machines` that copy `copy` is placed on: the one whose id gives the
+/// highest first 8 bytes, read big-endian, of the SHA-256 of the copy's name, a NUL byte and the
+/// id, the greater id on a tie. Worked out here apart from the daemon, which must agree.
+fn winner<'a>(copy: &str, machines: &[&'a str]) -> &'a str {
+    use sha2::{Digest, Sha256};
+    machines
+        .iter()
+        .map(|&machine| {
+            let digest = Sha256::digest([copy.as_bytes(), b"\0", machine.as_bytes()].concat());
+            let mut first = [0; 8];
+            first.copy_from_slice(&digest[..8]);
+            (u64::from_be_bytes(first), machine)
+        })
+        .max()
+        .expect("a live machine")
+        .1
+}
+
+/// The copies of `copies` that `machine` wins among `machines`, in the order given.
+fn won<'a>(copies: &[&'a str], machine: &str, machines: &[&str]) -> Vec<&'a str> {
+    copies
+        .iter()
+        .copied()
+        .filter(|copy| winner(copy, machines) == machine)
+        .collect()
 }
 
 /// `text` with the home and the marker in.
@@ -579,7 +619,7 @@ fn an_unpaid_organization_lets_its_run_finish_then_runs_nothing_until_it_is_paid
         log(home.path())
     );
     eventually_logged(home.path(), "afkd cloud names the configuration", || {
-        cloud_rows(home.path()).contains("\nDaemon        runs develop  machine 1 of 1\n")
+        cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     assert_eq!(cloud_block(home.path())["unpaid"], false);
     drain(daemon);
@@ -681,7 +721,7 @@ fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     eventually("afkd cloud names what the daemon runs", || {
-        cloud().contains("\nDaemon        runs develop  machine 1 of 1\n")
+        cloud().contains("\nDaemon        runs develop  1 machine live\n")
     });
     fs::write(home.path().join("gate"), "").expect("open the gate");
     drain(daemon);
@@ -1626,7 +1666,7 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
     }
     eventually("afkd cloud names both", || {
         cloud_rows(home.path())
-            .contains("\nDaemon        runs develop  machine 1 of 1, ops  machine 1 of 1\n")
+            .contains("\nDaemon        runs develop  1 machine live, ops  1 machine live\n")
     });
     assert_eq!(
         cloud_block(home.path())["configurations"],
@@ -1694,7 +1734,7 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
             .any(|name| name.starts_with("ops/"))
     });
     eventually("afkd cloud names develop alone", || {
-        cloud_rows(home.path()).contains("\nDaemon        runs develop  machine 1 of 1\n")
+        cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     assert_eq!(
         cloud_block(home.path())["configurations"],
@@ -1743,7 +1783,7 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
     );
 }
 
-// --- a configuration's copies spread over its machines ---
+// --- a configuration's copies follow its live machines ---
 
 /// A configuration of two `builder` copies: each run writes `builder.<copy>` to `started`, then
 /// waits for the file `gate-<copy>`.
@@ -1776,24 +1816,35 @@ ticker :: service(interval) {
 "#;
 
 #[test]
-fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running() {
+fn a_machine_coming_up_lets_the_copy_it_wins_finish_here_and_keeps_the_rest_running() {
+    // `vega` coming up beside `orbit` wins `builder.1` alone.
+    let both = ["orbit", "vega"];
+    assert_eq!(
+        won(&["builder.0", "builder.1"], "vega", &both),
+        ["builder.1"],
+        "the fixture wants vega to win builder.1 alone"
+    );
     let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
-    let sent = |of: u32| {
-        shared_frame(
+    let sent = |machines: &[&str]| {
+        placed_frame(
             home.path(),
             &[
-                ("develop", (0, of), &[("daemon.afk", CLOUD_COPIES)]),
-                ("ops", (0, 1), &[("daemon.afk", CLOUD_OPS)]),
+                (
+                    "develop",
+                    ("orbit", machines, &[]),
+                    &[("daemon.afk", CLOUD_COPIES)],
+                ),
+                ("ops", ALONE, &[("daemon.afk", CLOUD_OPS)]),
             ],
         )
     };
-    server.set(&sent(1));
+    server.set(&sent(&["orbit"]));
     // Each stop the machine sends waits a second, as one can on a loaded machine, so the
     // leaving copy's row is read before its stop has landed.
     let daemon = start_daemon_with_env(home.path(), &[("AFKD_TEST_STOP_DELAY_MS", "1000")]);
 
-    // The machine holds `develop` whole: both copies run, each held at its gate.
+    // The machine is `develop`'s only live one: both copies run, each held at its gate.
     eventually_logged(home.path(), "both copies run", || {
         let mut started = lines(home.path(), "started");
         started.sort();
@@ -1803,11 +1854,11 @@ fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running()
         !lines(home.path(), "ops-ticks").is_empty()
     });
 
-    // A second machine is put in `develop`: this one's share is the first of two, so the copy
-    // that left stops once its run finished, and nothing else is read or restarted.
+    // `vega` comes up in `develop` and wins `builder.1`: the copy placed there stops once its run
+    // finished, and nothing else is read or restarted.
     let from = log(home.path()).len();
-    server.set(&sent(2));
-    eventually_logged(home.path(), "the share change reloads develop", || {
+    server.set(&sent(&both));
+    eventually_logged(home.path(), "vega coming up reloads develop", || {
         log_since(home.path(), from).contains("service `develop/builder.1` removed from config")
     });
     let said = log_since(home.path(), from);
@@ -1832,8 +1883,12 @@ fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running()
         1,
         "builder.1's run was cut"
     );
+    eventually_logged(home.path(), "afkd cloud counts vega", || {
+        cloud_rows(home.path())
+            .contains("\nDaemon        runs develop  2 machines live, ops  1 machine live\n")
+    });
 
-    // Its run finished, the copy that left goes, and never runs here again.
+    // Its run finished, the copy placed on vega goes, and never runs here again.
     fs::write(home.path().join("gate-1"), "").expect("open builder.1's gate");
     eventually_logged(home.path(), "builder.1 goes", || {
         !status_names(home.path()).contains(&"develop/builder.1".to_owned())
@@ -1856,7 +1911,7 @@ fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running()
     assert_eq!(
         runs_of(home.path(), "builder.1"),
         1,
-        "builder.1 ran after it left"
+        "builder.1 ran here after it was placed on vega"
     );
     let ticks = lines(home.path(), "ops-ticks").len();
     eventually_logged(home.path(), "ops ticks on", || {
@@ -1866,14 +1921,14 @@ fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running()
     drain(daemon);
 }
 
-/// A configuration of two `builder` copies, each run writing `builder.<copy>` to `copies`, and
-/// a one-instance `triage` writing `triage-ticks`.
+/// A configuration of three `builder` copies, each run writing `builder.<copy>` to `copies`,
+/// and a one-instance `triage` writing `triage-ticks`.
 const CLOUD_SPREAD: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 二台に分ける
 builder :: service(interval) {
   every     200ms
-  instances per_config(2)
+  instances per_config(3)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -1938,106 +1993,269 @@ pool :: service(manual) {
 }
 "#;
 
+/// The copies of [`CLOUD_SPREAD`], [`CLOUD_FORMS`] and [`CLOUD_FOLLOW`] each placed on one live
+/// machine, sorted.
+const PLACED: [&str; 4] = ["builder.0", "builder.1", "builder.2", "triage"];
+
+/// Each of `copies` as `afkd status` names it in `develop`.
+fn in_develop(copies: &[&str]) -> Vec<String> {
+    copies
+        .iter()
+        .map(|copy| format!("develop/{copy}"))
+        .collect()
+}
+
 #[test]
 fn two_machines_in_one_configuration_each_run_their_own_copies() {
-    // Two machines in `develop`, each with a server of its own that sends it its own place.
-    let machines: Vec<(CloudLink, tempfile::TempDir)> = (0..2)
-        .map(|_| {
+    // orbit and nova are live in `develop`, each with a server of its own that sends it its own
+    // id.
+    let live = ["orbit", "nova"];
+    let machines: Vec<(&str, CloudLink, tempfile::TempDir)> = live
+        .iter()
+        .map(|&id| {
             let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
             let home = joined_home(server.base_url());
-            (server, home)
+            server.set(&placed_frame(
+                home.path(),
+                &[("develop", (id, &live, &[]), &[("daemon.afk", CLOUD_FORMS)])],
+            ));
+            (id, server, home)
         })
         .collect();
-    for (index, (server, home)) in (0..).zip(&machines) {
-        server.set(&shared_frame(
-            home.path(),
-            &[("develop", (index, 2), &[("daemon.afk", CLOUD_FORMS)])],
-        ));
+    for id in live {
+        assert!(
+            !won(&PLACED, id, &live).is_empty(),
+            "the fixture wants {id} to win a copy"
+        );
     }
     let daemons: Vec<Daemon> = machines
         .iter()
-        .map(|(_, home)| start_daemon(home.path()))
+        .map(|(_, _, home)| start_daemon(home.path()))
         .collect();
-    let (first, second) = (&machines[0].1, &machines[1].1);
 
-    // Each runs its own `pacer` and its own pool. The `per_config(3)` copies are split by the
-    // share, `builder.0` and `builder.2` here and `builder.1` there, and `triage`'s name hashes
-    // to the first machine's place.
-    eventually_logged(
-        first.path(),
-        "the first machine runs pacer, builder.0, builder.2 and triage",
-        || {
-            let copies = lines(first.path(), "copies");
-            !lines(first.path(), "pacer-ticks").is_empty()
-                && copies.contains(&"builder.0".to_owned())
-                && copies.contains(&"builder.2".to_owned())
-                && !lines(first.path(), "triage-ticks").is_empty()
-        },
-    );
-    eventually_logged(
-        second.path(),
-        "the second machine runs pacer and builder.1",
-        || {
-            !lines(second.path(), "pacer-ticks").is_empty()
-                && lines(second.path(), "copies").contains(&"builder.1".to_owned())
-        },
-    );
+    // Each runs its own `pacer` and its own pool, and of the `per_config` copies the ones it
+    // wins.
+    for (id, _, home) in &machines {
+        let wins = won(&PLACED, id, &live);
+        let triage = wins.contains(&"triage");
+        eventually_logged(
+            home.path(),
+            &format!("{id} runs pacer and {wins:?}"),
+            || {
+                let copies = lines(home.path(), "copies");
+                !lines(home.path(), "pacer-ticks").is_empty()
+                    && wins
+                        .iter()
+                        .filter(|copy| copy.starts_with("builder."))
+                        .all(|copy| copies.contains(&(*copy).to_owned()))
+                    && (!triage || !lines(home.path(), "triage-ticks").is_empty())
+            },
+        );
+    }
     std::thread::sleep(QUIET);
-    let mut names = status_names(first.path());
-    names.sort();
-    assert_eq!(
-        names,
-        [
-            "develop/builder.0",
-            "develop/builder.2",
-            "develop/pacer",
-            "develop/pool.0",
-            "develop/triage"
-        ],
-        "{names:?}"
-    );
-    let mut names = status_names(second.path());
-    names.sort();
-    assert_eq!(
-        names,
-        ["develop/builder.1", "develop/pacer", "develop/pool.0"],
-        "{names:?}"
-    );
-    assert!(
-        lines(first.path(), "copies")
-            .iter()
-            .all(|line| line == "builder.0" || line == "builder.2"),
-        "the first machine ran another copy: {:?}",
-        lines(first.path(), "copies")
-    );
-    assert!(
-        lines(second.path(), "copies")
-            .iter()
-            .all(|line| line == "builder.1"),
-        "the second machine ran another copy: {:?}",
-        lines(second.path(), "copies")
-    );
-    assert_eq!(
-        lines(second.path(), "triage-ticks"),
-        Vec::<String>::new(),
-        "triage ran on both machines"
-    );
+    for (id, _, home) in &machines {
+        let wins = won(&PLACED, id, &live);
+        let mut want = in_develop(&wins);
+        want.extend(in_develop(&["pacer", "pool.0"]));
+        want.sort();
+        let mut names = status_names(home.path());
+        names.sort();
+        assert_eq!(names, want, "{id}");
+        let copies = lines(home.path(), "copies");
+        assert!(
+            copies.iter().all(|copy| wins.contains(&copy.as_str())),
+            "{id} ran a copy it does not win: {copies:?}"
+        );
+        if !wins.contains(&"triage") {
+            assert_eq!(
+                lines(home.path(), "triage-ticks"),
+                Vec::<String>::new(),
+                "triage ran on {id} too"
+            );
+        }
+    }
 
-    // `afkd cloud` on each names its share.
-    for (home, place) in [(first, 1), (second, 2)] {
-        let want = format!("\nDaemon        runs develop  machine {place} of 2\n");
-        eventually_logged(home.path(), "afkd cloud names the share", || {
-            cloud_rows(home.path()).contains(&want)
+    // `afkd cloud` on each counts develop's live machines.
+    for (_, _, home) in &machines {
+        eventually_logged(home.path(), "afkd cloud counts the live machines", || {
+            cloud_rows(home.path()).contains("\nDaemon        runs develop  2 machines live\n")
         });
         assert_eq!(
-            cloud_block(home.path())["shares"],
-            serde_json::json!({ "develop": { "index": place - 1, "of": 2 } })
+            cloud_block(home.path())["live_machines"],
+            serde_json::json!({ "develop": 2 })
         );
     }
 
     for daemon in daemons {
         drain(daemon);
     }
+}
+
+/// A configuration of a `per_config(3)` `builder` and a `per_config(1)` `triage`: each run
+/// writes its copy's name to `started`, then waits for the file `gate-<copy>`.
+const CLOUD_FOLLOW: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 生きている機械に付いていく
+builder :: service(interval) {
+  every     200ms
+  instances per_config(3)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo builder.$AFKD_INSTANCE >> started; while [ ! -f gate-builder.$AFKD_INSTANCE ]; do sleep 0.1; done"
+  }
+}
+
+triage :: service(interval) {
+  every     200ms
+  instances per_config(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo triage >> started; while [ ! -f gate-triage ]; do sleep 0.1; done"
+  }
+}
+"#;
+
+/// The frame sending `machine` the configuration `develop` of [`CLOUD_FOLLOW`], its live
+/// `machines` and the copies its other machines run, `elsewhere`.
+fn following(home: &Path, machine: &str, machines: &[&str], elsewhere: &[&str]) -> String {
+    placed_frame(
+        home,
+        &[(
+            "develop",
+            (machine, machines, elsewhere),
+            &[("daemon.afk", CLOUD_FOLLOW)],
+        )],
+    )
+}
+
+/// The copies `started` under `home` names past its first `from` lines, each once, sorted.
+fn started_since(home: &Path, from: usize) -> Vec<String> {
+    let mut copies: Vec<String> = lines(home, "started").into_iter().skip(from).collect();
+    copies.sort();
+    copies.dedup();
+    copies
+}
+
+/// Lets the held run of each of `copies` under `home` end.
+fn open_gates(home: &Path, copies: &[&str]) {
+    for copy in copies {
+        fs::write(home.join(format!("gate-{copy}")), "").expect("open a gate");
+    }
+}
+
+#[test]
+fn a_copy_follows_the_live_machines_and_never_runs_on_two() {
+    let both = ["orbit", "nova"];
+    let (orbit_wins, nova_wins) = (won(&PLACED, "orbit", &both), won(&PLACED, "nova", &both));
+    assert!(
+        !orbit_wins.is_empty() && !nova_wins.is_empty(),
+        "the fixture wants each machine to win a copy: {orbit_wins:?}, {nova_wins:?}"
+    );
+    let (orbit_server, nova_server) = (
+        CloudLink::start(CREDENTIAL, NO_CONFIGURATION),
+        CloudLink::start(CREDENTIAL, NO_CONFIGURATION),
+    );
+    let orbit = joined_home(orbit_server.base_url());
+    let nova = joined_home(nova_server.base_url());
+
+    // Both are live and no copy runs elsewhere: each runs the copies it wins, held at its gates.
+    orbit_server.set(&following(orbit.path(), "orbit", &both, &[]));
+    nova_server.set(&following(nova.path(), "nova", &both, &[]));
+    let orbit_daemon = start_daemon(orbit.path());
+    let nova_daemon = start_daemon(nova.path());
+    for (home, wins) in [(&orbit, &orbit_wins), (&nova, &nova_wins)] {
+        let want = in_develop(wins);
+        eventually_logged(home.path(), "it runs the copies it wins", || {
+            started_since(home.path(), 0) == *wins && sorted_status(home.path()) == want
+        });
+    }
+
+    // nova is no longer live, but still runs its copies: orbit, sent them as run elsewhere,
+    // starts none of them, and runs its own on unrestarted.
+    let from = log(orbit.path()).len();
+    orbit_server.set(&following(orbit.path(), "orbit", &["orbit"], &nova_wins));
+    eventually_logged(orbit.path(), "the frame reloads develop", || {
+        log_since(orbit.path(), from).contains("configuration develop: config from")
+    });
+    eventually_logged(orbit.path(), "afkd cloud counts one live machine", || {
+        cloud_rows(orbit.path()).contains("\nDaemon        runs develop  1 machine live\n")
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        started_since(orbit.path(), 0),
+        orbit_wins,
+        "orbit started a copy nova runs"
+    );
+    assert_eq!(sorted_status(orbit.path()), in_develop(&orbit_wins));
+    for copy in &orbit_wins {
+        assert_eq!(runs_of(orbit.path(), copy), 1, "{copy} restarted on orbit");
+    }
+
+    // nova's runs end and it drains; once a frame drops its copies from `elsewhere`, orbit starts
+    // them.
+    open_gates(nova.path(), &nova_wins);
+    drain(nova_daemon);
+    orbit_server.set(&following(orbit.path(), "orbit", &["orbit"], &[]));
+    eventually_logged(orbit.path(), "orbit starts nova's copies", || {
+        started_since(orbit.path(), 0) == PLACED
+    });
+    for copy in &orbit_wins {
+        assert_eq!(runs_of(orbit.path(), copy), 1, "{copy} restarted on orbit");
+    }
+
+    // nova comes back. It is sent both machines and every copy as run elsewhere, since orbit runs
+    // them all; orbit is sent both machines and nothing elsewhere. orbit lets the copies nova wins
+    // finish their runs, keeps its own running, and nova starts nothing.
+    let nova_from = lines(nova.path(), "started").len();
+    nova_server.set(&following(nova.path(), "nova", &both, &PLACED));
+    let nova_daemon = start_daemon(nova.path());
+    orbit_server.set(&following(orbit.path(), "orbit", &both, &[]));
+    for copy in &nova_wins {
+        let name = format!("develop/{copy}");
+        eventually_logged(orbit.path(), "a copy nova wins stops on orbit", || {
+            status_row(orbit.path(), &name).contains(" stopping ")
+        });
+    }
+    eventually_logged(nova.path(), "afkd cloud counts two live machines", || {
+        cloud_rows(nova.path()).contains("\nDaemon        runs develop  2 machines live\n")
+    });
+    std::thread::sleep(QUIET);
+    for copy in PLACED {
+        assert_eq!(
+            runs_of(orbit.path(), copy),
+            1,
+            "{copy} was cut or restarted on orbit"
+        );
+    }
+    assert_eq!(
+        started_since(nova.path(), nova_from),
+        Vec::<String>::new(),
+        "nova started a copy orbit runs"
+    );
+    assert_eq!(sorted_status(nova.path()), Vec::<String>::new());
+
+    // Once those runs end the copies go from orbit, and only then does nova's frame drop them
+    // from `elsewhere`: nova starts exactly them.
+    open_gates(orbit.path(), &nova_wins);
+    eventually_logged(orbit.path(), "nova's copies go from orbit", || {
+        sorted_status(orbit.path()) == in_develop(&orbit_wins)
+    });
+    nova_server.set(&following(nova.path(), "nova", &both, &orbit_wins));
+    eventually_logged(nova.path(), "nova starts the copies it wins", || {
+        sorted_status(nova.path()) == in_develop(&nova_wins)
+            && started_since(nova.path(), nova_from) == nova_wins
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(started_since(nova.path(), nova_from), nova_wins);
+    for copy in PLACED {
+        assert_eq!(runs_of(orbit.path(), copy), 1, "{copy} ran again on orbit");
+    }
+
+    open_gates(orbit.path(), &PLACED);
+    drain(nova_daemon);
+    drain(orbit_daemon);
 }
 
 // --- a joined machine installs the plugins its configuration imports ---
@@ -2257,7 +2475,7 @@ fn a_machine_joining_a_configuration_whose_plugin_it_lacks_installs_it_first() {
         assert!(log_text.contains(line), "no `{line}` in\n{log_text}");
     }
     eventually_logged(home.path(), "afkd cloud names the configuration", || {
-        cloud_rows(home.path()).contains("\nDaemon        runs develop  machine 1 of 1\n")
+        cloud_rows(home.path()).contains("\nDaemon        runs develop  1 machine live\n")
     });
     drain(daemon);
 }
@@ -2314,7 +2532,7 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
     );
     eventually_logged(home.path(), "afkd cloud names the fault", || {
         cloud_rows(home.path()).contains(&format!(
-            "\nDaemon        runs develop  machine 1 of 1; {fault}\n"
+            "\nDaemon        runs develop  1 machine live; {fault}\n"
         ))
     });
     // The server is told the plugin's refusal, as the line status.json holds says it, for the
@@ -2704,21 +2922,35 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     let orbit_files = snapshot(&config_dir(orbit.path()));
     // ops's builder alone first, so it holds ops's lane of one before its tester asks for it.
     let ops = laned("ops", "");
+    // Both are live in `develop`, which places each copy on one of them.
+    let live = ["orbit", "nova"];
+    let (orbit_at, nova_at): (Placing<'_>, Placing<'_>) =
+        (("orbit", &live, &[]), ("nova", &live, &[]));
     let orbit_frame = |develop: &str, ops: Option<&str>| {
         let develop_files = [("daemon.afk", develop)];
         let ops_files = ops.map(|ops| [("daemon.afk", ops)]);
-        let mut configurations: Vec<Shared<'_>> = vec![("develop", (0, 2), &develop_files)];
+        let mut configurations: Vec<Placed<'_>> = vec![("develop", orbit_at, &develop_files)];
         if let Some(ops_files) = &ops_files {
-            configurations.push(("ops", (0, 1), ops_files));
+            configurations.push(("ops", ALONE, ops_files));
         }
-        shared_frame(orbit.path(), &configurations)
+        placed_frame(orbit.path(), &configurations)
     };
     let nova_frame = |develop: &str| {
-        shared_frame(
+        placed_frame(
             nova.path(),
-            &[("develop", (1, 2), &[("daemon.afk", develop)])],
+            &[("develop", nova_at, &[("daemon.afk", develop)])],
         )
     };
+    // Each runs of develop the copies it wins.
+    let (orbit_wins, nova_wins) = (won(&PLACED, "orbit", &live), won(&PLACED, "nova", &live));
+    assert!(
+        orbit_wins.iter().any(|copy| copy.starts_with("builder.")) && !nova_wins.is_empty(),
+        "the fixture wants orbit to win a builder copy and nova a copy: {orbit_wins:?}, \
+         {nova_wins:?}"
+    );
+    let (orbit_develop, nova_develop) = (in_develop(&orbit_wins), in_develop(&nova_wins));
+    let mut orbit_runs = orbit_develop.clone();
+    orbit_runs.push("ops/builder".to_owned());
     orbit_server.set(&orbit_frame(CLOUD_SPREAD, Some(&ops)));
     nova_server.set(&nova_frame(CLOUD_SPREAD));
 
@@ -2763,35 +2995,36 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
         ("/api/machines", Some(format!("Bearer {JOIN_KEY}").as_str()))
     );
 
-    // Each runs its share of develop from memory, orbit beside it ops: builder.0 and the
-    // one-instance triage on orbit, builder.1 on nova.
-    eventually_logged(orbit.path(), "orbit runs its share and ops", || {
-        sorted_status(orbit.path()) == ["develop/builder.0", "develop/triage", "ops/builder"]
+    // Each runs the copies of develop it wins from memory, orbit beside them ops.
+    eventually_logged(orbit.path(), "orbit runs its copies and ops", || {
+        sorted_status(orbit.path()) == orbit_runs
     });
-    eventually_logged(nova.path(), "nova runs its share", || {
-        sorted_status(nova.path()) == ["develop/builder.1"]
+    eventually_logged(nova.path(), "nova runs its copies", || {
+        sorted_status(nova.path()) == nova_develop
     });
-    eventually_logged(orbit.path(), "orbit's copies run", || {
-        lines(orbit.path(), "copies").contains(&"builder.0".to_owned())
-            && !lines(orbit.path(), "triage-ticks").is_empty()
-    });
-    eventually_logged(nova.path(), "nova's copy runs", || {
-        lines(nova.path(), "copies").contains(&"builder.1".to_owned())
-    });
+    for (home, wins) in [(&orbit, &orbit_wins), (&nova, &nova_wins)] {
+        eventually_logged(home.path(), "its copies run", || {
+            let copies = lines(home.path(), "copies");
+            wins.iter().all(|copy| match *copy {
+                "triage" => !lines(home.path(), "triage-ticks").is_empty(),
+                builder => copies.iter().any(|line| line == builder),
+            })
+        });
+    }
     let own_ticks: Vec<usize> = [&orbit, &nova]
         .iter()
         .map(|home| lines(home.path(), "ticks").len())
         .collect();
 
     // `afkd cloud` names the organization, the configurations the server says it is in, and the
-    // share of each its daemon runs.
+    // count of live machines of each its daemon runs.
     for (home, configurations, runs) in [
         (
             &orbit,
             "develop, ops",
-            "runs develop  machine 1 of 2, ops  machine 1 of 1",
+            "runs develop  2 machines live, ops  1 machine live",
         ),
-        (&nova, "develop", "runs develop  machine 2 of 2"),
+        (&nova, "develop", "runs develop  2 machines live"),
     ] {
         eventually_logged(home.path(), "afkd cloud names what it runs", || {
             let (rows, code, _) = cloud_said(home.path());
@@ -2804,19 +3037,16 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
 
     // Each instance's line names its machine: each server is sent its own machine's lines, and
     // no other's.
+    let named = |wins: &[&str]| wins.iter().map(ToString::to_string).collect::<Vec<_>>();
     eventually("orbit's lines name its instances", || {
         lined(&orbit_server)
             == BTreeMap::from([
-                (
-                    "develop".to_owned(),
-                    vec!["builder.0".to_owned(), "triage".to_owned()],
-                ),
+                ("develop".to_owned(), named(&orbit_wins)),
                 ("ops".to_owned(), vec!["builder".to_owned()]),
             ])
     });
-    eventually("nova's lines name its instance", || {
-        lined(&nova_server)
-            == BTreeMap::from([("develop".to_owned(), vec!["builder.1".to_owned()])])
+    eventually("nova's lines name its instances", || {
+        lined(&nova_server) == BTreeMap::from([("develop".to_owned(), named(&nova_wins))])
     });
 
     // ops's builder holds its lane until the file `gate` is there.
@@ -2880,7 +3110,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     );
     fs::write(orbit.path().join("gate"), "").expect("open ops's gate");
     eventually_logged(orbit.path(), "ops goes once its run finished", || {
-        sorted_status(orbit.path()) == ["develop/builder.0", "develop/triage"]
+        sorted_status(orbit.path()) == orbit_develop
     });
     assert_eq!(
         runs_of(orbit.path(), "ops/tester"),
@@ -2898,8 +3128,8 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     nova_daemon = start_daemon(nova.path());
     eventually_logged(
         nova.path(),
-        "the restarted nova runs its share again",
-        || nova_server.upgrades() > upgrades && sorted_status(nova.path()) == ["develop/builder.1"],
+        "the restarted nova runs its copies again",
+        || nova_server.upgrades() > upgrades && sorted_status(nova.path()) == nova_develop,
     );
     // One that cannot reach its server runs nothing and says so, and runs again once it can.
     nova_server.unreachable(true);
@@ -2919,7 +3149,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     );
     nova_server.unreachable(false);
     eventually_logged(nova.path(), "nova runs once it reaches its server", || {
-        sorted_status(nova.path()) == ["develop/builder.1"]
+        sorted_status(nova.path()) == nova_develop
     });
 
     // A machine in no configuration runs nothing and says so.

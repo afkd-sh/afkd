@@ -875,16 +875,19 @@ in flight from `$TMPDIR/afkd/runs/` as well as the kept runs; a remote `afkd run
 
 **`instances`.** It takes one of three forms, bare or with a dot, and says whether its
 count is for the whole configuration or for each machine: `per_config(N)` is N copies in
-the configuration, shared out over its machines; `per_machine(N)` is N copies on every
+the configuration, each on one of its live machines; `per_machine(N)` is N copies on every
 machine; `auto_per_machine` is an elastic pool on every machine, each growing its own. N is
 an `int` from 1 to 10 known at load, and a service with no `instances` is `per_config(1)`;
 any other value, a bare `instances 3` too, is a load error. With a count of 1 the service
 keeps its plain name; above 1 the copies are `develop.0` … `develop.<N-1>`, on disk
 `<pkg>.develop.0` and so on, each with `AFKD_INSTANCE` (its index) and
 `AFKD_INSTANCE_COUNT` in its environment. On a machine of its own both counts run all N
-copies. On a machine joined to a configuration with others, `per_config(N)` copy n runs
-where the machine's share holds n, and a single copy where the share holds its placement
-hash, so each runs on one machine only, while `per_machine(N)` copies and an
+copies. On a machine joined to a configuration with others, each `per_config(N)` copy,
+`develop.1` or a service of one instance, is placed on the live machine whose id gives the
+highest first 8 bytes, read big-endian, of the SHA-256 of the copy's name, a NUL byte and
+the id, and starts there only once no other machine runs it, so each runs on one machine
+only and a machine coming or going moves only the copies it wins or held; a machine stays
+live for 10 minutes after its link closes. `per_machine(N)` copies and an
 `auto_per_machine` pool run on every machine.
 
 `auto_per_machine` runs an **elastic pool** of up to 10: `develop.0` always

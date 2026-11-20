@@ -3,16 +3,18 @@
 //! that both declare a `builder` run two. One that does not load, or does not build beside the
 //! ones admitted before it, or would share a webhook route with one of them, is its own fault
 //! alone: it keeps its last good config, or runs nothing, and the others run as sent. A
-//! configuration on several machines runs on each only the `per_config` copies of its services
-//! that the machine's share holds, and every `per_machine` copy and `auto_per_machine` pool.
+//! configuration on several machines places each `per_config` copy of its services on the live
+//! machine whose id scores highest with the copy's name, and runs it there only once no other
+//! machine runs it; every `per_machine` copy and `auto_per_machine` pool runs on every machine.
+//! A machine coming or going so moves only the copies it wins or held.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use afkd_lang::{instance_split, Config, Service};
-use afkd_wire::cloud::Share;
+use afkd_lang::{Config, Service};
+use afkd_wire::cloud::Configuration;
 use afkd_wire::paths::RUNS_LEAF;
 use sha2::{Digest, Sha256};
 
@@ -79,10 +81,12 @@ fn is_configuration_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Loads configuration `name` from its `files` against `providers` and checks it alone: its
-/// name, the settings only the machine has, and whether its sandboxes can be confined on a
-/// chokepoint that `has_confiner` or not. Keeps of its services the ones the machine's `share`
-/// [`holds`], makes its working dir under `state` and returns its config named under it.
+/// Loads configuration `name` from the files of its `configuration` against `providers` and
+/// checks it alone: its name, the settings only the machine has, and whether its sandboxes can
+/// be confined on a chokepoint that `has_confiner` or not. Keeps of its services the ones that
+/// [`runs_here`] says this machine runs now, among the configuration's live machines and beside
+/// the copies the others run, makes its working dir under `state` and returns its config named
+/// under it.
 ///
 /// # Errors
 ///
@@ -90,8 +94,7 @@ fn is_configuration_name(name: &str) -> bool {
 /// do not load, as `afkd validate` heads it, or the one reason a config that loads does not run.
 pub(crate) fn prepare(
     name: &str,
-    files: &BTreeMap<String, String>,
-    share: Share,
+    configuration: &Configuration,
     providers: &ProviderRegistry,
     has_confiner: bool,
     state: &Path,
@@ -101,7 +104,7 @@ pub(crate) fn prepare(
             "`{name}` is not a configuration name the machine can run"
         )]);
     }
-    let mut config = load_memory(files, providers)?;
+    let mut config = load_memory(&configuration.files, providers)?;
     if config.runs_dir.is_some() {
         return Err(vec![
             "`runs_dir` is the machine's own setting: a joined machine keeps each \
@@ -121,7 +124,9 @@ pub(crate) fn prepare(
     }
     // A service with no copy here is not loaded; its lanes, agents and sandboxes stay, since a
     // copy that is here may share them.
-    config.services.retain(|service| holds(share, service));
+    config
+        .services
+        .retain(|service| runs_here(configuration, service));
     let work_root = work_root(state, name);
     std::fs::create_dir_all(&work_root).map_err(|err| {
         vec![format!(
@@ -132,25 +137,40 @@ pub(crate) fn prepare(
     Ok(config.under(name, &work_root))
 }
 
-/// Whether the machine's `share` holds `service`, one of a configuration's services before it
-/// is named under the configuration: copy `n` of an `instances per_config(N)` service when the
-/// share holds `n`, a one-instance service when it holds the service's [`placement_hash`], and
-/// every copy of `per_machine(N)` and of an `auto_per_machine` pool on every machine, each
-/// growing a pool of its own.
-fn holds(share: Share, service: &Service) -> bool {
+/// Whether this machine runs `service` of `configuration` now, the service named as before it is
+/// named under the configuration (`builder.2`, `triage`, `jobs.writer`): every copy of
+/// `per_machine(N)` and of an `auto_per_machine` pool on every machine, each growing a pool of
+/// its own, whatever the frame says; a `per_config` copy only on the live machine it is placed
+/// on, the [`winner`] of its name among the configuration's `machines`, and there only while no
+/// other machine runs it, so a copy rather waits than runs twice. The one check of a copy's kind.
+fn runs_here(configuration: &Configuration, service: &Service) -> bool {
     if service.per_machine {
         return true;
     }
-    match instance_split(&service.name) {
-        Some((_, copy)) => share.holds(copy as u64),
-        None => share.holds(placement_hash(&service.name)),
-    }
+    winner(&service.name, &configuration.machines) == Some(configuration.machine.as_str())
+        && !configuration.elsewhere.contains(&service.name)
 }
 
-/// The number a one-instance service is placed by: the first 8 bytes of the SHA-256 of its
-/// `name`, read big-endian. A fixed hash, never a seeded one, so every machine places it alike.
-fn placement_hash(name: &str) -> u64 {
-    let digest = Sha256::digest(name.as_bytes());
+/// The live machine among `machines` that `per_config` copy `copy` is placed on: the one of
+/// the highest [`placement_score`], the greater id on a tie, so every machine decides alike.
+/// `None` for no machines.
+fn winner<'a>(copy: &str, machines: &'a BTreeSet<String>) -> Option<&'a str> {
+    machines
+        .iter()
+        .map(|machine| (placement_score(copy, machine), machine.as_str()))
+        .max()
+        .map(|(_, machine)| machine)
+}
+
+/// The score `copy` is placed by on `machine`: the first 8 bytes of the SHA-256 of the copy's
+/// name, a NUL byte and the machine's id, read big-endian. A fixed hash, never a seeded one, so
+/// every machine scores alike, and each copy's scores on the machines are its own.
+fn placement_score(copy: &str, machine: &str) -> u64 {
+    let digest = Sha256::new()
+        .chain_update(copy.as_bytes())
+        .chain_update([0_u8])
+        .chain_update(machine.as_bytes())
+        .finalize();
     let mut first = [0; 8];
     first.copy_from_slice(&digest[..8]);
     u64::from_be_bytes(first)
@@ -348,6 +368,27 @@ kick :: service(manual) {
         BTreeMap::from([("daemon.afk".to_owned(), text)])
     }
 
+    /// A configuration of `files` as a frame sends it to `machine`, among the live `machines`,
+    /// the other machines running `elsewhere`.
+    fn placed(
+        files: &BTreeMap<String, String>,
+        machine: &str,
+        machines: &[&str],
+        elsewhere: &[&str],
+    ) -> Configuration {
+        Configuration {
+            files: files.clone(),
+            machine: machine.to_owned(),
+            machines: machines.iter().map(|&id| id.to_owned()).collect(),
+            elsewhere: elsewhere.iter().map(|&copy| copy.to_owned()).collect(),
+        }
+    }
+
+    /// A configuration of `files` on its one live machine, `orbit`, which runs every copy.
+    fn whole(files: &BTreeMap<String, String>) -> Configuration {
+        placed(files, "orbit", &["orbit"], &[])
+    }
+
     /// `sent`'s configurations, each prepared under `state` on a chokepoint with no confiner,
     /// as first sent.
     fn candidates(
@@ -358,7 +399,7 @@ kick :: service(manual) {
         sent.iter()
             .map(|(name, files)| Candidate {
                 name: (*name).to_owned(),
-                new: prepare(name, files, Share::WHOLE, providers, false, state),
+                new: prepare(name, &whole(files), providers, false, state),
                 last_good: None,
             })
             .collect()
@@ -493,7 +534,7 @@ kick :: service(manual) {
         let providers = ProviderRegistry::builtin();
         let develop = configuration("develop", state.path(), true, false);
         let refusal = |name: &str, files: &BTreeMap<String, String>| {
-            prepare(name, files, Share::WHOLE, &providers, false, state.path()).expect_err(name)
+            prepare(name, &whole(files), &providers, false, state.path()).expect_err(name)
         };
         // A name that would not be one path segment, or one the server never makes.
         for name in [
@@ -557,8 +598,7 @@ kick :: service(manual) {
         // One that runs is named under its name, its working dir made in its own root.
         let config = prepare(
             "nightly-2",
-            &develop,
-            Share::WHOLE,
+            &whole(&develop),
             &providers,
             false,
             state.path(),
@@ -635,22 +675,39 @@ writer :: service(interval) {
         ])
     }
 
+    /// The `per_config` copies of [`spread`], as a frame names them.
+    const PLACED: [&str; 5] = [
+        "builder.0",
+        "builder.1",
+        "builder.2",
+        "triage",
+        "jobs.writer",
+    ];
+
+    /// The live machines `ids`, as a frame carries them.
+    fn ids(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|&id| id.to_owned()).collect()
+    }
+
     #[test]
-    fn a_share_holds_every_ofth_copy_one_hashed_single_service_and_every_pool() {
+    fn a_machine_runs_the_copies_it_wins_not_elsewhere_and_every_per_machine_copy_and_pool() {
         let state = tempfile::tempdir().expect("a state dir");
         let providers = ProviderRegistry::builtin();
-        let services = |share: Share| {
-            let config = prepare("develop", &spread(), share, &providers, false, state.path())
+        let services = |configuration: Configuration| {
+            let config = prepare("develop", &configuration, &providers, false, state.path())
                 .expect("the configuration prepares");
             let mut names: Vec<String> = config.services.into_iter().map(|s| s.name).collect();
             names.sort();
             names
         };
+        let both = ["nova", "orbit"];
+        // Of two live machines, `orbit` wins `builder.0`, `builder.1` and `triage`, `nova` the
+        // rest; each runs every per-machine copy and the pool.
         assert_eq!(
-            services(Share::new(0, 2).unwrap()),
+            services(placed(&spread(), "orbit", &both, &[])),
             [
                 "develop/builder.0",
-                "develop/builder.2",
+                "develop/builder.1",
                 "develop/pacer",
                 "develop/pool.0",
                 "develop/triage",
@@ -659,9 +716,9 @@ writer :: service(interval) {
             ]
         );
         assert_eq!(
-            services(Share::new(1, 2).unwrap()),
+            services(placed(&spread(), "nova", &both, &[])),
             [
-                "develop/builder.1",
+                "develop/builder.2",
                 "develop/jobs.writer",
                 "develop/pacer",
                 "develop/pool.0",
@@ -669,8 +726,38 @@ writer :: service(interval) {
                 "develop/twin.1"
             ]
         );
+        // A copy it wins that the other machine still runs waits; the other machine's own
+        // per-machine copies and pool are no bar to its.
         assert_eq!(
-            services(Share::WHOLE),
+            services(placed(
+                &spread(),
+                "orbit",
+                &both,
+                &["builder.1", "pacer", "twin.0", "pool.0"]
+            )),
+            [
+                "develop/builder.0",
+                "develop/pacer",
+                "develop/pool.0",
+                "develop/triage",
+                "develop/twin.0",
+                "develop/twin.1"
+            ]
+        );
+        // A machine its frame does not name live wins nothing, and keeps the per-machine
+        // services alone.
+        assert_eq!(
+            services(placed(&spread(), "orbit", &["nova"], &[])),
+            [
+                "develop/pacer",
+                "develop/pool.0",
+                "develop/twin.0",
+                "develop/twin.1"
+            ]
+        );
+        // A machine alone runs everything.
+        assert_eq!(
+            services(whole(&spread())),
             [
                 "develop/builder.0",
                 "develop/builder.1",
@@ -686,8 +773,7 @@ writer :: service(interval) {
         // A copy keeps its count whatever machine it lands on.
         let config = prepare(
             "develop",
-            &spread(),
-            Share::new(1, 2).unwrap(),
+            &placed(&spread(), "nova", &both, &[]),
             &providers,
             false,
             state.path(),
@@ -696,32 +782,102 @@ writer :: service(interval) {
         let builder = config
             .services
             .iter()
-            .find(|s| s.name == "develop/builder.1");
+            .find(|s| s.name == "develop/builder.2");
         let env: Vec<(&str, &str)> = builder
-            .expect("builder.1")
+            .expect("builder.2")
             .env
             .iter()
             .map(|binding| (binding.name.as_str(), binding.value.as_str()))
             .collect();
-        assert!(env.contains(&("AFKD_INSTANCE", "1")), "{env:?}");
+        assert!(env.contains(&("AFKD_INSTANCE", "2")), "{env:?}");
         assert!(env.contains(&("AFKD_INSTANCE_COUNT", "3")), "{env:?}");
     }
 
     #[test]
-    fn the_placement_hash_is_the_first_eight_bytes_of_sha256() {
-        // Worked out with `printf %s <name> | sha256sum`, the first 16 hex digits.
-        assert_eq!(placement_hash("triage"), 0x0f91_6789_d300_a986);
-        assert_eq!(placement_hash("jobs.writer"), 0x1b7b_b5ef_ef99_a32b);
-        assert_eq!(placement_hash("トリアージ"), 0x85c1_2ea1_58e9_9be0);
-        let lands = |name: &str, of: u32| {
-            (0..of)
-                .find(|&index| Share::new(index, of).unwrap().holds(placement_hash(name)))
-                .expect("one place holds it")
-        };
-        assert_eq!(lands("triage", 2), 0);
-        assert_eq!(lands("triage", 3), 2);
-        assert_eq!(lands("jobs.writer", 2), 1);
-        assert_eq!(lands("トリアージ", 3), 0);
+    fn the_placement_score_is_the_first_eight_bytes_of_sha256_of_copy_nul_machine() {
+        // Worked out with `printf '<copy>\0<machine>' | sha256sum`, the first 16 hex digits.
+        assert_eq!(placement_score("triage", "orbit"), 0xbde0_41ad_cce3_d74f);
+        assert_eq!(
+            placement_score("jobs.writer", "nova"),
+            0xbdef_e9f8_0c08_e939
+        );
+        assert_eq!(placement_score("builder.2", "織女"), 0x6e51_58a4_63f1_fb5b);
+        assert_eq!(placement_score("トリアージ", "nova"), 0xda9b_3247_fc31_2b83);
+        assert_eq!(placement_score("トリアージ", "織女"), 0x58ee_bb6e_b1b3_b211);
+        // The NUL keeps the copy's name and the machine's id apart.
+        assert_ne!(
+            placement_score("triage", "orbit"),
+            placement_score("triag", "eorbit")
+        );
+
+        assert_eq!(
+            winner("トリアージ", &ids(&["orbit", "織女"])),
+            Some("orbit")
+        );
+        assert_eq!(
+            winner("トリアージ", &ids(&["orbit", "nova", "織女"])),
+            Some("nova")
+        );
+        assert_eq!(winner("builder.2", &ids(&["orbit", "織女"])), Some("織女"));
+        assert_eq!(winner("triage", &ids(&["織女"])), Some("織女"));
+        assert_eq!(winner("triage", &ids(&[])), None, "no machine wins it");
+    }
+
+    #[test]
+    fn a_machine_coming_or_going_moves_only_the_copies_it_wins_or_held() {
+        /// Where each of [`PLACED`] goes among `machines`.
+        fn placing(machines: &BTreeSet<String>) -> Vec<(&'static str, &str)> {
+            PLACED
+                .iter()
+                .map(|&copy| (copy, winner(copy, machines).expect("a winner")))
+                .collect()
+        }
+        let two = ids(&["orbit", "nova"]);
+        let three = ids(&["orbit", "nova", "vega"]);
+        assert_eq!(
+            placing(&two),
+            [
+                ("builder.0", "orbit"),
+                ("builder.1", "orbit"),
+                ("builder.2", "nova"),
+                ("triage", "orbit"),
+                ("jobs.writer", "nova"),
+            ]
+        );
+        // `vega` coming up takes the copies it wins and moves no other.
+        assert_eq!(
+            placing(&three),
+            [
+                ("builder.0", "orbit"),
+                ("builder.1", "vega"),
+                ("builder.2", "nova"),
+                ("triage", "vega"),
+                ("jobs.writer", "nova"),
+            ]
+        );
+        // `nova` going hands on the copies it held and moves no other.
+        let without_nova = ids(&["orbit", "vega"]);
+        assert_eq!(
+            placing(&without_nova),
+            [
+                ("builder.0", "orbit"),
+                ("builder.1", "vega"),
+                ("builder.2", "vega"),
+                ("triage", "vega"),
+                ("jobs.writer", "orbit"),
+            ]
+        );
+        // So it holds of every copy, whichever machine comes or goes.
+        for (fewer, more, id) in [(&two, &three, "vega"), (&without_nova, &three, "nova")] {
+            for copy in PLACED {
+                let before = winner(copy, fewer).expect("a winner");
+                let after = winner(copy, more).expect("a winner");
+                assert!(
+                    after == before || after == id,
+                    "{copy} moved from {before} to {after} when {id} came"
+                );
+            }
+        }
     }
 
     #[test]
@@ -799,7 +955,7 @@ writer :: service(interval) {
         let providers = ProviderRegistry::builtin();
         let prepared = |name: &str| {
             let files = configuration(name, state.path(), true, false);
-            prepare(name, &files, Share::WHOLE, &providers, false, state.path()).expect(name)
+            prepare(name, &whole(&files), &providers, false, state.path()).expect(name)
         };
         let develop = prepared("develop");
         let ops_good = prepared("ops");
@@ -856,7 +1012,7 @@ writer :: service(interval) {
         let secret = "配備-7f3a-a-secret-long-enough-for-a-capability-url";
         let other = "運用-9c2e-another-secret-long-enough-for-a-capability";
         let prepared = |name: &str, files: &BTreeMap<String, String>| {
-            prepare(name, files, Share::WHOLE, &providers, false, state.path()).expect(name)
+            prepare(name, &whole(files), &providers, false, state.path()).expect(name)
         };
         let try_ops = |ops: &BTreeMap<String, String>, last_good: Option<Config>| {
             let develop = webhook(secret, "127.0.0.1:18787");

@@ -38,7 +38,8 @@ predicates = "3"
 # The vendor-name guard reads the core's sources as Rust tokens, each at its line.
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 serde_json.workspace = true
-# The `SHA256SUMS` a self-update e2e serves beside its release binary.
+# The `SHA256SUMS` a self-update e2e serves beside its release binary, and the placement of a
+# configuration's copies a link e2e works out apart from the daemon.
 sha2.workspace = true
 tempfile.workspace = true
 # The stand-in server a joined daemon's link e2e opens its WebSocket to.

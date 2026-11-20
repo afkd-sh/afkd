@@ -301,7 +301,7 @@ mod tests {
     const KEY: &[u8] = include_bytes!("../../tests/fixtures/link-tls/key.der");
 
     /// The link frame as the server knows it.
-    const FRAME: &str = r#"{"configurations":{"develop":{"files":{"daemon.afk":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afk":"// ジョブ\n"},"share":{"index":0,"of":1}}}}"#;
+    const FRAME: &str = r#"{"configurations":{"develop":{"files":{"daemon.afk":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afk":"// ジョブ\n"},"machine":"orbit","machines":["orbit"],"elsewhere":[]}}}"#;
 
     /// A loopback `wss://` server that takes `links` connections: each completes TLS and the
     /// WebSocket handshake, reports its `Authorization` header and then its [`READS_HEADER`] as

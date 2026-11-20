@@ -54,7 +54,8 @@ pub(crate) enum ConfigSource<'a> {
     Cloud {
         /// The server they came from.
         server: &'a str,
-        /// Each configuration read again, by its name: its files and the machine's share of it.
+        /// Each configuration read again, by its name: its files, its live machines and the
+        /// copies its other machines run.
         configurations: &'a BTreeMap<String, Configuration>,
         /// The configurations that run on as they do, their files not read again: each keeps
         /// the config it runs, if it has one.
@@ -192,7 +193,8 @@ pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// live.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// Read again: each new to the machine, each whose files or share changed, each one forced.
+    /// Read again: each new to the machine, each whose files, live machines or copies run
+    /// elsewhere changed, each one forced.
     pub reload: Vec<String>,
     /// Run on as they do, their files not read again.
     pub unchanged: Vec<String>,
@@ -202,10 +204,11 @@ pub(crate) struct Plan {
     pub drop: Vec<String>,
 }
 
-/// Decides what `frame` asks of each configuration, given the files and share each
-/// configuration was last `applied` with, the ones still `draining`, the applied `services` and
-/// the services `live` now. Each configuration is decided alone: one whose files and share are
-/// the same runs on unread unless `force` names it, so a save in one reads that one only. A
+/// Decides what `frame` asks of each configuration, given what each configuration was last
+/// `applied` with, the ones still `draining`, the applied `services` and the services `live`
+/// now. Each configuration is decided alone: one sent as it was, its files, live machines and
+/// copies run elsewhere the same, runs on unread unless `force` names it, so a save in one, or a
+/// machine of one coming or going, reads that one only. A
 /// configuration of the frame that is still draining is in none of the lists: it waits for its
 /// drain.
 pub(crate) fn plan(
@@ -333,8 +336,8 @@ impl Fault {
 }
 
 /// A joined daemon's cloud side: its membership, the link and where it stands, the feed of what it
-/// tells the server besides its report, the last assignment the server sent, the files and share
-/// each configuration was applied with and the ones whose config runs, the configurations
+/// tells the server besides its report, the last assignment the server sent, what each
+/// configuration was applied with and the ones whose config runs, the configurations
 /// draining and the services leaving, the plugins it tried to install and the install in flight,
 /// the plugin update in flight, why each configuration it was last sent that does not run does
 /// not, whether the organization is paid for, and the plugins installed for the configurations it
@@ -351,8 +354,9 @@ pub(crate) struct Machine {
     /// When the link came to `state` (epoch ms).
     since_ms: u64,
     held: Option<Assignment>,
-    /// The files and share each configuration was last applied with, by its name, whether its
-    /// config runs or not: one sent the same again is not read again.
+    /// Each configuration as it was last applied, its files, live machines and copies run
+    /// elsewhere, by its name, whether its config runs or not: one sent the same again is not
+    /// read again.
     applied: BTreeMap<String, Configuration>,
     /// Of those, the ones whose config runs, as sent or their last good one.
     running: Vec<String>,
@@ -449,18 +453,18 @@ impl Machine {
     }
 
     /// What `status.json`'s `cloud` block says of the machine: its link, the configurations it
-    /// runs and its share of each, whether it was sent any, why the configurations it was sent do
-    /// not run, what it installs for them and whether the organization is paid for. The
-    /// configurations an install waits for are named in one line, joined by `, `.
+    /// runs and how many live machines each has, whether it was sent any, why the configurations
+    /// it was sent do not run, what it installs for them and whether the organization is paid
+    /// for. The configurations an install waits for are named in one line, joined by `, `.
     pub(crate) fn status(&self) -> CloudStatus {
         CloudStatus {
             server: self.membership.server.clone(),
             link: self.state,
             configurations: self.running.clone(),
-            shares: self
+            live_machines: self
                 .running
                 .iter()
-                .filter_map(|name| Some((name.clone(), self.applied.get(name)?.share)))
+                .filter_map(|name| Some((name.clone(), self.applied.get(name)?.machines.len())))
                 .collect(),
             assigned: self.held.is_some(),
             reason: self.reason.clone(),
@@ -565,7 +569,8 @@ impl Machine {
     /// in the configuration it names, and to nothing else, as `afkd <verb>` does each on the
     /// control socket, and answers over the link once they settled: done and what was done, or
     /// refused and why. A configuration the machine does not run, as a paused or unpaid machine
-    /// runs none, and a name its share holds no copy of, are refused before anything is sent.
+    /// runs none, and a name of which no copy is placed on this machine, are refused before
+    /// anything is sent.
     fn obey(&self, call: ServiceCall, daemon: &dyn Daemon) {
         let ServiceCall {
             id,
@@ -1000,7 +1005,8 @@ impl Machine {
     }
 
     /// Takes `frame` as the server's word, deciding each configuration alone: one new to the
-    /// machine, or whose files changed, or that `force` names, is read again; one that left
+    /// machine, or whose files, live machines or copies run elsewhere changed, or that `force`
+    /// names, is read again; one that left
     /// stops its live services, each run finishing first, and goes once they settled; every
     /// other one runs on unread. One that imports a plugin not installed waits for its install,
     /// running what it ran. A frame of an organization not paid for is one of no configuration,
@@ -1016,12 +1022,18 @@ impl Machine {
             frame.configurations.clear();
         }
         self.paid_to(frame.unpaid, daemon);
-        // A save or a move tries each plugin again; the same frame, as a reconnect resends it,
-        // does not.
-        let changed = self
-            .held
-            .as_ref()
-            .is_none_or(|held| held.configurations != frame.configurations);
+        // A save or a move tries each plugin again; the same files, as a reconnect resends them
+        // or as a machine coming or going sends them with its copies placed anew, do not.
+        let changed = self.held.as_ref().is_none_or(|held| {
+            !held
+                .configurations
+                .iter()
+                .map(|(name, configuration)| (name, &configuration.files))
+                .eq(frame
+                    .configurations
+                    .iter()
+                    .map(|(name, configuration)| (name, &configuration.files)))
+        });
         if changed {
             self.attempted.clear();
         }
@@ -1542,12 +1554,12 @@ mod tests {
     use std::sync::Mutex;
 
     use afkd_engine::testutil::FakeClock;
-    use afkd_wire::cloud::Share;
 
     use super::transport::{OpenFault, Session};
     use super::*;
 
-    /// The frame of `configurations`, each a `(name, daemon.afk)` this machine holds whole.
+    /// The frame of `configurations`, each a `(name, daemon.afk)` this machine, `orbit`, is the
+    /// one live machine of.
     fn frame(configurations: &[(&str, &str)]) -> Assignment {
         Assignment {
             configurations: configurations
@@ -1556,7 +1568,9 @@ mod tests {
                     let files = BTreeMap::from([("daemon.afk".to_owned(), (*daemon).to_owned())]);
                     let configuration = Configuration {
                         files,
-                        share: Share::WHOLE,
+                        machine: "orbit".to_owned(),
+                        machines: BTreeSet::from(["orbit".to_owned()]),
+                        elsewhere: BTreeSet::new(),
                     };
                     ((*name).to_owned(), configuration)
                 })
@@ -1565,13 +1579,22 @@ mod tests {
         }
     }
 
-    /// `frame` with the machine's share of configuration `name` set to `index` of `of`.
-    fn sharing(mut frame: Assignment, name: &str, index: u32, of: u32) -> Assignment {
+    /// `frame` with configuration `name` sent to `machine`, among the live `machines`, the
+    /// others running `elsewhere`.
+    fn placing(
+        mut frame: Assignment,
+        name: &str,
+        machine: &str,
+        machines: &[&str],
+        elsewhere: &[&str],
+    ) -> Assignment {
         let configuration = frame
             .configurations
             .get_mut(name)
             .expect("the configuration");
-        configuration.share = Share::new(index, of).expect("a share");
+        configuration.machine = machine.to_owned();
+        configuration.machines = machines.iter().map(|&id| id.to_owned()).collect();
+        configuration.elsewhere = elsewhere.iter().map(|&copy| copy.to_owned()).collect();
         frame
     }
 
@@ -1798,9 +1821,30 @@ mod tests {
                                     "reload configuration {name} {:?}",
                                     configuration.files.get("daemon.afk")
                                 );
-                                // A share of several machines is named; a whole one is not.
-                                if configuration.share != Share::WHOLE {
-                                    let _ = write!(line, " ({})", configuration.share);
+                                // A machine among others, or beside copies run elsewhere,
+                                // names them; one alone does not.
+                                let alone = configuration.elsewhere.is_empty()
+                                    && configuration.machines.len() == 1
+                                    && configuration.machines.contains(&configuration.machine);
+                                if !alone {
+                                    let machines: Vec<&str> =
+                                        configuration.machines.iter().map(String::as_str).collect();
+                                    let _ = write!(
+                                        line,
+                                        " ({} of {}",
+                                        configuration.machine,
+                                        machines.join(", ")
+                                    );
+                                    if !configuration.elsewhere.is_empty() {
+                                        let elsewhere: Vec<&str> = configuration
+                                            .elsewhere
+                                            .iter()
+                                            .map(String::as_str)
+                                            .collect();
+                                        let _ =
+                                            write!(line, "; elsewhere {}", elsewhere.join(", "));
+                                    }
+                                    line.push(')');
                                 }
                                 line
                             }
@@ -2161,10 +2205,10 @@ mod tests {
         assert_eq!(machine.status().configurations, ["develop"]);
     }
 
-    /// A machine running `develop`, whole, beside `ops`: `develop` has two `builder` copies and
-    /// `ops` one, all three live. A frame then halves `develop`'s share, and the reload removes
-    /// `develop/builder.1` while it runs.
-    fn halving_develop() -> (Machine, Recorder) {
+    /// A machine, `orbit`, running `develop` alone beside `ops`: `develop` has two `builder`
+    /// copies and `ops` one, all three live. `vega` then comes up in `develop` and wins
+    /// `builder.1`, and the reload removes `develop/builder.1` here while it runs.
+    fn vega_coming_up() -> (Machine, Recorder) {
         let copies = names(&["develop/builder.0", "develop/builder.1", "ops/builder"]);
         let mut daemon = Recorder {
             applies: Some(Applied {
@@ -2188,15 +2232,15 @@ mod tests {
         });
         machine.on_event(
             3,
-            LinkEvent::Assignment(sharing(both, "develop", 0, 2)),
+            LinkEvent::Assignment(placing(both, "develop", "orbit", &["orbit", "vega"], &[])),
             &mut daemon,
         );
         // `develop` alone is read again, its files the same, and `ops` runs on unread. The copy
-        // that left stops, its run finishing first; the one that stays is not restarted.
+        // placed on `vega` stops, its run finishing first; the one that stays is not restarted.
         assert_eq!(
             daemon.calls(),
             [
-                "reload configuration develop Some(\"// 監視\\n\") (machine 1 of 2); keep \
+                "reload configuration develop Some(\"// 監視\\n\") (orbit of orbit, vega); keep \
                  configuration ops",
                 "stop develop/builder.1"
             ]
@@ -2206,16 +2250,13 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_that_leaves_the_share_finishes_its_run_then_goes_and_the_rest_run_on() {
-        let (mut machine, mut daemon) = halving_develop();
+    fn a_copy_another_machine_coming_up_wins_finishes_its_run_then_goes_and_the_rest_run_on() {
+        let (mut machine, mut daemon) = vega_coming_up();
         let status = machine.status();
         assert_eq!(status.configurations, ["develop", "ops"]);
         assert_eq!(
-            status.shares,
-            BTreeMap::from([
-                ("develop".to_owned(), Share::new(0, 2).unwrap()),
-                ("ops".to_owned(), Share::WHOLE),
-            ])
+            status.live_machines,
+            BTreeMap::from([("develop".to_owned(), 2), ("ops".to_owned(), 1)])
         );
         machine.settle(&mut daemon);
         assert_eq!(
@@ -2234,13 +2275,14 @@ mod tests {
         assert_eq!(daemon.calls(), Vec::<String>::new());
 
         // The same frame again, as a reconnect resends it, reads nothing.
-        let halved = sharing(
+        let placed = placing(
             frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]),
             "develop",
-            0,
-            2,
+            "orbit",
+            &["vega", "orbit"],
+            &[],
         );
-        machine.on_event(3, LinkEvent::Assignment(halved), &mut daemon);
+        machine.on_event(3, LinkEvent::Assignment(placed), &mut daemon);
         assert_eq!(daemon.calls(), Vec::<String>::new());
     }
 
@@ -2264,7 +2306,7 @@ mod tests {
     #[test]
     fn the_feed_lists_what_a_reload_loaded_and_a_leaving_copy_until_it_settled_and_nothing_once_left(
     ) {
-        let (mut machine, mut daemon) = halving_develop();
+        let (mut machine, mut daemon) = vega_coming_up();
         assert_eq!(
             listed(&machine),
             ["develop/builder.0", "develop/builder.1", "ops/builder"],
@@ -2284,9 +2326,9 @@ mod tests {
 
     #[test]
     fn a_copy_put_back_while_it_stops_starts_again_once_it_settled() {
-        let (mut machine, mut daemon) = halving_develop();
-        // The machine holds `develop` whole again before `builder.1`'s run finished: the reload
-        // adopts the copy still running, so nothing starts it yet.
+        let (mut machine, mut daemon) = vega_coming_up();
+        // `vega` is no longer live before `builder.1`'s run finished, so the copy is placed here
+        // again: the reload adopts the copy still running, so nothing starts it yet.
         daemon.applies = Some(Applied {
             services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
             autostart: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
@@ -2315,9 +2357,9 @@ mod tests {
 
     #[test]
     fn a_copy_put_back_after_it_stopped_is_the_reloads_own() {
-        let (mut machine, mut daemon) = halving_develop();
-        // Its run finished before any settle, and the machine holds `develop` whole again: the
-        // reload adds the copy afresh and arms it, and no settle forgets it.
+        let (mut machine, mut daemon) = vega_coming_up();
+        // Its run finished before any settle, and `vega` is no longer live: the reload adds the
+        // copy afresh and arms it, and no settle forgets it.
         daemon.live = live(&["develop/builder.0", "ops/builder"]);
         daemon.applies = Some(Applied {
             services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
@@ -2957,6 +2999,70 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_changing_only_elsewhere_reads_that_configuration_alone_and_retries_no_plugin() {
+        let both = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
+        let applied = placing(
+            both.clone(),
+            "develop",
+            "orbit",
+            &["nova", "orbit"],
+            &["builder.2"],
+        )
+        .configurations;
+        let services = names(&["develop/builder.0", "ops/builder"]);
+        let nothing = BTreeMap::new();
+        let unforced = |_: &str| false;
+
+        // The other machine took up `builder.1`: `develop` alone is read again.
+        let moved = placing(
+            both.clone(),
+            "develop",
+            "orbit",
+            &["nova", "orbit"],
+            &["builder.1", "builder.2"],
+        );
+        assert_eq!(
+            plan(&applied, &nothing, &services, &live(&[]), &moved, unforced),
+            Plan {
+                reload: names(&["develop"]),
+                unchanged: names(&["ops"]),
+                ..Plan::default()
+            }
+        );
+        // The same machines and copies, in another order, are the same frame.
+        let reordered = placing(both, "develop", "orbit", &["orbit", "nova"], &["builder.2"]);
+        assert_eq!(
+            plan(
+                &applied,
+                &nothing,
+                &services,
+                &live(&[]),
+                &reordered,
+                unforced
+            ),
+            Plan {
+                unchanged: names(&["develop", "ops"]),
+                ..Plan::default()
+            }
+        );
+
+        // A configuration whose plugin failed to install is not fetched again for a frame that
+        // places its copies anew, its files the same.
+        let (mut machine, mut daemon) = failed_install();
+        let fault = machine.status().fault;
+        let placed = placing(
+            frame(&[("媒体 builds", "jobs")]),
+            "媒体 builds",
+            "orbit",
+            &["nova", "orbit"],
+            &["ticker"],
+        );
+        machine.on_event(3, LinkEvent::Assignment(placed), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(machine.status().fault, fault);
+    }
+
+    #[test]
     fn a_source_that_installs_another_name_is_not_fetched_again() {
         // The install says it placed a plugin, and the import still misses: a fault, no loop.
         for outcome in [
@@ -3295,8 +3401,8 @@ mod tests {
     const NOT_PAID: &str = "cloud: acme is not paid for; this machine runs nothing until it is";
 
     #[test]
-    fn an_unpaid_frame_keeps_the_plugins_until_a_copy_that_left_the_share_settled() {
-        let (mut machine, mut daemon) = halving_develop();
+    fn an_unpaid_frame_keeps_the_plugins_until_a_copy_placed_elsewhere_settled() {
+        let (mut machine, mut daemon) = vega_coming_up();
         daemon.mark("@acme/jobs", "acme");
         // Unpaid once every run but the leaving copy's finished: both configurations go at once,
         // and the plugin stays while that run is in flight.
@@ -3549,7 +3655,7 @@ mod tests {
                 server: "https://app.afkd.sh".to_owned(),
                 link: LinkState::Connecting,
                 configurations: Vec::new(),
-                shares: BTreeMap::new(),
+                live_machines: BTreeMap::new(),
                 assigned: false,
                 reason: None,
                 since_ms: machine.since_ms,
@@ -3775,13 +3881,14 @@ mod tests {
         format!(r#"{{"answer":{{"id":"{id}","{key}":{line}}}}}"#)
     }
 
-    /// A machine running `develop`, whose share holds `builder.0` and `builder.2` of its three
-    /// copies, its `writer`, and its `auto_per_machine` pool's base `pool.0`, beside `ops`, which
-    /// runs a `builder.0` of its own; all live, the pool with a copy it minted, `pool.3`.
+    /// A machine, `orbit`, running `develop` beside `nova`, which wins `builder.2`: `orbit` runs
+    /// `builder.0` and `builder.1` of its three copies, its `writer`, and its `auto_per_machine`
+    /// pool's base `pool.0`, beside `ops`, which runs a `builder.0` of its own; all live, the pool
+    /// with a copy it minted, `pool.3`.
     fn building_copies() -> (Machine, Recorder) {
         let services = names(&[
             "develop/builder.0",
-            "develop/builder.2",
+            "develop/builder.1",
             "develop/pool.0",
             "develop/writer",
             "ops/builder.0",
@@ -3799,14 +3906,14 @@ mod tests {
         let both = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
         machine.on_event(
             3,
-            LinkEvent::Assignment(sharing(both, "develop", 0, 2)),
+            LinkEvent::Assignment(placing(both, "develop", "orbit", &["nova", "orbit"], &[])),
             &mut daemon,
         );
         daemon.calls();
         daemon.notes();
         daemon.live = live(&[
             "develop/builder.0",
-            "develop/builder.2",
+            "develop/builder.1",
             "develop/pool.0",
             "develop/pool.3",
             "develop/writer",
@@ -3827,11 +3934,11 @@ mod tests {
         );
         assert_eq!(
             daemon.calls(),
-            ["control stop develop/builder.0 develop/builder.2"]
+            ["control stop develop/builder.0 develop/builder.1"]
         );
         assert_eq!(
             answers(&machine),
-            [answered(1, "done", "stopped (builder.0, builder.2)")]
+            [answered(1, "done", "stopped (builder.0, builder.1)")]
         );
         assert_eq!(
             daemon.notes(),
@@ -3853,14 +3960,14 @@ mod tests {
         assert_eq!(
             daemon.calls(),
             [
-                "control start develop/builder.0 develop/builder.2",
+                "control start develop/builder.0 develop/builder.1",
                 "control restart develop/writer"
             ]
         );
         assert_eq!(
             answers(&machine),
             [
-                answered(2, "done", "armed (builder.0, builder.2)"),
+                answered(2, "done", "armed (builder.0, builder.1)"),
                 answered(3, "done", "restarted")
             ]
         );
@@ -3874,7 +3981,7 @@ mod tests {
         );
         machine.on_event(
             3,
-            call(5, "develop", "Builder.2", ServiceVerb::Stop),
+            call(5, "develop", "Builder.1", ServiceVerb::Stop),
             &mut daemon,
         );
         machine.on_event(3, call(6, "ops", "builder", ServiceVerb::Stop), &mut daemon);
@@ -3882,7 +3989,7 @@ mod tests {
             daemon.calls(),
             [
                 "control stop develop/pool.0 develop/pool.3",
-                "control stop develop/builder.2",
+                "control stop develop/builder.1",
                 "control stop ops/builder.0"
             ]
         );
@@ -3897,12 +4004,12 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_leaving_the_share_is_not_addressed() {
-        let (mut machine, mut daemon) = halving_develop();
+    fn a_copy_placed_on_another_machine_is_not_addressed() {
+        let (mut machine, mut daemon) = vega_coming_up();
         answers(&machine);
         daemon.notes();
-        // `develop/builder.1` left the share and still finishes its run: a stop reaches the copy
-        // that stays alone.
+        // `develop/builder.1` is placed on `vega` and still finishes its run here: a stop
+        // reaches the copy that stays alone.
         machine.on_event(
             3,
             call(1, "develop", "builder", ServiceVerb::Stop),
@@ -3942,8 +4049,8 @@ mod tests {
         daemon.live = live(&["develop/writer"]);
         answers(&machine);
 
-        // A configuration the machine is not in, one whose config does not run, a name its
-        // share holds no copy of, and another configuration's service of a longer name.
+        // A configuration the machine is not in, one whose config does not run, a name of which
+        // no copy is placed here, and another configuration's service of a longer name.
         machine.on_event(3, call(1, "ops", "writer", ServiceVerb::Stop), &mut daemon);
         machine.on_event(
             3,

@@ -520,10 +520,10 @@ fn show_block(identity: &Identity, server: &str, daemon: &str) -> String {
 }
 
 /// The `Daemon` row: whether a daemon runs, and, joined, how its link stands and what it runs,
-/// each configuration named with this machine's share of it, from `status.json`'s `cloud` block,
-/// or that `organization` is not paid for, then the plugins it installs for a configuration and
-/// why the configuration it was sent does not run. A running daemon with no block runs this
-/// machine's own files, since it has not reloaded since the join.
+/// each configuration named with the count of its live machines, from `status.json`'s `cloud`
+/// block, or that `organization` is not paid for, then the plugins it installs for a
+/// configuration and why the configuration it was sent does not run. A running daemon with no
+/// block runs this machine's own files, since it has not reloaded since the join.
 fn daemon_row(running: bool, cloud: Option<&CloudStatus>, organization: &str) -> String {
     if !running {
         return "not running".to_owned();
@@ -537,8 +537,9 @@ fn daemon_row(running: bool, cloud: Option<&CloudStatus>, organization: &str) ->
         cloud
             .configurations
             .iter()
-            .map(|name| match cloud.shares.get(name) {
-                Some(share) => format!("{name}  {share}"),
+            .map(|name| match cloud.live_machines.get(name) {
+                Some(1) => format!("{name}  1 machine live"),
+                Some(live) => format!("{name}  {live} machines live"),
                 None => name.clone(),
             })
             .collect::<Vec<_>>()
@@ -991,7 +992,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, VecDeque};
 
-    use afkd_wire::cloud::{CloudInstall, Problem, ProblemKind, Share};
+    use afkd_wire::cloud::{CloudInstall, Problem, ProblemKind};
 
     use super::*;
 
@@ -1309,7 +1310,7 @@ mod tests {
             server: "https://app.afkd.sh".to_owned(),
             link,
             configurations: configurations.iter().map(ToString::to_string).collect(),
-            shares: BTreeMap::new(),
+            live_machines: BTreeMap::new(),
             assigned,
             reason: reason.map(str::to_owned),
             since_ms: 1_762_900_000_000,
@@ -1408,43 +1409,40 @@ mod tests {
             );
         }
 
-        // Each configuration it runs is named with the machine's share of it; one the block
-        // gives no share of is named bare.
-        let shared = |link: LinkState, shares: &[(&str, Option<(u32, u32)>)]| {
-            let names: Vec<&str> = shares.iter().map(|(name, _)| *name).collect();
+        // Each configuration it runs is named with the count of its live machines, the singular
+        // at one; one the block gives no count for is named bare.
+        let live = |link: LinkState, counts: &[(&str, Option<usize>)]| {
+            let names: Vec<&str> = counts.iter().map(|(name, _)| *name).collect();
             CloudStatus {
-                shares: shares
+                live_machines: counts
                     .iter()
-                    .filter_map(|(name, share)| {
-                        let (index, of) = (*share)?;
-                        Some(((*name).to_owned(), Share::new(index, of).unwrap()))
-                    })
+                    .filter_map(|(name, count)| Some(((*name).to_owned(), (*count)?)))
                     .collect(),
                 ..block(link, &names, true, None)
             }
         };
         let cases = [
             (
-                shared(LinkState::Connected, &[("develop", Some((1, 2)))]),
-                "runs develop  machine 2 of 2",
+                live(LinkState::Connected, &[("develop", Some(2))]),
+                "runs develop  2 machines live",
             ),
             (
-                shared(
+                live(
                     LinkState::Connected,
-                    &[("develop", Some((0, 2))), ("ops", Some((0, 1)))],
+                    &[("develop", Some(1)), ("ops", Some(1))],
                 ),
-                "runs develop  machine 1 of 2, ops  machine 1 of 1",
+                "runs develop  1 machine live, ops  1 machine live",
             ),
             (
-                shared(LinkState::Connected, &[("媒体 builds", Some((0, 3)))]),
-                "runs 媒体 builds  machine 1 of 3",
+                live(LinkState::Connected, &[("媒体 builds", Some(3))]),
+                "runs 媒体 builds  3 machines live",
             ),
             (
-                shared(
+                live(
                     LinkState::Waiting,
-                    &[("develop", Some((0, 2))), ("媒体 builds", None)],
+                    &[("develop", Some(2)), ("媒体 builds", None)],
                 ),
-                "waiting for https://app.afkd.sh: it still runs develop  machine 1 of 2, 媒体 \
+                "waiting for https://app.afkd.sh: it still runs develop  2 machines live, 媒体 \
                  builds",
             ),
         ];
@@ -1546,7 +1544,7 @@ mod tests {
             server: "https://app.afkd.sh".to_owned(),
             link: LinkState::Connected,
             configurations: vec!["develop".to_owned()],
-            shares: BTreeMap::new(),
+            live_machines: BTreeMap::new(),
             assigned: true,
             reason: None,
             since_ms: 1_762_900_000_000,

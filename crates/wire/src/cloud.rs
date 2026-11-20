@@ -11,7 +11,7 @@
 //! holds now or the versions a plugin moved between. The link's upgrade names the frames the
 //! daemon reads ([`READS_HEADER`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
@@ -246,8 +246,8 @@ pub enum Said {
 }
 
 /// What a machine runs, as one link frame carries it whole: the configurations it is in, each
-/// with its files and the machine's share of its copies, and whether its organization is not
-/// paid for. A frame is the whole assignment, never a change to the last one.
+/// with its files, its live machines and the copies its other machines run, and whether its
+/// organization is not paid for. A frame is the whole assignment, never a change to the last one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
@@ -261,16 +261,24 @@ pub struct Assignment {
     pub unpaid: bool,
 }
 
-/// One configuration as a machine's frame carries it: its files, and the machine's share of
-/// its copies among the configuration's machines.
+/// One configuration as a machine's frame carries it: its files, this machine's id, the ids of
+/// the configuration's live machines, and the copies its other machines run now. A machine
+/// stays live for 10 minutes after its link closes, as the server counts it. Each
+/// `per_config` copy is placed on the live machine its name scores highest with, and starts
+/// there only once no other machine runs it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Configuration {
     /// The configuration's files, keyed by their `/`-separated path from its root, whose entry
     /// is `daemon.afk`.
     pub files: BTreeMap<String, String>,
-    /// The machine's place among the configuration's machines.
-    pub share: Share,
+    /// This machine's id, as `machines` names it.
+    pub machine: String,
+    /// The ids of the configuration's live machines, this one among them.
+    pub machines: BTreeSet<String>,
+    /// The copies the configuration's other machines run now, by the name the service has
+    /// before its configuration's (`builder.2`, `triage`).
+    pub elsewhere: BTreeSet<String>,
 }
 
 // A config's text would bury a log line; its paths and sizes say which config it is.
@@ -283,88 +291,11 @@ impl fmt::Debug for Configuration {
             .collect();
         f.debug_struct("Configuration")
             .field("files", &sizes)
-            .field("share", &self.share)
+            .field("machine", &self.machine)
+            .field("machines", &self.machines)
+            .field("elsewhere", &self.elsewhere)
             .finish()
     }
-}
-
-/// A machine's place among the machines of one configuration: the `index`th of `of`, counted
-/// from 0 in the order the machines were put in, `index` below `of`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "ShareFields")]
-pub struct Share {
-    index: u32,
-    of: u32,
-}
-
-impl Share {
-    /// The share of a configuration's only machine, which holds every copy.
-    pub const WHOLE: Self = Self { index: 0, of: 1 };
-
-    /// The `index`th place of `of` machines.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ShareError`] when `index` is not below `of`, which a count of no machines
-    /// never is.
-    pub fn new(index: u32, of: u32) -> Result<Self, ShareError> {
-        if index < of {
-            Ok(Self { index, of })
-        } else {
-            Err(ShareError { index, of })
-        }
-    }
-
-    /// The machine's place, counted from 0.
-    #[must_use]
-    pub fn index(self) -> u32 {
-        self.index
-    }
-
-    /// How many machines the configuration has.
-    #[must_use]
-    pub fn of(self) -> u32 {
-        self.of
-    }
-
-    /// Whether the share holds the copy or placement hash `n`: `n mod of == index`.
-    #[must_use]
-    pub fn holds(self, n: u64) -> bool {
-        n % u64::from(self.of) == u64::from(self.index)
-    }
-}
-
-/// `machine 2 of 3`, the place counted from 1.
-impl fmt::Display for Share {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "machine {} of {}", u64::from(self.index) + 1, self.of)
-    }
-}
-
-/// A share as a frame spells it, before its place is checked against its count.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShareFields {
-    index: u32,
-    of: u32,
-}
-
-impl TryFrom<ShareFields> for Share {
-    type Error = ShareError;
-
-    fn try_from(fields: ShareFields) -> Result<Self, Self::Error> {
-        Self::new(fields.index, fields.of)
-    }
-}
-
-/// Why a share names no place: its index is not below its count of machines.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("place {index} is not one of {of} machines")]
-pub struct ShareError {
-    /// The place, counted from 0.
-    pub index: u32,
-    /// The count of machines.
-    pub of: u32,
 }
 
 /// What a machine tells its server over the link, as one text frame carries it whole: every
@@ -533,9 +464,10 @@ pub struct CloudStatus {
     pub link: LinkState,
     /// The configurations whose configs the daemon runs, by name; empty for none.
     pub configurations: Vec<String>,
-    /// The machine's share of each configuration it runs, by the configuration's name.
+    /// How many live machines each configuration it runs has, this one among them, by the
+    /// configuration's name.
     #[serde(default)]
-    pub shares: BTreeMap<String, Share>,
+    pub live_machines: BTreeMap<String, usize>,
     /// Whether the daemon has taken an assignment since it started: a frame the server sent, or
     /// none in its place once the server refused it or a reload came first; `false` until then.
     pub assigned: bool,
@@ -811,8 +743,14 @@ mod tests {
     }
 
     /// The link frame as the server knows it, of two configurations, one of them
-    /// named in non-ASCII: a nested non-ASCII path, non-ASCII text, and a share of each.
-    const FRAME: &str = r#"{"configurations":{"develop":{"files":{"daemon.afk":"import \"jobs\"\n// 監視 — the configuration\n","ジョブ/jobs.afk":"// ジョブ\n"},"share":{"index":1,"of":2}},"媒体 builds":{"files":{"daemon.afk":"// 運用\n"},"share":{"index":0,"of":1}}}}"#;
+    /// named in non-ASCII: a nested non-ASCII path, non-ASCII text, a non-ASCII machine id, and
+    /// a non-ASCII copy the other machine runs, each set sorted.
+    const FRAME: &str = r#"{"configurations":{"develop":{"files":{"daemon.afk":"import \"jobs\"\n// 監視 — the configuration\n","ジョブ/jobs.afk":"// ジョブ\n"},"machine":"orbit-日本","machines":["nova","orbit-日本"],"elsewhere":["builder.1","トリアージ"]},"媒体 builds":{"files":{"daemon.afk":"// 運用\n"},"machine":"orbit-日本","machines":["orbit-日本"],"elsewhere":[]}}}"#;
+
+    /// The names in `names`, as a set a frame carries.
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|&name| name.to_owned()).collect()
+    }
 
     #[test]
     fn the_link_frame_parses_whole_and_debug_prints_no_file_text() {
@@ -830,13 +768,17 @@ mod tests {
             develop.files.get("ジョブ/jobs.afk").map(String::as_str),
             Some("// ジョブ\n")
         );
-        assert_eq!(develop.share, Share::new(1, 2).unwrap());
+        assert_eq!(develop.machine, "orbit-日本");
+        assert_eq!(develop.machines, set(&["nova", "orbit-日本"]));
+        assert_eq!(develop.elsewhere, set(&["builder.1", "トリアージ"]));
         let builds = &frame.configurations["媒体 builds"];
         assert_eq!(
             builds.files.get("daemon.afk").map(String::as_str),
             Some("// 運用\n")
         );
-        assert_eq!(builds.share, Share::WHOLE);
+        assert_eq!(builds.machine, "orbit-日本");
+        assert_eq!(builds.machines, set(&["orbit-日本"]));
+        assert!(builds.elsewhere.is_empty(), "{builds:?}");
         assert_eq!(
             serde_json::to_string(&frame).unwrap(),
             FRAME,
@@ -849,13 +791,13 @@ mod tests {
         );
         assert!(
             shown.contains(
-                "\"develop\": Configuration { files: {\"daemon.afk\": 46, \"ジョブ/jobs.afk\": 13}, share: Share { index: 1, of: 2 } }"
+                "\"develop\": Configuration { files: {\"daemon.afk\": 46, \"ジョブ/jobs.afk\": 13}, machine: \"orbit-日本\", machines: {\"nova\", \"orbit-日本\"}, elsewhere: {\"builder.1\", \"トリアージ\"} }"
             ),
             "{shown}"
         );
         assert!(
             shown.contains(
-                "\"媒体 builds\": Configuration { files: {\"daemon.afk\": 10}, share: Share { index: 0, of: 1 } }"
+                "\"媒体 builds\": Configuration { files: {\"daemon.afk\": 10}, machine: \"orbit-日本\", machines: {\"orbit-日本\"}, elsewhere: {} }"
             ),
             "{shown}"
         );
@@ -886,75 +828,48 @@ mod tests {
     }
 
     #[test]
-    fn a_configuration_without_its_files_or_a_place_among_its_machines_is_refused() {
+    fn a_configuration_missing_any_of_its_four_fields_or_carrying_a_share_is_refused() {
+        let whole = r#"{"files":{"daemon.afk":"// 監視\n"},"machine":"orbit-日本","machines":["orbit-日本"],"elsewhere":[]}"#;
+        let frame =
+            |configuration: &str| format!(r#"{{"configurations":{{"develop":{configuration}}}}}"#);
+        assert!(
+            serde_json::from_str::<Assignment>(&frame(whole)).is_ok(),
+            "the four fields are a configuration"
+        );
         let refused = [
             (
-                r#"{"configurations":{"develop":{"daemon.afk":"// 監視\n"}}}"#,
-                "files alone, with no share, are not a configuration",
+                whole.replace(r#""files":{"daemon.afk":"// 監視\n"},"#, ""),
+                "missing field `files`",
             ),
             (
-                r#"{"configurations":{"develop":{"files":{"daemon.afk":"// 監視\n"}}}}"#,
-                "a configuration without its share",
+                whole.replace(r#""machine":"orbit-日本","#, ""),
+                "missing field `machine`",
             ),
             (
-                r#"{"configurations":{"develop":{"share":{"index":0,"of":1}}}}"#,
-                "a configuration without its files",
+                whole.replace(r#""machines":["orbit-日本"],"#, ""),
+                "missing field `machines`",
             ),
             (
-                r#"{"configurations":{"develop":{"files":{},"share":{"index":0,"of":0}}}}"#,
-                "a share of no machines",
+                whole.replace(r#","elsewhere":[]"#, ""),
+                "missing field `elsewhere`",
             ),
             (
-                r#"{"configurations":{"develop":{"files":{},"share":{"index":2,"of":2}}}}"#,
-                "a place past the last machine",
+                whole.replace(
+                    r#""elsewhere":[]"#,
+                    r#""elsewhere":[],"share":{"index":0,"of":1}"#,
+                ),
+                "unknown field `share`",
             ),
             (
-                r#"{"configurations":{"develop":{"files":{},"share":{"index":0,"of":1,"online":true}}}}"#,
-                "a share with a key it does not have",
-            ),
-            (
-                r#"{"configurations":{"develop":{"files":{},"share":{"index":-1,"of":1}}}}"#,
-                "a place before the first machine",
+                r#"{"files":{"daemon.afk":"// 監視\n"},"share":{"index":0,"of":1}}"#.to_owned(),
+                "unknown field `share`",
             ),
         ];
-        for (text, what) in refused {
-            assert!(
-                serde_json::from_str::<Assignment>(text).is_err(),
-                "{what}: {text}"
-            );
+        for (configuration, why) in refused {
+            let text = frame(&configuration);
+            let err = serde_json::from_str::<Assignment>(&text).unwrap_err();
+            assert!(err.to_string().contains(why), "{why}: {text}: {err}");
         }
-        let past = serde_json::from_str::<Assignment>(refused[4].0).unwrap_err();
-        assert!(
-            past.to_string()
-                .starts_with("place 2 is not one of 2 machines"),
-            "{past}"
-        );
-    }
-
-    #[test]
-    fn a_share_holds_every_ofth_number_from_its_place() {
-        assert_eq!(Share::new(0, 0), Err(ShareError { index: 0, of: 0 }));
-        assert_eq!(Share::new(3, 3), Err(ShareError { index: 3, of: 3 }));
-        assert_eq!(
-            Share::new(u32::MAX, u32::MAX).unwrap_err().to_string(),
-            "place 4294967295 is not one of 4294967295 machines"
-        );
-
-        let held = |share: Share| (0..7).filter(|&n| share.holds(n)).collect::<Vec<_>>();
-        assert_eq!(held(Share::WHOLE), [0, 1, 2, 3, 4, 5, 6]);
-        assert_eq!(held(Share::new(0, 2).unwrap()), [0, 2, 4, 6]);
-        assert_eq!(held(Share::new(1, 2).unwrap()), [1, 3, 5]);
-        assert_eq!(held(Share::new(2, 3).unwrap()), [2, 5]);
-        assert!(
-            Share::new(0, 3).unwrap().holds(u64::MAX),
-            "u64::MAX is 0 mod 3"
-        );
-
-        let last = Share::new(u32::MAX - 1, u32::MAX).unwrap();
-        assert_eq!((last.index(), last.of()), (u32::MAX - 1, u32::MAX));
-        assert_eq!(last.to_string(), "machine 4294967295 of 4294967295");
-        assert_eq!(Share::WHOLE.to_string(), "machine 1 of 1");
-        assert_eq!(Share::new(1, 2).unwrap().to_string(), "machine 2 of 2");
     }
 
     /// The frame the server sends a machine of an organization not paid for.
@@ -1004,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_block_without_a_fault_an_install_or_a_share_reads_as_none() {
+    fn a_cloud_block_without_a_fault_an_install_or_a_count_of_live_machines_reads_as_none() {
         // The block a daemon writes that has never had either to say.
         let block: CloudStatus = serde_json::from_str(
             r#"{"server":"https://app.afkd.sh","link":"connected","configurations":["媒体 builds","ops"],"assigned":true,"reason":null,"since_ms":1762900000000}"#,
@@ -1016,13 +931,13 @@ mod tests {
             "the two fields default"
         );
 
-        assert!(block.shares.is_empty(), "a block without shares names none");
+        assert!(
+            block.live_machines.is_empty(),
+            "a block without counts of live machines names none"
+        );
 
         let installing = CloudStatus {
-            shares: BTreeMap::from([
-                ("媒体 builds".to_owned(), Share::new(1, 3).unwrap()),
-                ("ops".to_owned(), Share::WHOLE),
-            ]),
+            live_machines: BTreeMap::from([("媒体 builds".to_owned(), 3), ("ops".to_owned(), 1)]),
             fault: Some("媒体 builds does not run: plugin `@acme/jobs` could not be installed: no plugin named `@acme/jobs` is listed in the index at https://afkd.sh/plugins.json".to_owned()),
             installing: Some(CloudInstall {
                 configuration: "媒体 builds".to_owned(),
@@ -1032,9 +947,7 @@ mod tests {
         };
         let text = serde_json::to_string(&installing).unwrap();
         assert!(
-            text.contains(
-                r#""shares":{"ops":{"index":0,"of":1},"媒体 builds":{"index":1,"of":3}}"#
-            ),
+            text.contains(r#""live_machines":{"ops":1,"媒体 builds":3}"#),
             "{text}"
         );
         assert_eq!(
@@ -1281,7 +1194,7 @@ mod tests {
     const SERVICE: &str = r#"{"service":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","configuration":"develop","name":"jobs.writer","verb":"stop"}}"#;
 
     /// The two answers a machine sends, as afkd.sh knows them: a stop of two copies done,
-    /// and a call refused for a name the configuration's share holds no copy of.
+    /// and a call refused for a name the machine runs no copy of.
     const DONE: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","done":"stopped (jobs.writer.0, jobs.writer.2)"}}"#;
     const REFUSED: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","refused":"this machine runs no copy of develop's wrtier"}}"#;
 

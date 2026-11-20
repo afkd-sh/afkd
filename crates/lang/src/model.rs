@@ -260,7 +260,7 @@ pub struct Service {
     pub pool: Option<PoolSpec>,
     /// Whether every machine of a configuration runs this copy, set on every copy of
     /// `instances per_machine(N)` and of `instances auto_per_machine`; `false` for a
-    /// `per_config(N)` copy, which a joined machine holds only where its share does.
+    /// `per_config(N)` copy, which is placed on one live machine of the configuration.
     pub per_machine: bool,
 }
 
@@ -303,8 +303,8 @@ pub enum PoolSpec {
 /// whole configuration or for each machine in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instances {
-    /// `per_config(N)`: N copies in the configuration, shared out over its machines. The
-    /// form of a service without `instances`, at a count of 1.
+    /// `per_config(N)`: N copies in the configuration, each placed on one of its live
+    /// machines. The form of a service without `instances`, at a count of 1.
     PerConfig(usize),
     /// `per_machine(N)`: N copies on every machine of the configuration.
     PerMachine(usize),

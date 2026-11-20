@@ -1491,20 +1491,19 @@ Organization    acme
 Machine         orbit
 Configurations  develop, ops
 Server          https://app.afkd.sh
-Daemon          runs develop  machine 2 of 2, ops  machine 1 of 1
+Daemon          runs develop  2 machines live, ops  1 machine live
 ```
 
 `Configurations` is what the server says the machine is in, `none: it runs nothing until it is put
 in one` when it is in none. `Daemon` is what this machine's daemon runs and how its link stands:
 `not running`; `connecting to` the server; `linked to` the server with `no configuration sent yet`;
-`runs develop  machine 2 of 2, ops  machine 1 of 1`, naming each configuration it runs with this
-machine's place among that configuration's machines, counted from 1; `in no configuration: it runs
-nothing`; `acme is not paid for: it runs nothing until an owner pays for it`, naming the
-organization; `waiting for` the server, with the reason, while it `runs nothing` or `still runs` the
-configuration it was sent; `refused by` the server; or, on a daemon not reloaded since the join,
-`runs this machine's own files: afkd reload links it`. While a configuration's plugins install, the
-row adds `installing` them `for` that configuration, and once the configuration it was sent does
-not run, it adds why.
+`runs develop  2 machines live, ops  1 machine live`, naming each configuration it runs with the
+count of its live machines, this one among them; `in no configuration: it runs nothing`; `acme is
+not paid for: it runs nothing until an owner pays for it`, naming the organization; `waiting for`
+the server, with the reason, while it `runs nothing` or `still runs` the configuration it was sent;
+`refused by` the server; or, on a daemon not reloaded since the join, `runs this machine's own
+files: afkd reload links it`. While a configuration's plugins install, the row adds `installing`
+them `for` that configuration, and once the configuration it was sent does not run, it adds why.
 
 On its own, it prints `This machine is in no organization: afkd runs its own files,` and the
 path of the config it runs.
@@ -1572,7 +1571,7 @@ installs, the configuration importing it runs what it ran, the machine's other c
 run as sent, and `afkd cloud` says so:
 
 ```text
-Daemon          runs develop  machine 1 of 1; installing @acme/jobs for develop
+Daemon          runs develop  1 machine live; installing @acme/jobs for develop
 Daemon          in develop, installing @acme/jobs first: it runs nothing yet
 ```
 
@@ -1581,7 +1580,7 @@ does not run. The machine keeps running the config it ran before, and the row sa
 machine also tells the server, as one of its problems (below), until the configuration runs:
 
 ```text
-Daemon          runs develop  machine 1 of 1; develop's last save does not run, so it keeps running the one before: plugin `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in the index at https://afkd.sh/plugins.json
+Daemon          runs develop  1 machine live; develop's last save does not run, so it keeps running the one before: plugin `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in the index at https://afkd.sh/plugins.json
 ```
 
 Each plugin is tried once: the next change saved in the configuration, or `afkd reload` on the
@@ -1601,23 +1600,25 @@ another, it starts that one's services at once. `afkd reload` on the machine rea
 configuration again.
 
 **Several machines in one configuration.** The machines of one configuration share its services
-out rather than each run them all. The server sends each machine its place among them, counted
-from the first put in, and the machine runs only its share. A service's `instances` says whether
-its count is for the whole configuration or for each machine
-([configuration.md](configuration.md#instances)). Copy `n` of a service with
-`instances per_config(N)` runs on place `n` mod the count of machines, so of two machines, the
-first runs `builder.0` and `builder.2` of a `per_config(3)` builder, and the second `builder.1`. A
-service of one instance, `per_config(1)` or no `instances` at all, runs on one place, picked by its
-name as the configuration writes it: the first 8 bytes of the name's SHA-256, read as a number,
-mod the count of machines, so every machine agrees without asking the others. A `per_machine(N)`
-service runs its N copies on every machine, and an `auto_per_machine` pool runs on every machine,
-each growing its own. A service of which the machine holds no copy is not loaded there and is not
-in its `afkd status`, while the queues, agents and sandboxes it names still are. A configuration
-of one machine runs everything on it. The places follow who is in the configuration, not who is
-online: an offline machine's share does not move to another, and its copies wait for it. A
-machine put in or taken out changes the share of every machine in that configuration, and each
-reloads that configuration alone: a copy that leaves its share lets its run finish and then goes,
-a copy that joins it starts, and the copies that stay run on without a restart.
+out rather than each run them all, and its copies follow the machines that are up. With each
+configuration the server sends a machine the configuration's live machines and the copies its
+other machines run now. A machine is live while its link is open and for 10 minutes after it
+closes, so a restart or a short drop moves nothing. A service's `instances` says whether its count
+is for the whole configuration or for each machine ([configuration.md](configuration.md#instances)).
+Each copy of a service with `instances per_config(N)`, `builder.0` to `builder.<N-1>`, and each
+service of one instance, `per_config(1)` or no `instances` at all, under its name as the
+configuration writes it, is placed on one live machine: the one whose id gives the highest first 8
+bytes, read big-endian, of the SHA-256 of the copy's name, a NUL byte and the machine's id. So
+every machine agrees without asking the others, and a machine coming or going moves only the
+copies it wins or held. A copy placed on this machine starts only once no other machine runs it:
+it rather waits than runs twice. A copy placed on another machine lets its run finish here and then
+goes. A `per_machine(N)` service runs its N copies on every machine, and an `auto_per_machine` pool
+runs on every machine, each growing its own, whatever the server sends. A service of which the
+machine runs no copy is not loaded there and is not in its `afkd status`, while the queues, agents
+and sandboxes it names still are. A configuration of one live machine runs everything on it. When
+its live machines or the copies run elsewhere change, the machine reloads that configuration
+alone: a copy that moves away finishes its run and goes, a copy that moves here starts once no
+other machine runs it, and the copies that stay run on without a restart.
 
 A `pacer` that every machine runs, each on its own load:
 
@@ -1706,7 +1707,7 @@ shows as each configuration's config problem, its line `plugin manifest: <path>:
 once a save loads with the plugin mended. `afkd cloud` lists the same problems under its rows:
 
 ```text
-Daemon          runs develop  machine 1 of 1; develop's last save does not run, so it keeps running the one before: daemon.afk:5:12: error: unknown name "soon"
+Daemon          runs develop  1 machine live; develop's last save does not run, so it keeps running the one before: daemon.afk:5:12: error: unknown name "soon"
 
 Problems, newest first:
   2026-11-15 07:28 UTC  The config of develop does not load

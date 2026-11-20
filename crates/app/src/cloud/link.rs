@@ -350,12 +350,12 @@ fn send_feed(session: &mut dyn Session, feed: &Feed, opened: &mut bool) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, VecDeque};
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::sync::{Mutex, PoisonError};
 
     use afkd_engine::report::{NoopReporter, Reporter};
     use afkd_engine::testutil::{FakeClock, Tick};
-    use afkd_wire::cloud::{Configuration, ServiceVerb, Share};
+    use afkd_wire::cloud::{Configuration, ServiceVerb};
 
     use super::super::feed::FeedReporter;
     use super::*;
@@ -504,7 +504,7 @@ mod tests {
 
     fn frame(configuration: &str) -> String {
         format!(
-            r#"{{"configurations":{{"{configuration}":{{"files":{{"daemon.afk":"// 監視\n"}},"share":{{"index":0,"of":1}}}}}}}}"#
+            r#"{{"configurations":{{"{configuration}":{{"files":{{"daemon.afk":"// 監視\n"}},"machine":"orbit-日本","machines":["orbit-日本"],"elsewhere":[]}}}}}}"#
         )
     }
 
@@ -512,7 +512,9 @@ mod tests {
         let files = BTreeMap::from([("daemon.afk".to_owned(), "// 監視\n".to_owned())]);
         let sent = Configuration {
             files,
-            share: Share::WHOLE,
+            machine: "orbit-日本".to_owned(),
+            machines: BTreeSet::from(["orbit-日本".to_owned()]),
+            elsewhere: BTreeSet::new(),
         };
         Assignment {
             configurations: BTreeMap::from([(configuration.to_owned(), sent)]),
@@ -654,43 +656,68 @@ mod tests {
 
     #[test]
     fn an_assignment_that_does_not_parse_ends_the_link_and_it_reopens() {
-        // A later server's assignment with a key beside it, a configuration without its share,
-        // and an organization's word on payment with no configurations: each a JSON object.
+        // A later server's assignment with a key beside it, a configuration without this
+        // machine's id, its live machines or the copies run elsewhere, one carrying a share as an
+        // earlier server sent it, and an organization's word on payment with no configurations:
+        // each a JSON object.
         let pinned = frame("develop");
         let beside = format!(
             "{},\"queue_capacity\":3}}",
             pinned.strip_suffix('}').unwrap()
         );
-        let unshared = r#"{"configurations":{"develop":{"files":{"daemon.afk":"// 監視\n"}}}}"#;
+        let no_machine = pinned.replace(r#""machine":"orbit-日本","#, "");
+        let no_machines = pinned.replace(r#""machines":["orbit-日本"],"#, "");
+        let no_elsewhere = pinned.replace(r#","elsewhere":[]"#, "");
+        let shared = pinned.replace(
+            r#""elsewhere":[]"#,
+            r#""elsewhere":[],"share":{"index":0,"of":1}"#,
+        );
         let unpaid_alone = r#"{"unpaid":true}"#;
         let connect = Scripted::new(
-            [beside.as_str(), unshared, unpaid_alone]
-                .map(|text| Opened::Session(vec![Ok(Received::Frame(text.to_owned()))])),
+            [
+                beside.as_str(),
+                no_machine.as_str(),
+                no_machines.as_str(),
+                no_elsewhere.as_str(),
+                shared.as_str(),
+                unpaid_alone,
+            ]
+            .map(|text| Opened::Session(vec![Ok(Received::Frame(text.to_owned()))])),
         );
-        let clock = Arc::new(FakeClock::new([Tick::Elapsed; 2]));
+        let clock = Arc::new(FakeClock::new([Tick::Elapsed; 5]));
         let (link, recorded) = started(&connect, &clock);
-        let events = after_pauses(&clock, 3, &recorded);
+        let events = after_pauses(&clock, 6, &recorded);
         link.stop();
-        let [LinkEvent::Connected, LinkEvent::Lost(beside), LinkEvent::Connected, LinkEvent::Lost(unshared), LinkEvent::Connected, LinkEvent::Lost(unpaid)] =
+        let [LinkEvent::Connected, LinkEvent::Lost(beside), LinkEvent::Connected, LinkEvent::Lost(no_machine), LinkEvent::Connected, LinkEvent::Lost(no_machines), LinkEvent::Connected, LinkEvent::Lost(no_elsewhere), LinkEvent::Connected, LinkEvent::Lost(shared), LinkEvent::Connected, LinkEvent::Lost(unpaid)] =
             events.as_slice()
         else {
             panic!("{events:?}");
         };
-        for why in [beside, unshared, unpaid] {
+        for why in [
+            beside,
+            no_machine,
+            no_machines,
+            no_elsewhere,
+            shared,
+            unpaid,
+        ] {
             assert!(
                 why.starts_with("the server sent a frame that does not parse: "),
                 "{why}"
             );
         }
         assert!(beside.contains("queue_capacity"), "{beside}");
-        assert!(unshared.contains("share"), "{unshared}");
+        assert!(no_machine.contains("`machine`"), "{no_machine}");
+        assert!(no_machines.contains("`machines`"), "{no_machines}");
+        assert!(no_elsewhere.contains("`elsewhere`"), "{no_elsewhere}");
+        assert!(shared.contains("`share`"), "{shared}");
         assert!(unpaid.contains("configurations"), "{unpaid}");
         assert_eq!(
             secs(&clock.waits()),
-            [1, 2, 4],
+            [1, 2, 4, 8, 16, 32],
             "a link that ended so delivered nothing, so the pauses grow"
         );
-        assert_eq!(connect.credentials.lock().unwrap().len(), 3);
+        assert_eq!(connect.credentials.lock().unwrap().len(), 6);
     }
 
     /// A frame of a kind this daemon does not read, as a later server might send one: the tail of

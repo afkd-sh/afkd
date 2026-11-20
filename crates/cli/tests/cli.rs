@@ -1334,6 +1334,15 @@ fn spawn_validate_with_stdout_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
         )
     };
     assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
+    // `openpty` leaves both fds inheritable, so a child another test spawns meanwhile, a
+    // daemon or a stand-in sleeping out its 600 s, would hold the slave open and the master
+    // would see no end-of-stream until it exits. Close-on-exec keeps them out of every exec;
+    // the child's stdout is a `dup2` of the slave, which does not carry the flag.
+    for fd in [master_fd, slave_fd] {
+        // SAFETY: `fd` is open and ours, and `F_SETFD` takes an int, not a pointer.
+        let rc = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(rc, 0, "fcntl failed: {}", std::io::Error::last_os_error());
+    }
     // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
     let (master, slave) = unsafe {
         (
