@@ -630,6 +630,7 @@ mod tests {
     /// A scratch dir holding a claim-time brief, the way an attempt leaves one.
     fn scratch_with_brief() -> tempfile::TempDir {
         let scratch = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(scratch.path().join(crate::TASK_DIR)).unwrap();
         std::fs::write(
             scratch.path().join(crate::TASK_FILE),
             "修复 #7: the retry storm\n\nThe client retries forever once the token expires.\n",

@@ -1776,7 +1776,7 @@ for line in sys.stdin:
         reply({{"fire": True, "unit": {{
             "id": item.stem,
             "key": f"inbox:{{item.stem}}:{{os.getpid()}}:{{polls}}",
-            "files": [{{"path": "task.md", "text": item.read_text()}}],
+            "files": [{{"path": "task/README.md", "text": item.read_text()}}],
         }}}})
     elif call == "finish":
         reply({{"ok": True}})

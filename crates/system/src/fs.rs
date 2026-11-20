@@ -705,11 +705,12 @@ mod tests {
     /// wide name, and every link shape — relative to a dir, to a file, dangling, absolute.
     fn plant_run_dir(run: &Path) -> Vec<(&'static str, &'static str)> {
         fs::create_dir_all(run.join("sub/深い")).unwrap();
-        fs::write(run.join("task.md"), "# 課題 🦀\n\nline two\n").unwrap();
+        fs::create_dir_all(run.join("task")).unwrap();
+        fs::write(run.join("task/README.md"), "# 課題 🦀\n\nline two\n").unwrap();
         fs::write(run.join("sub/深い/file.txt"), "ネスト\n").unwrap();
         let links = vec![
             ("link_dir", "sub"),
-            ("link_file", "task.md"),
+            ("link_file", "task/README.md"),
             ("dangling", "does/not/exist"),
             ("abs", "/nonexistent/absolute/target"),
         ];
@@ -741,7 +742,7 @@ mod tests {
             assert_eq!(fs::read_link(&path).unwrap(), Path::new(target));
         }
         assert_eq!(
-            fs::read_to_string(kept.join("task.md")).unwrap(),
+            fs::read_to_string(kept.join("task/README.md")).unwrap(),
             "# 課題 🦀\n\nline two\n"
         );
         assert_eq!(
@@ -788,7 +789,7 @@ mod tests {
         // A kept run already on the persistent tree stays where it is.
         dispose_run_dir(&run, None, false);
         assert_eq!(
-            fs::read_to_string(run.join("task.md")).unwrap(),
+            fs::read_to_string(run.join("task/README.md")).unwrap(),
             "# 課題 🦀\n\nline two\n",
         );
         // `/` has no last component: the `file_name()` guard is all that stands between
@@ -925,7 +926,7 @@ mod tests {
             kept.join("agent.pipe").symlink_metadata().is_err(),
             "the fifo is skipped"
         );
-        assert!(run.join("task.md").is_file(), "the source stays");
+        assert!(run.join("task/README.md").is_file(), "the source stays");
     }
 
     #[test]
@@ -1046,7 +1047,7 @@ mod tests {
                 "{link}"
             );
         }
-        let task = kept.join("task.md");
+        let task = kept.join("task/README.md");
         let file = dir.path().join("task — moved.md");
         fs::write(&file, "old").unwrap();
         move_across(&task, &file).unwrap();

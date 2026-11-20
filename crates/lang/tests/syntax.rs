@@ -439,7 +439,7 @@ fn every_statement_form() {
     Is this diff safe to ship? Answer yes or no.
     `
   )
-  coder("implement task.md, try #{attempt + 1} of #{tries}")
+  coder("implement task/README.md, try #{attempt + 1} of #{tries}")
   $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
   return reply.value == "yes""#;
     assert_body(
@@ -473,7 +473,7 @@ with sandbox(repo_jail)
   with env.vars({DEPLOY_ENV: target})
     sh("./deploy.sh", timeout=15m)
 reply := critic(`Is this diff safe to ship? Answer yes or no.`)
-coder("implement task.md, try #{(attempt + 1)} of #{tries}")
+coder("implement task/README.md, try #{(attempt + 1)} of #{tries}")
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
 return (reply.value == "yes")"#,
     );

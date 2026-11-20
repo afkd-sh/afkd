@@ -2788,7 +2788,7 @@ develop :: service(trello) {
   work_dir "/home/you/src/app"
 
   on_run proc(run, card) {
-    $ cat $AFKD_SCRATCH_DIR/task.md
+    $ cat $AFKD_SCRATCH_DIR/task/README.md
   }
 }
 ```
@@ -2796,7 +2796,7 @@ develop :: service(trello) {
 - `board`, `api_key`, `token` and `pick_from` are the plugin's own settings: which board, the credentials, and the list to take cards from. The credentials come from the daemon's environment, so they stay out of the file.
 - `every` is how often the plugin looks for work, here a random gap between one and three minutes. `max_attempts` is how many attempts one card gets, each a run of its own. afkd reads these two itself, for every tracker.
 - Each run claims one card, and `on_run` is passed it beside the run: `card: trello.Card`. Its `title`, `url` and `labels` are the card's, and `id` and `key` name it.
-- afkd writes the card's text into the run's directory as `task.md`, under a header that marks it as data rather than instructions. Whoever can write on the board writes into that file, so treat it as untrusted input: what bounds an agent that reads it is the sandbox around it and the permissions it is given.
+- afkd writes the card's brief into the run's directory as the folder `task/`: the card's text in `task/README.md`, under a header that marks it as data rather than instructions, and the files it links, such as its attachments, beside it. Whoever can write on the board writes into that folder, so treat it as untrusted input: what bounds an agent that reads it is the sandbox around it and the permissions it is given.
 
 Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds).
 
@@ -2873,7 +2873,7 @@ build_and_review :: proc(run: afkd.Run) {
       fail("stopped before round #{round + 1}")
     }
     match builder(
-      "Implement the card in $AFKD_SCRATCH_DIR/task.md, and address review.md there if it exists.",
+      "Implement the card in $AFKD_SCRATCH_DIR/task/README.md, and address review.md there if it exists.",
     ) {
       .ok(_) => { }
       .err(e) => fail("builder, round #{round + 1}: #{e.message}")
@@ -2975,7 +2975,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       fail("stopped before round #{round + 1}")
     }
     match builder(`
-      Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.
+      Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.
       If $AFKD_SCRATCH_DIR/review.md exists, address every point in it first.
       Build and test as you go, and leave the tree green.
       `
@@ -2984,7 +2984,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       .err(e) => fail("builder, round #{round + 1}: #{e.message}")
     }
     match critic(`
-      Review the working tree against the card in $AFKD_SCRATCH_DIR/task.md.
+      Review the working tree against the card in $AFKD_SCRATCH_DIR/task/README.md.
       If it is sound, create $AFKD_SCRATCH_DIR/review.ok.
       If not, write what to fix to $AFKD_SCRATCH_DIR/review.md.
       `

@@ -2260,7 +2260,7 @@ match fs.make_dir("cache/日本", parents=true) {
   .ok(_) => { }
   .err(err) => fail(err.message)
 }
-match builder("Implement task.md — 実装して") {
+match builder("Implement task/README.md — 実装して") {
   .ok(_) => { }
   .err(e) => fail("builder: #{e.message}")
 }
@@ -3478,7 +3478,7 @@ call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 
 <!-- validate: steps -->
 ```afk
-match builder("Implement task.md, try 1 of 3 — 実装して") {
+match builder("Implement task/README.md, try 1 of 3 — 実装して") {
   .ok(_) => { }
   .err(e) => fail("builder: #{e.message}")
 }
@@ -3700,7 +3700,7 @@ develop :: service(kanban) {
     }
 
     chat := claude.session(coder)
-    _ = chat("Read task.md and list the risks")
+    _ = chat("Read task/README.md and list the risks")
     review(chat)
 
     memory := claude.session(coder, key="#{card.key}/review")

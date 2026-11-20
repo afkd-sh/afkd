@@ -73,10 +73,12 @@ rather than racing it.
 
 A work-tracker trigger is the one place a **stranger's text** enters a run. It
 fetches an item somebody else wrote — a card, an issue, a review comment — and
-writes it into the run's scratch directory as `task.md`, which is normally handed
-straight to an agent as its prompt. afkd writes that file under a header naming
+writes it into the run's scratch directory as the folder `task/`: its `README.md`,
+which is normally handed straight to an agent as its prompt, and the files it links
+— an attachment, an image — beside it. afkd writes the README under a header naming
 where the text came from and marking everything below it as data rather than
-instruction, so the boundary is visible to the agent and to you. That is
+instruction, so the boundary is visible to the agent and to you; the files beside it
+are the item's too, and just as untrusted. That is
 legibility, not a defence: an item can still say anything, and what actually bounds
 what an agent may do with it is the sandbox you wrap the run in and the tool
 permissions you give the agent. afkd sets no floor of its own under either.

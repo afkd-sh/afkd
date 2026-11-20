@@ -4756,7 +4756,7 @@ fn finished(
 #[test]
 fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     let h = Harness::new(
-        "attempt := 2\nmatch builder(\"implement task.md\\ntry #{attempt} — it's ünï 日本\") {\n  .ok(_) => $ echo worked\n  .err(e) => $ echo #{e.message}\n}",
+        "attempt := 2\nmatch builder(\"implement task/README.md\\ntry #{attempt} — it's ünï 日本\") {\n  .ok(_) => $ echo worked\n  .err(e) => $ echo #{e.message}\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -4764,7 +4764,10 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     let tasks = h.worker.tasks();
     assert_eq!(tasks.len(), 1);
     let task = &tasks[0];
-    assert_eq!(task.prompt, "implement task.md\ntry 2 — it's ünï 日本");
+    assert_eq!(
+        task.prompt,
+        "implement task/README.md\ntry 2 — it's ünï 日本"
+    );
     assert_eq!(
         (task.agent_name.as_str(), task.worker_kind.as_str()),
         ("builder", "claude")
@@ -5300,7 +5303,7 @@ coder :: agent(claude) {
 site :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     chat := claude.session(coder)                 // a new conversation
-    chat("read task.md and plan the change")
+    chat("read task/README.md and plan the change")
     chat(`
       now implement the plan — 計画を実装する
       and run the tests

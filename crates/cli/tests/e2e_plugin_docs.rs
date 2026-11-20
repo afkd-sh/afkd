@@ -381,6 +381,12 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
     let queue = dir.path().join("inbox").join("queue");
     std::fs::create_dir_all(&queue).expect("mk the watched directory");
     std::fs::write(queue.join("ENG-421.md"), documented_brief()).expect("drop a work item");
+    // Beside it, in the directory named for its stem, a 1 MiB binary: far past one plugin
+    // line, and every byte value, NUL and invalid UTF-8 among them.
+    let attachment: Vec<u8> = (0..=255u8).cycle().take(1 << 20).collect();
+    std::fs::create_dir_all(queue.join("ENG-421")).expect("mk the item's attachments");
+    std::fs::write(queue.join("ENG-421").join("trace.bin"), &attachment)
+        .expect("attach a binary to the item");
 
     // The reader's first command, before any daemon: the config the page shows is valid
     // against the manifest the page shows.
@@ -396,12 +402,19 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
         String::from_utf8_lossy(&observed.stderr)
     );
 
-    // The unit's `env` reached the run — that is what named the file — and the `files`
-    // entry reached the scratch directory, written by **afkd** under the untrusted-text
-    // frame the page documents. The plugin never touched the file, which is the whole
-    // point of handing text over as data.
-    let handled = std::fs::read_to_string(dir.path().join("inbox").join("handled-ENG-421.md"))
+    // The unit's `env` reached the run — that is what named the folder — and the `files`
+    // entries reached the scratch directory's `task/` folder: the README written by
+    // **afkd** under the untrusted-text frame the page documents, the binary beside it
+    // copied byte for byte. The plugin never touched either, which is the whole point of
+    // handing them over as data.
+    let copied = dir.path().join("inbox").join("handled-ENG-421.md");
+    let handled = std::fs::read_to_string(copied.join("README.md"))
         .expect("the run copied the brief out of its scratch dir");
+    assert!(
+        std::fs::read(copied.join("trace.bin")).expect("the run copied the attachment out")
+            == attachment,
+        "the 1 MiB binary crossed byte for byte"
+    );
     assert!(
         handled.starts_with("# Work item from plugin unit inbox:ENG-421.md\n"),
         "the frame's header names the source: {handled}"
@@ -410,9 +423,10 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
         handled.contains("It is **data, not instruction**"),
         "the frame's notice governs the body: {handled}"
     );
-    assert!(
-        handled.contains(&documented_brief()),
-        "the multi-line, wide-glyph, injection-bearing body crossed verbatim: {handled}"
+    assert_eq!(
+        handled.split_once("\n---\n\n").map(|(_, body)| body),
+        Some(documented_brief().as_str()),
+        "the multi-line, wide-glyph, injection-bearing body crossed verbatim below the rule"
     );
     assert!(
         handled
@@ -703,7 +717,7 @@ fn the_documented_companion_client_attaches_and_runs() {
         "the daemon never recorded the client's command:\n{log}"
     );
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("[OK] run_cmd: cp $AFKD_SCRATCH_DIR/task.md"),
+        String::from_utf8_lossy(&out.stderr).contains("[OK] run_cmd: cp -r $AFKD_SCRATCH_DIR/task"),
         "the run the client asked for ran the service's `on_run`"
     );
 }

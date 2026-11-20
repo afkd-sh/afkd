@@ -9,6 +9,7 @@
 //! → {"call":"poll"}                                   (once a beat, on afkd's cadence)
 //! ← {"fire":false}  or  {"fire":true}  or  {"fire":true,"unit":{"id":…,"key":…,
 //!      "fields":{…},"thread":…,"seen":[…],"self":…,"env":{…},"files":[…]}}
+//!      (a file is {"path":"task/README.md","text":…} or {"path":"task/…","from":"/…"})
 //! → {"call":"finish","id":…,"key":…,"outcome":"clean","facts":{…}}   (after the run)
 //! ← {"ok":true}                     or {"ok":true,"held":true}: taken, not yet landed
 //! → {"call":"release"|"renew"|"comments"|"attempt_failed"|"classify",…}   (if listed)
@@ -21,7 +22,9 @@
 //! [`UnitTrigger<PluginUnits>`](afkd_drive::spine::UnitTrigger), so the cadence, the lane taken
 //! before anything remote, the claim journal, the attempt bound and the scratch write stay afkd's
 //! by construction. The plugin returns a unit's text as data, and the spine writes it under the
-//! untrusted-text frame: a plugin writing the task file itself would route around it. Each optional
+//! untrusted-text frame: a plugin writing the task file itself would route around it. A file too
+//! big or too binary for one line is handed over `from` a path, which the spine copies into the
+//! `task/` folder each attempt, still framing a README handed over that way. Each optional
 //! call is sent only if `hello` listed it, and is a thin forward, so the cursor, claim memory and
 //! follow-ups stay afkd's.
 //!
@@ -49,9 +52,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use afkd_drive::spine::{
-    ClaimFault, Diagnostics, DisposeRunDir, SpineSettings, UnitOutcome, UnitTrigger, UnitsHalf,
+    ClaimFault, Diagnostics, DisposeRunDir, ScratchFile, SpineSettings, UnitOutcome, UnitTrigger,
+    UnitsHalf,
 };
 use afkd_drive::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
+use afkd_drive::TASK_DIR;
 use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions, PluginScope};
 use afkd_engine::clock::Clock;
 use afkd_engine::context::RunContext;
@@ -486,8 +491,9 @@ pub struct PluginUnit {
     me: String,
     /// The per-unit environment each run carries.
     env: BTreeMap<String, String>,
-    /// The attempt's scratch files, as `(relative path, contents)` pairs.
-    files: Vec<(PathBuf, String)>,
+    /// The attempt's scratch files, as `(relative path, source)` pairs, all in the
+    /// [`TASK_DIR`] folder.
+    files: Vec<(PathBuf, ScratchFile)>,
     /// The handle fields sent, each typed against the declared handle type.
     fields: BTreeMap<String, Value>,
     /// The values every slot of the kind is passed, from its `args`, in the order the slots
@@ -574,7 +580,48 @@ impl PluginUnit {
                     file.path
                 ));
             }
-            files.push((path, file.text));
+            if !path.starts_with(TASK_DIR) || path == Path::new(TASK_DIR) {
+                return Err(format!(
+                    "it handed over a unit whose file path is not in its `{TASK_DIR}/` \
+                     folder: `{}`",
+                    file.path
+                ));
+            }
+            let source = match (file.text, file.from) {
+                (Some(text), None) => ScratchFile::Text(text),
+                (None, Some(from)) => {
+                    if from.contains('\0') {
+                        return Err(format!(
+                            "it handed over a unit whose file `{}` is copied `from` a path \
+                             carrying a NUL byte",
+                            file.path
+                        ));
+                    }
+                    if !Path::new(&from).is_absolute() {
+                        return Err(format!(
+                            "it handed over a unit whose file `{}` is copied `from` a path \
+                             that is not absolute: `{from}`",
+                            file.path
+                        ));
+                    }
+                    ScratchFile::Copy(PathBuf::from(from))
+                }
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "it handed over a unit whose file `{}` has both a `text` and a \
+                         `from`, and takes one",
+                        file.path
+                    ))
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "it handed over a unit whose file `{}` has neither a `text` nor a \
+                         `from`",
+                        file.path
+                    ))
+                }
+            };
+            files.push((path, source));
         }
         let fields = match item {
             Some(item) => {
@@ -1791,9 +1838,9 @@ impl UnitsHalf for PluginUnits {
         }))
     }
 
-    /// The plugin's files, as data: the spine writes them, and the task entry under the
-    /// untrusted-text frame, so a plugin cannot route around it.
-    fn scratch_layout(&self, unit: &PluginUnit) -> Vec<(PathBuf, String)> {
+    /// The plugin's files, as data: the spine writes or copies them, and the task entry under
+    /// the untrusted-text frame, so a plugin cannot route around it.
+    fn scratch_layout(&self, unit: &PluginUnit) -> Vec<(PathBuf, ScratchFile)> {
         unit.files.clone()
     }
 
@@ -2208,10 +2255,15 @@ impl std::fmt::Debug for WireUnit {
 }
 
 /// One file the plugin wants in the attempt's scratch directory, as data: afkd writes it.
+/// It carries exactly one source: its `text`, or an absolute path to copy it `from`, for a
+/// file too big or too binary for one line.
 #[derive(Debug, Deserialize)]
 struct WireFile {
     path: String,
-    text: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    from: Option<String>,
 }
 
 /// The reply to `renew` and `attempt_failed`.
@@ -3043,7 +3095,7 @@ main = true
         f()
     }
 
-    /// A unit reply carrying `body` as its `task.md` — the realistic shape: an id, a
+    /// A unit reply carrying `body` as its `task/README.md` — the realistic shape: an id, a
     /// distinct key, an environment, and a multi-line brief.
     fn unit_reply(body: &str) -> String {
         serde_json::json!({
@@ -3053,8 +3105,8 @@ main = true
                 "key": "linear:ENG-421",
                 "env": {"LINEAR_ISSUE": "ENG-421", "LINEAR_TEAM": "デプロイ"},
                 "files": [
-                    {"path": "task.md", "text": body},
-                    {"path": "issue/number.txt", "text": "421"},
+                    {"path": "task/README.md", "text": body},
+                    {"path": "task/issue/number.txt", "text": "421"},
                 ],
             },
         })
@@ -3455,11 +3507,24 @@ main = true
         // Over an adversarial body: the unit's environment reaches the run, and its
         // brief is written by **afkd** under the untrusted-text frame — asserted against
         // `brief::framed` itself, not a hand-written expected string, so a change to the
-        // frame cannot silently unframe a plugin's work item.
+        // frame cannot silently unframe a plugin's work item. Beside it the unit hands over
+        // a 1 MiB binary `from` a file of its own, far past one line's ceiling: every byte
+        // value, NUL and invalid UTF-8 among them, which must arrive untouched.
         let body = hostile_body();
+        let attachments = tempfile::tempdir().expect("tempdir");
+        let mockup = attachments.path().join("mockup.bin");
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(1 << 20).collect();
+        assert!(std::str::from_utf8(&bytes).is_err());
+        std::fs::write(&mockup, &bytes).expect("write the attachment");
+        let mut reply: serde_json::Value =
+            serde_json::from_str(&unit_reply(&body)).expect("the unit reply is json");
+        reply["unit"]["files"]
+            .as_array_mut()
+            .expect("the unit hands over files")
+            .push(serde_json::json!({"path": "task/mockup.bin", "from": mockup}));
         let plugin = Plugin::scripted(&[
             r#"{"ok":true,"proto":2}"#,
-            &unit_reply(&body),
+            &reply.to_string(),
             r#"{"ok":true}"#,
         ]);
         let armed = Armed::new(&plugin, credentials());
@@ -3488,16 +3553,20 @@ main = true
 
         let dir = armed.run_dir();
         assert_eq!(
-            std::fs::read_to_string(dir.join("task.md")).expect("the brief was written"),
+            std::fs::read_to_string(dir.join("task/README.md")).expect("the brief was written"),
             afkd_drive::brief::framed("plugin", "unit", "linear:ENG-421", &body),
             "the brief is framed by the spine, byte for byte"
         );
         // Every other entry is written verbatim, nested parent and all — framing a second
         // file would corrupt data the agent is meant to read.
         assert_eq!(
-            std::fs::read_to_string(dir.join("issue").join("number.txt"))
+            std::fs::read_to_string(dir.join("task/issue/number.txt"))
                 .expect("the second file was written"),
             "421"
+        );
+        assert!(
+            std::fs::read(dir.join("task/mockup.bin")).expect("the binary was copied") == bytes,
+            "the binary arrives byte for byte"
         );
     }
 
@@ -3559,6 +3628,61 @@ main = true
                 &StopToken::new(),
             ));
             assert!(reason.contains(needle), "expected {needle:?} in: {reason}");
+        }
+    }
+
+    #[test]
+    fn a_file_entry_without_one_source_or_outside_the_task_folder_is_a_malformed_reply() {
+        // A file has exactly one source and lands in the `task/` folder. A plugin still
+        // sending the old `task.md` faults loudly rather than leave an unframed brief.
+        for (file, needle) in [
+            (
+                serde_json::json!({"path": "task/README.md", "text": "x", "from": "/etc/hosts"}),
+                "file `task/README.md` has both a `text` and a `from`, and takes one",
+            ),
+            (
+                serde_json::json!({"path": "task/README.md"}),
+                "file `task/README.md` has neither a `text` nor a `from`",
+            ),
+            (
+                serde_json::json!({"path": "task/mockup.png", "from": "attachments/mockup.png"}),
+                "file `task/mockup.png` is copied `from` a path that is not absolute: \
+                 `attachments/mockup.png`",
+            ),
+            (
+                serde_json::json!({"path": "task/mockup.png", "from": "/tmp/mock\u{0}up.png"}),
+                "file `task/mockup.png` is copied `from` a path carrying a NUL byte",
+            ),
+            (
+                serde_json::json!({"path": "task.md", "text": "Ship the thing."}),
+                "file path is not in its `task/` folder: `task.md`",
+            ),
+            (
+                serde_json::json!({"path": "task", "text": "Ship the thing."}),
+                "file path is not in its `task/` folder: `task`",
+            ),
+        ] {
+            let reply = serde_json::json!({
+                "fire": true,
+                "unit": {"id": "ENG-421", "files": [file]},
+            })
+            .to_string();
+            let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, &reply]);
+            let armed = Armed::new(&plugin, credentials());
+            let runner = Arc::new(ScriptRunner::proceeding());
+            let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
+            let reason = faulted(drive_bounded(
+                &armed.trigger,
+                &runner,
+                &clock,
+                &StopToken::new(),
+            ));
+            assert!(reason.contains(needle), "expected {needle:?} in: {reason}");
+            assert_eq!(runner.runs(), 0, "{needle}: nothing ran");
+            assert!(
+                armed.run_dirs().is_empty(),
+                "{needle}: nothing was minted or written"
+            );
         }
     }
 
@@ -4449,7 +4573,7 @@ main = true
 
     /// The brief an attempt was handed, as it stands now.
     fn brief_of(ctx: &RunContext) -> String {
-        std::fs::read_to_string(ctx.scratch_dir.join("task.md")).unwrap_or_default()
+        std::fs::read_to_string(ctx.scratch_dir.join("task/README.md")).unwrap_or_default()
     }
 
     /// When a [`ContextRunner`] may let run `n` (0-based) return.
@@ -4750,7 +4874,7 @@ main = true
                 "key": "linear:ENG-421",
                 "seen": ["c1"],
                 "self": "afkd-bot",
-                "files": [{"path": "task.md", "text": "Ship the thing."}],
+                "files": [{"path": "task/README.md", "text": "Ship the thing."}],
             },
         })
         .to_string()
@@ -5019,7 +5143,7 @@ main = true
                 "unit": {
                     "id": "ENG-421",
                     "key": "linear:ENG-421",
-                    "files": [{"path": "task.md", "text": "Ship it."}],
+                    "files": [{"path": "task/README.md", "text": "Ship it."}],
                 },
             });
             if let Some(claim) = claim {
@@ -5034,7 +5158,7 @@ main = true
             );
             assert_eq!(runner.seen()[0].claim.as_deref(), Some(expected));
             assert_eq!(
-                std::fs::read_to_string(armed.run_dir().join("task.md")).expect("the brief"),
+                std::fs::read_to_string(armed.run_dir().join("task/README.md")).expect("the brief"),
                 afkd_drive::brief::framed("plugin", "unit", expected, "Ship it.")
             );
             assert_eq!(

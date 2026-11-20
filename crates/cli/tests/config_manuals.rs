@@ -2499,7 +2499,7 @@ develop :: service(kanban) {
   }
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
-    $ echo "#{card.title}" > "#{run.scratch_dir}/task.md"
+    $ echo "#{card.title}" > "#{run.scratch_dir}/task/README.md"
   }
 }
 "##;
@@ -3222,13 +3222,13 @@ A call is a statement in a slot:
 
 ```afk fragment
 coder(`
-  Implement task.md — keep it small, ünïcode and all.
+  Implement task/README.md — keep it small, ünïcode and all.
   `
 )
 ```
 
 ```afk
-TASK :: "Implement task.md"
+TASK :: "Implement task/README.md"
 ```
 "#;
 
@@ -3245,7 +3245,7 @@ fn an_afk_fragment_fence_is_not_validated() {
             .collect::<Vec<_>>(),
         [
             (3, "coder :: agent(claude) {"),
-            (18, "TASK :: \"Implement task.md\"")
+            (18, "TASK :: \"Implement task/README.md\"")
         ]
     );
     assert!(
@@ -3339,7 +3339,7 @@ nightly :: service(interval) {
 
 <!-- validate: decl each -->
 ```conf
-TASK :: "Implement task.md — ünïcode and all"
+TASK :: "Implement task/README.md — ünïcode and all"
 LIMIT ::   3
 sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: afkd.Run) { } }
 ```
@@ -3406,13 +3406,13 @@ if reply.error != nil{ fail("échec") }
 
 ```afk fragment
 coder(`
-  Implement task.md — keep it small, ünïcode and all.
+  Implement task/README.md — keep it small, ünïcode and all.
   `
 )
 ```
 
 ```afk fragment
-TASK :: "Implement task.md"
+TASK :: "Implement task/README.md"
 ```
 
 ```afk fragment
@@ -3450,7 +3450,7 @@ fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
     // Listed, the unparseable one is left as written; a listed one that parses is stale.
     let exempt = [
         ("fragments.md", "nightly :: service(interval) {"),
-        ("fragments.md", "TASK :: \"Implement task.md\""),
+        ("fragments.md", "TASK :: \"Implement task/README.md\""),
     ];
     let drifts = fragment_leg("fragments.md", FRAGMENTS_PAGE, &exempt).expect("the page scans");
     let messages: Vec<&str> = drifts.iter().map(|d| d.message.as_str()).collect();

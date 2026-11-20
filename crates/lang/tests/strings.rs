@@ -32,7 +32,7 @@ fn the_specs_backtick_examples_dedent_to_their_text() {
     // §2.6 verbatim: a single fence with an interpolation, and a double fence holding
     // single backticks and a ``` fence as content.
     let src = r#"TASK_PROMPT :: `
-  Implement task.md, try #{attempt}.
+  Implement task/README.md, try #{attempt}.
   Keep changes minimal.
   `
 
@@ -58,7 +58,7 @@ DISCUSS_PROMPT :: ``
     let [Segment::Text(before), Segment::Interp(attempt), Segment::Text(after)] = &task[..] else {
         panic!("{task:?}");
     };
-    assert_eq!(before, "Implement task.md, try ");
+    assert_eq!(before, "Implement task/README.md, try ");
     assert_eq!(&src[attempt.span.start..attempt.span.end], "#{attempt}");
     assert_eq!(after, ".\nKeep changes minimal.");
 

@@ -171,6 +171,17 @@ impl<E: std::fmt::Display> std::fmt::Display for ClaimFault<E> {
 
 impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for ClaimFault<E> {}
 
+/// Where one file of an attempt's scratch directory comes from. Either way the
+/// [`TASK_FILE`] entry is written under [`brief::framed`]; every other file byte for byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScratchFile {
+    /// The file's text, handed over inline.
+    Text(String),
+    /// A file the units half can read, copied in afresh for each attempt; a [`TASK_FILE`]
+    /// handed over this way is read as UTF-8 so it can be framed.
+    Copy(PathBuf),
+}
+
 /// The units half of a plugin trigger: everything [`UnitTrigger`] cannot know. It names
 /// its upstream only as data ([`VENDOR`](Self::VENDOR)); the spine never branches on it.
 pub trait UnitsHalf: Send + Sync {
@@ -266,10 +277,11 @@ pub trait UnitsHalf: Send + Sync {
         ActionHandle::noop()
     }
 
-    /// The files an attempt's scratch directory is minted with, as `(path, contents)`, each
+    /// The files an attempt's scratch directory is minted with, as `(path, source)`, each
     /// parent created first. The [`TASK_FILE`] entry is written under [`brief::framed`],
-    /// which names the item's source and marks its text as data; the rest verbatim.
-    fn scratch_layout(&self, unit: &Self::Unit) -> Vec<(PathBuf, String)>;
+    /// which names the item's source and marks its text as data; the rest verbatim, so the
+    /// files the brief links sit beside it in [`TASK_DIR`](crate::TASK_DIR).
+    fn scratch_layout(&self, unit: &Self::Unit) -> Vec<(PathBuf, ScratchFile)>;
 
     /// Opens a watch on one claimed unit for an attempt's run: a live view reporting what has
     /// been said on the unit since the last look, for the agent to read. The default yields
@@ -1055,17 +1067,27 @@ impl<U: UnitsHalf> UnitTrigger<U> {
         let write_layout = || -> std::io::Result<()> {
             std::fs::create_dir_all(&dir)?;
             let claim = self.units.unit_claim(unit);
-            for (rel, contents) in self.units.scratch_layout(unit) {
+            for (rel, file) in self.units.scratch_layout(unit) {
                 let path = dir.join(&rel);
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                let contents = if rel == Path::new(TASK_FILE) {
-                    brief::framed(U::VENDOR, U::RUN_KIND, &claim, &contents)
-                } else {
-                    contents
-                };
-                std::fs::write(path, contents)?;
+                let is_brief = rel == Path::new(TASK_FILE);
+                match file {
+                    ScratchFile::Copy(from) if !is_brief => {
+                        std::fs::copy(from, path)?;
+                    }
+                    ScratchFile::Copy(from) => {
+                        let text = std::fs::read_to_string(from)?;
+                        let framed = brief::framed(U::VENDOR, U::RUN_KIND, &claim, &text);
+                        std::fs::write(path, framed)?;
+                    }
+                    ScratchFile::Text(text) if is_brief => {
+                        let framed = brief::framed(U::VENDOR, U::RUN_KIND, &claim, &text);
+                        std::fs::write(path, framed)?;
+                    }
+                    ScratchFile::Text(text) => std::fs::write(path, text)?,
+                }
             }
             Ok(())
         };
@@ -1263,6 +1285,9 @@ mod tests {
         location: String,
         number: u64,
         brief: String,
+        /// Files handed over by path, written after the text entries; one at [`TASK_FILE`]
+        /// stands in for the inline brief.
+        copies: Vec<(PathBuf, PathBuf)>,
     }
 
     impl ScriptUnit {
@@ -1274,6 +1299,7 @@ mod tests {
                     "修复 #{number}: the retry storm 🚨\n\n\
                      The client retries forever once the token expires.\n\n    max_backoff = 30\n"
                 ),
+                copies: Vec::new(),
             }
         }
     }
@@ -1527,15 +1553,32 @@ mod tests {
             ])
         }
 
-        fn scratch_layout(&self, unit: &ScriptUnit) -> Vec<(PathBuf, String)> {
-            vec![
-                (PathBuf::from(TASK_FILE), unit.brief.clone()),
-                // A **nested** entry: the spine has to mint the sub-location itself.
+        fn scratch_layout(&self, unit: &ScriptUnit) -> Vec<(PathBuf, ScratchFile)> {
+            let brief_copied = unit
+                .copies
+                .iter()
+                .any(|(rel, _)| rel == Path::new(TASK_FILE));
+            let brief = (!brief_copied).then(|| {
                 (
-                    PathBuf::from(NESTED_DIR).join(NESTED_FILE),
-                    unit.number.to_string(),
-                ),
-            ]
+                    PathBuf::from(TASK_FILE),
+                    ScratchFile::Text(unit.brief.clone()),
+                )
+            });
+            brief
+                .into_iter()
+                .chain([
+                    // A **nested** entry: the spine has to mint the sub-location itself.
+                    (
+                        PathBuf::from(NESTED_DIR).join(NESTED_FILE),
+                        ScratchFile::Text(unit.number.to_string()),
+                    ),
+                ])
+                .chain(
+                    unit.copies
+                        .iter()
+                        .map(|(rel, from)| (rel.clone(), ScratchFile::Copy(from.clone()))),
+                )
+                .collect()
         }
 
         /// The mid-run watch, as a **real** [`CommentWatcher`] over the scripted comments:
@@ -2917,6 +2960,46 @@ mod tests {
     }
 
     #[test]
+    fn a_brief_handed_over_by_path_is_framed_and_the_files_beside_it_arrive_byte_for_byte() {
+        // The brief is the `task/` folder: a README copied in is framed like inline text,
+        // and a binary beside it, which is no UTF-8 at all, is copied untouched.
+        let src = TempDir::new().unwrap();
+        let readme = src.path().join("README.md");
+        let body = "修复 #7: see ![the mockup](mockup.bin) 🚨\n";
+        std::fs::write(&readme, body).unwrap();
+        let binary = src.path().join("mockup.bin");
+        let bytes: Vec<u8> = (0..=255u8).chain([0xc3, 0x28, 0x00, 0xff]).collect();
+        assert!(std::str::from_utf8(&bytes).is_err());
+        std::fs::write(&binary, &bytes).unwrap();
+        let h = Harness::new(Script::shared());
+        let trigger = h.trigger.with_naming_clock(Arc::new(FixedClock));
+        let mut unit = ScriptUnit::new("acme/widgets", 7);
+        unit.copies = vec![
+            (PathBuf::from(TASK_FILE), readme),
+            (Path::new(crate::TASK_DIR).join("mockup.bin"), binary),
+        ];
+
+        trigger.run_one_attempt(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
+
+        let dir = h.scratch_root.join("260708-094000-issue-7-1");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(TASK_FILE)).unwrap(),
+            brief::framed("scriptunits", "issue", "acme/widgets#7", body)
+        );
+        assert_eq!(
+            std::fs::read(dir.join(crate::TASK_DIR).join("mockup.bin")).unwrap(),
+            bytes
+        );
+        assert!(!h.capture.saw("could not prepare scratch"));
+    }
+
+    #[test]
     fn a_scratch_prep_failure_names_the_units_halfs_own_word() {
         // The one diagnostic that names the units half: it crosses as data (`VENDOR`), so a
         // failure in the spine still reads in the operator's vocabulary. Here the
@@ -3840,8 +3923,11 @@ mod tests {
             BTreeMap::new()
         }
 
-        fn scratch_layout(&self, unit: &RenewUnit) -> Vec<(PathBuf, String)> {
-            vec![(PathBuf::from(TASK_FILE), format!("issue {}", unit.number))]
+        fn scratch_layout(&self, unit: &RenewUnit) -> Vec<(PathBuf, ScratchFile)> {
+            vec![(
+                PathBuf::from(TASK_FILE),
+                ScratchFile::Text(format!("issue {}", unit.number)),
+            )]
         }
 
         fn finish(

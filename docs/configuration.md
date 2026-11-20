@@ -198,7 +198,7 @@ it a fallback, `critic(p) ?? ""`, or drop it with `_ =`. A call may pass `timeou
 
 <!-- validate: steps -->
 ```conf
-match coder("Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}.") {
+match coder("Implement task/README.md in $AFKD_SCRATCH_DIR; try #{run.id}.") {
   .ok(_) => { }
   .err(e) => fail("coder: #{e.message}")
 }
@@ -289,7 +289,7 @@ makes one as a value, with a call of the agent kind's package:
 ```conf
 plan_and_build :: proc(coder: claude.Agent, key: str) {
   chat := claude.session(coder) // a new conversation, for this run
-  match chat("read task.md and plan the change") {
+  match chat("read task/README.md and plan the change") {
     .ok(_) => { }
     .err(e) => fail(e.message)
   }
@@ -1427,7 +1427,7 @@ coder :: agent(claude) {
 }
 
 task :: proc(run: afkd.Run, card: trello.Card) {
-  match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
+  match coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
     .ok(_) => { }
     .err(e) => fail("coder: #{e.message}")
   }
@@ -1488,10 +1488,12 @@ attempts. Clock, watch and webhook triggers are never held back.
 
 **A tracker's text is untrusted input.** A compiled-in trigger carries no content — a clock
 ticks, a file changes, a doorbell rings. A tracker fetches an item somebody else wrote and
-writes it into the run's scratch directory as `task.md`, which an agent call normally hands
-the agent as its prompt, so anyone who can file or comment on an item afkd polls is writing into that
-prompt. afkd writes `task.md` under a header naming the item's source and marking everything
-below its `---` rule as data rather than instruction. **That is legibility, not a defence**:
+writes it into the run's scratch directory as the folder `task/`. Its `README.md` is the
+item's text, which an agent call normally hands the agent as its prompt, so anyone who can
+file or comment on an item afkd polls is writing into that prompt; the files it links, an
+attachment or an image, are written beside it byte for byte. afkd writes `task/README.md`
+under a header naming the item's source and marking everything below its `---` rule as data
+rather than instruction. **That is legibility, not a defence**:
 a model can still be talked around it, and afkd neither filters nor refuses hostile text.
 What bounds the blast radius is what you scope the run with — a sandbox for OS confinement,
 and the `allow` and `deny` the agent's job needs. afkd sets no floor of its own

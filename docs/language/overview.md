@@ -205,7 +205,7 @@ import "svc:manual"
 TRIES :: 3
 
 TASK :: `
-  Implement task.md, try #{TRIES}.
+  Implement task/README.md, try #{TRIES}.
   Keep the change small, and run the tests before you stop.
   `
 
@@ -1479,7 +1479,7 @@ develop :: service(manual) {
         .ok(_) => break
         .err(_) => { }
       }
-      _ = coder("The tests fail. Implement task.md, try #{attempt} of 3.")
+      _ = coder("The tests fail. Implement task/README.md, try #{attempt} of 3.")
     }
     match coder(`
       Write a commit message for the staged diff.
@@ -1643,7 +1643,7 @@ review :: proc(chat: claude.Session) {
 change :: service(manual) {
   on_run proc(run) {
     chat := claude.session(pairing)
-    match chat("Read task.md and plan the change.") {
+    match chat("Read task/README.md and plan the change.") {
       .ok(_) => { }
       .err(e) => fail(e.message)
     }
@@ -2320,7 +2320,7 @@ Full rules: [importing a plugin](reference.md#131-importing-a-plugin), [what a p
 
 ### Claims
 
-The plugin checks the tracker when the service starts and then once per `every`, which takes a jitter range. It claims one item, writes its text to `task.md` in the run's scratch directory and starts the run. The claim belongs to the plugin and is not configurable. `max_attempts` is how many attempts one item gets. The item's new comments are always read back into its run, every 25-35 s while it lasts, with no setting for it. The item's handle reads `card.id`, the plugin's own id for it, and `card.key`, the key afkd holds the claim under.
+The plugin checks the tracker when the service starts and then once per `every`, which takes a jitter range. It claims one item, writes its brief to the folder `task/` in the run's scratch directory and starts the run: the item's text in `task/README.md`, under a header marking it as data rather than instruction, and the files it links, an attachment or an image, beside it. The claim belongs to the plugin and is not configurable. `max_attempts` is how many attempts one item gets. The item's new comments are always read back into its run, every 25-35 s while it lasts, with no setting for it. The item's handle reads `card.id`, the plugin's own id for it, and `card.key`, the key afkd holds the claim under.
 
 ```afk
 import "afkd"
@@ -2335,7 +2335,7 @@ coder :: agent(claude) {
 
 work :: proc(run: afkd.Run, card: kanban.Card) {
   task := ""
-  match fs.read_file("#{run.scratch_dir}/task.md") {
+  match fs.read_file("#{run.scratch_dir}/task/README.md") {
     .ok(text) => task = text
     .err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
@@ -2363,7 +2363,7 @@ develop :: service(kanban) {
 }
 ```
 
-The text in `task.md` is written by whoever filed the card: treat it as untrusted input, and scope the run with a sandbox and the agent's tools.
+The text in `task/README.md` and the files beside it are written by whoever filed the card: treat it as untrusted input, and scope the run with a sandbox and the agent's tools.
 
 Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds).
 

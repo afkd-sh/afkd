@@ -1246,8 +1246,9 @@ never changes the outcome. `on_park` runs when a run ends parked, waiting for a 
 reply. `on_claim` runs before the run exists, so it is passed only the card, and a proc
 that takes an `afkd.Run` cannot be called from it.
 
-A tracker's item is untrusted input: afkd writes it into the run's scratch as `task.md`,
-under a header marking everything below its `---` rule as data, not instruction. That is
+A tracker's item is untrusted input: afkd writes it into the run's scratch as the folder
+`task/`, its `README.md` under a header marking everything below its `---` rule as data,
+not instruction, and the files it links beside it. That is
 legibility, not a defence — what bounds an agent handed that text is the sandbox around
 it and the permissions you give it. A poller claims nothing while the filesystem holding
 its runs tree has less than 2 GiB free.
@@ -1266,7 +1267,7 @@ coder :: agent(claude) {
 }
 
 task :: proc(run: afkd.Run, card: trello.Card) {
-  match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
+  match coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
     .ok(_) => { }
     .err(e) => fail("coder: #{e.message}")
   }
@@ -1685,7 +1686,7 @@ roadmap :: service(interval) {
 
 The service's identity is `selfdev.roadmap`: `afkd start selfdev.roadmap`, and its runs
 under `runs/selfdev.roadmap/`. A tracker trigger (§8) in place of the `interval` turns
-each claimed card into one run, with the card's text in `$AFKD_SCRATCH_DIR/task.md`. Note
+each claimed card into one run, with the card's text in `$AFKD_SCRATCH_DIR/task/README.md`. Note
 the two spellings: inside a **prompt** or a command, `$AFKD_SCRATCH_DIR` is fine — the
 agent reads it, or the shell expands it; in **code**, the scratch directory is
 `run.scratch_dir`, from the slot's `run` parameter.
