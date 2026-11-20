@@ -589,9 +589,11 @@ impl SocketHost {
     /// Broadcasts an applied reload's outcome and reconcile verdicts, and folds each into
     /// the seed registry under the same lock, so a late attach snapshots what the broadcast
     /// said: added services upsert (no blank husk), changed ones merge metadata only (never
-    /// live state), dropped ones are pruned, `orphan`/`stale` bits set or clears, and the
-    /// registry re-sorts to `order`. The outcome is always `Applied`: reaching here means the
-    /// config swapped.
+    /// live state), dropped ones are pruned, the `orphan` bit sets or clears, and the
+    /// registry re-sorts to `order`. `stale` is narrowed to the entries whose `stale` bit is
+    /// still lit: the restart the reload sent lights it when it waits for a run, and the
+    /// re-arm clears it, so a restart that already happened is not named. The outcome is
+    /// always `Applied`: reaching here means the config swapped.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per field of the reload result it broadcasts"
@@ -604,7 +606,7 @@ impl SocketHost {
         orphaned: Vec<String>,
         adopted: Vec<String>,
         dropped: &[String],
-        stale: Vec<String>,
+        mut stale: Vec<String>,
         order: &[String],
     ) {
         // From the live registry; the reload has already re-asserted declared capacities.
@@ -612,6 +614,10 @@ impl SocketHost {
         for svc in added.iter_mut().chain(changed.iter_mut()) {
             stamp_capacity(lanes.as_ref(), svc);
         }
+        let mut inner = lock(&self.shared);
+        // Read under the lock the broadcast goes out under, so a re-arm's own frame cannot
+        // land between the read and the verdict that would relight the marker.
+        stale.retain(|name| inner.services.iter().any(|s| &s.name == name && s.stale));
         let line = framed(&Frame::Meta(Meta::Reloaded {
             message,
             outcome: ReloadOutcome::Applied,
@@ -620,10 +626,9 @@ impl SocketHost {
             orphaned: orphaned.clone(),
             adopted: adopted.clone(),
             dropped: dropped.to_vec(),
-            stale: stale.clone(),
+            stale,
             order: order.to_vec(),
         }));
-        let mut inner = lock(&self.shared);
         // Overwrite a husk entry on a name match, else push.
         for svc in added {
             // The upsert replaces any husk's state wholesale, so re-stamp the dwell.
@@ -667,12 +672,6 @@ impl SocketHost {
         for name in adopted {
             if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
                 entry.orphan = false;
-            }
-        }
-        // Cleared not by a reconcile but by the re-arm (`service_armed`).
-        for name in stale {
-            if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
-                entry.stale = true;
             }
         }
         // The same stable sort the client's live fold runs.
@@ -1054,6 +1053,19 @@ impl Reporter for BroadcastReporter {
                 service: service.to_owned(),
             },
         );
+    }
+
+    fn restart_after_run(&self, service: &str) {
+        // Lit here, before the reload's verdict reads it, and cleared by the re-arm: the
+        // verdict's `stale` list names only the entries still marked.
+        if let Some(entry) = lock(&self.shared)
+            .services
+            .iter_mut()
+            .find(|s| s.name == service)
+        {
+            entry.stale = true;
+        }
+        self.inner.restart_after_run(service);
     }
 
     fn queue_waiting(&self, service: &str, queue: &str) {
@@ -3850,13 +3862,13 @@ mod tests {
     #[test]
     fn the_orphan_and_stale_bits_last_until_adoption_or_the_rearm() {
         // A removed-but-still-**running** service stays in the seed registry (nothing prunes
-        // it — that is the whole point of the orphan sigil), and a changed-but-running one
-        // stays on its old recipe (ADR-0028's cold reload). So both reconcile verdicts are
-        // folded into the entry's durable bits: a later attach draws the `!` and the 🕸️ from
-        // the snapshot alone, not from a live broadcast it never saw. Adoption clears the
-        // orphan bit; there is no "un-stale" verdict, so the stale bit clears on the re-arm,
-        // when the operator's `r` adopts the staged recipe.
-        let (host, _path, _rx, _dir) = started(&["victim", "web"]);
+        // it — that is the whole point of the orphan sigil), and a changed one whose run is in
+        // flight finishes that run on its old recipe. So both are folded into the entry's
+        // durable bits: a later attach draws the `!` and the 🕸️ from the snapshot alone, not
+        // from a live broadcast it never saw. Adoption clears the orphan bit. The stale bit is
+        // lit by the engine's `restart_after_run`, not by the verdict, whose `stale` list is
+        // narrowed to the entries still lit; the re-arm onto the new recipe clears it.
+        let (host, path, _rx, _dir) = started(&["victim", "web", "idle"]);
         let bits = |name: &str| {
             let inner = lock(&host.shared);
             let entry = inner
@@ -3866,19 +3878,35 @@ mod tests {
                 .unwrap_or_else(|| panic!("`{name}` stays in the seed registry"));
             (entry.orphan, entry.stale)
         };
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
 
+        // `web` waits for its run; `idle` restarted at once and is already re-armed.
+        observer.restart_after_run("web");
+        assert_eq!(bits("web"), (false, true), "the wait lights the stale bit");
         host.broadcast_reload_result(
-            "Config reloaded · 1 changed, 1 orphaned".to_owned(),
+            "Config reloaded · 2 changed, 1 orphaned · web restarts once its run finishes"
+                .to_owned(),
             Vec::new(),
             Vec::new(),
             vec!["victim".into()],
             Vec::new(),
             &[],
-            vec!["web".into()],
+            vec!["web".into(), "idle".into()],
             &[],
         );
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Reloaded { stale, .. }) => assert_eq!(
+                stale,
+                ["web"],
+                "the verdict names only the restart still waiting"
+            ),
+            other => panic!("expected the reload verdict, got {other:?}"),
+        }
         assert_eq!(bits("victim"), (true, false), "the orphan bit is durable");
         assert_eq!(bits("web"), (false, true), "the stale bit is durable");
+        assert_eq!(bits("idle"), (false, false), "the verdict lights nothing");
 
         host.broadcast_reload_result(
             "Config reloaded · 1 adopted".to_owned(),
@@ -3897,7 +3925,6 @@ mod tests {
         );
         assert_eq!(bits("web"), (false, true), "a reload does not un-stale");
 
-        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_armed("web");
         assert_eq!(
             bits("web"),

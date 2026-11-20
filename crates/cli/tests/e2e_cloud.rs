@@ -627,7 +627,8 @@ fn join_and_leave_switch_a_running_daemon_and_leave_its_files_as_they_were() {
         "a joined daemon started a run"
     );
 
-    // The leave reloads the files and arms what starts with the daemon.
+    // The leave reloads the files, the reload arms what starts with the daemon as it adds it
+    // back, and the leave reports that arm.
     let out = cloud(home.path(), &["leave"], server.base_url());
     let said = stdout(&out);
     assert_eq!(out.status.code(), Some(0), "{said}{}", stderr(&out));

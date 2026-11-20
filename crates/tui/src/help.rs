@@ -74,7 +74,10 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             // "Keys you press" and "glyphs you'll see" must not blur together.
             rows.push(Hint::bare(""));
             rows.push(Hint::note("🪦", "Orphan (removed from config)"));
-            rows.push(Hint::note("🕸️", "Stale (new config; restart to adopt)"));
+            rows.push(Hint::note(
+                "🕸️",
+                "Stale (restarts on its new config after this run)",
+            ));
             rows.push(Hint::mark_note(
                 Mark::Executing,
                 "Executing now (on_start/on_run/on_stop)",
@@ -187,7 +190,7 @@ mod tests {
     /// flat board drops the four group folds (the model holds them inert there) and flips the
     /// view row to name its destination; only the long log pane pages by half; both lane
     /// pairs read in parallel; key cells join tightly (`g/G`) while labels keep their spaced
-    /// ` / `; the 🕸️ note names the *operation* that adopts a staged recipe, never a key.
+    /// ` / `; the 🕸️ note says when the new recipe is taken up, never a key.
     /// Below the pressable keys the list carries one blank separator, then the four sigil
     /// notes — glyph explanations, aligned but never whitened. The two mark notes read the
     /// list's text marks, one legend for every colour depth.
@@ -195,7 +198,7 @@ mod tests {
     fn every_legend_reads_its_golden() {
         const SIGILS: &str = "
 🪦 Orphan (removed from config)
-🕸️ Stale (new config; restart to adopt)
+🕸️ Stale (restarts on its new config after this run)
 ◆ Executing now (on_start/on_run/on_stop)
 ◇ Failed runs or crashed (clears on restart)";
         let grouped = "\

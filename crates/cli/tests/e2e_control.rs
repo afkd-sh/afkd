@@ -977,9 +977,9 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
 }
 
 /// A stopped service that one reload drops and a later reload adds back with a changed step
-/// arms that step on its next `start`. The drop leaves the supervisor's parked entry behind,
-/// so the re-add has to replace its recipe: the old step's marker never comes back, and the
-/// new step's comes on every beat.
+/// arms that step as the reload adds it back, with no `start` from anyone. The drop leaves the
+/// supervisor's parked entry behind, so the re-add has to replace its recipe: the old step's
+/// marker never comes back, and the new step's comes on every beat.
 #[test]
 fn a_service_a_reload_drops_and_adds_back_runs_its_new_step() {
     let (dir, daemon) = daemon_with("", &format!("{DEVELOP}\n{}", ticker("tick.marker")));
@@ -1023,10 +1023,8 @@ fn a_service_a_reload_drops_and_adds_back_runs_its_new_step() {
         "the reload adds the service back; stdout=\n{out}"
     );
 
-    let (code, out, err) = control(dir.path(), &["start", "lunchbox.ticker"]);
-    assert_eq!(code, Some(0), "the start exits 0; stderr=\n{err}");
-    assert_eq!(out, "lunchbox.ticker: armed");
-    // Two beats of the new step, so the old one had a beat of its own to show up in.
+    // The reload armed it as it added it back: two beats of the new step, so the old one had
+    // a beat of its own to show up in.
     for beat in 1..=2 {
         assert!(
             wait_for(&new_step, BUDGET),

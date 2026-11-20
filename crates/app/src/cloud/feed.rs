@@ -929,6 +929,10 @@ impl Reporter for FeedReporter {
         self.inner.service_stopping(service);
     }
 
+    fn restart_after_run(&self, service: &str) {
+        self.inner.restart_after_run(service);
+    }
+
     fn run_started(&self, service: &str) {
         self.inner.run_started(service);
         self.feed.run_started(service);

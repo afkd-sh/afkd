@@ -109,6 +109,52 @@ added :: service(interval) {
 }
 "#;
 
+/// A service a saved change adds, which stays stopped: `autostart false`.
+const SPARE: &str = r#"
+spare :: service(interval) {
+  every     300ms
+  autostart false
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo 予備 >> spare-ticks"
+  }
+}
+"#;
+
+/// A configuration whose `idle` writes `@VERSION@` to `idle-log` on each run, and whose `busy`
+/// runs `@BUSY@`, either [`BUSY_HELD`] or [`BUSY_FREE`]. `@EXTRA@` is more of the file.
+const CLOUD_CHANGING: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — each service takes a saved change
+idle :: service(interval) {
+  every    200ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo @VERSION@ >> idle-log"
+  }
+}
+
+busy :: service(interval) {
+  every    200ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+@BUSY@  }
+}
+@EXTRA@"#;
+
+/// `busy`'s run before the saved change: it writes `started` to `busy-log`, waits for the file
+/// `gate`, then writes what `afkd.is_stopping()` read as it finished, on `v1`.
+const BUSY_HELD: &str = r#"    $ sh -c "echo started >> busy-log; while [ ! -f gate ]; do sleep 0.1; done"
+    $ sh -c "echo v1 stopping=#{afkd.is_stopping()} >> busy-log"
+"#;
+
+/// `busy`'s run after the saved change: it writes `v2` to `busy-log`.
+const BUSY_FREE: &str = r#"    $ sh -c "echo v2 >> busy-log"
+"#;
+
 /// Two services on the lane `pair`, two places wide, due together: each run writes its name to
 /// `started`, then waits for the file `gate`.
 const CLOUD_PAIR: &str = r#"import "afkd"; import "svc:interval"
@@ -223,6 +269,16 @@ fn fill(home: &Path, text: &str) -> String {
 /// The `long` configuration, its build ending with `end`, `extra` after it.
 fn long_configuration(home: &Path, end: &str, extra: &str) -> String {
     let daemon = CLOUD_LONG.replace("@END@", end).replace("@EXTRA@", extra);
+    frame(home, &[("develop", &[("daemon.afk", &daemon)])])
+}
+
+/// The `develop` configuration of [`CLOUD_CHANGING`], its `idle` writing `version`, its `busy`
+/// running `busy`, `extra` after them.
+fn changing_configuration(home: &Path, version: &str, busy: &str, extra: &str) -> String {
+    let daemon = CLOUD_CHANGING
+        .replace("@VERSION@", version)
+        .replace("@BUSY@", busy)
+        .replace("@EXTRA@", extra);
     frame(home, &[("develop", &[("daemon.afk", &daemon)])])
 }
 
@@ -362,8 +418,12 @@ fn files_holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
 /// The service rows `afkd status` prints, by name.
 fn status_names(home: &Path) -> Vec<String> {
     let out = run_subcommand_args(home, &["status"]);
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
+    names_in(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The names of the service rows in `said`, what `afkd status` printed.
+fn names_in(said: &str) -> Vec<String> {
+    said.lines()
         .skip(1)
         .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
         .collect()
@@ -399,12 +459,15 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
     });
     assert_eq!(lines(home.path(), "cloud-ticks")[0], "監視");
     assert_eq!(lines(home.path(), "cloud-jobs")[0], "ジョブ");
-    let mut names = status_names(home.path());
+    let out = run_subcommand_args(home.path(), &["status"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut names = names_in(&said);
     names.sort();
     assert_eq!(
         names,
         ["develop/cloud_ticker", "develop/jobs.writer"],
-        "{names:?}"
+        "afkd status said:\n{said}\nlog:\n{}",
+        log(home.path())
     );
     // Its runs are kept under the configuration's own root, and listed under its name.
     let ticker_runs = state_dir(home.path()).join("runs/develop/cloud_ticker");
@@ -462,12 +525,8 @@ fn a_change_saved_in_the_configuration_reloads_it_and_a_running_build_keeps_goin
     eventually("the added service runs", || {
         !lines(home.path(), "added-ticks").is_empty()
     });
-    assert!(
-        log(home.path())
-            .contains("Service `develop/long` config changed; staged (restart to adopt)"),
-        "{}",
-        log(home.path())
-    );
+    let waits = "Service `develop/long` config changed; restarts on it once its run finishes";
+    assert!(log(home.path()).contains(waits), "{}", log(home.path()));
     // The running build was kept: it ends as it began, on the recipe it started with.
     assert_eq!(lines(home.path(), "long-log"), ["started"]);
     fs::write(home.path().join("gate"), "").expect("open the gate");
@@ -478,6 +537,70 @@ fn a_change_saved_in_the_configuration_reloads_it_and_a_running_build_keeps_goin
     eventually("the saved config runs", || {
         lines(home.path(), "long-log").contains(&"finished-v2".to_owned())
     });
+    drain(daemon);
+}
+
+/// A saved change reaches each service of a joined machine as soon as its run in flight ends:
+/// `idle`, between runs, runs its next run on the new recipe, and `busy`, its run held at a
+/// gate, finishes that run on the old recipe, its stop token untouched, and runs its next on
+/// the new one. Of the two services the change adds, `added` starts with it and `spare`,
+/// `autostart false`, stays stopped.
+#[test]
+fn a_saved_change_restarts_each_changed_service_once_its_run_ends_and_starts_what_it_adds() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    server.set(&changing_configuration(home.path(), "v1", BUSY_HELD, ""));
+    let daemon = start_daemon(home.path());
+    eventually_logged(home.path(), "the busy run holds and idle runs", || {
+        lines(home.path(), "busy-log") == ["started"]
+            && lines(home.path(), "idle-log").last().map(String::as_str) == Some("v1")
+    });
+
+    let saved = changing_configuration(home.path(), "v2", BUSY_FREE, &format!("{ADDED}{SPARE}"));
+    server.set(&saved);
+    eventually_logged(home.path(), "idle runs on the saved config", || {
+        lines(home.path(), "idle-log").last().map(String::as_str) == Some("v2")
+    });
+    eventually_logged(home.path(), "the added service runs", || {
+        !lines(home.path(), "added-ticks").is_empty()
+    });
+    let waits = "Service `develop/busy` config changed; restarts on it once its run finishes";
+    assert!(log(home.path()).contains(waits), "{}", log(home.path()));
+    assert_eq!(
+        lines(home.path(), "busy-log"),
+        ["started"],
+        "the held run was cut"
+    );
+
+    // Released, the held run ends on its old recipe, unstopped, and the next is on the new one.
+    fs::write(home.path().join("gate"), "").expect("open the gate");
+    eventually_logged(home.path(), "busy runs on the saved config", || {
+        lines(home.path(), "busy-log").last().map(String::as_str) == Some("v2")
+    });
+    let busy = lines(home.path(), "busy-log");
+    assert_eq!(busy[..2], ["started", "v1 stopping=false"], "{busy:?}");
+    assert!(busy[2..].iter().all(|line| line == "v2"), "{busy:?}");
+
+    // The add with `autostart false` never ran, and reads stopped: `idle` runs five more times
+    // meanwhile, a service of the same cadence the reload did start.
+    let seen = lines(home.path(), "idle-log").len();
+    eventually_logged(home.path(), "idle runs five more times", || {
+        lines(home.path(), "idle-log").len() >= seen + 5
+    });
+    assert_eq!(
+        lines(home.path(), "spare-ticks"),
+        Vec::<String>::new(),
+        "an `autostart false` add ran"
+    );
+    let out = run_subcommand_args(home.path(), &["status"]);
+    let status = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        status.lines().any(|line| {
+            let mut words = line.split_whitespace();
+            words.next() == Some("develop/spare") && words.next() == Some("stopped")
+        }),
+        "{status}"
+    );
     drain(daemon);
 }
 

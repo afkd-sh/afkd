@@ -1,8 +1,9 @@
 //! The headless run loop, the only supervised-run backend: build the supervisor through
 //! [`build_first`], run it on a background thread, and block the main
 //! thread on a wake loop until it drains. SIGINT and SIGTERM drain gracefully (a second
-//! forces); SIGHUP reloads the config, staging a changed running service as stale for the
-//! operator's `r` rather than bouncing its work. `afkd_quit` drains and exits 0, and the
+//! forces); SIGHUP reloads the config, restarting a changed running service on its new
+//! recipe once its run in flight ends rather than cutting that run short. `afkd_quit` drains
+//! and exits 0, and the
 //! process manager relaunches into the new binary.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -764,9 +765,11 @@ fn sample_host_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
 /// against the retained chokepoint, reconciles against the running set, and applies. A build
 /// fault or refusal keeps the last good config, touches nothing running and returns why; a
 /// configuration that does not run as sent is its own fault, in what is returned. On a change,
-/// added services insert parked, a changed running service keeps its old recipe until
-/// restarted, a changed stopped one arms from the new recipe, and the config of record swaps;
-/// what changed is returned, for a machine to arm and stop what no operator will.
+/// a changed running service restarts on its new recipe as soon as no run is in flight (at
+/// once when idle, else once its run ends, never cut short), a changed stopped one stays
+/// stopped on the new recipe, and the config of record swaps. Added services insert parked,
+/// and once the verdict is broadcast the ones that start with the daemon start, as boot
+/// starts them. What changed is returned, for a machine to stop what no operator will.
 #[expect(
     clippy::too_many_arguments,
     reason = "one collaborator per concern: a wiring seam, not a data clump worth a struct"
@@ -966,7 +969,7 @@ fn headless_reload(
                 // `Applied`: the daemon demonstrably runs what is on disk.
                 narrate(
                     ReloadOutcome::Applied,
-                    reload_summary(0, 0, 0, 0, 0, lanes, false),
+                    reload_summary(0, 0, 0, 0, 0, &[], lanes, false),
                 );
                 return Ok(applied);
             }
@@ -1009,43 +1012,70 @@ fn headless_reload(
                 ));
             }
 
-            // Added: inserted parked, never started. `autostart` is boot's to read; arming
-            // here made a rename, which reconcile sees as a remove plus an add, run the
-            // service twice: the orphan beside a fresh instance.
-            for name in &result.added {
-                if let Some(recipe) = recipes.get(name) {
+            // The added services' wire seeds, each at the state boot seeds it: `starting` for
+            // one that starts with the daemon, parked otherwise. Built *before* `*new` moves
+            // into the config-of-record.
+            let added_registry = sandbox_registry(&new.sandboxes);
+            let added = added_service_states(&new, &result.added, &added_registry, &providers);
+
+            // Added: inserted parked, and seeded in the status snapshot at the same state as
+            // the wire, since a parked `Insert` emits no event to seed it. The ones that start
+            // with the daemon are started only after the verdict below is broadcast, as boot
+            // arms only after its seed: the `Start`'s own events then always land after the
+            // `starting` upsert, never under it.
+            for seed in &added {
+                if let Some(recipe) = recipes.get(&seed.name) {
                     control.send(ServiceControl::Insert(Box::new(recipe.clone())));
-                    // Seeded parked, since a parked `Insert` emits no event to seed it.
-                    reporter.seed_status(name);
-                    log_detail(&format!("added service `{name}` (parked; start to arm)"));
+                    reporter.seed_status_at(&seed.name, &seed.state);
                 }
             }
 
-            // Changed running services: a cold reload never bounces a running instance.
-            // Stage the new recipe and mark it stale; the operator's `r` adopts it.
-            for name in &result.stale {
-                if let Some(recipe) = recipes.get(name) {
-                    control.send(ServiceControl::Restage {
-                        name: name.clone(),
-                        recipe: Box::new(recipe.clone()),
+            // Changed running services restart on their new recipe as soon as no run is in
+            // flight: at once when idle, else once the run ends, which is never cut short.
+            // Each answers once its restart is under way, so the wording below can say which
+            // ones wait; bounded, so a wedged supervisor cannot hang the reload.
+            let stop = StopToken::new();
+            let adopting: Vec<(&String, AckWaiter)> = result
+                .stale
+                .iter()
+                .filter_map(|name| {
+                    let recipe = recipes.get(name)?;
+                    let (ack, waiter) = AckWaiter::pair(&stop);
+                    control.send_request(ControlRequest {
+                        command: ServiceControl::Adopt {
+                            name: name.clone(),
+                            recipe: Box::new(recipe.clone()),
+                        },
+                        ack: Some(ack),
+                        scope: ControlScope::One,
                     });
-                    // A force-abandoned service refuses every re-arm until its leaked thread
-                    // finishes, so say what adopts the staged recipe instead.
-                    log_detail(&if reporter.is_poisoned(name) {
-                        format!(
-                            "Service `{name}` config changed; staged, but the service is \
-                             force-abandoned — it adopts the new config once its thread finishes"
-                        )
-                    } else {
-                        format!("Service `{name}` config changed; staged (restart to adopt)")
-                    });
-                }
+                    Some((name, waiter))
+                })
+                .collect();
+            let deadline = Instant::now() + ADOPT_WAIT;
+            let mut waiting = Vec::new();
+            for (name, waiter) in adopting {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let _ = waiter.wait(&SystemClock, &stop, Some(left));
+                // A force-abandoned service refuses every re-arm until its leaked thread
+                // finishes, so say what adopts the staged recipe instead.
+                log_detail(&if reporter.is_poisoned(name) {
+                    format!(
+                        "Service `{name}` config changed; staged, but the service is \
+                         force-abandoned — it adopts the new config once its thread finishes"
+                    )
+                } else if reporter.waits_for_run(name) {
+                    waiting.push(name.clone());
+                    format!("Service `{name}` config changed; restarts on it once its run finishes")
+                } else {
+                    format!("Service `{name}` config changed; restarted on it")
+                });
             }
 
             // A returning definition adopts its running orphan: staging it, even unchanged,
             // lifts the supervisor's orphan mark, so `r` restarts it again. An adopted service
             // that changed without going stale (an autostart-only flip) is restaged here too,
-            // which only stages the recipe its next `r` adopts.
+            // which only stages the recipe its next restart adopts.
             for name in result
                 .adopted
                 .iter()
@@ -1059,9 +1089,10 @@ fn headless_reload(
                 }
             }
 
-            // Changed non-running services: staging is adoption, and the next `Start` arms
-            // the new spec. Keyed on run state, not `changed - stale`: an autostart-only flip
-            // on a running service is changed but never stale. Nothing here starts.
+            // Changed non-running services stay stopped: staging is adoption, and the next
+            // `Start` arms the new spec. Keyed on run state, not `changed - stale`: an
+            // autostart-only flip on a running service is changed but never stale. Nothing here
+            // starts.
             for name in &result.changed {
                 if running.contains(name) {
                     continue;
@@ -1107,9 +1138,12 @@ fn headless_reload(
                 log_detail(&format!("service `{name}` removed from config"));
             }
 
-            // Built *before* `*new` moves into the config-of-record.
-            let added_registry = sandbox_registry(&new.sandboxes);
-            let added = added_service_states(&new, &result.added, &added_registry, &providers);
+            // Those that start with the daemon, by the seed each was given above.
+            let starting: Vec<String> = added
+                .iter()
+                .filter(|seed| seed.state != PARKED_STATE && recipes.contains_key(&seed.name))
+                .map(|seed| seed.name.clone())
+                .collect();
             let orphaned = result.orphaned.clone();
             let adopted = result.adopted.clone();
             let dropped = result.dropped.clone();
@@ -1129,6 +1163,7 @@ fn headless_reload(
                 result.dropped.len(),
                 result.orphaned.len(),
                 result.adopted.len(),
+                &waiting,
                 lanes,
                 true,
             );
@@ -1161,10 +1196,30 @@ fn headless_reload(
                     &order,
                 );
             }
+            // Only now, after the verdict that seeds each one `starting`, does an added
+            // service that starts with the daemon start. A rename starts its new name beside
+            // the orphan of the old one, accepted as ADR-0028 records.
+            for name in &result.added {
+                if starting.contains(name) {
+                    control.send(ServiceControl::Start {
+                        name: name.clone(),
+                        recipe: None,
+                    });
+                    log_detail(&format!("added service `{name}` (started)"));
+                } else if recipes.contains_key(name) {
+                    log_detail(&format!(
+                        "added service `{name}` (stopped; autostart false)"
+                    ));
+                }
+            }
             Ok(applied)
         }
     }
 }
+
+/// How long a reload waits for the supervisor to take up the restarts it sent, so its log
+/// line can say which ones wait for a run. The supervisor answers at its next dispatch.
+const ADOPT_WAIT: Duration = Duration::from_secs(5);
 
 /// The connector a joined daemon opens its link with, trusting the webpki roots; `None`,
 /// said in the daemon log, when its TLS cannot be set up.
@@ -1486,15 +1541,21 @@ const BIND_RESTART_NOTICE: &str = "`bind` endpoint changed; the daemon keeps the
 
 /// The one-line reload verdict for the daemon log and the footer: the nonzero verdicts in a
 /// fixed order, in the status line's grammar. `changed` counts definition and card drifts;
-/// `stale` is a subset, so not named; `removed` is `dropped`. `lanes` follows as its own
-/// clause. All zero reads `no changes` on the fast path but `no service changes` when the
-/// config of record did swap, which would otherwise deny a live top-level edit.
+/// `stale` is a subset, so not counted; `removed` is `dropped`. `waiting`, the changed
+/// services whose restart waits for their run in flight, follows by name as its own clause,
+/// and `lanes` after it. All zero reads `no changes` on the fast path but `no service changes`
+/// when the config of record did swap, which would otherwise deny a live top-level edit.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one count per clause of the verdict it spells"
+)]
 fn reload_summary(
     added: usize,
     changed: usize,
     removed: usize,
     orphaned: usize,
     adopted: usize,
+    waiting: &[String],
     lanes: usize,
     applied: bool,
 ) -> String {
@@ -1509,23 +1570,36 @@ fn reload_summary(
     .filter(|(n, _)| *n > 0)
     .map(|(n, word)| format!("{n} {word}"))
     .collect();
-    let lanes = match lanes {
-        0 => None,
-        1 => Some("1 queue restored to declared capacity".to_owned()),
-        n => Some(format!("{n} queues restored to declared capacity")),
-    };
-    match (parts.is_empty(), lanes) {
-        (false, Some(lanes)) => format!("Config reloaded · {} · {lanes}", parts.join(", ")),
-        (false, None) => format!("Config reloaded · {}", parts.join(", ")),
-        (true, Some(lanes)) => format!("Config reloaded · {lanes}"),
-        (true, None) if applied => "Config reloaded · no service changes".to_owned(),
-        (true, None) => "Config reloaded · no changes".to_owned(),
+    let mut clauses = Vec::new();
+    if !parts.is_empty() {
+        clauses.push(parts.join(", "));
+    }
+    match waiting {
+        [] => {}
+        [one] => clauses.push(format!("{one} restarts once its run finishes")),
+        many => clauses.push(format!(
+            "{} restart once their runs finish",
+            many.join(", ")
+        )),
+    }
+    match lanes {
+        0 => {}
+        1 => clauses.push("1 queue restored to declared capacity".to_owned()),
+        n => clauses.push(format!("{n} queues restored to declared capacity")),
+    }
+    if !clauses.is_empty() {
+        format!("Config reloaded · {}", clauses.join(" · "))
+    } else if applied {
+        "Config reloaded · no service changes".to_owned()
+    } else {
+        "Config reloaded · no changes".to_owned()
     }
 }
 
 /// The wire seeds for a reload's added services, through the same [`service_state`] as the
-/// attach snapshot, so they cross with full metadata. `state` is always [`PARKED_STATE`]: a
-/// hot reload never arms, and `starting` would sit forever for a later attaching client.
+/// attach snapshot, so they cross with full metadata and the state boot seeds: `starting` for
+/// one the reload starts once this seed is broadcast, whose own events then settle it, and
+/// [`PARKED_STATE`] for one with `autostart false`.
 fn added_service_states(
     new: &Config,
     added: &[String],
@@ -1535,10 +1609,7 @@ fn added_service_states(
     added
         .iter()
         .filter_map(|name| new.services.iter().find(|s| &s.name == name))
-        .map(|svc| ServiceState {
-            state: PARKED_STATE.to_owned(),
-            ..service_state(new, svc, registry, providers)
-        })
+        .map(|svc| service_state(new, svc, registry, providers))
         .collect()
 }
 
@@ -1809,6 +1880,9 @@ pub(crate) struct HeadlessReporter {
     /// `running` (a removed one is orphaned, not dropped) but cannot adopt a staged recipe.
     /// Cleared when the thread finally joins.
     poisoned: Mutex<HashSet<String>>,
+    /// The services a reload changed mid-run, restarting on the new recipe once the run ends.
+    /// Cleared by the re-arm, a park or a crash.
+    waiting: Mutex<HashSet<String>>,
     /// The inbox an `afkd_quit` raises.
     inbox: Arc<InterruptInbox>,
     /// The listener an `afkd_reload` feeds, the channel a SIGHUP uses.
@@ -1836,6 +1910,7 @@ impl HeadlessReporter {
         Self {
             running: Mutex::new(HashSet::new()),
             poisoned: Mutex::new(HashSet::new()),
+            waiting: Mutex::new(HashSet::new()),
             inbox,
             listener,
             status: OnceLock::new(),
@@ -1887,6 +1962,12 @@ impl HeadlessReporter {
         lock(&self.poisoned).contains(name)
     }
 
+    /// Whether a reload's restart of `name` waits for its run in flight, for the reload
+    /// wording.
+    fn waits_for_run(&self, name: &str) -> bool {
+        lock(&self.waiting).contains(name)
+    }
+
     /// Stamps a clean exit into the status snapshot.
     fn mark_exited(&self, reason: &str) {
         if let Some(status) = self.status.get() {
@@ -1894,10 +1975,16 @@ impl HeadlessReporter {
         }
     }
 
-    /// Seeds a service parked into the status snapshot: a reload add, or a pool mint.
+    /// Seeds a service parked into the status snapshot: a pool mint.
     pub(crate) fn seed_status(&self, name: &str) {
+        self.seed_status_at(name, PARKED_STATE);
+    }
+
+    /// Seeds a service into the status snapshot at `state`: a reload add, `starting` for
+    /// one the reload starts and parked otherwise.
+    pub(crate) fn seed_status_at(&self, name: &str, state: &str) {
         if let Some(status) = self.status.get() {
-            status.seed_service(name);
+            status.seed_service(name, state);
         }
     }
 
@@ -1912,6 +1999,7 @@ impl HeadlessReporter {
 impl Reporter for HeadlessReporter {
     fn service_armed(&self, service: &str) {
         lock(&self.running).insert(service.to_owned());
+        lock(&self.waiting).remove(service);
         self.daemon.service(service, "armed", None);
         if let Some(status) = self.status.get() {
             status.armed(service);
@@ -1924,6 +2012,7 @@ impl Reporter for HeadlessReporter {
             // The one place the poison lifts: this edge comes only once the abandoned
             // thread joins.
             lock(&self.poisoned).remove(service);
+            lock(&self.waiting).remove(service);
             self.daemon.service(service, "stopped", None);
         } else {
             lock(&self.running).insert(service.to_owned());
@@ -1936,6 +2025,13 @@ impl Reporter for HeadlessReporter {
     fn service_stopping(&self, service: &str) {
         if let Some(status) = self.status.get() {
             status.stopping(service);
+        }
+    }
+
+    fn restart_after_run(&self, service: &str) {
+        lock(&self.waiting).insert(service.to_owned());
+        if let Some(status) = self.status.get() {
+            status.restart_after_run(service);
         }
     }
 
@@ -2019,6 +2115,7 @@ impl Reporter for HeadlessReporter {
 
     fn service_crashed(&self, service: &str, reason: &str) {
         lock(&self.running).remove(service);
+        lock(&self.waiting).remove(service);
         self.daemon.service(service, "crashed", Some(reason));
         if let Some(status) = self.status.get() {
             status.crashed(service, reason);
@@ -2974,11 +3071,12 @@ mod tests {
     #[test]
     fn reload_summary_speaks_the_status_line_grammar() {
         // The verdicts in fixed order, each zero dropped wherever it sits. A metadata-only
-        // edit names `changed`, never "0 changes"; a hot reload inserts but never arms, so
-        // an add is the bare count like every other verdict. The two all-zero routes say
-        // different things: the fast path swapped nothing ("no changes"), while the applied
-        // arm swapped the config-of-record for an edit no service reaches, such as a `bind`
-        // endpoint, so "no changes" would deny a live edit. A lane put back to its declared
+        // edit names `changed`, never "0 changes"; an add is the bare count like every other
+        // verdict. The two all-zero routes say different things: the fast path swapped
+        // nothing ("no changes"), while the applied arm swapped the config-of-record for an
+        // edit no service reaches, such as a `bind` endpoint, so "no changes" would deny a
+        // live edit. A changed service whose restart waits for its run is named in a clause
+        // of its own, singular or plural, before the lanes. A lane put back to its declared
         // capacity is not a service verdict: it trails as its own clause, and stands alone
         // when no service moved, on either arm.
         let rows: &[([usize; 6], bool, &str)] = &[
@@ -3022,9 +3120,36 @@ mod tests {
         ];
         for &([added, changed, removed, orphaned, adopted, lanes], applied, want) in rows {
             assert_eq!(
-                reload_summary(added, changed, removed, orphaned, adopted, lanes, applied),
+                reload_summary(
+                    added,
+                    changed,
+                    removed,
+                    orphaned,
+                    adopted,
+                    &[],
+                    lanes,
+                    applied
+                ),
                 want
             );
+        }
+        let one = ["lunchbox.develop".to_owned()];
+        let two = ["lunchbox.develop".to_owned(), "媒体.build".to_owned()];
+        for (waiting, lanes, want) in [
+            (
+                &one[..],
+                0,
+                "Config reloaded · 1 added, 2 changed · lunchbox.develop restarts once its run \
+                 finishes",
+            ),
+            (
+                &two[..],
+                1,
+                "Config reloaded · 1 added, 2 changed · lunchbox.develop, 媒体.build restart \
+                 once their runs finish · 1 queue restored to declared capacity",
+            ),
+        ] {
+            assert_eq!(reload_summary(1, 2, 0, 0, 0, waiting, lanes, true), want);
         }
 
         // The daemon mints this line and `afkd top` passes it through verbatim, so it is held
@@ -3041,10 +3166,11 @@ mod tests {
             [3, 12, 1, 2, 1],
         ];
         for [added, changed, removed, orphaned, adopted] in mixes {
-            for lanes in [0, 1, 2] {
+            for (lanes, waiting) in [0, 1, 2].into_iter().zip([&[][..], &one[..], &two[..]]) {
                 for applied in [false, true] {
-                    let line =
-                        reload_summary(added, changed, removed, orphaned, adopted, lanes, applied);
+                    let line = reload_summary(
+                        added, changed, removed, orphaned, adopted, waiting, lanes, applied,
+                    );
                     assert!(line.starts_with("Config reloaded · "), "{line:?}");
                     assert!(!line.contains('('), "no parenthetical: {line:?}");
                     assert!(!line.contains(" - "), "`·` is the one separator: {line:?}");
@@ -3330,14 +3456,16 @@ mod tests {
         }
         prep(&reporter);
         let (control, control_rx) = control_channel();
+        let control_rx = answering(control_rx, |_| {});
         let mut cor = ConfigOfRecord {
             config: load_discovered(old),
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
-        let label = |req: ControlRequest| match req.command {
+        let label = |command: ServiceControl| match command {
             ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
             ServiceControl::Restage { name, .. } => format!("Restage:{name}"),
+            ServiceControl::Adopt { name, .. } => format!("Adopt:{name}"),
             ServiceControl::Orphan(name) => format!("Orphan:{name}"),
             ServiceControl::Start { name, .. } => format!("Start:{name}"),
             ServiceControl::Stop(name) => format!("Stop:{name}"),
@@ -3364,9 +3492,44 @@ mod tests {
                 &test_autoscale(&reporter, &control, &daemon),
                 None,
             );
-            commands.push(control_rx.try_iter().map(label).collect());
+            commands.push(through_barrier(&control, &control_rx).map(label).collect());
         }
         (commands, daemon_log_lines(home))
+    }
+
+    /// The name of the command [`through_barrier`] marks the end of a reload's commands with.
+    const BARRIER: &str = "\u{0}barrier";
+
+    /// Answers `rx` on a thread as the supervisor would: `act` sees each command first, then
+    /// each `Adopt` is acked `Completed`, its restart under way, and every command goes on to
+    /// the receiver returned, in the order sent. The thread ends when every sender drops.
+    fn answering(
+        rx: mpsc::Receiver<ControlRequest>,
+        mut act: impl FnMut(&ServiceControl) + Send + 'static,
+    ) -> mpsc::Receiver<ServiceControl> {
+        let (tx, answered) = mpsc::channel();
+        thread::spawn(move || {
+            for request in rx {
+                act(&request.command);
+                if let (ServiceControl::Adopt { .. }, Some(ack)) = (&request.command, request.ack) {
+                    ack.resolve(LifecycleOutcome::Completed);
+                }
+                let _ = tx.send(request.command);
+            }
+        });
+        answered
+    }
+
+    /// The commands [`answering`] passed on since the last call, up to a barrier sent now, so
+    /// none still on its way is missed.
+    fn through_barrier<'a>(
+        control: &ControlSender,
+        answered: &'a mpsc::Receiver<ServiceControl>,
+    ) -> impl Iterator<Item = ServiceControl> + 'a {
+        control.send(ServiceControl::Remove(BARRIER.to_owned()));
+        answered.iter().take_while(
+            |command| !matches!(command, ServiceControl::Remove(name) if name == BARRIER),
+        )
     }
 
     /// Reloads `src` onto `cor` through the real `headless_reload`, over a `queues` registry
@@ -3813,6 +3976,17 @@ mod tests {
     /// A raw client on the host socket at `sock`, handshaken and read past its welcome and
     /// seed, with a read timeout so a missing frame fails the test rather than hanging it.
     fn attached_client(sock: &Path) -> io::BufReader<std::os::unix::net::UnixStream> {
+        attached_with_snapshot(sock).0
+    }
+
+    /// [`attached_client`] with the seed it read, the services a client attaching now
+    /// snapshots.
+    fn attached_with_snapshot(
+        sock: &Path,
+    ) -> (
+        io::BufReader<std::os::unix::net::UnixStream>,
+        Vec<ServiceState>,
+    ) {
         use std::io::Write;
         let stream = std::os::unix::net::UnixStream::connect(sock).expect("connect");
         stream
@@ -3826,8 +4000,14 @@ mod tests {
         (&stream).write_all(hello.as_bytes()).expect("hello");
         let mut client = io::BufReader::new(stream);
         let _welcome = next_line(&mut client);
-        let _snapshot = next_line(&mut client);
-        client
+        let snapshot = next_line(&mut client);
+        match afkd_wire::proto::from_line(&snapshot) {
+            Ok(afkd_wire::proto::Frame::Meta(afkd_wire::proto::Meta::Snapshot {
+                services,
+                ..
+            })) => (client, services),
+            other => panic!("expected the attach snapshot, got {other:?}"),
+        }
     }
 
     /// The next frame line `client` reads, without its newline.
@@ -3961,7 +4141,7 @@ mod tests {
             "nothing was broadcast between the two verdicts: {verdict}"
         );
         assert!(
-            verdict.contains(&reload_summary(0, 0, 0, 0, 0, 0, false)),
+            verdict.contains(&reload_summary(0, 0, 0, 0, 0, &[], 0, false)),
             "with nothing moved, the verdict is the all-zero no-op wording: {verdict}"
         );
         let after = daemon_log_lines(home.path());
@@ -4033,6 +4213,113 @@ mod tests {
             lines.iter().any(|l| l.contains(&audited)),
             "the transcript must name the service, the lane and the capacity: {lines:?}"
         );
+        drop(host);
+    }
+
+    #[test]
+    fn an_added_service_the_reload_arms_reads_armed_after_the_reload() {
+        // The order the add's `Start` keeps: the verdict the reload broadcasts upserts the
+        // added service `starting`, and only then does its `Start` go, whose own events settle
+        // it. Sent before the verdict, beside a changed running service whose restart the
+        // reload waits on, the arm would land first and the `starting` upsert overwrite it, for
+        // every later attach to read. Over a real `SocketHost` and the chain a daemon builds,
+        // `BroadcastReporter { HeadlessReporter }`, with the control channel answered as the
+        // supervisor would: the restart under way, and an arm for each `Start`.
+        let new: Tree = vec![
+            (
+                "daemon.afk",
+                "\n\nimport \"infra\"\nimport \"lun\"\n".to_owned(),
+            ),
+            drift_fixture(false, NEW_INIT).remove(1),
+            added_fixture(true).remove(1),
+        ];
+        let (dir, path) = write_tree(&new);
+        let daemon = Arc::new(DaemonLog::disabled());
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+            Arc::new(NoDialer),
+        ));
+        let (control, control_rx) = control_channel();
+        let old = load_discovered(&drift_fixture(false, OLD_INIT));
+        let registry = sandbox_registry(&old.sandboxes);
+        let seed: Vec<ServiceState> = old
+            .services
+            .iter()
+            .map(|svc| service_state(&old, svc, &registry, &ProviderRegistry::builtin()))
+            .collect();
+        let sock = dir.path().join("sock");
+        let host = SocketHost::start(
+            &sock,
+            &control,
+            &crate::host::Triggers::inert(),
+            &seed,
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .expect("the host binds");
+        let observer = host.reporter(
+            Arc::clone(&reporter) as Arc<dyn Reporter>,
+            Arc::new(crate::reconcile::OrphanStash::default()),
+        );
+        for name in ["infra.keeper", "infra.mongo"] {
+            observer.service_paused(name, false);
+            observer.service_armed(name);
+        }
+        let arming = Arc::clone(&observer);
+        let answered = answering(control_rx, move |command| {
+            if let ServiceControl::Start { name, .. } = command {
+                arming.service_paused(name, false);
+                arming.service_armed(name);
+            }
+        });
+        let mut cor = ConfigOfRecord {
+            config: old,
+            ..ConfigOfRecord::default()
+        };
+        let applied = headless_reload(
+            ConfigSource::Files(&path),
+            &PluginsRoot::default(),
+            None,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
+            &control,
+            &reporter,
+            &observer,
+            &mut cor,
+            LogFormat::Console,
+            Some(&host),
+            &daemon,
+            &test_autoscale(&reporter, &control, &daemon),
+            None,
+        )
+        .expect("the reload applies");
+        assert_eq!(applied.added, ["lun.refine"]);
+        assert_eq!(applied.stale, ["infra.mongo"]);
+        let commands: Vec<ServiceControl> = through_barrier(&control, &answered).collect();
+        let last = commands.last();
+        assert!(
+            matches!(last, Some(ServiceControl::Start { name, .. }) if name == "lun.refine"),
+            "the add's `Start` goes last: {commands:?}"
+        );
+
+        let (_client, services) = attached_with_snapshot(&sock);
+        let state_of = |name: &str| {
+            services.iter().find(|s| s.name == name).map_or_else(
+                || panic!("`{name}` is on the snapshot: {services:?}"),
+                |s| s.state.clone(),
+            )
+        };
+        assert_eq!(
+            state_of("lun.refine"),
+            "armed",
+            "a late attach reads the added service as armed, not stuck `starting`"
+        );
+        assert_eq!(state_of("infra.mongo"), "armed");
         drop(host);
     }
 
@@ -4136,7 +4423,9 @@ mod tests {
             Arc::clone(&daemon),
             Arc::new(NoDialer),
         ));
-        let (control, _control_rx) = control_channel();
+        let (control, control_rx) = control_channel();
+        // Answered, so the restart of the changed base the reload waits on is taken up.
+        let _answered = answering(control_rx, |_| {});
         let old = load_discovered(&main_file(old_src));
         // The daemon's own boot seed, in config order — what the registry starts as.
         let registry = sandbox_registry(&old.sandboxes);
@@ -4413,8 +4702,8 @@ mod tests {
                  commands={commands:?}",
             );
             assert!(
-                !log.iter().any(|l| l.contains("staged (restart to adopt)")),
-                "{what} must raise no stale marker; log={log:?}",
+                !log.iter().any(|l| l.contains("config changed;")),
+                "{what} must restart nothing; log={log:?}",
             );
         }
         // The control: a genuine no-op still short-circuits, and says so — a phantom
@@ -4635,8 +4924,8 @@ mod tests {
                 &["infra.keeper"],
                 &["Restage:infra.mongo"],
             ),
-            // A reload is not a start trigger: `autostart` is honored at boot (`arm_all`)
-            // and nowhere else — not for one that merely drifted while parked…
+            // A stopped service a reload changes stays stopped, `autostart` or not: it only
+            // drifted while parked…
             (
                 "a changed non-running autostart service",
                 drift_fixture(true, OLD_INIT),
@@ -4644,33 +4933,44 @@ mod tests {
                 &["infra.keeper"],
                 &["Restage:infra.mongo"],
             ),
-            // …and not for an `added` one: the add is an `Insert` and nothing else; a later
-            // `Start` from the operator is what arms it.
+            // …while an `added` one starts as its `autostart` says, as at boot: parked by an
+            // `Insert`, then started, every `Start` after every other command, so after the
+            // verdict that seeds it `starting`.
             (
                 "an added autostart service",
                 main_file("\n"),
                 drift_fixture(true, OLD_INIT),
                 &[],
-                &["Insert:infra.keeper", "Insert:infra.mongo"],
+                &[
+                    "Insert:infra.keeper",
+                    "Insert:infra.mongo",
+                    "Start:infra.keeper",
+                    "Start:infra.mongo",
+                ],
             ),
-            // A rename is a remove plus an add: one parked `Insert` for the new name (not a
-            // second live instance polling the same board) and one `Orphan` mark for the old,
-            // whose run is its own, so no restart re-arms it.
+            // A rename is a remove plus an add: an `Insert` and a `Start` for the new name and
+            // one `Orphan` mark for the old, whose run is its own, so no restart re-arms it.
+            // The orphan keeps running beside the started new name until the operator stops
+            // it, a double instance the cold-reload decision accepts for boot parity.
             (
                 "a rename of a running service",
                 drift_fixture(true, OLD_INIT),
                 renamed,
                 &["infra.keeper", "infra.mongo"],
-                &["Insert:infra.discuss", "Orphan:infra.mongo"],
+                &[
+                    "Insert:infra.discuss",
+                    "Orphan:infra.mongo",
+                    "Start:infra.discuss",
+                ],
             ),
-            // ADR-0028's never-bounce rule: one `Restage`, and no `Stop`/`Start`/`Restart`
-            // on an in-flight instance.
+            // One `Adopt`, which restarts it on the new recipe once no run is in flight, and
+            // no `Stop`/`Start`/`Restart` that would cut a run short.
             (
                 "a changed running service",
                 drift_fixture(false, OLD_INIT),
                 drift_fixture(false, NEW_INIT),
                 &["infra.keeper", "infra.mongo"],
-                &["Restage:infra.mongo"],
+                &["Adopt:infra.mongo"],
             ),
             // An autostart-only flip is `changed` but never `stale`, so the non-running arm
             // keys on the running set rather than on `changed - stale`.
@@ -4682,8 +4982,8 @@ mod tests {
                 &[],
             ),
             // A drop sends nothing: the parked entry stays, inert. A later reload that adds
-            // the service back sends the plain `Insert` the added row pins, and that `Insert`
-            // replaces the parked recipe, so the next `Start` arms the new definition
+            // the service back sends the `Insert` and `Start` the added row pins, and that
+            // `Insert` replaces the parked recipe, so the `Start` arms the new definition
             // (`insert_on_a_parked_name_takes_its_new_recipe` in the supervisor).
             (
                 "a dropped stopped service",
@@ -4704,8 +5004,8 @@ mod tests {
         // A reload removes the running `infra.mongo`, which marks it an orphan; a second reload
         // brings its definition back, which adopts it. Pasted back verbatim it is neither
         // changed nor stale, yet it is restaged, since that is what lifts the supervisor's
-        // mark and lets `r` restart it again. Drifted, it is stale, and its one stale
-        // `Restage` lifts the mark too: never a second one.
+        // mark and lets `r` restart it again. Drifted, it is stale, and its one `Adopt` lifts
+        // the mark too as it restarts it on the new recipe: never a `Restage` beside it.
         let removed: Tree = drift_fixture(false, OLD_INIT)
             .into_iter()
             .map(|(rel, text)| match text.find("mongo ::") {
@@ -4714,12 +5014,18 @@ mod tests {
             })
             .collect();
         let running = ["infra.keeper", "infra.mongo"];
-        for (what, back, adopt) in [
-            ("verbatim", drift_fixture(false, OLD_INIT), "adopted"),
+        for (what, back, verb, adopt) in [
+            (
+                "verbatim",
+                drift_fixture(false, OLD_INIT),
+                "Restage:infra.mongo",
+                "adopted",
+            ),
             (
                 "drifted",
                 drift_fixture(false, NEW_INIT),
-                "staged (restart to adopt)",
+                "Adopt:infra.mongo",
+                "config changed; restarted on it",
             ),
         ] {
             let (commands, log) = reload_chain(
@@ -4731,10 +5037,7 @@ mod tests {
             );
             assert_eq!(
                 commands,
-                vec![
-                    vec!["Orphan:infra.mongo".to_owned()],
-                    vec!["Restage:infra.mongo".to_owned()],
-                ],
+                vec![vec!["Orphan:infra.mongo".to_owned()], vec![verb.to_owned()]],
                 "{what}",
             );
             assert!(
@@ -4746,40 +5049,41 @@ mod tests {
 
     #[test]
     fn a_reload_tells_a_poisoned_service_it_adopts_when_its_thread_finishes() {
-        // The advice that could not be taken: `staged (restart to adopt)` for a service whose
-        // every re-arm the daemon refuses. Three legs over ONE drift fixture, so the wording
+        // A restart the daemon refuses: a force-abandoned service refuses every re-arm, so
+        // `restarted on it` would be false. Three legs over ONE drift fixture, so the wording
         // is read off the same input and only the service's lifecycle differs.
         const POISON_LINE: &str = "staged, but the service is force-abandoned — it adopts the \
                                    new config once its thread finishes";
+        const RESTARTED: &str = "config changed; restarted on it";
         let (old, new) = (drift_fixture(true, OLD_INIT), drift_fixture(true, NEW_INIT));
         let running = ["infra.keeper", "infra.mongo"];
 
         // 1. Plainly running: the plain wording, the control.
         let (commands, log) = reload_run(&old, &new, &running, |_| {});
-        assert_eq!(commands, vec!["Restage:infra.mongo".to_owned()]);
+        assert_eq!(commands, vec!["Adopt:infra.mongo".to_owned()]);
         assert!(
-            log.iter().any(|l| l.contains("staged (restart to adopt)")),
-            "a re-armable running service still hears the ordinary advice; log={log:?}"
+            log.iter().any(|l| l.contains(RESTARTED)),
+            "a re-armable running service is restarted on its new config; log={log:?}"
         );
 
-        // 2. Force-abandoned: the staging is unchanged (and it landed in `stale` at all, which
-        // proves the name stayed in `running_snapshot`), but the advice names what it can
-        // actually do — wait for the thread.
+        // 2. Force-abandoned: the verb is unchanged (and it landed in `stale` at all, which
+        // proves the name stayed in `running_snapshot`), but the line names what actually
+        // adopts it — the thread's end.
         let (commands, log) = reload_run(&old, &new, &running, |r| {
             r.service_abandoned("infra.mongo", FORCE_ABANDON_REASON);
         });
         assert_eq!(
             commands,
-            vec!["Restage:infra.mongo".to_owned()],
-            "the poison changes the wording, never the staging",
+            vec!["Adopt:infra.mongo".to_owned()],
+            "the poison changes the wording, never the verb",
         );
         assert!(
             log.iter().any(|l| l.contains(POISON_LINE)),
             "a poisoned service is told what actually adopts the recipe; log={log:?}"
         );
         assert!(
-            !log.iter().any(|l| l.contains("(restart to adopt)")),
-            "…and is not also told to do the thing it cannot do; log={log:?}"
+            !log.iter().any(|l| l.contains(RESTARTED)),
+            "…and is not also told it restarted; log={log:?}"
         );
 
         // 3. Abandoned, then reclaimed by the thread's join: the reclaim parks the service, so
@@ -4797,32 +5101,38 @@ mod tests {
         );
         assert!(
             !log.iter().any(|l| l.contains(POISON_LINE))
-                && !log.iter().any(|l| l.contains("(restart to adopt)")),
+                && !log.iter().any(|l| l.contains(RESTARTED)),
             "…and neither the poison line nor the running one survives the reclaim; log={log:?}"
         );
     }
 
-    /// Anything that reads `autostart` at reload time diverges on this input; nothing
-    /// that parks unconditionally does.
-    fn parked_add_fixture() -> Tree {
+    /// The parity fixture: the shape a reload-add actually takes in the wild — a
+    /// packaged id (so it groups under its package), an emoji description, a long
+    /// `||`-guarded `on_start` one-liner, a range cadence — with `autostart` left at its
+    /// default (true), or written `false` when `autostart` is false.
+    fn added_fixture(autostart: bool) -> Tree {
+        let autostart = if autostart { "" } else { "autostart   false" };
         vec![
             ("daemon.afk", "\n\nimport \"lun\"\n".to_owned()),
             (
                 "lun/lun.afk",
-                r#"import "afkd"; import "svc:interval"
+                format!(
+                    r#"import "afkd"; import "svc:interval"
 
-                refine :: service(interval) {
+                refine :: service(interval) {{
                   every       1m~3m
                   work_dir    "/repo"
                   description "lunchbox の再起動 🛠️"
-                  on_start proc() {
+                  {autostart}
+                  on_start proc() {{
                     $ docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0
-                  }
-                  on_run proc(run: afkd.Run) {
+                  }}
+                  on_run proc(run: afkd.Run) {{
                     $ mongosh --quiet --eval 'db.serverStatus().uptime'
-                  }
-                }
-                "#.to_owned(),
+                  }}
+                }}
+                "#
+                ),
             ),
         ]
     }
@@ -4885,36 +5195,37 @@ mod tests {
     }
 
     #[test]
-    fn the_added_wire_seed_and_the_status_seed_agree_on_parked() {
+    fn the_added_wire_seed_and_the_status_seed_agree() {
         // Parity: an added service's initial coarse state is ONE datum folded by two
         // surfaces — `status.json` (what `afkd status` prints) and the `ServiceState` the
         // reload pushes onto the host registry (what a late-attaching `afkd top` snapshots).
-        // A wire state read off a defaulted `autostart` would say `starting` and, with no
-        // `Start` to follow, sit there forever. Assert they read the same value
-        // over one shared fixture, not two hand-written strings.
-        let config = load_tree(&parked_add_fixture());
+        // Assert they read the same value over one shared fixture, not two hand-written
+        // strings, and that the value is boot's: `starting` for an add the reload starts,
+        // whose own events settle it, and parked for one with `autostart false`, which no
+        // event ever will.
         let name = "lun.refine";
-        let wire = added_service_states(
-            &config,
-            &[name.to_owned()],
-            &sandbox_registry(&config.sandboxes),
-            &ProviderRegistry::builtin(),
-        );
-        let wire_state = &wire.first().expect("added seed built").state;
-        assert_eq!(
-            wire_state,
-            &reloaded_status_state(&parked_add_fixture(), name),
-            "the `afkd top` wire seed and the `afkd status` seed must agree on an added \
-             service's coarse state",
-        );
-        // ...and the value they agree on is parked, not an `autostart` reading.
-        assert_eq!(wire_state, PARKED_STATE);
-        // The metadata still crosses whole — the override is `state` alone, not a husk.
-        let seed = wire.first().expect("added seed built");
-        assert_eq!(seed.name, name);
-        assert_eq!(seed.description, "lunchbox の再起動 🛠️");
-        assert_eq!(seed.group, "lun");
-        assert_eq!(seed.trigger_label, "Every 1m..3m");
+        for (autostart, want) in [(true, "starting"), (false, PARKED_STATE)] {
+            let config = load_tree(&added_fixture(autostart));
+            let wire = added_service_states(
+                &config,
+                &[name.to_owned()],
+                &sandbox_registry(&config.sandboxes),
+                &ProviderRegistry::builtin(),
+            );
+            let seed = wire.first().expect("added seed built");
+            assert_eq!(
+                seed.state,
+                reloaded_status_state(&added_fixture(autostart), name),
+                "autostart {autostart}: the `afkd top` wire seed and the `afkd status` seed \
+                 must agree on an added service's coarse state",
+            );
+            assert_eq!(seed.state, want, "autostart {autostart}");
+            // The metadata crosses whole, not as a husk.
+            assert_eq!(seed.name, name);
+            assert_eq!(seed.description, "lunchbox の再起動 🛠️");
+            assert_eq!(seed.group, "lun");
+            assert_eq!(seed.trigger_label, "Every 1m..3m");
+        }
     }
 
     /// A `daemon { … }` block with `settings` spliced in, beside the drift fixture's two

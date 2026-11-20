@@ -184,8 +184,9 @@ pub enum ServiceEvent {
         /// The re-bound service's name.
         service: String,
     },
-    /// A changed but still running service: flag it stale (🕸️). A cold reload never bounces
-    /// a running instance; the flag clears on the next [`Armed`](ServiceEvent::Armed).
+    /// A changed service whose run in flight the reload lets finish: flag it stale (🕸️). It
+    /// restarts on its new recipe once the run ends, and the flag clears on that re-arm's
+    /// [`Armed`](ServiceEvent::Armed).
     Staled {
         /// The stale service's name.
         service: String,

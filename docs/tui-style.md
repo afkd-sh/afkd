@@ -108,10 +108,10 @@ keymap, such as the TUI tests build, moves the footer and help overlay with
 dispatch; the chord→glyph map there is the canonical vocabulary above. Only
 *composition* (the `/` joiner, the ` or ` tail, the two-space movement gap) and the
 labels stay literal — and that includes a key named inside prose (`/ filter:`,
-`(esc)`, `busy only (b)`), which is a key like any other. Prose that names an **operation** instead
-is not a key and does not track the keymap: the 🕸️ legend note deliberately reads
-"restart to adopt", naming what the operator must do to a live service rather than
-which key does it — don't "fix" it back into a keystroke. An **unbound** action
+`(esc)`, `busy only (b)`), which is a key like any other. Prose that names an **event** instead
+is not a key and does not track the keymap: the 🕸️ legend note reads "restarts on its
+new config after this run", saying when the service takes up its new recipe rather than
+which key does it — don't "fix" it into a keystroke. An **unbound** action
 renders **no hint at all**: there is no glyph to print, and a footer never
 advertises an unpressable key. A key that *is* bound but whose gate is closed for
 the current selection is a different case — it is rendered **receded, never

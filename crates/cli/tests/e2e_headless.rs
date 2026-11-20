@@ -2,10 +2,10 @@
 //! server/daemon surface restored alongside the interactive dashboard.
 //!
 //! Most configs use the sentinel-guard idiom documented in `common`, so assertions are invariant
-//! to how many times a trigger runs before the signal lands. The SIGHUP test additionally uses a
-//! **counting** service ([`counting_service`]), whose ever-growing file makes a service's
-//! *liveness* observable — what turns "the parked add never ran" from a sleep into a barrier
-//! ([`wait_for_further_runs`]).
+//! to how many times a trigger runs before the signal lands. The reload test additionally uses a
+//! **versioned** service ([`versioned_service`]), whose ever-growing file makes a service's
+//! *liveness* observable — what turns "the `autostart false` add never ran" from a sleep into a
+//! barrier ([`wait_for_further_runs`]).
 
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
@@ -44,21 +44,67 @@ fn guarded_service(name: &str) -> String {
     )
 }
 
-/// A counting interval service: every run appends a line to `<file>`. Unlike the guarded
-/// marker services above it makes the daemon's *liveness* observable — the file keeps
-/// growing — which is what the reload test needs for a clock. `file` is separate from
-/// `name` so a service in a package still counts into a plain filename.
-fn counting_service(name: &str, file: &str) -> String {
+/// A versioned interval service: every run appends `version` as a line to `<name>.out`. Unlike
+/// the guarded marker services above it makes the daemon's *liveness* observable — the file
+/// keeps growing — which is what the reload test needs for a clock, and its last line names
+/// the recipe the last run ran on.
+fn versioned_service(name: &str, version: &str) -> String {
     format!(
         r"{name} :: service(interval) {{
   every 100ms
 
   on_run proc(run: afkd.Run) {{
-    $ echo ran >> {file}
+    $ echo {version} >> {name}.out
   }}
 }}
 "
     )
+}
+
+/// The reload test's `busy` before the reload: its run touches `busy.started` and holds until
+/// `gate` exists, then appends what `afkd.is_stopping()` read as it finished, on `v1`.
+const BUSY_GATED: &str = r#"busy :: service(interval) {
+  every 100ms
+
+  on_run proc(run: afkd.Run) {
+    r := sh("touch busy.started; while [ ! -f gate ]; do sleep 0.05; done")
+    $ echo v1 stopping=#{afkd.is_stopping()} >> busy.out
+  }
+}
+"#;
+
+/// The reload test's `autostart false` add, which touches `parked.marker` if it ever runs.
+const PARKED: &str = r"parked :: service(interval) {
+  every     100ms
+  autostart false
+
+  on_run proc(run: afkd.Run) {
+    $ touch parked.marker
+  }
+}
+";
+
+/// The lines of `path` so far, none while it does not exist.
+fn lines_of(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Waits until `path`'s last line reads `want`, returning whether it did inside the budget.
+fn wait_for_last_line(path: &std::path::Path, want: &str) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if lines_of(path).last().is_some_and(|line| line == want) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Rewrites the entry file of the daemon rooted at `dir` with `body`, the edit a reload test
@@ -75,15 +121,15 @@ fn run_count(path: &std::path::Path) -> usize {
         .count()
 }
 
-/// Waits until the counting service writing `path` has completed `runs` further runs past
+/// Waits until the versioned service writing `path` has completed `runs` further runs past
 /// `baseline`, returning whether it did inside the budget.
 ///
-/// This is what makes the "the parked add never ran" assertions below more than a sleep:
-/// the parked-add log line lands at the same instant an unfixed daemon dispatches the
-/// `Start`, so reading a marker right after it is a coin flip. Advancing a *live* 100ms
-/// service by several runs is a positive, daemon-driven measure that the arm-and-run
-/// window has been and gone — an added service armed at the reload runs on the same
-/// cadence, so it would have run `runs` times over.
+/// This is what makes the "the `autostart false` add never ran" assertion below more than a
+/// sleep: its log line lands at the same instant a wrong daemon would dispatch its `Start`,
+/// so reading a marker right after it is a coin flip. Advancing a *live* 100ms service by
+/// several runs is a positive, daemon-driven measure that the arm-and-run window has been
+/// and gone — an added service armed at the reload runs on the same cadence, so it would
+/// have run `runs` times over.
 fn wait_for_further_runs(path: &std::path::Path, baseline: usize, runs: usize) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -101,13 +147,13 @@ fn wait_for_further_runs(path: &std::path::Path, baseline: usize, runs: usize) -
 /// own transcript (ADR-0065, `<state dir>/daemon.log`) until it records that `name` was
 /// added, returning whether it landed inside the budget.
 ///
-/// It has to be this line and not a marker file: the whole point of these tests is that
-/// the add *never* runs. `headless_reload` writes it on the reload thread at the very
-/// point an unfixed daemon would have sent the `Start`, so it pins "the reload has fully
+/// It has to be this line and not a marker file: an `autostart false` add *never* runs.
+/// `headless_reload` writes it on the reload thread as the last thing it does for the add,
+/// after the `Start` of one that starts with the daemon, so it pins "the reload has fully
 /// applied" — and [`wait_for_further_runs`] then pins "long enough for an armed service to
-/// have run", which is the half that makes the negative assertions bite.
-fn wait_for_parked_add(dir: &std::path::Path, name: &str) -> bool {
-    wait_for_daemon_log(dir, &format!("added service `{name}` (parked"), 1)
+/// have run", which is the half that makes the negative assertion bite.
+fn wait_for_add(dir: &std::path::Path, name: &str) -> bool {
+    wait_for_daemon_log(dir, &format!("added service `{name}` ("), 1)
 }
 
 /// Polls the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
@@ -143,111 +189,171 @@ fn status_output(dir: &std::path::Path) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// A reload puts every service on its new config as soon as it can without cutting a run
+/// short. `idle` and `busy` both change: `idle`, between runs, restarts on its new recipe at
+/// once, and `busy`, its run held at a gate, finishes that run on the old recipe, its stop
+/// token untouched, and runs its next on the new one. Of the two adds, `added` starts as boot
+/// would start it, and `parked`, `autostart false`, stays stopped. Nobody sends a `restart`
+/// or a `start`. A second edit, reloaded by SIGHUP, reaches `idle` the same way, and a final
+/// SIGINT drains cleanly.
 #[test]
-fn sighup_adds_a_service_parked_not_started() {
-    // A live SIGHUP reload **inserts and parks**: start with service `a`, rewrite the
-    // config to ALSO define `b` (with `autostart` at its default, i.e. on), send SIGHUP,
-    // and prove `b` is added but never armed — its marker never appears and `afkd status`
-    // lists it `stopped`. `autostart` means "armed when afkd starts", so the same `b` in
-    // the same config **does** run once the daemon is restarted on it, which the tail of
-    // this test drives on the same dir. A final SIGINT drains cleanly (exit 0) each time.
-    // `a` counts its runs rather than guarding a marker, so it is the clock the negative
-    // assertion hangs off: `b` shares its 100ms cadence.
-    let a_count = "a.count";
-    let dir = dir_with_config(&main_package(&[], &counting_service("a", a_count)));
+fn a_reload_restarts_each_changed_service_once_its_run_finishes_and_starts_what_it_adds() {
+    let dir = dir_with_config(&main_package(
+        &[],
+        &format!("{}\n{BUSY_GATED}", versioned_service("idle", "v1")),
+    ));
     let child = spawn_headless(dir.path(), &[]);
-
-    // `a` runs first — its counter proves the supervisor is up.
-    let a_path = dir.path().join(a_count);
+    let (idle_out, busy_out) = (dir.path().join("idle.out"), dir.path().join("busy.out"));
     assert!(
-        wait_for(&a_path, Duration::from_secs(10)),
-        "service `a` must run before the reload"
+        wait_for_last_line(&idle_out, "v1")
+            && wait_for(&dir.path().join("busy.started"), Duration::from_secs(10)),
+        "`idle` must run and `busy` must hold its run before the reload; log=\n{}",
+        std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default()
     );
 
-    // Rewrite the config to add `b`, then SIGHUP to reload it in place.
+    // Both change, `busy` losing its gate, and two services are added.
     rewrite_config(
         dir.path(),
         &main_package(
             &[],
             &format!(
-                "{}\n{}",
-                counting_service("a", a_count),
-                guarded_service("b")
+                "{}\n{}\n{}\n{PARKED}",
+                versioned_service("idle", "v2"),
+                versioned_service("busy", "v2"),
+                guarded_service("added"),
+            ),
+        ),
+    );
+    let reload = run_subcommand_args(dir.path(), &["reload"]);
+    let said = String::from_utf8_lossy(&reload.stdout).into_owned();
+    assert_eq!(
+        reload.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&reload.stderr)
+    );
+    // `idle` is between runs nearly always, but a reload that lands in its short run lets it
+    // finish too, so only `busy` is sure to be named.
+    let waiting = said
+        .split(" · ")
+        .find(|clause| clause.contains(" once "))
+        .unwrap_or_else(|| panic!("the reload names no service waiting for its run: {said}"));
+    assert!(
+        said.starts_with("Config reloaded · 2 added, 2 changed · ")
+            && waiting.split([',', ' ']).any(|word| word == "busy"),
+        "the reload line names `busy` as waiting for its run: {said}"
+    );
+
+    // While its run holds, `afkd status` says `busy` restarts on its new config after it, and
+    // the run's output is not written yet.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let busy_line = loop {
+        let line = status_line(&status_output(dir.path()), "busy").unwrap_or_default();
+        if line.ends_with("  restarts on its new config after this run")
+            || std::time::Instant::now() >= deadline
+        {
+            break line;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        busy_line.ends_with("  restarts on its new config after this run"),
+        "`afkd status` says `busy` waits for its run: {busy_line:?}"
+    );
+    assert!(
+        !busy_out.exists(),
+        "`busy`'s held run ended before its gate opened"
+    );
+
+    // `idle` runs on its new recipe with no restart from anyone, and `added` starts.
+    assert!(
+        wait_for_last_line(&idle_out, "v2"),
+        "`idle` never ran on its new recipe: {:?}",
+        lines_of(&idle_out)
+    );
+    assert!(
+        wait_for(&dir.path().join("added.marker"), Duration::from_secs(10)),
+        "the reload never started `added`"
+    );
+
+    // Released, `busy`'s run finishes on the old recipe, its token never wound, and its next
+    // run is on the new one.
+    std::fs::write(dir.path().join("gate"), "").expect("open the gate");
+    assert!(
+        wait_for_last_line(&busy_out, "v2"),
+        "`busy` never ran on its new recipe: {:?}",
+        lines_of(&busy_out)
+    );
+    let busy_lines = lines_of(&busy_out);
+    assert_eq!(
+        busy_lines[0], "v1 stopping=false",
+        "`busy`'s held run finished on its old recipe, unstopped: {busy_lines:?}"
+    );
+    assert!(
+        busy_lines[1..].iter().all(|line| line == "v2"),
+        "every run after the held one is on the new recipe: {busy_lines:?}"
+    );
+
+    // `parked` never runs: the reload has fully applied it, and `idle` has then run five more
+    // runs, any of which a `parked` armed on the same cadence would have run beside.
+    let added = wait_for_add(dir.path(), "parked");
+    let ticked = wait_for_further_runs(&idle_out, run_count(&idle_out), 5);
+    assert!(
+        added && ticked,
+        "the reload never applied `parked`, or `idle` stalled"
+    );
+    assert!(
+        !dir.path().join("parked.marker").exists(),
+        "an `autostart false` add ran"
+    );
+    let stdout = status_output(dir.path());
+    let parked_line =
+        status_line(&stdout, "parked").unwrap_or_else(|| panic!("`parked` not listed: {stdout}"));
+    assert!(
+        parked_line.contains("stopped"),
+        "`afkd status` shows `parked` stopped: {parked_line}"
+    );
+
+    // A second edit, reloaded by SIGHUP, reaches `idle` the same way.
+    rewrite_config(
+        dir.path(),
+        &main_package(
+            &[],
+            &format!(
+                "{}\n{}\n{}\n{PARKED}",
+                versioned_service("idle", "v3"),
+                versioned_service("busy", "v2"),
+                guarded_service("added"),
             ),
         ),
     );
     signal_child(&child, libc::SIGHUP);
-
-    // Barriers: the reload has applied the add, and the live `a` has then run five more
-    // runs — so a `b` armed by the reload, on the same 100ms cadence, would have run
-    // several times over by the time the marker is checked.
-    let added = wait_for_parked_add(dir.path(), "b");
-    let ticked = wait_for_further_runs(&a_path, run_count(&a_path), 5);
-    let b_ran = dir.path().join("b.marker").exists();
-    let stdout = status_output(dir.path());
+    let v3 = wait_for_last_line(&idle_out, "v3");
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        added,
-        "SIGHUP must add service `b`; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        ticked,
-        "the surviving `a` must keep running past the reload (the arm window barrier); \
-         stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        !b_ran,
-        "a reload-added service must not arm: `b` ran; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let b_line = status_line(&stdout, "b").unwrap_or_else(|| panic!("`b` not listed: {stdout}"));
-    assert!(
-        b_line.contains("stopped"),
-        "`afkd status` shows the reload-added `b` parked: {b_line}"
+        v3,
+        "the SIGHUP reload never reached `idle`; stderr=\n{stderr}"
     );
     assert_eq!(
         out.status.code(),
         Some(0),
-        "the reloaded supervisor still drains cleanly on SIGINT"
+        "the reloaded supervisor drains cleanly on SIGINT; stderr=\n{stderr}"
     );
 
-    // The per-service line names the add as parked, so the operator reading the log sees a
-    // follow-up action rather than "nothing happened"; the summary counts it.
+    // ADR-0065: the daemon log records the SIGHUP, named, and what each reload did to each
+    // service, so the operator reading it sees which change waited for a run.
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
-    assert!(
-        log.contains("signal: SIGHUP"),
-        "the SIGHUP is named in the log: {log}"
-    );
-    assert!(
-        log.contains("reload:") && log.contains("added service `b` (parked; start to arm)"),
-        "the reload outcome is recorded in the log: {log}"
-    );
-    assert!(
-        log.contains("Config reloaded · 1 added"),
-        "the reload summary counts the add: {log}"
-    );
-
-    // The other half of the rule, on the same `b`, the same config, the same dir: boot
-    // *does* honour `autostart`. Restart the daemon and `b` runs. Same input, two
-    // outcomes — parked when a reload adds it, armed when afkd starts on it.
-    let restarted = spawn_headless(dir.path(), &[]);
-    let b_ran_at_boot = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
-    signal_child(&restarted, libc::SIGINT);
-    let out = wait_or_kill(restarted, Duration::from_secs(10));
-    assert!(
-        b_ran_at_boot,
-        "restarting the daemon on the same config must arm `b`; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "the restarted supervisor drains cleanly on SIGINT"
-    );
+    for line in [
+        "signal: SIGHUP",
+        "Service `busy` config changed; restarts on it once its run finishes",
+        "added service `added` (started)",
+        "added service `parked` (stopped; autostart false)",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}: {log}");
+    }
 }
 
 #[test]

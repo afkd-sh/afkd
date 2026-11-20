@@ -228,8 +228,8 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
         "the reload added `chained`:\n{said}"
     );
 
-    // The reloaded service holds the chain's value. A service a reload adds starts
-    // stopped.
+    // The reloaded service holds the chain's value. A service a reload adds starts with
+    // it; `start` answers `already running` once the reload armed it.
     for verb in ["start", "run"] {
         let out = run_subcommand_args(home.path(), &[verb, "chained"]);
         assert_eq!(out.status.code(), Some(0), "afkd {verb}: {out:?}");
@@ -338,7 +338,8 @@ fn a_service_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
         "the reload added `walker`:\n{said}"
     );
 
-    // A service a reload adds starts stopped.
+    // A service a reload adds starts with it; `start` answers `already running` once the
+    // reload armed it.
     for verb in ["start", "run"] {
         let out = run_subcommand_args(home.path(), &[verb, "walker"]);
         assert_eq!(out.status.code(), Some(0), "afkd {verb}: {out:?}");
@@ -452,7 +453,8 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
         "the reload added `mapped`:\n{said}"
     );
 
-    // A service a reload adds starts stopped.
+    // A service a reload adds starts with it; `start` answers `already running` once the
+    // reload armed it.
     for verb in ["start", "run"] {
         let out = run_subcommand_args(home.path(), &[verb, "mapped"]);
         assert_eq!(out.status.code(), Some(0), "afkd {verb}: {out:?}");

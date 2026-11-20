@@ -3261,7 +3261,8 @@ impl DashboardModel {
             }
             ServiceEvent::Staled { service } => {
                 if let Some(card) = self.card_mut(&service) {
-                    // Flag only: it keeps running the old recipe until restarted.
+                    // Flag only: the reload restarts the service on its new recipe once no
+                    // run is in flight, and that re-arm's `Armed` clears the flag.
                     card.stale = true;
                 }
             }

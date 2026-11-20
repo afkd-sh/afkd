@@ -421,7 +421,7 @@ pub(crate) mod testkit {
     ///   (` or `, `/`, spaces) and every remaining char must come from [`POOL`], so *any*
     ///   surviving literal — in any cell, present or future — fails.
     /// - [`Hint::Bare`] / [`Hint::Note`] labels are free prose (a drain count, a user's
-    ///   filter needle, a selected service's name, "Stale (new config…)"), so a char sweep
+    ///   filter needle, a selected service's name, "Stale (restarts on…)"), so a char sweep
     ///   is unwritable. Instead the three known prose-embedded default glyphs — the `(esc)`
     ///   and `(b)` lens affordances and the filter prompt's `/` — are asserted gone. **A new
     ///   prose-embedded key needs a new pattern here.**

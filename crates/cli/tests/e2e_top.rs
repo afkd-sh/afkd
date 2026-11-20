@@ -2219,13 +2219,13 @@ fn top_tcp_to_a_refused_port_never_prompts() {
 /// `Ctrl-R` cold reload over the wire (the explicit AC): a daemon runs a service `a`; the
 /// client attaches, the on-disk config is rewritten to add a service `b`, and `Ctrl-R`
 /// (raw byte `0x12` / DC2) is sent. The client's `Ctrl-R` → wire `reload` command →
-/// daemon config reconcile **inserts `b` parked** — a hot reload never arms, whatever the
-/// added service's `autostart` — so the deterministic daemon-side observable is the reload's
-/// own log line, not a marker. The reload result crosses the split: the client renders `b`'s
+/// daemon config reconcile **adds `b` as boot would**: `b` `autostart`s, so the reload
+/// starts it once its verdict is broadcast, and the daemon-side barrier is the reload's own
+/// log line for that `Start`. The reload result crosses the split: the client renders `b`'s
 /// row **with its real trigger label** (`interval 2h`, distinct from `a`'s `1h` so it cannot
-/// be `a`'s), proving the added service arrives with full metadata, not as a blank husk, and its
-/// badge reads `Stopped` from the reload itself rather than after a heartbeat — while `b`'s
-/// `on_start` (which only runs when armed) never runs.
+/// be `a`'s), proving the added service arrives with full metadata, not as a blank husk, and
+/// its badge settles `Idle` beside `a`'s — while `b`'s `on_start`, which runs only when it is
+/// armed, runs.
 #[test]
 fn top_ctrl_r_reloads_the_daemon_config() {
     let dir = dir_with_tree(
@@ -2295,15 +2295,12 @@ b :: service(interval) {
     );
 
     tui.send(b"\x12");
-    // The daemon-side barrier: `headless_reload` logs the parked add on the reload thread,
-    // at exactly the point an unfixed daemon would instead have dispatched `b`'s `Start`.
-    // Waiting on the *screen* would not do — `b`'s `on_start` runs on the arm thread,
-    // concurrently with the footer flash, so "flash seen ⇒ the marker would exist by now"
-    // is not guaranteed, and a `Stopped` row passes under a regression too until the
-    // `armed` event lands.
+    // The daemon-side barrier: `headless_reload` logs the add on the reload thread as it
+    // sends `b`'s `Start`, after the verdict that seeds `b` `starting` went out, so the arm's
+    // own events land after that seed.
     assert!(
-        wait_for_log_count(dir.path(), "added service `grp.b` (parked", 1),
-        "Ctrl-R never reloaded the daemon (no parked-add line in the log); last screen:\n{}",
+        wait_for_log_count(dir.path(), "added service `grp.b` (started)", 1),
+        "Ctrl-R never reloaded the daemon (no started-add line in the log); last screen:\n{}",
         tui.screen()
     );
     // The reload outcome flashes the verdict summary in the footer (the AC end-to-end over
@@ -2322,23 +2319,23 @@ b :: service(interval) {
          last screen:\n{}",
         tui.screen()
     );
-    // Parked from the moment of the reload, not after a heartbeat: `b` reads `Stopped`
-    // while `a` stays `Idle`, and `b`'s `on_start` — which only runs when armed — never ran.
-    // Each badge is read off its own row, keyed on the cadence only that service carries,
-    // so a third service in the fixture could not satisfy this by accident.
+    // Armed as boot arms it: `b` settles `Idle` beside a still-`Idle` `a`, and `b`'s
+    // `on_start` — which only runs when armed — ran. Each badge is read off its own row,
+    // keyed on the cadence only that service carries, so a third service in the fixture
+    // could not satisfy this by accident.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let row = |cadence: &str, badge: &str| {
                 s.lines().any(|l| l.contains(cadence) && l.contains(badge))
             };
-            row("2h", "Stopped") && row("1h", "Idle")
+            row("2h", "Idle") && row("1h", "Idle")
         }),
-        "the added `b` never rendered `Stopped` beside a still-`Idle` `a`; last screen:\n{}",
+        "the added `b` never rendered `Idle` beside a still-`Idle` `a`; last screen:\n{}",
         tui.screen()
     );
     assert!(
-        !dir.path().join("b.marker").exists(),
-        "a reload-added service must not arm: `b`'s init ran; last screen:\n{}",
+        wait_for(&dir.path().join("b.marker"), BUDGET),
+        "the reload never armed its added `b`: `b`'s `on_start` never ran; last screen:\n{}",
         tui.screen()
     );
 
@@ -2354,6 +2351,82 @@ b :: service(interval) {
         Some(0),
         "the daemon drains cleanly after the wire reload"
     );
+}
+
+/// The `grp` package of [`a_changed_busy_service_wears_the_stale_marker_until_its_run_ends`]:
+/// `busy` touches `started.marker`, holds its run until `gate` exists, then touches `step`, so
+/// a reload that changes `step` changes the recipe and nothing else.
+fn gated_busy(step: &str) -> String {
+    format!(
+        r#"import "afkd"; import "svc:interval"
+busy :: service(interval) {{
+  every 100ms
+
+  on_run proc(run: afkd.Run) {{
+    r := sh("touch started.marker; while [ ! -f gate ]; do sleep 0.05; done")
+    $ touch {step}
+  }}
+}}
+"#
+    )
+}
+
+/// A reload that changes a service mid-run lets the run finish, and `afkd top` says so: the
+/// 🕸️ stale marker sits on `busy`'s row while its run holds, and goes once the gate opens and
+/// the service re-arms on its new config. The marker is matched without its VS16, which the
+/// terminal grid may keep apart.
+#[test]
+fn a_changed_busy_service_wears_the_stale_marker_until_its_run_ends() {
+    let dir = dir_with_tree("", &[("grp", &gated_busy("old.marker"))]);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("started.marker"), BUDGET),
+        "`busy`'s run never started; log=\n{}",
+        std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default()
+    );
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("grp.busy") && l.contains("Busy"))),
+        "the client never rendered `busy` Busy; last screen:\n{}",
+        tui.screen()
+    );
+
+    write_tree(dir.path(), "", &[("grp", &gated_busy("new.marker"))]);
+    let reload = run_subcommand_args(dir.path(), &["reload"]);
+    assert_eq!(
+        reload.status.code(),
+        Some(0),
+        "the reload exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&reload.stderr)
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("grp.busy") && l.contains('🕸'))),
+        "the held run's row never wore the stale marker; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Released, the run ends on its old step, and the re-armed service runs its new one.
+    std::fs::write(dir.path().join("gate"), "").expect("open the gate");
+    assert!(
+        wait_for(&dir.path().join("new.marker"), BUDGET),
+        "`busy` never ran its new step; log=\n{}",
+        std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default()
+    );
+    assert!(
+        dir.path().join("old.marker").exists(),
+        "the held run never finished its old step"
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains('🕸')),
+        "the re-armed service still wears the stale marker; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
 }
 
 /// A single autostart `service(interval)` `every 1h` service — settles `Idle`, never runs — the

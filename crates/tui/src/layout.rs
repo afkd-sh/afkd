@@ -1312,8 +1312,9 @@ pub(crate) struct NextCell {
 /// [`STALE_MARKER`]'s width class.
 pub(crate) const ORPHAN_MARKER: &str = "🪦";
 
-/// The stale marker, the cobweb: the definition drifted across a reload and the old recipe
-/// still runs, waiting for an `r`. Placed like [`ORPHAN_MARKER`], beside the diamond.
+/// The stale marker, the cobweb: the definition drifted across a reload while a run was in
+/// flight, so the old recipe finishes that run and the service then restarts on the new one.
+/// Placed like [`ORPHAN_MARKER`], beside the diamond.
 pub(crate) const STALE_MARKER: &str = "🕸️";
 
 /// The reconcile marker for a service row, or nothing; orphan wins the tie.

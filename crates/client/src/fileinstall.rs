@@ -1,27 +1,26 @@
 //! `afkd --install FILE`'s hand-off to a running daemon: once the file is in the config folder
-//! and the config validates with it (`afkd_app::install_file`), the daemon reloads and arms the
-//! file's services, since a reload parks the services it adds.
+//! and the config validates with it (`afkd_app::install_file`), the daemon reloads, which starts
+//! the file's services that start with the daemon, and the client reports each one's arm.
 
 use std::path::Path;
 
 use afkd_wire::paths::{running_instance_pid, socket_path, DefaultConfigPathError};
-use afkd_wire::verb::ControlVerb;
 use afkd_wire::Outcome;
 
-use crate::control::family_reports;
+use crate::control::armed_reports;
 use crate::reloadclient::request_reload;
 use crate::stdout;
 use crate::top::Target;
 
-/// Hands the file installed at `dest` to the daemon, when one runs: reloads it, then arms each
-/// of its services in `arm`, the ones that start with the daemon, since a reload parks the
-/// services it adds. The `parked` ones, `autostart false`, stay stopped. Prints as `afkd
-/// reload` and `afkd start` do. A refused reload or start keeps the file and fails.
+/// Hands the file installed at `dest` to the daemon, when one runs: reloads it, which starts
+/// each of its services in `arm`, the ones that start with the daemon, and reports each one's
+/// arm. The `parked` ones, `autostart false`, stay stopped. Prints as `afkd reload` and `afkd
+/// start` do. A refused reload, or a service that does not arm, keeps the file and fails.
 ///
 /// # Errors
 ///
 /// Returns [`DefaultConfigPathError`] when a daemon runs and the state directory that holds its
-/// socket cannot be named. A refused reload or start is a failed outcome, not an `Err`.
+/// socket cannot be named. A refused reload or arm is a failed outcome, not an `Err`.
 pub fn install_file_live(
     dest: &Path,
     arm: &[String],
@@ -49,13 +48,14 @@ pub fn install_file_live(
     Ok(arm_services(&mut target, arm, parked))
 }
 
-/// Arms each service in `arm` on the daemon at `target`, since a reload parks the services it
-/// adds, and says the `parked` ones, `autostart false`, stay stopped. Prints as `afkd start`
-/// does; a refused start fails.
+/// Reports the arm of each service in `arm` on the daemon at `target`, once a reload ran: the
+/// reload starts the services it adds, so each is read, not started, and only one the reload
+/// did not add, found stopped, is started. Says the `parked` ones, `autostart false`, stay
+/// stopped. Prints as `afkd start` does; a service that does not arm fails.
 pub(crate) fn arm_services(target: &mut Target, arm: &[String], parked: &[String]) -> Outcome {
     let mut outcome = Outcome::Success;
     for name in arm {
-        for report in family_reports(ControlVerb::Start, name, target) {
+        for report in armed_reports(name, target) {
             if report.ok {
                 stdout::line(&report.line);
             } else {

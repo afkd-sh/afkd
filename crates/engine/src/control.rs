@@ -73,6 +73,16 @@ pub enum ServiceControl {
         /// The staged replacement recipe a later re-arm adopts.
         recipe: Box<SupervisedService>,
     },
+    /// Stages `recipe` as `Restage` does and restarts a running service onto it as soon as
+    /// it has no run in flight: at once when it is idle or waiting at a lane's door, and
+    /// otherwise when its run ends, its token untouched until then. A reload's verb for a
+    /// changed running service; on a stopped one it only stages.
+    Adopt {
+        /// The service to restart onto the recipe.
+        name: String,
+        /// The recipe the restart arms.
+        recipe: Box<SupervisedService>,
+    },
     /// Marks the named service an orphan: a reload removed its definition while it ran. It
     /// keeps running, but is never re-armed: a `Restart` stops it as `Stop` does, a `Start`
     /// without a recipe is a no-op, and one caught mid-restart parks instead. A `Restage`, an
@@ -108,6 +118,11 @@ impl std::fmt::Debug for ServiceControl {
             Self::Remove(name) => f.debug_tuple("Remove").field(name).finish(),
             Self::Restage { name, .. } => f
                 .debug_struct("Restage")
+                .field("name", name)
+                .field("recipe", &"<recipe>")
+                .finish(),
+            Self::Adopt { name, .. } => f
+                .debug_struct("Adopt")
                 .field("name", name)
                 .field("recipe", &"<recipe>")
                 .finish(),

@@ -2602,6 +2602,11 @@ impl Reporter for RecordingReporter {
             self.push(format!("stopping:{service}"));
         }
     }
+    fn restart_after_run(&self, service: &str) {
+        // Recorded unconditionally: only an `Adopt` landing mid-run emits it, so it cannot
+        // splice into an exact-match vector no reload test owns.
+        self.push(format!("restart_after_run:{service}"));
+    }
     fn queue_waiting(&self, service: &str, queue: &str) {
         // Recorded unconditionally, unlike `stopping`/`agent_finished`: it fires only
         // when a run genuinely parks on a **contended** lane, so it cannot splice into

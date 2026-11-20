@@ -685,9 +685,10 @@ mod tests {
         //
         // The companion fact, in the same test, is what makes that non-vacuous: put the
         // same name **in** the new config (the `auto_per_machine → per_config(2)` edit) and it
-        // does land — as `adopted` + `changed` + `stale`, restaged and marked 🕸️, never as
-        // `added`. A subtraction would convert that honest verdict into a bogus `added`, which
-        // then narrates "added service `bosse.1` (parked; start to arm)" about a running one.
+        // does land — as `adopted` + `changed` + `stale`, restarted on its new recipe once its
+        // run ends, never as `added`. A subtraction would convert that honest verdict into a
+        // bogus `added`, which then narrates "added service `bosse.1` (started)" about a
+        // running one.
         let auto = service("bosse", "  instances auto_per_machine\n", "x");
         let old = cor(&program(std::slice::from_ref(&auto)));
         let live = running(&["bosse.0", "bosse.1"]);

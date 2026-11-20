@@ -76,11 +76,12 @@ pub(crate) struct Applied {
     pub services: Vec<String>,
     /// The new config's services that arm at start.
     pub autostart: Vec<String>,
-    /// The services the reload added, inserted parked.
+    /// The services the reload added, each started by the reload when it `autostart`s.
     pub added: Vec<String>,
     /// The services the reload removed while they ran, left running.
     pub orphaned: Vec<String>,
-    /// The running services whose config changed, staged for their next start.
+    /// The running services whose config changed, each restarted by the reload on its new
+    /// recipe once no run is in flight.
     pub stale: Vec<String>,
     /// Each configuration that does not run as it was sent, and why.
     pub faults: BTreeMap<String, ConfigurationFault>,
@@ -740,9 +741,10 @@ impl Machine {
 
     /// Takes what the update of `generation` and `ticket` did: answers the server and says so,
     /// and once the plugin moved, reads again each configuration of the last assignment that
-    /// imports it and restarts each of their live services, its run finishing first, as a save
-    /// does a service it changed. An update of a link already replaced, or not the one in flight,
-    /// is dropped.
+    /// imports it and restarts each of their live services, its run finishing first. The reload
+    /// sees no plugin's version, so the link restarts them, where a save's changed services are
+    /// restarted by the reload itself. An update of a link already replaced, or not the one in
+    /// flight, is dropped.
     pub(crate) fn on_updated(
         &mut self,
         generation: u64,
@@ -1187,13 +1189,15 @@ impl Machine {
     }
 
     /// Reloads `frame`'s configurations `reading`, each in `refused` keeping what it runs, beside
-    /// the ones applied before, which run on unread, and does what no operator will: arms every
-    /// service that `autostart`s of a configuration new to the machine; of one read again, arms
-    /// the added ones that `autostart`, restarts each running service whose config changed, its
-    /// run finishing first, and stops the services the save removed, each to go once it settled.
-    /// Nothing of a configuration not read is armed, restarted or stopped, unless the merge no
-    /// longer builds it: it is dropped, its services stopped. One the reload refuses keeps what
-    /// it runs and says why, and the others run as sent.
+    /// the ones applied before, which run on unread. The reload itself starts each service it
+    /// adds that `autostart`s and restarts each running service whose config changed on its new
+    /// recipe once its run in flight ends. Then this does what no operator will: arms every
+    /// service that `autostart`s of a configuration new to the machine, restarts the live
+    /// services of one read again for a plugin that moved, and stops the services the save
+    /// removed, each to go once it settled. Nothing of a configuration not read is armed,
+    /// restarted or stopped, unless the merge no longer builds it: it is dropped, its services
+    /// stopped. One the reload refuses keeps what it runs and says why, and the others run as
+    /// sent.
     fn apply(
         &mut self,
         frame: &Assignment,
@@ -1291,18 +1295,23 @@ impl Machine {
             })
             .collect();
         self.fail(reading, faults, daemon);
+        // The reload starts each service it adds that `autostart`s. A configuration new to the
+        // machine is started here too, for one a rejoined link finds already in the config of
+        // record, its services stopped by `leave` and not added by the reload; a `start` of one
+        // the reload armed does nothing.
         for service in &applied.autostart {
             let fresh = reading
                 .iter()
                 .filter(|name| !edited.contains(name))
                 .any(|name| of_configuration(service, name));
-            if fresh || (applied.added.contains(service) && under(&edited, service)) {
+            if fresh {
                 daemon.start(service);
             }
         }
         // A configuration read again because a plugin it imports moved restarts each live
-        // service too, its run finishing first: the reload sees no plugin's version, so none of
-        // them went stale for it. A stale one restarts once.
+        // service, its run finishing first: the reload sees no plugin's version, so none of them
+        // went stale for it. A stale one the reload restarts itself, once its run ends, and a
+        // restart sent beside it would cut that run short.
         let armed = daemon.live();
         let renewed = applied.services.iter().filter(|service| {
             self.renewed
@@ -1311,12 +1320,7 @@ impl Machine {
                 && armed.iter().any(|live| of_family(live, service))
                 && !(under(&edited, service) && applied.stale.contains(*service))
         });
-        for service in applied
-            .stale
-            .iter()
-            .filter(|s| under(&edited, s))
-            .chain(renewed)
-        {
+        for service in renewed {
             daemon.restart(service);
         }
         // A dropped configuration's services are orphans too: each is stopped, its run
@@ -2037,8 +2041,11 @@ mod tests {
         );
     }
 
+    /// An edit's added services and changed ones are the reload's to start and restart, so the
+    /// link sends neither a `start` nor a `restart` for them: a `restart` beside the reload's
+    /// own would cut the run it lets finish. It stops the removed ones, which no reload does.
     #[test]
-    fn an_edit_arms_the_added_autostart_services_and_stops_the_removed_ones() {
+    fn an_edit_leaves_its_adds_and_changes_to_the_reload_and_stops_the_removed_ones() {
         let mut daemon = Recorder {
             applies: Some(Applied {
                 services: names(&["develop/ticker", "develop/builder"]),
@@ -2073,8 +2080,6 @@ mod tests {
             daemon.calls(),
             [
                 "reload configuration develop Some(\"b\")",
-                "start develop/nightly",
-                "restart develop/ticker",
                 "stop develop/builder"
             ]
         );
@@ -2145,8 +2150,8 @@ mod tests {
         );
         daemon.live = live(&["develop/builder", "ops/builder"]);
 
-        // Only `develop`'s files changed: `develop` alone is read and its builder restarted;
-        // `ops` runs on unread, nothing of it started, restarted or stopped.
+        // Only `develop`'s files changed: `develop` alone is read, and its builder is the
+        // reload's to restart; `ops` runs on unread, nothing of it started, restarted or stopped.
         daemon.applies = Some(Applied {
             services: names(&["develop/builder", "ops/builder"]),
             autostart: names(&["develop/builder", "ops/builder"]),
@@ -2156,10 +2161,7 @@ mod tests {
         machine.on_event(3, sent("// 監視 two\n", "// 運用\n"), &mut daemon);
         assert_eq!(
             daemon.calls(),
-            [
-                "reload configuration develop Some(\"// 監視 two\\n\"); keep configuration ops",
-                "restart develop/builder"
-            ]
+            ["reload configuration develop Some(\"// 監視 two\\n\"); keep configuration ops"]
         );
         assert_eq!(machine.status().configurations, ["develop", "ops"]);
 
@@ -2359,7 +2361,7 @@ mod tests {
     fn a_copy_put_back_after_it_stopped_is_the_reloads_own() {
         let (mut machine, mut daemon) = vega_coming_up();
         // Its run finished before any settle, and `vega` is no longer live: the reload adds the
-        // copy afresh and arms it, and no settle forgets it.
+        // copy afresh and arms it itself, and no settle forgets it.
         daemon.live = live(&["develop/builder.0", "ops/builder"]);
         daemon.applies = Some(Applied {
             services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
@@ -2371,10 +2373,7 @@ mod tests {
         machine.on_event(3, LinkEvent::Assignment(whole), &mut daemon);
         assert_eq!(
             daemon.calls(),
-            [
-                "reload configuration develop Some(\"// 監視\\n\"); keep configuration ops",
-                "start develop/builder.1"
-            ]
+            ["reload configuration develop Some(\"// 監視\\n\"); keep configuration ops"]
         );
         assert!(!machine.is_pending());
         machine.settle(&mut daemon);
@@ -2446,7 +2445,8 @@ mod tests {
         assert_eq!(daemon.notes(), [format!("cloud: {line}")]);
 
         // Its run finished. The next frame reads `ops` again, its files the same, and it runs
-        // once it builds.
+        // once it builds: it is new to the machine again, so it is started here, while
+        // `develop`'s edit is the reload's own to arm.
         daemon.live = live(&["develop/builder"]);
         daemon.applies = building().applies;
         machine.on_event(3, sent("c"), &mut daemon);
@@ -2455,7 +2455,6 @@ mod tests {
             [
                 "reload configuration develop Some(\"c\"); reload configuration ops \
                  Some(\"// 運用\\n\")",
-                "start develop/builder",
                 "start ops/builder"
             ]
         );
@@ -2762,13 +2761,10 @@ mod tests {
             ..Applied::default()
         });
         machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        // Its added and changed services are the reload's to start and restart.
         assert_eq!(
             daemon.calls(),
-            [
-                "reload configuration develop Some(\"jobs-2\")",
-                "start develop/nightly",
-                "restart develop/ticker"
-            ]
+            ["reload configuration develop Some(\"jobs-2\")"]
         );
         assert_eq!(daemon.notes(), ["cloud: installed @acme/jobs 1.2.0"]);
         assert_eq!((installing(&machine), machine.status().fault), (None, None));
@@ -3245,7 +3241,8 @@ mod tests {
         assert_eq!(machine.status().configurations, ["develop"]);
         assert_eq!(daemon.notes(), [format!("cloud: {line}")]);
 
-        // A save that mends `ops` reads `ops` alone: its service arms, and both run.
+        // A save that mends `ops` reads `ops` alone: the reload adds and arms its service, and
+        // both run.
         daemon.live = live(&["develop/builder"]);
         daemon.applies = Some(Applied {
             services: names(&["develop/builder", "ops/builder"]),
@@ -3256,10 +3253,7 @@ mod tests {
         machine.on_event(3, sent("// 監視\n", "1h"), &mut daemon);
         assert_eq!(
             daemon.calls(),
-            [
-                "keep configuration develop; reload configuration ops Some(\"1h\")",
-                "start ops/builder"
-            ]
+            ["keep configuration develop; reload configuration ops Some(\"1h\")"]
         );
         assert_eq!(machine.status().fault, None);
         assert_eq!(machine.status().configurations, ["develop", "ops"]);
@@ -3326,13 +3320,7 @@ mod tests {
             LinkEvent::Assignment(frame(&[("develop", "b"), ("ops", "jobs")])),
             &mut daemon,
         );
-        assert_eq!(
-            daemon.calls(),
-            [
-                "reload configuration develop Some(\"b\")",
-                "restart develop/ticker"
-            ]
-        );
+        assert_eq!(daemon.calls(), ["reload configuration develop Some(\"b\")"]);
         assert_eq!(daemon.notes(), Vec::<String>::new());
         assert!(installing(&machine).is_some());
 
@@ -4505,8 +4493,9 @@ mod tests {
         );
 
         // It moved: both configurations importing it are read again and each live service of
-        // theirs restarts, its run finishing first, `develop`'s stale ticker once; `nightly`
-        // runs on unread.
+        // theirs restarts, its run finishing first, but `develop`'s stale ticker is the
+        // reload's to restart, and a second restart would cut the run it lets finish;
+        // `nightly` runs on unread.
         daemon
             .versions
             .insert("@acme/jobs".to_owned(), "1.3.0".to_owned());
@@ -4527,7 +4516,6 @@ mod tests {
             daemon.calls(),
             [
                 "reload configuration develop Some(\"jobs\"); keep configuration nightly; reload configuration ops Some(\"jobs-2\")",
-                "restart develop/ticker",
                 "restart ops/ticker",
             ]
         );

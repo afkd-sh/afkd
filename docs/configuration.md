@@ -604,8 +604,10 @@ turns to one.
 
 The place belongs to the member and the capacity to the lane, so no member can talk the
 lane up. An `instances` copy inherits its base's lane and place, and the copies spend one
-share between them. Changing a service's lane or place marks the running service stale on
-reload, and the new one takes effect when it restarts.
+share between them. Changing a service's lane or place and reloading restarts the running
+service on its new one as soon as it has no run in flight: at once when it is idle or still
+waiting at the lane's door, having claimed nothing, and otherwise the moment its run ends,
+which is never cut short.
 
 For a **claim-bearing** trigger the lane covers the **poll and the claim** as well as the
 run. Such a trigger takes an item on the tracker's side (a comment, a list move, a member
@@ -754,8 +756,9 @@ unknown key is an error with a did-you-mean over both sets. A service must name 
 must have `on_run`.
 
 `autostart false` boots the service stopped: it exists, its trigger is not armed, and it
-waits for `s`. It is boot-only — a service a reload adds is stopped regardless, and is
-started with `s`.
+waits for `s`. A reload reads it the same way for a service it adds: one that `autostart`s
+starts as the reload adds it, and one written `autostart false` stays stopped. Changing
+`autostart` on a service already there starts or stops nothing; it applies at the next boot.
 
 `stop_on_fail true` stops the service on its **first** faulted run: that run finishes,
 `on_stop` runs, and the service stops exactly as `afkd.stop(self)` would stop it — start
@@ -1709,8 +1712,9 @@ daemon {
 - At most one `daemon` block, and only in `package main`.
 - `runs_dir` is the root every service's run tree lives under,
   `<runs_dir>/<identity>/<run id>/`, so run traces collect in one place. Moving it and
-  reloading drifts every service: a stopped one writes its next run under the new root, and a
-  running one is marked stale and adopts it when you restart it.
+  reloading drifts every service: a stopped one writes its next run under the new root once
+  it is started, and a running one restarts on it as soon as it has no run in flight, a run
+  in flight finishing under the old root.
 - `listen` without `password` is an error. The one way out is `password nil`, the literal
   `nil` written as the value, which binds deliberately unauthenticated, and `afkd lint`
   reports it — anyone who can reach the address can attach, and afkd speaks plaintext either way.

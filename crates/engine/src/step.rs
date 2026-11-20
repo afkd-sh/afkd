@@ -9,6 +9,7 @@ use afkd_lang::ir;
 
 use crate::action::PostRun;
 use crate::context::RunContext;
+use crate::run::InFlightHold;
 use crate::signal::Signal;
 
 /// The facts a single run produced, handed to a post-run hook: its terminal [`Signal`],
@@ -154,6 +155,14 @@ pub trait StepsRunner {
     /// Runs an arbitrary `body` once against a context derived from `base` exactly as
     /// `run_once` derives it; an empty body is an immediate [`Signal::Proceed`].
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal;
+
+    /// Holds the service's [`InFlight`](crate::run::InFlight) latch for work that is a run
+    /// in flight before the run itself begins, as a claim-bearing beat is once it has the
+    /// lane; `None` once a reload's restart has wound the arm, and the work must not start.
+    /// The default tracks nothing, so a runner with no latch beneath it always admits.
+    fn hold(&self) -> Option<InFlightHold> {
+        Some(InFlightHold::untracked())
+    }
 }
 
 #[cfg(test)]

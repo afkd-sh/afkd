@@ -1853,9 +1853,11 @@ mod tests {
         // ADR-0060 split): an added service becomes a card carrying its full trigger label +
         // sandbox flag (not a husk), a changed service has its existing card's metadata
         // overwritten in place (a regroup moves the row), an orphaned name lights `!`, a
-        // re-adopted name clears it, and a changed-but-running service lights the 🕸️ stale
-        // marker without its badge being disturbed (a cold reload never bounces it) until
-        // the operator's re-arm adopts the staged recipe.
+        // re-adopted name clears it. The 🕸️ stale marker is read off the verdict's `stale`
+        // list, which the daemon narrows to the changed services still waiting for their run
+        // in flight: one it names lights the marker without its badge being disturbed (the
+        // reload never cuts its run), until the re-arm onto its new recipe clears it; a
+        // changed service the reload restarted at once is not named and lights nothing.
         let mut web = card("web", Badge::Idle);
         web.group = "old".into();
         // A stale boot-seed lane, so the `Changed` fold has something to overwrite: a lane
@@ -1866,15 +1868,16 @@ mod tests {
         web.queue_priority = "low".into();
         let mut model = model_with(vec![
             web,
-            card("web2", Badge::Idle),
+            card("web2", Badge::Busy),
             card("gone", Badge::Idle),
             card("ghost", Badge::Idle),
         ]);
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let now = Instant::now();
+        // `web` changed too, and restarted at once, so the verdict names only `web2`.
         apply_frame(
             Frame::Meta(Meta::Reloaded {
-                message: "Config reloaded · 2 changed".into(),
+                message: "Config reloaded · 2 changed · web2 restarts once its run finishes".into(),
                 outcome: ReloadOutcome::Applied,
                 added: vec![ServiceState {
                     name: "fresh".into(),
@@ -1911,7 +1914,7 @@ mod tests {
         );
         assert_eq!(
             model.flash_message(now).as_deref(),
-            Some("Config reloaded · 2 changed")
+            Some("Config reloaded · 2 changed · web2 restarts once its run finishes")
         );
         let card_of = |model: &DashboardModel, name: &str| {
             model
@@ -1977,9 +1980,14 @@ mod tests {
         );
         let web2 = card_of(&model, "web2");
         assert!(web2.stale, "the stale verdict lit the 🕸️ marker");
-        assert_eq!(web2.badge, Badge::Idle, "the running badge is untouched");
+        assert_eq!(web2.badge, Badge::Busy, "the run in flight is untouched");
+        assert!(
+            !card_of(&model, "web").stale,
+            "a restart the reload made at once lights nothing"
+        );
 
-        // A later reload re-adopts the orphan, and the re-arm clears the stale sigil.
+        // A later reload re-adopts the orphan, and the re-arm onto the new recipe clears the
+        // stale sigil.
         apply_frame(
             Frame::Meta(Meta::Reloaded {
                 message: "Config reloaded · 1 changed".into(),

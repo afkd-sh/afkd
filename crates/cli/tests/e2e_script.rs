@@ -4164,7 +4164,10 @@ fn install_puts_a_files_services_in_the_running_daemon() {
         )),
         "{stdout}"
     );
+    // The reload armed it as it added it, and `--install` reports that arm rather than
+    // starting it itself.
     assert!(stdout.contains("update: armed"), "{stdout}");
+    assert!(!stdout.contains("already running"), "{stdout}");
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), text_of);
 
     let out = run_subcommand_args(home, &["run", "update"]);
@@ -4335,6 +4338,7 @@ fn two_installed_files_each_with_main_run_side_by_side() {
             stdout.contains(&format!("{stem}_svc: armed")),
             "{stem}: {stdout}"
         );
+        assert!(!stdout.contains("already running"), "{stem}: {stdout}");
     }
     for stem in ["a", "b"] {
         let out = run_subcommand_args(home, &["run", &format!("{stem}_svc")]);

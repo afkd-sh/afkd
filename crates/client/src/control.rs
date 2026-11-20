@@ -523,7 +523,7 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
         &mut members,
         &frames,
         accept_wait(),
-        millis_or(std::env::var(SETTLE_WAIT_ENV).ok(), SETTLE_WAIT),
+        settle_wait(),
         &StopToken::new(),
     )
     .reports(verb)
@@ -533,6 +533,144 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
 /// a test overrides it.
 pub(crate) fn accept_wait() -> Duration {
     millis_or(std::env::var(ACCEPT_WAIT_ENV).ok(), ACCEPT_WAIT)
+}
+
+/// How long a settling edge may take: [`SETTLE_WAIT`], unless a test overrides it.
+fn settle_wait() -> Duration {
+    millis_or(std::env::var(SETTLE_WAIT_ENV).ok(), SETTLE_WAIT)
+}
+
+/// Reads how the reload that just ran armed `service` on the daemon at `target`: one report per
+/// copy, in family order, in the lines `afkd start` prints. The reload starts each service it
+/// adds that `autostart`s, so this sends nothing to one it finds arming or armed and reads its
+/// arm off the attach snapshot and the frames after it. A copy it finds stopped is one the
+/// reload did not add, as a service a `cloud join` stopped and a leave's reload kept, so that
+/// one is started as `afkd start` starts it.
+pub(crate) fn armed_reports(service: &str, target: &mut Target) -> Vec<Report> {
+    // Worded as `family_reports` words a command that never reached the daemon.
+    let failed = |message: String| vec![draining_refusal(ControlVerb::Start, &message)];
+    let Attached {
+        reader,
+        write_half,
+        services,
+        ..
+    } = match dial::dial(target) {
+        Ok(attached) => attached,
+        Err(message) => return failed(message),
+    };
+    // A family is anchored on its copy 0, as `send_family` reads it.
+    let family = instance_family(service, services.iter().map(|s| s.name.as_str()));
+    if family.is_empty() {
+        return failed(format!("no service named {service} at {}", target.label()));
+    }
+    let members: Vec<(String, String)> = family
+        .iter()
+        .filter_map(|name| {
+            let entry = services.iter().find(|s| &s.name == name)?;
+            Some((name.clone(), entry.state.clone()))
+        })
+        .collect();
+    let frames = dial::listen(reader, "afkd-arm-read");
+    let settled = settle_arms(&members, &frames, settle_wait());
+    // Held until the frames are read, so the connection stays whole while they are.
+    drop(write_half);
+    settled
+        .into_iter()
+        .zip(&members)
+        .flat_map(|(armed, (name, _))| match armed {
+            Armed::Said(report) => vec![report],
+            Armed::Stopped => family_reports(ControlVerb::Start, name, target),
+        })
+        .collect()
+}
+
+/// How one copy the reload was to arm reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Armed {
+    /// Settled, in the line `afkd start` prints for it.
+    Said(Report),
+    /// Stopped at attach: the reload did not add it, so only a `start` arms it.
+    Stopped,
+}
+
+/// Settles each of `members`, a copy's name and its state at attach, off that state and the
+/// `frames` after it, each within `settle`: a live copy is armed, a stopped one is left to the
+/// caller to start, and a `starting` one is read to its `ServiceArmed` or its crash, or past
+/// `settle` is still starting, exit 0. A drain or a closed connection answers every copy not
+/// yet settled.
+fn settle_arms(
+    members: &[(String, String)],
+    frames: &mpsc::Receiver<Frame>,
+    settle: Duration,
+) -> Vec<Armed> {
+    let verb = ControlVerb::Start;
+    let armed = |name: &str| Armed::Said(Report::ok(format!("{name}: {}", verb.past())));
+    let mut settled: Vec<Option<Armed>> = members
+        .iter()
+        .map(|(name, state)| match state.as_str() {
+            "armed" | "busy" | "queued" | "checking" => Some(armed(name)),
+            "stopped" => Some(Armed::Stopped),
+            "starting" => None,
+            other => Some(Armed::Said(Report::fail(format!(
+                "{name}: the daemon did not {} it (state: {other})",
+                verb.word()
+            )))),
+        })
+        .collect();
+    let deadline = Instant::now() + settle;
+    while settled.iter().any(Option::is_none) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let event = match frames.recv_timeout(left) {
+            Ok(Frame::Event(event)) => event,
+            Ok(Frame::Meta(Meta::Error { message })) => {
+                let refusal = draining_refusal(verb, &message);
+                for pending in settled.iter_mut().filter(|s| s.is_none()) {
+                    *pending = Some(Armed::Said(refusal.clone()));
+                }
+                break;
+            }
+            Ok(_) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let closed = Report::fail(format!(
+                    "afkd {}: the daemon closed the connection",
+                    verb.invocation()
+                ));
+                for pending in settled.iter_mut().filter(|s| s.is_none()) {
+                    *pending = Some(Armed::Said(closed.clone()));
+                }
+                break;
+            }
+        };
+        for ((name, _), pending) in members.iter().zip(&mut settled) {
+            if pending.is_some() || event_service(&event) != Some(name.as_str()) {
+                continue;
+            }
+            match &event {
+                Event::ServiceArmed { .. } => *pending = Some(armed(name)),
+                // A poisoned crash is a concurrent abandon, not how the arm went.
+                Event::ServiceCrashed {
+                    reason,
+                    poisoned: false,
+                    ..
+                } => {
+                    *pending = Some(Armed::Said(Report::fail(format!(
+                        "{name}: on_start faulted - {reason}"
+                    ))));
+                }
+                _ => {}
+            }
+        }
+    }
+    settled
+        .into_iter()
+        .zip(members)
+        .map(|(armed, (name, _))| {
+            armed.unwrap_or_else(|| {
+                Armed::Said(Report::ok(in_flight_line(verb, name).unwrap_or_default()))
+            })
+        })
+        .collect()
 }
 
 /// A verb written to every addressed copy: the copies, and the frames that follow.
@@ -1539,6 +1677,116 @@ mod tests {
                     verb.word()
                 );
             }
+        }
+    }
+
+    /// The members `settle_arms` reads, each `(name, state at attach)`.
+    fn arming(members: &[(&str, &str)]) -> Vec<(String, String)> {
+        members
+            .iter()
+            .map(|(name, state)| ((*name).to_owned(), (*state).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_reloads_arm_reads_as_afkd_start_reads_it_and_leaves_a_stopped_copy_to_a_start() {
+        // `afkd --install` and `afkd cloud leave` send no `start` to a service the reload
+        // added: it reads the arm the reload made. A copy live at attach is armed; one
+        // `starting` is read to its arm, its unpoisoned crash, or past the settle wait to the
+        // in-flight line, exit 0 — the lines `afkd start` prints; a stopped one is the reload's
+        // to leave, so the caller starts it; and a crashed one fails. Each frame names one copy
+        // and settles that copy alone, and a poisoned crash, an abandon, settles nothing.
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], Vec<Frame>, Vec<Armed>);
+        let ok = |line: String| Armed::Said(Report::ok(line));
+        let fail = |line: String| Armed::Said(Report::fail(line));
+        let rows: [Row<'_>; 5] = [
+            (
+                "live at attach",
+                &[
+                    (SVC, "armed"),
+                    (WIDE, "busy"),
+                    ("q", "queued"),
+                    ("c", "checking"),
+                ],
+                Vec::new(),
+                vec![
+                    ok(format!("{SVC}: armed")),
+                    ok(format!("{WIDE}: armed")),
+                    ok("q: armed".to_owned()),
+                    ok("c: armed".to_owned()),
+                ],
+            ),
+            (
+                "starting, then armed",
+                &[(SVC, "starting"), (WIDE, "starting")],
+                vec![
+                    paused(SVC, false),
+                    crashed(WIDE, "abandoned", true),
+                    armed(WIDE),
+                    armed(SVC),
+                ],
+                vec![ok(format!("{SVC}: armed")), ok(format!("{WIDE}: armed"))],
+            ),
+            (
+                "starting, then a crash",
+                &[(WIDE, "starting")],
+                vec![crashed(WIDE, MULTILINE_REASON, false), armed(WIDE)],
+                vec![fail(format!(
+                    "{WIDE}: on_start faulted - {MULTILINE_REASON}"
+                ))],
+            ),
+            (
+                "starting past the settle wait",
+                &[(SVC, "starting")],
+                vec![armed(WIDE), stopping(SVC)],
+                vec![ok(format!("{SVC}: starting - on_start has not finished"))],
+            ),
+            (
+                "stopped, or crashed, at attach",
+                &[(SVC, "stopped"), (WIDE, "crashed")],
+                vec![armed(SVC)],
+                vec![
+                    Armed::Stopped,
+                    fail(format!(
+                        "{WIDE}: the daemon did not start it (state: crashed)"
+                    )),
+                ],
+            ),
+        ];
+        for (what, members, frames, want) in rows {
+            let (_tx, rx) = channel(frames);
+            assert_eq!(
+                settle_arms(&arming(members), &rx, FAST_SETTLE),
+                want,
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drain_or_a_closed_connection_answers_every_copy_still_starting() {
+        let members = arming(&[(SVC, "armed"), (WIDE, "starting"), ("q", "starting")]);
+        let closed = Report::fail("afkd start: the daemon closed the connection");
+        let drained = Report::fail("afkd start: the daemon is shutting down");
+        let error = Frame::Meta(Meta::Error {
+            message: "the daemon is shutting down".to_owned(),
+        });
+        for (frames, close, settles) in [
+            (vec![armed("q")], true, closed),
+            (vec![armed("q"), error], false, drained),
+        ] {
+            let (tx, rx) = channel(frames);
+            if close {
+                drop(tx);
+            }
+            assert_eq!(
+                settle_arms(&members, &rx, FAST_SETTLE),
+                [
+                    Armed::Said(Report::ok(format!("{SVC}: armed"))),
+                    Armed::Said(settles),
+                    Armed::Said(Report::ok("q: armed")),
+                ],
+            );
         }
     }
 }

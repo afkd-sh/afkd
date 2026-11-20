@@ -48,6 +48,9 @@ struct ServiceState {
     busy_ms: u64,
     /// The start stamp of an in-flight run, `None` when idle.
     run_started_ms: Option<u64>,
+    /// A reload changed it while a run was in flight: it restarts on the new config once the
+    /// run ends. Cleared by the re-arm, a park or a crash.
+    restart_after_run: bool,
 }
 
 /// The folded, serializable status of a running daemon.
@@ -69,8 +72,9 @@ struct StatusModel {
 }
 
 /// The state a parked service reads as on `afkd status` and the `afkd top` seed. Boot seeds
-/// every service `starting` and lets the parked ones settle; a reload-added service, which a
-/// hot reload never arms, has no such edge, so it is seeded here directly.
+/// every service `starting` and lets the parked ones settle; a reload-added service with
+/// `autostart false`, which the reload never arms, has no such edge, so it is seeded here
+/// directly.
 pub(crate) const PARKED_STATE: &str = "stopped";
 
 impl StatusModel {
@@ -133,6 +137,7 @@ impl StatusModel {
                     "cost": s.cost,
                     "busy_ms": s.busy_ms,
                     "run_started_ms": s.run_started_ms,
+                    "restart_after_run": s.restart_after_run,
                 })
             })
             .collect();
@@ -161,6 +166,10 @@ impl StatusModel {
 pub(crate) struct StatusHandle {
     path: PathBuf,
     model: Mutex<StatusModel>,
+    /// Held across each write of the file, so writes from the threads that fold events go one
+    /// at a time: none shares the sibling temp file with another, and the last one to land
+    /// writes the newest model. Always taken before `model`.
+    writer: Mutex<()>,
 }
 
 impl StatusHandle {
@@ -172,6 +181,7 @@ impl StatusHandle {
                 config_path,
                 service_names,
             )),
+            writer: Mutex::new(()),
             path,
         };
         handle.flush();
@@ -188,8 +198,11 @@ impl StatusHandle {
         self.flush();
     }
 
-    /// Writes the model to `path` atomically, best-effort.
+    /// Writes the model to `path` atomically, best-effort. The model is read under the writer
+    /// lock, so a write never lands after a newer one, while a status query, which takes only
+    /// the model lock, never waits on the disk.
     fn flush(&self) {
+        let _writing = lock(&self.writer);
         let value = lock(&self.model).to_value();
         crate::atomic::write_pretty_json(&self.path, &value);
     }
@@ -224,7 +237,16 @@ impl StatusHandle {
 
     /// The service armed (`init` succeeded, trigger about to poll): now idle.
     pub(crate) fn armed(&self, service: &str) {
-        self.update(|m| "idle".clone_into(&mut m.service_mut(service).state));
+        self.update(|m| {
+            let s = m.service_mut(service);
+            "idle".clone_into(&mut s.state);
+            s.restart_after_run = false;
+        });
+    }
+
+    /// A reload changed the service mid-run: it restarts on its new config once the run ends.
+    pub(crate) fn restart_after_run(&self, service: &str) {
+        self.update(|m| m.service_mut(service).restart_after_run = true);
     }
 
     /// A run is parked at a lane's door, the lane as its breadcrumb. The run clock does not
@@ -367,15 +389,20 @@ impl StatusHandle {
             let s = m.service_mut(service);
             "crashed".clone_into(&mut s.state);
             s.last_error = Some(reason.to_owned());
+            s.restart_after_run = false;
         });
     }
 
     /// A control pause or resume. The resume edge fires before the re-armed thread runs
-    /// `init`, so it means `starting`.
+    /// `init`, so it means `starting`. A park ends a waiting restart.
     pub(crate) fn paused(&self, service: &str, paused: bool) {
         self.update(|m| {
+            let s = m.service_mut(service);
             let state = if paused { "stopped" } else { "starting" };
-            state.clone_into(&mut m.service_mut(service).state);
+            state.clone_into(&mut s.state);
+            if paused {
+                s.restart_after_run = false;
+            }
         });
     }
 
@@ -393,14 +420,15 @@ impl StatusHandle {
         });
     }
 
-    /// A reload added `name`: seed it at [`PARKED_STATE`] so it lists at once. A parked add
-    /// emits no reporter event, and a parked service never runs to surface lazily.
-    pub(crate) fn seed_service(&self, name: &str) {
+    /// A reload added `name`: seed it at `state` so it lists at once, `starting` for one the
+    /// reload starts and [`PARKED_STATE`] for one it parks. A parked add emits no reporter
+    /// event, and a parked service never runs to surface lazily.
+    pub(crate) fn seed_service(&self, name: &str, state: &str) {
         self.update(|m| {
             m.services.insert(
                 name.to_owned(),
                 ServiceState {
-                    state: PARKED_STATE.to_owned(),
+                    state: state.to_owned(),
                     ..Default::default()
                 },
             );
@@ -484,9 +512,9 @@ mod tests {
 
     #[test]
     fn a_reload_seeds_parked_like_boot_drops_a_removed_entry_and_a_stray_event_creates_one() {
-        // A reload-added service is seeded parked (`stopped`) with zero counters, so `afkd
-        // status` lists it immediately without a run; its `autostart` does not enter into it,
-        // since a hot reload never arms. Parity: it is byte-identical in
+        // A reload-added `autostart false` service is seeded parked (`stopped`) with zero
+        // counters, so `afkd status` lists it immediately without a run. Parity: it is
+        // byte-identical in
         // status.json to a boot-config parked service bar its name — the boot-parked net
         // state modelled by its settling edge (`paused(true)`), which `arm_all` emits. A
         // reload that drops a service removes its entry, survivors stay; and a service in no
@@ -500,7 +528,7 @@ mod tests {
             &["boot".to_owned(), "older.chore".to_owned()],
         );
         handle.paused("boot", true);
-        handle.seed_service("lunchbox.develop");
+        handle.seed_service("lunchbox.develop", PARKED_STATE);
         handle.remove_service("older.chore");
         handle.armed("lunchbox.develop.1");
 
@@ -523,6 +551,72 @@ mod tests {
         assert_eq!(
             read_service(&path, "lunchbox.develop.1").expect("lazily created")["state"],
             "idle"
+        );
+    }
+
+    #[test]
+    fn a_restart_after_the_run_reads_on_the_line_until_the_re_arm_a_park_or_a_crash() {
+        // The flag a reload sets on a service it changed mid-run rides the document and the
+        // rendered line, and each of the three edges that end the wait clears it.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &["lunchbox.develop".to_owned()],
+        );
+        let line = || {
+            let snapshot = std::fs::read_to_string(&path).unwrap();
+            render_status(Some(&snapshot), Some(7), now_ms(), None)
+                .lines
+                .into_iter()
+                .find(|l| l.contains("lunchbox.develop"))
+                .expect("the service line")
+        };
+        handle.armed("lunchbox.develop");
+        assert_eq!(
+            read_service(&path, "lunchbox.develop").unwrap()["restart_after_run"],
+            false
+        );
+        let ends: [(&str, &dyn Fn()); 3] = [
+            ("the re-arm", &|| handle.armed("lunchbox.develop")),
+            ("a park", &|| handle.paused("lunchbox.develop", true)),
+            ("a crash", &|| handle.crashed("lunchbox.develop", "boom")),
+        ];
+        for (edge, end) in ends {
+            handle.run_started("lunchbox.develop");
+            handle.restart_after_run("lunchbox.develop");
+            let waiting = read_service(&path, "lunchbox.develop").unwrap();
+            assert_eq!(waiting["restart_after_run"], true, "{edge}");
+            assert_eq!(waiting["state"], "busy", "{edge}");
+            assert!(
+                line().ends_with("  restarts on its new config after this run"),
+                "{edge}: {}",
+                line()
+            );
+            // The run's end and the stop it announces keep the wait.
+            handle.run_ok("lunchbox.develop", 1_200);
+            handle.stopping("lunchbox.develop");
+            assert_eq!(
+                read_service(&path, "lunchbox.develop").unwrap()["restart_after_run"],
+                true,
+                "{edge}"
+            );
+            end();
+            assert_eq!(
+                read_service(&path, "lunchbox.develop").unwrap()["restart_after_run"],
+                false,
+                "{edge} kept the wait"
+            );
+            assert!(!line().contains("restarts on"), "{edge}: {}", line());
+            handle.paused("lunchbox.develop", false);
+        }
+        // A resume is no end of a wait.
+        handle.restart_after_run("lunchbox.develop");
+        handle.paused("lunchbox.develop", false);
+        assert_eq!(
+            read_service(&path, "lunchbox.develop").unwrap()["restart_after_run"],
+            true
         );
     }
 
@@ -894,5 +988,59 @@ mod tests {
         // The non-ASCII breadcrumb crosses both spellings intact — the wire one is what a
         // remote report renders from.
         assert!(wire.contains("München"), "{wire}");
+    }
+
+    #[test]
+    fn folds_from_many_threads_leave_one_whole_newest_document() {
+        // Each fold rewrites the file from the thread that raised the event, and every write
+        // goes through the same sibling temp file. Run threads fold at once while a reader
+        // reads: every read is a whole document listing the service, and once they are done
+        // the file holds the model as it stands, not an older write renamed in last.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = std::sync::Arc::new(StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &["lunchbox.develop".to_owned()],
+        ));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let folders: Vec<_> = (0..8)
+            .map(|_| {
+                let handle = std::sync::Arc::clone(&handle);
+                std::thread::spawn(move || {
+                    for _ in 0..300 {
+                        handle.run_started("lunchbox.develop");
+                        handle.run_ok("lunchbox.develop", 5);
+                    }
+                })
+            })
+            .collect();
+        let reader = {
+            let (path, done) = (path.clone(), std::sync::Arc::clone(&done));
+            std::thread::spawn(move || {
+                let mut reads = 0_u32;
+                while !done.load(std::sync::atomic::Ordering::Acquire) || reads == 0 {
+                    let text = std::fs::read_to_string(&path).expect("status.json is there");
+                    let document: serde_json::Value = serde_json::from_str(&text)
+                        .unwrap_or_else(|err| panic!("a torn status.json ({err}): {text:?}"));
+                    assert_eq!(
+                        document["services"][0]["name"], "lunchbox.develop",
+                        "{text}"
+                    );
+                    reads += 1;
+                }
+            })
+        };
+        for folder in folders {
+            folder.join().expect("a folding thread panicked");
+        }
+        done.store(true, std::sync::atomic::Ordering::Release);
+        reader.join().expect("a read saw a torn document");
+
+        let text = std::fs::read_to_string(&path).expect("written");
+        let disk: serde_json::Value = serde_json::from_str(&text).expect("disk json");
+        let model: serde_json::Value = serde_json::from_str(&handle.compact_json()).expect("wire");
+        assert_eq!(disk, model, "the last write is the newest model");
+        assert_eq!(disk["services"][0]["runs"], 2_400);
     }
 }

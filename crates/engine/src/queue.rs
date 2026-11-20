@@ -37,6 +37,7 @@ use afkd_lang::QueuePriority;
 
 use crate::context::RunContext;
 use crate::report::ReportHandle;
+use crate::run::InFlightHold;
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
@@ -684,6 +685,10 @@ impl StepsRunner for QueuedRunner {
         // service un-armed behind a lane-mate's run, and gating `cleanup` makes a
         // `Restart` hang for it.
         self.inner.run_body(base, body)
+    }
+
+    fn hold(&self) -> Option<InFlightHold> {
+        self.inner.hold()
     }
 }
 

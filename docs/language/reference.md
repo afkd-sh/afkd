@@ -4223,7 +4223,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 
 - Every other key of the body belongs to the trigger kind (§11.1). An unknown key is an error whose did-you-mean looks at both sets.
 - `env` is the service's layer of the environment its commands and agents get, over the daemon's own and under any `env.vars(…)` (§4.12). Inside a sandbox the daemon's own is only the variables the sandbox's `env` lists, and the service's `env` reaches a confined step whatever that list names (§8.1). `env.get(…)` in code reads the daemon's environment only.
-- `autostart false` applies at boot only: a service a reload adds is stopped regardless.
+- `autostart false` keeps the service stopped at boot, and when a reload adds it: a service a reload adds starts as its `autostart` says. Changing it on a service already loaded starts or stops nothing.
 - `stop_on_fail true` lets the faulted run finish and `on_stop` run, then stops the service as `afkd.stop(self)` would. A faulted `on_start` stops the service in any case.
 - `description` is cosmetic: changing it and reloading repaints the dashboard without a restart.
 
@@ -7245,7 +7245,7 @@ daemon_block = 'daemon' body                                 (§5.3)
 - **`listen` needs a `password`.** The one way to bind without one is `password nil`, the literal `nil` written as the value, which opens the endpoint unauthenticated, and which `afkd lint` reports (`password-nil`).
 - **Nothing computed opens the endpoint.** A `password` that is `nil` at load, a `str?` constant or an `env.get` of an unset variable, is an error naming the variable, and so is a `nil` written into the value, as in `env.get("AFKD_PASSWORD") ?? nil`, whatever the environment holds.
 - **An empty password** is an error, written, held by a constant, or read from a variable that is set but empty. `password none` is an error whose hint writes `nil`, and `password "none"` is an ordinary password of four letters.
-- **`runs_dir`** moves every service's runs. After a reload that changes it, a stopped service writes its next run under the new root, and a running one adopts it when it is restarted.
+- **`runs_dir`** moves every service's runs. After a reload that changes it, a stopped service writes its next run under the new root once it is started, and a running one restarts on it as soon as it has no run in flight, a run in flight finishing under the old root.
 
 ```afk
 import "std:env"
@@ -7280,7 +7280,7 @@ Everything this reference lists as an error is checked before anything runs. A c
 - **`afkd validate [PATH]`** checks the config, reports every error, and exits non-zero when it found one. It prints no warning.
 - **`afkd lint [PATH]`** runs `afkd validate`'s checks, then reports every warning as its rule's finding (§16.4), and exits non-zero on any.
 - **The daemon** checks the config when it starts, and refuses to start on an error.
-- **A reload**, from `afkd reload`, `afkd.reload()` or a `SIGHUP`, checks the new config first. One that fails leaves the running config in place, and the reload says so: `Reload failed · <why> · previous config still active`. One that passes applies between runs: a service it adds starts stopped, and a service whose definition changed keeps running the old one until it is restarted.
+- **A reload**, from `afkd reload`, `afkd.reload()` or a `SIGHUP`, checks the new config first. One that fails leaves the running config in place, and the reload says so: `Reload failed · <why> · previous config still active`. One that passes applies between runs: a service it adds starts as its `autostart` says, a running service whose definition changed restarts on the new one at once when idle and otherwise the moment its run in flight ends, never cutting it short, and a stopped one stays stopped on it.
 - **`afkd doctor [PATH]`** runs the same checks, prints no warning either, then probes the host: the programs the config needs, the sandbox backend, and every skill name in each place it may be found.
 - **`afkd fmt`** formats any file that parses, whether or not it loads, and reports a syntax error in the shape below.
 

@@ -145,6 +145,10 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
         let outcome = lf.get("outcome").and_then(|v| v.as_str()).unwrap_or("");
         let _ = write!(line, "  last {outcome} {} ago", human_duration(ago));
     }
+    // A reload changed it mid-run: it restarts on the new config once the run ends.
+    if s["restart_after_run"].as_bool() == Some(true) {
+        line.push_str("  restarts on its new config after this run");
+    }
     line
 }
 
@@ -325,6 +329,38 @@ mod tests {
         for needle in ["stlkr2", "busy", "[run_agent]", "$18.40"] {
             assert!(line.contains(needle), "{needle}: {line}");
         }
+    }
+
+    #[test]
+    fn a_service_a_reload_changed_mid_run_says_it_restarts_after_this_run() {
+        // The suffix follows everything else on the line, and an entry without the flag, as a
+        // daemon before it writes, prints none.
+        const NOW: u64 = 1_800_000_000_000;
+        let doc = serde_json::json!({
+            "pid": 4123, "config_path": "c", "started_ms": NOW - 60_000, "updated_ms": NOW,
+            "services": [
+                {"name": "lunchbox.develop", "state": "busy", "runs": 3, "failures": 0,
+                 "breadcrumb": "claim card · München", "last_run": null, "tokens": 0,
+                 "cost": 0.0, "busy_ms": 0, "run_started_ms": NOW - 12_000,
+                 "restart_after_run": true},
+                {"name": "older.chore", "state": "idle", "runs": 0, "failures": 0,
+                 "breadcrumb": null, "last_run": null, "tokens": 0, "cost": 0.0,
+                 "busy_ms": 0, "run_started_ms": null, "restart_after_run": false},
+                {"name": "reindexer", "state": "idle", "runs": 0, "failures": 0,
+                 "breadcrumb": null, "last_run": null, "tokens": 0, "cost": 0.0,
+                 "busy_ms": 0, "run_started_ms": null}
+            ]
+        });
+        let report = render_status(Some(&doc.to_string()), Some(4123), NOW, None);
+        assert_eq!(
+            report.lines[1..],
+            [
+                "  lunchbox.develop     busy      runs 3  fail 0  run 12s  this run 12s  \
+                 [claim card · München]  restarts on its new config after this run",
+                "  older.chore          idle      runs 0  fail 0",
+                "  reindexer            idle      runs 0  fail 0",
+            ]
+        );
     }
 
     #[test]

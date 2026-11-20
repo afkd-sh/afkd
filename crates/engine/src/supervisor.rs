@@ -32,6 +32,7 @@ use crate::queue::{Lane, QueuedRunner};
 use crate::quit::{family_key, typical, Member, NoRunTimes, QuitOrder, RunTimes};
 use crate::recover::recovered;
 use crate::report::{NoopReporter, ReportHandle, Reporter};
+use crate::run::{InFlight, InFlightHold, Retire};
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::StopToken;
@@ -130,6 +131,9 @@ pub struct ReportingRunner {
     /// service. Held here because every run of every trigger kind funnels through this
     /// wrapper's run bracket, while `init`/`cleanup` take `run_body`, which has no fault arm.
     stop_on_error: bool,
+    /// The arm's in-flight latch: every run holds it, so a reload's restart waits for the
+    /// run to end. Shared with the retained spec, which retires and re-arms it.
+    in_flight: Arc<InFlight>,
 }
 
 impl std::fmt::Debug for ReportingRunner {
@@ -140,13 +144,15 @@ impl std::fmt::Debug for ReportingRunner {
             .field("service", &self.service)
             .field("trace", &self.trace)
             .field("stop_on_error", &self.stop_on_error)
+            .field("in_flight", &self.in_flight)
             .finish_non_exhaustive()
     }
 }
 
 impl ReportingRunner {
     /// Wraps `inner`, binding the service's report handle, log sink, the supervisor's control
-    /// handle and the service name onto every run.
+    /// handle and the service name onto every run. Its runs hold a latch of their own until
+    /// [`with_in_flight`](Self::with_in_flight) shares the spec's.
     pub fn new(
         inner: Arc<dyn StepsRunner + Send + Sync>,
         handle: ReportHandle,
@@ -156,6 +162,7 @@ impl ReportingRunner {
         trace: TraceHandle,
         stop_on_error: bool,
     ) -> Self {
+        let in_flight = Arc::new(InFlight::new(handle.clone()));
         Self {
             inner,
             handle,
@@ -164,7 +171,15 @@ impl ReportingRunner {
             service,
             trace,
             stop_on_error,
+            in_flight,
         }
+    }
+
+    /// Holds `in_flight` for every run, the latch the retained spec retires.
+    #[must_use]
+    pub fn with_in_flight(mut self, in_flight: Arc<InFlight>) -> Self {
+        self.in_flight = in_flight;
+        self
     }
 
     /// Derives the per-run context from `base` by stamping every service-bound seam onto it;
@@ -187,6 +202,11 @@ impl StepsRunner for ReportingRunner {
     }
 
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+        // The run is in flight for its whole bracket. A reload's restart that already wound
+        // the arm refuses it, so nothing starts on a recipe that is going.
+        let Some(_hold) = self.in_flight.enter() else {
+            return RunFacts::none();
+        };
         // Every run, through either entry, funnels through this one bracket, so the completion
         // event is emitted exactly once.
         let base = self.stamp(base);
@@ -231,6 +251,10 @@ impl StepsRunner for ReportingRunner {
         let base = self.stamp(base);
         self.inner.run_body(&base, body)
     }
+
+    fn hold(&self) -> Option<InFlightHold> {
+        self.in_flight.enter()
+    }
 }
 
 /// The retained recipe for one service (ADR-0026): what the supervisor keeps so a stopped
@@ -252,12 +276,16 @@ struct RetainedSpec {
     /// The supervisor's own control sender, so a (re-)arm's thread can post its
     /// [`Crashed`](ServiceControl::Crashed) notice when `init` or the trigger loop faults.
     control: ControlSender,
+    /// Whether this arm has a run in flight, held by the runner and a claim-bearing beat;
+    /// an [`Adopt`](ServiceControl::Adopt) retires the arm through it.
+    in_flight: Arc<InFlight>,
 }
 
 impl RetainedSpec {
     /// Arms (or re-arms) the service on a fresh thread with a fresh [`StopToken`]: runs `init`,
     /// drives the trigger, runs `cleanup`. First boot and a control `Start` both come here.
     fn arm(self: &Arc<Self>) -> (thread::JoinHandle<()>, StopToken) {
+        self.in_flight.arm();
         let stop = StopToken::new();
         let thread_stop = stop.clone();
         let spec = Arc::clone(self);
@@ -312,6 +340,10 @@ enum ServiceState {
     /// [`Event::Stopped`] re-arms the service. A `Stop` or a drain landing here downgrades it
     /// to `Stopping` (parking is the safe outcome, and a shutdown never spawns a thread); a
     /// second `Restart` joins its `acks`.
+    ///
+    /// A reload's [`Adopt`](ServiceControl::Adopt) restart may still wait here for its run
+    /// in flight to end, `stop` not yet wound. A `Stop`, a quit and an operator `Restart`
+    /// will not wait, so they cut it ([`cut_deferred`]); an `Orphan` parks it after the run.
     Restarting {
         acks: Vec<AckSender>,
         stop: StopToken,
@@ -348,8 +380,9 @@ struct Service {
     /// A reload removed this service's definition while it ran
     /// ([`Orphan`](ServiceControl::Orphan)), so it is never re-armed: a `Restart` is
     /// dispatched as a `Stop` and a recipe-less `Start` is a no-op. Never set on a
-    /// `Restarting` entry, since both arms that could meet one turn it into a stop. A
-    /// `Restage`, an `Insert` onto the parked entry or a `Start` carrying a recipe lifts it.
+    /// `Restarting` entry: an `Orphan` caught there parks it, after its run when a reload's
+    /// restart was waiting on one, and an orphan's `Restart` is a stop. A `Restage`, an
+    /// `Adopt`, an `Insert` onto the parked entry or a `Start` carrying a recipe lifts it.
     orphan: bool,
     /// The generation the armed thread is actually driving, and so the
     /// [`RunGate`](crate::run::RunGate) it is parked on. Never swapped under a live thread.
@@ -595,15 +628,19 @@ fn build_retained(
     } = service;
     // The sink is cloned because the spec also keeps it for the init/cleanup-fault path.
     let report = ReportHandle::new(Arc::clone(reporter), name.clone());
-    let runner: Arc<dyn StepsRunner + Send + Sync> = Arc::new(ReportingRunner::new(
-        runner,
-        report.clone(),
-        Arc::clone(&sink),
-        ControlHandle::new(control.clone(), roster.clone()),
-        name.clone(),
-        trace,
-        stop_on_error,
-    ));
+    let in_flight = Arc::new(InFlight::new(report.clone()));
+    let runner: Arc<dyn StepsRunner + Send + Sync> = Arc::new(
+        ReportingRunner::new(
+            runner,
+            report.clone(),
+            Arc::clone(&sink),
+            ControlHandle::new(control.clone(), roster.clone()),
+            name.clone(),
+            trace,
+            stop_on_error,
+        )
+        .with_in_flight(Arc::clone(&in_flight)),
+    );
     // The lane gates runs outside the reporter wrap, and that order matters: the wait is
     // announced before the run, the run span measures body time only, and a wait the stop
     // cuts short emits no run bracket. The decorator carries its own `report` because the
@@ -625,6 +662,7 @@ fn build_retained(
         report,
         sink,
         control: control.clone(),
+        in_flight,
     })
 }
 
@@ -724,7 +762,8 @@ fn run_until_interrupt(
 ///
 /// A quit may change only the order services stop in. A stop already in flight is
 /// adopted; a `Restart` in flight is downgraded to `Stopping`, so it parks rather than
-/// re-arms. Each stage's members are stopped as a control `Stop` stops one service, and
+/// re-arms, and a reload's restart still waiting for its run is cut first, winding that run
+/// as a stop does. Each stage's members are stopped as a control `Stop` stops one service, and
 /// the next stage begins once all of them have settled; a later stage keeps running until
 /// then. When nothing is left to join, a spawned barrier posts [`Event::Drained`] through
 /// the channel so a second interrupt can still reach [`ProcessGroups::kill_all`]. A second
@@ -743,6 +782,8 @@ fn drain_or_force(
         tx, groups, due, ..
     } = *cx;
     for service in services.values_mut() {
+        // A quit does not wait for a run a reload's restart was waiting on.
+        cut_deferred(service);
         // The drain wins over a pending restart: a shutdown never spawns a service thread.
         if let ServiceState::Restarting { .. } = service.state {
             downgrade_restart(service);
@@ -865,6 +906,7 @@ fn advance(
                 }
                 ServiceState::Restarting { acks, stop } => {
                     service.state = ServiceState::Restarting { acks, stop };
+                    cut_deferred(service);
                     downgrade_restart(service);
                 }
                 prev => service.state = prev,
@@ -875,7 +917,8 @@ fn advance(
 }
 
 /// Downgrades a `Restarting` entry to `Stopping` for the quit, resolving its waiters
-/// `Superseded`. No `service_stopping()`: the restart announced it at its token flip.
+/// `Superseded`. No `service_stopping()`: the restart announced it at its token flip, or
+/// [`cut_deferred`] did, which every caller runs first.
 fn downgrade_restart(service: &mut Service) {
     if let ServiceState::Restarting { acks, stop } =
         std::mem::replace(&mut service.state, ServiceState::Stopped)
@@ -888,6 +931,36 @@ fn downgrade_restart(service: &mut Service) {
     }
 }
 
+/// Cuts a reload's restart still waiting for its run to end, for a stop, a quit or an
+/// operator restart that will not wait: the run's token winds now and `service_stopping` is
+/// announced, as [`begin_stop`] does at its flip. A no-op on any entry that is not
+/// `Restarting` or `Stopping`, and on one whose token already wound.
+fn cut_deferred(service: &Service) {
+    let waiting = matches!(
+        service.state,
+        ServiceState::Restarting { .. } | ServiceState::Stopping { .. }
+    );
+    if waiting && service.spec.in_flight.cut() {
+        service.spec.report.service_stopping();
+    }
+}
+
+/// Parks a `Restarting` entry instead of re-arming it: its waiters resolve `Superseded`,
+/// it turns `Stopping` on the kept token with `acks`, and the join forgets its due record.
+/// Shared by a `Stop` and an `Orphan` landing on a restart; neither announces, and the
+/// caller has already forgotten the record once.
+fn park_restart(service: &mut Service, acks: Vec<AckSender>) {
+    if let ServiceState::Restarting {
+        acks: restart,
+        stop,
+    } = std::mem::replace(&mut service.state, ServiceState::Stopped)
+    {
+        resolve_acks(restart, LifecycleOutcome::Superseded);
+        service.state = ServiceState::Stopping { acks, stop };
+        service.forget_due_on_settle = true;
+    }
+}
+
 /// Serves, refuses or drops one control that arrived during the quit, decided per family
 /// because a family shares one stage.
 ///
@@ -896,7 +969,7 @@ fn downgrade_restart(service: &mut Service) {
 /// - `Start`, `Run` and `Restart` are served while the target's stage has not begun, and
 ///   refused otherwise: they would start work the quit is stopping.
 /// - `Stop`, `Force`, `Crashed`, `Remove` and `Orphan` are always served; none starts work.
-/// - `Insert` and `Restage` are refused: the restart reads the config anyway.
+/// - `Insert`, `Restage` and `Adopt` are refused: the restart reads the config anyway.
 ///
 /// A refusal with no ack to answer is written on the target's log sink and always to the
 /// daemon log, so it is never silent.
@@ -917,6 +990,7 @@ fn quit_control(
         ServiceControl::Restart { name } => (!pending(name)).then_some(("restart", name)),
         ServiceControl::Insert(svc) => Some(("insert", &svc.name)),
         ServiceControl::Restage { name, .. } => Some(("restage", name)),
+        ServiceControl::Adopt { name, .. } => Some(("adopt", name)),
         ServiceControl::Stop(_)
         | ServiceControl::Force(_)
         | ServiceControl::Crashed { .. }
@@ -1039,7 +1113,9 @@ fn rearm(service: &mut Service) {
 /// The token is wound down, never cancelled: the run in flight finishes and `on_stop`
 /// runs in full; only a `Force` cancels. `service_stopping` is announced at the flip, so
 /// the badge shows for the whole stop window, and the join is off-loaded so the select
-/// loop is never blocked on it.
+/// loop is never blocked on it. Only a reload's [`Adopt`](ServiceControl::Adopt) defers the
+/// flip to the end of the run in flight; a stop that lands on that restart flips it now and
+/// announces it the same way ([`cut_deferred`]).
 fn begin_stop(
     spec: &RetainedSpec,
     stop: StopToken,
@@ -1174,23 +1250,29 @@ fn dispatch_family(
 ///
 /// - `Stop`: wind down that one service and off-load its join. A `Stop` of a stopped or
 ///   unknown service still emits `service_paused(true)`, so an optimistic front-end
-///   `Stopping` badge can never strand. On `Restarting` it cancels the pending re-arm.
+///   `Stopping` badge can never strand. On `Restarting` it cancels the pending re-arm, and
+///   winds a run a reload's restart was waiting on now.
 /// - `Restart`: as `Stop`, but the settle re-arms; a `Stopped` service re-arms at once. An
-///   orphan's restart is dispatched as a `Stop`.
+///   orphan's restart is dispatched as a `Stop`. On a reload's restart still waiting for
+///   its run, it winds that run now and re-arms onto the staged recipe.
+/// - `Adopt`: stage a recipe and restart a `Running` service onto it as soon as it has no run
+///   in flight, announcing `restart_after_run` when one is; on any other entry it stages.
 /// - `Start`: only from `Stopped`, so it never double-spawns or races an unfinished
 ///   `cleanup`, and never on an orphan without a recipe. A carried recipe replaces the
 ///   retained spec (and any staged one).
 /// - `Run`: wake a `Running` service's trigger via
 ///   [`Trigger::run_now`].
 /// - `Force`: settle a service wedged in `Stopping`/`Restarting` as `Abandoned`, killing
-///   its in-flight run's child group and resolving its waiters `Undelivered`.
+///   its in-flight run's child group and resolving its waiters `Undelivered`. A reload's
+///   restart waiting on that run is cut silently, so the run's end announces nothing after
+///   the abandon.
 /// - `Crashed`: join the thread whose `init` or trigger loop faulted or panicked and park
 ///   it via [`finish_stop`].
 ///   Guarded on the thread's identity, so a notice that lands after a re-arm is dropped.
 /// - `Insert`: park a new service `Stopped` with its recipe, or replace a parked one's.
 /// - `Restage`: park a recipe beside the live one; the next re-arm adopts it.
 /// - `Orphan`: mark a service whose definition a reload removed, so nothing re-arms it; one
-///   caught `Restarting` is stopped instead.
+///   caught `Restarting` parks instead, after its run when a reload's restart waited on one.
 ///
 /// A second `Stop` on `Stopping` (or `Restart` on `Restarting`) joins the in-flight
 /// waiters rather than answering `NoOp`, since its question is not yet answered. The
@@ -1266,23 +1348,23 @@ fn dispatch_control(
                     // The wound-down run may still re-anchor the record; the join wins.
                     service.forget_due_on_settle = true;
                 }
-                // Same question, unanswered so far: join its waiters and settle together.
+                // Same question, unanswered so far: join its waiters and settle together. An
+                // orphan parked after its run stops now.
                 ServiceState::Stopping { mut acks, stop } => {
                     acks.extend(ack);
                     service.state = ServiceState::Stopping { acks, stop };
                     service.forget_due_on_settle = true;
+                    cut_deferred(service);
                 }
                 // Writing `Stopping` cancels the pending re-arm: the restart's joiner now
                 // parks it. The restart's waiters are `Superseded`, and its token is kept
                 // for an abandon.
                 ServiceState::Restarting { acks, stop } => {
-                    resolve_acks(acks, LifecycleOutcome::Superseded);
-                    service.state = ServiceState::Stopping {
-                        acks: ack.into_iter().collect(),
-                        stop,
-                    };
-                    // Silent: the `Restart` arm already announced `stopping` at its token flip.
-                    service.forget_due_on_settle = true;
+                    service.state = ServiceState::Restarting { acks, stop };
+                    park_restart(service, ack.into_iter().collect());
+                    // A restart that flipped its token announced `stopping` then; one still
+                    // waiting for its run is wound and announced now.
+                    cut_deferred(service);
                 }
                 // Emit nothing: `service_paused(true)` is the reclaim edge, so it must mean
                 // genuinely parked. Only the leaked thread's own join lifts the poison.
@@ -1327,9 +1409,11 @@ fn dispatch_control(
                     };
                 }
                 // Its terminal state is the very re-arm this one asks for: join its waiters.
+                // An operator restart does not wait for the run a reload's restart waits on.
                 ServiceState::Restarting { mut acks, stop } => {
                     acks.extend(ack);
                     service.state = ServiceState::Restarting { acks, stop };
+                    cut_deferred(service);
                 }
                 // Nothing to drain, so restart is start.
                 ServiceState::Stopped => {
@@ -1368,6 +1452,9 @@ fn dispatch_control(
                 // thread exits.
                 ServiceState::Stopping { acks, stop } | ServiceState::Restarting { acks, stop } => {
                     resolve_acks(acks, LifecycleOutcome::Undelivered);
+                    // A reload's restart still waiting for the run goes silently: the abandon
+                    // below is the edge, and the run's end must announce nothing after it.
+                    service.spec.in_flight.cut();
                     // Cancel before the kill, so the killed step returns into a cancelled
                     // evaluator and the leaked thread faults at its next statement instead of
                     // carrying on with the run.
@@ -1508,17 +1595,52 @@ fn dispatch_control(
             // Its ack is always `None`; resolved only for totality.
             if let Some(service) = services.get_mut(&name) {
                 service.orphan = true;
-                // A restart caught mid-drain would re-arm on the join: park it instead.
+                // A restart caught mid-drain would re-arm on the join: park it instead. One
+                // still waiting for its run is not cut, so that run ends as it would have.
                 if matches!(service.state, ServiceState::Restarting { .. }) {
-                    let stop = ControlRequest {
-                        command: ServiceControl::Stop(name),
-                        ack: None,
-                        scope: ControlScope::One,
-                    };
-                    dispatch_control(stop, services, cx);
+                    clear_due(due, &name);
+                    park_restart(service, Vec::new());
                 }
             }
             resolve_ack(ack, LifecycleOutcome::NoOp);
+        }
+        ServiceControl::Adopt { name, recipe } => {
+            let Some(service) = services.get_mut(&name) else {
+                resolve_ack(ack, LifecycleOutcome::NoOp);
+                return;
+            };
+            // Staged as `Restage` stages, so the restart's re-arm adopts it. A returning
+            // definition adopts the running orphan, so the mark lifts.
+            service.staged = Some(build_retained(*recipe, reporter, sender, roster));
+            service.orphan = false;
+            match std::mem::replace(&mut service.state, ServiceState::Stopped) {
+                ServiceState::Running { stop, handle } => {
+                    // Wound now with nothing in flight, as `Restart` winds; otherwise the run's
+                    // last hold winds it and announces `stopping`, so the run ends on its
+                    // own recipe with its token untouched.
+                    match service.spec.in_flight.retire(&stop) {
+                        Retire::Now => service.spec.report.service_stopping(),
+                        Retire::AfterRun => service.spec.report.restart_after_run(),
+                    }
+                    spawn_join_notifier(format!("supervisor-adopt-{name}"), handle, name, tx);
+                    service.state = ServiceState::Restarting {
+                        acks: Vec::new(),
+                        stop,
+                    };
+                    // `Completed` means the restart is under way, not that it has re-armed.
+                    resolve_ack(ack, LifecycleOutcome::Completed);
+                }
+                // The restart in flight re-arms onto the recipe just staged.
+                ServiceState::Restarting { acks, stop } => {
+                    service.state = ServiceState::Restarting { acks, stop };
+                    resolve_ack(ack, LifecycleOutcome::Completed);
+                }
+                // Stopped, stopping or poisoned: nothing to restart, so it only stages.
+                prev => {
+                    service.state = prev;
+                    resolve_ack(ack, LifecycleOutcome::NoOp);
+                }
+            }
         }
     }
 }
@@ -9954,5 +10076,430 @@ mod tests {
             "a clean drive return must still clean up on a held lane"
         );
         drop(held);
+    }
+
+    // ---- a reload's restart waits for the run in flight ---------------------------
+
+    #[test]
+    fn a_run_at_a_full_lanes_door_holds_nothing_and_a_run_in_progress_holds_until_it_returns() {
+        // The runner stack as `build_retained` wires a queued service: the lane outside the
+        // reporting bracket, which holds the latch. A run parked at the door has not entered
+        // the bracket, so a retire then winds at once; once the run is inside, the retire
+        // waits for it to return.
+        let in_flight = Arc::new(InFlight::new(ReportHandle::noop()));
+        let gated = GatedRunner::new();
+        let entered = gated.entered_signal();
+        let gate = gated.gate();
+        let reporting = ReportingRunner::new(
+            Arc::new(gated),
+            ReportHandle::noop(),
+            stdio_sink(),
+            ControlHandle::noop(),
+            "svc".into(),
+            TraceHandle::noop(),
+            false,
+        )
+        .with_in_flight(Arc::clone(&in_flight));
+        let slot = QueueSlot::new("heavy");
+        let queued = QueuedRunner::new(
+            Arc::new(reporting),
+            Lane::from(Arc::clone(&slot)),
+            ReportHandle::noop(),
+        );
+        let held = slot.hold();
+        thread::scope(|scope| {
+            let run = scope.spawn(|| queued.run_once_facts(&base()));
+            let deadline = std::time::Instant::now() + RUN_DEADLINE;
+            while slot.waiting() == 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the run never reached the lane's door"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            let probe = StopToken::new();
+            assert_eq!(
+                in_flight.retire(&probe),
+                Retire::Now,
+                "a run waiting at the lane's door holds nothing"
+            );
+            // The probe wound the latch; reset it as a re-arm would, so the run may enter.
+            in_flight.arm();
+            drop(held);
+            wait_flag(&entered, "entered");
+            let probe = StopToken::new();
+            assert_eq!(
+                in_flight.retire(&probe),
+                Retire::AfterRun,
+                "a run in progress holds the latch"
+            );
+            assert!(!probe.is_stopped(), "the retire waits for the run");
+            set_flag(&gate);
+            run.join().unwrap();
+            assert!(probe.is_stopped(), "the run's return dropped the last hold");
+        });
+    }
+
+    /// A [`GatedRunner`] that also records, as its run returns, whether the run's own stop
+    /// was wound by then: `run: live` for a run a reload's restart let finish untouched,
+    /// `run: wound down` for one a stop cut.
+    struct EndLevelRunner {
+        gated: GatedRunner,
+        ends: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl StepsRunner for EndLevelRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            let signal = self.gated.run_once(base);
+            let level = if base.stop.is_stopped() {
+                "wound down"
+            } else {
+                "live"
+            };
+            lock(&self.ends).push(format!("run: {level}"));
+            signal
+        }
+
+        fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
+            self.gated.run_body(base, body)
+        }
+    }
+
+    /// One service pinned mid-run on its old recipe, with a reload's
+    /// [`Adopt`](ServiceControl::Adopt) of a `manual` recipe over `next` already waiting on
+    /// that run.
+    struct WaitingRestart {
+        sender: ControlSender,
+        events: Arc<Mutex<Vec<String>>>,
+        signals: Arc<GatedSignals>,
+        run: thread::JoinHandle<Shutdown>,
+        /// Opens the old recipe's run.
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        /// The stop the old recipe's run reads.
+        loop_stop: StopToken,
+        /// What [`EndLevelRunner`] saw as each old run returned.
+        ends: Arc<Mutex<Vec<String>>>,
+        /// The new recipe's runner.
+        next: Arc<CountingRunner>,
+    }
+
+    /// Boots one gated service, waits for its run to be in flight, and adopts a new recipe
+    /// onto it: the adopt completes, `restart_after_run` is announced, and the run's token
+    /// is untouched.
+    fn waiting_restart() -> WaitingRestart {
+        let gated = GatedRunner::new();
+        let entered = gated.entered_signal();
+        let gate = gated.gate();
+        let published = gated.loop_stop();
+        let ends = Arc::new(Mutex::new(Vec::new()));
+        let mut old = gated_service("svc", GatedRunner::new());
+        old.runner = Arc::new(EndLevelRunner {
+            gated,
+            ends: Arc::clone(&ends),
+        });
+        let reporter = Arc::new(RecordingReporter::new().recording_stopping());
+        let events = reporter.events();
+        let (sender, signals, run) = spawn_lane_run(vec![old], reporter);
+        wait_flag(&entered, "entered");
+        let loop_stop = lock(&published)
+            .clone()
+            .expect("the run published its stop");
+        let next = Arc::new(CountingRunner::new());
+        let stop = StopToken::new();
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Adopt {
+                    name: "svc".into(),
+                    recipe: Box::new(manual_service("svc", &next)),
+                },
+                &stop,
+            ),
+            LifecycleOutcome::Completed,
+            "the restart is under way"
+        );
+        assert_eq!(
+            count_of(&events, "restart_after_run:svc"),
+            1,
+            "a run is in flight, so the restart waits for it"
+        );
+        assert!(!loop_stop.is_stopped(), "the run in flight keeps its token");
+        WaitingRestart {
+            sender,
+            events,
+            signals,
+            run,
+            gate,
+            loop_stop,
+            ends,
+            next,
+        }
+    }
+
+    /// A reload's restart of `svc` onto a `manual` recipe over `next`, awaited.
+    fn adopt(sender: &ControlSender, next: &Arc<CountingRunner>) -> LifecycleOutcome {
+        awaited(
+            sender,
+            ServiceControl::Adopt {
+                name: "svc".into(),
+                recipe: Box::new(manual_service("svc", next)),
+            },
+            &StopToken::new(),
+        )
+    }
+
+    /// Runs `svc` once through its live gate, then waits for `next` to count it.
+    fn run_next(sender: &ControlSender, next: &CountingRunner) {
+        assert_eq!(
+            awaited(
+                sender,
+                ServiceControl::Run { name: "svc".into() },
+                &StopToken::new()
+            ),
+            LifecycleOutcome::Completed,
+            "the re-armed service is running"
+        );
+        wait_for_runs(next, 1);
+    }
+
+    #[test]
+    fn a_reload_restart_of_an_idle_service_restarts_it_at_once_on_the_new_recipe() {
+        let reporter = Arc::new(RecordingReporter::new().recording_stopping());
+        let events = reporter.events();
+        let (sender, signals, run) =
+            spawn_lane_run(vec![service("svc", vec![Tick::UntilStop])], reporter);
+        wait_for(&events, "armed:svc");
+        let next = Arc::new(CountingRunner::new());
+        assert_eq!(adopt(&sender, &next), LifecycleOutcome::Completed);
+        wait_for_count(&events, "armed:svc", 2);
+        assert_eq!(
+            count_of(&events, "stopping:svc"),
+            1,
+            "an idle service winds at once, announced as a restart is"
+        );
+        assert_eq!(
+            count_of(&events, "restart_after_run:svc"),
+            0,
+            "nothing was in flight"
+        );
+        assert_eq!(
+            count_of(&events, "paused:svc:true"),
+            0,
+            "a restart never parks"
+        );
+        run_next(&sender, &next);
+
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn a_reload_restart_lets_the_run_in_flight_finish_on_its_old_recipe() {
+        let rig = waiting_restart();
+        dispatched(&rig.sender);
+        assert_eq!(
+            count_of(&rig.events, "stopping:svc"),
+            0,
+            "nothing winds while the run holds"
+        );
+        assert_eq!(count_of(&rig.events, "armed:svc"), 1, "and nothing re-arms");
+
+        set_flag(&rig.gate);
+        wait_for_count(&rig.events, "armed:svc", 2);
+        assert_eq!(
+            *lock(&rig.ends),
+            ["run: live"],
+            "the run ended on its old recipe with its token untouched"
+        );
+        assert_eq!(
+            count_of(&rig.events, "stopping:svc"),
+            1,
+            "the run's end announced the restart's stop, once"
+        );
+        assert_eq!(
+            count_of(&rig.events, "paused:svc:true"),
+            0,
+            "a restart never parks"
+        );
+        run_next(&rig.sender, &rig.next);
+
+        rig.signals.release();
+        assert_eq!(join_within(rig.run, RUN_DEADLINE), Shutdown::Graceful);
+        assert_eq!(*lock(&rig.ends), ["run: live"], "the old recipe ran once");
+    }
+
+    #[test]
+    fn a_reload_restart_of_a_service_at_a_full_lanes_door_restarts_it_at_once() {
+        let shared = LaneLog::default();
+        let slot = QueueSlot::new("heavy");
+        let held = slot.hold();
+        let svc = lane_service(
+            "svc",
+            LaneRunner::new("svc", &shared),
+            vec![Tick::Elapsed, Tick::UntilStop],
+            Body::default(),
+            Body::default(),
+            Some(Arc::clone(&slot)),
+        );
+        let reporter = Arc::new(RecordingReporter::new().recording_stopping());
+        let events = reporter.events();
+        let (sender, signals, run) = spawn_lane_run(vec![svc], reporter);
+        wait_for(&events, "queued:svc:heavy");
+
+        let next = Arc::new(CountingRunner::new());
+        assert_eq!(adopt(&sender, &next), LifecycleOutcome::Completed);
+        wait_for_count(&events, "armed:svc", 2);
+        assert_eq!(
+            count_of(&events, "stopping:svc"),
+            1,
+            "a run at the door claimed nothing, so the restart winds at once"
+        );
+        assert_eq!(count_of(&events, "restart_after_run:svc"), 0);
+        // Read before the new recipe's own run, which reports `run_` events.
+        let seen = events.lock().unwrap().clone();
+        assert!(
+            !seen.iter().any(|e| e.starts_with("run_")),
+            "the run waiting at the door never started: {seen:?}"
+        );
+        run_next(&sender, &next);
+
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(
+            shared.entries().iter().all(|e| !e.ends_with("/run")),
+            "the old recipe's run body ran: {:?}",
+            shared.entries()
+        );
+        drop(held);
+    }
+
+    #[test]
+    fn a_stop_or_a_quit_on_a_waiting_restart_winds_the_run_now_and_parks_it() {
+        // A stop.
+        let rig = waiting_restart();
+        let stop = StopToken::new();
+        let stopping = pending(&rig.sender, ServiceControl::Stop("svc".into()), &stop);
+        assert!(
+            await_stop_flip(&rig.loop_stop),
+            "the stop winds the run now"
+        );
+        dispatched(&rig.sender);
+        assert_eq!(
+            count_of(&rig.events, "stopping:svc"),
+            1,
+            "the cut announces the stop"
+        );
+        set_flag(&rig.gate);
+        assert_eq!(settle(stopping, &stop), LifecycleOutcome::Completed);
+        wait_for(&rig.events, "paused:svc:true");
+        assert_eq!(*lock(&rig.ends), ["run: wound down"]);
+        dispatched(&rig.sender);
+        assert_eq!(
+            count_of(&rig.events, "stopping:svc"),
+            1,
+            "the run's end announced nothing more"
+        );
+        assert_eq!(count_of(&rig.events, "armed:svc"), 1, "it never re-armed");
+        rig.signals.release();
+        assert_eq!(join_within(rig.run, RUN_DEADLINE), Shutdown::Graceful);
+        assert_eq!(rig.next.runs(), 0, "the staged recipe never ran");
+
+        // A quit.
+        let rig = waiting_restart();
+        rig.signals.release();
+        assert!(
+            await_stop_flip(&rig.loop_stop),
+            "the quit winds the run now"
+        );
+        set_flag(&rig.gate);
+        assert_eq!(join_within(rig.run, RUN_DEADLINE), Shutdown::Graceful);
+        assert_eq!(*lock(&rig.ends), ["run: wound down"]);
+        assert_eq!(count_of(&rig.events, "stopping:svc"), 1, "announced once");
+        assert_eq!(count_of(&rig.events, "armed:svc"), 1, "it never re-armed");
+        assert_eq!(count_of(&rig.events, "paused:svc:true"), 1, "it parked");
+        assert_eq!(rig.next.runs(), 0, "the staged recipe never ran");
+    }
+
+    #[test]
+    fn an_operator_restart_on_a_waiting_restart_winds_the_run_now_and_re_arms() {
+        let rig = waiting_restart();
+        let stop = StopToken::new();
+        let restart = pending(
+            &rig.sender,
+            ServiceControl::Restart { name: "svc".into() },
+            &stop,
+        );
+        assert!(
+            await_stop_flip(&rig.loop_stop),
+            "the operator's restart does not wait for the run"
+        );
+        set_flag(&rig.gate);
+        assert_eq!(settle(restart, &stop), LifecycleOutcome::Completed);
+        wait_for_count(&rig.events, "armed:svc", 2);
+        assert_eq!(*lock(&rig.ends), ["run: wound down"]);
+        assert_eq!(count_of(&rig.events, "stopping:svc"), 1, "announced once");
+        assert_eq!(
+            count_of(&rig.events, "paused:svc:true"),
+            0,
+            "it never parked"
+        );
+        run_next(&rig.sender, &rig.next);
+
+        rig.signals.release();
+        assert_eq!(join_within(rig.run, RUN_DEADLINE), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn an_orphan_on_a_waiting_restart_lets_the_run_end_and_parks_it() {
+        let rig = waiting_restart();
+        rig.sender.send(ServiceControl::Orphan("svc".into()));
+        dispatched(&rig.sender);
+        assert!(
+            !rig.loop_stop.is_stopped(),
+            "the orphan mark does not cut the run"
+        );
+        set_flag(&rig.gate);
+        wait_for(&rig.events, "paused:svc:true");
+        assert_eq!(*lock(&rig.ends), ["run: live"]);
+        assert_eq!(
+            count_of(&rig.events, "stopping:svc"),
+            1,
+            "the run's end announced the stop"
+        );
+        assert_eq!(count_of(&rig.events, "armed:svc"), 1, "it never re-armed");
+
+        rig.signals.release();
+        assert_eq!(join_within(rig.run, RUN_DEADLINE), Shutdown::Graceful);
+        assert_eq!(rig.next.runs(), 0, "the staged recipe never ran");
+    }
+
+    #[test]
+    fn a_force_on_a_waiting_restart_announces_no_stop_after_the_abandon() {
+        let rig = waiting_restart();
+        assert_eq!(
+            awaited(
+                &rig.sender,
+                ServiceControl::Force("svc".into()),
+                &StopToken::new()
+            ),
+            LifecycleOutcome::Completed,
+        );
+        assert!(rig.loop_stop.is_cancelled(), "the force cancels the run");
+        set_flag(&rig.gate);
+        // The leaked thread joins and the reclaim parks the service.
+        wait_for(&rig.events, "paused:svc:true");
+        let seen = rig.events.lock().unwrap().clone();
+        assert!(
+            seen.iter().any(|e| e.starts_with("abandoned:svc:")),
+            "the force announced its abandon: {seen:?}"
+        );
+        assert_eq!(
+            count_of(&rig.events, "stopping:svc"),
+            0,
+            "the cut was silent and the run's end announced nothing: {seen:?}"
+        );
+
+        rig.signals.release();
+        assert_eq!(join_within(rig.run, RUN_DEADLINE), Shutdown::Graceful);
     }
 }

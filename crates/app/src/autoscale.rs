@@ -829,6 +829,11 @@ impl Reporter for Autoscale {
         self.set_member(service, Member::Retiring);
     }
 
+    fn restart_after_run(&self, service: &str) {
+        // The member stays capacity while its run ends: the drain lands on `service_stopping`.
+        self.inner.restart_after_run(service);
+    }
+
     fn run_started(&self, service: &str) {
         self.inner.run_started(service);
         self.set_member(service, Member::Busy);

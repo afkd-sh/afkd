@@ -29,6 +29,14 @@ pub trait Reporter: Send + Sync {
     /// itself; never re-emitted for a service already stopping.
     fn service_stopping(&self, service: &str);
 
+    /// A reload changed this running service while a run was in flight: the run ends on its
+    /// old recipe, then the service restarts on the new one. Closed by the
+    /// [`service_stopping`](Reporter::service_stopping) at the run's end and the re-arm's
+    /// [`service_armed`](Reporter::service_armed), or by a park or a crash.
+    fn restart_after_run(&self, service: &str) {
+        let _ = service;
+    }
+
     /// A run began.
     fn run_started(&self, service: &str);
 
@@ -285,6 +293,11 @@ impl ReportHandle {
         self.reporter.service_stopping(&self.service);
     }
 
+    /// Forwards [`Reporter::restart_after_run`] for the bound service.
+    pub fn restart_after_run(&self) {
+        self.reporter.restart_after_run(&self.service);
+    }
+
     /// Forwards [`Reporter::queue_waiting`] for the bound service.
     pub fn queue_waiting(&self, queue: &str) {
         self.reporter.queue_waiting(&self.service, queue);
@@ -455,6 +468,12 @@ mod tests {
         fn service_stopping(&self, service: &str) {
             self.0.lock().unwrap().push(format!("stopping:{service}"));
         }
+        fn restart_after_run(&self, service: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("restart_after_run:{service}"));
+        }
         fn run_started(&self, service: &str) {
             self.0.lock().unwrap().push(format!("started:{service}"));
         }
@@ -563,6 +582,7 @@ mod tests {
         handle.service_armed();
         handle.service_paused(true);
         handle.service_stopping();
+        handle.restart_after_run();
         handle.run_started();
         handle.run_item(&Item::new("ENG-1718", "linear:ENG-1718"));
         handle.step_entered("in_worktree");
@@ -586,6 +606,7 @@ mod tests {
                 "armed:svc",
                 "paused:svc:true",
                 "stopping:svc",
+                "restart_after_run:svc",
                 "started:svc",
                 // The claimed item forwards whole, its id and its key.
                 "item:svc:ENG-1718:linear:ENG-1718",

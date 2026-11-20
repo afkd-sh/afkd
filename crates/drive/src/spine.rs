@@ -1189,6 +1189,15 @@ impl<U: UnitsHalf> Trigger for UnitTrigger<U> {
                         None => return PollBeat::Idle,
                     },
                 };
+                // From here the beat is a run in flight: what it claims is work a reload's
+                // restart lets finish, every attempt and the finish, before it winds the stop.
+                // A restart that already wound it refuses the beat, which then claims nothing.
+                let Some(_in_flight) = runner.hold() else {
+                    if let Some(lane) = &mut lane {
+                        lane.give_back();
+                    }
+                    return PollBeat::Idle;
+                };
                 let (beat, claimed) = self.beat(&mut me, runner, clock, stop);
                 // A beat that claimed nothing gives its turn back, so a service that polls often
                 // spends its share of the lane on work and not on empty checks.
@@ -1224,6 +1233,8 @@ mod tests {
     use afkd_engine::log::RUN_LOG_FILE;
     use afkd_engine::payload::Item;
     use afkd_engine::queue::{Place, QueueSlot, QueuedRunner, STRIDE};
+    use afkd_engine::report::Reporter;
+    use afkd_engine::run::{InFlight, Retire};
     use afkd_engine::supervisor::ReportingRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trace::TraceHandle;
@@ -3492,6 +3503,195 @@ mod tests {
             vec!["queued_to_poll:svc:heavy".to_owned()],
             "a stop-cut wait announced something other than the wait itself"
         );
+    }
+
+    // --- A reload's restart and the beat in flight ---
+
+    /// The wired run stack with the arm's in-flight `latch` shared into it, as
+    /// `build_retained` shares the retained spec's: the beat's hold reaches the latch through
+    /// the lane decorator.
+    fn latched_stack(
+        inner: Arc<dyn StepsRunner + Send + Sync>,
+        slot: &Arc<QueueSlot>,
+        latch: &Arc<InFlight>,
+    ) -> QueuedRunner {
+        let report = RecordingReporter::shared().handle("svc");
+        QueuedRunner::new(
+            Arc::new(
+                ReportingRunner::new(
+                    inner,
+                    report.clone(),
+                    RecordingSink::shared() as Arc<dyn LogSink>,
+                    ControlHandle::noop(),
+                    "svc".to_owned(),
+                    TraceHandle::noop(),
+                    false,
+                )
+                .with_in_flight(Arc::clone(latch)),
+            ),
+            Lane::from(Arc::clone(slot)),
+            report,
+        )
+    }
+
+    /// A reporter that writes the latch's deferred `service_stopping` into the script's
+    /// timeline, so the wind reads in order against the attempts and `finish`.
+    struct TimelineReporter {
+        script: Arc<Script>,
+    }
+
+    impl Reporter for TimelineReporter {
+        fn service_armed(&self, _service: &str) {}
+        fn service_paused(&self, _service: &str, _paused: bool) {}
+        fn service_stopping(&self, _service: &str) {
+            lock(&self.script.timeline).push("stopping".into());
+        }
+        fn run_started(&self, _service: &str) {}
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn run_ok(&self, _service: &str, _elapsed: Duration) {}
+        fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, _service: &str, _reason: &str) {}
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+    }
+
+    /// A runner whose first attempt is where a reload's restart lands: it retires the arm
+    /// on the drive's `stop`, then every attempt writes whether its own stop is wound into
+    /// the timeline and faults, so the unit spends all its attempts.
+    struct RetiringRunner {
+        script: Arc<Script>,
+        latch: Arc<InFlight>,
+        stop: StopToken,
+        /// What the retire answered, once the first attempt has made it.
+        retired: Mutex<Option<Retire>>,
+    }
+
+    impl StepsRunner for RetiringRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            let mut retired = lock(&self.retired);
+            if retired.is_none() {
+                *retired = Some(self.latch.retire(&self.stop));
+            }
+            drop(retired);
+            let level = if base.stop.is_stopped() {
+                "wound"
+            } else {
+                "live"
+            };
+            let mut timeline = lock(&self.script.timeline);
+            let n = timeline.len() + 1;
+            timeline.push(format!("attempt {n} {level}"));
+            Signal::Fault("cargo test: 1 failed".into())
+        }
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    #[test]
+    fn a_restart_during_a_claimed_unit_waits_through_every_attempt_and_the_finish() {
+        // A reload lands while the unit's first attempt runs. The beat holds the arm from the
+        // claim on, so the restart waits: the second attempt still runs live, `finish` gives
+        // the unit its verdict, and only the beat's end winds the drive's stop.
+        let slot = QueueSlot::new("heavy");
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::with(
+            Arc::clone(&script),
+            &ScriptCfg {
+                max_attempts: 2,
+                ..ScriptCfg::default()
+            },
+        );
+        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
+        let latch = Arc::new(InFlight::new(ReportHandle::new(
+            Arc::new(TimelineReporter {
+                script: Arc::clone(&script),
+            }) as Arc<dyn Reporter>,
+            "svc",
+        )));
+        let stop = StopToken::new();
+        let inner = Arc::new(RetiringRunner {
+            script: Arc::clone(&script),
+            latch: Arc::clone(&latch),
+            stop: stop.clone(),
+            retired: Mutex::new(None),
+        });
+        let runner = latched_stack(Arc::clone(&inner) as Arc<_>, &slot, &latch);
+
+        trigger.drive(&runner, &FakeClock::interrupting([Tick::Elapsed]), &stop);
+
+        assert_eq!(
+            *lock(&inner.retired),
+            Some(Retire::AfterRun),
+            "the claimed unit holds the arm"
+        );
+        assert_eq!(
+            lock(&script.timeline).clone(),
+            vec![
+                "attempt 1 live".to_owned(),
+                "attempt 2 live".to_owned(),
+                "finish".to_owned(),
+                "stopping".to_owned(),
+            ],
+            "every attempt and the finish ran before the restart wound the stop"
+        );
+        assert!(stop.is_stopped(), "the beat's end wound the drive's stop");
+        assert!(!stop.is_cancelled(), "wound down, never cancelled");
+        let finished = script.finished();
+        assert_eq!(finished.len(), 1, "the unit got its verdict");
+        assert_eq!(finished[0].1, UnitOutcome::Failed);
+    }
+
+    #[test]
+    fn a_restart_while_the_beat_waits_at_a_held_lane_winds_at_once_and_never_polls() {
+        // The beat waiting for the lane has claimed nothing, so it holds nothing: the
+        // restart winds the drive's stop at once, the wait gives up, and nothing is polled.
+        let slot = QueueSlot::new("heavy");
+        let polls = poll_log();
+        let script = Script::tagged("waiter", &polls);
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
+        let latch = Arc::new(InFlight::new(ReportHandle::noop()));
+        let inner = Arc::new(ScriptRunner::proceeding());
+        let runner = latched_stack(Arc::clone(&inner) as Arc<_>, &slot, &latch);
+        let stop = StopToken::new();
+
+        let held = slot.hold();
+        let mut parked = false;
+        let mut retired = None;
+        let mut ended = false;
+        thread::scope(|scope| {
+            let beat = scope.spawn(|| {
+                trigger.drive(&runner, &FakeClock::interrupting([Tick::Elapsed]), &stop);
+            });
+            parked = settled(|| slot.waiting() == 1);
+            retired = Some(latch.retire(&stop));
+            ended = settled(|| beat.is_finished());
+            // Unwedges a beat the retire failed to wind, so the scope joins and the
+            // assertions below say what went wrong.
+            stop.stop();
+        });
+        drop(held);
+
+        assert!(parked, "never happened: the beat parks on the held lane");
+        assert_eq!(
+            retired,
+            Some(Retire::Now),
+            "a beat at the door holds nothing"
+        );
+        assert!(ended, "the wound stop did not end the lane wait");
+        assert!(lock(&polls).is_empty(), "the beat polled its units half");
+        assert!(script.finished().is_empty(), "the beat finished a unit");
+        assert_eq!(inner.runs(), 0, "a run reached the inner runner");
     }
 
     #[test]

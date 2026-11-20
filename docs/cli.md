@@ -23,7 +23,7 @@ run; this page is the reference.
 |---|---|---|
 | `afkd [PATH]` | an optional config path | Supervises the services, headlessly. The default action, and the only mode that seeds a missing config. |
 | `afkd FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afk` file with a `main` proc. Stdout is what the script prints and stderr only what went wrong; `-v` before the path adds afkd's narration. Any service it declares is skipped, and `afkd lint` names it. |
-| `afkd --install FILE` | one `.afk` file | Copies the file into the daemon's config folder, validates the config with it there, reloads a running daemon and starts the file's services. |
+| `afkd --install FILE` | one `.afk` file | Copies the file into the daemon's config folder, validates the config with it there, reloads a running daemon, whose reload starts the file's services, and prints each one's arm. |
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
 | `afkd lint [PATH]` | an optional config path | `validate`, then the lint rules over the config and every file it loads. Local files only. |
@@ -217,10 +217,11 @@ update: armed
   file is taken back out.
 - **Never overwrites.** A file of that name already in the folder is refused, and so are
   `daemon.afk` and anything not named `.afk`. Nothing is copied.
-- **Reload and start.** A running daemon reloads, then each of the file's services is
-  armed as `afkd start` arms it, so `afkd run update` works at once. A service written
-  `autostart false` stays stopped, with a line saying `afkd start` arms it. With no daemon
-  running, it says so: the services start with the daemon.
+- **Reload and start.** A running daemon reloads, and the reload starts each of the file's
+  services as it adds it, as the daemon starts them when it boots. `afkd --install` waits
+  for each one's arm and prints it as `afkd start` would, so `afkd run update` works at
+  once. A service written `autostart false` stays stopped, with a line saying `afkd start`
+  arms it. With no daemon running, it says so: the services start with the daemon.
 - **Its own `main`.** The file joins package main, where each file's `main` is local to
   it, so files that each declare one install side by side.
 - **Exit codes.** `0` once the file is in place and the daemon took it; `1` for a refusal,
@@ -455,6 +456,13 @@ afkd@orion:8788: running (pid 8123, up 2h14m) · 184320 tok · $4.02
 included. A busy service adds `this run`, how long its run in flight has gone,
 which is the figure `afkd top`'s Busy badge shows. With the daemon not running,
 neither figure counts a run that was in flight, so `this run` is not printed.
+
+A service a reload changed while its run was in flight finishes that run on its old config,
+and its line says what comes next until it restarts on the new one:
+
+```text
+  lunchbox.develop     busy      runs 12  fail 0  run 3h52m  this run 41m03s  [claim card]  restarts on its new config after this run
+```
 
 Every relative age in it — the uptime, `this run`, `last ok … ago` — is computed on the
 **answering daemon's** clock, so a client whose own clock is hours out still
@@ -769,10 +777,23 @@ A reload that changes nothing is not a failure — it exits `0` and says so
 (`Config reloaded · no changes`). A daemon that is quitting refuses the reload
 and the verb exits `1` naming the shutdown: the restart reads the config anyway.
 
-Reloading is otherwise unchanged: added services arrive **parked** (a `start`
-arms them), a changed running service keeps its old recipe until it is restarted,
-and a removed running service becomes an orphan: it keeps running, and `afkd restart`
-on it stops it as `afkd stop` does. The one thing a reload cannot apply is the `daemon`
+A reload puts every service on its new config as soon as it can without cutting a run
+short. An added service starts as its `autostart` says, as it does when the daemon boots,
+so one written `autostart false` stays stopped. A changed running service restarts on
+its new recipe at once when it is idle, or waiting at a lane's door before it has claimed
+anything; with a run in flight it finishes that run on its old recipe, never stopped or
+cut short, and restarts the moment it ends. The line names each one that waits:
+
+```text
+Config reloaded · 1 added, 2 changed · lunchbox.develop restarts once its run finishes
+```
+
+`afkd status` and `afkd top`'s 🕸️ mark say the same of it until it restarts. A changed
+stopped service stays stopped, on its new recipe, and a removed running service becomes
+an orphan: it keeps running, and `afkd restart` on it stops it as `afkd stop` does. A
+rename is a removal plus an addition: the old name's orphan keeps running beside the new
+name, which starts as its `autostart` says, until you stop the orphan with `afkd stop` (or
+`afkd restart`). The one thing a reload cannot apply is the `daemon`
 block's `listen` and `password` — the daemon holds the endpoint it bound at startup,
 and says so in its log rather than changing nothing silently.
 
@@ -1588,13 +1609,12 @@ machine, tries it again. Since a saved `import` is all it takes, joining an orga
 its members choose which plugins this machine fetches. A machine on its own files never
 installs a plugin by itself: a config importing one that is not installed is refused.
 
-A change saved in a configuration reloads that configuration only, as a local reload does: the
-services it adds are added, a service it changes takes its new config, and one it removes goes. The
-machine's other configurations are not read again, and nothing of theirs restarts. On a joined
-machine no one stands by to start what a reload leaves stopped, so the daemon does it: it starts the
-added services that start with the daemon, and it stops a changed or removed service as `afkd stop`
-does, so a build in flight keeps going to its end, then starts the changed one again on its new
-config. Taken out of a configuration, or with that configuration deleted, the machine lets that
+A change saved in a configuration reloads that configuration only, as a local reload does: a
+service it adds starts as its `autostart` says, a running service it changes restarts on its new
+config at once when idle or once its run in flight ends, a build in flight keeping going to its
+end, and one it removes goes. The machine's other configurations are not read again, and nothing
+of theirs restarts. On a joined machine no one stands by to stop a removed service, so the daemon
+stops it as `afkd stop` does, its run in flight finishing first. Taken out of a configuration, or with that configuration deleted, the machine lets that
 configuration's runs finish and drops its config, while its other configurations run on; put in
 another, it starts that one's services at once. `afkd reload` on the machine reads every
 configuration again.
@@ -1835,9 +1855,10 @@ was removed and exits `1`. It stays joined on this machine, running nothing, unt
 
 **Leaving.** `afkd cloud leave` takes the machine out of its organization and deletes the
 credential, so afkd goes back to the config in its files. A running daemon closes its link,
-stops its configurations' services so a run in flight finishes, reloads its files and starts
-the services that start with it, as [`afkd --install`](#afkd---install-file--hand-a-files-services-to-the-daemon)
-does; one with `autostart false` stays stopped. A machine the server has already
+stops its configurations' services so a run in flight finishes, and reloads its files, which
+starts the services that start with it; `afkd cloud leave` prints each one's arm, as
+[`afkd --install`](#afkd---install-file--hand-a-files-services-to-the-daemon) does. One with
+`autostart false` stays stopped. A machine the server has already
 removed counts as left. When the server cannot be reached, the machine stays in and the
 command exits `1`, so the machine and the organization's Machines page agree: remove the machine
 there, then leave. A credential file that cannot be read is removed, and the command says

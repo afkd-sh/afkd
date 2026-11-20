@@ -812,8 +812,8 @@ fn stop_running_daemon() -> Result<Outcome, DefaultConfigPathError> {
 }
 
 /// Switches a running daemon back to this machine's files once the credential file is gone:
-/// reloads, which reads them and adds every service parked, then arms the ones
-/// `file_services` says start with the daemon.
+/// reloads, which reads them and adds every service, starting the ones that start with the
+/// daemon, then reports the arm of each one `file_services` says starts with it.
 fn arm_running_daemon(
     file_services: &dyn Fn() -> Result<FileServices, String>,
 ) -> Result<Outcome, DefaultConfigPathError> {

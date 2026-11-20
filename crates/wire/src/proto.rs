@@ -522,8 +522,8 @@ pub enum Meta {
         /// The returning services that re-adopted their running orphan.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         adopted: Vec<String>,
-        /// The changed-but-running services, each lighting the 🕸️ marker: the running
-        /// instance keeps its old recipe until restarted.
+        /// The changed services still waiting for their run in flight, each lighting the 🕸️
+        /// marker: the run ends on its old recipe, then the service restarts on the new one.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         stale: Vec<String>,
         /// The removed-and-not-running services, whose cards are pulled.
@@ -680,8 +680,9 @@ pub struct ServiceState {
     /// Whether this is a removed-but-running orphan (🪦), durable so a late attach lights it.
     #[serde(default)]
     pub orphan: bool,
-    /// Whether this is a stale running service (🕸️): its definition drifted, and it runs
-    /// its old recipe until restarted. Durable so a late attach lights it.
+    /// Whether this is a stale running service (🕸️): a reload changed its definition while a
+    /// run was in flight, and it restarts on the new recipe once that run ends. Durable so a
+    /// late attach lights it.
     #[serde(default)]
     pub stale: bool,
     /// The remaining milliseconds to the next run or check, fresh at snapshot time, or
