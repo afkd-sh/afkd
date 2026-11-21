@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.11, 8.2
+// spec: 5.5, 6.3
 // A slot may call a proc that calls a slot of the schema through a value, here of another
 // instance that writes no slot of its own.
 import "afkd"

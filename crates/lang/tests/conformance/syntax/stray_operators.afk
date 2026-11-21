@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6, 6.1
+// spec: 1.7, 3.4
 // Spaced apart, `. 5` is a stray `.`, not a number.
 X :: . 5 // error: expected an expression, found `.`
 Y :: 0..<3 // error: unexpected `..<` // hint: `..<` makes a range only in a `for` head: `for i in 0..<n`

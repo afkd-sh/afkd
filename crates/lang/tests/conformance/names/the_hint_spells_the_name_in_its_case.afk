@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4
+// spec: 1.5
 MyStruct  :: struct { path: str } // warning: struct "MyStruct" is PascalCase, not Ada_Case // hint: rename it to "My_Struct"
 repo_info :: struct { path: str } // error: struct "repo_info" is not Ada_Case // hint: rename it to "Repo_Info"
 sites     :: [ "blog" ] // error: constant "sites" is not UPPER_SNAKE // hint: rename it to "SITES"

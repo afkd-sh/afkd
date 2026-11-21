@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7, 9.3
+// spec: 3.7, 7.3
 // An agent or a session is called with one prompt, a string, passed by position: no
 // prompt, a named one or one of another type is an argument error naming the callee as
 // written, and a second positional argument is one for a setting the call takes by name.

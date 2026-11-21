@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 8.1
+// spec: 13.5, 13.7
 // A handle parameter takes a handle of its own type, wherever it sits: after a value, named
 // or not, an `Issue` is no `Comment`, a `Comment` no `Issue`, and a string is neither.
 import "afkd"; import "svc:interval"

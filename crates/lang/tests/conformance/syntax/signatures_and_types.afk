@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 5.2
+// spec: 6.2, 2.4
 p :: proc(a, b: int) { } // error: parameter `a` needs a type or a default // hint: write `a: T`, `a := default` or `a: T = default`
 // A set of strings is not a type: the hint is the enum to declare, named after the
 // parameter, field or proc, each string a member spelled in lower_snake. One that

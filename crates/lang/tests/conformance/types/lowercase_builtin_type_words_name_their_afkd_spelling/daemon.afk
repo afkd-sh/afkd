@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.10
+// spec: 2.1
 // A lowercase word for a built-in type is an unknown type whose hint writes the type's
 // afkd spelling. The parser stops a file at its first bad type, so each word has a file
 // of its own.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7, 9.4, 9.5
+// spec: 18.1, 7.5
 // Opening a session is no use of the agent, but a call to the agent beside it is, and so is the
 // agent passed to a proc, beside the open or inside its argument.
 import "ai:claude"

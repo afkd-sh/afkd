@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4
+// spec: 1.5
 import "afkd"; import "svc:manual"; import "ai:claude"
 import "Tools" // error: directory "Tools/" cannot be a package: "Tools" is not a lower_snake name // hint: rename the directory to "tools"
 import "@test/kanban"

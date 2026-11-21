@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.11, 14.1
+// spec: 4.10, 14.2
 // A `$` line runs under the options in its `$(…)` as `sh` runs under its own, as a statement
 // and as a value, each `#{…}` still one quoted word.
 import "afkd"; import "svc:manual"

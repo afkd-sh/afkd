@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.7, 6.5
+// spec: 2.6, 3.6
 // A map read off a constant is a `V?`, as every map read is, whatever parentheses wrap
 // it and wherever it is read: in code, in a constant, in a parameter's default, in a
 // schema field's default and in a setting. A copy of the constant in a local reads alike,

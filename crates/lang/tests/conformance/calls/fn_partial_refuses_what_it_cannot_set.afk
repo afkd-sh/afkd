@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.6
+// spec: 6.6
 // `fn.partial`'s first argument names a proc, positionally: not a value of a proc type, whose
 // type keeps no positional parameter names, nor anything else. Every other argument sets a
 // parameter of the proc by name, `name=value`, once, to a value of its type.

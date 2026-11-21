@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.1, 9.5
+// spec: 7.1, 7.5
 // A conversation is kept under a declared agent's name, so a local made by a call keeps
 // none: a `session` other than `.fresh` and a session key on it are each an error whose
 // hint declares it with `::`. A fresh one, and a session with no key, are not.

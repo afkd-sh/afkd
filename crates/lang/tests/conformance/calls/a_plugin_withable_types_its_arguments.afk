@@ -1,5 +1,5 @@
 // case: fail
-// spec: 15.2, 6.6, 5.2
+// spec: 13.8, 3.7, 2.4
 // `@test/locker`'s withable `lock(name: str, ~wait: duration = 30s,
 // ~mode: shared|exclusive = exclusive)` types each argument against its parameter, as
 // an action's call does: `mode` is an enum of its words, written `.shared`.

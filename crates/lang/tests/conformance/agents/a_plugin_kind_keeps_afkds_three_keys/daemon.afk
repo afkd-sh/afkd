@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.1, 9.2
+// spec: 7.2
 // `timeout`, `skills` and `session` are afkd's on every agent kind, so a plugin worker
 // kind whose manifest declares keys of those names still takes afkd's: a duration, a
 // list of skill names and a session word, whatever types the manifest gives them.

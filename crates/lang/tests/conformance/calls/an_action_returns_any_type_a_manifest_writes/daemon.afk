@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 7.9
+// spec: 13.5
 // `@test/meter`'s actions name a scalar, a time, a list and a map as `returns`, so each call
 // gives a `result[T, meter.Error]` of that type, read with `match` or `??` into a local of it:
 // `links` a `list[str]`, `estimate` an `int?` that narrows once checked, `opened` a

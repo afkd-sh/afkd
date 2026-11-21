@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.6
+// spec: 1.7
 // The largest duration: a millisecond more does not fit.
 LIMIT :: 106751991167d7h12m55s807ms
 // A newline is not a blank: two lines, two durations.

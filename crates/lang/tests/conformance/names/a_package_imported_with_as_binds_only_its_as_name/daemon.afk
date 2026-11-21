@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.3, 3.4, 3.6
+// spec: 12.4, 12.7
 // `as` renames a package import in its file only: there `acme` names nothing, and a
 // sibling file importing it without `as` reaches it as `acme`. The identity stays
 // `acme.QUOTA` (§3.6), its types and enum members read through the `as` name, and a

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.8
 NOTE :: `inline` // error: a backtick string cannot open and close on one line // hint: use "..." for one line of text
 // A double fence closes on the first run of exactly two, past single backticks.
 OTHER :: ``a `b` c`` + 1 // error: cannot open and close on one line

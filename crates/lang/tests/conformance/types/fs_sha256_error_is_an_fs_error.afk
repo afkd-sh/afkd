@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.4, 14.13
+// spec: 2.9, 14.13
 // `fs.sha256`'s error is the `fs.Error` every `fs` read gives: the `message` and the `path`
 // the call was given.
 import "afkd"; import "svc:manual"; import "std:fs"

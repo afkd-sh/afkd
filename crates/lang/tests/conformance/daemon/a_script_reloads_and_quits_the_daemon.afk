@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.7, 14.4
+// spec: 18.4, 14.7
 // A script reloads and quits the local daemon: each call hands back an afkd.Daemon_Error,
 // or nil once the daemon took it.
 import "afkd"

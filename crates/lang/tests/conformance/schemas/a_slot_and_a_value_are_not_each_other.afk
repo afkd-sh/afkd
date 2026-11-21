@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11
+// spec: 5.4, 5.5
 // A value field takes no parameters, a slot is not written as a value, and a slot's
 // parentheses are not left out.
 import "afkd"

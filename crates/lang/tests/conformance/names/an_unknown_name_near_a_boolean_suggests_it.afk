@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6, 3.5
+// spec: 1.7, 1.4
 // A typo of a boolean literal is offered the literal, on the setting path and in code.
 import "afkd"; import "svc:manual"
 

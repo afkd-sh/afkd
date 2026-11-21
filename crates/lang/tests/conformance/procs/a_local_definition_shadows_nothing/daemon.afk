@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.4
+// spec: 5.6
 // A local definition shadows nothing: no local, parameter, top-level name, import or
 // enclosing local definition; two in one block clash, as two differing only in case do.
 

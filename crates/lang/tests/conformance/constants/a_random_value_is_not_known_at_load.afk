@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.1, 5.2, 14.20
+// spec: 5.2, 14.20
 // A random value is only known at run time, so no `rnd` call runs at load: a constant, a
 // setting and a parameter's default that call one are each one error that says so, and a
 // constant that calls a top-level proc names the `rnd` call the proc reaches.

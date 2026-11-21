@@ -1,5 +1,5 @@
 // case: fail
-// spec: 10.1
+// spec: 8.1, 16.4
 import "afkd"; import "svc:daily"
 
 jail :: sandbox {

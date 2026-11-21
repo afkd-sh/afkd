@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.2
+// spec: 4.3
 import "ai:claude"
 Repo :: struct { url: str }
 p :: proc() {

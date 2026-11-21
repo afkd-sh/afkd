@@ -1,5 +1,5 @@
 // case: check
-// spec: 6.7, 14.1, 14.15
+// spec: 14.2, 14.15
 // `sort`, `reverse`, `slice`, `unique`, `keys` and `values` over the lists, maps and
 // strings a program holds, each result the type of what it was passed: a list of the same
 // items, a string from a string, and a list of the map's value type, `keys` a list of

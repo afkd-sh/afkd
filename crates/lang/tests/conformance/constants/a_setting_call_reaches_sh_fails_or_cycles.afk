@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 10.1
+// spec: 5.3, 5.2
 // A setting's call runs at load under a constant's rules: a proc that reaches sh, through
 // another, is one error at the call; a fail at load fails the load there; and a proc that
 // reads back the definition whose setting calls it is that definition's cycle, its chain

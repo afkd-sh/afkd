@@ -1,5 +1,5 @@
 // case: run
-// spec: 3.5, 7.2, 7.10
+// spec: 12.6, 4.3, 4.9
 // A loop variable named for an imported std package, a local named for a prelude function
 // and locals named `fail` and `sh` are the locals at run time: the loop runs over its own
 // list, `len` holds its number, and `fail(…)` and `sh(…)` call the proc each holds, so the

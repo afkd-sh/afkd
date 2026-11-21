@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.4, 5.10, 9.3
+// spec: 2.8, 2.9
 // A failure's error types, `afkd.Process_Error`, `afkd.Error`, `claude.Error` and
 // `codex.Error`, are ordinary types: a parameter's, a return's, a struct field's and a
 // list item's, each `T?` where it may be nil.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.4, 7.12
+// spec: 4.5, 4.14
 // The blocks of an `if` or `match` used as a value give one type (§7.4, §7.12): a later
 // block of another type is `expected <first>, found <later>` at its value, with a note
 // naming the first, or the note of the type the context expects.

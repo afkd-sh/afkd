@@ -1,5 +1,5 @@
 // case: fail
-// spec: 11.3, 14.4
+// spec: 9.3, 14.7
 import "afkd"; import "svc:manual"
 
 daemon {

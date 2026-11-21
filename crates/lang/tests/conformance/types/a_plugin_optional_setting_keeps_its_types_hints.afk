@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 5.7
+// spec: 13.3, 2.6
 // `@test/tracker`'s kind setting `assignee` is a `str?`: a value that is not `nil` is judged
 // as a `str`, so an unquoted name is pointed at its quotes and a number at its string.
 import "afkd"

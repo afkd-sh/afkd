@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 13
+// spec: 12.5, 14.22, 11.1
 // A schedule kind written with no import is one error, at its first use, naming the
 // kind's own package; the kind still resolves, so nothing else is reported.
 import "afkd"

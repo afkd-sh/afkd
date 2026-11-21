@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 5.1, 14.9
+// spec: 12.5, 2.1, 14.9
 // `import "std:int"` and `import "std:float"` bind `int` and `float` beside the types and the
 // prelude's conversions: where a type is written, `int` is the type, a bare `int(x)` is the
 // prelude's, and `int.<name>` is the package, its functions and its `int.Error`. The same

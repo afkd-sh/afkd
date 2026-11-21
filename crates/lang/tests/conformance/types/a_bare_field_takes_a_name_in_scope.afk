@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.8
+// spec: 2.5
 // A field written alone takes a plain name, one in scope: `a.name` and `f()` are errors whose
 // hint writes the field whole, and a bare name with nothing of that name in scope is not
 // declared, in a proc and in a constant's value, where only constants are. A bare name that

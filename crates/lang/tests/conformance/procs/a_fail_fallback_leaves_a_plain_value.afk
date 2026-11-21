@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 3.5
 // The `??` gives the left side's `T`, never a `T?`: a `str` is no `bool`, and
 // `len` takes it without a nil check.
 

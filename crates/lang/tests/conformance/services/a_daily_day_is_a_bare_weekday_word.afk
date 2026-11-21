@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.2
+// spec: 11.3
 // `day` takes the weekday words, bare: a misspelt one is told the words, and a quoted
 // one to drop its quotes.
 import "afkd"

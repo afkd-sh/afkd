@@ -1,5 +1,5 @@
 // case: check
-// spec: 4.3, 10.1, 12.1
+// spec: 5.3, 8.1, 10.2
 // A setting calls a proc at load as a constant does: the dirs a sandbox binds, a service's
 // work_dir under them, a queue's capacity and an interval's gap are worked out on this
 // machine before the settings are read, and checked as any value is.

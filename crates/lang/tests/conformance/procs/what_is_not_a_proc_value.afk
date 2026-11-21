@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 6.4, 2.7
 // A prelude function and a plugin action are no values; proc values neither compare nor
 // interpolate, and a struct holding one does not compare either. An optional proc compares
 // with nil only.

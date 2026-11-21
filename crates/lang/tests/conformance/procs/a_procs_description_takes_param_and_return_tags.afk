@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.2, 8.1
+// spec: 1.2
 // The `///` lines directly above a proc, top-level or local, are its description, and in
 // them `@param <name> <text>` describes a parameter, a named-only one included, and
 // `@return <text>` what the proc returns. A line after a tag continues it. A word after

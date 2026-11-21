@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 5.1, 14.9
+// spec: 12.5, 2.1, 14.9
 // `import "std:bool"` binds `bool` beside the type: where a type is written, `bool` is the
 // type, and `bool.<name>` is the package, its functions and its `bool.Error`. Another file of
 // the package imports it under an `as` name, where `bool` is still the type.

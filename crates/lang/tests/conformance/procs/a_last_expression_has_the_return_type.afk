@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.6
+// spec: 6.1, 4.8
 // A proc's last expression is the value it returns, so it has the proc's return type: one
 // of another type is a mismatch whose note names the return type, a branch's value too.
 count :: proc(name: str) -> int {

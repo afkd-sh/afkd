@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.6
+// spec: 1.7
 // Every trailing comma in place, and empty lists and maps.
 X :: [
   1,

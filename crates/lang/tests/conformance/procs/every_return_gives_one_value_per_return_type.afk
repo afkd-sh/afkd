@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 4.8
 
 too_few :: proc() -> (str, int) {
   return "a" // error: return gives 1 value, but proc "too_few" returns 2 // hint: give one value per return type, comma-separated: (str, int)

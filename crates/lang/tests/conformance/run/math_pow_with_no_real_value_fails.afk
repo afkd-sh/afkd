@@ -1,5 +1,5 @@
 // case: run
-// spec: 14.15, 7.9
+// spec: 14.15, 4.13
 // A float is never NaN, so a negative base to a fractional power fails the run, its
 // operands written as floats are.
 import "afkd"; import "svc:manual"; import "std:math"

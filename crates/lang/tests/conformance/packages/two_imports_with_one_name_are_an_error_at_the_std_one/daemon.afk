@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 3.5
+// spec: 12.5, 12.6
 // A package, a plugin and another std import each already bind the name: the error is
 // at the std import, and either import's `as` is the fix. A top-level name is the §3.5
 // clash, while a local may shadow it.

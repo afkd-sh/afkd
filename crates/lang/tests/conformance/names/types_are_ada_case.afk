@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4
+// spec: 1.5
 // A misnamed struct still names its type, so its uses report nothing more.
 myRepo      :: struct { path: str } // error: struct "myRepo" is not Ada_Case // hint: rename it to "My_Repo"
 repo_info   :: struct { path: str, branch: str } // error: struct "repo_info" is not Ada_Case // hint: rename it to "Repo_Info"

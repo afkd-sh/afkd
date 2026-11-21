@@ -1,5 +1,5 @@
 // case: check
-// spec: 6.7, 5.2
+// spec: 14.2, 5.2
 // A top-level constant calls `len`, `contains` and `has_key` at load, over other
 // constants, and its type is the call's.
 import "afkd"; import "svc:manual"

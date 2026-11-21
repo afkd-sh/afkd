@@ -1,5 +1,5 @@
 // case: check
-// spec: 4, 4.1
+// spec: 5.1, 5.2
 // The constants of §4.1, verbatim, and one used above its declaration: top-level
 // names are order-independent within a package.
 import "std:env"

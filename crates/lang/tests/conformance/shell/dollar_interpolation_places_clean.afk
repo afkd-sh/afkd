@@ -1,5 +1,5 @@
 // case: check
-// spec: 7.11
+// spec: 4.10
 // A `#{…}` on a `$` line may stand outside quotes, inside `"…"` or inside `'…'`, beside shell
 // text of any kind the reading follows: an escaped character, a closed `$(…)`, `$((…))`,
 // `$[…]`, `${…}` or backticks, a `#` inside a word, a `$name` ended by braces or by a

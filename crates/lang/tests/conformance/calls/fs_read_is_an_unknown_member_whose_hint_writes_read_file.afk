@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14, 14.2
+// spec: 14, 14.3
 // `fs.read` is no member of `fs`: each call is the error any member `fs` lacks is, as
 // `fs.read_fle` shows, but its hint writes `fs.read_file` under the file's own binding rather
 // than a did-you-mean, and the program does not lower.

@@ -1,5 +1,5 @@
 // case: check
-// spec: 4.1
+// spec: 5.2
 // A constant may call a proc that reaches the same procs along many paths, here a lattice
 // forty layers deep and two wide, each proc calling both of the next layer's: each proc is
 // scanned once, so it loads at once.

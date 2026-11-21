@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.12
+// spec: 4.14
 // The first arm whose pattern takes the value runs, with the name it binds in scope: an
 // `.ok` arm, an `.err` arm, an enum's member and `_`. A `return` inside an arm returns from
 // the proc, and an arm's statement may assign a local outside the match.

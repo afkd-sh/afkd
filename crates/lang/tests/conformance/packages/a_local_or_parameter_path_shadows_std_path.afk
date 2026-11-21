@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 3.5, 14.18
+// spec: 12.5, 12.6, 14.18
 // Where a file imports `std:path`, a local or a parameter named `path` shadows the std
 // package in its scope (§3.5), as `time` does beside `std:time`. A proc or slot that never
 // reads the package beside its own `path` warns of nothing, and another proc of the file

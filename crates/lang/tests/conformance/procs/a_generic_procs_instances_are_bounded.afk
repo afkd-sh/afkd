@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.7
+// spec: 6.7
 // A load builds at most 1024 procs for type parameters: a proc that calls itself with its value
 // in a list and in a map doubles its types at each level, so the use that would build the 1025th
 // is an error, once, well before any type nests 32 levels deep.

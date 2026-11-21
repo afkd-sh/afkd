@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.7
 X :: [ "Bash" "Edit" ] // error: missing `,` between list items // hint: separate list items with `,`
 Y :: { a: 1 b: 2 } // error: missing `,` between map entries // hint: separate map entries with `,`
 

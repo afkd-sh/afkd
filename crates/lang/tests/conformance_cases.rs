@@ -50,6 +50,11 @@ pub(crate) fn agents() -> &'static [AgentDecl] {
 /// bound, so a hang or a blow-up fails its case and not the runner.
 pub(crate) const ADVERSARIAL: &str = "adversarial";
 
+/// The language reference, whose numbered headings a case's `// spec:` line names and the
+/// spec gate holds.
+pub(crate) const REFERENCE: &str = include_str!("../../../docs/language/reference.md");
+
+/// The design record, whose §22 ledger of decisions the ledger check numbers.
 pub(crate) const LANG_V2: &str = include_str!("../../../docs/lang-v2.md");
 pub(crate) const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
 pub(crate) const WEB_UI_MANIFEST: &str =
@@ -411,7 +416,7 @@ pub(crate) fn claims(marker: &Marker, found: &Found, line: usize) -> bool {
         })
 }
 
-/// `found`'s `hint:` and `note:` lines as its §18.1 text form prints them, each
+/// `found`'s `hint:` and `note:` lines as its reference §16.2 text form prints them, each
 /// location included.
 pub(crate) fn labels(found: &Found) -> Vec<(Part, String)> {
     let rendered = found.diagnostic.render(&found.file);
@@ -520,7 +525,7 @@ pub(crate) fn skipped(case: &Case, misses: Vec<String>) -> Vec<String> {
     }
 }
 
-/// One numbered heading of `docs/lang-v2.md`: `2.3` for `### 2.3 Strings`, `2` for
+/// One numbered heading of a language document: `2.3` for `### 2.3 Strings`, `2` for
 /// `## 2. Lexical`, its title, and whether any non-blank line sits under it before the
 /// next numbered heading.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -530,7 +535,7 @@ pub(crate) struct Section {
     pub(crate) has_body: bool,
 }
 
-/// The numbered headings of the spec `text`, in order.
+/// The numbered headings of the document `text`, in order.
 pub(crate) fn spec_sections(text: &str) -> Vec<Section> {
     let heading = |line: &str| -> Option<(String, String)> {
         let rest = line
@@ -560,9 +565,9 @@ pub(crate) fn spec_sections(text: &str) -> Vec<Section> {
     sections
 }
 
-/// The sections `docs/lang-v2.md` has headings for: `2.3`, and `2` for `## 2. …`.
+/// The sections the reference has headings for: `2.3`, and `2` for `## 2. …`.
 pub(crate) fn sections() -> BTreeSet<String> {
-    spec_sections(LANG_V2)
+    spec_sections(REFERENCE)
         .into_iter()
         .map(|section| section.number)
         .collect()
@@ -618,7 +623,7 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
         for section in line.split(',').map(str::trim) {
             if !known.contains(section) {
                 return Err(format!(
-                    "{shown}:2: docs/lang-v2.md has no section `{section}`"
+                    "{shown}:2: docs/language/reference.md has no section `{section}`"
                 ));
             }
             spec.push(section.to_owned());

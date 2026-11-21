@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7, 9.4
+// spec: 18.1, 7.5
 // A script claims nothing, so an agent its main reaches, through a proc or a local proc,
 // takes no per_item. An agent nothing calls, or a shared one, stays clean.
 import "ai:claude"; import "ai:codex"

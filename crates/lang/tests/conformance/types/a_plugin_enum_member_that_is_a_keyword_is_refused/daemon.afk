@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.3
 // refused: declares member `for` on enum `Priority`, which is a keyword; a keyword cannot name a plugin's member
 // A config writes an enum's member as `.for`, which a keyword cannot be: a plugin's enum
 // listing `for` is refused at install and at load.

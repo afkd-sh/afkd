@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.2, 6.3, 7.12
+// spec: 2.4, 3.3, 4.14
 // A member that carries values is built in code, in a default and in a constant, and a
 // match binds its values by position, `_` binding nothing. `==` and `!=` compare member
 // and values both, and a member that carries nothing never equals one that carries

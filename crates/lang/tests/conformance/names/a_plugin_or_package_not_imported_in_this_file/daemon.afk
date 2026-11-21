@@ -1,4 +1,4 @@
 // case: fail
-// spec: 3.4, 16.1
+// spec: 12.4, 13.1
 // Two files of one package: only the first imports the plugin and `shared`.
 import "apps"

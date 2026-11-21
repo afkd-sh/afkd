@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.7
+// spec: 18.1
 // A file with a `main` proc and no service is a script, loaded alone: nothing beside it
 // is read, so neither the unparsable `broken.afk`, nor `clash.afk` with a second
 // `main` and a service, nor a stray `plugins/@x/y.afk` for a plugin that is not

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.9, 6.3
+// spec: 2.10, 3.3
 // A handle names its item under one plugin and one handle type, so handles of two plugins, or
 // of two types of one plugin, are two types that `==` does not compare, whatever their keys.
 import "afkd"

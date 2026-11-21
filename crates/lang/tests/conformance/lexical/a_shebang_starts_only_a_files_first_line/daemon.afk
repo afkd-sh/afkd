@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.1
+// spec: 1.1
 // A file other than the entry, whose line 1 is the header, may open with `#!`, which
 // is ignored: the rest of the file is read as any other is.
 import "afkd"; import "svc:manual"

@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.12
+// spec: 2.14
 // An `Ada_Case` name with a type after `::` is a second name for exactly that type: a
 // primitive, a `List`, a `Map?`, a `Result`, a proc type with `= _` and `~` parameters, a
 // struct, an enum, a schema, an afkd, agent and plugin type and another alias. Each goes wherever a type is

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.12
+// spec: 4.14
 // A `|` before an arm, as other languages write one, is the one error; the arm is read on
 // without it, so nothing cascades.
 lane_of :: proc(name: str) -> result[int, str] {

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 4.6
 import "afkd"
 
 ROOTS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }

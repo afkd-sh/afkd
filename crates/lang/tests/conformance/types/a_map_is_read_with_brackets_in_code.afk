@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1, 6.5
+// spec: 2.3, 3.6
 // Any key, an identifier one too, in a proc, a slot, a constant and a setting, each read
 // with its fallback; a write and an update. Only the int key is an error.
 import "afkd"; import "svc:manual"

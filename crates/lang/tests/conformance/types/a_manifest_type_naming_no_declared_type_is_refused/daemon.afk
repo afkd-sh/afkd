@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.3
 // refused: declares parameter `priority` on action `create` with type `Prio`; a type is int, float, bool, str, duration, time, enum, list[T], map[str, T], T? or a type it declares (Issue, Priority, State_Type, Workspace)
 // A manifest's type is a scalar, a list or map of one, or a type the plugin declares: a
 // parameter typed `Prio`, which names none, is refused at install and at load, with every

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.1
+// spec: 16.2
 // A struct literal's field, a struct's field and a return type whose part after the
 // name does not read keep their place, an `Error` standing in: a literal is not also
 // missing the field or naming an unknown one, and a proc still returns as many values.

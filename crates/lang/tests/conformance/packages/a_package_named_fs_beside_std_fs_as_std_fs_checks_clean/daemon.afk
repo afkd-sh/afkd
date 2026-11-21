@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 3.5
+// spec: 12.5, 12.6
 // Nothing reserves `fs`, so a package of your own takes it, and the std package comes
 // in under another name.
 import "afkd"

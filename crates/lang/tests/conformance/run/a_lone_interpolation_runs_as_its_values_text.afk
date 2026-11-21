@@ -1,5 +1,5 @@
 // case: run
-// spec: 2.6
+// spec: 1.8
 // `"#{x}"` is `x`'s text whatever the type: a string is itself, a quote and a `$(…)`
 // included, and an enum is still its member's name.
 import "afkd"; import "svc:manual"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 5.3
 import "afkd"; import "svc:monthly"; import "ai:claude"
 
 REPOS :: [ "blog", "api" ]

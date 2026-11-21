@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.1, 18
+// spec: 16.2, 16
 // A name far from every parameter may be a second mistake, so the missing argument is
 // reported too; and a constant used where another type is wanted is, once per type.
 import "apps"

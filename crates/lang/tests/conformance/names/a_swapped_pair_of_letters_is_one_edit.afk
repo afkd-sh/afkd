@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.5, 18.1
+// spec: 1.4, 16.2
 // Two adjacent letters swapped are one edit: a two-letter name gets its hint, and a local
 // one swap away wins over a top-level name one substitution away.
 import "afkd"; import "svc:manual"

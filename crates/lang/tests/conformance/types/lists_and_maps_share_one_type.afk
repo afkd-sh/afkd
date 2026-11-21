@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 2.3
 
 
 MIXED  :: [ "Bash(git push *)", 3, true ] // error: list items share one type: expected str, found int // hint: write "3" // error: list items share one type: expected str, found bool // hint: write "true"

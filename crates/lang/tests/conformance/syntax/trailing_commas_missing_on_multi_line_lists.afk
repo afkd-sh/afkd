@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.7
 X :: [
   1,
   2 // error: missing trailing `,` in a multi-line list // hint: a list spanning lines ends every item with `,`, the last one included

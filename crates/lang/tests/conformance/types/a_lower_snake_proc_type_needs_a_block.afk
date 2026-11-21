@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.12, 8
+// spec: 2.14, 2.7
 // A `::` with a proc type declares a proc when a block opens on its line, and a type when the
 // line ends first, so a proc with no block is told it needs one, or an `Ada_Case` name to
 // be a type alias, top-level or in a block.

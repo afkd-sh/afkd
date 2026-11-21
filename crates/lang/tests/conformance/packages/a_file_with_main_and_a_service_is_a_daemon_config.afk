@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.7
+// spec: 18.1
 // A `main` proc beside services: the daemon loads the file as a daemon config, and
 // `main` is a proc nobody calls. Its daemon calls take the declared service, as a
 // service's do.

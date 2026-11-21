@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.3
 // refused: declares field `watch` on struct `Workspace` with `secret`, but its type is not `str`; only a str field is secret
 // Only text is a credential afkd masks, so a plugin's struct marking a field of another
 // type `secret` is refused at install and at load.

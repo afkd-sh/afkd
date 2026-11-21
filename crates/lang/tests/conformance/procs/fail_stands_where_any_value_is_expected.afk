@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 7.10
+// spec: 4.9, 6.1
 // `fail(…)` is `!` (reference §4.9): it fits every expected type, and where it
 // meets another type the result is that type, so `?? fail(…)` gives a plain `T`.
 

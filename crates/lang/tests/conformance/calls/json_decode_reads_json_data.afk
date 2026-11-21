@@ -1,5 +1,5 @@
 // case: check
-// spec: 14.10, 6.6
+// spec: 14.10, 3.7
 // json.decode reads every type a typed reply takes: a primitive, read as a type even where
 // the prelude converts by its name, an enum, a struct, and a list, map or optional of them,
 // nested and recursive. It returns a result holding the type as written, read with `match`

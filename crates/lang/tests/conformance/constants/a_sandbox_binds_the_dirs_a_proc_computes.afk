@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.2, 13.1
+// spec: 5.2, 8.1
 // The dirs a sandbox binds on this machine are worked out by a proc a constant calls at
 // load: its locals, its `if` and its interpolation run before the sandbox is read.
 import "std:env"

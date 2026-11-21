@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.6, 6.6
+// spec: 6.6, 3.7
 // A named-only parameter without a default that `fn.partial` leaves unset stays required in
 // the partial's type, so a call through the partial that leaves it out is the error a direct
 // call that leaves it out is.

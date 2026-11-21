@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 7.10
+// spec: 6.1, 4.9
 // A proc declared `-> !` never returns: every path through its body ends in a statement
 // that is a call typed `!`, `fail(…)` or a call of another `-> !` proc, by its name or
 // through a proc value, or in an `if`/`else`, a `match` or a `with` each of whose blocks

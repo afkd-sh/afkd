@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.9
+// spec: 2.10
 // `kanban.Card` declares `title` and `url`, and `kanban.Pull_Request` an int `number`
 // and a `map[str, str]` `labels`, beyond the `id` and `key` every handle has: each reads
 // as its declared type, and any other field is an error with the nearest. A map field

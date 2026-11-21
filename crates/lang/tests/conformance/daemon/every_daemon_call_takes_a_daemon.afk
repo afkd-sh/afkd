@@ -1,5 +1,5 @@
 // case: check
-// spec: 14.3, 14.4
+// spec: 14.6, 14.7
 // Every daemon call takes the daemon it reaches last, from a service's code as from a
 // script's. A daemon is a value afkd.connect names, with or without a password, kept in a
 // local, a list, a struct field or a parameter, and two compare. A name sent to another

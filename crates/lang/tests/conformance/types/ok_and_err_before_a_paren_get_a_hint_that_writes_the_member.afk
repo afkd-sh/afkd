@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.4, 7.12, 2.5, 14.1
+// spec: 2.13, 4.14, 14.1
 // A result's members are `.ok` and `.err`. `Ok` and `Err` before a `(` are each read as
 // the member, with an error whose hint writes the member form, and the file is checked on
 // as if it said so. Called as a value, each is the error any word called there is: this

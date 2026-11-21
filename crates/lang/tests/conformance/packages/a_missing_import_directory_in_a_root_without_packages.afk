@@ -1,4 +1,4 @@
 // case: fail
-// spec: 3.3, 3.4
+// spec: 12.3, 12.4
 // 監視
 import "shared" // error: no package directory "shared" under the config root // hint: create the directory, or import one the note lists // note: the config root has no package directories

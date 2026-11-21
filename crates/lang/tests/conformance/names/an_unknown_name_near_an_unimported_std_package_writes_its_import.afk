@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 3.5
+// spec: 12.5, 1.4
 // A name nearest to a std package the file does not import is offered it with its import,
 // as an unimported plugin is; `false` is offered like `true`.
 import "afkd"; import "svc:manual"

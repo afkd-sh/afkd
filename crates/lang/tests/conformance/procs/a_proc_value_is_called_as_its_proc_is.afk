@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 6.6, 8.6
+// spec: 6.4, 3.7, 6.6
 // A proc value is called as the proc it holds is (§8.1), wherever it is held: the same
 // arguments by position and by name, and those the proc has a default for left out. A
 // proc with a named-only parameter is a value too, and so is an `fn.partial` that leaves one

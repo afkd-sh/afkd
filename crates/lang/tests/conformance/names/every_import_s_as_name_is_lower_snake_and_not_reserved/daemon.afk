@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4
+// spec: 1.5, 1.6
 // A package's `as` name is checked as a plugin's and a std package's are: in its
 // case, and never a reserved word.
 import "shared" as SharedLib // error: package name "SharedLib" is not lower_snake // hint: rename it to "shared_lib"

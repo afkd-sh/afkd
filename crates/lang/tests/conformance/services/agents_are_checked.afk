@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.1, 9.2, 9
+// spec: 7.2, 7.1
 import "afkd"; import "svc:interval"; import "ai:claude"; import "ai:codex"
 
 import "@test/kanban"

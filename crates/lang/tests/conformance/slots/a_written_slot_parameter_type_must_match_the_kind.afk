@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.6
+// spec: 10.3
 import "afkd"; import "svc:fswatch"; import "svc:daily"; import "svc:manual"; import "svc:webhook"
 import "@test/kanban"
 

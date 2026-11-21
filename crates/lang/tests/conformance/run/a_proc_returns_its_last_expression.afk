@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.6, 7.1
+// spec: 6.1, 4.8
 // A proc returns its body's last expression: a `return` above it leaves early with its own
 // value, and a last `if`/`else`, `match` or `with` returns the value of the block that
 // runs, the `with`'s once its scope is torn down.

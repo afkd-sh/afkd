@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.12, 8.7
+// spec: 2.14
 // A chain of type aliases whose type doubles at each step, Twice1[T] naming Twice2[Pair[T, T]]
 // and so on down to a struct, is refused where its type first passes the bound an
 // instance's types keep, 256 types, so a load does not build a type of 2 to the 64th

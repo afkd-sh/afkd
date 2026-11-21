@@ -1,5 +1,5 @@
 // case: check
-// spec: 14, 5.4, 14.5
+// spec: 14, 2.9, 14.4
 // Matched, read with `??`, held in a typed local or dropped whole with `_ =`, the result is
 // read like any, and its `.err` holds a `git.Error` like any package's (§5.4).
 import "std:git"

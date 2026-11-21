@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.10, 16.3
+// spec: 14.10, 13.7
 // A plugin's member in json.decode's brackets is read by the plugin's manifest, as a
 // parameter's type is: an action is no handle type, a handle type is a type that is not
 // JSON data, and a name the manifest does not declare is its undeclared handle type.

@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.5, 3.5, 7.2, 7.5, 7.12, 8.1
+// spec: 1.6, 12.6, 4.3, 4.6, 4.14, 6.2
 // A local, a loop variable, a match binding or a parameter may take a top-level name of its
 // package, a name its file imports or a prelude function's name, and in its scope the name
 // means it: as a value, as a callee and as the root of a dotted name, while a type written

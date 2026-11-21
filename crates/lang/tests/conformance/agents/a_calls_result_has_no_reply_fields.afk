@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.4, 9.3
+// spec: 2.13, 7.3
 // A call's result has no reply fields: its value is read with `??` or `match`, its error
 // with `match`, and what the call spent off the agent.
 import "afkd"; import "svc:manual"; import "ai:claude"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 2.7, 6.4
 // A proc fits a proc type when it has a default for every parameter the type marks `= _`
 // (§8.1). One short of a default is told which, at the proc, and how to meet it. A
 // named-only parameter the type does not name, or names with another type, is a plain

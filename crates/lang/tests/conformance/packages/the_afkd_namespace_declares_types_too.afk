@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14
+// spec: 12.5, 14
 // `afkd` is a namespace that declares types too: one of its types written as a value says
 // it is a type, a member it lacks is named as any namespace's is, and the namespace itself
 // is not a value.

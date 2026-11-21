@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.2, 8.6
+// spec: 6.3, 6.6
 // A proc may call itself through `fn.partial(p, …)` of itself, which loads as any call of
 // itself does.
 import "std:io"

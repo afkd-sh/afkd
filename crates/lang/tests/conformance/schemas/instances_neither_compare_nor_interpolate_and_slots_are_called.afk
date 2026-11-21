@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11
+// spec: 5.5
 // Instances neither compare nor interpolate, and slots are called, not read.
 import "afkd"
 

@@ -1,5 +1,5 @@
 // case: check
-// spec: 7.10
+// spec: 4.9
 import "afkd"
 
 p :: proc(run: afkd.Run) {

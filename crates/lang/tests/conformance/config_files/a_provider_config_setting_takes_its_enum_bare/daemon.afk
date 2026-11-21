@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.4, 16.3
+// spec: 13.9, 13.3
 // A provider's config setting may be one of the plugin's own enums: its settings file writes
 // the member bare, as a service writes a kind's enum setting.
 import "afkd"; import "svc:interval"

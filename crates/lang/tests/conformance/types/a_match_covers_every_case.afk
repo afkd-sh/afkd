@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.12
+// spec: 4.14
 // A case no arm takes, an arm after `_`, two arms for one case, a pattern of the other
 // kind of value, a member the enum lacks, and a value that is no result or enum: each is
 // the one error, naming the case.

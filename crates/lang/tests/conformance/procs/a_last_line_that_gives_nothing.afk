@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.6, 7.11
+// spec: 4.8, 4.10
 // A proc that declares a return type and ends on a line that gives no value, a call that
 // returns nothing or a `$` line, which is never a value, is told so at that line.
 import "afkd"; import "std:io"

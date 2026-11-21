@@ -1,5 +1,5 @@
 // case: check
-// spec: 14, 14.9, 5.4
+// spec: 14, 14.9, 2.13
 // `bool.from_str` returns a result holding the bool or a `bool.Error`, read under `match`
 // and `??`; `bool.parse_str` returns a `bool?`, read under `??` and compared with `nil`.
 import "std:bool"

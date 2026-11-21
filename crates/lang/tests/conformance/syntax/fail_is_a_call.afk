@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.10
+// spec: 4.9
 import "afkd"
 
 // The keyword form fail was: a string or nothing after `fail` is one error each, whose

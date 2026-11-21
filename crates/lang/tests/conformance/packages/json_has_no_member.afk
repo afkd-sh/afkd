@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.10
+// spec: 12.5, 14.10
 // A name `std:json` does not hold is the std namespace's no-member error, whose hint lists
 // its members. `json.string` and `json.strings` are such names, since JSON is read whole
 // with `json.decode`.

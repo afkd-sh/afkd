@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.1, 5.4, 5.11, 5.12, 9.3, 14.10
+// spec: 2.1, 2.3, 2.13, 14.10
 // `list`, `map` and `result` are written in small letters, as the primitives are, and they
 // take every place a type goes: a parameter, a return, a struct's and a schema's field, a
 // typed local, an optional, nested in one another, an alias, a typed agent's reply as its

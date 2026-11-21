@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.7
+// spec: 6.7
 // A proc with type parameters of another package is called through its package, its types
 // read off the arguments or written in brackets, and passed as a value of the proc type it
 // fits.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.2
+// spec: 1.2
 // The inner `/* … */` closes; the outer one never does.
 // error-next: unterminated block comment // hint: close it with `*/`; block comments nest, so every `/*` needs one
 /* open /* nested */

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.4, 7.8, 8.1
+// spec: 4.5, 4.12, 6.1
 // An `if` or a `with` opens its body with a brace, and a `with` takes one scope, so a
 // second one after a comma is not a header; a proc's parameters stand in parentheses.
 import "std:fs"; import "std:env"

@@ -1,4 +1,4 @@
 // case: fail
-// spec: 18.2
+// spec: 10.3
 // Returning a value from a slot says slots return nothing.
 import "apps"

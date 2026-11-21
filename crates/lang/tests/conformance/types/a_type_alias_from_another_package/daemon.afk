@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.12, 5.8
+// spec: 2.14, 12.4
 // An alias with type parameters of another package is written through its package with its
 // types, its literal too, and an alias here fills in another package's generic struct.
 import "shared"

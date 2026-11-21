@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.1
+// spec: 11.2
 // An interval's gap, and the low end of a jittered one, must be above 0s: a gap of 0s
 // runs the service back to back. A range already refused for its own ends gets that one
 // error alone.

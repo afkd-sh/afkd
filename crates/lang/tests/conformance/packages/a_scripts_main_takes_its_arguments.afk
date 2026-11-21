@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.7
+// spec: 18, 18.2
 // A script's `main` takes its arguments, under a name of its own choosing. Constants,
 // structs, enums, procs and sandboxes are declared as in any file.
 GREETING :: "hello"

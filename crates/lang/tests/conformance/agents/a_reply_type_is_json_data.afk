@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.3
+// spec: 7.4
 // A reply's type is JSON data. A duration, a std value, an agent, or a struct with a
 // field of none of the JSON types, or an enum with a member carrying one, is refused at
 // the type, naming where it sits. A plugin worker kind's agent replies with text and

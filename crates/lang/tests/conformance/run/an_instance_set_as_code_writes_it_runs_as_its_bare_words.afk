@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.11, 5.2
+// spec: 5.5, 2.4
 // An instance whose enum fields are set as code writes them runs as one set with their bare
 // words: a member, a list of them and a map of them hold the same values, and each field of
 // the two compares equal.

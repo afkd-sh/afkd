@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.9, 5.4, 5.7
+// spec: 14.9, 2.13, 2.6
 // `bool.from_str` returns one result: it does not destructure into a bool and an error, and
 // where a bool is expected it is a mismatch. `bool.parse_str` returns a `bool?`, which
 // `match` does not take, and a std function read without a call is the error whose hint

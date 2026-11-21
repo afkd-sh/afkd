@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 14.9
+// spec: 2.7, 14.9
 // `bool.to_str` is a value of type `proc(b: bool) -> str`: called, passed as an argument,
 // held in a local and in a struct field, and called through each.
 import "std:bool"

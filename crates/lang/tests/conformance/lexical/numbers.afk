@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.7
 A :: 1_ // error: invalid number `1_` // hint: `_` goes between two digits, as in `1_000`
 B :: 1__0 // error: invalid number `1__0` // hint: `_` goes between two digits
 C :: 1_.0 // error: invalid number `1_.0` // hint: `_` goes between two digits

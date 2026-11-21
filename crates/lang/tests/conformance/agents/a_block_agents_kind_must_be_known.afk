@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.2, 16.3, 3.4
+// spec: 7.1, 13.4, 12.5
 // A block agent names its kind in parentheses, as a service does: one its file does not
 // import, a kind the plugin has not, a kind that is a service's and a main kind spelt out
 // are each an error whose hint writes the block's head, at the top level and in a block.

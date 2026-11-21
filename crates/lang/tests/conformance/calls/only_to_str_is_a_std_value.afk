@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 14.9
+// spec: 2.7, 14.9
 // Only `int.to_str`, `float.to_str` and `bool.to_str` are std values: every other std
 // function read as a value is still the error whose hint calls it, a `to_str` held where
 // another proc type is wanted is a mismatch, and a constant cannot hold one, since a std value

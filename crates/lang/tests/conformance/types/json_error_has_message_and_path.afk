@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.4, 14.10
+// spec: 2.9, 14.10
 // A `json.Error` has an `fs.Error`'s two fields: the `message`, and the `path` where the
 // text falls short of the type.
 import "afkd"; import "svc:manual"; import "std:json"

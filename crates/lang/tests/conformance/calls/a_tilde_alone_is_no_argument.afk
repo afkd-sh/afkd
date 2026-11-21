@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.6, 3.7
+// spec: 3.7
 // A call has no short form: `~name` alone is the error a `~` at a call is, whose hint writes
 // `name=name`, and `~a.b` and `~f()` are the same error, whose hints write `b=a.b` and
 // `name=f()`. Each is bound as its hint writes it: `~pause` with a `pause` in scope reports

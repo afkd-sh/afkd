@@ -1,5 +1,5 @@
 // case: fail
-// spec: 10.1
+// spec: 8.1
 // Each entry of a sandbox's `env` is a variable's name, letters, digits and `_` not starting
 // with a digit, quoted as a string: the hint writes the name meant, a shell's `$` and braces
 // dropped, an unclosed one too, or points at an example when no letter or digit is left, and

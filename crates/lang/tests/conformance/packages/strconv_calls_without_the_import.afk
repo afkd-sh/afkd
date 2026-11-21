@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.9
+// spec: 12.5, 14.9
 // Without an import, `strconv.parse_int(…)` and `strconv.parse_float(…)` are the unknown
 // name `strconv`, whose hints write the parse each means.
 import "afkd"; import "svc:manual"; import "std:int"

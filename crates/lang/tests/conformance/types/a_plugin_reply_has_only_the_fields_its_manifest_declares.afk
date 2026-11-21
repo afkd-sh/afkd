@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.3, 16.3
+// spec: 2.8, 13.4
 // A plugin worker kind's reply, the value its call gives when it worked, has the `value`
 // every reply has and the fields its manifest's `[[kind.reply]]` declares, each of its
 // declared type. Any other field is refused at load, an afkd extra like `turns`, `cost` or

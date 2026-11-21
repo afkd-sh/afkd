@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.2, 6.5
+// spec: 2.4, 3.6
 // A map keyed by an enum takes its members alone, and one keyed by str no member: a key of the
 // other type is a mismatch whose hint writes the key as the map takes it, a literal's key that
 // is no member is the enum's own error, keys gives a list of the enum, and a dot on the map is

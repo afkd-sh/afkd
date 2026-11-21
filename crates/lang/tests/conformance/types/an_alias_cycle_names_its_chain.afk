@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.12
+// spec: 2.14
 // An alias that reaches itself through the aliases its type names is an error naming the
 // chain, once, at its first alias in source order, top-level or in a block. A struct on the
 // way ends the chain, so a struct may hold a list of itself through an alias.

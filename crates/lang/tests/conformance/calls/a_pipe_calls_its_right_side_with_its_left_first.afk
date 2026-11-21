@@ -1,5 +1,5 @@
 // case: check
-// spec: 6.8, 9.3
+// spec: 3.8, 7.3
 // `x |> f` is the call `f(x)` and `x |> f(a, b=c)` the call `f(x, a, b=c)`: the right side is
 // a proc, a std proc, a prelude conversion, a proc-typed parameter, an agent or a session, or
 // a call of one, and the pipe has that call's type, so each local takes the type it is

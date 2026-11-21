@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.6
+// spec: 3.7, 13.5
 // `@test/kanban` declares `move_to(card: kanban.Card, list: str, ~at: top|bottom = top)`
 // and `comment(card: kanban.Card, text: str)`, each returning a result of `nil` and a
 // kanban.Error, which compares with nothing and has no fields; an action it does not declare is

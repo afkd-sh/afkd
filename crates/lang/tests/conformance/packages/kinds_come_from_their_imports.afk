@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 13
+// spec: 12.5, 14.22
 // A renamed `svc:webhook` names its kind and its request type by the `as` name, and
 // the semantic kind stays `webhook`: a short secret still warns. The kind's own name
 // is unknown there, with a hint naming the import's.

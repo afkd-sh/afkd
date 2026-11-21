@@ -1,5 +1,5 @@
 // case: check
-// spec: 15.2, 6.6, 5.2
+// spec: 13.8, 3.7, 2.4
 // `@test/locker` declares the withable `lock(name: str, ~wait: duration = 30s,
 // ~mode: shared|exclusive = exclusive)` and the action `release(name: str)`: a call
 // of each that fits its manifest is valid, a withable's directly after `with`.

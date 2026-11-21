@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14, 5.4
+// spec: 14, 14.9, 2.13
 // A parse returns one result: where its number is expected it is a mismatch, it does not
 // destructure into a number and an error, and one never used is a warning. The error an `.err`
 // holds is read as every package error is (§5.4).

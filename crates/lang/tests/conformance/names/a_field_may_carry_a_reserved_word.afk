@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.5
+// spec: 1.6
 // A field may carry a reserved word's name, such as the prelude's `len` or the
 // definition kind `service`: a struct or schema declares it, a struct literal, a map
 // literal and a settings line write it, and it is read after a `.`, where no name is

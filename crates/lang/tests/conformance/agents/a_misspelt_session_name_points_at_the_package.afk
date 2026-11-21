@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.5
+// spec: 7.5
 // A misspelt or misused name of `claude` points at what the package declares.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 

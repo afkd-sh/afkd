@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 6.4, 2.6
 // An optional proc is called only once narrowed.
 run_all :: proc(on_fail: proc(name: str)? = nil, on_done: (proc() -> bool)? = nil) {
   on_fail("lint") // error: cannot call on_fail, a proc(name: str)?, which may be nil // hint: on_fail may be nil: check it first with if on_fail != nil { … }, or give a fallback: on_fail ?? …

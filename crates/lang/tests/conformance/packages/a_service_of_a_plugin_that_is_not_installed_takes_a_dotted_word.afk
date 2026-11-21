@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.2, 16.1
+// spec: 2.4, 13.1
 // A service whose plugin is not installed has no schema to type its settings, which the import
 // already reports: a word written as code writes it, `.auto_per_machine`, is taken as the bare
 // `auto_per_machine` is, not reported again as a member of no enum.

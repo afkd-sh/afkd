@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11
+// spec: 5.5
 // A returning slot returns its type on every path, and a slot with no return type
 // returns no value.
 import "afkd"

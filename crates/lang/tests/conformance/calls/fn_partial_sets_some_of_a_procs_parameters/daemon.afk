@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.6, 8.1
+// spec: 6.6, 6.1
 // `fn.partial(p, name=value, …)` is a proc value of `p`'s signature less the parameters it
 // sets, in order: called directly, passed for a proc parameter, held in a struct field,
 // returned, and in a constant when every value is known at load. `card=card` passes the

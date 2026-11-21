@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1, 6.2
+// spec: 2.2, 3.2
 // Nothing converts: a mixed `+` hints one interpolated string, a `str?` side
 // its nil check, and a list side what `+` takes (§6.2).
 import "std:env"

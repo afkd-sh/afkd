@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.2
+// spec: 14.23
 import "ai:claude"
 
 coder :: agent(claude) { model "opus"; effort high }

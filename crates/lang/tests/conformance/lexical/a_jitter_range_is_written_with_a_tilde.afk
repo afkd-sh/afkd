@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.7
 // A range is `lo~hi`, and the spaces around its `~` are allowed. The spelling `lo to hi`
 // is an error whose hint writes the range.
 import "afkd"; import "svc:interval"

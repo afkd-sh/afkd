@@ -1,5 +1,5 @@
 // case: run
-// spec: 6.7
+// spec: 14.2
 // `len` of a string counts its Unicode scalar values, not its bytes.
 import "afkd"; import "svc:manual"
 

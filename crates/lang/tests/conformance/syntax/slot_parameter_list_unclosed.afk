@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.2
+// spec: 10.3
 import "afkd"; import "svc:daily"
 
 task :: proc(run: afkd.Run) { }

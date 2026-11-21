@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.8
+// spec: 7.6
 // `tools` is a list of procs. Each item of a list written in place that names a proc the
 // load knows, directly, by an `fn.partial` or by a name known at load, is checked as a tool:
 // a number, a std function and, on codex or at a call, a string are refused at the item,

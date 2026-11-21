@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7
+// spec: 18, 18.1, 18.4
 // A script runs once, outside the daemon: a queue lane or a `daemon` block has
 // nothing to configure.
 heavy :: queue { capacity 1 } // error: a script cannot declare a queue

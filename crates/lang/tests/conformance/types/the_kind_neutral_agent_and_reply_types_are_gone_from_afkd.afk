@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.2
+// spec: 2.8, 14.23
 // There is no kind-neutral agent type: an agent's type names its kind. No reply type is
 // left either, so `afkd.Agent` and `afkd.Reply` are each afkd's unknown type.
 import "afkd"

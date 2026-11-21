@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 5.7
+// spec: 13.3, 2.6
 // refused: declares field `estimate` on handle `Issue` with type `int??`; a type is optional once: write `int?`
 // A type is optional once: `int??` would read the same as `int?`, so a manifest writing
 // it is refused at install and at load, with the type it means.

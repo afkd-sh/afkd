@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 12.6
+// spec: 13.3, 10.3
 // A slot's value is of the type its kind passes, so a head that types it otherwise is an
 // error. A setting of a plugin's enum takes one of its members bare or as code writes it,
 // `.urgent`: not one quoted, or one the enum lacks.

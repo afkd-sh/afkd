@@ -1,5 +1,5 @@
 // case: run
-// spec: 6.7, 6.3
+// spec: 14.2, 3.3
 // `has_key` reads a map's keys, string or enum, after a `delete_key` too; `contains` finds
 // an item by `==`, `-0.0` equal to `0.0`, and an empty list holds nothing. `!` negates
 // either.

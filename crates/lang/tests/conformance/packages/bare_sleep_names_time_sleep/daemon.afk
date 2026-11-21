@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.1, 14.8
+// spec: 14.2, 14.8
 // `sleep` is no prelude word (§14.1, §14.8): a bare one that names nothing is the unknown
 // name it is, whose hint writes the call to `time.sleep`, under the name the file reads
 // `std:time` by and with the import it lacks. A read that is no call gets the call's

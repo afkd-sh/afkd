@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.3
 // refused: declares field `labels` on handle `Shelf` with type `map[int, str]`; a plugin's map is keyed by str: write `map[str, str]`
 // A plugin manifest's map is keyed by str alone, `map[str, T]`: one keyed by another type is
 // refused at install and at load, naming the plugin and the field, with a fix that writes

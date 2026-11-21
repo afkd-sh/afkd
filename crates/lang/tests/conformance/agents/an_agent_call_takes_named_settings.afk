@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.1, 9.2
+// spec: 7.2, 7.1
 // The call that makes an agent in a proc's block takes its settings by name, each of its
 // type: a positional argument, a setting the kind has not, the other compiled-in kind's, an
 // unquoted string, a string where a list goes, a timeout of no time, a member the enum has

@@ -1,5 +1,5 @@
 // case: check
-// spec: 4.3, 5.2, 5.11
+// spec: 5.3, 2.4, 5.5
 // A field of a config's own enum takes its member as a setting writes it, bare, and as code
 // writes it: `.member`, `Stage.member`, a constant that holds one, or a list constant of them
 // for a list field. A list field takes them mixed, with brackets or without, and a map

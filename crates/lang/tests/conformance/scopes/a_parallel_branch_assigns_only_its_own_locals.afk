@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.7, 19.5
+// spec: 4.11, 17.5
 
 
 fanout :: proc(xs: list[str], total: int) {

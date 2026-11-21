@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1, 5.7
+// spec: 2.1, 2.6
 Repo :: struct { url: str }
 // `T??` lexes as `T` then `??`, and `T? ?` as two marks: each type is one error, and
 // it still reads as `T?`, so `a ?? 0` after it does not cascade.

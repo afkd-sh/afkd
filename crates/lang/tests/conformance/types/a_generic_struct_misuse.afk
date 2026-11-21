@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.8
+// spec: 2.5, 6.7
 // What a struct's type parameters are refused: a bare generic struct or one with another count
 // of types where a type is written, a literal whose types nothing gives, brackets on a literal
 // of a struct that takes none or of another count, a struct that holds itself with types

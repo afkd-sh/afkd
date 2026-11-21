@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.4
+// spec: 5.6
 // A local definition is checked as a top-level one is: its name's case, cycles, load-time
 // values, settings, types and `session=.per_item`.
 

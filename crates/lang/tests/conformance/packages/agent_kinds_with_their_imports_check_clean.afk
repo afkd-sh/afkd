@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 9.3
+// spec: 12.5, 7.1
 import "ai:claude"; import "ai:codex"
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }

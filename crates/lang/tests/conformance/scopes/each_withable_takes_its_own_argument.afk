@@ -1,5 +1,5 @@
 // case: fail
-// spec: 15.2
+// spec: 13.8
 // Each withable takes its own argument: a sandbox, a revision and the checkout by name, a map of
 // variables, a lane.
 import "afkd"; import "std:env"; import "std:git"; import "svc:manual"

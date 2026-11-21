@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.4
+// spec: 1.5
 // Map keys, enum words, kinds, a plugin's handle types, named arguments and struct
 // literal fields are data or someone else's vocabulary.
 import "afkd"; import "svc:manual"; import "ai:claude"

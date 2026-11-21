@@ -1,4 +1,4 @@
 // case: fail
-// spec: 3.4, 16.4
+// spec: 12.4, 13.3
 // 監視
 import "@examples/web_ui" // error: companion plugin "@examples/web_ui" cannot be imported // hint: a companion runs whenever it is installed; its settings live in plugins/@examples/web_ui.afk

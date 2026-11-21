@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.7, 8.1
+// spec: 2.6, 6.1
 // Several values are not one optional type: the `?` is reported, every mark eaten,
 // and the list read unwrapped, so nothing after it cascades.
 ship :: proc(pick: proc(repo: str) -> (int, str?)??) { // error: several return values are not optional together // hint: write `(proc(repo: str) -> (int, str?))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil

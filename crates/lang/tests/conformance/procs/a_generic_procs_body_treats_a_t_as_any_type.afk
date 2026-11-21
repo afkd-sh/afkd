@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.7
+// spec: 6.7
 // A body does with a `T` only what every type allows: pass it, store it, return it, put it
 // in a list or a map. Adding to it, reading its field, comparing it, interpolating it and
 // ending on an int where it returns a `T` are each a load error at the proc, though nothing

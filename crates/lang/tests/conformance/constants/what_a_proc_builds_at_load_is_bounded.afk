@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.2, 4.1
+// spec: 5.2
 // What a proc builds at load is held to a constant's bounds, at the call: a list doubled
 // past 100,000 values, and a struct wrapped past 256 levels.
 doubled :: proc() -> list[str] {

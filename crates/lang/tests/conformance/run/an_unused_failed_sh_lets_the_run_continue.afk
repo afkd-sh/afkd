@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.9, 18.3
+// spec: 4.13, 16.4
 // No call fails the run by itself: a bare `sh` drops its failed result, with a warning.
 import "afkd"; import "svc:manual"
 

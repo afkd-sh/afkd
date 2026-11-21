@@ -52,23 +52,12 @@ const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 /// `(path, fragment of the line)`: each is allowed in its own file only, on the line where the
 /// name starts, and must still be there.
 const RECORD_READS: &[(&str, &str)] = &[
-    // The spec gate's module doc and the doc of the chapters it holds: they say which file
-    // the conformance runner reads.
+    // The spec gate's module doc: it says the record's decision ledger is the one page of the
+    // record the conformance runner still reads.
     (
         "crates/lang/tests/conformance.rs",
-        "the case covers; each must be a heading there",
+        "The gate also numbers the record's §22",
     ),
-    (
-        "crates/lang/tests/conformance.rs",
-        "The spec gate holds every numbered section of",
-    ),
-    ("crates/lang/tests/conformance.rs", "The chapters of"),
-    // The docs of the heading reader the conformance cases share.
-    (
-        "crates/lang/tests/conformance_cases.rs",
-        "One numbered heading of",
-    ),
-    ("crates/lang/tests/conformance_cases.rs", "has headings for"),
     // The tests that read one section's example off the record.
     ("crates/lang/tests/naming.rs", "as a load reports it"),
     ("crates/lang/tests/diag.rs", "and the JSON form read back"),

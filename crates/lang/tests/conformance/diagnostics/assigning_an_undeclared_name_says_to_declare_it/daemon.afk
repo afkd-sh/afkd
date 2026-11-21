@@ -1,4 +1,4 @@
 // case: fail
-// spec: 18.2
+// spec: 1.6
 // Assigning an undeclared name says to declare it with `:=`.
 import "apps"

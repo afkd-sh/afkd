@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4
+// spec: 1.4
 // Each name that differs only in case from earlier ones is reported once, against the
 // least of them in byte order, wherever in the file they were declared.
 repo :: queue

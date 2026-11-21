@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.7, 14.19
+// spec: 14.2, 14.19
 // A bare `contains` is the prelude's, over a list: given a string, it keeps the prelude's
 // error and hints the `str` call. A list, of any item type, takes no such hint, nor does a
 // `str?`, whose nil hint is the fix, nor `reverse`, which `str` has no twin of.

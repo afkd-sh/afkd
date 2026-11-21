@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1
+// spec: 6.4
 import "std:time"
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {

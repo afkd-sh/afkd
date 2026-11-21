@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.7, 9.4, 9.5
+// spec: 18.1, 7.5
 // A call on a session continues the session it was opened as, which the agent's session
 // setting does not govern, so a script that only opens a session with a per_item agent
 // does not use it.

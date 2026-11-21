@@ -6,9 +6,9 @@
 //! `daemon.afk`, or a directory holding a package tree whose entry is `daemon.afk`.
 //! Every case sits in a topic folder: `lexical/`, `syntax/`, `shell/`, `names/`,
 //! `packages/`, `constants/`, `types/`, `schemas/` (a user schema and its instances,
-//! §5.11), `calls/`, `procs/`, `agents/` (a session, §9.5), `scopes/`, `slots/`,
-//! `services/`, `daemon/`, `config_files/` (a plugin's config file, §16.4),
-//! `diagnostics/` (one mistake, one error, and other languages' habits, §18), `run/`
+//! §5.4), `calls/`, `procs/`, `agents/` (a session, §7.5), `scopes/`, `slots/`,
+//! `services/`, `daemon/`, `config_files/` (a plugin's config file, §13.9),
+//! `diagnostics/` (one mistake, one error, and other languages' habits, §16), `run/`
 //! (the cases that run), and `adversarial/` (hostile inputs, which
 //! `crates/cli/tests/adversarial.rs` runs as child processes under a time and memory
 //! bound; its `fuzz/` folder holds the inputs `tests/fuzz.rs` found).
@@ -47,8 +47,8 @@
 //! and both read cases through `tests/conformance_cases.rs`. A case prints nothing of the
 //! host: no path, no shell's own error text.
 //!
-//! An optional second line, `// spec: 7.11, 2.3`, names the sections of
-//! `docs/lang-v2.md` the case covers; each must be a heading there. Any number of
+//! An optional second line, `// spec: 4.10, 1.3`, names the sections of
+//! `docs/language/reference.md` the case covers; each must be a heading there. Any number of
 //! `// env: NAME=value` lines follow, one after another, each setting a variable for the
 //! case, its value the rest of the line, verbatim and possibly empty; one that sets
 //! `HOME` replaces the default. A run case has none, as its run reads the real
@@ -70,16 +70,16 @@
 //! golden is the spec's and is never blessed. This is Go's `test/` `// skip` and
 //! compiletest's `//@ ignore-*`, with the tracking issue required.
 //!
-//! The spec gate holds every numbered section of `docs/lang-v2.md` in chapters [`GATED`]
-//! with text of its own to two sides: a `check` or `run` case, and a `fail` case, each
-//! naming it on its spec line; a skipped case counts. [`EXEMPT`] excuses one side or both
-//! of a section no case can hold, each with why, and an entry that excuses nothing is
-//! reported too.
+//! The spec gate holds every numbered section of `docs/language/reference.md` with text
+//! of its own to two sides: a `check` or `run` case, and a `fail` case, each naming it on
+//! its spec line; a skipped case counts. [`EXEMPT`] excuses one side or both of a section
+//! no case can hold, each with why, and an entry that excuses nothing is reported too.
 //!
-//! The gate also holds §22, the decision ledger, to numbering each entry once: its
-//! subsections run `22.1`, `22.2`, … in written order, and its table rows number the
-//! decisions from 1 to the highest, each on exactly one row, in any order. Two issues that
-//! land in parallel and both take the next free number then go red, not silently green.
+//! The gate also numbers the record's §22, `docs/lang-v2.md`, the decision ledger, once
+//! each: its subsections run `22.1`, `22.2`, … in written order, and its table rows number
+//! the decisions from 1 to the highest, each on exactly one row, in any order. Two issues
+//! that land in parallel and both take the next free number then go red, not silently
+//! green.
 //!
 //! A marker claims one diagnostic on its line, as Rust's UI tests and Go's `test/` do:
 //!
@@ -112,7 +112,6 @@
 //! (a token stream, the syntax tree, spans, how a diagnostic renders) stays Rust.
 
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
 use std::path::Path;
 
 use afkd_lang::fence::{build_tree, check_types, Found, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
@@ -120,15 +119,8 @@ use afkd_lang::{PluginShape, Severity};
 
 use crate::conformance_cases::{
     case, cases, check_case, header, installed, markers, own_plugin, shared, skipped,
-    spec_sections, verdict, Case, Kind, Section, LANG_V2, ROOT, SHOWN_ROOT,
+    spec_sections, verdict, Case, Kind, Section, LANG_V2, REFERENCE, ROOT, SHOWN_ROOT,
 };
-
-/// The chapters of `docs/lang-v2.md` whose sections the gate holds to cases. The others
-/// are not the language's rules: §1 is the overview and the document's conventions, §20
-/// the migration guide, §21 the implementation checklist and §23 the parked items; §22's
-/// decisions each name the section above that they decide, and §24's example tree is
-/// made of constructs the sections above define.
-const GATED: RangeInclusive<u32> = 2..=19;
 
 /// The side of the gate an [`EXEMPT`] entry excuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,63 +142,60 @@ impl Need {
 /// The gated sections a case cannot hold to one side, each with why.
 const EXEMPT: &[(&str, Need, &str)] = &[
     (
-        "8.3",
-        Need::Fail,
-        "a proc's context is its caller's at run time; no load rule names it",
-    ),
-    (
-        "8.5",
-        Need::Fail,
-        "no load rule names a proc's node; a run case reads its name off the call-limit fault (8.2)",
-    ),
-    (
-        "9.7",
+        "16.1",
         Need::Both,
-        "the sandbox, not tools/allow/deny, bounds an agent: host confinement, with no load \
-         rule and no output",
+        "which commands run the checks, and what a reload does, are the CLI's and the daemon's",
+    ),
+    (
+        "16.2",
+        Need::Pass,
+        "a diagnostic's shape: a check case has none, and tests/diag.rs renders it",
+    ),
+    (
+        "16.3",
+        Need::Both,
+        "an index of areas, whose errors are stated and held in the sections its table names",
     ),
     (
         "16.5",
         Need::Both,
-        "`afkd install`'s rules, applied before any config loads, are not the language's",
+        "the catalogue is a file the catalogue test keeps in step, not a rule a config keeps \
+         or breaks",
     ),
     (
-        "18.1",
-        Need::Pass,
-        "a diagnostic's shape: a check case has none, and tests/diag.rs renders 18.1's example",
-    ),
-    (
-        "19.3",
+        "17.3",
         Need::Fail,
         "where a relative path resolves is a run-time fact; no load rule names it",
     ),
     (
-        "19.4",
+        "17.4",
         Need::Fail,
-        "the layers a child sees are run time; env.get's load rules are 14.6's",
+        "the layers a child sees are run time; env.get's load rules are 14.5's",
     ),
     (
-        "19.7",
+        "17.6",
         Need::Fail,
-        "stops, drains and step timeouts happen at run time in the daemon, whose e2e tests \
-         own them",
+        "stops, drains and timeouts happen at run time in the daemon, whose e2e tests own them",
     ),
     (
-        "19.8",
+        "17.7",
         Need::Both,
         "the run tree is not stdout, which is all a run case compares; afkd trace and the \
          engine's tests own it",
     ),
+    (
+        "18.3",
+        Need::Both,
+        "a script's run, its scratch dir, output, exit codes and interrupts, is `afkd FILE`'s, \
+         while a run case runs a service",
+    ),
 ];
 
-/// Whether the gate holds `section` to cases: a numbered heading in a [`GATED`] chapter
-/// with text of its own.
+/// Whether the gate holds `section` to cases: a numbered heading of the reference with text
+/// of its own. The reference's `Notation` and `Contents` carry no number, so the reader
+/// never yields them.
 fn is_gated(section: &Section) -> bool {
-    let chapter = section.number.split('.').next().unwrap_or_default();
     section.has_body
-        && chapter
-            .parse()
-            .is_ok_and(|chapter| GATED.contains(&chapter))
 }
 
 /// Every way the cases, as `(kind, the sections their spec line names)`, fall short of
@@ -237,7 +226,7 @@ fn gaps(
         for (side, case) in [(Need::Pass, "check or run case"), (Need::Fail, "fail case")] {
             if !covers(&section.number, side) && !excused(&section.number, side) {
                 gaps.push(format!(
-                    "docs/lang-v2.md §{} {}: no {case} names it in its `// spec:` line",
+                    "docs/language/reference.md §{} {}: no {case} names it in its `// spec:` line",
                     section.number, section.title
                 ));
             }
@@ -274,13 +263,13 @@ fn spec_lines() -> Vec<(Kind, Vec<String>)> {
         .collect()
 }
 
-/// The [`gaps`] of `cases` against the real spec and [`EXEMPT`].
+/// The [`gaps`] of `cases` against the real reference and [`EXEMPT`].
 fn real_gaps(cases: &[(Kind, Vec<String>)]) -> Vec<String> {
     let cases: Vec<(Kind, &[String])> = cases
         .iter()
         .map(|(kind, spec)| (*kind, spec.as_slice()))
         .collect();
-    gaps(&spec_sections(LANG_V2), &cases, EXEMPT)
+    gaps(&spec_sections(REFERENCE), &cases, EXEMPT)
 }
 
 /// Every way §22 of the spec `text` numbers its entries other than once each: a `22.N`
@@ -639,8 +628,8 @@ fn a_check_case_with_a_diagnostic_or_a_marker_and_a_bad_header_fail() {
         ["tests/conformance/t/x.afk:1: no `// case: check|fail|run` line"]
     );
     assert_eq!(
-        failures_of("// case: check\n// spec: 7.11, 99.9\nX :: 1\n"),
-        ["tests/conformance/t/x.afk:2: docs/lang-v2.md has no section `99.9`"]
+        failures_of("// case: check\n// spec: 4.10, 99.9\nX :: 1\n"),
+        ["tests/conformance/t/x.afk:2: docs/language/reference.md has no section `99.9`"]
     );
     assert_eq!(
         failures_of("// case: fail\nX :: 1_ // hint: digits // error:\n"),
@@ -681,7 +670,7 @@ fn an_env_line_sets_a_variable_for_its_case() {
     );
     // Set but empty, after a spec line.
     let empty = format!(
-        "// case: fail\n// spec: 17.1\n// env: P=\n{}",
+        "// case: fail\n// spec: 15.1\n// env: P=\n{}",
         daemon(&format!(
             "{read} // error: password is empty: P is set but empty"
         ))
@@ -710,7 +699,7 @@ fn a_marker_on_the_case_line_claims_line_one() {
 fn a_malformed_env_line_is_reported() {
     for line in ["// env: =x", "// env: NOEQUALS"] {
         assert_eq!(
-            failures_of(&format!("// case: check\n// spec: 17.1\n{line}\nX :: 1\n")),
+            failures_of(&format!("// case: check\n// spec: 15.1\n{line}\nX :: 1\n")),
             ["tests/conformance/t/x.afk:3: an env line is NAME=value"],
             "{line}"
         );
@@ -828,7 +817,7 @@ fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
          error: cannot apply +"
     );
     assert_eq!(
-        failures_of("// case: run\n// spec: 7.9\n// env: P=1\nX :: 1\n"),
+        failures_of("// case: run\n// spec: 4.10\n// env: P=1\nX :: 1\n"),
         [
             "tests/conformance/t/x.afk:3: a run case takes no env line: its run reads the \
              real environment"
@@ -841,7 +830,7 @@ fn every_section_has_a_passing_and_a_failing_case() {
     let gaps = real_gaps(&spec_lines());
     assert!(
         gaps.is_empty(),
-        "{} gap(s) between docs/lang-v2.md and the cases:\n{}",
+        "{} gap(s) between docs/language/reference.md and the cases:\n{}",
         gaps.len(),
         gaps.join("\n")
     );
@@ -850,7 +839,7 @@ fn every_section_has_a_passing_and_a_failing_case() {
 #[test]
 fn removing_a_sections_only_case_reddens_the_gate_with_its_number() {
     let all = spec_lines();
-    let sections = spec_sections(LANG_V2);
+    let sections = spec_sections(REFERENCE);
     let before = real_gaps(&all);
     for (side, kinds, case) in [
         (Need::Fail, &[Kind::Fail][..], "fail case"),
@@ -890,7 +879,7 @@ fn removing_a_sections_only_case_reddens_the_gate_with_its_number() {
         assert_eq!(
             new,
             [format!(
-                "docs/lang-v2.md §{} {}: no {case} names it in its `// spec:` line",
+                "docs/language/reference.md §{} {}: no {case} names it in its `// spec:` line",
                 section.number, section.title
             )]
         );
@@ -900,18 +889,21 @@ fn removing_a_sections_only_case_reddens_the_gate_with_its_number() {
 #[test]
 fn the_gate_holds_only_gated_sections_and_honest_exemptions() {
     let spec = "\
-## 1. Overview
-What this is.
-## 2. Lexical structure
+## Notation
+How to read this.
+## Contents
+1. [Lexical structure](#1-lexical-structure)
+## 1. Lexical structure
 
-### 2.1 `日本` ✓
+### 1.1 `日本` ✓
 A file is UTF-8.
-### 2.2 Comments
+### 1.2 Comments
 `//` to the end of the line.
-## 20. Migration guide
-From v1.
+## 2. Types
+Every value has a type.
 ";
     let sections = spec_sections(spec);
+    // Notation and Contents carry no number, so they are no sections.
     assert_eq!(
         sections
             .iter()
@@ -922,15 +914,15 @@ From v1.
             ))
             .collect::<Vec<_>>(),
         [
-            ("1", "Overview", true),
-            ("2", "Lexical structure", false),
-            ("2.1", "`日本` ✓", true),
-            ("2.2", "Comments", true),
-            ("20", "Migration guide", true),
+            ("1", "Lexical structure", false),
+            ("1.1", "`日本` ✓", true),
+            ("1.2", "Comments", true),
+            ("2", "Types", true),
         ]
     );
-    let (first, second) = (["2.1".to_owned()], ["2.2".to_owned()]);
-    // §2 has no text of its own, and §1 and §20 are not gated: nothing is asked of them.
+    let (first, second, intro) = (["1.1".to_owned()], ["1.2".to_owned()], ["2".to_owned()]);
+    // §1 has no text of its own, so nothing is asked of it; §2's intro is held to both
+    // sides.
     assert_eq!(
         gaps(
             &sections,
@@ -938,54 +930,124 @@ From v1.
                 (Kind::Check, &first),
                 (Kind::Fail, &first),
                 (Kind::Run, &second),
-                (Kind::Fail, &second)
+                (Kind::Fail, &second),
+                (Kind::Check, &intro),
+                (Kind::Fail, &intro)
             ],
             &[]
         ),
         Vec::<String>::new()
     );
+    assert_eq!(
+        gaps(&sections, &[], &[]),
+        [
+            "docs/language/reference.md §1.1 `日本` ✓: no check or run case names it in its `// spec:` line",
+            "docs/language/reference.md §1.1 `日本` ✓: no fail case names it in its `// spec:` line",
+            "docs/language/reference.md §1.2 Comments: no check or run case names it in its `// spec:` line",
+            "docs/language/reference.md §1.2 Comments: no fail case names it in its `// spec:` line",
+            "docs/language/reference.md §2 Types: no check or run case names it in its `// spec:` line",
+            "docs/language/reference.md §2 Types: no fail case names it in its `// spec:` line",
+        ]
+    );
     // Each side is asked for on its own, and the title is quoted as written.
     assert_eq!(
         gaps(
             &sections,
-            &[(Kind::Check, &first), (Kind::Fail, &second)],
+            &[
+                (Kind::Check, &first),
+                (Kind::Fail, &second),
+                (Kind::Check, &intro),
+                (Kind::Fail, &intro)
+            ],
             &[]
         ),
         [
-            "docs/lang-v2.md §2.1 `日本` ✓: no fail case names it in its `// spec:` line",
-            "docs/lang-v2.md §2.2 Comments: no check or run case names it in its `// spec:` line",
+            "docs/language/reference.md §1.1 `日本` ✓: no fail case names it in its `// spec:` line",
+            "docs/language/reference.md §1.2 Comments: no check or run case names it in its `// spec:` line",
         ]
     );
     // An entry excuses only the side it names.
     assert_eq!(
         gaps(
             &sections,
-            &[],
-            &[("2.1", Need::Fail, "why"), ("2.2", Need::Both, "why")]
+            &[(Kind::Check, &intro), (Kind::Fail, &intro)],
+            &[("1.1", Need::Fail, "why"), ("1.2", Need::Both, "why")]
         ),
-        ["docs/lang-v2.md §2.1 `日本` ✓: no check or run case names it in its `// spec:` line"]
+        [
+            "docs/language/reference.md §1.1 `日本` ✓: no check or run case names it in its `// spec:` line"
+        ]
     );
     // An entry for a side a case covers, or for a section the gate does not hold, is
     // reported.
     assert_eq!(
         gaps(
             &sections,
-            &[(Kind::Check, &first), (Kind::Fail, &first)],
             &[
-                ("2.1", Need::Fail, "why"),
-                ("2.2", Need::Both, "why"),
-                ("2", Need::Pass, "why"),
-                ("20", Need::Both, "why"),
+                (Kind::Check, &first),
+                (Kind::Fail, &first),
+                (Kind::Check, &intro),
+                (Kind::Fail, &intro)
+            ],
+            &[
+                ("1.1", Need::Fail, "why"),
+                ("1.2", Need::Both, "why"),
+                ("1", Need::Pass, "why"),
                 ("99.1", Need::Fail, "why"),
             ]
         ),
         [
-            "§2.1 is exempt from a fail case but has one: take that side out of EXEMPT",
-            "EXEMPT names §2, which is not a gated section",
-            "EXEMPT names §20, which is not a gated section",
+            "§1.1 is exempt from a fail case but has one: take that side out of EXEMPT",
+            "EXEMPT names §1, which is not a gated section",
             "EXEMPT names §99.1, which is not a gated section",
         ]
     );
+}
+
+#[test]
+fn a_spec_line_naming_a_section_only_the_record_has_is_reported() {
+    for section in ["19.8", "7.11"] {
+        assert_eq!(
+            header(
+                "t/x.afk",
+                &format!("// case: check\n// spec: {section}\nX :: 1\n")
+            ),
+            Err(format!(
+                "t/x.afk:2: docs/language/reference.md has no section `{section}`"
+            ))
+        );
+    }
+    // 2.7 and 13.5 are sections the reference has and the record lacks.
+    let read = header("t/x.afk", "// case: check\n// spec: 2.7, 13.5\nX :: 1\n")
+        .expect("the reference has both sections");
+    assert_eq!(read.spec, ["2.7", "13.5"]);
+}
+
+#[test]
+fn the_gate_holds_the_references_language_sections() {
+    let sections = spec_sections(REFERENCE);
+    let gated: Vec<&str> = sections
+        .iter()
+        .filter(|section| is_gated(section))
+        .map(|section| section.number.as_str())
+        .collect();
+    for number in [
+        "2.7", "13.5", "14.22", "18.4", "2", "4", "12", "13", "14", "15", "16", "18",
+    ] {
+        assert!(gated.contains(&number), "§{number} is gated");
+    }
+    // These chapters have no text of their own, and Notation and Contents have no number.
+    for number in ["1", "3", "5", "6", "7", "8", "9", "10", "11", "17"] {
+        assert!(!gated.contains(&number), "§{number} is not gated");
+    }
+    assert!(sections
+        .iter()
+        .all(|section| section.title != "Notation" && section.title != "Contents"));
+    // Nothing names a section yet, and the reference's own §2.7 is asked for.
+    assert!(gaps(&sections, &[], &[]).contains(
+        &"docs/language/reference.md §2.7 Proc types: no fail case names it in its \
+              `// spec:` line"
+            .to_owned()
+    ));
 }
 
 #[test]

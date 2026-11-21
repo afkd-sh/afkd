@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.11, 14.1, 18.3
+// spec: 4.10, 14.2, 16.4
 // An `sh` call and the `$` line its warning's hint writes print the same line through the
 // real shell, a `#{…}` in single and in double quotes lifted out of them; and the `$` line
 // passes a hostile value as data, quotes and `;` included.

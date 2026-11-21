@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.1
+// spec: 16.2
 // An argument whose value does not read keeps its place, so the call is not also
 // missing it; a parameter whose type or default does not read keeps its name, so the
 // body still knows it, and a slot's parameter is not also reported as untyped.

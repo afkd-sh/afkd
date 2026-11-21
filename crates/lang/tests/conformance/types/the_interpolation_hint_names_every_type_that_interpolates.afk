@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.8
 // A value that does not interpolate gets a hint that names every type that does.
 go :: proc() {
   xs := [ 1, 2 ]

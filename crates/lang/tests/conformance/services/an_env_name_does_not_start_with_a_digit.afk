@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.1
+// spec: 10.2
 // Each `env` key is a name of letters, digits and `_` that does not start with a digit.
 import "afkd"
 import "svc:manual"

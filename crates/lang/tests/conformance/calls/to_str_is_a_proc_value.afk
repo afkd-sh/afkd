@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 14.9
+// spec: 2.7, 14.9
 // `int.to_str` and `float.to_str` are values of type `proc(n: int) -> str` and
 // `proc(x: float) -> str`: passed as an argument, held in a local and in a struct field,
 // and called through each.

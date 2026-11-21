@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4
+// spec: 12.4
 import "#{name}" // error: an import path is a plain string // hint: an import names a package or plugin; it cannot interpolate
 import "" // error: an import path is empty // hint: name a directory under the config root, as in import "shared"
 X :: 1

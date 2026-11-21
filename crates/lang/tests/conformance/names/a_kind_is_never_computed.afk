@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.2, 9.2
+// spec: 5.1, 7.1
 // The kind of a definition is fixed at its declaration: a constant holding a kind's name
 // is no kind. Before an agent's call it is a declaration of the package, so the call is a
 // call like any other and declares a constant; in a service's parentheses it is an unknown

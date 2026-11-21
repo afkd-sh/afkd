@@ -1,2 +1,2 @@
 // case: fail // error: missing required setting "token" for plugin @local/tracker, which has no config file // hint: create plugins/@local/tracker.afk and set token there
-// spec: 16.4
+// spec: 13.9

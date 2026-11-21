@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.7, 6.5, 14.6
+// spec: 2.6, 3.6, 14.5
 // A key read off a local map is a `V?`: missing is `nil`, a literal key or a computed one,
 // and `nil` compares equal only to `nil`, deep inside a struct too. An unset variable
 // reads as `nil`.

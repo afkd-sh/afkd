@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7
+// spec: 18.2
 // A script's main takes no run beside its arguments: its scratch directory is
 // $AFKD_SCRATCH_DIR, which every command and agent of the script sees.
 import "afkd"

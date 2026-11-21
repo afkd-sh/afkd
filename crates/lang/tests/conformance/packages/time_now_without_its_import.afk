@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.8
+// spec: 12.5, 14.8
 // `time.now` and `time.Time` are `std:time`'s like `time.sleep`: without the import
 // the first use, the type in the proc's parameter here, is one error for the file, as
 // for every std namespace, and the call after it is not reported again.

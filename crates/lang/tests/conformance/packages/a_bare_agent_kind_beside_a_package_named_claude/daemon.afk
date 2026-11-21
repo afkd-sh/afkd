@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 3.5
+// spec: 12.5, 14.23
 import "claude"
 
 reviewer :: claude.agent(model="opus") // error: agent kind claude is not imported in this file // hint: add import "ai:claude" at the top of the file // note: a name from a std collection needs its import in each file that uses it

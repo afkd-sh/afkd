@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 5.1, 6.5
+// spec: 2.3, 3.6
 // A read gives one error per path, over the whole path, whose hint brackets every
 // map key along it; a write gives one per target. A settings line, an interpolation in
 // one and an instance's setting are no different. A dot after a key read in brackets

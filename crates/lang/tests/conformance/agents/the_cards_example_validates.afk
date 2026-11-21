@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.5
+// spec: 7.5
 // The §9.5 example over the tracker `@test/kanban`, with the settings and `on_run` its service
 // needs, and `fail` given a string, as §7.3 has it.
 import "afkd"

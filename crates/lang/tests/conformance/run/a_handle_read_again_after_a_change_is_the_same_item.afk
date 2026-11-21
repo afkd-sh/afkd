@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.9, 6.3
+// spec: 2.10, 3.3
 // A plugin hands one item out twice, its title changed between: the two handles name one item,
 // so they are `==` and not `!=`, either is found in a list of the other, and lists and structs
 // holding them are equal too, while each still reads the fields it was sent.

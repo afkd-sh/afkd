@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 9.1, 9.3
+// spec: 12.5, 7.1, 7.2
 // A call that makes an agent of a kind the file does not import reports the missing import, once
 // per file and kind, and a word it passes whole, with nothing of that name in scope, once, by the
 // setting it goes to, as the call with its import words it: with or without the reply type in

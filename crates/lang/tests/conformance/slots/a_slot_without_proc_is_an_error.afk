@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.6
+// spec: 10.3
 // A slot written without its proc, `key(params) { … }`, is an error, not a warning,
 // and its hint writes the proc in, a parameter list over several lines on one.
 import "afkd"; import "svc:manual"

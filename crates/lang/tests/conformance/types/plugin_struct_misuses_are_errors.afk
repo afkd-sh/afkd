@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 5.8
+// spec: 13.3, 2.10
 // A literal of a plugin's struct writes each field without a default, names only the fields
 // its manifest declares, once each, and gives each a value of its type. A map is no struct, a
 // struct does not interpolate, and one holding a secret is no JSON data.

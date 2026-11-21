@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11
+// spec: 5.5
 // An instance is a top-level settings body; the hint writes the literal as one.
 import "afkd"
 

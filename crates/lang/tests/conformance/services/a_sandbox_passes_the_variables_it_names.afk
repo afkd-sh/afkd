@@ -1,5 +1,5 @@
 // case: check
-// spec: 10.1, 10.2
+// spec: 8.1, 8.2
 // A sandbox's `env` lists the names of the daemon's environment variables its commands and
 // agents get, a constant's and a lone name too, lowercase and a leading `_` included. `env`
 // alone does not satisfy the rule that a sandbox sets one of network, read_only and

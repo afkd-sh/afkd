@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.9
+// spec: 4.13
 // `_ =` is a use: the failure is dropped with the value, a multi-value call's values all
 // at once. A bare multi-value call drops them too, with a warning.
 import "afkd"; import "svc:manual"

@@ -1,0 +1,14 @@
+// case: check
+// spec: 1.4
+// An identifier is ASCII letters, digits and `_`, while strings and comments hold any text.
+// `_` alone is the discard: a `for` binding, and the target of `_ = expr`, never declared.
+import "std:fs"
+
+main :: proc() {
+  owners := { blog: "ada", "web-ui": "グレース" }
+  for name, _ in owners {
+    $ echo #{name}
+  }
+  notes := fs.read_file("notes/今日.md") ?? ""
+  _ = $ ./notify.sh #{notes}
+}

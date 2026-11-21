@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.8
+// spec: 2.5, 6.7
 // A struct whose fields reach more than 1024 structs, each with its types, is refused, as a
 // load builds no more instances: a look cut short could miss types that grow without end. Each
 // struct here holds the next twice, with a list and a map of its type, so the first reaches

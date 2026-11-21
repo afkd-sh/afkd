@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 13
+// spec: 12.5, 14.22
 // A kind the file already imports, under any name, is not written again, and `as` on
 // the import changes nothing.
 import "afkd"

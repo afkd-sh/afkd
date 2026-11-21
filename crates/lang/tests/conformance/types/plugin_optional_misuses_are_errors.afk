@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 5.7, 7.4
+// spec: 13.3, 2.6
 // A plugin's `T?` field, parameter or result is a `T?` as any other: read as a `T` only
 // after a check or through `??`, and passed only a `T`, `nil` or another `T?`. A `time` is a
 // `time.Time`, never the int it crosses the wire as. A handle parameter without `?` takes

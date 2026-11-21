@@ -1,5 +1,5 @@
 // case: run
-// spec: 6.7
+// spec: 14.2
 // `int` of a float past the 64-bit range fails the run.
 import "afkd"; import "svc:manual"
 

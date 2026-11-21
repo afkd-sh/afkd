@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 2.1
 // `string` is no type: written where a type goes, as a parameter, a return, a field, an
 // item, an optional, a typed agent's reply or json.decode's type, it is the unknown type
 // any misspelling is, as `strng` shows, at the word, whose hint writes `str`, and the file

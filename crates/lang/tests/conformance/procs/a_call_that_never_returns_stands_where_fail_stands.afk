@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 7.10
+// spec: 6.1, 4.9
 // A call of a `-> !` proc is typed `!`, as `fail(…)` is: it fits every expected type, and
 // where it meets another type the result is that type, so `?? die(…)` gives a plain `T`.
 // As a statement it ends a path, so a typed proc needs no `return` after it and a nil

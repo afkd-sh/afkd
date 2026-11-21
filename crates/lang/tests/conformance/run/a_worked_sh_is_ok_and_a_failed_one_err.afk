@@ -1,5 +1,5 @@
 // case: run
-// spec: 14.1, 5.4, 7.12
+// spec: 14.2, 2.13, 4.14
 // A command that worked is `.ok` of its result. One that failed is `.err` of an
 // `afkd.Process_Error` whose message names the status and whose code is the exit status,
 // read in the `.err` arm.

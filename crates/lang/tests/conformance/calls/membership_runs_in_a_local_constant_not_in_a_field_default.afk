@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.7, 4.4, 5.11, 9.1
+// spec: 14.2, 5.6, 5.4, 7.1
 // A constant, top-level or local, calls `len`, `contains` and `has_key` at load. A schema
 // field's default, an instance's field and the arguments of an agent declared with `::`,
 // top-level or in a block, call nothing but env.get(…), so each such call is an error.

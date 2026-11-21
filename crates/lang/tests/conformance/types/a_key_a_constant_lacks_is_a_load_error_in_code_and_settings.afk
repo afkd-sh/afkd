@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.7, 6.4, 6.5
+// spec: 2.6, 3.5, 3.6
 // A literal key off a constant is checked at load in code, in a parameter's default and in
 // a setting, whatever parentheses wrap it, so one the constant does not have is a load
 // error whose hint names the nearest key or lists them, on the left of `??` too. The

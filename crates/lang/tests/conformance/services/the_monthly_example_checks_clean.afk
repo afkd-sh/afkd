@@ -1,5 +1,5 @@
 // case: check
-// spec: 13.4
+// spec: 11.5
 // §13.4's reconcile, and a monthly service on the ordinal-weekday tokens.
 import "afkd"; import "svc:monthly"
 

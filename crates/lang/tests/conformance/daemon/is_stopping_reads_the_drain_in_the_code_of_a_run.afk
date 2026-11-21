@@ -1,5 +1,5 @@
 // case: check
-// spec: 7.5, 12.3, 14.4, 19.7
+// spec: 4.6, 10.4, 14.7, 17.6
 // afkd.is_stopping() reads the drain of the run it is called in: a proc's polling loop checks
 // it before each try, a slot binds it to a typed local, a parallel branch and on_stop branch
 // on it.

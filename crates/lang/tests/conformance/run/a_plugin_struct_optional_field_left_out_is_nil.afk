@@ -1,5 +1,5 @@
 // case: run
-// spec: 16.3, 5.8
+// spec: 13.3, 2.5
 // `@test/tracker`'s struct `Workspace` declares `team` a `str?` with no `default`: a literal
 // that leaves it out holds `nil`, a field assigned a name reads it back, and one assigned
 // `nil` is `nil` again.

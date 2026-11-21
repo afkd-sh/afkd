@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.10, 3.4
+// spec: 14.10, 12.5
 // Under `as`, json.encode is called by the file's own name for its package, which leads its
 // error, and a struct of another package is written as any struct is.
 import "afkd"; import "svc:manual"; import "std:json" as j

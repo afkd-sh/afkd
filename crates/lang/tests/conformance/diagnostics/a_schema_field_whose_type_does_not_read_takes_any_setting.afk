@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.1, 5.11
+// spec: 16.2, 5.5
 // A schema field whose type does not read is already reported, so an instance takes
 // whatever it is set to — a value, a bare word, a jitter range, a slot body or a
 // `{ … }` block — and is not missing it when it leaves it out. A slot body for it is

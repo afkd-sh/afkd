@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.3, 9.5
+// spec: 7.4, 7.5
 // An agent and a session read what their sends have spent this run: a claude one its `cost`,
 // `turns` and `duration`, a codex one its `turns` and `duration`, and an agent of a plugin's
 // worker kind its `duration`. A typed agent, a local one and a copy of a session read them

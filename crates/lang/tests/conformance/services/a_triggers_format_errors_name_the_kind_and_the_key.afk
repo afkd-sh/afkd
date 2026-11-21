@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.2, 13.3, 13.4, 13.6
+// spec: 11.3, 11.4, 11.5, 11.7
 // A bad time, minute, window or address is one error that names the trigger's kind and
 // the key, at the setting's line. A value read from a constant is judged as written.
 import "afkd"

@@ -1,5 +1,5 @@
 // case: check
-// spec: 12.5
+// spec: 10.6
 // A service of several instances is addressed whole by its name, one copy as
 // `develop.1`, and a computed copy as `develop[i]`.
 import "afkd"; import "svc:manual"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11
+// spec: 5.5, 10.7
 // A schema's slot is called from code, as a proc is: it has no running service, so no
 // `self`.
 import "afkd"

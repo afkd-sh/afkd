@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.2, 3.5
+// spec: 2.4, 12.6
 // Code keeps its own spelling where a setting takes either: a bare word where code wants an
 // enum value is an unknown name, whether it is an agent's setting, a plugin action's
 // argument, a proc's argument, a typed local or a struct field. Where the enum is an agent's

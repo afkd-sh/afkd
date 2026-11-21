@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.21, 8.1
+// spec: 14.21, 2.7
 // A proc passed to an `fn` function fits the shape its parameter writes, `T` being the list's
 // item type and `U`, `K`, `B` and `C` the one value the proc returns. A proc of another type,
 // another parameter, a second one, defaulted or not, or a `~` one is §2.7's mismatch, and one

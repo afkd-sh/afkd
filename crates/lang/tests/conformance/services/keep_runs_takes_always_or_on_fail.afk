@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.4
+// spec: 10.5
 // `keep_runs` takes `always` or `on_fail`, bare.
 import "afkd"; import "svc:manual"
 

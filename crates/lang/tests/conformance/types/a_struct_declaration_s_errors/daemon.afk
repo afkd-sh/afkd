@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.8, 2.6
+// spec: 2.5, 2.6
 // No fields, a field declared twice, and the §2.6 comma rules.
 
 import "apps"

@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.8, 9.1
+// spec: 7.6, 7.2
 // `tools` takes any expression of a list of procs, in a call and in an agent's definition: a
 // project's own tools read off a field, a list held in a local, a call's result, a constant
 // in a block, and a constant in the call that declares an agent. Each proc is a tool of its

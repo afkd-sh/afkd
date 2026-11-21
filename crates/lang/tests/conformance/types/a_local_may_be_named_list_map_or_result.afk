@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.1, 5.4, 14.10
+// spec: 2.1, 4.3, 14.10
 // `list`, `map` and `result` are free names: a local may take one, a local named `result`
 // typed `result[…]` among them, and is a value wherever it is written, before brackets
 // too, as an index, as an argument or as json.decode's text. In json.decode's brackets a

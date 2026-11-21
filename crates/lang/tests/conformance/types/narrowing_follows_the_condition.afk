@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.7
+// spec: 2.6, 3.4
 // `else`, `&&`, `||`, `!` and an `if` that returns or fails all narrow; only the read
 // after an `if` that does not end, and the one after the checked block, are errors.
 import "std:fs"

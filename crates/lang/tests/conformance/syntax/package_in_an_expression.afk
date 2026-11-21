@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.2
+// spec: 1.1
 // Inside one bracketed expression it is no line, so the parser's own error stands.
 import "afkd"; import "svc:manual"
 K :: [ 1, package ] // error: found `package`

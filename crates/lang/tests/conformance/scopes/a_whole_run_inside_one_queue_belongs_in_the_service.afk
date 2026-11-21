@@ -1,5 +1,5 @@
 // case: fail
-// spec: 15.1
+// spec: 4.12, 9.4
 // A run wrapped whole in one `queue(…)` belongs on the lane through the service's own
 // `queue` setting, or already is there, its place moved onto the setting with it. A wrap
 // on another lane holds two lanes for the whole run, and a part of a run or an `on_start`

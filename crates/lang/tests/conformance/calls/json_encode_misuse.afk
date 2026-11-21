@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.10, 6.6
+// spec: 14.10, 3.7
 // json.encode cannot fail, so it returns one value and destructures into one name;
 // `indent` is a named-only bool; the value is required, and a nil or a misspelt member is
 // reported as anywhere else.

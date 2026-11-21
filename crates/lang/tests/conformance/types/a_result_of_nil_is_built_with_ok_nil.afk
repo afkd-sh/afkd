@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.4
+// spec: 2.13
 // A result that gives nothing is a `result[nil, E]`: `.ok(nil)` builds one wherever its type is
 // known, a return, a typed local, an argument, a field and the right of `??`, and `.ok(_)`
 // reads it.

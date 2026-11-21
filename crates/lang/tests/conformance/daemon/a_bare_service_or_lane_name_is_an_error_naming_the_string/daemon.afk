@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.3, 14.4
+// spec: 14.6, 14.7
 // A daemon call takes a service's or a lane's name as a string, so the declared service or
 // queue written by its name is an error whose hint writes the string: the identity, a copy
 // with its index, or a computed copy with its index interpolated. Any other service or queue

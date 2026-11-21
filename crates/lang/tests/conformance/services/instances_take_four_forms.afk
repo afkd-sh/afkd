@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.5
+// spec: 10.6
 // `instances` takes four forms, each bare or as code writes it: `per_config(N)` shares N
 // copies over the configuration's machines, `per_machine(N)` runs N on every machine,
 // `auto_per_machine` grows a pool on each, and `auto_per_config` grows one pool over the

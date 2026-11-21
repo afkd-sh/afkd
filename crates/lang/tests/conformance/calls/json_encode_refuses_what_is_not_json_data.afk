@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.10, 9.3
+// spec: 14.10, 7.4
 // json.encode writes JSON data, as a typed reply is: a duration, a struct with a field that
 // is not data, a proc, an agent, a handle, an afkd value, a time, a schema instance and an
 // optional duration are each refused at the value, and a fail(…) has no value to write.

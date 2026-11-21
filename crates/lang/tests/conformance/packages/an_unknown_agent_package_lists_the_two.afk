@@ -1,4 +1,4 @@
 // case: fail
-// spec: 3.4
+// spec: 12.5, 14.23
 import "ai:claud" // error: unknown agent package "ai:claud" // hint: did you mean import "ai:claude"? // note: the agent packages are ai:claude, ai:codex
 import "ai:gemini" // error: unknown agent package "ai:gemini" // hint: import one of the packages the note lists // note: the agent packages are ai:claude, ai:codex

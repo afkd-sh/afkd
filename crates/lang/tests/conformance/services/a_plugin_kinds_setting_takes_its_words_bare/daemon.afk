@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.2, 16.3
+// spec: 2.4, 13.3
 // A plugin trigger kind's setting takes each of its words bare wherever it takes `.word`: an
 // optional key of the plugin's enum or of an `enum` of words, an optional list of the enum,
 // lone, as a comma list or in brackets, and a map's entries.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.7
+// spec: 17.2, 10.6
 // A run's `instance` is the copy's index, an int; its `machine` and `service` are strings.
 import "afkd"; import "svc:manual"
 

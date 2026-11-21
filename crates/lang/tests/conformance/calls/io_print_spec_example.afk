@@ -1,5 +1,5 @@
 // case: check
-// spec: 14.11, 3.7
+// spec: 14.11, 18.2
 import "std:io"
 
 main :: proc(args: list[str]) {

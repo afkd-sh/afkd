@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 5.7
+// spec: 13.3, 2.6
 // `@test/tracker`'s kind setting `assignee` is a `str?`: a service sets it to a name, to
 // `nil`, or leaves it out. Its struct's `team` is a `str?` too, and a workspace leaves it
 // out, which is `nil`, or writes it, `nil` included.

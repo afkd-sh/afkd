@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 2.7
 // The parameter names a proc type writes never count; its types, their count and
 // its returns do, with no variance (§8.1).
 apply :: proc(f: proc(b: int) -> bool) -> bool {

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14, 14.2
+// spec: 14, 14.3
 // Under `as`, the hint writes `read_file` under the file's own binding, and nothing
 // warns.
 import "afkd"; import "svc:daily"; import "ai:claude"; import "std:fs" as std_fs

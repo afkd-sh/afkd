@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.7, 9.4
+// spec: 18.1, 7.5
 // A main beside a service is a proc nobody calls in a daemon config, so a per_item agent
 // it calls is judged by the services alone, here one that claims work.
 import "afkd"; import "ai:claude"

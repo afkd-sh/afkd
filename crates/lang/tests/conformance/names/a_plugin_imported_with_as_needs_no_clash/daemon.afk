@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.3, 3.4, 3.6
+// spec: 13.2, 12.7
 // `as` on a plugin import is a rename, clash or not: `board` names the plugin in its
 // kind, its handle type and its actions, and its leaf names nothing in that file.
 import "apps"

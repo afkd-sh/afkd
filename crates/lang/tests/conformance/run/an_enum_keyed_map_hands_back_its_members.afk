@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.2, 6.7, 14.10
+// spec: 2.4, 14.2, 14.10
 // A map keyed by an enum hands its keys back as the enum's members: keys gives each to a match
 // and to a proc that takes the enum, a key is set, read and deleted by its member, and
 // json.decode reads a map keyed by the enum and refuses a key that is no member, at that key.

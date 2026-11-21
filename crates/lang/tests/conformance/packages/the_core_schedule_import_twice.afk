@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 13
+// spec: 12.5, 14.22
 // A second import of it is the duplicate import, and only the first is the unknown
 // collection.
 import "afkd"

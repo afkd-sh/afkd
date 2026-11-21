@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 3.5
+// spec: 12.5, 12.6
 nightly :: service(daily) { // error: service kind daily is not imported in this file // hint: add import "svc:daily" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   at [ "02:00" ]
 

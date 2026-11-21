@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.1
+// spec: 16.2
 // A misspelt plugin action is one error, not also one where its result is read.
 
 import "@test/kanban"

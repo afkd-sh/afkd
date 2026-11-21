@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.11
+// spec: 4.10
 // A `#{…}` on a `$` line is quoted for the quote it stands in, so it is refused where no
 // quoting keeps its value from running: inside `$(…)`, `${…}`, `$[…]` or backticks, inside
 // `$'…'` or `$"…"`, right after a `\` or a `$`, right after a `$name` inside `"…"`, after a

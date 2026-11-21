@@ -1,5 +1,5 @@
 // case: check
-// spec: 14.16, 5.4
+// spec: 14.16, 2.13
 // `csv.decode` returns a result holding a `list[map[str, str]]` and `csv.decode_rows` one holding
 // a `list[list[str]]`, or a `csv.Error` whose `line` and `column` are ints; `csv.encode`
 // gives a `str` alone.

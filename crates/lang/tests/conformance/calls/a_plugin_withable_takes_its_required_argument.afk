@@ -1,5 +1,5 @@
 // case: fail
-// spec: 15.2, 6.6
+// spec: 13.8, 3.7
 // `@test/locker` declares the withable `lock(name: str, ~wait: duration = 30s,
 // ~mode: shared|exclusive = exclusive)`: its call is bound as an action's is, so a
 // required parameter left out is reported.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.3, 3.4, 3.6
+// spec: 12.3, 12.4, 12.7
 // `import "clients/acme"` binds `acme`. Of two paths with one name, the one that
 // loaded binds it; one the loader refused binds nothing, and is not "imported twice".
 // `as` does not let the second load: the two identities would collide (§3.3).

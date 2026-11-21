@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.2
+// spec: 2.4
 // A member declares the types of the values it carries, in order and without names, at
 // least one of them, and its type list follows the comma rules of every list.
 Build :: enum {

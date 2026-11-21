@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4
+// spec: 12.4
 // An `afkd/` directory directly under the root that holds no .afk file is no package, so
 // nothing in it would be lost and nothing is reported.
 import "afkd"

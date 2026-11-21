@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.2
+// spec: 2.8, 7.1
 // A `scribe.Deep_Agent` does not fit a `scribe.Agent` parameter.
 import "afkd"; import "svc:manual"; import "@test/scribe"
 

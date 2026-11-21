@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.2
+// spec: 13.2
 // Two installed plugins share the leaf `kanban`: a file importing both renames one
 // with `as`, and reaches each by its own name.
 import "afkd"

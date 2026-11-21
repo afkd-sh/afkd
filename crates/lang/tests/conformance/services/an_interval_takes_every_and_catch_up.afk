@@ -1,5 +1,5 @@
 // case: check
-// spec: 13.1
+// spec: 11.2
 // §13.1's heartbeat, and an interval with a jittered gap that catches up.
 import "afkd"; import "svc:interval"
 

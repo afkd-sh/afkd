@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.7
 X :: [ 1, 2, ] // error: trailing `,` in a one-line list // hint: drop it; only a list spanning lines ends in `,`
 Y :: { a: 1, } // error: trailing `,` in a one-line map // hint: drop it; only a map spanning lines ends in `,`
 f :: proc(a: int, b: int) { }

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 2.7
 // A proc type writes its parameters as a declaration does (§5.1): `~` before a named-only
 // one, `= _` after one a call may leave out, never a value, the positional ones first and
 // each required one before the defaulted ones. A positional parameter's name does not

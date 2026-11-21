@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.6, 7.2
+// spec: 4.8, 4.3
 // Each value reaches its own name, `_` drops one, and an existing local and a map key
 // take theirs; a return from inside a `for` or an `if` gives its values too.
 import "afkd"; import "svc:manual"

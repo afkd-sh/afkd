@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 5.4, 7.12
+// spec: 13.5, 2.13, 4.14
 // `@test/chat` declares `send(chat: str, body: str)` with `returns = "Message"`, so its call
 // gives a `result[chat.Message, chat.Error]`, read with `match` or `??`; `edit` and `delete`
 // name no `returns` and give a `result[nil, chat.Error]`, which a typed local holds. The

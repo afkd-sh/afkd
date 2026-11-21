@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.5, 15.1
+// spec: 12.6, 4.12
 // A slot parameter named `env` shadows `std:env` in its slot, so a slot wrapped whole in
 // `with env.vars(…)` reads the parameter's member, not the env overlay §15.1 reads, and
 // its service is not told to set its `env` instead; what the parameter lacks is the

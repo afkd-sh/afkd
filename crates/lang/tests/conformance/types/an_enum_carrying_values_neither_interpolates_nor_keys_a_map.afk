@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.3
+// spec: 2.4, 1.8
 // A value of an enum whose members carry values is no word: it does not interpolate and
 // keys no map, neither one keyed by str nor as a map's key type. It compares only when
 // every value it carries compares, and never with a value of another enum.

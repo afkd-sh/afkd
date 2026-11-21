@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 5.2
+// spec: 12.5, 7.2
 // `permission_mode manual` beside `import "svc:manual"` is the setting's word, and
 // the program lowers.
 import "afkd"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.4, 6.6, 7.9
+// spec: 14.7, 3.7, 4.2
 // `afkd.get_capacity` returns one result (§14.4): where the capacity is expected it is a
 // mismatch, it does not destructure into the capacity and an error, `== nil` cannot compare
 // it, and one never used is a warning; `??` reads the capacity.

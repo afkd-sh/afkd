@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.3
+// spec: 2.8, 7.4
 // Only a claude or codex agent or session type has a reply type to write in
 // brackets: a std type, a struct, an error type and a plugin worker kind's agent type do
 // not, in a written type or an agent's own reply type. A written reply type is JSON

@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.6, 3.6
+// spec: 13.10, 12.7
 // A conf pack's import makes a package of the `.afk` files directly in its install
 // directory, named for its leaf, its subdirectories unread. Imported `as other`, its
 // definitions are reached as `other.…`, and its services load with it, each named by its

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 6.1
 import "afkd"; import "std:fs"
 fetch :: proc() -> (int, result[nil, fs.Error]) {
   return 1, fs.make_dir("/srv/キャッシュ")

@@ -1,5 +1,5 @@
 // case: check
-// spec: 12.6, 5.11
+// spec: 10.3, 5.3
 // Every slot is a setting whose value is a proc: a service's on_start, on_stop and
 // on_run, a plugin kind's hooks and a schema instance's slot, each written
 // `key proc(params) { … }`, with its parameter list on one line or over several.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.10
+// spec: 4.9
 // Only a string or nothing after it reads as the staged keyword form: a reason held in
 // a name is not taken for one.
 REASON :: "no"

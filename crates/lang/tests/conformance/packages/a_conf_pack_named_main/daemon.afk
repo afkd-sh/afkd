@@ -1,4 +1,4 @@
 // case: fail
-// spec: 3.3, 16.6
+// spec: 12.3, 13.10
 // No pack may take main's name.
 import "@acme/main" // error: two packages named "main": ./ and plugins/@acme/main/ // note: ./ is package main, the entry file's directory // note: "@acme/main" is a conf pack, and its package is its leaf // hint: a conf pack whose leaf is main cannot be imported

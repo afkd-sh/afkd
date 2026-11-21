@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4
+// spec: 12.4
 // A path that is `afkd` is always the runtime's package, so an `afkd/` package directory
 // directly under the root is an error at its first file, which is never read as a package,
 // broken line and all. A nested `lib/afkd/` is a package, here imported under another name

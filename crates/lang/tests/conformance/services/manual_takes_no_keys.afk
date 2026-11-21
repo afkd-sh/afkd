@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.7
+// spec: 11.8
 // A manual service runs only on demand, so it takes no trigger key.
 import "afkd"; import "svc:manual"
 

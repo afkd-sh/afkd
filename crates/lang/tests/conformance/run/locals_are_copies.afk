@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.6
+// spec: 2.12
 // A list is copied on assignment and on a call: growing the copy, or the parameter,
 // leaves the original as it was.
 import "afkd"; import "svc:manual"

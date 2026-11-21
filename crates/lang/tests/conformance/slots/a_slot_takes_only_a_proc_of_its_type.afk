@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.6, 5.11, 8.1
+// spec: 10.3, 2.7
 // A proc named in a slot has the slot's type: the same parameter types in order and the
 // same return. A named-only parameter is part of a proc's type, so a proc with one is no
 // slot's code, even with a default, and neither is anything that is not a proc's name.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.2, 2.1
+// spec: 1.1, 12.1
 // The directory names the package, so a `package` line is an error wherever it
 // stands, the only one its line gets.
 package apps // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `X :: 1` (daemon.afk:6)

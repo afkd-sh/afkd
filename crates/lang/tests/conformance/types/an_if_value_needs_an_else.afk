@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.4
+// spec: 4.5
 // An `if` used as a value needs an `else`, so every path gives one (§7.4): where a value
 // stands, and as the last line of a branch whose value is used when its block ends on a
 // value. A last `if` whose block gives nothing is a statement, and the branch around it

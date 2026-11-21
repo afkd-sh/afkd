@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.1, 9.4, 10.1
+// spec: 7.2, 7.5, 8.1
 // No setting takes none: a sandbox's no network is an empty list, an agent's cold start is
 // fresh, .fresh at a call, and the hint names that list or member.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"

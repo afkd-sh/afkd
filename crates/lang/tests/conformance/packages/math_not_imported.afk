@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.15
+// spec: 12.5, 14.15
 // `math` is `std:math`'s (§14.15): without the import it is an error like every std
 // namespace's, and a bare `round` or `sum` is an unknown name whose hint is the std one.
 import "afkd"; import "svc:manual"

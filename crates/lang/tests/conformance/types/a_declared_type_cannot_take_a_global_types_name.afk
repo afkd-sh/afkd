@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 2.1, 5.1
 // `list`, `map` and `result` are global types, and no struct, enum or schema takes one of
 // their names, at the top level or in a block. Nor does one take `List`, `Map` or
 // `Result`, which every written type reads as the global one.

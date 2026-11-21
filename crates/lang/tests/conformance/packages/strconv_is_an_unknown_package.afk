@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.9
+// spec: 12.5, 14.9
 // `std:strconv` is no std package: the parses are `int.from_str` and `float.from_str`
 // (§14.9). Its import is the unknown std package any misspelt path is, at the whole import,
 // whose hint writes the imports of the parses the file's calls mean, and each call is the

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.6, 5.11
+// spec: 10.3, 5.5
 // A slot parameter whose type is left out is checked as the kind's type written out: each
 // misuse below is written once under a typed head and once under an untyped one, and raises
 // the same error both times.

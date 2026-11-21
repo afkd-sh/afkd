@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.7
+// spec: 2.6, 4.4
 // A `nil` set on a local of a plain type hints the local's optional type, with its article.
 go :: proc() {
   n := 1

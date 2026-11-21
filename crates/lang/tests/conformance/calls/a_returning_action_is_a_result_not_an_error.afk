@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 6.3, 7.9
+// spec: 13.5, 3.3, 2.13
 // A plugin action that names `returns` gives a result, not a `chat.Error?`: it is never nil,
 // so `== nil` and `!= nil` cannot compare it, and it is not the message it holds until it
 // is read with `match` or `??`. An action that names no `returns` gives a result of `nil`,

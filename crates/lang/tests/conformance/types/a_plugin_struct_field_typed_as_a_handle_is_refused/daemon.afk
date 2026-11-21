@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.3
 // refused: declares field `issue` on struct `Workspace` with type `Issue`, a handle type; a struct's field is never a handle
 // A struct is a value code builds, and a handle is an item only the plugin hands over, so a
 // plugin's struct with a field of its handle type is refused at install and at load.

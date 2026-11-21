@@ -1,4 +1,4 @@
 // case: fail
-// spec: 3.4, 16.6
+// spec: 12.4, 13.10
 // A conf pack is a node of the import graph like any package.
 import "apps"

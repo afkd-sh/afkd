@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.5
+// spec: 4.7
 // `break` leaves the innermost `for` alone.
 import "afkd"; import "svc:manual"
 

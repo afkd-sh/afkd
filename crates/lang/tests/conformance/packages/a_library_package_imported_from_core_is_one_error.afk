@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14
+// spec: 12.5, 14
 // A library package imported as `core:<name>` is the unknown collection `core` at the
 // whole import, whose hint is the `std` import to write in its place, `as` and all. The
 // import still binds the package, so its functions and types, under its own name or the

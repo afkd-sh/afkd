@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14
+// spec: 14, 14.3
 // Read as a value, `fs.read` is the same error with the same hint, not "is a function".
 import "std:fs"
 

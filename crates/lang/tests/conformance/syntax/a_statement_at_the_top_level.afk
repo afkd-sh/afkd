@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4, 7
+// spec: 4
 // The top level holds imports, declarations and the `daemon` block; a statement runs
 // only inside a proc or a slot.
 REPO :: "/srv/日本"

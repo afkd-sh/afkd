@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.1
+// spec: 5.2
 // A read of a constant in code or a setting is copied into the program, so it counts
 // against the load's read bound after the constants' own reads. A1 to A4 read 12,330,
 // AT 99,999, R1 and R2 100,000 each, R3 77,777, R4 8,888, R5 999 and R6 6: 399,999.

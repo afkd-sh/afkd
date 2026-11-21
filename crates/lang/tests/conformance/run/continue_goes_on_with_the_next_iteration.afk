@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.5, 7.8, 7.12, 15.2
+// spec: 4.7, 4.12, 4.14, 13.8
 // `continue` ends the innermost `for`'s iteration and goes on with its next: the inner loop
 // skips the rest of its body and runs on, the outer loop is untouched. One in a match arm
 // skips as well, and one inside a `with` ends the scope first, so its variables are gone

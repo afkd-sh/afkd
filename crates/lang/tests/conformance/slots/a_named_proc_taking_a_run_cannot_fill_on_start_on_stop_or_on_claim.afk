@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.6
+// spec: 10.3
 // No run before the run: a proc taking an afkd.Run named in on_start, on_stop or a hook
 // run before the run, such as on_claim, is the error its call there would be.
 import "afkd"; import "svc:daily"; import "@test/kanban"

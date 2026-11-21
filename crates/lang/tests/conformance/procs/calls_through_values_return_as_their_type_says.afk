@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 6.6, 8.2
+// spec: 6.4, 3.7
 // A value whose type returns nothing is a statement only, and one that returns
 // several values is destructured (§6.6, §8.2).
 go :: proc(log: proc(line: str), pair: proc() -> (str, int)) {

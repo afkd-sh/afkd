@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.11, 14.1, 18.3
+// spec: 4.10, 14.2, 16.4
 // `sh` pastes a `#{…}` into its command unquoted, so each one in a string the call runs
 // warns, with the call written as the `$` line that passes it as one argument. A string
 // moved into a local still warns, at the call, with a note at the `#{…}` the local is given,

@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.4, 7.12, 6.4
+// spec: 2.13, 4.14, 3.5
 // A result's members are `.ok` and `.err`. Each is built with its one value, typed by a
 // return, a proc's last expression, an argument, a typed local, a struct field, a list's
 // item and a `T?`, and a match takes `.ok(v)`, `.err(e)`, `.ok(_)`, `.err(_)` and `_`.

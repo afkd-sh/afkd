@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.3, 5.5
+// spec: 2.11, 4.3
 // Constants infer their type; a local infers its or carries an annotation its value
 // fits; a parameter has a type, a default or both, an enum or optional one annotated;
 // a proc that returns declares it. Conditions are bools, written out.

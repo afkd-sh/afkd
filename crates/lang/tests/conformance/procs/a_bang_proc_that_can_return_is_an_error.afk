@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 7.6
+// spec: 6.1, 4.8
 // A proc declared `-> !` must never return: a path that reaches the end of its body is an
 // error at the body's end, and a `return` anywhere in it, bare or with a value, is an
 // error on its line.

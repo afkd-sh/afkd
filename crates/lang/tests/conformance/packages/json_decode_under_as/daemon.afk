@@ -1,5 +1,5 @@
 // case: check
-// spec: 14.10, 3.4
+// spec: 14.10, 12.5
 // Under `as`, json.decode is called by the file's own name for its package, and the type in
 // its brackets names a struct of another package as a parameter's type does.
 import "afkd"; import "svc:manual"; import "std:json" as j

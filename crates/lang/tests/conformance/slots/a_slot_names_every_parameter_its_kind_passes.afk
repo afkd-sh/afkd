@@ -1,5 +1,5 @@
 // case: fail
-// spec: 12.6
+// spec: 10.3
 // A slot names every parameter its kind passes, in order: one missing, or one of another type,
 // is an error whose hint writes the head, each parameter's name without its type.
 import "afkd"; import "svc:interval"; import "svc:manual"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.3, 3.4
+// spec: 12.3, 12.4
 // The note lists the directories that hold a package file and are package names:
 // not `clients/` or `Media/`, nor the hidden `.cache/`, nor `plugins/`.
 import "shard" // error: no package directory "shard" under the config root // hint: did you mean import "shared"? // note: importable directories: selfdev, shared

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.7
+// spec: 6.7
 // What a proc's type parameters are refused: a name written twice or not in Ada_Case, empty
 // brackets, brackets on anything but a proc, a proc with them inside a block, and a local
 // definition reading one, as it captures nothing; a call's brackets after a proc that takes

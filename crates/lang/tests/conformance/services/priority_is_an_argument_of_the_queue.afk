@@ -1,5 +1,5 @@
 // case: fail
-// spec: 11.2
+// spec: 9.2
 // A service's level is an argument of the queue it takes, not a setting of its own: a
 // `priority` setting is an error whose hint writes the service's queue call with the
 // level added, beside any argument it already passes, and `<lane>` for a service on no

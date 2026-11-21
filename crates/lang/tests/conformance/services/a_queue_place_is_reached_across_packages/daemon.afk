@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.6, 11.2
+// spec: 12.7, 9.2
 // A service takes a place on a lane another package declares, reached through the
 // package as any of its members is, `ops.heavy(…)`, and a block does the same in code.
 import "afkd"; import "svc:manual"

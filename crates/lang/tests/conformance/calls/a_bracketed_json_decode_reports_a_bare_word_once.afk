@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.10, 6.6
+// spec: 14.10, 3.7
 // A word json.decode is passed whole, with nothing of that name in scope, is reported once, as
 // the argument of a std function, which takes no bare enum word, with a hint that quotes it. The
 // call reports it the same whether its brackets name the type or the local it goes to does.

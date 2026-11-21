@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.8, 7.2
+// spec: 7.6, 4.3
 // A proc value in `tools` that the load does not know is found as the run goes: a parameter, a
 // loop variable, a name a `match` arm binds, a local assigned again, a field or a list or map
 // item read off one of them, a constant's field and a call's result each load, held to their

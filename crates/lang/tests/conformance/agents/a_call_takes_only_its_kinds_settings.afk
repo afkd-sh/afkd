@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.3, 9.1
+// spec: 7.3, 7.2
 // A call to an agent takes only the settings its kind lets a call set for itself: any other
 // name is an argument error, a plugin kind's `effort` noted as claude's and codex's, and an
 // effort word the kind has not, the other kind's effort, a timeout of no time and a second

@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.8, 2.6
+// spec: 2.5, 2.6
 // A struct is a type wherever a type is written: a parameter, a return, a list's
 // or map's item, another struct's field, and across packages.
 

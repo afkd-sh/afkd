@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11
+// spec: 5.3, 5.5
 // A key written twice is an error.
 import "afkd"
 

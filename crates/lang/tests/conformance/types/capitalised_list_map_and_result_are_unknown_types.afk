@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1, 5.4, 5.12
+// spec: 2.1, 2.3, 2.13
 // `List`, `Map` and `Result` are no types: written where a type goes, as a parameter, a
 // field, an item, a return, a typed agent's reply, an alias or json.decode's type, each is
 // the unknown type any misspelling is, at its word, whose hint writes `list`, `map` or

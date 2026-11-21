@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 5.2
+// spec: 5.3, 2.4
 // A word a setting does not take is hinted with one it does: after the key for a whole
 // value or a list item, and as the entry itself for a map entry.
 Stage :: enum { canary, stable }

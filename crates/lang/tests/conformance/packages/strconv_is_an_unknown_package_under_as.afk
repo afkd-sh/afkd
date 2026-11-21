@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.9
+// spec: 12.5, 14.9
 // Under an `as` name, `std:strconv` is the same error, and its hint writes only the import
 // the file's calls need. A call read off the `as` name is the unknown name it is.
 import "afkd"; import "svc:manual"

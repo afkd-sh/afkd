@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.4, 6.4, 11.1
+// spec: 2.13, 3.5, 9.1
 // env: AFKD_NIGHT_LANES=två — 日本 ✓
 // env: AFKD_DAY_LANES=2
 // A setting whose value is a result's `?? fallback` is checked as the value it loads to, as

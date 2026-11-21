@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.2
+// spec: 2.10, 13.7
 // A misspelt plugin type suggests the nearest; a trigger-only kind has no reply type, and
 // neither has a worker kind that declares no reply fields.
 import "@test/scribe"; import "@test/kanban"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.3, 16.3
+// spec: 7.4, 2.8
 // A call's reply is its result's value, so `claude.Reply` and `codex.Reply` are no types,
 // and neither is the reply type of a plugin's worker kind that declares no reply fields.
 import "ai:claude"; import "ai:codex"

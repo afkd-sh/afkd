@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.2, 14.21
+// spec: 6.3, 14.21
 // An `fn` function calls its proc as a call through a value does, so a proc may pass itself
 // to `fn.map`, and may compose itself with `fn.compose` and call the value: each calls
 // itself, and loads.

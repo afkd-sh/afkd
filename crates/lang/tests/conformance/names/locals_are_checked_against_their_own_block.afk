@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.5, 7.2
+// spec: 1.6, 4.3
 // A local is checked against its own block: a later one differing only in case from
 // several earlier ones is reported against the first, a parameter's, a loop's or an
 // enclosing block's frame is not the block's, a closed block's locals are gone, an

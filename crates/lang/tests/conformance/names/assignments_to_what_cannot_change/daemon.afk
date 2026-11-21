@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4, 2.5, 7.2, 7.3
+// spec: 4.4, 4.3
 import "std:fs"; import "ai:claude"
 import "shared"
 import "@test/kanban"

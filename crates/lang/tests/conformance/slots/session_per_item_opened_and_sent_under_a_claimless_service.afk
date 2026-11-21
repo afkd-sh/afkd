@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.4, 9.5, 12.6
+// spec: 7.5, 10.3
 // Opening a session is no use of the agent, but a call to the agent in the same slot still is.
 import "afkd"; import "svc:daily"; import "ai:claude"
 

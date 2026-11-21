@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4
+// spec: 12.5
 import "std:gti" // error: unknown std package "std:gti" // hint: did you mean import "std:git"? // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn
 import "std:filesystem" // error: unknown std package "std:filesystem" // hint: import one of the packages the note lists // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn
 import "std:hash" // error: unknown std package "std:hash" // hint: did you mean import "std:math"? // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn

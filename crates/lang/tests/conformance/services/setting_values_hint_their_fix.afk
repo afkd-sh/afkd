@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 11.1, 11.2, 13.1
+// spec: 5.3, 9.1, 9.2, 11.2
 // A setting's value that does not fit says what fits: a quoted number, a constant of
 // another type, a missing required setting, a keep_runs that is not a word, and a queue or
 // sandbox name nothing declares each hint their fix. A word written as code writes it,

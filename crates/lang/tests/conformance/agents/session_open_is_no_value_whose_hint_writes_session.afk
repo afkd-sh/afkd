@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.5
+// spec: 7.5
 // `session_open` is no value of an agent package: one error at the callee, the one any
 // value the package lacks gets, written as the file binds the package, whose hint writes
 // the call to `session` with the key named, `key=key` as written. A value

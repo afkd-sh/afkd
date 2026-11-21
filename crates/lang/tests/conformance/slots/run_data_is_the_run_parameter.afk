@@ -1,5 +1,5 @@
 // case: check
-// spec: 14.7, 19.2
+// spec: 17.2
 // Run data is the run slot's `run` parameter, passed on to procs as an argument: its id and
 // scratch dir, the machine it runs on, and its service and copy as `afkd trace` names them; the
 // commands' environment carries `$AFKD_SCRATCH_DIR` and the instance variables.

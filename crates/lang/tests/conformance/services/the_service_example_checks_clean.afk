@@ -1,5 +1,5 @@
 // case: check
-// spec: 12, 12.1, 12.2, 12.4
+// spec: 10.1, 10.2, 10.5
 // §12's nightly service: trigger settings, then every service setting, then its three
 // code slots; `keep_runs on_fail`, `stop_on_fail` and a description beside them.
 import "afkd"; import "svc:daily"; import "std:fs"

@@ -1,5 +1,5 @@
 // case: check
-// spec: 2.2
+// spec: 1.2
 /* A block comment nests, so commenting out code that already holds one works:
    /* SITES :: { blog: "/srv/blog" } */
    X :: 1

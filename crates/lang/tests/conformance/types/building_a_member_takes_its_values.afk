@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.2
+// spec: 2.4
 // A member that carries values is built with one value for each, in order, unnamed and
 // each of its place's type; one that carries none is built without parentheses. Built
 // where no enum is expected, it names none: a local or a default writes its type.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.12
+// spec: 4.14
 // Any word but `Ok` and `Err` before a `(` in an arm is no pattern: the error names what an
 // arm starts with, and the match is not read on, so nothing else is reported for it.
 

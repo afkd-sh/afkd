@@ -1,5 +1,5 @@
 // case: check
-// spec: 4.3, 6.4, 7.10
+// spec: 5.3, 3.5, 4.9
 // env: DEPLOY_HOOK_SECRET=0123456789abcdef-日本 ✓-0123456789abcdef
 // env: GH_TOKEN=ghp_0123456789 — 日本 ✓
 // env: AFKD_REPO=/srv/リポジトリ

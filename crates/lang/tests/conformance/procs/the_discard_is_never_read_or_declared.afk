@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 1.4
 
 go :: proc() {
   x := _ // error: "_" cannot be read // hint: give the value a name to read it

@@ -1,5 +1,5 @@
 // case: run
-// spec: 8.6
+// spec: 6.6
 // A bound proc runs its proc with the values bound and the call's arguments: called
 // directly, through a proc parameter, from a constant, from a constant a proc built at
 // load, and from a struct field. The values are copied when `fn.partial` runs, so a change to

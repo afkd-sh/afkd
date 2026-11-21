@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.8
 // error-next: unterminated backtick string // hint: close it with a line holding exactly 2 backticks
 PROMPT :: ``
   text

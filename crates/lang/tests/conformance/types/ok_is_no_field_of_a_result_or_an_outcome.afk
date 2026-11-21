@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.4, 5.10, 9.3, 13.8
+// spec: 2.13, 2.8, 7.4
 // A result has no `ok`, a process call's and an agent call's alike: reading it is an error
 // whose hint writes the `match`. An outcome has none either: its failure is its `error`, nil
 // when the run worked, and the hint writes the test, the value's own text in it. A manifest

@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.5
+// spec: 7.5
 // `key: str? = nil` (§9.5): `nil`, written or passed on from a `str?`, loads as a
 // left-out key does.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.4
+// spec: 13.9, 13.10
 // A conf pack reads no config file, so a `plugins/@local/notes.afk` beside it is
 // ignored, with a warning at the file.
 import "afkd"

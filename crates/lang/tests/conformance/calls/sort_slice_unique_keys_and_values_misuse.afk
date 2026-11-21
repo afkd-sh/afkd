@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.7, 14.1
+// spec: 14.2
 // Each of the six called without its argument, over a value of the wrong kind, and under
 // a misspelt name; `sort` and `reverse` over an empty `[ ]`, which has no item type to give;
 // `slice`'s `from` of the wrong type, `to` passed by position or misspelt; `unique` over

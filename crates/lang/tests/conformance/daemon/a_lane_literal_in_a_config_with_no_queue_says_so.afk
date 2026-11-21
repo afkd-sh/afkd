@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.4
+// spec: 14.7
 // A lane named in a daemon config that declares no queue says so, and its hint declares
 // one by the name written.
 import "afkd"; import "svc:manual"

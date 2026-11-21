@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14, 14.5
+// spec: 14, 14.4
 // `git.is_merged` returns one result (§14.5): where the answer is expected it is a mismatch,
 // it does not destructure into the answer and an error, `== nil` cannot compare it, and one
 // never used is a warning; `??` reads the answer.

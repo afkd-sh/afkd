@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11
+// spec: 5.4, 5.5
 // An instance and a schema are declared at the top level only.
 import "afkd"
 

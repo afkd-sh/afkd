@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1, 14.10
+// spec: 2.3, 14.10
 // A map's type names its key and its value. One written with its value type alone, as an
 // alias, a field, a parameter, a return, a local, a list's item or json.decode's type, is one
 // error over the whole type, whose hint writes it keyed by str, and the file is checked on as

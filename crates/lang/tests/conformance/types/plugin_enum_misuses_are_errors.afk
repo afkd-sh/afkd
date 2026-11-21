@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 5.2
+// spec: 13.3, 2.4
 // A plugin's enum is checked as a config's own is: a member it lacks, written `.urgnt` or in
 // full, a string where it is wanted, a member with no type to name its enum, a literal of it,
 // its name read as a value, and a value of it compared with one of another enum. A member

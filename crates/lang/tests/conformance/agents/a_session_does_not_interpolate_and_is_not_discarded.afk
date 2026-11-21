@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.5
+// spec: 7.5
 // A session does not interpolate, has only the fields its kind spends, and one opened and left
 // unused warns.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"

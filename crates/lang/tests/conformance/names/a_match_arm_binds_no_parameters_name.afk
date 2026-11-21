@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.12, 7.2
+// spec: 4.14, 4.3
 // The name an arm binds is a local of that arm, so it reuses no parameter's or local's name
 // of its proc; it may take a top-level name, which it shadows in the arm, and a read of
 // that name elsewhere in the proc, the matched value's included, warns. Two arms may each

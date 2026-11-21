@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.1
+// spec: 16.2, 1.8
 // The checker still sees the literal, but with no closing quote it already failed: a
 // multibyte tail, a lone quote or an escaped last quote must not panic or add a type
 // error. Each marker sits above its line, whose tail is what it tests.

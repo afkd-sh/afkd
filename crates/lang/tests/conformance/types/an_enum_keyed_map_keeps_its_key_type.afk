@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.2, 6.5, 6.7
+// spec: 2.4, 3.6, 2.3
 // A map keyed by an enum keeps its key type through every use: a literal written with the
 // members' names, bare or quoted, an index, has_key and delete_key with a `.member`, a `for`'s
 // key, keys, which gives the members back, values, len, and an empty literal and a literal

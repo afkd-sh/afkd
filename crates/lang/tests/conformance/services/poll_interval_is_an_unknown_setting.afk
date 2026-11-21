@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.8, 13.1
+// spec: 11.9, 11.2
 // A kind that claims work waits between checks with `every`, as `interval` waits between
 // runs. `poll_interval` is no setting of either, fixed or as a range, and its hint names
 // `every`, where the schema has it. On `interval` the written key stands for the

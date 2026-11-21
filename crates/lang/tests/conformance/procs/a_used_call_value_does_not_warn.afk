@@ -1,5 +1,5 @@
 // case: check
-// spec: 8, 7.9
+// spec: 4.2, 16.4
 // Assigned, to a name or to `_`, read in a condition, passed, returned or stored: each
 // is a use, so none warns (§7.9).
 import "afkd"; import "std:fs"; import "std:git"; import "ai:claude"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.5
+// spec: 12.6
 // A package sees its own names bare: one of its files that names its own package is
 // told so.
 import "apps"

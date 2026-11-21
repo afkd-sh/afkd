@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4
+// spec: 1.5
 // A struct-literal constant and one read off another are constants too.
 sites     :: { blog: "/srv/blog", "web-ui": "/srv/ui" } // error: constant "sites" is not UPPER_SNAKE // hint: rename it to "SITES"
 gitWrites :: [ "Bash(git push *)" ] // error: constant "gitWrites" is not UPPER_SNAKE // hint: rename it to "GIT_WRITES"

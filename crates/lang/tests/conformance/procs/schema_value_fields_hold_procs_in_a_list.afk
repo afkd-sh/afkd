@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 5.11
+// spec: 6.4, 5.4
 // A value field may hold procs inside a list (§5.11).
 import "afkd"
 

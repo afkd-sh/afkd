@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.4, 7.12
+// spec: 2.13, 4.14
 // `.ok` and `.err` each carry one value, unnamed: built with none, two, a name or no
 // parentheses, built where no result is expected or with nothing to say its other type,
 // and matched with no place or two, each is the one error. A result is no constant.

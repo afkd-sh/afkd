@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.7
+// spec: 6.7
 // A call writes a proc's types in brackets, one for each type parameter in the order the
 // proc declares them: a type word, a list, an optional, a struct and two types for two type
 // parameters. Brackets may write a type the arguments would give too, and a word in them is

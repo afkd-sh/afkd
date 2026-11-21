@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.1, 6.4, 7.10
+// spec: 5.2, 3.5, 4.9
 // A `fail(…)` on the right of `??` in a constant fails the load at the `fail`, with its
 // reason, when the left side is `nil` or a result's `.err`: a bare `fail()` says failed, and
 // an interpolated reason is evaluated. It does so from a list item, beside an item the

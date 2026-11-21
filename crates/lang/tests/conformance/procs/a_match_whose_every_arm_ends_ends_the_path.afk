@@ -1,5 +1,5 @@
 // case: check
-// spec: 7.12, 7.6
+// spec: 4.14, 4.8
 // A match each of whose arms returns, fails or breaks ends the path, so a proc that
 // returns a value needs no `return` after it, and a loop's body nothing after it.
 lane_of :: proc(name: str) -> result[int, str] {

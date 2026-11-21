@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7, 9.5
+// spec: 7.3, 7.5
 // Only an agent or a session is called with a prompt: not a session that may be nil, not
 // a string.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"

@@ -1,4 +1,4 @@
 // case: fail
-// spec: 2.6
+// spec: 1.8
 GREETING :: "hi there // error: unterminated string // hint: use a backtick string for multi-line text
 OTHER :: "the next line lexes on its own"

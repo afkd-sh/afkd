@@ -1,5 +1,5 @@
 // case: fail
-// spec: 11.2, 15.2
+// spec: 9.2, 9.4
 // A place's arguments are named, `priority=` an afkd.Priority and `weight=` an int; a
 // lane is not called anywhere else, so a call of one in code is no value.
 import "afkd"; import "svc:manual"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.14, 18.2
+// spec: 14.14
 // A pattern written as a literal is compiled at load, so an invalid one is an error at the
 // literal with the message the call would give, its character counted in characters: a
 // syntax error, a backreference or look-around the linear-time engine cannot run, an unknown

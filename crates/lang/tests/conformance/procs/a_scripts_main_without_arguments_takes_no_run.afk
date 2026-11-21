@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7
+// spec: 18.2
 // A script's main that takes only the run takes nothing instead.
 import "afkd"
 

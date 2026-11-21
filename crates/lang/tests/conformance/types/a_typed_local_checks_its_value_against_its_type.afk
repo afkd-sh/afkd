@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.2
+// spec: 4.3, 2.11
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 builder :: agent(claude) { model "opus" }

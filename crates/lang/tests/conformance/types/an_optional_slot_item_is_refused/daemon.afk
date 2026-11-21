@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 12.6
+// spec: 13.3, 9
 // refused: declares parameter `issue` on slot `on_run` on kind `issue` with type `Issue?`; afkd always passes a slot its run, its outcome and its item, so none of them is optional
 // afkd passes a claiming kind's slot the item it claimed, every time, so a manifest typing
 // that parameter `Issue?` is refused at install and at load.

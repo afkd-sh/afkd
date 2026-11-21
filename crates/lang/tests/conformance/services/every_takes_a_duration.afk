@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.1
+// spec: 11.2
 // `every` is a duration: a bare number is an error whose hint gives it a unit.
 import "afkd"
 import "svc:interval"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.8
+// spec: 2.5
 // A field's value has the field's type, and a map is not a struct.
 
 import "apps"

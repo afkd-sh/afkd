@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 13
+// spec: 12.5, 14.22
 // Beside a renamed import the kind's own name is unknown, with the hint the renamed
 // `svc:webhook` gets (`kinds_come_from_their_imports`).
 import "afkd"

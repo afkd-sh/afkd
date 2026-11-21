@@ -1,5 +1,5 @@
 // case: run
-// spec: 2.6, 6.2, 5.6
+// spec: 1.8, 3.2, 2.12
 // The language reference's examples of strings, primitive types, arithmetic and value
 // semantics, each run as written, print what the reference says they print.
 import "afkd"; import "svc:manual"

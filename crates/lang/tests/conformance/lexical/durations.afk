@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6, 6.2
+// spec: 1.7, 3.2
 A :: 30m1h // error: invalid duration `30m1h` // hint: a duration's units go from largest to smallest, each once: write `1h30m`
 B :: 1h2h // error: invalid duration `1h2h` // hint: write `3h`
 C :: 1h 30m // error: invalid duration `1h 30m` // hint: a duration has no spaces inside: write `1h30m`

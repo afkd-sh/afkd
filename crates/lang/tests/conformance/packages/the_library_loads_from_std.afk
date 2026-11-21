@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 14
+// spec: 12.5, 14
 // The library is the `std` collection: each of its eighteen packages loads from its `std:`
 // path and binds its own name, which reads the package's functions and names its types.
 import "std:bool"

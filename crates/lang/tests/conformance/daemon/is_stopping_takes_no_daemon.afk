@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.4
+// spec: 14.7
 // afkd.is_stopping() reads the run it is called in, not a daemon, so it takes no daemon and
 // no other argument.
 import "afkd"; import "svc:manual"

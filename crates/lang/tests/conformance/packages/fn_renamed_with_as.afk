@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 14.21
+// spec: 12.5, 14.21
 // `import "std:fn" as each` binds the package under its `as` name, which reads every one of
 // its functions, so a local may be named `fn`.
 import "std:fn" as each

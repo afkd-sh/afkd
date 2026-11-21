@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7, 3.4
+// spec: 18.1, 12.4
 // A script is a single file: it imports no package, even one that is there to load,
 // and its directory is not listed for a suggestion.
 import "shared" // error: a script is a single file: it cannot import the package "shared" // hint: copy what it needs into this file

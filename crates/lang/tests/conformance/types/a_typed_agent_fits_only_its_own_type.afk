@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.3, 9.5
+// spec: 2.8, 7.5
 // A written `claude.Agent` or `claude.Session` replies with text, so an agent made with
 // another reply type, a session made on it and its call's result do not fit one. An agent
 // without the brackets still does.

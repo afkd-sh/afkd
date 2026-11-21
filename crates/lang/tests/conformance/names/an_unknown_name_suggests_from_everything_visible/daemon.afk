@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.5, 3.5, 7.2
+// spec: 1.4, 12.6
 // One case-only slip and one two-edit typo per source: a local, the package's top
 // level, an imported package, an imported plugin, a std package the file does not
 // import, the prelude, and an installed plugin the file does not import. The hint says

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 7.9
+// spec: 14.3, 2.13
 // `fs.read_file` returns one result (§7.9): a typed `return`, an assignment, a prompt, an
 // argument and an interpolation each want the text, which only a `match` or `??` reads out
 // of it. It is one value, so a destructuring and a two-value `return` are count errors, and

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.5, 7.12
+// spec: 1.6, 4.14
 // `match` is reserved, so it names no constant, parameter or local.
 match :: 1 // error: "match" is a reserved word and cannot be a name // hint: pick another name
 

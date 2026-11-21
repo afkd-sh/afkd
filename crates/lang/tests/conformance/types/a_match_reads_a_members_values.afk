@@ -1,5 +1,5 @@
 // case: check
-// spec: 7.12
+// spec: 4.14
 // A member pattern binds each value the member carries, by position, a local of its
 // arm: an int, a string, a list, a struct and another enum each keep their type there, `_`
 // binds nothing, and two arms may each bind one name.

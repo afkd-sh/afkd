@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 9.4
+// spec: 6.3, 7.5
 // An agent a proc calls is used by every service that reaches the proc, through a
 // call by name or through a value of its type (§9.4).
 import "afkd"; import "svc:daily"; import "ai:claude"

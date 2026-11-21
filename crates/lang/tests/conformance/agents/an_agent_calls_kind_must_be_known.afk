@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.2, 16.3, 3.4
+// spec: 7.1, 13.4, 12.5
 // The call names the agent's kind: one its file does not import, a plugin that marks no
 // main kind, a kind the plugin has not, a kind that is a service's and a main kind spelt
 // out are each an error whose hint writes what to write, whether the call makes a constant or

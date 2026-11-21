@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14
+// spec: 14.22, 14
 // `svc:webhook`, `svc:fswatch` and `svc:daily` declare types and kinds, no
 // values: a type written as a value, a member read off one, and the package itself as a
 // value each say what the package declares instead, under the name the file binds.

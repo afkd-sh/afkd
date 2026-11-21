@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.7
+// spec: 2.6
 import "std:env"; import "std:fs"
 SITES :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
 HOME  :: env.get("HOME") ?? "/root"

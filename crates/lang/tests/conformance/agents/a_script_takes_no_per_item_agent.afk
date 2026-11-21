@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.7, 9.4
+// spec: 18.1, 7.5
 import "ai:claude"
 import "std:io"
 

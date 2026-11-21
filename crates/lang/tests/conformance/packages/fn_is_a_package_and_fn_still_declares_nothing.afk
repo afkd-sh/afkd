@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.21, 18.2
+// spec: 12.5, 14.21, 1.6
 // With `std:fn` imported, `fn.` reads the package, and `fn` before a name at the top level is
 // still the habit error that says a proc is declared with `::`.
 import "std:fn"

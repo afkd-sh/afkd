@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.1
+// spec: 12.5, 14.1
 // A runtime type written core.<Type> is the unknown type any qualified misspelling is, as
 // core.Agent shows, and a daemon call read off daemon is the unknown name daemon: each
 // hint writes the afkd spelling, once per spelling, and adds the import this file lacks. A

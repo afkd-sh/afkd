@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 8.2
+// spec: 6.4, 6.3
 // `b` calls nothing, so `a` reaches no cycle.
 HOOKS :: [ b ]
 

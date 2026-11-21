@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.7
+// spec: 3.3, 1.4
 // The unknown name is still reported, beside the `in`'s one error.
 
 go :: proc(x: str) {

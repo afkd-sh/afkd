@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 13
+// spec: 12.5, 14.22
 // A service kind imported as `core:<kind>` is the unknown collection `core` at the whole
 // import, whose hint is the `svc` import to write in its place, `as` and all. The import still binds the
 // kind's package, so the services of every kind, and `hook.Request`, report nothing more.

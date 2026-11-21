@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 7.10
+// spec: 6.1, 4.9
 // Nothing gives a call typed `!` a value to bind, a `-> !` proc's as `fail(…)`'s, so `:=`,
 // a destructuring and `_ =` of one are errors naming its callee as written, through a proc
 // value too; a value typed `!` that is no call names no callee.

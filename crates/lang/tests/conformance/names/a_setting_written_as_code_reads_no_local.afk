@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.5, 4.3, 5.11, 18.3
+// spec: 12.6, 5.3, 5.5, 16.4
 // A setting written as code writes it reads no local: `.canary` is a member, not a name,
 // and `Stage.stable` and a constant are read where the setting stands, outside every proc
 // and slot. So a slot of the same instance whose locals are named like the setting's words,

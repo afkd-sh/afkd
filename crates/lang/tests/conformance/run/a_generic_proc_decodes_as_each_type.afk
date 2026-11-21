@@ -1,5 +1,5 @@
 // case: run
-// spec: 8.7, 8.5, 14.10
+// spec: 6.7, 6.5, 14.10
 // A proc with type parameters decodes JSON as each type its calls give it, one proc built for
 // each list of types: a list of ints read from the local through `??`, a list of structs with
 // an enum and an optional field written in brackets, a map of ints through a second such proc

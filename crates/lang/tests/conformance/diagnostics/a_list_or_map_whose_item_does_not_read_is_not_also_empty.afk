@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.1
+// spec: 16.2
 // A list or map literal whose item does not read is the syntax error alone: what is
 // left of it is not also an empty literal whose type cannot be inferred. The list reads
 // on past the broken item, so a later item's own error is reported too. A literal that

@@ -1,5 +1,5 @@
 // case: run
-// spec: 14.8, 2.6
+// spec: 14.8, 1.7
 // `time.now` reads the real clock: `time.to_unix` is within two seconds of `date +%s`, and
 // the reading interpolates as `date` writes the same second in RFC 3339 in the local zone.
 // A later reading orders after an earlier one, and `time.since` is under a second here and

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.2
+// spec: 2.8, 14.23
 // In the retired `core.` spelling, the kind-neutral agent and reply types are no std type
 // at all.
 

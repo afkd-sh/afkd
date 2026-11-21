@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 5.11
+// spec: 5.3, 5.5
 // A map field of a user enum takes its members bare as entry values, as a list field
 // takes them as items, a `map[str, E?]` takes `nil` too, and an unknown word is one error
 // with its did-you-mean.

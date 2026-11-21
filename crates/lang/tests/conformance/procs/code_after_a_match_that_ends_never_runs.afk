@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.12, 18.3
+// spec: 4.14, 16.4
 // The statement after a match each of whose arms ends is code that never runs; a match
 // with an arm that goes on does not end the path, so as a proc's last statement it is the
 // value the proc returns, and each arm gives one.

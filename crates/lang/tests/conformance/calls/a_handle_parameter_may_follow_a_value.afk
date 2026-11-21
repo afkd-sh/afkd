@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 8.1
+// spec: 13.5, 13.7
 // A handle parameter sits anywhere a parameter may: after a value that is no handle, as
 // `update(ws, issue, title)` takes it, twice in one call, as `add_relation` relates one
 // issue to another, and named-only, as `move_to`'s optional `after`, which a call may leave

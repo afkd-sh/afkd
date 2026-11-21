@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 10.1, 12.1
+// spec: 5.3, 8.1, 10.2
 // What a proc a setting calls gives is checked as the setting's type and rules check any
 // value: a relative path, a capacity out of range and a value of the wrong type are each
 // one error at the call, and a work_dir the sandbox does not bind warns with the dir the

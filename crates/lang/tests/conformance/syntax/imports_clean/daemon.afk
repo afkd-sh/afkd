@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4
+// spec: 12.4
 import "shared"
 
 X :: shared.GREETING

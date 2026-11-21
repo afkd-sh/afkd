@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.5, 5.2
+// spec: 12.6, 2.4
 // A bare word is left to the schema check as a setting's whole value, an item of a list
 // or an entry value of a map that is one, where the schema names the words it takes;
 // elsewhere it is an unknown name, and a call's argument writes its enum value with a

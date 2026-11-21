@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.10, 2.6
+// spec: 1.8, 2.2
 // A duration reads as its two largest units, rounded to the nearest of the smaller, in a
 // string and as a `$` line's word alike: a day past 23h59m30s, `0ms` for none, a minus
 // sign for a negative one.

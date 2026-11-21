@@ -1,5 +1,5 @@
 // case: check
-// spec: 13, 3.4
+// spec: 11.9, 13.2
 // A plugin imported under a compiled-in kind's name wins over that kind where the file
 // does not import the kind's package: `service(hourly)` here is @local/inbox's.
 import "afkd"

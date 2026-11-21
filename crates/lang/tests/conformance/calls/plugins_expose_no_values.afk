@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.6, 16.3
+// spec: 13.6
 // §16.3: a plugin's member read as a value is an error wherever it is read, in a
 // service of the plugin's own kind or not. Passed for an action parameter with a
 // manifest default, it names the default to fall back on; anywhere else it says to

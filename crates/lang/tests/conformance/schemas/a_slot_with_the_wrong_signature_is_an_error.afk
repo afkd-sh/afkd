@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11, 12.6
+// spec: 5.5, 10.3
 // An instance's slot names every parameter of the schema, in order, the names free (§12.6): a
 // missing or extra parameter, or a written type other than the schema's, is an error whose
 // hint writes the head, and the return type is the schema's.

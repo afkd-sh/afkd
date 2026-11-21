@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.3
 // refused: declares struct `workspace`, which is not Ada_Case; name it `Workspace`
 // A plugin's struct is a type, so its name is written in Ada_Case as every type's is: a
 // struct named `workspace` is refused at install and at load, with the name it should have.

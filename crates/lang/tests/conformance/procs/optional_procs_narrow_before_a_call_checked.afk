@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1
+// spec: 6.4, 2.6
 // An optional proc narrowed by `!= nil`, or by an `== nil` that returns, is called.
 run_all :: proc(on_fail: proc(name: str)? = nil, on_done: (proc() -> bool)? = nil) {
   if on_fail != nil {

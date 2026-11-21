@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14
+// spec: 12.5, 14
 // `std_fs.read_file` and `std_fs.Error` type as `fs.read_file` and `fs.Error` do; a typo
 // is the std package's own no-member error, under the name the file wrote. `fs` itself is
 // unknown, and its hint names the import's `as` name, never `fs` again.

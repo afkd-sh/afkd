@@ -1,5 +1,5 @@
 // case: check
-// spec: 11, 11.1, 11.2, 15.2
+// spec: 9.1, 9.2
 // §11's example: a lane with a capacity, a bare one of capacity 1, and services that
 // join one each, bare or at a place of their own: a level, a weight or both. A proc's
 // block takes a place of its own on a lane the same way.

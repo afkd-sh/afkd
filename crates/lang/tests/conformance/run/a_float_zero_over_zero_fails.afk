@@ -1,5 +1,5 @@
 // case: run
-// spec: 6.2
+// spec: 3.2
 // Zero over zero fails the run, a negative zero too: no NaN reaches a value.
 import "afkd"; import "svc:manual"
 

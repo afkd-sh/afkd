@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.2, 9, 9.1
+// spec: 5.1, 7.1
 // At the top level a constant agent is its block: one made by the call is an error whose
 // hint writes the block, its kind in parentheses, its reply type after `->` and each named
 // argument as a setting, an enum's member as its word, a list as its items and a value over

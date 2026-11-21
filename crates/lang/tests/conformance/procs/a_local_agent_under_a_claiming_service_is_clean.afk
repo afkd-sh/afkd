@@ -1,5 +1,5 @@
 // case: check
-// spec: 4.4
+// spec: 5.6, 7.1
 // A local `session=.per_item` agent under a claiming trigger is clean.
 import "afkd"; import "ai:claude"
 import "@test/kanban"

@@ -1,5 +1,5 @@
 // case: run
-// spec: 8.2
+// spec: 6.3
 // A run may have 256 proc calls open at once: `depth` reaches 256 and returns, and a proc that
 // never stops calling itself fails the run at the 257th call, naming the proc and the depth.
 import "afkd"; import "svc:manual"

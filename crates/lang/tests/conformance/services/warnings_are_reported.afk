@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.3, 9.6, 10.1, 12.5, 13.4
+// spec: 16.4, 7.2, 8.1, 10.6, 11.5
 import "afkd"; import "std:env"; import "svc:interval"; import "svc:monthly"; import "svc:manual"; import "svc:webhook"; import "ai:claude"
 
 import "@test/kanban"

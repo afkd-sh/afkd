@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.1, 5.7, 19.2
+// spec: 5.2, 17.2
 // Run data is a slot's parameter; a constant is read at load, before any run.
 REPO    :: "/srv/afkd"
 ID      :: run.id // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR

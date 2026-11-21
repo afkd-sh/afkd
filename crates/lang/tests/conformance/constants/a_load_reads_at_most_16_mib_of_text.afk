@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.1
+// spec: 5.2
 // A load's constants read at most 16 MiB of text in all, each read counted whole
 // before it is copied. Doubling S18 into S0 reads 8 MiB less 32 bytes, R1 and R2 4 MiB
 // each and R3 32 bytes: exactly 16 MiB, which loads. OVER reads 16 bytes more and is

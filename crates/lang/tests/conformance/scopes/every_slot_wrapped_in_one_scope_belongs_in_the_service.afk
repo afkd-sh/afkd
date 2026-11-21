@@ -1,5 +1,5 @@
 // case: fail
-// spec: 15.1
+// spec: 4.12, 10.2
 import "afkd"; import "std:env"; import "svc:manual"
 import "@test/kanban"
 

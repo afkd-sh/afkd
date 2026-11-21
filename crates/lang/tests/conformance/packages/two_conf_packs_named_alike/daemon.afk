@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.3, 16.6
+// spec: 12.3, 13.10
 // Two packs with one leaf: the second import is refused, and only once, though
 // `more.afk` imports it again. The file binds both, so the resolver reports the
 // clash too.

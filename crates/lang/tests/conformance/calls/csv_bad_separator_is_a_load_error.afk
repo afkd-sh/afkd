@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.16, 18.2
+// spec: 14.16
 // A separator written as a literal is judged at load, in parentheses or not, so one that is
 // not one character other than a quote or a line break is an error at the literal, for each
 // function. A tab and a character past ASCII are separators, and one made at run time, from a

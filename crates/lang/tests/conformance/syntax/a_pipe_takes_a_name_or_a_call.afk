@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.8
+// spec: 3.8
 // The right side of `|>` is a name or a call: a literal, an operation, an index or a name in
 // parentheses is none. Each is one error at the right side, and the pipe stands as one error,
 // so nothing more is reported of it.

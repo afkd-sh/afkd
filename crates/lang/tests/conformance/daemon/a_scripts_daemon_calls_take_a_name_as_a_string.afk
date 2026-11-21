@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.7, 14.3, 14.4
+// spec: 18.4, 14.6, 14.7
 // A script names a service or a lane by a string, written, computed or a constant, which
 // no load judges: the daemon the call reaches does when it runs.
 import "afkd"

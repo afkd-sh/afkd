@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.8
+// spec: 2.5
 // A struct is copied on assignment, call and return, compares by its fields, and reads
 // and writes its fields as a map's keys.
 import "afkd"; import "svc:manual"

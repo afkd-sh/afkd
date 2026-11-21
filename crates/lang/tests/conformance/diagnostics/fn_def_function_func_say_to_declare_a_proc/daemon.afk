@@ -1,4 +1,4 @@
 // case: fail
-// spec: 18.2
+// spec: 1.6
 // `fn`, `def`, `function` and `func` each say to declare a proc, its name in lower_snake.
 import "apps"

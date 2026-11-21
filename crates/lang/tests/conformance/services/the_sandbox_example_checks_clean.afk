@@ -1,5 +1,5 @@
 // case: check
-// spec: 10, 10.1, 10.2
+// spec: 8.1, 8.2
 // §10's sandbox, applied to a whole service by its setting, with a `work_dir` under a
 // bound path, and to one block by `with`, beside a plain statement; a `/dev` path is
 // bound read-write as a device.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.3, 3.4, 3.6
+// spec: 12.4, 16.4
 // An `as` that names the import's default renames nothing: one warning each, at the
 // `as` name, and the import binds as it would without it.
 import "shared" as shared // warning: "as shared" renames nothing: the import binds shared without it // hint: drop `as shared`

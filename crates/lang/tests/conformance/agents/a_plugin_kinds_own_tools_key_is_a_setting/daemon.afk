@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.8, 9.2
+// spec: 7.6, 7.2
 // A plugin kind whose manifest declares a setting `tools` keeps it, typed by the
 // manifest: its `tools` is that setting, a list of strings here, and no procs as tools,
 // on a declared agent and on a local one alike, its value known at load or not.

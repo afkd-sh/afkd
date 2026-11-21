@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.1, 7.4, 7.8, 7.12
+// spec: 4.1, 4.5, 4.12, 4.14
 // An `if`, `match` and `with` give the value of the block that runs: an `else if`
 // chain's, a match arm's, a block arm's last line after the lines above it ran, a
 // `return` that leaves the proc from inside a value, a `break` that leaves the loop from

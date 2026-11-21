@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.4, 6.4
+// spec: 13.9, 3.5
 // env: WEB_UI_TOKEN=d6f1c0de-web-ui — 監視 ✓
 // env: WEB_UI_ORIGIN=https://ui.example.com
 // env: WEB_UI_EMPTY=

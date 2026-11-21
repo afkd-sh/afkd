@@ -1,4 +1,4 @@
 // case: fail
-// spec: 2.6
+// spec: 1.8
 // error-next: unterminated string // hint: a "..." string ends on its own line
 GREETING :: "hi there

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 14.5
 // `env.NAME` is the no-member error at every site, whose hint writes `env.get("NAME")`
 // under the name the file binds `std:env` as. The read has no type, so nothing after it is
 // reported again: not unset, not never nil, not a cascade; and set or not, the

@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.3, 9.1, 9.5
+// spec: 7.3, 7.2, 7.5
 // A call to an agent or a session takes, after its prompt, the named-only settings it sets
 // for itself for that call alone: `timeout` on every kind, and `model` and `effort` on
 // claude and codex, each of the type the call that makes the agent gives it. An effort is

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.11
+// spec: 5.4, 5.5
 // A schema's name is Ada_Case, an instance's lower_snake.
 import "afkd"
 

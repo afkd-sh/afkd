@@ -1,5 +1,5 @@
 // case: check
-// spec: 14.10, 9.3
+// spec: 14.10, 7.4
 // json.encode writes every type a typed reply takes: a primitive, an enum, a struct, and a
 // list, map or optional of them, at the root and in a field, nested and recursive. It
 // returns one string and no error, and `indent` is a bool, written or computed.

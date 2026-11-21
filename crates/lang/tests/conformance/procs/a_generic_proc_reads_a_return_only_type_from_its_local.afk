@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.7, 14.10
+// spec: 6.7, 14.10
 // A type parameter that only the return types name is read from the declared type of the
 // local the call's value goes to through `??`, as json.decode's is: out of a `T?` and out of
 // a `result[T, E]`, from a call in parentheses, and whichever way a chain of `??` nests.

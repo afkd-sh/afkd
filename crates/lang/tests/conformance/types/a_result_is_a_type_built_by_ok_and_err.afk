@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.4, 5.1
+// spec: 2.13, 2.1
 // A result is a parameter, a return, a struct field, a local, a list item and a `T?`. Its
 // error type is any type, a string or a package's error type among them, and `.ok` and
 // `.err` take their other type from a typed local, a return, an argument and a field.

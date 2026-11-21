@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4
+// spec: 1.4
 A :: true
 B :: false
 // A lone `?` is a token, the optional type's mark: only the parser judges it.

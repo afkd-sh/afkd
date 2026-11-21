@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.4, 5.2
+// spec: 13.9, 2.4
 // A settings file takes a word bare or as code writes it, `.word`, and a `.word` the key
 // lacks is the error its bare word gives, for a plugin's enum and for an `enum` of words
 // alike. It imports nothing, so a member in full names nothing it can read: it is neither a

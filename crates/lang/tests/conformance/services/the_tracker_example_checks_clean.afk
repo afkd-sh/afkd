@@ -1,5 +1,5 @@
 // case: check
-// spec: 13.8, 16, 16.1, 16.3, 5.9
+// spec: 11.9, 13, 13.1, 13.3, 2.10
 // §13.8's tracker service, against the made-up `@test/kanban`: the tracker's own keys
 // and afkd's two, its hooks calling the plugin's actions under its import name, and
 // its handle read for its id, its key and a declared field.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.11
+// spec: 4.10
 import "afkd"; import "svc:manual"
 
 // The command takes the slot's `}`, so the service's goes to the slot and the service

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 7.4
+// spec: 5.3, 4.5
 // A setting's value is known at load (§4.3), so an `if`, `match` or `with` value, which is
 // code, cannot be one.
 import "afkd"; import "svc:manual"

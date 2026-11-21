@@ -1,5 +1,5 @@
 // case: run
-// spec: 6.8
+// spec: 3.8
 // A pipe runs as the call written out: each line prints a piped form, then the same call
 // written out, and the two halves read alike. Named arguments follow the piped one, the
 // trim-then-parse chain is a `match` subject, `+` joins before `|>` sorts, `??` falls back on

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8, 18.3
+// spec: 6.1, 16.4
 // A proc's body holds at most 100 lines of code: the lines between its braces that hold a
 // token, so a blank line and a line of nothing but a comment are not counted, and a string
 // literal counts as the one line it opens on. A local proc counts toward the proc around it

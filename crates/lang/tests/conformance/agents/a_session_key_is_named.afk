@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.5, 3.7
+// spec: 7.5, 3.7
 // `claude.session`'s key is named-only: a second positional argument is the argument error
 // every named-only parameter gives.
 import "afkd"; import "svc:manual"; import "ai:claude"

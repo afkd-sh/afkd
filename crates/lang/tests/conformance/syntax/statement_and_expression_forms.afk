@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.10, 7.7, 2.6
+// spec: 1.7, 4.11, 1.8
 A :: "k"
 X :: { "#{A}": 1 } // error: a map key cannot interpolate // hint: keys are literal; set a computed key with `m[key] = value`
 p :: proc() {

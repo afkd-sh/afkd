@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 5.7, 7.4
+// spec: 13.5, 2.6, 4.5
 // `@test/tracker`'s `relate` takes the issue it acts on and a named-only `parent`, an
 // `Issue?`: `nil` clears it, a handle sets it, an `Issue?` passes either, and leaving it out
 // leaves it alone. `find` returns an `Issue?`, `nil` when the tracker has no such issue, so

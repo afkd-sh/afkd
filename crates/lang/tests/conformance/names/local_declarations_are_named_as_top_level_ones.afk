@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4
+// spec: 1.5, 5.6
 // Each kind a block may declare (§4.4), a local proc's parameters and its own local
 // definitions included; correctly named ones report nothing.
 import "ai:claude"

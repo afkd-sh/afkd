@@ -1,5 +1,5 @@
 // case: check
-// spec: 6.7
+// spec: 14.2
 // Both calls over every kind of map and list a program holds, `.member` taking the
 // list's enum, an empty `[ ]` its item type from the item, and `!` negating either
 // without parentheses, in conditions, assignments and arguments.

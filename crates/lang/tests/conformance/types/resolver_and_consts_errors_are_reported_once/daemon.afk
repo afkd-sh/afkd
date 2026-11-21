@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.1
+// spec: 16.2
 // Each line below is one mistake the resolver or the evaluator reports; the checker
 // adds nothing to it. The last five are the checker's own, each once too.
 import "afkd"; import "std:env"; import "std:fs"; import "svc:manual"

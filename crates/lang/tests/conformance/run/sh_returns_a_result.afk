@@ -1,5 +1,5 @@
 // case: run
-// spec: 14.1, 5.4
+// spec: 14.2, 2.13
 // `sh` hands back what the command did: on a non-zero exit, `.err` of an error naming the
 // status, with its exit code and its stdout and stderr verbatim; a command killed by a signal
 // reads code -1 and the signal's name. Its stdout is printed as it runs, its stderr is not.

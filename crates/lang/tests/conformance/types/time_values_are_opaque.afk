@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.8, 6.3, 2.6
+// spec: 14.8, 3.3, 2.6
 // A `time.Time` is opaque (§14.8): no literal, no fields, no `+` or `-`, since `time.add`
 // moves a time, and only another time compares or orders against it. The reads take
 // exactly what their signatures write, so an argument to `time.now` or a number or a string

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9, 4.1, 4.4
+// spec: 7.1, 5.2, 5.6
 // A call shaped like one that makes an agent, `<leaf>.agent(…)` or `<leaf>.<kind>_agent(…)`,
 // declares an agent only where its leaf can be an agent kind. Where the leaf is a package, a
 // conf pack, a std package that provides no agent kind, a parameter or a local, the call is a

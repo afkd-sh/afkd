@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.5
 // A run parameter takes the run a slot was passed, never a string that names one, the run's
 // own `id` included, and a required `afkd.Run` takes no `nil`.
 import "afkd"; import "svc:interval"

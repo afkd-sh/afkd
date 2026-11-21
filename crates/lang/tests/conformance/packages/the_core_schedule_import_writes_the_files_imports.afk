@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 13
+// spec: 12.5, 14.22
 // `import "core:schedule"` is the unknown collection `core` at the whole import, whose
 // hint writes the imports of the schedule kinds the file's services write bare, in its
 // place. The

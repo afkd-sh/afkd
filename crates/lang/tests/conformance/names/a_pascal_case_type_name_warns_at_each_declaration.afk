@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4, 18.3
+// spec: 1.5, 16.4
 // A type named in PascalCase loads: one warning at each declaration, top-level or local,
 // whose hint writes the name in Ada_Case, and its uses report nothing more. A name that is
 // neither, an acronym in capitals or a lower-case first word, is still an error, and a

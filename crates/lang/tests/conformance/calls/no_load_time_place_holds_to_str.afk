@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 14.9
+// spec: 5.2, 14.9
 // No load-time place holds `int.to_str` or `float.to_str`: a constant's list, map or struct
 // literal, a local definition, a schema field's default and an instance's field are each read
 // at load, and neither function is known there.

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.3
+// spec: 3.3, 2.6
 // A `proc(…)?` and a `result[T, E]?` compared with `==` take the hint of the type under
 // the `?`, as their plain types do; only `nil` compares with them.
 

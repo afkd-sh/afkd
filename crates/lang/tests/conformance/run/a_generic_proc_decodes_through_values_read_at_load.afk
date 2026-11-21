@@ -1,5 +1,5 @@
 // case: run
-// spec: 8.7, 4.1, 8.1, 5.11
+// spec: 6.7, 5.2, 6.4, 5.5
 // A proc with type parameters that decodes with json.decode[T] runs through each value read at
 // load that holds it, as the type each fits: a constant's struct field as a list of strings and
 // as a list of ints, a constant copied from another, a parameter's default left out at the call,

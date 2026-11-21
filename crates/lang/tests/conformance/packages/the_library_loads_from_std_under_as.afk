@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 14
+// spec: 12.5, 14
 // Each of the library's eighteen packages loads from its `std:` path under an `as` name,
 // which reads the package's functions and names its types as its own name would.
 import "std:bool" as flag

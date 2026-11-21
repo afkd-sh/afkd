@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 6.2, 10.1
+// spec: 5.3, 6.2, 5.6
 // A setting and a parameter's default call the std functions that compute at load, as a
 // constant does, and a local constant in a slot calls one too. A std function that does not
 // run at load is one error at the call, naming it, its arguments unread, inside another

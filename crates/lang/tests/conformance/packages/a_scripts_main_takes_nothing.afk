@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.7
+// spec: 18.2
 // A script's `main` that reads no arguments takes nothing.
 import "std:io"
 

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 11.2, 15.2
+// spec: 9.2, 9.4
 // A place's weight is 1 to 1000, on a service's queue and on a block's alike, judged
 // wherever it is known at load. A weight read from a proc's parameter is judged when the
 // block runs.

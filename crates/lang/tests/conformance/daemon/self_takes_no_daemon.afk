@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.3
+// spec: 14.6
 // self is the running service of this daemon, so a call that names another daemon cannot
 // name it by self: the service is named by its string. A written nil daemon is the local
 // one, and on another daemon a literal of the running service's name is not the running

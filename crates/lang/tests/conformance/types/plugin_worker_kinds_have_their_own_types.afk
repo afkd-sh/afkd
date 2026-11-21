@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.2, 16.3
+// spec: 2.8, 13.4
 // Each of a plugin's worker kinds has its own agent type, `scribe.Agent` for its main kind
 // and `scribe.Deep_Agent` for `deep`, and a kind that declares reply fields its reply type,
 // `scribe.Reply`, which its call's result holds.

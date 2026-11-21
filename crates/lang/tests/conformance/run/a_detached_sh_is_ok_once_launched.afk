@@ -1,5 +1,5 @@
 // case: run
-// spec: 14.1
+// spec: 14.2
 // A detached `sh` worked once it is launched: its result is `.ok`, with no output.
 import "afkd"; import "svc:manual"
 

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.1
+// spec: 12.5, 14.1
 // import "core" and import "core:daemon" are each the unknown collection core, the error
 // any core path is, as stray's import "core:nothing" shows, whose hint writes import
 // "afkd", with the file's as name, and binds afkd under the name its hint writes, so the

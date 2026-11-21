@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.6, 8.1, 9.3
+// spec: 3.7, 6.2, 7.3
 // An empty `[ ]` or `{ }` past the positional parameters is the error of the first
 // named-only parameter that takes a list or a map, and is typed against it; when none
 // does, the error counts the positional parameters and the hint lists the named-only

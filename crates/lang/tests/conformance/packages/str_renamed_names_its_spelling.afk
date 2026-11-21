@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.19
+// spec: 12.5, 14.19
 // Under `as`, the std hint for a bare `trim` names the file's own spelling, and the default
 // name is no longer bound. The file imports `std:str` and not `std:path`, so a bare `join`
 // names only the imported package's, and a bare `contains` given a string names

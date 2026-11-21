@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 14.7
+// spec: 13.5, 17.2
 // `@test/notes`'s `note` takes the run it is called in by name, an `afkd.Run?`: a slot's
 // `run`, `nil`, or nothing, left out. `stamp` takes an `afkd.Run` first, which a proc that
 // takes one passes on from the slot that called it.

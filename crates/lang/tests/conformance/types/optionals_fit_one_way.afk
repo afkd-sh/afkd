@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.7
+// spec: 2.6
 // A `T` fits a `T?` (`branch: s`); a `T?` fits no `T`, as a field, a list item, an
 // argument and a return. A `map[str, str?]`'s read is a `str?`, never `str??`.
 import "std:fs"

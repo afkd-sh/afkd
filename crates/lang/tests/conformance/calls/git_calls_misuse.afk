@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.5
+// spec: 14.4
 // Each git call names the argument it is missing, takes `hard`, `force`, `to` and `repo` by name
 // only, and `add` a list of paths; `repo` is a str or nil, and `clone` takes none; a misspelt
 // member is the std namespace's no-member error, near a member or not, a function is called, not

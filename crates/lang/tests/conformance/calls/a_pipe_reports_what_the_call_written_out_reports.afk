@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.8, 6.6
+// spec: 3.8, 3.7
 // A pipe is the call written out, so it reports what that call reports, naming the callee as
 // 6.6 does. Each pair is the piped call, then the call written out, and both lines claim the
 // same diagnostic: a piped value of the wrong type, a wrong argument after `|>`, a missing

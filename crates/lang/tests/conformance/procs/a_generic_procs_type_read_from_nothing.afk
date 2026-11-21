@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.7
+// spec: 6.7
 // A type parameter read from neither the arguments nor a local the value goes to through
 // `??` is a load error at the callee, whose hint writes the brackets: a local with no type,
 // a typed local the call's value reaches without `??`, a proc named as a value where no

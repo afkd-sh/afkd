@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.11
+// spec: 5.4
 // A field written `name := default` takes its default's type, as a parameter does: an
 // instance sets it as that type takes it, a lone item for a list, a bare word for an
 // enum, and code reads it as a value of that type. An instance may come before its

@@ -1,5 +1,5 @@
 // case: run
-// spec: 2.6
+// spec: 1.8
 // `#{…}` writes a float as its shortest text with a `.`, a bool and an enum value as
 // written, and a time as RFC 3339 in the local zone, the `date` of the same second. `##{`
 // is a literal `#{`, and `$NAME` reaches the output as written.

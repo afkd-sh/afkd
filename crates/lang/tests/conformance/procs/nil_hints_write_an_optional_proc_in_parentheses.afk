@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 5.1
+// spec: 2.7, 2.6
 // `?` binds to the nearest type (§5.1), so a hint making a proc type that returns
 // something optional writes it in parentheses: `proc() -> bool?` returns a `bool?`.
 run_all :: proc(on_fail: proc(name: str) -> bool = nil, on_done: proc(name: str) -> bool? = nil) { // error: expected proc(name: str) -> bool, found nil // note: parameter on_fail is declared here (daemon.afk:5) // hint: make parameter on_fail a (proc(name: str) -> bool)? to hold nil // error: expected proc(name: str) -> bool?, found nil // note: parameter on_done is declared here (daemon.afk:5) // hint: make parameter on_done a (proc(name: str) -> bool?)? to hold nil

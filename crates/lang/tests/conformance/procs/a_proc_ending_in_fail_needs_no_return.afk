@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1, 7.10, 7.6, 5.7
+// spec: 4.9, 4.8, 2.6
 // `fail(…)` never returns (reference §4.9): it ends a path for §4.8, and narrows the
 // rest of its block after `if x == nil { fail(…) }` as `return` does (§2.6).
 

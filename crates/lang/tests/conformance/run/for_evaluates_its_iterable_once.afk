@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.5
+// spec: 4.6
 // `for` evaluates its iterable once, before the first pass: growing the list, or the
 // range's end, inside the loop changes no pass.
 import "afkd"; import "svc:manual"

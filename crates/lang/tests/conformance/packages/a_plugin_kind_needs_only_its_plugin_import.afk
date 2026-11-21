@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 13, 16
+// spec: 13.1, 11.1, 13
 // A plugin's service kind comes from importing the plugin, beside a std kind from its
 // `svc` import: no `svc:` import names the plugin's kind.
 import "afkd"

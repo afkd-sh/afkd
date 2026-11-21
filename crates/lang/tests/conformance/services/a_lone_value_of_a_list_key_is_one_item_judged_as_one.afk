@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.3, 22.16
+// spec: 5.3
 import "afkd"; import "svc:fswatch"; import "svc:monthly"; import "ai:claude"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]

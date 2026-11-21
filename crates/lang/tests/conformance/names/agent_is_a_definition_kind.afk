@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.5, 4.2
+// spec: 1.6, 5.1
 // `agent` is a definition kind, `agent(claude) { … }`, so it is a reserved word: no
 // parameter, local, loop variable, proc or constant may take the name. A field may, and a
 // member after a `.` is no declared name, so `job.agent` and `claude.agent(…)` read as ever.

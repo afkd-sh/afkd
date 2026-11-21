@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.1
+// spec: 14.3, 2.13
 import "std:fs"; import "ai:claude"
 NOTES :: "/srv/notes ünï"
 

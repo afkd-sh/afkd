@@ -1,5 +1,5 @@
 // case: fail
-// spec: 10.1
+// spec: 8.1
 // `memory` and `swap` take a whole number with an optional K, M, G or T, uppercase:
 // not a spaced, lowercase or fractional size. `memory "0"` would leave a step no memory
 // to start in, while `swap "0"` means no swap.

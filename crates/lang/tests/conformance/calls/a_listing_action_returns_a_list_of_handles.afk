@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 5.4, 7.12
+// spec: 13.5, 2.13, 4.14
 // `@test/linear` declares `issues(ws: str, state: str)` with `returns = "list[Issue]"`, so
 // its call gives a `result[list[linear.Issue], linear.Error]`, read with `match` or `??`.
 // Each element is a `linear.Issue`, whose fields read and which passes to an action that

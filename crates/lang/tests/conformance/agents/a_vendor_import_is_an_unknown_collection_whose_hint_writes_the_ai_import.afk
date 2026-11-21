@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 9.2
+// spec: 12.4, 7.1
 // An agent kind imported as `vendor:<kind>` is the unknown collection `vendor` at the whole
 // import, whose hint is the `ai` import to write in its place, `as` and all. The import
 // still binds the kind's package, so the agents of both kinds, a typed one, its session and

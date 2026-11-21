@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.3, 9.5
+// spec: 7.1, 7.4, 7.5
 // An agent declares the type of its reply in brackets after the call that makes it: text,
 // a number, a bool, an enum, a struct, a list, a map or an optional of them, nested to any
 // depth, recursive structs included. Without the brackets, and with `[str]`, the reply

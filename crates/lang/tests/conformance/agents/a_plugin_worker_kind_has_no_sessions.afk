@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.5
+// spec: 7.5
 // No plugin worker kind has sessions, and a plugin has no `session` action.
 import "afkd"; import "svc:manual"; import "ai:claude"
 import "@test/scribe"; import "@test/kanban"; import "@test/plain"

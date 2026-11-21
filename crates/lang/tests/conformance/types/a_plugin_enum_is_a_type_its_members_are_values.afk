@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 5.2
+// spec: 13.3, 13.6, 2.4
 // `@test/tracker` declares the enum `Priority`, so `tracker.Priority` is a type as a config's
 // own enum is: a handle field of it compares with `.urgent`, a member is written
 // `tracker.Priority.high` where no type is known, in a constant too, and a value of it is a

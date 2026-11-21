@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.6, 3.7
+// spec: 3.7
 // A named argument is written `name=value` at the call: the `~` is the signature's, and
 // `~name=value` is an error whose hint writes the argument without it, on every callee: a std
 // call, a plugin action and an agent made at load, its argument list spanning lines, and a

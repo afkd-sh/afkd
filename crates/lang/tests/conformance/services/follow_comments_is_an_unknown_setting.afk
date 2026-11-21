@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.8
+// spec: 11.9
 // `follow_comments` is not one of afkd's claim keys: a claimed item's comments are always
 // followed, so a tracker block that still writes the key, fixed or as a range, gets the
 // ordinary unknown-setting error any other undeclared key gets.

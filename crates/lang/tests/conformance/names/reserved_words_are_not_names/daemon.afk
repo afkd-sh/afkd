@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.4, 2.5, 7.2, 7.3
+// spec: 1.6, 4.3
 import "float" // error: directory "float/" cannot be a package: "float" is a reserved word // hint: rename the directory
 import "continue" // error: directory "continue/" cannot be a package: "continue" is a reserved word // hint: rename the directory
 import "@test/kanban" as sh // error: "sh" is a reserved word and cannot be a name // hint: pick another name

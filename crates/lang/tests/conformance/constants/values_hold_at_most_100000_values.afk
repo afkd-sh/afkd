@@ -1,5 +1,5 @@
 // case: fail
-// spec: 4.1
+// spec: 5.2
 // A constant's value holds at most 100,000 values and 4 MiB of text, each constant it
 // reads counted whole. AT is exactly 100,000 values and loads, and OVER, one more, is
 // one error at the constant that crosses, which has no value, so READ adds nothing. S0

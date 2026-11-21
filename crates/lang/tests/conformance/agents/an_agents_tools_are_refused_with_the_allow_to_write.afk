@@ -1,5 +1,5 @@
 // case: fail
-// spec: 9.1
+// spec: 7.2, 7.6
 // An agent's own tools go in `allow` and `deny`: `tools` given a list of strings is refused
 // with the list written into `allow`, on a claude agent and on a plugin kind whose manifest
 // declares `allow`, since `tools` takes procs (§9.8); `allowed_tools` and `disallowed_tools`

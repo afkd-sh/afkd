@@ -1,5 +1,5 @@
 // case: check
-// spec: 16.3, 5.12
+// spec: 13.3, 2.14
 // An alias of a plugin's struct builds it as the plugin's own name does, in a constant and in
 // code, declared at the top level or in a block: a field the literal leaves out holds its
 // default, and the value is a `tracker.Workspace` in both directions. An alias of a plugin's

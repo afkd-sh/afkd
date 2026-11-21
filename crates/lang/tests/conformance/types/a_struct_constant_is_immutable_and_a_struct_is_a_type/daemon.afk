@@ -1,4 +1,4 @@
 // case: fail
-// spec: 5.8
+// spec: 2.5, 5.2
 
 import "apps"

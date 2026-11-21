@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14, 14.2
+// spec: 14, 14.3
 // Two strings in, a `result[nil, fs.Error]` out, and a run-time call: no constant holds one.
 import "std:fs"
 

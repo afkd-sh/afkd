@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.5
+// spec: 1.6
 // A parameter, a field and a top-level name.
 gate :: proc(if: int) { // error: expected a parameter name, found `if` // hint: `if` is a reserved word; pick another name
 }

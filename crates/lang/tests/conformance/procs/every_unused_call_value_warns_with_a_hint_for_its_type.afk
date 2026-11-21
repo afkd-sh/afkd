@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8, 7.9
+// spec: 4.2, 16.4
 // §7.9: no call fails the run by itself, so a call whose value is never used is one
 // warning, whatever it returns, with a hint for its type: a result is matched, a program's
 // run included, an error checked against `nil`, several values are destructured, anything

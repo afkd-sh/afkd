@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.11
+// spec: 5.4, 5.5
 // A constant list holds instances by name, a proc passes them as their schema's type,
 // and a slot an instance leaves out is called all the same: it does nothing.
 import "afkd"

@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.2, 5.4
+// spec: 14.3, 2.5
 // An `fs.Stat`'s `size` is an int, its `modified` a `time.Time` and `is_file`, `is_dir` and
 // `is_link` bools; it has no other field, and it does not interpolate. It is the `.ok` value of
 // `fs.stat`'s result, so it is read after a `match`.

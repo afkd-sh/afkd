@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.3, 9.5
+// spec: 7.3, 7.5
 // An agent is called with its prompt, and returns a result: a claude, a codex and a plugin
 // worker kind's agent, named by its definition, a local definition or a package's, or
 // held in a parameter, a local, a loop variable or a struct's field. A session is called

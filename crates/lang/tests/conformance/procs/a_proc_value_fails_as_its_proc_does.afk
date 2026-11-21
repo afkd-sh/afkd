@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.6, 8.1
+// spec: 3.7, 6.4
 // A call through a proc value fails as the call by the proc's name does, with the same
 // message, the callee named as written: a missing argument, a name the proc has no
 // parameter of, a positional argument passed by name or a named-only one in a place, and

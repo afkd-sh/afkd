@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1, 5.11
+// spec: 5.4, 6.4
 // A field whose whole type is a proc type stays a slot (§5.11), never optional, and
 // read as a value it is still an error.
 import "afkd"

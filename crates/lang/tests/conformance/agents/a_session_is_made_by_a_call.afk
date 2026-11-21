@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.5
+// spec: 7.5
 // `claude.session(agent, key=…)` makes a conversation with an agent of the package's kind,
 // a new one without a key and the one kept under the key with it, for codex alike. A
 // session of a typed agent is a `claude.Session[T]`, and a call to it returns a result of a

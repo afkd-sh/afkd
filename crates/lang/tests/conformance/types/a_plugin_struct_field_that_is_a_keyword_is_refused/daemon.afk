@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.3
 // refused: declares field `return` on struct `Workspace`, which is a keyword; a keyword cannot name a plugin's field
 // A config reads a struct's field as `ws.return`, which a keyword cannot be: a plugin's
 // struct with a field named `return` is refused at install and at load.

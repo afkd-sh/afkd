@@ -1,5 +1,5 @@
 // case: check
-// spec: 9, 9.1, 9.2, 9.3, 4.1, 4.4
+// spec: 7.1, 7.2, 7.3, 5.2, 5.6
 // A call makes an agent: `claude.agent(…)` and `codex.agent(…)`, its settings named
 // arguments and its reply type in brackets. An enum setting takes its member, `.high`, or a
 // `claude.Effort` a constant or a parameter holds; a list setting takes a list. Declared

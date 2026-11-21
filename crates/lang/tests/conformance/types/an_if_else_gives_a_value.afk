@@ -1,5 +1,5 @@
 // case: check
-// spec: 7.1, 7.4
+// spec: 4.1, 4.5
 // An `if` with an `else` gives the value of the branch that runs (§7.4): as a local's
 // value, an argument and an interpolation, through an `else if` chain, and from a block
 // whose last line is its value, the lines above it run first. A typed local gives its

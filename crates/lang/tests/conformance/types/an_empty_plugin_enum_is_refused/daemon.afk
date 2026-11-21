@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3
+// spec: 13.3
 // refused: declares enum `Priority` with no `values`; an enum lists its members
 // An enum names the values it takes, so a plugin's enum that lists no members is refused at
 // install and at load.

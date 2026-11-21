@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.8
+// spec: 11.9
 // A plugin trigger kind that claims work takes `every`, a duration or a jitter range,
 // and `max_attempts`, at least 1, which afkd reads itself. A kind that claims nothing
 // takes neither.

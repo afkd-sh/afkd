@@ -1,5 +1,5 @@
 // case: fail
-// spec: 16.3, 14.8
+// spec: 13.3, 14.8
 // refused: declares setting `since` on kind `issue` with type `time`; a setting is read at load, when no time.Time exists
 // A `time.Time` exists only in a run, read off the clock or sent by a plugin, so a setting,
 // which is read at load, cannot be one: a manifest typing a setting `time` is refused at

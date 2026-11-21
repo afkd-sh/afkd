@@ -1,5 +1,5 @@
 // case: fail
-// spec: 6.6, 8.1, 9.3
+// spec: 3.7, 6.2, 7.3
 // A positional argument past the positional parameters is the error of the first named-only
 // parameter that takes its type, or for a `.member` the first whose enum has it, and the
 // hint writes it by name, `name=value`, a local of the parameter's own name too; when none

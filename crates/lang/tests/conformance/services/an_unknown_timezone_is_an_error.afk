@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.2, 13.3, 13.4
+// spec: 11.3, 11.4, 11.5
 // A `timezone` the zone database does not know is an error, with the nearest known zone
 // as its hint where one is close. Case does not matter, and no `timezone` is the
 // system's zone.

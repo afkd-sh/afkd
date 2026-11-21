@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.2, 6.3, 7.12
+// spec: 2.4, 3.3, 4.14
 // An enum may mix plain members with members that carry values, each its own types in
 // order: `.member(…)` builds one wherever a `.member` stands, `Enum.member(…)` and
 // `pkg.Enum.member(…)` anywhere, a constant or a default included, and a match reads the

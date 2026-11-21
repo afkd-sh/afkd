@@ -1,5 +1,5 @@
 // case: fail
-// spec: 13.2, 13.3, 14.8, 5.2
+// spec: 11.3, 11.4, 14.8, 2.4
 // A `daily` or `hourly` service's `day` takes only `time.Weekday`'s members: a config's own
 // enum of the same members is another type, and an int is no weekday, each the mismatch any
 // typed setting gives, hinted with the members. A dotted word that is no member is the error

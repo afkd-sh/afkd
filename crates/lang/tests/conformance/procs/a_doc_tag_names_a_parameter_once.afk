@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.2, 8.1
+// spec: 1.2
 // A proc's `@param` names one of its parameters, once, `@return` stands on a proc that
 // returns a value, once, and each tag carries its text. Any other tag is an error whose
 // hint writes the nearest one. Each is an error at the tag's line, whatever else the proc

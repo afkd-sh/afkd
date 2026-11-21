@@ -1,5 +1,5 @@
 // case: fail
-// spec: 3.4, 14.16
+// spec: 12.5, 14.16
 // Under `as`, the std hint for a bare `decode` names the file's own spelling, and the default
 // name is no longer bound.
 import "afkd"; import "svc:manual"; import "std:csv" as table

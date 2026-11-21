@@ -1,5 +1,5 @@
 // case: check
-// spec: 10.1, 10.2
+// spec: 8.1, 8.2
 // A sandbox's `memory` and `swap` are size strings counted in 1024s, a constant's too.
 // Each is a ceiling: an inner `with sandbox(…)` can only lower the service's, and `swap
 // "0"` allows no swap at all.

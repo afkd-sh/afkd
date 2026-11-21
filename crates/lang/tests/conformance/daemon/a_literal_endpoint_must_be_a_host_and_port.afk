@@ -1,5 +1,5 @@
 // case: fail
-// spec: 14.4
+// spec: 14.7
 // afkd.connect names a daemon as the CLI's @host[:port] target does, so an endpoint written
 // as a literal that is not a host[:port] fails the load with why. A computed one is judged
 // by each call made with it. A daemon does not interpolate, and its password is named-only.

@@ -1,5 +1,5 @@
 // case: check
-// spec: 9.1
+// spec: 7.2
 // An agent's own tools are what `allow` gives and `deny` takes away: each list holds tool
 // names, rules in Claude's grammar, or both. A rule in `deny` takes a part of a tool `allow`
 // gives, in every mode, `.bypass_permissions` included; a rule in `allow` bounds its tool

@@ -1,5 +1,5 @@
 // case: run
-// spec: 14.9, 5.4, 5.7
+// spec: 14.9, 2.13, 2.6
 // `bool.from_str` reads only `true` and `false`, trimmed, under `match` and `??`; any other
 // text is an `.err` whose `message` is `not a bool`. `bool.parse_str` reads every flag word
 // in lower, upper and mixed case, trimmed, under `??` and compared with `nil`; any other text,

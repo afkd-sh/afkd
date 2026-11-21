@@ -1,5 +1,5 @@
 // case: check
-// spec: 13.2, 13.3, 14.8, 5.2
+// spec: 11.3, 11.4, 14.8, 2.4
 // A `daily` or `hourly` service's `day` takes `time.Weekday`, the enum `time.weekday` returns:
 // written bare, as code writes it, `.fri` or `time.Weekday.fri`, or a constant or a call at
 // load that gives one or a list of them, mixed, with brackets or without. Code reads the day

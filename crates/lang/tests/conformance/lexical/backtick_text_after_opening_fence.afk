@@ -1,5 +1,5 @@
 // case: fail
-// spec: 2.6
+// spec: 1.8
 // error-next: an opening fence must end its line // hint: start the text on the next line
 NOTE :: `` first
   second

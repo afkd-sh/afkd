@@ -1,5 +1,5 @@
 // case: check
-// spec: 3.4, 3.5
+// spec: 12.5, 12.6
 // A proc, a queue and a constant spelled like std packages and kinds, in a file that
 // does not import those packages: all clean.
 import "apps"

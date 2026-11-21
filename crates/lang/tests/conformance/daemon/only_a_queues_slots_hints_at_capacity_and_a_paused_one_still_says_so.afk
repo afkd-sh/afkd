@@ -1,5 +1,5 @@
 // case: fail
-// spec: 11.1
+// spec: 9.1
 // A queue's `slots` is the unknown setting any misspelt key is, as `slotz` shows, whose
 // hint writes `capacity`, and a paused lane written so still gets the pause warning, since
 // the value reads as `capacity`'s; nothing else, so no second unknown-setting error piles

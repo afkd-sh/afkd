@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.7, 7.9
+// spec: 4.11, 4.13
 // A branch fails only when something in it faults, and a bare `sh` that failed does not:
 // its sibling still runs, and the statement passes.
 import "afkd"; import "svc:manual"

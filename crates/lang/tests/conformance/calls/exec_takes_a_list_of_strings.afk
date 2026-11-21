@@ -1,5 +1,5 @@
 // case: check
-// spec: 6.6
+// spec: 14.2
 import "afkd"
 
 stop :: proc(name: str, argv: list[str]) -> bool {

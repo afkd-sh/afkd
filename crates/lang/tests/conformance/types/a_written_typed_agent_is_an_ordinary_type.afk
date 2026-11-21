@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.1, 9.3, 9.5
+// spec: 2.1, 2.8, 7.5
 // A type writes a typed agent or session as messages print it, the reply's type in
 // brackets: `claude.Agent[list[Bad_File]]`, for claude and codex alike. It is a parameter,
 // a return, a local, a struct field, a list's item, and an optional in parentheses, and a

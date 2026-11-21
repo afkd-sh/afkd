@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.5
+// spec: 4.6
 // `for` walks a list's items, with or without their index, a map's keys and values in
 // byte-wise key order (`B` < `a` < `b` < `日本`), and a half-open range `a..<b`, which runs
 // zero times when `b <= a`.

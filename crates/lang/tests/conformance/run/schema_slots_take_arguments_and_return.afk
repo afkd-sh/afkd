@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.11
+// spec: 5.4, 5.5
 // A slot is called in the caller's context with its schema's signature, through an
 // instance named outright or any value of the schema's type, and returns its value.
 import "afkd"; import "svc:manual"

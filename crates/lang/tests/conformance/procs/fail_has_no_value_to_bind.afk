@@ -1,5 +1,5 @@
 // case: fail
-// spec: 8.1
+// spec: 4.9
 // Nothing gives `fail(…)` a type on the right of `:=`, a destructuring or `_ =`, so
 // it is an error, whose hint writes the call when it is the whole value; a call that
 // returns nothing keeps its own.

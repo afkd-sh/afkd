@@ -1,5 +1,5 @@
 // case: check
-// spec: 5.11, 8.2
+// spec: 5.5, 6.3
 // A cycle through slots may cross packages: this package's instance calls another package's
 // proc, which calls the slot back through a value of its schema, and that package's own
 // instance calls back a proc of its package.

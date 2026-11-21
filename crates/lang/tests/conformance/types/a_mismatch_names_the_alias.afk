@@ -1,5 +1,5 @@
 // case: fail
-// spec: 5.12
+// spec: 2.14
 // A mismatch names the type its place wants as the code wrote it, the alias where an alias
 // was written, in a proc type or a list too, with a note for each alias it names that
 // writes out the type it stands for and where it is declared: a parameter's, a field's, a

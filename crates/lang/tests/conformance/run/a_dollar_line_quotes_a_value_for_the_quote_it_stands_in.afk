@@ -1,5 +1,5 @@
 // case: run
-// spec: 7.11
+// spec: 4.10
 // A `#{…}` inside the author's `"…"` or `'…'` on a `$` line is text of that quoted word, and
 // one outside them is a word of its own: either way the program gets the value exactly as it
 // is, its quotes, `$(…)`, backticks, `\` and `;` included, and nothing in it runs.

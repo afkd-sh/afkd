@@ -1,5 +1,5 @@
 // case: fail
-// spec: 18.2
+// spec: 1.6
 // A shape that is not `name = value` gives no name to quote, and a value that does not
 // parse to the end of its line is not quoted as if it were the whole value.
 import "apps"

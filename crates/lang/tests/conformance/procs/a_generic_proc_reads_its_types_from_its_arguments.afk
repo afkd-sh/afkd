@@ -1,5 +1,5 @@
 // case: check
-// spec: 8.7
+// spec: 6.7
 // A call reads a proc's type parameters off its arguments: from a list, a map, an optional,
 // a proc passed for a parameter of a proc type, and from two arguments of one type
 // parameter. A proc with type parameters calls another with its own, and gives the type the
