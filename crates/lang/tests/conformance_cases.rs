@@ -194,6 +194,8 @@ pub(crate) struct Case {
     pub(crate) spec: Vec<String>,
     /// Its `// skip:` line, as [`Header::skip`].
     pub(crate) skip: Option<(usize, String)>,
+    /// Its `// zone:` line, as [`Header::zone`].
+    pub(crate) zone: Option<String>,
     pub(crate) env: Vec<(String, String)>,
     /// Its `// refused:` line, as [`Header::refused`].
     pub(crate) refused: Option<String>,
@@ -216,6 +218,7 @@ impl Case {
             kind: header.kind,
             spec: header.spec,
             skip: header.skip,
+            zone: header.zone,
             env: header.env,
             refused: header.refused,
             plugins,
@@ -574,14 +577,16 @@ pub(crate) fn sections() -> BTreeSet<String> {
 }
 
 /// What a case's header says: its kind, the sections its `// spec:` line names in
-/// written order, its `// skip:` line as `(line, text after "// skip: ")`, the
-/// variables its `// env:` lines set, and its `// refused:` line's text: a substring of the
-/// refusal its own plugins are expected to get.
+/// written order, its `// skip:` line as `(line, text after "// skip: ")`, the POSIX `TZ`
+/// rule its `// zone:` line sets the daemon's zone to, the variables its `// env:` lines set,
+/// and its `// refused:` line's text: a substring of the refusal its own plugins are expected
+/// to get.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Header {
     pub(crate) kind: Kind,
     pub(crate) spec: Vec<String>,
     pub(crate) skip: Option<(usize, String)>,
+    pub(crate) zone: Option<String>,
     pub(crate) env: Vec<(String, String)>,
     pub(crate) refused: Option<String>,
 }
@@ -640,6 +645,23 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
         }
         skip = Some((index + 1, text.to_owned()));
     }
+    let mut zone = None;
+    if let Some((index, line)) = lines.next_if(|(_, line)| line.starts_with("// zone:")) {
+        let rule = line["// zone:".len()..].trim();
+        if kind != Kind::Run {
+            return Err(format!(
+                "{shown}:{}: only a run case takes a zone line: a check reads no zone",
+                index + 1
+            ));
+        }
+        if rule.is_empty() {
+            return Err(format!(
+                "{shown}:{}: a zone line is // zone: <POSIX TZ rule>",
+                index + 1
+            ));
+        }
+        zone = Some(rule.to_owned());
+    }
     let mut env = Vec::new();
     while let Some((index, line)) = lines.next_if(|(_, line)| line.starts_with("// env: ")) {
         // The variables are the check's alone; the run reads the real environment.
@@ -677,6 +699,7 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
         kind,
         spec,
         skip,
+        zone,
         env,
         refused,
     })
@@ -897,5 +920,6 @@ pub(crate) fn check_case(case: &Case, plugins: &Plugins) -> Vec<Found> {
             .map(|(_, value)| value.clone())
             .or_else(|| (name == "HOME").then(|| DOC_HOME.to_owned()))
     };
-    build_tree(&case.files, plugins, &env).0
+    // A check reads no zone: only a run case has one, and `build_tree` is handed none.
+    build_tree(&case.files, plugins, &env, None).0
 }

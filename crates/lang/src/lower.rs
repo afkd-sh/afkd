@@ -396,7 +396,7 @@ impl Lowering {
             // No schema type admits an enum's member that carries values, a std error, an
             // instance, a time or a proc, bound, composed or plain, so none reaches a setting; a
             // struct is a block of its own and a list of structs one block each.
-            Value::Time(_)
+            Value::Time { .. }
             | Value::List(_)
             | Value::Map(_)
             | Value::Struct { .. }

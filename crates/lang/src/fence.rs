@@ -17,6 +17,7 @@ use serde_json::{json, Value as Json};
 
 use crate::agent::AgentDecl;
 use crate::check::{check as check_program, CheckOptions};
+use crate::consts::Zone;
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
 use crate::highlight::highlight;
 use crate::ir::{self, build};
@@ -381,7 +382,7 @@ impl Found {
 #[must_use]
 pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (shape, source) = match input {
-        Input::Tree(files) => return build_tree(files, plugins, &doc_env).0,
+        Input::Tree(files) => return build_tree(files, plugins, &doc_env, NO_ZONE).0,
         Input::Block { shape, source } => (*shape, source.as_str()),
     };
     let (path, files, frame) = match shape {
@@ -399,7 +400,8 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
             (path, files, Frame::new(shape, source, plugins.agents()))
         }
     };
-    let (program, diagnostics, _) = run(&files, plugins, &doc_env, false, Evaluation::Load);
+    let (program, diagnostics, _) =
+        run(&files, plugins, &doc_env, NO_ZONE, false, Evaluation::Load);
     let block = Arc::new(SourceFile::new(path.as_str(), source));
     let mut found: Vec<Found> = diagnostics
         .iter()
@@ -448,17 +450,24 @@ fn doc_hostname() -> String {
     DOC_HOSTNAME.to_owned()
 }
 
-/// Checks a package tree as [`check`] does, reading the environment from `env`: each
-/// diagnostic against the file it is about. Hands back the tree's IR beside the
-/// diagnostics when it built: when no error was found. Every IR path is relative to the
-/// tree's root, as `files` names it.
+/// The zone a [`check`] reads: none. It is the wasm stand-in: the site's checker has no zone
+/// database, so a call at load that reads the zone, `time.format`, `weekday` or `parse`,
+/// gives no value there, as `re`'s does in the wasm build, and a time made at load has no
+/// text. `time.to_unix`, `from_unix` and `add` still compute.
+const NO_ZONE: Option<&dyn Zone> = None;
+
+/// Checks a package tree as [`check`] does, reading the environment from `env` and the
+/// `time` calculators' zone from `zone`: each diagnostic against the file it is about.
+/// Hands back the tree's IR beside the diagnostics when it built: when no error was found.
+/// Every IR path is relative to the tree's root, as `files` names it.
 pub fn build_tree(
     files: &[(String, String)],
     plugins: &Plugins,
     env: &dyn Fn(&str) -> Option<String>,
+    zone: Option<&dyn Zone>,
 ) -> (Vec<Found>, Option<ir::Program>) {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, built) = run(&files, plugins, env, false, Evaluation::Load);
+    let (program, diagnostics, built) = run(&files, plugins, env, zone, false, Evaluation::Load);
     (tree_found(&program, diagnostics), built)
 }
 
@@ -472,7 +481,14 @@ pub fn build_tree(
 #[must_use]
 pub fn check_types(files: &[(String, String)], plugins: &Plugins) -> Vec<Found> {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, _) = run(&files, plugins, &|_| None, false, Evaluation::TypesOnly);
+    let (program, diagnostics, _) = run(
+        &files,
+        plugins,
+        &|_| None,
+        NO_ZONE,
+        false,
+        Evaluation::TypesOnly,
+    );
     tree_found(&program, diagnostics)
 }
 
@@ -494,14 +510,16 @@ fn tree_found(program: &Program, diagnostics: Vec<FileDiagnostic>) -> Vec<Found>
 }
 
 /// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
-/// environment, and builds it when that is clean, as `afkd validate` does: the program,
-/// every diagnostic, ordered by file, then by where it starts, and the IR when it built.
-/// `by_hand` loads the entry file as `afkd FILE` runs it (reference §18). Under
-/// [`Evaluation::TypesOnly`] nothing is evaluated and nothing is built.
+/// environment and `zone` the zone of the `time` calculators, and builds it when that is
+/// clean, as `afkd validate` does: the program, every diagnostic, ordered by file, then by
+/// where it starts, and the IR when it built. `by_hand` loads the entry file as `afkd FILE`
+/// runs it (reference §18). Under [`Evaluation::TypesOnly`] nothing is evaluated and nothing
+/// is built.
 pub(crate) fn run(
     files: &BTreeMap<String, String>,
     plugins: &Plugins,
     env: &dyn Fn(&str) -> Option<String>,
+    zone: Option<&dyn Zone>,
     by_hand: bool,
     evaluation: Evaluation,
 ) -> (Program, Vec<FileDiagnostic>, Option<ir::Program>) {
@@ -522,6 +540,7 @@ pub(crate) fn run(
             schemas: plugins,
             env,
             hostname: &doc_hostname,
+            zone,
             evaluation,
         },
     );

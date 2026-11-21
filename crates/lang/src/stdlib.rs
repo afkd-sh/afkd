@@ -1168,20 +1168,20 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Duration),
         "how long ago `t` was read",
     ),
-    fun(
+    loads(fun(
         Some("time"),
         "to_unix",
         &[pos("t", StdTy::Time)],
         Some(StdTy::Int),
         "the whole seconds from 1970-01-01T00:00:00 UTC to `t`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("time"),
         "from_unix",
         &[pos("seconds", StdTy::Int)],
         Some(StdTy::Time),
         "the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC",
-    ),
+    )),
     fun(
         Some("time"),
         "today",
@@ -1189,37 +1189,37 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Time),
         "the first second of today's date in the daemon's zone, its midnight",
     ),
-    fun(
+    loads(fun(
         Some("time"),
         "add",
         &[pos("t", StdTy::Time), pos("d", StdTy::Duration)],
         Some(StdTy::Time),
         "`t` moved by `d`, back when `d` is negative",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("time"),
         "weekday",
         &[pos("t", StdTy::Time)],
         Some(StdTy::Weekday),
         "`t`'s day of the week in the daemon's zone, `mon` to `sun`",
-    ),
-    fun(
+    )),
+    loads(fun(
         Some("time"),
         "format",
         &[pos("t", StdTy::Time), pos("layout", StdTy::Str)],
         Some(StdTy::Str),
         "`t` written by the strftime `layout` in the daemon's zone",
-    ),
+    )),
     StdFn {
         error: Some(StdError::Of("time")),
-        ..fun(
+        ..loads(fun(
             Some("time"),
             "parse",
             &[pos("text", StdTy::Str), pos("layout", StdTy::Str)],
             Some(StdTy::Time),
             "the time `text` names when read by the strftime `layout`; or the error of why it \
              names none",
-        )
+        ))
     },
     // §14.9
     StdFn {
@@ -3253,6 +3253,12 @@ mod tests {
                 "float",
                 "fail",
                 "env.get",
+                "time.to_unix",
+                "time.from_unix",
+                "time.add",
+                "time.weekday",
+                "time.format",
+                "time.parse",
                 "int.from_str",
                 "int.to_str",
                 "float.from_str",

@@ -222,6 +222,7 @@ fn lower_on(
             schemas: &schemas,
             env: &env,
             hostname: &|| hostname.to_owned(),
+            zone: None,
             evaluation: Evaluation::Load,
         },
     );

@@ -677,7 +677,7 @@ mod tests {
             (ENTRY_FILE.to_owned(), daemon.to_owned()),
             ("plugins/@local/opt.afk".to_owned(), file.to_owned()),
         ];
-        let (found, program) = build_tree(&files, &plugins, &|_| None);
+        let (found, program) = build_tree(&files, &plugins, &|_| None, None);
         let program = program.unwrap_or_else(|| panic!("{file}: {found:#?}"));
         let written: Vec<_> = program.provider_configs[0]
             .settings
@@ -1742,7 +1742,10 @@ mod tests {
             (
                 "opened",
                 json!({"ok": true, "value": 1_767_268_800_123_i64}),
-                made(Value::Time(1_767_268_800)),
+                made(Value::Time {
+                    unix: 1_767_268_800,
+                    text: None,
+                }),
             ),
             (
                 "size",
@@ -1842,7 +1845,13 @@ mod tests {
         let mut args = key("ENG-3");
         args.extend([
             named("estimate", Value::Int(0)),
-            named("due", Value::Time(1_767_268_800)),
+            named(
+                "due",
+                Value::Time {
+                    unix: 1_767_268_800,
+                    text: None,
+                },
+            ),
         ]);
         assert_eq!(
             bound("lookup", args),
@@ -1919,7 +1928,13 @@ mod tests {
             panic!("an ok reply with a handle makes it");
         };
         assert_eq!(found.fields["estimate"], Some(Value::Nil));
-        assert_eq!(found.fields["due"], Some(Value::Time(1_767_268_800)));
+        assert_eq!(
+            found.fields["due"],
+            Some(Value::Time {
+                unix: 1_767_268_800,
+                text: None
+            })
+        );
         assert_eq!(found.fields["priority"], None);
         // A refusal is no `nil`: the call gives its error.
         assert_eq!(

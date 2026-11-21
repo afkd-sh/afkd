@@ -737,6 +737,73 @@ fn a_sibling_afk_file_is_never_read() {
 }
 
 #[test]
+fn the_time_calculators_at_load_print_what_main_prints() {
+    // The constants call the calculators at load, directly and through a proc, and `main`
+    // prints each beside the same call made in the run: both read the zone `TZ` sets, a POSIX
+    // rule that needs no tz database. Five and a half hours east of UTC, the second before the
+    // epoch is a Thursday, where UTC says Wednesday.
+    let place = Place::new();
+    let script = place.write(
+        "when.afk",
+        r##"import "std:time"
+
+STAMP :: time.format(time.from_unix(0), "%H:%M %Z")
+DAY :: time.weekday(time.from_unix(-1))
+
+/// The time a second names, and its weekday, as text.
+describe :: proc(seconds: int) -> str {
+  t := time.from_unix(seconds)
+  "#{t} #{time.weekday(t)}"
+}
+
+SHOWN :: describe(0)
+FIRST :: time.to_unix(time.parse(" 1970-01-01 05:30 ", "%F %H:%M") ?? time.from_unix(1))
+
+main :: proc() {
+  $ echo #{STAMP} #{time.format(time.from_unix(0), "%H:%M %Z")}
+  $ echo #{DAY} #{time.weekday(time.from_unix(-1))}
+  $ echo #{SHOWN} #{describe(0)}
+  $ echo #{FIRST} #{time.to_unix(time.parse(" 1970-01-01 05:30 ", "%F %H:%M") ?? time.from_unix(1))}
+}
+"##,
+    );
+    let path = script.to_str().unwrap();
+
+    let out = place.run_with_env(&[path], &[("TZ", "IST-5:30")]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(
+        stdout,
+        "05:30 IST 05:30 IST\n\
+         thu thu\n\
+         1970-01-01T05:30:00+05:30 thu 1970-01-01T05:30:00+05:30 thu\n\
+         0 0\n"
+    );
+    assert_eq!(stderr, "");
+
+    // Another zone moves the load's values with the run's: the load reads the zone it runs in.
+    let out = place.run_with_env(&[path], &[("TZ", "UTC0")]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "00:00 UTC 00:00 UTC", "stdout=\n{stdout}");
+    assert_eq!(lines[1], "wed wed", "stdout=\n{stdout}");
+    assert_eq!(
+        lines[2], "1970-01-01T00:00:00+00:00 thu 1970-01-01T00:00:00+00:00 thu",
+        "stdout=\n{stdout}"
+    );
+    // 05:30 read in UTC is 19800 seconds past the epoch, so the parse reads no other zone.
+    assert_eq!(lines[3], "19800 19800", "stdout=\n{stdout}");
+
+    // `afkd validate` loads in the daemon's zone too, and finds nothing wrong.
+    let out = place.run_with_env(&["validate", path], &[("TZ", "IST-5:30")]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(report.contains("valid"), "{report}");
+    assert!(!report.contains("warning"), "{report}");
+}
+
+#[test]
 fn a_script_that_breaks_lint_rules_runs_with_no_warning() {
     // An agent on a model afkd does not know and an `as` that renames nothing: `afkd lint`
     // finds both, and the run prints neither, its `main` running as written.

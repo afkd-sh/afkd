@@ -162,7 +162,7 @@ fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
     }
     let fixed = lines.join("\n") + "\n";
     let plugins = Plugins::new(&[], support::agents()).expect("no stand-in to read");
-    let (checked, _) = build_tree(&tree(&[("daemon.afk", &fixed)]), &plugins, &|_| None);
+    let (checked, _) = build_tree(&tree(&[("daemon.afk", &fixed)]), &plugins, &|_| None, None);
     let errors: Vec<&Found> = checked
         .iter()
         .filter(|f| f.diagnostic.severity == Severity::Error)

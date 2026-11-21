@@ -235,7 +235,8 @@ pub(crate) struct Time {
     /// Whole seconds since 1970-01-01 UTC.
     pub(crate) unix: i64,
     /// The wall reading as RFC 3339 in the daemon's zone, which `#{…}` inserts; `None` for a
-    /// time a plugin sent, which `#{…}` reads off the clock's calendar instead.
+    /// time a plugin sent, or one made at a load without a zone, which `#{…}` reads off the
+    /// clock's calendar instead.
     pub(crate) text: Option<String>,
 }
 
@@ -316,10 +317,11 @@ impl Val {
             Value::Bool(v) => Self::Bool(*v),
             Value::Str(v) => Self::Str(v.clone()),
             Value::Duration(v) => Self::Duration(*v),
-            Value::Time(unix) => Self::Time(Box::new(Time {
+            // A time made at load holds no monotonic reading: no clock was read.
+            Value::Time { unix, text } => Self::Time(Box::new(Time {
                 mono: None,
                 unix: *unix,
-                text: None,
+                text: text.clone(),
             })),
             Value::Nil => Self::Nil,
             Value::List(items) => Self::List(items.iter().map(Self::from_value).collect()),
@@ -432,7 +434,10 @@ impl Val {
             },
             Self::Instance(instance) => Value::Instance(instance.clone()),
             Self::Time(time) => match handle {
-                HandleAs::Sent => Value::Time(time.unix),
+                HandleAs::Sent => Value::Time {
+                    unix: time.unix,
+                    text: time.text.clone(),
+                },
                 HandleAs::Item => return None,
             },
             Self::Result(_)
@@ -669,6 +674,31 @@ mod tests {
             .iter()
             .map(|item| item.interp_text().expect("data"))
             .collect()
+    }
+
+    #[test]
+    fn a_time_made_at_load_lowers_with_its_text_and_no_monotonic_reading() {
+        let read = Value::Time {
+            unix: 0,
+            text: Some("1970-01-01T05:30:00+05:30".to_owned()),
+        };
+        let Val::Time(time) = Val::from_value(&read) else {
+            panic!("a load-time time lowers to a time");
+        };
+        assert_eq!(time.mono, None, "no clock was read at load");
+        assert_eq!(time.unix, 0);
+        assert_eq!(time.text.as_deref(), Some("1970-01-01T05:30:00+05:30"));
+        // A time a plugin sent, or one made with no zone, has none.
+        let sent = Value::Time {
+            unix: 60,
+            text: None,
+        };
+        let Val::Time(time) = Val::from_value(&sent) else {
+            panic!("a sent time lowers to a time");
+        };
+        assert_eq!((time.mono, time.unix, time.text), (None, 60, None));
+        // Sent back out as data, the text stays with the second.
+        assert_eq!(Val::from_value(&read).data(HandleAs::Sent), Some(read));
     }
 
     #[test]

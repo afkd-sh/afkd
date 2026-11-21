@@ -429,6 +429,7 @@ impl<'p> Resolver<'p, '_> {
         LoadHost {
             env: self.opts.env,
             hostname: self.opts.hostname,
+            zone: self.opts.zone,
         }
     }
 

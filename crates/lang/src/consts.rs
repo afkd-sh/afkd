@@ -32,7 +32,7 @@ use crate::suggest::nearest;
 use crate::types::Type;
 
 pub use entries::Entries;
-pub use library::{call_at_load, call_with_procs_at_load, CallProc, LoadHost};
+pub use library::{call_at_load, call_with_procs_at_load, CallProc, LoadHost, Zone};
 pub(crate) use run::LoadSite;
 
 mod entries;
@@ -56,9 +56,15 @@ pub enum Value {
     Str(String),
     /// A `duration`, in milliseconds.
     Duration(i64),
-    /// A `time.Time` a plugin sent (§16.3), in whole seconds since the epoch, within
-    /// [`UNIX_SECONDS`]. No time is known at load, so only a run holds one.
-    Time(i64),
+    /// A `time.Time`: a plugin sent it (§16.3), or a `time` calculator made it at load
+    /// (§14.8). No clock is read at load, so no other time is known.
+    Time {
+        /// The whole seconds since the epoch, within [`UNIX_SECONDS`].
+        unix: i64,
+        /// Its RFC 3339 reading in the load's zone, which `#{…}` writes. `None` for a time a
+        /// plugin sent, and for one made at a load that has no zone.
+        text: Option<String>,
+    },
     /// A `list`.
     List(Vec<Self>),
     /// A `map`, in byte-wise key order.
@@ -165,7 +171,8 @@ pub struct Instance {
 impl Value {
     /// The text `#{…}` inserts for this value (§2.6): a string as is, an int in
     /// decimal, a float as its shortest round-trip decimal with a `.`, a bool as `true` or `false`,
-    /// a duration in at most its two largest units. `None` for a value that does not interpolate.
+    /// a duration in at most its two largest units, a time as its RFC 3339 text when its load
+    /// had a zone. `None` for a value that does not interpolate.
     #[must_use]
     pub fn interp_text(&self) -> Option<String> {
         match self {
@@ -174,9 +181,9 @@ impl Value {
             Self::Float(value) => Some(value.to_string()),
             Self::Bool(value) => Some(value.to_string()),
             Self::Duration(ms) => Some(interp_duration(*ms)),
-            // A time's text is in the daemon's zone, which only a run reads.
-            Self::Time(_)
-            | Self::List(_)
+            // A time's text is in the daemon's zone: it has none where no zone is read.
+            Self::Time { text, .. } => text.clone(),
+            Self::List(_)
             | Self::Map(_)
             | Self::Struct { .. }
             | Self::Member { .. }
@@ -270,7 +277,7 @@ impl fmt::Display for Value {
                 f.write_str("\"")
             }
             Self::Duration(ms) => f.write_str(&duration_text(*ms)),
-            Self::Time(seconds) => write!(f, "time.from_unix({seconds})"),
+            Self::Time { unix, .. } => write!(f, "time.from_unix({unix})"),
             Self::List(items) if items.is_empty() => f.write_str("[ ]"),
             Self::List(items) => {
                 f.write_str("[ ")?;
@@ -2369,6 +2376,20 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
         // values (§5.2), of the one enum the checker sees both are.
         (BinaryOp::Eq | BinaryOp::Ne, Str(_), Value::Member { .. })
         | (BinaryOp::Eq | BinaryOp::Ne, Value::Member { .. }, Str(_)) => Bool(op == BinaryOp::Ne),
+        // Two times compare by their second alone, in all six comparisons: the text a
+        // time carries is a reading of it, so a time with text equals one without.
+        (
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
+            Value::Time { unix: a, .. },
+            Value::Time { unix: b, .. },
+        ) => Bool(match op {
+            BinaryOp::Eq => a == b,
+            BinaryOp::Ne => a != b,
+            BinaryOp::Lt => a < b,
+            BinaryOp::Le => a <= b,
+            BinaryOp::Gt => a > b,
+            _ => a >= b,
+        }),
         (BinaryOp::Eq | BinaryOp::Ne, a, b)
             if std::mem::discriminant(&a) == std::mem::discriminant(&b) =>
         {
@@ -2519,6 +2540,7 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
     size.values += 1;
     size.text += match value {
         Value::Str(text) => text.len(),
+        Value::Time { text, .. } => text.as_ref().map_or(0, String::len),
         Value::Struct { name, .. } | Value::Member { name, .. } => name.len(),
         Value::Instance(instance) => {
             let slots = instance.slots.iter();
@@ -2757,6 +2779,81 @@ mod tests {
         );
         let list = Value::List(vec![text("日本"), Value::Bool(true), Value::Duration(500)]);
         assert_eq!(list.to_string(), r#"[ "日本", true, 500ms ]"#);
+    }
+
+    fn time(unix: i64, text: Option<&str>) -> Value {
+        Value::Time {
+            unix,
+            text: text.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_time_interpolates_as_its_text_when_it_has_one() {
+        let read = time(0, Some("1970-01-01T05:30:00+05:30"));
+        assert_eq!(
+            read.interp_text().as_deref(),
+            Some("1970-01-01T05:30:00+05:30")
+        );
+        assert_eq!(time(0, None).interp_text(), None, "a time no zone read");
+        // It prints as the call that makes it, whatever its text.
+        assert_eq!(read.to_string(), "time.from_unix(0)");
+        assert_eq!(time(-86_400, None).to_string(), "time.from_unix(-86400)");
+    }
+
+    #[test]
+    fn two_times_compare_by_their_second_and_not_their_text() {
+        let (with, without) = (time(60, Some("1970-01-01T05:31:00+05:30")), time(60, None));
+        let later = time(61, Some("1970-01-01T05:31:01+05:30"));
+        let apply = |op, a: &Value, b: &Value| apply_binary(op, a.clone(), b.clone());
+        // The same second is equal, however each reads, though the values differ.
+        assert_ne!(with, without);
+        assert_eq!(
+            apply(BinaryOp::Eq, &with, &without),
+            Ok(Some(Value::Bool(true)))
+        );
+        assert_eq!(
+            apply(BinaryOp::Ne, &with, &without),
+            Ok(Some(Value::Bool(false)))
+        );
+        for (op, want) in [
+            (BinaryOp::Lt, false),
+            (BinaryOp::Le, true),
+            (BinaryOp::Gt, false),
+            (BinaryOp::Ge, true),
+        ] {
+            assert_eq!(
+                apply(op, &with, &without),
+                Ok(Some(Value::Bool(want))),
+                "{op:?}"
+            );
+        }
+        for (op, want) in [
+            (BinaryOp::Lt, true),
+            (BinaryOp::Le, true),
+            (BinaryOp::Gt, false),
+            (BinaryOp::Ge, false),
+            (BinaryOp::Eq, false),
+            (BinaryOp::Ne, true),
+        ] {
+            assert_eq!(
+                apply(op, &without, &later),
+                Ok(Some(Value::Bool(want))),
+                "{op:?}"
+            );
+        }
+        // A time is no number: another pairing is the checker's.
+        assert_eq!(apply(BinaryOp::Lt, &with, &Value::Int(1)), Ok(None));
+    }
+
+    #[test]
+    fn a_times_text_counts_in_a_values_size() {
+        let mut size = Size::default();
+        measure(&time(0, Some("1970-01-01T05:30:00+05:30")), &mut size).expect("it fits");
+        assert_eq!((size.values, size.text), (1, 25));
+        let mut size = Size::default();
+        measure(&time(0, None), &mut size).expect("it fits");
+        assert_eq!((size.values, size.text), (1, 0));
     }
 
     #[test]

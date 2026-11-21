@@ -88,7 +88,7 @@ struct Run {
 /// rendered. One whose span is off its file is reported instead of rendered.
 fn front_end(tree: &Tree) -> Run {
     let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
-    let (found, ir) = build_tree(tree, &PLUGINS, &env);
+    let (found, ir) = build_tree(tree, &PLUGINS, &env, None);
     let mut run = Run {
         lines: Vec::new(),
         ir,
@@ -1523,7 +1523,7 @@ fn the_grammar_generator_writes_programs_the_checker_reaches() {
             .is_empty();
         parsed += usize::from(clean_parse);
         let tree = vec![(ENTRY_FILE.to_owned(), text)];
-        let (found, ir) = build_tree(&tree, &PLUGINS, &env);
+        let (found, ir) = build_tree(&tree, &PLUGINS, &env, None);
         built += usize::from(ir.is_some());
         let erred = found
             .iter()

@@ -2478,7 +2478,7 @@ A constant names a value that is known at load.
 
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
-- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
+- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
 - **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and `delete_key`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, an `fn` function's proc held in a constant, a local or a parameter, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its result, which `??` and `match` read, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: list[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
@@ -6261,13 +6261,13 @@ $ echo "heavy on lab: #{on_lab}"
 | `time.sleep(d: duration)` | waits `d`; a statement only | no |
 | `time.now() -> time.Time` | reads the clock | no |
 | `time.since(t: time.Time) -> duration` | how long ago `t` was read | no |
-| `time.to_unix(t: time.Time) -> int` | the whole seconds from 1970-01-01T00:00:00 UTC to `t` | no |
-| `time.from_unix(seconds: int) -> time.Time` | the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC | no |
+| `time.to_unix(t: time.Time) -> int` | the whole seconds from 1970-01-01T00:00:00 UTC to `t` | yes |
+| `time.from_unix(seconds: int) -> time.Time` | the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC | yes |
 | `time.today() -> time.Time` | the first second of today's date in the daemon's zone, its midnight | no |
-| `time.add(t: time.Time, d: duration) -> time.Time` | `t` moved by `d`, back when `d` is negative | no |
-| `time.weekday(t: time.Time) -> time.Weekday` | `t`'s day of the week in the daemon's zone, `mon` to `sun` | no |
-| `time.format(t: time.Time, layout: str) -> str` | `t` written by the strftime `layout` in the daemon's zone | no |
-| `time.parse(text: str, layout: str) -> result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none | no |
+| `time.add(t: time.Time, d: duration) -> time.Time` | `t` moved by `d`, back when `d` is negative | yes |
+| `time.weekday(t: time.Time) -> time.Weekday` | `t`'s day of the week in the daemon's zone, `mon` to `sun` | yes |
+| `time.format(t: time.Time, layout: str) -> str` | `t` written by the strftime `layout` in the daemon's zone | yes |
+| `time.parse(text: str, layout: str) -> result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none | yes |
 
 - A stop of the service, or a drain of the daemon, wakes `time.sleep` at once, and that is not a fault: the code goes on with its next statement (§17.6).
 - `sleep` is not a prelude function, and no other `time` function is either. A bare `sleep(…)` is an error whose hint writes the call as `time.sleep(…)`, with its import when the file lacks one.
@@ -6300,6 +6300,7 @@ $ echo "heavy on lab: #{on_lab}"
 - **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. It is the `.err` of `time.parse`'s result, read with `match`, and `??` gives the time or a fallback (§4.13).
 - **The range** of a time is -377705023201 to 253402207200 seconds, about the years -9999 to 9999. `time.from_unix` outside it fails the run, and so does `time.add` moving a time out of it.
 - None of the calls opens a node in the run's tree (§17.7).
+- **At load.** `time.to_unix`, `time.from_unix`, `time.add`, `time.weekday`, `time.format` and `time.parse` run at load (§5.2), in the daemon's zone, which `TZ` sets, and compute what a run computes. A time made at load holds no monotonic reading, and `#{t}` at load writes its RFC 3339 text. `time.now`, `time.since`, `time.today` and `time.sleep` read the clock and do not run at load.
 
 <!-- validate: steps -->
 ```afk

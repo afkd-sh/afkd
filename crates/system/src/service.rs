@@ -1800,6 +1800,7 @@ mod tests {
             schemas: &NoPlugins,
             env: &env,
             hostname: &|| "build-01".to_owned(),
+            zone: None,
             evaluation: afkd_lang::Evaluation::Load,
         };
         let resolved = afkd_lang::resolve(&program, &resolve);

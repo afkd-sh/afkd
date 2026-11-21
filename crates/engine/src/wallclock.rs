@@ -4,6 +4,10 @@
 //! `afkd-system` and faked in tests, so the engine names no tz library and does no calendar
 //! rendering itself.
 
+use std::fmt;
+
+use afkd_lang::consts::Zone;
+
 pub use afkd_lang::consts::UNIX_SECONDS;
 
 /// A broken-down civil date-time in some named zone, as [`WallClock`] returns it.
@@ -160,4 +164,34 @@ pub trait UnixClock {
 
     /// The system zone's day of the week at second `seconds`.
     fn weekday(&self, seconds: i64) -> Weekday;
+}
+
+/// A [`UnixClock`]'s calendar as the zone a call at load reads (§14.8): `time.format`,
+/// `weekday` and `parse` and the text of a time made at load compute through the clock's
+/// code, so they give what a run's call gives.
+#[derive(Clone, Copy)]
+pub struct ClockZone<'c>(pub &'c dyn UnixClock);
+
+impl fmt::Debug for ClockZone<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClockZone").finish_non_exhaustive()
+    }
+}
+
+impl Zone for ClockZone<'_> {
+    fn rfc3339(&self, seconds: i64) -> String {
+        self.0.at(seconds).rfc3339
+    }
+
+    fn format(&self, seconds: i64, layout: &str) -> String {
+        self.0.format(seconds, layout)
+    }
+
+    fn parse(&self, text: &str, layout: &str) -> Result<i64, String> {
+        self.0.parse(text, layout)
+    }
+
+    fn weekday(&self, seconds: i64) -> u8 {
+        self.0.weekday(seconds).index()
+    }
 }

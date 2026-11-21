@@ -18,7 +18,7 @@ use crate::ast::{
     TypeKind,
 };
 use crate::collection::{self, PackageRef, StdBindings, StdFix, StdFixKey, StdType};
-use crate::consts::{LoadSite, Memo, ReadBudget, Size, Value};
+use crate::consts::{LoadSite, Memo, ReadBudget, Size, Value, Zone};
 use crate::diag::{Diagnostic, Lint, Severity, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::naming;
@@ -146,6 +146,10 @@ pub struct ResolveOptions<'a> {
     /// The name of the machine that loads the config, which `os.hostname()` gives a proc a
     /// constant calls at load (§5.2). It is asked only when such a proc reads it.
     pub hostname: &'a dyn Fn() -> String,
+    /// The daemon's zone, which the `time` calculators a constant calls at load read
+    /// (§14.8). `None` where there is none, as in the site's checker: `time.format`,
+    /// `weekday` and `parse` then give no value at load.
+    pub zone: Option<&'a dyn Zone>,
     /// Whether the constants are computed as a machine's load computes them, or only typed.
     pub evaluation: Evaluation,
 }
@@ -171,7 +175,7 @@ impl Evaluation {
 
 impl<'a> ResolveOptions<'a> {
     /// Options that read the process environment, a value that is not UTF-8 lossily, and
-    /// the machine's name from `hostname`.
+    /// the machine's name from `hostname`. They have no zone.
     #[must_use]
     pub fn new(
         installed: &'a [InstalledPlugin],
@@ -183,6 +187,7 @@ impl<'a> ResolveOptions<'a> {
             schemas,
             env: &process_env,
             hostname,
+            zone: None,
             evaluation: Evaluation::Load,
         }
     }

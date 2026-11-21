@@ -1,0 +1,41 @@
+// case: run
+// spec: 5.2, 14.8
+// zone: IST-5:30
+// The `time` calculators run at load, in the daemon's zone, and compute what a run computes: a
+// constant and a top-level proc called at load use all six, and `on_run` prints each beside the
+// run's own call of it. The zone is five and a half hours east of UTC, so the epoch reads 05:30
+// and the second before it is already a Thursday, where UTC says Wednesday.
+import "afkd"; import "svc:manual"
+import "std:time"
+
+EPOCH :: time.from_unix(0)
+STAMP :: time.format(EPOCH, "%H:%M %Z — 日本 ✓")
+DAY :: time.weekday(time.from_unix(-1))
+BACK :: time.add(EPOCH, -500ms)
+MOVED :: time.to_unix(time.add(EPOCH, 90m))
+PARSED :: time.to_unix(time.parse(" 1970-01-01 05:30 ", "%F %H:%M") ?? time.from_unix(1))
+MISSED :: time.to_unix(time.parse("31.02.1970 — 日本", "%d.%m.%Y") ?? time.from_unix(7))
+
+/// The calculators called inside a proc at load, over its parameter: the time, its weekday, and
+/// the next day in a layout.
+describe :: proc(seconds: int) -> str {
+  t := time.from_unix(seconds)
+  next := time.add(t, 24h)
+  shown := time.format(next, "%a %d %b %Y — 日本")
+  "#{t} #{time.weekday(t)} #{shown} #{time.to_unix(next)}"
+}
+
+WEEK :: describe(604800)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo stamp #{STAMP} #{time.format(time.from_unix(0), "%H:%M %Z — 日本 ✓")}
+    $ echo day #{DAY} #{time.weekday(time.from_unix(-1))}
+    $ echo back #{BACK} #{time.add(time.from_unix(0), -500ms)}
+    $ echo moved #{MOVED} #{time.to_unix(time.add(time.from_unix(0), 90m))}
+    $ echo parsed #{PARSED} #{time.to_unix(time.parse(" 1970-01-01 05:30 ", "%F %H:%M") ?? time.from_unix(1))}
+    $ echo missed #{MISSED} #{time.to_unix(time.parse("31.02.1970 — 日本", "%d.%m.%Y") ?? time.from_unix(7))}
+    $ echo week #{WEEK}
+    $ echo week #{describe(604800)}
+  }
+}

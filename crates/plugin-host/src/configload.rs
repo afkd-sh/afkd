@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use afkd_engine::host::Host as _;
+use afkd_engine::wallclock::ClockZone;
 use afkd_lang::{AgentDecl, Config, ConfigError, Finding, LoadOutcome, Tree};
 use afkd_system::host::SystemHost;
+use afkd_system::wallclock::SystemWallClock;
 use afkd_wire::paths::ENTRY_FILENAME;
 
 use crate::plugins::Plugins;
@@ -226,6 +228,9 @@ fn collect(
             schemas: &schemas,
             env,
             hostname: &|| SystemHost.hostname(),
+            // The daemon's zone, which a run's calendar reads too, so a `time` call at load
+            // gives what the same call in a run gives (§14.8).
+            zone: Some(&ClockZone(&SystemWallClock)),
             by_hand,
         },
     )

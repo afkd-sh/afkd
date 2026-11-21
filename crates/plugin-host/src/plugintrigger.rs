@@ -3235,7 +3235,7 @@ main = true
                 "import \"afkd\"\nimport \"@local/probe\"\n\none :: service(probe) {{\n{lines}\n  on_run proc(run: afkd.Run) {{ }}\n}}\n"
             );
             let files = [(afkd_lang::fence::ENTRY_FILE.to_owned(), daemon)];
-            let (found, program) = afkd_lang::fence::build_tree(&files, &plugins, &|_| None);
+            let (found, program) = afkd_lang::fence::build_tree(&files, &plugins, &|_| None, None);
             let program = program.unwrap_or_else(|| panic!("{lines}: {found:#?}"));
             let written: Vec<_> = program.services[0]
                 .settings

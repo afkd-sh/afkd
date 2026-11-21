@@ -32,6 +32,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
 use afkd_engine::step::Body;
 use afkd_engine::testutil::{MockWorktrees, RecordingWorker};
+use afkd_engine::wallclock::{ClockZone, UnixClock};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
 use afkd_lang::ir;
 use afkd_lang::manifest;
@@ -48,7 +49,7 @@ use afkd_system::http::UreqHttp;
 use afkd_system::prefix::LinePrefix;
 use afkd_system::random::SystemRandom;
 use afkd_system::subprocess::ChildProcessGroups;
-use afkd_system::wallclock::SystemWallClock;
+use afkd_system::wallclock::{FixedZoneClock, SystemWallClock};
 
 use cases::{Case, Kind, ROOT, SHOWN_ROOT};
 
@@ -229,7 +230,19 @@ fn installed(shared: &[StandIn], own: &[StandIn]) -> Result<(Plugins, StandInCal
 /// `path:line: problem`.
 fn outcome(case: &Case, plugins: &Plugins, calls: &StandInCalls) -> Result<Vec<u8>, Vec<String>> {
     let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
-    let (found, built) = build_tree(&case.files, plugins, &env);
+    // The one clock the load and the run read: the case's `// zone:` rule, else the
+    // machine's zone, as the daemon's.
+    let fixed = case
+        .zone
+        .as_deref()
+        .map(FixedZoneClock::posix)
+        .transpose()
+        .map_err(|err| vec![format!("{}: its zone line: {err}", case.shown)])?;
+    let clock: &(dyn UnixClock + Sync) = match &fixed {
+        Some(fixed) => fixed,
+        None => &SystemWallClock,
+    };
+    let (found, built) = build_tree(&case.files, plugins, &env, Some(&ClockZone(clock)));
     let failures = cases::verdict(case, &found);
     if !failures.is_empty() {
         return Err(failures);
@@ -243,7 +256,7 @@ fn outcome(case: &Case, plugins: &Plugins, calls: &StandInCalls) -> Result<Vec<u
             .map(|error| format!("{}: does not lower: {error}", case.shown))
             .collect::<Vec<_>>()
     })?;
-    run(case, &config, &service, calls)
+    run(case, &config, &service, calls, clock)
 }
 
 /// The identity of the one `service(manual)` `program` declares, or why `case` cannot run:
@@ -296,12 +309,14 @@ fn runnable(case: &Case, program: &ir::Program) -> Result<String, Vec<String>> {
 
 /// Runs the `on_run` of `config`'s service `name` once, in an empty working dir with an
 /// empty scratch dir beside it, over the real shell, disk and clocks, monotonic and wall,
-/// its plugin actions answered by `calls`.
+/// its plugin actions answered by `calls`. The wall clock is `unix`, the one the case loaded
+/// under.
 fn run(
     case: &Case,
     config: &Config,
     name: &str,
     calls: &StandInCalls,
+    unix: &(dyn UnixClock + Sync),
 ) -> Result<Vec<u8>, Vec<String>> {
     let service = config
         .services
@@ -328,7 +343,6 @@ fn run(
     let (worker, worktrees) = (RecordingWorker::new(), MockWorktrees::failing());
     let fs = RealFileSystem;
     let clock = SystemClock;
-    let unix = SystemWallClock;
     let host = SystemHost;
     let random = SystemRandom;
     // No proxy, so a case's request to a loopback server is never sent to one.
@@ -346,7 +360,7 @@ fn run(
         &config.agents,
         groups.as_ref(),
         &clock,
-        &unix,
+        unix,
         &host,
         &random,
         &http,

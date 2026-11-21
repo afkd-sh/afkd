@@ -6,10 +6,13 @@
 
 use std::collections::BTreeSet;
 
-use afkd_lang::consts::{call_with_procs_at_load, std_proc_identity, Composed, LoadHost, ProcRef};
+use afkd_lang::consts::{
+    call_with_procs_at_load, std_proc_identity, Composed, LoadHost, ProcRef, UNIX_SECONDS,
+};
 use afkd_lang::{std_at_load, Entries, Float};
 
 use super::*;
+use crate::wallclock::ClockZone;
 
 /// An argument row: each argument with its name when it is named.
 type Row = Vec<(Option<&'static str>, Value)>;
@@ -51,6 +54,11 @@ fn text(s: &str) -> Value {
 
 fn float(v: f64) -> Value {
     Value::Float(Float::new(v).unwrap())
+}
+
+/// A `time.Time` at second `unix`, with no text: the load's zone reads none into an argument.
+fn time(unix: i64) -> Value {
+    Value::Time { unix, text: None }
 }
 
 fn texts(items: &[&str]) -> Value {
@@ -141,6 +149,38 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("env.get", one(text("AFKD_PARITY_UNSET_日本"))),
         ("os.platform", Vec::new()),
         ("os.hostname", Vec::new()),
+        // `time` (§14.8): the calculators, over the harness's zone, which writes a second as
+        // `@<seconds>`. A time made at load carries that text, as a run's does.
+        ("time.to_unix", one(time(-86_400))),
+        ("time.from_unix", one(Value::Int(0))),
+        ("time.from_unix", one(Value::Int(*UNIX_SECONDS.start()))),
+        ("time.from_unix", one(Value::Int(*UNIX_SECONDS.end() + 1))),
+        (
+            "time.add",
+            args([time(1_791_551_760), Value::Duration(-500)]),
+        ),
+        (
+            "time.add",
+            vec![
+                (Some("d"), Value::Duration(1_500)),
+                (Some("t"), time(1_791_551_760)),
+            ],
+        ),
+        (
+            "time.add",
+            args([time(*UNIX_SECONDS.end()), Value::Duration(1_000)]),
+        ),
+        ("time.weekday", one(time(-1))),
+        ("time.weekday", one(time(0))),
+        (
+            "time.format",
+            args([time(1_791_551_760), text("%F %Ö — 日本 ✓")]),
+        ),
+        ("time.parse", args([text(" 1792888200\n"), text("%s")])),
+        (
+            "time.parse",
+            args([text("31.02.2026 — 日本"), text("%d.%m.%Y")]),
+        ),
         // The number and bool packages (§14.9).
         ("int.from_str", one(text(" 1_000\n"))),
         ("int.from_str", one(text("x — 日本"))),
@@ -371,6 +411,7 @@ fn each_twin_gives_what_the_engine_gives() {
     let host = LoadHost {
         env: &|name| std::env::var(name).ok(),
         hostname: &|| "afkd-test-host".to_owned(),
+        zone: Some(&ClockZone(&h.unix)),
     };
     let marked = std_at_load();
     for (key, row) in cases() {

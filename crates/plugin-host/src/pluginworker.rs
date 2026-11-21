@@ -163,7 +163,10 @@ fn blank(ty: &ValueType) -> Value {
         ValueType::Float => Value::Float(Float::from_int(0)),
         ValueType::Bool => Value::Bool(false),
         ValueType::Duration => Value::Duration(0),
-        ValueType::Time => Value::Time(0),
+        ValueType::Time => Value::Time {
+            unix: 0,
+            text: None,
+        },
         ValueType::Optional(..) => Value::Nil,
         ValueType::List(_) => Value::List(Vec::new()),
         ValueType::Map(..) => Value::Map(Entries::new()),
@@ -1468,15 +1471,16 @@ main = true
             };
             [&read["due"], &read["seen"], &read["estimate"]].map(Clone::clone)
         };
+        let time = |unix| Value::Time { unix, text: None };
         assert_eq!(
             read(r#"{"due":1767268800123,"seen":-1500,"estimate":0}"#),
-            [Value::Time(1_767_268_800), Value::Time(-2), Value::Int(0)]
+            [time(1_767_268_800), time(-2), Value::Int(0)]
         );
         assert_eq!(
             read(r#"{"due":null,"estimate":null}"#),
-            [Value::Nil, Value::Time(0), Value::Nil]
+            [Value::Nil, time(0), Value::Nil]
         );
-        assert_eq!(read("{}"), [Value::Nil, Value::Time(0), Value::Nil]);
+        assert_eq!(read("{}"), [Value::Nil, time(0), Value::Nil]);
         for (fields, problem) in [
             (
                 r#"{"seen":null}"#,

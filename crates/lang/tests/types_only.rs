@@ -1,13 +1,14 @@
 //! A check that only types (reference §5.2, §14.5): a tree resolved and checked with
 //! [`Evaluation::TypesOnly`], or by [`check_types`], computes no constant, calls no proc and
 //! no std function and reads no variable, so a host whose environment and name panic when
-//! asked checks it. It reports every error that needs no value, and leaves one only a value
-//! shows, a `fail(…)` fallback that trips or a key a constant map lacks, to the load, which
-//! still reports it.
+//! asked, and whose zone panics when read, checks it. It reports every error that needs no
+//! value, and leaves one only a value shows, a `fail(…)` fallback that trips or a key a
+//! constant map lacks, to the load, which still reports it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use afkd_lang::consts::Zone;
 use afkd_lang::fence::{check_types, Plugins, ENTRY_FILE};
 use afkd_lang::{
     check, load_from, load_v2_from, resolve, CheckOptions, Evaluation, LoadOptions, ResolveOptions,
@@ -16,13 +17,35 @@ use afkd_lang::{
 
 use crate::support::{self, TestSchemas};
 
-/// The tree: a variable, a constant map read by the machine's name, and a proc that fails,
-/// each read at load.
-const TREE: &str = r#"import "std:env"; import "std:os"
+/// A zone that panics when read: a types-only check reads none.
+struct PanicZone;
+
+impl Zone for PanicZone {
+    fn rfc3339(&self, seconds: i64) -> String {
+        panic!("the zone writes second {seconds}")
+    }
+
+    fn format(&self, seconds: i64, layout: &str) -> String {
+        panic!("the zone formats second {seconds} by {layout:?}")
+    }
+
+    fn parse(&self, text: &str, layout: &str) -> Result<i64, String> {
+        panic!("the zone parses {text:?} by {layout:?}")
+    }
+
+    fn weekday(&self, seconds: i64) -> u8 {
+        panic!("the zone reads the weekday of second {seconds}")
+    }
+}
+
+/// The tree: a variable, a constant map read by the machine's name, a time written by the
+/// zone, and a proc that fails, each read at load.
+const TREE: &str = r#"import "std:env"; import "std:os"; import "std:time"
 
 HOME :: env.get("HOME") ?? fail("HOME is not set")
 MACHINES :: { builder: 1 }
 THIS :: MACHINES[os.hostname()] ?? fail("no settings")
+STAMP :: time.format(time.from_unix(0), "%F %Z")
 N :: count()
 
 /// Counts, and fails.
@@ -66,6 +89,7 @@ fn types_only(daemon: &str) -> Vec<(usize, String)> {
         schemas: &schemas,
         env: &env,
         hostname: &hostname,
+        zone: Some(&PanicZone),
         evaluation: Evaluation::TypesOnly,
     };
     let resolved = resolve(&program, &resolve_opts);
@@ -150,6 +174,7 @@ fn a_machines_load_still_fails_at_the_fallback() {
             schemas: &schemas,
             env: &env,
             hostname: &|| "builder".to_owned(),
+            zone: None,
             by_hand: false,
         },
     );

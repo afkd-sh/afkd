@@ -340,6 +340,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
             schemas: &schemas,
             env: &env,
             hostname: &|| "build-01".to_owned(),
+            zone: None,
             evaluation: afkd_lang::Evaluation::Load,
         },
     );
@@ -10545,7 +10546,13 @@ site :: service(manual) {
             ("state_type".to_owned(), None),
             ("weights".to_owned(), None),
             ("estimate".to_owned(), Some(Value::Nil)),
-            ("due".to_owned(), Some(Value::Time(1_767_268_800))),
+            (
+                "due".to_owned(),
+                Some(Value::Time {
+                    unix: 1_767_268_800,
+                    text: None,
+                }),
+            ),
         ]),
         plugin: "@test/tracker".into(),
         handle: "Issue".into(),
@@ -10571,11 +10578,28 @@ site :: service(manual) {
     assert_eq!(
         args[1][2..],
         [
-            named("due", Value::Time(1_791_551_760)),
+            // `time.now()` reads the wall clock, so what is sent keeps the reading's text.
+            named(
+                "due",
+                Value::Time {
+                    unix: 1_791_551_760,
+                    text: Some("2026-10-09T15:16:00+02:00".into())
+                }
+            ),
             named("estimate", Value::Nil),
         ]
     );
-    assert_eq!(args[2][2..], [named("due", Value::Time(1_767_268_800))]);
+    // A time a plugin sent has no text.
+    assert_eq!(
+        args[2][2..],
+        [named(
+            "due",
+            Value::Time {
+                unix: 1_767_268_800,
+                text: None
+            }
+        )]
+    );
 }
 
 // --- §15.2 plugin withables -------------------------------------------------------------

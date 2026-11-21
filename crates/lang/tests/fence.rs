@@ -332,7 +332,7 @@ fn a_hundred_thousand_errors_in_one_file_build_in_linear_time() {
     });
     let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
     let started = Instant::now();
-    let (found, built) = build_tree(&[(ENTRY_FILE.into(), text)], &plugins, &env);
+    let (found, built) = build_tree(&[(ENTRY_FILE.into(), text)], &plugins, &env, None);
     let elapsed = started.elapsed();
     assert!(built.is_none());
     assert_eq!(found.len(), 100_000);
@@ -364,7 +364,7 @@ fn every_finding_of_one_file_shares_its_one_source() {
             "// ツール ✓\nC :: 1_\nD :: 1_\n".to_owned(),
         ),
     ];
-    let (found, _) = build_tree(&tree, &plugins(), &env);
+    let (found, _) = build_tree(&tree, &plugins(), &env, None);
     let mut by_file: BTreeMap<&str, Vec<&Found>> = BTreeMap::new();
     for f in &found {
         by_file.entry(f.file.path()).or_default().push(f);

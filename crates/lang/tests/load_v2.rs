@@ -64,6 +64,7 @@ fn load_entry_as(
             schemas: &NoPlugins,
             env: &env,
             hostname: &|| "build-01".to_owned(),
+            zone: None,
             by_hand,
         },
     );
@@ -85,6 +86,7 @@ fn load_memory(files: &[(&str, &str)], entry: &str) -> LoadOutcome {
             schemas: &NoPlugins,
             env: &env,
             hostname: &|| "build-01".to_owned(),
+            zone: None,
             by_hand: false,
         },
     )

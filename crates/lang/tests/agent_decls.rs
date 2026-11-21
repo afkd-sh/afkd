@@ -136,6 +136,7 @@ fn load_in(schemas: &dyn Schemas, src: &str) -> LoadOutcome {
             schemas,
             env: &env,
             hostname: &|| "build-01".to_owned(),
+            zone: None,
             by_hand: false,
         },
     )

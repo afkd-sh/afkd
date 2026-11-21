@@ -1208,6 +1208,7 @@ pub(crate) fn with_env<'a>(
         schemas: &*SCHEMAS,
         env,
         hostname: &test_hostname,
+        zone: None,
         evaluation: Evaluation::Load,
     }
 }

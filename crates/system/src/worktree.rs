@@ -748,6 +748,7 @@ mod tests {
                 schemas: &NoPlugins,
                 env: &env,
                 hostname: &|| "build-01".to_owned(),
+                zone: None,
                 by_hand: false,
             },
         );

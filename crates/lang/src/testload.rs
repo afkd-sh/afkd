@@ -42,6 +42,7 @@ pub(crate) fn v2(files: &[(&str, &str)]) -> Config {
             schemas: &NoPlugins,
             env: &env,
             hostname: &|| "build-01".to_owned(),
+            zone: None,
             by_hand: false,
         },
     );

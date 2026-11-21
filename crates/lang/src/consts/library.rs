@@ -16,18 +16,47 @@ use crate::float::Float;
 use crate::parser::{ERR_MEMBER, OK_MEMBER};
 use crate::stdcore::{self, num, path};
 use crate::stdlib::{self, os_platform};
+use crate::triggers::WEEKDAY_TOKENS;
 
-use super::{apply_binary, BoundProc, Entries, ProcRef, Value};
+use super::{apply_binary, BoundProc, Entries, ProcRef, Value, UNIX_SECONDS};
 
 mod higher;
 
-/// What a call at load reads of the machine that loads: `env.get`'s environment and
-/// `os.hostname()`'s name.
+/// The zone's calendar a call at load reads (§14.8): the daemon's, which the engine's
+/// `UnixClock` reads at run time, so a call at load and a run's call compute alike. Each
+/// `seconds` it takes lies in [`UNIX_SECONDS`].
+pub trait Zone {
+    /// Second `seconds` as RFC 3339 in the zone, its offset always numeric: `+00:00` in UTC,
+    /// never `Z`.
+    fn rfc3339(&self, seconds: i64) -> String;
+
+    /// Second `seconds` written by the strftime `layout`; a `%` that names no conversion is
+    /// written as it is.
+    fn format(&self, seconds: i64, layout: &str) -> String;
+
+    /// The second `text` names when read by the strptime `layout`, in the zone when `text`
+    /// gives no offset or zone of its own.
+    ///
+    /// # Errors
+    ///
+    /// Why `text` does not match `layout`, or names no date.
+    fn parse(&self, text: &str, layout: &str) -> Result<i64, String>;
+
+    /// The zone's day of the week at second `seconds`, `0` for Monday to `6` for Sunday.
+    fn weekday(&self, seconds: i64) -> u8;
+}
+
+/// What a call at load reads of the machine that loads: `env.get`'s environment,
+/// `os.hostname()`'s name and the zone the `time` calculators read.
 pub struct LoadHost<'h> {
     /// The environment `env.get(name)` reads.
     pub env: &'h dyn Fn(&str) -> Option<String>,
     /// The machine's name, which `os.hostname()` gives.
     pub hostname: &'h dyn Fn() -> String,
+    /// The daemon's zone, which `time.format`, `weekday` and `parse` and the text of a time
+    /// read. `None` where there is none, as in the site's checker: those calls give no value,
+    /// and a time has no text.
+    pub zone: Option<&'h dyn Zone>,
 }
 
 /// Prints neither seam: the environment holds the daemon's secrets.
@@ -87,6 +116,7 @@ pub fn call_with_procs_at_load(
             let [] = bind(args, [])?;
             Some(Ok(Value::Str((host.hostname)())))
         }
+        (Some("time"), _) => time(name, args, host),
         (Some(ns @ ("int" | "float" | "bool")), _) => number(ns, name, args),
         (Some("re"), _) => re(name, args),
         (Some("math"), _) => math(name, args),
@@ -374,6 +404,87 @@ fn re(_: &str, _: Args<'_>) -> Given {
     None
 }
 
+/// A `time` call's value (§14.8): the calculators, which read no clock. A time made holds the
+/// zone's RFC 3339 text of its second, when the load has a zone. `time.format`, `weekday` and
+/// `parse` read the zone's calendar, so they give no value without one.
+fn time(name: &str, args: Args<'_>, host: &LoadHost<'_>) -> Given {
+    let made = |unix: i64| Value::Time {
+        unix,
+        text: host.zone.map(|zone| zone.rfc3339(unix)),
+    };
+    let value = match name {
+        "to_unix" => {
+            let [Some(Value::Time { unix, .. })] = bind(args, ["t"])? else {
+                return None;
+            };
+            Value::Int(unix)
+        }
+        "from_unix" => {
+            let [Some(Value::Int(seconds))] = bind(args, ["seconds"])? else {
+                return None;
+            };
+            if !UNIX_SECONDS.contains(&seconds) {
+                let (first, last) = UNIX_SECONDS.into_inner();
+                return Some(Err(format!(
+                    "time.from_unix's seconds must be {first} to {last}, not {seconds}"
+                )));
+            }
+            made(seconds)
+        }
+        "add" => {
+            let [Some(Value::Time { unix, .. }), Some(Value::Duration(d))] =
+                bind(args, ["t", "d"])?
+            else {
+                return None;
+            };
+            // A duration moves a time by its whole seconds, rounded down.
+            let moved = i128::from(unix) + i128::from(d.div_euclid(1000));
+            let Some(unix) = i64::try_from(moved)
+                .ok()
+                .filter(|unix| UNIX_SECONDS.contains(unix))
+            else {
+                let (first, last) = UNIX_SECONDS.into_inner();
+                return Some(Err(format!(
+                    "time.add's result must be {first} to {last} seconds, not {moved}"
+                )));
+            };
+            made(unix)
+        }
+        "weekday" => {
+            let [Some(Value::Time { unix, .. })] = bind(args, ["t"])? else {
+                return None;
+            };
+            let zone = host.zone?;
+            Value::Str(WEEKDAY_TOKENS[usize::from(zone.weekday(unix))].to_owned())
+        }
+        "format" => {
+            let [Some(Value::Time { unix, .. }), Some(Value::Str(layout))] =
+                bind(args, ["t", "layout"])?
+            else {
+                return None;
+            };
+            Value::Str(host.zone?.format(unix, &layout))
+        }
+        "parse" => {
+            let [Some(Value::Str(text)), Some(Value::Str(layout))] =
+                bind(args, ["text", "layout"])?
+            else {
+                return None;
+            };
+            let zone = host.zone?;
+            // The text is read trimmed, and quoted as it was given.
+            outcome(match zone.parse(text.trim(), &layout) {
+                Ok(seconds) => Ok(made(seconds)),
+                Err(reason) => Err(message(format!(
+                    "cannot read {text:?} as {layout:?}: {reason}"
+                ))),
+            })
+        }
+        _ => return None,
+    };
+    Some(Ok(value))
+}
+
 /// A `math` call's value (§14.15), or the fault of why it has none, named for the function.
 fn math(name: &str, args: Args<'_>) -> Given {
     let done = match name {
@@ -639,14 +750,56 @@ fn strings_value(items: Vec<String>) -> Value {
 mod tests {
     use super::*;
 
-    /// A call at load of `ns.name` with `args`, over an empty environment and a host named
-    /// `afkd-test-host`.
+    /// A call at load of `ns.name` with `args`, over an empty environment, a host named
+    /// `afkd-test-host` and no zone.
     fn call(ns: Option<&str>, name: &str, args: Args<'_>) -> Given {
+        call_in(None, ns, name, args)
+    }
+
+    /// [`call`] over `zone`.
+    fn call_in(zone: Option<&dyn Zone>, ns: Option<&str>, name: &str, args: Args<'_>) -> Given {
         let host = LoadHost {
             env: &|_| None,
             hostname: &|| "afkd-test-host".to_owned(),
+            zone,
         };
         call_at_load(ns, name, args, &host)
+    }
+
+    /// A zone that writes a second as `@<seconds>`, a layout as `<layout>@<seconds>`, reads
+    /// whole seconds as text, and counts its weekday from a Thursday epoch, as UTC does.
+    struct TestZone;
+
+    impl Zone for TestZone {
+        fn rfc3339(&self, seconds: i64) -> String {
+            format!("@{seconds}")
+        }
+
+        fn format(&self, seconds: i64, layout: &str) -> String {
+            format!("{layout}@{seconds}")
+        }
+
+        fn parse(&self, text: &str, layout: &str) -> Result<i64, String> {
+            text.parse()
+                .map_err(|_| format!("{text:?} does not match {layout:?}"))
+        }
+
+        fn weekday(&self, seconds: i64) -> u8 {
+            u8::try_from((seconds.div_euclid(86_400) + 3).rem_euclid(7)).expect("a weekday")
+        }
+    }
+
+    /// A call of `time.name` over [`TestZone`].
+    fn time_call(name: &str, args: Args<'_>) -> Given {
+        call_in(Some(&TestZone), Some("time"), name, args)
+    }
+
+    /// The time at second `unix` that [`TestZone`] wrote.
+    fn at(unix: i64) -> Value {
+        Value::Time {
+            unix,
+            text: Some(format!("@{unix}")),
+        }
     }
 
     fn text(s: &str) -> Value {
@@ -795,7 +948,22 @@ mod tests {
 
     #[test]
     fn a_function_that_does_not_run_at_load_gives_nothing() {
-        assert_eq!(call(Some("time"), "now", Vec::new()), None);
+        // The clock is read at run time only, with or without a zone.
+        for name in ["now", "today"] {
+            assert_eq!(call(Some("time"), name, Vec::new()), None, "time.{name}");
+            assert_eq!(time_call(name, Vec::new()), None, "time.{name} in a zone");
+        }
+        assert_eq!(
+            time_call("since", vec![(None, at(0))]),
+            None,
+            "time.since in a zone"
+        );
+        assert_eq!(call(Some("time"), "since", vec![(None, at(0))]), None);
+        assert_eq!(
+            time_call("sleep", vec![(None, Value::Duration(1))]),
+            None,
+            "time.sleep in a zone"
+        );
         assert_eq!(call(Some("path"), "abs", vec![(None, text("x"))]), None);
         assert_eq!(call(None, "sh", vec![(None, text("date"))]), None);
         assert_eq!(
@@ -863,6 +1031,212 @@ mod tests {
             ),
             None,
             "fn.partial sets parameters by name only"
+        );
+    }
+
+    #[test]
+    fn a_time_made_at_load_carries_the_zones_text_when_there_is_a_zone() {
+        let seconds = |n| vec![(None, Value::Int(n))];
+        assert_eq!(
+            time_call("from_unix", seconds(0)),
+            Some(Ok(at(0))),
+            "text from the zone"
+        );
+        assert_eq!(
+            call(Some("time"), "from_unix", seconds(-86_400)),
+            Some(Ok(Value::Time {
+                unix: -86_400,
+                text: None
+            })),
+            "no zone, no text"
+        );
+        assert_eq!(
+            time_call("from_unix", vec![(Some("seconds"), Value::Int(5))]),
+            Some(Ok(at(5))),
+            "by name"
+        );
+        assert_eq!(
+            time_call("to_unix", vec![(None, at(-3))]),
+            Some(Ok(Value::Int(-3)))
+        );
+        assert_eq!(
+            call(Some("time"), "to_unix", vec![(None, at(-3))]),
+            Some(Ok(Value::Int(-3))),
+            "to_unix needs no zone"
+        );
+        assert_eq!(time_call("from_unix", vec![(None, text("0"))]), None);
+        assert_eq!(time_call("to_unix", vec![(None, Value::Int(0))]), None);
+    }
+
+    #[test]
+    fn a_second_out_of_range_fails_with_the_engines_reason() {
+        let (first, last) = (*UNIX_SECONDS.start(), *UNIX_SECONDS.end());
+        let range = format!("{first} to {last}");
+        for n in [first, last] {
+            assert_eq!(
+                time_call("from_unix", vec![(None, Value::Int(n))]),
+                Some(Ok(at(n)))
+            );
+        }
+        for n in [first - 1, last + 1, i64::MIN, i64::MAX] {
+            assert_eq!(
+                time_call("from_unix", vec![(None, Value::Int(n))]),
+                Some(Err(format!(
+                    "time.from_unix's seconds must be {range}, not {n}"
+                )))
+            );
+        }
+        let add =
+            |t: i64, ms: i64| time_call("add", vec![(None, at(t)), (None, Value::Duration(ms))]);
+        assert_eq!(
+            add(last, 1_000),
+            Some(Err(format!(
+                "time.add's result must be {range} seconds, not {}",
+                last + 1
+            )))
+        );
+        assert_eq!(
+            add(first, -1),
+            Some(Err(format!(
+                "time.add's result must be {range} seconds, not {}",
+                first - 1
+            )))
+        );
+        // A duration past an i64's seconds is no overflow: the sum is made wide.
+        assert_eq!(
+            add(0, i64::MIN),
+            Some(Err(format!(
+                "time.add's result must be {range} seconds, not {}",
+                i64::MIN.div_euclid(1000)
+            )))
+        );
+        assert_eq!(add(last, 999), Some(Ok(at(last))), "rounded down");
+    }
+
+    #[test]
+    fn add_rounds_down_and_binds_by_name() {
+        let add = |args: Args<'_>| time_call("add", args);
+        assert_eq!(
+            add(vec![(None, at(10)), (None, Value::Duration(1_500))]),
+            Some(Ok(at(11)))
+        );
+        assert_eq!(
+            add(vec![(None, at(10)), (None, Value::Duration(-500))]),
+            Some(Ok(at(9))),
+            "-500ms is one second back"
+        );
+        assert_eq!(
+            add(vec![(None, at(10)), (None, Value::Duration(-1_000))]),
+            Some(Ok(at(9)))
+        );
+        assert_eq!(
+            add(vec![
+                (Some("d"), Value::Duration(2_000)),
+                (Some("t"), at(0))
+            ]),
+            Some(Ok(at(2))),
+            "by name, in either order"
+        );
+        assert_eq!(
+            add(vec![(None, at(0)), (Some("x"), Value::Duration(1))]),
+            None,
+            "a parameter it does not have"
+        );
+        assert_eq!(add(vec![(None, at(0)), (None, Value::Int(1))]), None);
+    }
+
+    #[test]
+    fn the_calendar_calls_give_nothing_without_a_zone() {
+        let t = || (None, at(0));
+        for (name, args) in [
+            ("weekday", vec![t()]),
+            ("format", vec![t(), (None, text("%F"))]),
+            ("parse", vec![(None, text("0")), (None, text("%s"))]),
+        ] {
+            assert_eq!(call(Some("time"), name, args.clone()), None, "time.{name}");
+            assert!(
+                time_call(name, args).is_some(),
+                "time.{name} has a value in a zone"
+            );
+        }
+    }
+
+    #[test]
+    fn weekday_and_format_read_the_zone() {
+        assert_eq!(
+            time_call("weekday", vec![(None, at(0))]),
+            Some(Ok(text("thu")))
+        );
+        assert_eq!(
+            time_call("weekday", vec![(None, at(-1))]),
+            Some(Ok(text("wed")))
+        );
+        assert_eq!(
+            time_call(
+                "format",
+                vec![(None, at(5)), (Some("layout"), text("%F %Ö — 日本 ✓"))]
+            ),
+            Some(Ok(text("%F %Ö — 日本 ✓@5")))
+        );
+    }
+
+    #[test]
+    fn parse_reads_its_text_trimmed_and_quotes_it_as_given() {
+        let parse = |input: &str, layout: &str| {
+            time_call("parse", vec![(None, text(input)), (None, text(layout))])
+        };
+        assert_eq!(
+            parse(" 1792888200\n", "%s"),
+            Some(Ok(outcome(Ok(at(1_792_888_200)))))
+        );
+        let reason = "\"1.5\" does not match \"%s\"";
+        // The zone is handed the trimmed text; the message quotes what the call was given.
+        assert_eq!(
+            parse(" 1.5 \n", "%s"),
+            Some(Ok(outcome(Err(message(format!(
+                "cannot read \" 1.5 \\n\" as \"%s\": {reason}"
+            ))))))
+        );
+        assert_eq!(
+            parse("31.02.2026 — 日本", "%d.%m.%Y"),
+            Some(Ok(outcome(Err(message(
+                "cannot read \"31.02.2026 — 日本\" as \"%d.%m.%Y\": \
+                 \"31.02.2026 — 日本\" does not match \"%d.%m.%Y\""
+                    .to_owned()
+            )))))
+        );
+    }
+
+    #[test]
+    fn contains_and_unique_take_two_times_of_one_second_as_equal() {
+        let plain = Value::Time {
+            unix: 60,
+            text: None,
+        };
+        assert_eq!(
+            call(
+                None,
+                "contains",
+                vec![(None, Value::List(vec![at(60)])), (None, plain.clone())]
+            ),
+            Some(Ok(Value::Bool(true)))
+        );
+        assert_eq!(
+            call(
+                None,
+                "contains",
+                vec![(None, Value::List(vec![at(60)])), (None, at(61))]
+            ),
+            Some(Ok(Value::Bool(false)))
+        );
+        assert_eq!(
+            call(
+                None,
+                "unique",
+                vec![(None, Value::List(vec![at(60), plain, at(61), at(60)]))]
+            ),
+            Some(Ok(Value::List(vec![at(60), at(61)]))),
+            "the first of a second is kept"
         );
     }
 }

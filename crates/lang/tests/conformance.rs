@@ -70,6 +70,13 @@
 //! golden is the spec's and is never blessed. This is Go's `test/` `// skip` and
 //! compiletest's `//@ ignore-*`, with the tracking issue required.
 //!
+//! A run case may carry `// zone: <POSIX TZ rule>` after the skip line, before any env line:
+//! the daemon's zone for its load and its run, `IST-5:30` for five and a half hours east of
+//! UTC. Without one a run case reads the zone of the machine it runs on. The `time`
+//! calculators a constant or a proc calls at load read it as a run's do (§14.8), so a case
+//! that prints their results has the same output on every machine. Only a run case takes
+//! one: a check or fail case reads no zone, as the docs' check has none.
+//!
 //! The spec gate holds every numbered section of `docs/language/reference.md` with text
 //! of its own to two sides: a `check` or `run` case, and a `fail` case, each naming it on
 //! its spec line; a skipped case counts. [`EXEMPT`] excuses one side or both of a section
@@ -576,9 +583,12 @@ X :: (1 +
         failures_of(clean),
         Vec::<String>::new(),
         "{:#?}",
-        build_tree(&[(ENTRY_FILE.into(), clean.into())], &plugins(), &|name| {
-            (name == "HOME").then(|| DOC_HOME.to_owned())
-        })
+        build_tree(
+            &[(ENTRY_FILE.into(), clean.into())],
+            &plugins(),
+            &|name| (name == "HOME").then(|| DOC_HOME.to_owned()),
+            None
+        )
         .0
         .iter()
         .map(|f| f.diagnostic.render(&f.file))
@@ -779,6 +789,34 @@ fn a_golden_sits_beside_its_run_case_and_nowhere_else() {
     // One case read, not one per file: the golden is no case of its own.
     assert_eq!(read.len(), 5, "{problems:#?}");
     assert!(case(root.path(), &topic.join("prints.out")).is_err());
+}
+
+#[test]
+fn a_zone_line_is_a_run_cases_and_a_posix_rule() {
+    let text = "// case: run\n// spec: 14.8\n// zone: IST-5:30\nX :: 1\n";
+    let read = header("t/x.afk", text).expect("a run case's zone line reads");
+    assert_eq!(read.zone.as_deref(), Some("IST-5:30"));
+    // It follows the skip line and precedes the env lines.
+    let skip = "// skip: ABC-1234: the spec differs";
+    let text = format!("// case: run\n{skip}\n// zone: CET-1\nX :: 1\n");
+    let read = header("t/x.afk", &text).expect("it follows a skip line");
+    assert_eq!(read.zone.as_deref(), Some("CET-1"));
+    assert_eq!(
+        header("t/x.afk", "// case: run\nX :: 1\n").map(|read| read.zone),
+        Ok(None)
+    );
+    // A check reads no zone, so neither a check case nor a fail case takes the line.
+    for kind in ["check", "fail"] {
+        assert_eq!(
+            header("t/x.afk", &format!("// case: {kind}\n// zone: IST-5:30\n")),
+            Err("t/x.afk:2: only a run case takes a zone line: a check reads no zone".to_owned()),
+            "{kind}"
+        );
+    }
+    assert_eq!(
+        header("t/x.afk", "// case: run\n// zone:\n"),
+        Err("t/x.afk:2: a zone line is // zone: <POSIX TZ rule>".to_owned())
+    );
 }
 
 #[test]

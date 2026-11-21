@@ -8,6 +8,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use crate::consts::Zone;
 use crate::error::ConfigError;
 use crate::lower::{lower, LowerError};
 use crate::model::Config;
@@ -31,6 +32,9 @@ pub struct V2Options<'a> {
     /// The name of the machine that loads the config, which `os.hostname()` gives a proc a
     /// constant calls at load (§5.2).
     pub hostname: &'a dyn Fn() -> String,
+    /// The daemon's zone, which the `time` calculators a constant calls at load read (§14.8);
+    /// `None` where there is none.
+    pub zone: Option<&'a dyn Zone>,
     /// The entry file is run by hand (`afkd FILE`): a `main` proc makes it a script even
     /// beside services (§3.7). Every daemon-side load leaves it false.
     pub by_hand: bool,
@@ -92,6 +96,7 @@ impl std::fmt::Debug for V2Options<'_> {
 ///     schemas: &NoPlugins,
 ///     env: &env,
 ///     hostname: &hostname,
+///     zone: None,
 ///     by_hand: false,
 /// };
 /// let outcome = load_v2(&entry, &opts);
@@ -143,6 +148,7 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         schemas: opts.schemas,
         env: opts.env,
         hostname: opts.hostname,
+        zone: opts.zone,
         evaluation: Evaluation::Load,
     };
     let resolved = crate::resolve(&program, &resolve);

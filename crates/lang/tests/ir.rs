@@ -2501,7 +2501,7 @@ fn a_provider_config_file_reads_each_word_written_as_code_writes_it_as_its_bare_
             (ENTRY_FILE.into(), daemon.clone()),
             ("plugins/@local/opt.afk".into(), file.to_owned()),
         ];
-        let (found, program) = build_tree(&files, &plugins, &|_| None);
+        let (found, program) = build_tree(&files, &plugins, &|_| None, None);
         let Some(program) = program else {
             panic!("{file}: expected a clean build, got:\n{found:#?}");
         };
@@ -2565,7 +2565,8 @@ fn a_plugin_kinds_setting_builds_each_bare_word_as_its_dotted_spelling() {
         let daemon = format!(
             "import \"afkd\"\nimport \"@local/probe\"\n\none :: service(probe) {{\n{lines}\n  on_run proc(run: afkd.Run) {{ }}\n}}\n"
         );
-        let (found, program) = build_tree(&[(ENTRY_FILE.into(), daemon)], &plugins, &|_| None);
+        let (found, program) =
+            build_tree(&[(ENTRY_FILE.into(), daemon)], &plugins, &|_| None, None);
         let Some(program) = program else {
             panic!("{lines}: expected a clean build, got:\n{found:#?}");
         };
@@ -2902,6 +2903,7 @@ fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
         &[(ENTRY_FILE.into(), read("daemon.afk"))],
         &plugins,
         &|_| None,
+        None,
     );
     let Some(program) = program else {
         panic!("expected a clean build, got:\n{found:#?}");

@@ -63,6 +63,56 @@ impl UnixClock for SystemWallClock {
     }
 }
 
+/// A [`UnixClock`] whose calendar is one fixed zone, in place of the system's: what a
+/// conformance case with a `// zone:` line loads and runs in, so its output is the same on
+/// every machine. The clock itself is the real one, as [`SystemWallClock`]'s.
+#[derive(Debug, Clone)]
+pub struct FixedZoneClock {
+    zone: TimeZone,
+}
+
+impl FixedZoneClock {
+    /// A clock in the zone the POSIX `TZ` rule `rule` names, `IST-5:30` or
+    /// `CET-1CEST,M3.5.0,M10.5.0/3`, which needs no zone database; failing that, the IANA
+    /// zone it names, `Europe/Oslo`.
+    ///
+    /// # Errors
+    ///
+    /// Why `rule` is neither a POSIX rule nor an IANA zone name.
+    pub fn posix(rule: &str) -> Result<Self, String> {
+        let zone = TimeZone::posix(rule)
+            .or_else(|_| TimeZone::get(rule))
+            .map_err(|err| format!("`{rule}` is neither a POSIX TZ rule nor a zone name: {err}"))?;
+        Ok(Self { zone })
+    }
+}
+
+impl UnixClock for FixedZoneClock {
+    fn unix_now(&self) -> UnixTime {
+        unix_at(now_instant(), &self.zone)
+    }
+
+    fn at(&self, seconds: i64) -> UnixTime {
+        unix_at(timestamp(seconds), &self.zone)
+    }
+
+    fn format(&self, seconds: i64, layout: &str) -> String {
+        format_at(timestamp(seconds), layout, &self.zone)
+    }
+
+    fn parse(&self, text: &str, layout: &str) -> Result<i64, String> {
+        parse_in(text, layout, &self.zone)
+    }
+
+    fn start_of_day(&self, seconds: i64) -> i64 {
+        start_of_day_in(timestamp(seconds), &self.zone)
+    }
+
+    fn weekday(&self, seconds: i64) -> Weekday {
+        weekday_of(timestamp(seconds).to_zoned(self.zone.clone()).weekday())
+    }
+}
+
 /// The instant source: the [`FAKE_NOW_ENV`] override when it holds a valid instant, else
 /// the real clock.
 fn now_instant() -> Timestamp {
@@ -825,6 +875,39 @@ mod tests {
         assert_eq!(
             weekday_of(at.to_zoned(east(14 * 3600)).weekday()),
             Weekday::Mon
+        );
+    }
+
+    #[test]
+    fn a_fixed_zone_clock_reads_its_posix_rule_whatever_the_machine() {
+        let clock = FixedZoneClock::posix("IST-5:30").expect("a POSIX rule");
+        assert_eq!(
+            clock.at(0),
+            UnixTime {
+                seconds: 0,
+                rfc3339: "1970-01-01T05:30:00+05:30".to_owned(),
+            }
+        );
+        assert_eq!(clock.format(0, "%H:%M %Z — 日本"), "05:30 IST — 日本");
+        // One second before the epoch is a Wednesday in UTC and a Thursday five and a half
+        // hours east.
+        assert_eq!(clock.weekday(-1), Weekday::Thu);
+        assert_eq!(clock.weekday(0), Weekday::Thu);
+        assert_eq!(clock.start_of_day(0), -19_800);
+        // A text with no offset is read in the zone; one with an offset is read as it says.
+        assert_eq!(clock.parse("1970-01-01 05:30", "%F %H:%M"), Ok(0));
+        assert_eq!(clock.parse("1970-01-01 00:00 +0000", "%F %H:%M %z"), Ok(0));
+        assert!(clock.parse("31.02.2026", "%d.%m.%Y").is_err());
+        // The clock is the real one, read in that zone.
+        assert!(clock.unix_now().rfc3339.ends_with("+05:30"));
+    }
+
+    #[test]
+    fn a_fixed_zone_clock_without_a_zone_says_so() {
+        let err = FixedZoneClock::posix("not a zone — 日本").expect_err("no such zone");
+        assert!(
+            err.starts_with("`not a zone — 日本` is neither a POSIX TZ rule"),
+            "{err}"
         );
     }
 }

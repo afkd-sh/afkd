@@ -96,6 +96,7 @@ impl<'p> Resolver<'p, '_> {
         let host = LoadHost {
             env: opts.env,
             hostname: opts.hostname,
+            zone: opts.zone,
         };
         let mut stopped = None;
         let given = {

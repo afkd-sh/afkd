@@ -688,7 +688,7 @@ pub fn secrets_in(value: &Value, schemas: &dyn Schemas, out: &mut Secrets) {
         | Value::Bool(_)
         | Value::Str(_)
         | Value::Duration(_)
-        | Value::Time(_)
+        | Value::Time { .. }
         | Value::Proc(_)
         | Value::Composed(_)
         | Value::Nil => {}

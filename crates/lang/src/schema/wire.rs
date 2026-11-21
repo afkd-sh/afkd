@@ -87,8 +87,8 @@ pub fn to_json(value: &Value, ty: &ValueType) -> Option<Json> {
         (ValueType::Float, Value::Float(f)) => Json::Number(serde_json::Number::from_f64(f.get())?),
         (ValueType::Bool, Value::Bool(b)) => Json::Bool(*b),
         (ValueType::Duration, Value::Duration(ms)) => Json::from(*ms),
-        (ValueType::Time, Value::Time(seconds)) if UNIX_SECONDS.contains(seconds) => {
-            Json::from(seconds * 1000)
+        (ValueType::Time, Value::Time { unix, .. }) if UNIX_SECONDS.contains(unix) => {
+            Json::from(unix * 1000)
         }
         (ValueType::List(item), Value::List(items)) => Json::Array(
             items
@@ -151,11 +151,13 @@ pub fn from_json(json: &Json, ty: &ValueType) -> Option<Value> {
         }
         // A time holds whole seconds, so the milliseconds past the second are dropped, before
         // the epoch as after it.
-        (ValueType::Time, Json::Number(n)) => Value::Time(
-            n.as_i64()
+        (ValueType::Time, Json::Number(n)) => Value::Time {
+            unix: n
+                .as_i64()
                 .map(|ms| ms.div_euclid(1000))
                 .filter(|seconds| UNIX_SECONDS.contains(seconds))?,
-        ),
+            text: None,
+        },
         (ValueType::List(item), Json::Array(items)) => Value::List(
             items
                 .iter()
@@ -182,6 +184,11 @@ mod tests {
 
     fn text(t: &str) -> Value {
         Value::Str(t.into())
+    }
+
+    /// A time a plugin sent: whole seconds, no text.
+    fn time(unix: i64) -> Value {
+        Value::Time { unix, text: None }
     }
 
     /// `ty?`, as a manifest's type reads.
@@ -257,13 +264,13 @@ mod tests {
             // A time is unix milliseconds, before the epoch as after it.
             (
                 ValueType::Time,
-                Value::Time(1_767_268_800),
+                time(1_767_268_800),
                 json!(1_767_268_800_000_i64),
             ),
-            (ValueType::Time, Value::Time(-86_400), json!(-86_400_000)),
+            (ValueType::Time, time(-86_400), json!(-86_400_000)),
             (
                 ValueType::list(ValueType::Time),
-                Value::List(vec![Value::Time(0), Value::Time(1_767_268_800)]),
+                Value::List(vec![time(0), time(1_767_268_800)]),
                 json!([0, 1_767_268_800_000_i64]),
             ),
             // `nil` is `null`, and a value of an optional type is the value itself.
@@ -272,7 +279,7 @@ mod tests {
             (optional(ValueType::Time), Value::Nil, json!(null)),
             (
                 optional(ValueType::Time),
-                Value::Time(1_767_268_800),
+                time(1_767_268_800),
                 json!(1_767_268_800_000_i64),
             ),
             (
@@ -348,20 +355,17 @@ mod tests {
         // The milliseconds past the second are dropped, toward the past before the epoch.
         assert_eq!(
             from_json(&json!(1_767_268_800_123_i64), &ValueType::Time),
-            Some(Value::Time(1_767_268_800))
+            Some(time(1_767_268_800))
         );
-        assert_eq!(
-            from_json(&json!(-1), &ValueType::Time),
-            Some(Value::Time(-1))
-        );
+        assert_eq!(from_json(&json!(-1), &ValueType::Time), Some(time(-1)));
         let (first, last) = (*UNIX_SECONDS.start(), *UNIX_SECONDS.end());
         assert_eq!(
             from_json(&json!(last * 1000 + 999), &ValueType::Time),
-            Some(Value::Time(last))
+            Some(time(last))
         );
         assert_eq!(
             from_json(&json!(first * 1000), &ValueType::Time),
-            Some(Value::Time(first))
+            Some(time(first))
         );
         // Past the calendar, not a whole number, or not a number at all is no time.
         for json in [
@@ -374,7 +378,13 @@ mod tests {
         ] {
             assert_eq!(from_json(&json, &ValueType::Time), None, "{json}");
         }
-        assert_eq!(to_json(&Value::Time(last + 1), &ValueType::Time), None);
+        assert_eq!(to_json(&time(last + 1), &ValueType::Time), None);
+        // The text a load-time time carries is no part of what a plugin is sent.
+        let read = Value::Time {
+            unix: 0,
+            text: Some("1970-01-01T00:00:00+00:00".into()),
+        };
+        assert_eq!(to_json(&read, &ValueType::Time), Some(json!(0)));
         assert_eq!(to_json(&Value::Int(0), &ValueType::Time), None);
     }
 
@@ -405,7 +415,7 @@ mod tests {
             BTreeMap::from([
                 ("title".to_owned(), text("Fix the login — ログイン")),
                 ("estimate".to_owned(), Value::Nil),
-                ("due".to_owned(), Value::Time(1_767_268_800)),
+                ("due".to_owned(), time(1_767_268_800)),
             ])
         );
         let fields = sent(json!({"estimate": 0}));

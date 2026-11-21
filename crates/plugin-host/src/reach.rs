@@ -504,7 +504,7 @@ fn value_refs(
         | Value::Bool(_)
         | Value::Str(_)
         | Value::Duration(_)
-        | Value::Time(_)
+        | Value::Time { .. }
         | Value::Nil => {}
     }
 }

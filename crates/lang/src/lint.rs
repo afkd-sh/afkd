@@ -269,10 +269,11 @@ pub fn lint_tree(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Found> {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, _) = fence::run(&files, plugins, env, false, Evaluation::Load);
+    // No rule reads a value the zone gives, so the load reads none, as the docs' check.
+    let (program, diagnostics, _) = fence::run(&files, plugins, env, None, false, Evaluation::Load);
     // Run by hand, a file with `main` skips its services. The rest of that load is the
     // script's, which `validate` does not ask about.
-    let (script, by_hand, _) = fence::run(&files, plugins, env, true, Evaluation::Load);
+    let (script, by_hand, _) = fence::run(&files, plugins, env, None, true, Evaluation::Load);
     let mut shared: BTreeMap<String, Arc<SourceFile>> = BTreeMap::new();
     let mut source = |file: &SourceFile| {
         Arc::clone(
