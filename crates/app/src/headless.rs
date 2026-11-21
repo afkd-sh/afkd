@@ -569,7 +569,7 @@ pub fn run_headless(
             membership.clone(),
             generation,
             connect.clone(),
-            Arc::new(SystemClock),
+            link_clock(),
             Arc::clone(&feed),
             link_events(wake_tx.clone()),
         )
@@ -598,12 +598,15 @@ pub fn run_headless(
         )
     };
 
-    // Block until the drain, servicing reloads and the link. While a configuration drains, look
-    // every tick whether it has settled.
+    // Block until the drain, servicing reloads and the link. While a configuration drains, or a
+    // link that is down waits for its copies to be cut, look every tick whether it has settled.
     loop {
         // Say how the link stands and what it runs before blocking: only a wake changes either.
         reporter.set_cloud(machine.as_ref().map(Machine::status));
-        let wake = if machine.as_ref().is_some_and(Machine::is_pending) {
+        let ticking = machine
+            .as_ref()
+            .is_some_and(|machine| machine.is_pending() || machine.awaits_cut());
+        let wake = if ticking {
             match wake_rx.recv_timeout(SETTLE_TICK) {
                 Ok(wake) => Some(wake),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -651,7 +654,7 @@ pub fn run_headless(
                             membership,
                             generation,
                             connect.clone().or_else(|| link_connector(&daemon)),
-                            Arc::new(SystemClock),
+                            link_clock(),
                             Arc::clone(&feed),
                             link_events(wake_tx.clone()),
                         ));
@@ -694,6 +697,7 @@ pub fn run_headless(
             Some(Wake::Problems) | None => {}
         }
         if let Some(machine) = &mut machine {
+            machine.watch_link(&mut side);
             machine.settle(&mut side);
         }
     }
@@ -842,6 +846,8 @@ fn headless_reload(
     // Each configuration a joined daemon runs, as this reload admits them, with why each one
     // that does not run as it was sent does not; none for a daemon on its own files.
     let mut admitted = Admitted::default();
+    // The whole config of each configuration read that loads, before it is placed.
+    let mut fresh = BTreeMap::new();
     let (providers, build) = match source {
         // A joined machine in no configuration runs none of its files: the empty config, which
         // reads no file and no plugin.
@@ -893,8 +899,10 @@ fn headless_reload(
                 })
             });
             let none = BTreeSet::new();
-            let read = sent.iter().map(|(name, configuration)| {
+            let mut read = Vec::new();
+            for (name, configuration) in sent {
                 log_detail(&format!("configuration {name}: config from {server}"));
+                let asked = asked.get(name).unwrap_or(&none);
                 let new = match refused.get(name) {
                     Some(lines) => Err(lines.clone()),
                     None => configurations::prepare(
@@ -903,15 +911,25 @@ fn headless_reload(
                         &providers,
                         process_groups.has_confiner(),
                         state_dir,
-                        asked.get(name).unwrap_or(&none),
-                    ),
+                    )
+                    .map(|whole| {
+                        let placed = configurations::place(&whole, configuration, asked);
+                        fresh.insert(name.clone(), whole);
+                        placed
+                    }),
                 };
-                Candidate {
+                // The config it ran, placed by the frame just sent, whether or not the new
+                // files load: a configuration the frame moves keeps the copies it now wins.
+                let last_good = cor
+                    .wholes
+                    .get(name)
+                    .map(|whole| configurations::place(whole, configuration, asked));
+                read.push(Candidate {
                     name: name.clone(),
                     new,
-                    last_good: cor.configurations.get(name).cloned(),
-                }
-            });
+                    last_good,
+                });
+            }
             admitted = configurations::admit(&providers, unread.chain(read).collect());
             let build = build(&providers, Ok(std::mem::take(&mut admitted.config)));
             (providers, build)
@@ -962,6 +980,19 @@ fn headless_reload(
                 ..Applied::default()
             };
             // What each configuration runs now is its fallback at the next reload.
+            // A configuration that ran as sent takes its fresh whole; one kept on its last good
+            // config, or left unchanged, keeps its old one.
+            cor.wholes = admitted
+                .configurations
+                .keys()
+                .filter_map(|name| {
+                    let whole = fresh
+                        .remove(name)
+                        .filter(|_| !applied.faults.contains_key(name))
+                        .or_else(|| cor.wholes.remove(name))?;
+                    Some((name.clone(), whole))
+                })
+                .collect();
             cor.configurations = admitted.configurations;
             // Put every lane back to its declared capacity, above the no-op fast path: an
             // operator's runtime `+` leaves the file untouched, so the reload meant to undo
@@ -1354,6 +1385,10 @@ impl CloudDaemon for MachineSide<'_> {
         });
     }
 
+    fn force(&self, service: &str) {
+        self.control.send(ServiceControl::Force(service.to_owned()));
+    }
+
     fn restart(&self, service: &str) {
         self.control.send(ServiceControl::Restart {
             name: service.to_owned(),
@@ -1464,6 +1499,55 @@ fn delay_stop_on_request() {
 #[cfg(not(debug_assertions))]
 #[inline]
 fn delay_stop_on_request() {}
+
+/// The test affordance driving the time a joined machine's link has been down by, naming a file
+/// that holds the milliseconds to add to the machine's clock, read only in debug builds so a
+/// release build has no seam.
+#[cfg(debug_assertions)]
+const TEST_LINK_CLOCK_ENV: &str = "AFKD_TEST_LINK_CLOCK";
+
+/// A clock whose time is its start plus the milliseconds a file holds, 0 while the file is
+/// absent, so an e2e moves a link's 8 and 9 minutes by writing one number. Its waits are the
+/// system's, so the link's own pauses run in real time.
+#[cfg(debug_assertions)]
+struct DrivenClock {
+    start: Instant,
+    file: PathBuf,
+}
+
+#[cfg(debug_assertions)]
+impl Clock for DrivenClock {
+    fn now(&self) -> Instant {
+        let ms = std::fs::read_to_string(&self.file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0);
+        self.start + Duration::from_millis(ms)
+    }
+
+    fn wait(&self, dur: Duration, stop: &StopToken) -> WaitOutcome {
+        SystemClock.wait(dur, stop)
+    }
+}
+
+/// The clock a joined machine's link is timed by: in a debug build, the [`DrivenClock`] of the
+/// file [`TEST_LINK_CLOCK_ENV`] names; else the system's.
+#[cfg(debug_assertions)]
+fn link_clock() -> Arc<dyn Clock + Send + Sync> {
+    match std::env::var_os(TEST_LINK_CLOCK_ENV) {
+        Some(file) => Arc::new(DrivenClock {
+            start: Instant::now(),
+            file: PathBuf::from(file),
+        }),
+        None => Arc::new(SystemClock),
+    }
+}
+
+/// A release build has no test seam, so the link is timed by the system's clock.
+#[cfg(not(debug_assertions))]
+fn link_clock() -> Arc<dyn Clock + Send + Sync> {
+    Arc::new(SystemClock)
+}
 
 /// Installs the plugin a configuration imports as `plugin`, as `afkd install <plugin>` does,
 /// marked as installed for `organization`'s configurations. A source that declares another
@@ -3626,15 +3710,6 @@ mod tests {
         state: &Path,
         daemon: &Arc<DaemonLog>,
     ) -> Result<Applied, String> {
-        let reporter = Arc::new(HeadlessReporter::new(
-            Arc::new(InterruptInbox::new()),
-            Arc::new(SignalListener::install().expect("install")),
-            Arc::clone(daemon),
-            Arc::new(NoDialer),
-        ));
-        // Held, not dropped: the apply path sends each added service's `Insert` down it.
-        let (control, _control_rx) = control_channel();
-        let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         let configurations: BTreeMap<String, Configuration> = sent
             .iter()
             .map(|(name, src)| {
@@ -3649,12 +3724,43 @@ mod tests {
             })
             .collect();
         let unchanged: BTreeSet<String> = unchanged.iter().map(|name| (*name).to_owned()).collect();
+        cloud_reload_of(
+            cor,
+            &configurations,
+            &unchanged,
+            &BTreeMap::new(),
+            queues,
+            state,
+            daemon,
+        )
+    }
+
+    /// [`cloud_reload_over`] of `configurations` as sent, those in `refused` refused for the
+    /// lines they map to, whatever their files say.
+    fn cloud_reload_of(
+        cor: &mut ConfigOfRecord,
+        configurations: &BTreeMap<String, Configuration>,
+        unchanged: &BTreeSet<String>,
+        refused: &BTreeMap<String, Vec<String>>,
+        queues: &Arc<QueueRegistry>,
+        state: &Path,
+        daemon: &Arc<DaemonLog>,
+    ) -> Result<Applied, String> {
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(daemon),
+            Arc::new(NoDialer),
+        ));
+        // Held, not dropped: the apply path sends each added service's `Insert` down it.
+        let (control, _control_rx) = control_channel();
+        let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         headless_reload(
             ConfigSource::Cloud {
                 server: "https://app.afkd.example",
-                configurations: &configurations,
-                unchanged: &unchanged,
-                refused: &BTreeMap::new(),
+                configurations,
+                unchanged,
+                refused,
                 asked: &BTreeMap::new(),
             },
             &PluginsRoot::default(),
@@ -3793,6 +3899,82 @@ mod tests {
             .map(|s| s.name.as_str())
             .collect();
         assert_eq!(names, ["develop/builder"]);
+    }
+
+    #[test]
+    fn a_kept_last_good_config_is_placed_by_each_frame_from_its_whole_config() {
+        let state = tempfile::tempdir().expect("a state dir");
+        let daemon = Arc::new(DaemonLog::disabled());
+        let src = "import \"afkd\"; import \"svc:interval\"\n\n\
+                   builder :: service(interval) {\n  every 1h\n  instances per_config(3)\n  \
+                   on_run proc(run: afkd.Run) {\n    $ echo \"ビルド\"\n  }\n}\n\n\
+                   pacer :: service(interval) {\n  every 1h\n  instances per_machine(1)\n  \
+                   on_run proc(run: afkd.Run) {\n    $ echo \"ペース\"\n  }\n}\n";
+        let sent = |machines: &[&str]| {
+            let configuration = Configuration {
+                files: BTreeMap::from([("daemon.afk".to_owned(), src.to_owned())]),
+                machine: "orbit".to_owned(),
+                machines: machines.iter().map(|&id| id.to_owned()).collect(),
+                elsewhere: BTreeSet::new(),
+            };
+            BTreeMap::from([("develop".to_owned(), configuration)])
+        };
+        let refused = BTreeMap::from([(
+            "develop".to_owned(),
+            vec!["plugin `@acme/kanban` is not installed".to_owned()],
+        )]);
+        let mut cor = ConfigOfRecord::default();
+        let reload = |cor: &mut ConfigOfRecord, machines: &[&str], refused: &_| {
+            cloud_reload_of(
+                cor,
+                &sent(machines),
+                &BTreeSet::new(),
+                refused,
+                &QueueRegistry::new(),
+                state.path(),
+                &daemon,
+            )
+            .expect("the reload applies")
+        };
+        let held = |cor: &ConfigOfRecord| -> Vec<String> {
+            let mut names: Vec<String> = cor.configurations["develop"]
+                .services
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            names.sort();
+            names
+        };
+
+        // It loads on orbit alone, which runs every copy.
+        reload(&mut cor, &["orbit"], &BTreeMap::new());
+        assert_eq!(
+            held(&cor),
+            [
+                "develop/builder.0",
+                "develop/builder.1",
+                "develop/builder.2",
+                "develop/pacer"
+            ]
+        );
+        // Refused among [orbit, nova], it holds `pacer` and the builder copies orbit wins.
+        let applied = reload(&mut cor, &["nova", "orbit"], &refused);
+        assert!(applied.faults["develop"].kept);
+        assert_eq!(
+            held(&cor),
+            ["develop/builder.0", "develop/builder.1", "develop/pacer"]
+        );
+        // Refused again on orbit alone, it holds all three copies again.
+        reload(&mut cor, &["orbit"], &refused);
+        assert_eq!(
+            held(&cor),
+            [
+                "develop/builder.0",
+                "develop/builder.1",
+                "develop/builder.2",
+                "develop/pacer"
+            ]
+        );
     }
 
     #[test]

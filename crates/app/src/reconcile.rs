@@ -28,6 +28,10 @@ pub(crate) struct ConfigOfRecord {
     /// Each configuration a joined daemon runs, its last good config under its name, which a
     /// save that does not run falls back to; empty on a daemon running its own files.
     pub configurations: BTreeMap<String, Config>,
+    /// Each configuration's last good config with every service it declares, before the machine
+    /// placed it, under its name: what a later frame places anew, as `configurations` holds it
+    /// placed. Keyed as `configurations` is.
+    pub wholes: BTreeMap<String, Config>,
     /// The orphan stash, shared with the host's reporter so the reload path and an orphan's
     /// stop edge mutate one map. Only ever installed into, never swapped.
     pub orphan_defs: Arc<OrphanStash>,

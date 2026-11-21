@@ -1676,6 +1676,18 @@ build :: service(manual) {
 }
 ```
 
+A machine cut off from the server stops its copies before the server hands them on. Ten minutes
+after a machine's link closes the server hands its copies to another machine, so a machine that
+is up but cut off must not still run them. Once its link has been down for 8 minutes, the
+machine stops its `per_config` copies and the `.0` of each `auto_per_config` pool, each run
+finishing first, and at 9 minutes it kills a run still in flight. So it never runs a copy beside
+the machine the server hands it to at 10. A configuration whose last frame named the machine its
+only live machine keeps every copy, since no other machine takes them over. `per_machine` copies
+and `auto_per_machine` pools run on, whatever the link does. A configuration refused for a plugin,
+or waiting for one to install, keeps the config it ran, and that config is placed as each frame
+says, so a cut removes its copies the same way. When the link is back, the next frame places the
+copies again: the machine starts the ones it wins, as it does for any frame.
+
 **An organization not paid for.** Each organization on app.afkd.sh is paid for on its own, and
 while one is not, the server sends its machines no configuration and says why. A machine does
 what it does when it is taken out: its runs in flight finish, it drops the configurations'

@@ -2381,6 +2381,221 @@ fn a_copy_follows_the_live_machines_and_never_runs_on_two() {
     drain(orbit_daemon);
 }
 
+/// A configuration of a `per_config(3)` `builder` and a `per_machine(1)` `pacer`: each `builder`
+/// run writes its copy's name to `started`, then writes `beat` to `beats-<copy>` every tenth of a
+/// second until the file `gate-<copy>` exists, so a run still in flight is one whose file grows;
+/// the `pacer` writes `pacer` to `pacer-ticks`.
+const CLOUD_CUT: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 切れたリンクの機械は持ち場を手放す
+builder :: service(interval) {
+  every     200ms
+  instances per_config(3)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo builder.$AFKD_INSTANCE >> started; while [ ! -f gate-builder.$AFKD_INSTANCE ]; do echo beat >> beats-builder.$AFKD_INSTANCE; sleep 0.1; done"
+  }
+}
+
+pacer :: service(interval) {
+  every     200ms
+  instances per_machine(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo pacer >> pacer-ticks"
+  }
+}
+"#;
+
+/// The `per_config` copies of [`CLOUD_CUT`].
+const CUT_COPIES: [&str; 3] = ["builder.0", "builder.1", "builder.2"];
+
+/// The frame sending `machine` the configuration `develop` of [`CLOUD_CUT`], its live `machines`
+/// and no copy run elsewhere.
+fn cutting(home: &Path, machine: &str, machines: &[&str]) -> String {
+    placed_frame(
+        home,
+        &[(
+            "develop",
+            (machine, machines, &[]),
+            &[("daemon.afk", CLOUD_CUT)],
+        )],
+    )
+}
+
+/// The file under `home` that the link clock of the daemon started with
+/// `AFKD_TEST_LINK_CLOCK` reads, the milliseconds past its start.
+fn link_clock_file(home: &Path) -> PathBuf {
+    home.join("link-clock")
+}
+
+/// Sets the link clock of the daemon under `home` to `minutes` past its start, in one move, so
+/// the daemon never reads half a number.
+fn link_clock_at(home: &Path, minutes: u64) {
+    let staged = home.join("link-clock.new");
+    fs::write(&staged, (minutes * 60_000).to_string()).expect("write the link clock");
+    fs::rename(&staged, link_clock_file(home)).expect("move the link clock in");
+}
+
+/// Starts a daemon under `home` whose link clock is the one [`link_clock_at`] sets.
+fn start_daemon_with_link_clock(home: &Path) -> Daemon {
+    let file = link_clock_file(home).display().to_string();
+    start_daemon_with_env(home, &[("AFKD_TEST_LINK_CLOCK", &file)])
+}
+
+/// The services `afkd status` names of a machine that runs `copies` of `develop` and its
+/// `pacer`, sorted.
+fn develop_runs(copies: &[&str]) -> Vec<String> {
+    let mut want = in_develop(copies);
+    want.push("develop/pacer".to_owned());
+    want.sort();
+    want
+}
+
+/// How many `beat`s the run of `copy` under `home` wrote so far.
+fn beats(home: &Path, copy: &str) -> usize {
+    lines(home, &format!("beats-{copy}")).len()
+}
+
+/// Whether the run of `copy` under `home` still writes its beats.
+fn beating(home: &Path, copy: &str) -> bool {
+    let before = beats(home, copy);
+    std::thread::sleep(Duration::from_millis(400));
+    beats(home, copy) > before
+}
+
+/// Waits until the `pacer` under `home` ticked again.
+fn pacer_ticks(home: &Path) {
+    let before = lines(home, "pacer-ticks").len();
+    eventually_logged(home, "the pacer ticks", || {
+        lines(home, "pacer-ticks").len() > before
+    });
+}
+
+#[test]
+fn a_machine_cut_off_stops_its_per_config_copies_before_they_move() {
+    let both = ["orbit", "nova"];
+    let (orbit_wins, nova_wins) = (
+        won(&CUT_COPIES, "orbit", &both),
+        won(&CUT_COPIES, "nova", &both),
+    );
+    assert!(
+        !orbit_wins.is_empty() && !nova_wins.is_empty(),
+        "the fixture wants each machine to win a copy: {orbit_wins:?}, {nova_wins:?}"
+    );
+    let (orbit_server, nova_server) = (
+        CloudLink::start(CREDENTIAL, NO_CONFIGURATION),
+        CloudLink::start(CREDENTIAL, NO_CONFIGURATION),
+    );
+    let orbit = joined_home(orbit_server.base_url());
+    let nova = joined_home(nova_server.base_url());
+    orbit_server.set(&cutting(orbit.path(), "orbit", &both));
+    nova_server.set(&cutting(nova.path(), "nova", &both));
+    let orbit_daemon = start_daemon_with_link_clock(orbit.path());
+    let nova_daemon = start_daemon(nova.path());
+
+    // Each runs the copies it wins and its `pacer`.
+    for (home, wins) in [(&orbit, &orbit_wins), (&nova, &nova_wins)] {
+        let want = develop_runs(wins);
+        eventually_logged(home.path(), "it runs its copies and its pacer", || {
+            started_since(home.path(), 0) == *wins && sorted_status(home.path()) == want
+        });
+        pacer_ticks(home.path());
+    }
+
+    // orbit's server cannot be reached. Seven minutes on, its copies run on, none stopping.
+    orbit_server.unreachable(true);
+    eventually_logged(orbit.path(), "orbit's link waits", || {
+        cloud_block(orbit.path())["link"] == "waiting"
+    });
+    link_clock_at(orbit.path(), 7);
+    std::thread::sleep(Duration::from_millis(2500));
+    for copy in &orbit_wins {
+        let row = status_row(orbit.path(), &format!("develop/{copy}"));
+        assert!(!row.is_empty() && !row.contains(" stopping "), "{row}");
+        assert!(beating(orbit.path(), copy), "{copy}'s run ended");
+    }
+    pacer_ticks(orbit.path());
+
+    // At eight each is stopping, its run held, and the `pacer` ticks on.
+    link_clock_at(orbit.path(), 8);
+    for copy in &orbit_wins {
+        let name = format!("develop/{copy}");
+        eventually_logged(orbit.path(), "a copy stops at eight minutes", || {
+            status_row(orbit.path(), &name).contains(" stopping ")
+        });
+        assert!(beating(orbit.path(), copy), "{copy}'s run was cut short");
+        assert_eq!(runs_of(orbit.path(), copy), 1, "{copy} ran again");
+    }
+    pacer_ticks(orbit.path());
+
+    // At nine none is left in `afkd status` and no run of them still beats; `pacer` ticks on.
+    link_clock_at(orbit.path(), 9);
+    eventually_logged(orbit.path(), "the copies go at nine minutes", || {
+        sorted_status(orbit.path()) == ["develop/pacer"]
+    });
+    for copy in &orbit_wins {
+        assert!(!beating(orbit.path(), copy), "{copy}'s run is still there");
+    }
+    pacer_ticks(orbit.path());
+
+    // nova, linked all along, ran its copies and its `pacer` throughout.
+    assert_eq!(sorted_status(nova.path()), develop_runs(&nova_wins));
+    for copy in &nova_wins {
+        assert!(beating(nova.path(), copy), "{copy}'s run on nova ended");
+    }
+    pacer_ticks(nova.path());
+
+    // The link is back, and the next frame starts the copies orbit wins again.
+    let from = lines(orbit.path(), "started").len();
+    orbit_server.unreachable(false);
+    eventually_logged(orbit.path(), "orbit starts its copies again", || {
+        started_since(orbit.path(), from) == orbit_wins
+            && sorted_status(orbit.path()) == develop_runs(&orbit_wins)
+    });
+    pacer_ticks(orbit.path());
+
+    open_gates(orbit.path(), &orbit_wins);
+    open_gates(nova.path(), &nova_wins);
+    drain(nova_daemon);
+    drain(orbit_daemon);
+}
+
+#[test]
+fn a_machine_alone_in_its_configuration_keeps_every_copy_through_a_cut_link() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    server.set(&cutting(home.path(), "orbit", &["orbit"]));
+    let daemon = start_daemon_with_link_clock(home.path());
+    let want = develop_runs(&CUT_COPIES);
+    eventually_logged(home.path(), "orbit runs every copy and its pacer", || {
+        started_since(home.path(), 0) == CUT_COPIES && sorted_status(home.path()) == want
+    });
+
+    // Cut for nine minutes, it still runs every copy, each on its first run, and the `pacer`.
+    server.unreachable(true);
+    eventually_logged(home.path(), "orbit's link waits", || {
+        cloud_block(home.path())["link"] == "waiting"
+    });
+    link_clock_at(home.path(), 9);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(sorted_status(home.path()), want);
+    for copy in CUT_COPIES {
+        assert!(beating(home.path(), copy), "{copy}'s run ended");
+        assert_eq!(runs_of(home.path(), copy), 1, "{copy} ran again");
+        assert!(
+            !status_row(home.path(), &format!("develop/{copy}")).contains(" stopping "),
+            "{copy} is stopping"
+        );
+    }
+    pacer_ticks(home.path());
+
+    open_gates(home.path(), &CUT_COPIES);
+    drain(daemon);
+}
+
 /// A configuration of an `auto_per_config` `pool` whose every copy stays busy: each copy's run
 /// writes `pool.<copy>` to `started`, then waits for the file `gate-pool.<copy>`.
 const CLOUD_POOL: &str = r#"import "afkd"; import "svc:interval"

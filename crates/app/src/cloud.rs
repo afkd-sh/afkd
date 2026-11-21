@@ -19,14 +19,19 @@
 //! finishing first, and answers with the version it holds now. A start the server asks of a copy
 //! `pool.3` of an `auto_per_config` pool builds that copy here, whether or not the machine holds
 //! the pool's `.0`, and a stop of one removes it once its run has finished: the server grows and
-//! shrinks such a pool over its machines, and the machine never does. An organization not paid
-//! for runs nothing: its machine drains, then removes the plugins it installed for the
-//! configurations.
+//! shrinks such a pool over its machines, and the machine never does. A machine whose link has
+//! been down for 8 minutes places each configuration as though it were not among its live
+//! machines, so its `per_config` copies stop before the server hands them on at 10, each run
+//! finishing first, and a run still in flight is killed at 9; one alone in its configuration
+//! keeps every copy, and the first frame after the link returns places them again. An
+//! organization not paid for runs nothing: its machine drains, then removes the plugins it
+//! installed for the configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use afkd_engine::clock::Clock;
 use afkd_engine::control::{LifecycleOutcome, QUIT_REFUSAL};
@@ -174,6 +179,9 @@ pub(crate) trait Daemon {
     fn start(&self, service: &str);
     /// Stops `service` and its copies gracefully: each run finishes first.
     fn stop(&self, service: &str);
+    /// Force-stops `service`, one stuck finishing a run after a [`stop`](Self::stop): kills the run
+    /// in flight rather than wait for it.
+    fn force(&self, service: &str);
     /// Stops `service` gracefully and arms it again on the config staged for it.
     fn restart(&self, service: &str);
     /// Forgets the stopped `service`, a drained configuration's, so nothing of it is left.
@@ -195,6 +203,35 @@ pub(crate) trait Daemon {
 
 /// What a [`Daemon::control`] hands how each service it addressed ended, from a thread of its own.
 pub(crate) type Settled = Box<dyn FnOnce(Vec<LifecycleOutcome>) + Send>;
+
+/// How long the link stays down before the machine stops the copies the server hands on. The
+/// server hands a machine's copies to another 10 minutes after its link closes, so
+/// this leaves two minutes for each run to finish, and [`KILL_AFTER`] one of them for a run that
+/// does not.
+const CUT_AFTER: Duration = Duration::from_mins(8);
+
+/// How long the link stays down before the machine kills a run still in flight in a copy it
+/// stopped at [`CUT_AFTER`]: a minute before the server's 10 minutes, when it hands the copies on.
+const KILL_AFTER: Duration = Duration::from_mins(9);
+
+/// The clock a machine times its link by.
+struct LinkClock(Arc<dyn Clock + Send + Sync>);
+
+impl fmt::Debug for LinkClock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LinkClock")
+    }
+}
+
+/// What a link that stayed down for [`CUT_AFTER`] cost the machine: the copies its reload stopped,
+/// and whether the ones still finishing a run were forced.
+#[derive(Debug)]
+struct Cut {
+    /// The services the cut reload dropped from the machine's config, each stopped while it ran.
+    copies: BTreeSet<String>,
+    /// Whether the copies among them still stopping at [`KILL_AFTER`] were forced.
+    forced: bool,
+}
 
 /// How long a machine waits for a call's services to settle before it answers how far they got.
 /// The server waits 15 s for the answer (its `LINK_ANSWER`), which leaves room for the link's read
@@ -348,14 +385,33 @@ impl Fault {
     }
 }
 
-/// A joined daemon's cloud side: its membership, the link and where it stands, the feed of what it
-/// tells the server besides its report, the last assignment the server sent, what each
-/// configuration was applied with and the ones whose config runs, the configurations
-/// draining and the services leaving, the pool copies the server asked it for and the ones it
-/// runs, the plugins it tried to install and the install in flight,
-/// the plugin update in flight, why each configuration it was last sent that does not run does
-/// not, whether the organization is paid for, and the plugins installed for the configurations it
-/// could not remove.
+/// What the plugins a frame's configurations import leave of them to read.
+struct Refusals {
+    /// The configurations that load now, or whose kept config is placed anew: each one that is
+    /// not waiting for an install, and each one that is and was moved.
+    reading: Vec<String>,
+    /// Of those, the ones that do not run whatever their files say, one line per plugin each.
+    refused: BTreeMap<String, Vec<String>>,
+    /// Of those, the ones waiting for an install, whose fault stands as it was.
+    installing: BTreeSet<String>,
+}
+
+/// Whether `sent` places a configuration otherwise than `applied` did: its machine, its live
+/// machines or the copies run elsewhere differ. Its files are not compared.
+fn moved(applied: &Configuration, sent: &Configuration) -> bool {
+    applied.machine != sent.machine
+        || applied.machines != sent.machines
+        || applied.elsewhere != sent.elsewhere
+}
+
+/// A joined daemon's cloud side: its membership, the link and where it stands, how long it has
+/// been down and what a link down that long cost, the feed of what it tells the server besides
+/// its report, the last assignment the server sent, what each configuration was applied with and
+/// the ones whose config runs, the configurations draining and the services leaving, the pool
+/// copies the server asked it for and the ones it runs, the plugins it tried to install and the
+/// install in flight, the plugin update in flight, why each configuration it was last sent that
+/// does not run does not, whether the organization is paid for, and the plugins installed for the
+/// configurations it could not remove.
 #[derive(Debug)]
 pub(crate) struct Machine {
     membership: Membership,
@@ -367,6 +423,14 @@ pub(crate) struct Machine {
     reason: Option<String>,
     /// When the link came to `state` (epoch ms).
     since_ms: u64,
+    /// The clock the link's downtime is read from.
+    clock: LinkClock,
+    /// When the link first was lost since it last connected, while it is down.
+    down_since: Option<Instant>,
+    /// What the link down for [`CUT_AFTER`] did, until the first frame after it returns.
+    cut: Option<Cut>,
+    /// The last frame the server sent, as sent: while a cut is in force the machine plans,
+    /// refuses and applies a view of it.
     held: Option<Assignment>,
     /// Each configuration as it was last applied, its files, live machines and copies run
     /// elsewhere, by its name, whether its config runs or not: one sent the same again is not
@@ -432,7 +496,7 @@ impl Machine {
                 &membership,
                 generation,
                 connect,
-                clock,
+                Arc::clone(&clock),
                 Arc::clone(&feed),
                 events,
             )
@@ -452,6 +516,9 @@ impl Machine {
             state,
             reason,
             since_ms: now_ms(),
+            clock: LinkClock(clock),
+            down_since: None,
+            cut: None,
             held: None,
             applied: BTreeMap::new(),
             running: Vec::new(),
@@ -489,7 +556,10 @@ impl Machine {
             live_machines: self
                 .running
                 .iter()
-                .filter_map(|name| Some((name.clone(), self.applied.get(name)?.machines.len())))
+                .filter_map(|name| {
+                    let held = self.held.as_ref()?.configurations.get(name)?;
+                    Some((name.clone(), held.machines.len()))
+                })
                 .collect(),
             assigned: self.held.is_some(),
             reason: self.reason.clone(),
@@ -536,6 +606,86 @@ impl Machine {
         !self.draining.is_empty() || !self.leaving.is_empty()
     }
 
+    /// Whether the link is down with a frame held and its copies not yet forced, so the daemon
+    /// looks again soon whether [`CUT_AFTER`] or [`KILL_AFTER`] has come.
+    pub(crate) fn awaits_cut(&self) -> bool {
+        self.down_since.is_some()
+            && self.held.is_some()
+            && !self.cut.as_ref().is_some_and(|cut| cut.forced)
+    }
+
+    /// Cuts the machine's copies as the link's downtime asks, so none runs beside the machine the
+    /// server hands it to. Down for [`CUT_AFTER`], and nothing cut yet, it takes the held frame
+    /// again as a view that places each configuration without this machine among its live
+    /// machines, which stops its `per_config` copies and the `.0` of its `auto_per_config` pools,
+    /// each run finishing first. Down for [`KILL_AFTER`], it tries that again if the reload was
+    /// refused, then forces each copy it cut that still finishes a run. A configuration of which
+    /// the frame names this machine the only live one is not read again, so it keeps every copy.
+    pub(crate) fn watch_link(&mut self, daemon: &mut dyn Daemon) {
+        let Some(since) = self.down_since else {
+            return;
+        };
+        if self.held.is_none() {
+            return;
+        }
+        let down = self.clock.0.now().saturating_duration_since(since);
+        if down >= CUT_AFTER && self.cut.is_none() {
+            daemon.note(&format!(
+                "cloud: no link to {} for {} minutes; stopping the copies the server hands on",
+                self.membership.server,
+                CUT_AFTER.as_secs() / 60,
+            ));
+            self.cut = Some(Cut {
+                copies: BTreeSet::new(),
+                forced: false,
+            });
+            self.take_cut(daemon);
+        }
+        if down < KILL_AFTER || self.cut.as_ref().is_none_or(|cut| cut.forced) {
+            return;
+        }
+        if self.reload_due {
+            self.take_cut(daemon);
+        }
+        let copies: Vec<String> = self
+            .cut
+            .iter()
+            .flat_map(|cut| &cut.copies)
+            .filter(|copy| self.leaving.contains(*copy))
+            .cloned()
+            .collect();
+        if !copies.is_empty() {
+            daemon.note(&format!(
+                "cloud: no link to {} for {} minutes; killing the runs of {} still in flight",
+                self.membership.server,
+                KILL_AFTER.as_secs() / 60,
+                copies.join(", ")
+            ));
+        }
+        for copy in &copies {
+            daemon.force(copy);
+        }
+        if let Some(cut) = &mut self.cut {
+            cut.forced = true;
+        }
+    }
+
+    /// Takes the held frame again under the cut, and records the services the reload dropped from
+    /// the config as the copies the cut stopped.
+    fn take_cut(&mut self, daemon: &mut dyn Daemon) {
+        let before = self.applied_services.clone();
+        if let Some(held) = self.held.clone() {
+            self.take(held, &|_| false, daemon);
+        }
+        let dropped: Vec<String> = before
+            .into_iter()
+            .filter(|service| !self.applied_services.contains(service))
+            .collect();
+        if let Some(cut) = &mut self.cut {
+            cut.copies.extend(dropped);
+        }
+    }
+
     /// Takes what the link of `generation` heard. An event of a link already replaced is
     /// dropped: it may still arrive from a thread left to finish an open.
     pub(crate) fn on_event(&mut self, generation: u64, event: LinkEvent, daemon: &mut dyn Daemon) {
@@ -546,10 +696,12 @@ impl Machine {
         match event {
             LinkEvent::Connected => {
                 daemon.note(&format!("cloud: linked to {server}"));
+                self.down_since = None;
                 self.link_to(LinkState::Connected, None);
             }
             LinkEvent::Lost(why) => {
                 daemon.note(&format!("cloud: no link to {server} ({why}); trying again"));
+                self.down_since.get_or_insert(self.clock.0.now());
                 self.link_to(LinkState::Waiting, Some(why));
             }
             LinkEvent::Refused => {
@@ -564,7 +716,12 @@ impl Machine {
                 };
                 self.take(frame, &|_| false, daemon);
             }
-            LinkEvent::Assignment(frame) => self.take(frame, &|_| false, daemon),
+            LinkEvent::Assignment(frame) => {
+                // The link is back: this frame is planned against the view the cut applied, and
+                // places the copies again.
+                self.cut = None;
+                self.take(frame, &|_| false, daemon);
+            }
             LinkEvent::Service(call) => self.obey(call, daemon),
             LinkEvent::QueueCapacity(call) => self.obey_capacity(call, daemon),
             LinkEvent::PluginUpdate(call) => self.obey_update(call, daemon),
@@ -1168,6 +1325,9 @@ impl Machine {
             .and_then(|install| install.waiting.as_ref())
             .map(|waiting| waiting.importing.clone())
             .unwrap_or_default();
+        // The frame is held as sent; a cut plans, refuses and applies a view of it.
+        self.held = Some(frame.clone());
+        let frame = self.cut_view(frame);
         let plan = plan(
             &self.applied,
             &self.draining,
@@ -1176,7 +1336,6 @@ impl Machine {
             &frame,
             |name| force(name) || waits.iter().any(|waiting| waiting == name),
         );
-        self.held = Some(frame.clone());
         // A configuration that left stops its live services and is forgotten once they settled;
         // the others do not wait for it, since its services are named under it alone.
         let left = !plan.drain.is_empty() || !plan.drop.is_empty();
@@ -1190,14 +1349,35 @@ impl Machine {
         for name in &plan.drop {
             self.applied.remove(name);
         }
-        let (reading, refused) = self.plugin_refusals(&frame, &plan.reload, daemon);
-        if left || self.reload_due || reading.iter().any(|name| !refused.contains_key(name)) {
-            self.apply(&frame, &reading, &refused, daemon);
+        let Refusals {
+            reading,
+            refused,
+            installing,
+        } = self.plugin_refusals(&frame, &plan.reload, daemon);
+        // A configuration refused for a plugin keeps a config that is placed by each frame, so
+        // one whose placement moved is read again, though no config of its own is loaded.
+        let placed_anew = reading
+            .iter()
+            .filter(|name| refused.contains_key(*name))
+            .any(|name| {
+                self.applied
+                    .get(name)
+                    .zip(frame.configurations.get(name))
+                    .is_some_and(|(applied, sent)| moved(applied, sent))
+            });
+        if left
+            || self.reload_due
+            || placed_anew
+            || reading.iter().any(|name| !refused.contains_key(name))
+        {
+            self.apply(&frame, &reading, &refused, &installing, daemon);
         } else if !reading.is_empty() {
             // Each configuration read is refused for a plugin: nothing reloads, each keeps what
-            // it runs, and the same files sent again are not read again.
+            // it runs, and the same files sent again are not read again. One waiting for an
+            // install keeps the word it had.
             let faults = refused
                 .iter()
+                .filter(|(name, _)| !installing.contains(*name))
                 .map(|(name, lines)| {
                     let fault = Fault::of_plugins(name, lines, self.running.contains(name));
                     (name.clone(), fault)
@@ -1208,7 +1388,11 @@ impl Machine {
                     self.applied.insert(name.clone(), configuration.clone());
                 }
             }
-            self.fail(&reading, faults, daemon);
+            let read: Vec<String> = reading
+                .into_iter()
+                .filter(|name| !installing.contains(name))
+                .collect();
+            self.fail(&read, faults, daemon);
         }
         // The plugins installed for the configurations go once nothing of them runs; a drain or a
         // stop removes them as it settles, so none goes from under a run in flight.
@@ -1216,6 +1400,24 @@ impl Machine {
             self.drop_placed(daemon);
         }
         self.report_plugins(daemon);
+    }
+
+    /// `frame` as this machine plans it: as sent, unless the link's cut is in force, when each
+    /// configuration whose live machines are not this machine alone is placed as though this
+    /// machine were not one of them, so it wins none of its `per_config` copies. A configuration
+    /// that names this machine its only live machine is left as sent, since no other machine takes
+    /// its copies over.
+    fn cut_view(&self, mut frame: Assignment) -> Assignment {
+        if self.cut.is_some() {
+            for configuration in frame.configurations.values_mut() {
+                let alone = configuration.machines.len() == 1
+                    && configuration.machines.contains(&configuration.machine);
+                if !alone {
+                    configuration.machines.remove(&configuration.machine);
+                }
+            }
+        }
+        frame
     }
 
     /// Records whether the organization is paid for, as `unpaid` says, and says so when that
@@ -1281,12 +1483,14 @@ impl Machine {
     /// removed, each to go once it settled. Nothing of a configuration not read is armed,
     /// restarted or stopped, unless the merge no longer builds it: it is dropped, its services
     /// stopped. One the reload refuses keeps what it runs and says why, and the others run as
-    /// sent.
+    /// sent. A configuration of `reading` that is `installing` is refused for a plugin being
+    /// installed, and keeps the word on it that stood.
     fn apply(
         &mut self,
         frame: &Assignment,
         reading: &[String],
         refused: &BTreeMap<String, Vec<String>>,
+        installing: &BTreeSet<String>,
         daemon: &mut dyn Daemon,
     ) {
         let configurations: BTreeMap<String, Configuration> = reading
@@ -1310,13 +1514,19 @@ impl Machine {
                 asked: &self.asked,
             }
         };
+        // The word on a configuration waiting for an install is not this reload's to change.
+        let read: Vec<String> = reading
+            .iter()
+            .filter(|name| !installing.contains(*name))
+            .cloned()
+            .collect();
         let applied = match daemon.reload(source) {
             Ok(applied) => applied,
             Err(why) => {
                 // Nothing of the frame applied: each configuration read keeps what it runs, and
                 // is read again with the next frame.
                 self.reload_due = true;
-                let faults = reading
+                let faults = read
                     .iter()
                     .map(|name| {
                         let kept = self.running.contains(name);
@@ -1325,7 +1535,7 @@ impl Machine {
                         (name.clone(), fault)
                     })
                     .collect();
-                self.fail(reading, faults, daemon);
+                self.fail(&read, faults, daemon);
                 return;
             }
         };
@@ -1365,6 +1575,7 @@ impl Machine {
         let faults = applied
             .faults
             .into_iter()
+            .filter(|(name, _)| !installing.contains(name))
             .map(|(name, fault)| {
                 let fault = match refused.get(&name) {
                     Some(lines) => Fault::of_plugins(&name, lines, fault.kept),
@@ -1379,7 +1590,7 @@ impl Machine {
                 (name, fault)
             })
             .collect();
-        self.fail(reading, faults, daemon);
+        self.fail(&read, faults, daemon);
         // The reload starts each service it adds that `autostart`s. A configuration new to the
         // machine is started here too, for one a rejoined link finds already in the config of
         // record, its services stopped by `leave` and not added by the reload; a `start` of one
@@ -1478,13 +1689,15 @@ impl Machine {
     /// that import a plugin that is not installed, once each plugin missing was tried, each with
     /// the line that says why. One importing a plugin not tried yet waits for its install, and
     /// keeps what it runs meanwhile: the plugins not tried go in one install, or wait for the
-    /// install in flight, said whenever what waits changes.
+    /// install in flight, said whenever what waits changes. One waiting whose applied placement
+    /// differs from the frame's is read as refused for the plugins being installed all the same,
+    /// so its kept config is placed as the frame says, while its install goes on.
     fn plugin_refusals(
         &mut self,
         frame: &Assignment,
         names: &[String],
         daemon: &dyn Daemon,
-    ) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
+    ) -> Refusals {
         let missing: BTreeMap<&String, Vec<String>> = names
             .iter()
             .filter_map(|name| Some((name, frame.configurations.get(name)?)))
@@ -1504,6 +1717,16 @@ impl Machine {
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
+            .collect();
+        let installing: BTreeSet<String> = importing
+            .iter()
+            .filter(|name| {
+                self.applied
+                    .get(*name)
+                    .zip(frame.configurations.get(*name))
+                    .is_some_and(|(applied, sent)| moved(applied, sent))
+            })
+            .cloned()
             .collect();
         let waiting = (!importing.is_empty()).then(|| Waiting {
             importing: importing.clone(),
@@ -1547,11 +1770,14 @@ impl Machine {
         }
         let refused = missing
             .into_iter()
-            .filter(|(name, _)| !importing.contains(name))
+            .filter(|(name, _)| installing.contains(*name) || !importing.contains(name))
             .map(|(name, plugins)| {
                 let why: Vec<String> = plugins
                     .iter()
                     .map(|plugin| match self.attempted.get(plugin) {
+                        _ if installing.contains(name) => {
+                            format!("plugin `{plugin}` is being installed")
+                        }
                         Some(Some(problem)) => {
                             format!("plugin `{plugin}` could not be installed: {problem}")
                         }
@@ -1563,10 +1789,14 @@ impl Machine {
             .collect();
         let reading = names
             .iter()
-            .filter(|name| !importing.contains(name))
+            .filter(|name| installing.contains(*name) || !importing.contains(name))
             .cloned()
             .collect();
-        (reading, refused)
+        Refusals {
+            reading,
+            refused,
+            installing,
+        }
     }
 
     /// Records that the configurations in `faults` do not run, each for its fault, and says so;
@@ -1679,6 +1909,8 @@ mod tests {
     use std::fmt::Write as _;
     use std::sync::Mutex;
 
+    use afkd_engine::clock::WaitOutcome;
+    use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::FakeClock;
 
     use super::transport::{OpenFault, Session};
@@ -1938,42 +2170,46 @@ mod tests {
                         .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect();
+                    // A machine among others, or beside copies run elsewhere, names them; one
+                    // alone does not.
+                    let placement = |configuration: &Configuration| {
+                        let mut line = String::new();
+                        let alone = configuration.elsewhere.is_empty()
+                            && configuration.machines.len() == 1
+                            && configuration.machines.contains(&configuration.machine);
+                        if !alone {
+                            let machines: Vec<&str> =
+                                configuration.machines.iter().map(String::as_str).collect();
+                            let _ = write!(
+                                line,
+                                " ({} of {}",
+                                configuration.machine,
+                                machines.join(", ")
+                            );
+                            if !configuration.elsewhere.is_empty() {
+                                let elsewhere: Vec<&str> =
+                                    configuration.elsewhere.iter().map(String::as_str).collect();
+                                let _ = write!(line, "; elsewhere {}", elsewhere.join(", "));
+                            }
+                            line.push(')');
+                        }
+                        line
+                    };
                     let call = runs
                         .iter()
                         .map(|name| match (configurations.get(name), refused.get(name)) {
-                            (_, Some(why)) => {
-                                format!("refuse configuration {name}: {}", why.join("; "))
+                            (configuration, Some(why)) => {
+                                let mut line =
+                                    format!("refuse configuration {name}: {}", why.join("; "));
+                                line.push_str(&configuration.map(placement).unwrap_or_default());
+                                line
                             }
                             (Some(configuration), None) => {
                                 let mut line = format!(
                                     "reload configuration {name} {:?}",
                                     configuration.files.get("daemon.afk")
                                 );
-                                // A machine among others, or beside copies run elsewhere,
-                                // names them; one alone does not.
-                                let alone = configuration.elsewhere.is_empty()
-                                    && configuration.machines.len() == 1
-                                    && configuration.machines.contains(&configuration.machine);
-                                if !alone {
-                                    let machines: Vec<&str> =
-                                        configuration.machines.iter().map(String::as_str).collect();
-                                    let _ = write!(
-                                        line,
-                                        " ({} of {}",
-                                        configuration.machine,
-                                        machines.join(", ")
-                                    );
-                                    if !configuration.elsewhere.is_empty() {
-                                        let elsewhere: Vec<&str> = configuration
-                                            .elsewhere
-                                            .iter()
-                                            .map(String::as_str)
-                                            .collect();
-                                        let _ =
-                                            write!(line, "; elsewhere {}", elsewhere.join(", "));
-                                    }
-                                    line.push(')');
-                                }
+                                line.push_str(&placement(configuration));
                                 // The pool copies the server asked for are named.
                                 if let Some(asks) = asked.get(name).filter(|asks| !asks.is_empty())
                                 {
@@ -2088,6 +2324,10 @@ mod tests {
             self.calls.lock().unwrap().push(format!("stop {service}"));
         }
 
+        fn force(&self, service: &str) {
+            self.calls.lock().unwrap().push(format!("force {service}"));
+        }
+
         fn restart(&self, service: &str) {
             self.calls
                 .lock()
@@ -2131,6 +2371,11 @@ mod tests {
     }
 
     fn machine() -> Machine {
+        machine_on(Arc::new(FakeClock::new([])))
+    }
+
+    /// A machine whose link is timed by `clock`.
+    fn machine_on(clock: Arc<dyn Clock + Send + Sync>) -> Machine {
         Machine::start(
             Membership {
                 server: "https://app.afkd.sh".to_owned(),
@@ -2140,10 +2385,40 @@ mod tests {
             },
             3,
             None,
-            Arc::new(FakeClock::new([])),
+            clock,
             Arc::new(Feed::new()),
             |_, _| {},
         )
+    }
+
+    /// A clock a test moves by hand: its `now` advances, which [`FakeClock`]'s never does.
+    struct HandClock {
+        start: Instant,
+        elapsed: Mutex<Duration>,
+    }
+
+    impl HandClock {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                start: Instant::now(),
+                elapsed: Mutex::new(Duration::ZERO),
+            })
+        }
+
+        /// Moves the clock to `minutes` past its start.
+        fn at(&self, minutes: u64) {
+            *self.elapsed.lock().unwrap() = Duration::from_mins(minutes);
+        }
+    }
+
+    impl Clock for HandClock {
+        fn now(&self) -> Instant {
+            self.start + *self.elapsed.lock().unwrap()
+        }
+
+        fn wait(&self, _: Duration, _: &StopToken) -> WaitOutcome {
+            WaitOutcome::Elapsed
+        }
     }
 
     #[test]
@@ -3173,7 +3448,8 @@ mod tests {
         );
 
         // A configuration whose plugin failed to install is not fetched again for a frame that
-        // places its copies anew, its files the same.
+        // places its copies anew, its files the same, but its kept config is placed as the frame
+        // says, and the word on it stands.
         let (mut machine, mut daemon) = failed_install();
         let fault = machine.status().fault;
         let placed = placing(
@@ -3183,8 +3459,25 @@ mod tests {
             &["nova", "orbit"],
             &["ticker"],
         );
+        // The reload keeps the last good config, as the daemon's does, and says so.
+        if let Some(applies) = &mut daemon.applies {
+            applies.faults.insert(
+                "媒体 builds".to_owned(),
+                ConfigurationFault {
+                    why: String::new(),
+                    lines: Vec::new(),
+                    kept: true,
+                },
+            );
+        }
         machine.on_event(3, LinkEvent::Assignment(placed), &mut daemon);
-        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(
+            daemon.calls(),
+            [format!(
+                "refuse configuration 媒体 builds: plugin `@acme/jobs` could not be installed: \
+                 {UNLISTED} (orbit of nova, orbit; elsewhere ticker)"
+            )]
+        );
         assert_eq!(machine.status().fault, fault);
     }
 
@@ -5000,6 +5293,354 @@ mod tests {
         assert_eq!(
             answers(&machine),
             [answered(8, "refused", "this machine is not in develop")]
+        );
+    }
+
+    /// `develop` of `files` as the server sends it to `orbit-日本` among `machines`.
+    fn develop_among(files: &str, machines: &[&str]) -> Assignment {
+        placing(
+            frame(&[("develop", files)]),
+            "develop",
+            "orbit-日本",
+            machines,
+            &[],
+        )
+    }
+
+    /// The `develop` reload line for `files` placed `(orbit-日本 of among)`.
+    fn develop_reload(files: &str, among: &str) -> String {
+        format!("reload configuration develop Some({files:?}) (orbit-日本 of {among})")
+    }
+
+    /// A recorder whose reloads apply the three copies `orbit-日本` runs of `develop` among
+    /// [nova, orbit-日本]: two `builder` copies and `pacer`.
+    fn copies_here() -> Recorder {
+        let copies = names(&["develop/builder.0", "develop/builder.1", "develop/pacer"]);
+        Recorder {
+            applies: Some(Applied {
+                services: copies.clone(),
+                autostart: copies.clone(),
+                added: copies,
+                ..Applied::default()
+            }),
+            ..Recorder::default()
+        }
+    }
+
+    /// What a reload that places `develop` without this machine applies: `pacer` stays and the
+    /// `builder` copies are orphaned.
+    fn copies_cut() -> Applied {
+        Applied {
+            services: names(&["develop/pacer"]),
+            autostart: names(&["develop/pacer"]),
+            orphaned: names(&["develop/builder.0", "develop/builder.1"]),
+            ..Applied::default()
+        }
+    }
+
+    /// A machine linked and running `develop` among [nova, orbit-日本] on the clock `clock`,
+    /// its copies live, then cut off from the server.
+    fn cut_off(clock: &Arc<HandClock>, daemon: &mut Recorder) -> Machine {
+        let mut machine = machine_on(Arc::clone(clock) as Arc<dyn Clock + Send + Sync>);
+        machine.on_event(3, LinkEvent::Connected, daemon);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("// 監視\n", &["nova", "orbit-日本"])),
+            daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [
+                develop_reload("// 監視\n", "nova, orbit-日本"),
+                "start develop/builder.0".to_owned(),
+                "start develop/builder.1".to_owned(),
+                "start develop/pacer".to_owned()
+            ]
+        );
+        daemon.live = live(&["develop/builder.0", "develop/builder.1", "develop/pacer"]);
+        machine.on_event(3, LinkEvent::Lost("gone".to_owned()), daemon);
+        machine
+    }
+
+    #[test]
+    fn a_machine_cut_off_stops_its_copies_at_8_minutes_forces_them_at_9_and_places_them_when_back()
+    {
+        let clock = HandClock::new();
+        let mut daemon = copies_here();
+        let mut machine = cut_off(&clock, &mut daemon);
+        assert!(machine.awaits_cut());
+
+        // Seven minutes down reload nothing.
+        clock.at(7);
+        machine.watch_link(&mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+
+        // Eight place `develop` without this machine: its `builder` copies stop, `pacer` runs on.
+        clock.at(8);
+        daemon.applies = Some(copies_cut());
+        machine.watch_link(&mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                develop_reload("// 監視\n", "nova"),
+                "stop develop/builder.0".to_owned(),
+                "stop develop/builder.1".to_owned()
+            ]
+        );
+        assert_eq!(
+            machine.status().live_machines,
+            BTreeMap::from([("develop".to_owned(), 2)]),
+            "the server's word, not the cut's view"
+        );
+        machine.watch_link(&mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new(), "cut once");
+
+        // Nine force the copy still finishing a run, and none that finished.
+        clock.at(9);
+        daemon.live = live(&["develop/builder.1", "develop/pacer"]);
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), ["forget develop/builder.0"]);
+        machine.watch_link(&mut daemon);
+        assert_eq!(daemon.calls(), ["force develop/builder.1"]);
+        assert!(!machine.awaits_cut());
+        clock.at(10);
+        machine.watch_link(&mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+
+        // The link is back, and the same frame places the copies again.
+        daemon.live = live(&["develop/pacer"]);
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), ["forget develop/builder.1"]);
+        machine.on_event(3, LinkEvent::Connected, &mut daemon);
+        assert!(!machine.awaits_cut());
+        daemon.applies = copies_here().applies;
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("// 監視\n", &["nova", "orbit-日本"])),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [develop_reload("// 監視\n", "nova, orbit-日本")]
+        );
+    }
+
+    #[test]
+    fn a_machine_alone_in_its_configuration_keeps_every_copy_through_a_cut_link() {
+        let clock = HandClock::new();
+        let mut daemon = copies_here();
+        let mut machine = machine_on(Arc::clone(&clock) as Arc<dyn Clock + Send + Sync>);
+        machine.on_event(3, LinkEvent::Connected, &mut daemon);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("// 監視\n", &["orbit-日本"])),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.live = live(&["develop/builder.0", "develop/builder.1", "develop/pacer"]);
+        machine.on_event(3, LinkEvent::Lost("gone".to_owned()), &mut daemon);
+        for minutes in [7, 8, 9, 10] {
+            clock.at(minutes);
+            machine.watch_link(&mut daemon);
+            assert_eq!(daemon.calls(), Vec::<String>::new(), "{minutes} minutes");
+        }
+    }
+
+    #[test]
+    fn a_cut_reload_that_is_refused_is_tried_again_at_9_minutes_before_the_force() {
+        let clock = HandClock::new();
+        let mut daemon = copies_here();
+        let mut machine = cut_off(&clock, &mut daemon);
+
+        clock.at(8);
+        daemon.applies = None;
+        daemon.refusal = "the merge does not build".to_owned();
+        machine.watch_link(&mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [develop_reload("// 監視\n", "nova")],
+            "refused: nothing stops"
+        );
+
+        clock.at(9);
+        daemon.applies = Some(copies_cut());
+        machine.watch_link(&mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                develop_reload("// 監視\n", "nova"),
+                "stop develop/builder.0".to_owned(),
+                "stop develop/builder.1".to_owned(),
+                "force develop/builder.0".to_owned(),
+                "force develop/builder.1".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plugin_refused_configuration_is_placed_without_this_machine_while_cut_and_with_it_after() {
+        let clock = HandClock::new();
+        let mut daemon = importing();
+        let mut machine = machine_on(Arc::clone(&clock) as Arc<dyn Clock + Send + Sync>);
+        let among = &["nova", "orbit-日本"];
+        machine.on_event(3, LinkEvent::Connected, &mut daemon);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", among)),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["install 3.1 @acme/jobs"]);
+        machine.on_installed(3, 1, failed("@acme/jobs", UNLISTED), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        machine.on_event(3, LinkEvent::Lost("gone".to_owned()), &mut daemon);
+
+        let refuse = |among: &str| {
+            format!(
+                "refuse configuration develop: plugin `@acme/jobs` could not be installed: \
+                 {UNLISTED} (orbit-日本 of {among})"
+            )
+        };
+        clock.at(8);
+        machine.watch_link(&mut daemon);
+        assert_eq!(daemon.calls(), [refuse("nova")]);
+
+        machine.on_event(3, LinkEvent::Connected, &mut daemon);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", among)),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), [refuse("nova, orbit-日本")]);
+        // Placed as the frame says, it is not read again for the same frame.
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", among)),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_configuration_waiting_for_an_install_is_refused_as_installing_and_placed_as_each_frame_says(
+    ) {
+        let clock = HandClock::new();
+        let mut daemon = importing();
+        let mut machine = machine_on(Arc::clone(&clock) as Arc<dyn Clock + Send + Sync>);
+        let among = &["nova", "orbit-日本"];
+        machine.on_event(3, LinkEvent::Connected, &mut daemon);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("a", among)),
+            &mut daemon,
+        );
+        daemon.calls();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", among)),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["install 3.1 @acme/jobs"]);
+        machine.on_event(3, LinkEvent::Lost("gone".to_owned()), &mut daemon);
+        let wanted = Some(("develop".to_owned(), names(&["@acme/jobs"])));
+
+        // Cut, it is refused as being installed, placed without this machine, no fault of it.
+        let refuse = |among: &str| {
+            format!(
+                "refuse configuration develop: plugin `@acme/jobs` is being installed \
+                 (orbit-日本 of {among})"
+            )
+        };
+        clock.at(8);
+        machine.watch_link(&mut daemon);
+        assert_eq!(daemon.calls(), [refuse("nova")]);
+        assert_eq!(
+            (machine.fault_line(), installing(&machine)),
+            (None, wanted.clone())
+        );
+
+        // Back, the same frame places it with this machine again, its install going on.
+        machine.on_event(3, LinkEvent::Connected, &mut daemon);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", among)),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), [refuse("nova, orbit-日本")]);
+        assert_eq!((machine.fault_line(), installing(&machine)), (None, wanted));
+
+        // A failed install records the plugin's fault and keeps that placement: nothing reloads.
+        machine.on_installed(3, 1, failed("@acme/jobs", UNLISTED), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        let fault = format!(
+            "develop's last save does not run, so it keeps running the one before: plugin \
+             `@acme/jobs` could not be installed: {UNLISTED}"
+        );
+        assert_eq!(machine.fault_line().as_deref(), Some(fault.as_str()));
+
+        // A placed install reloads its files with this machine.
+        machine.reapply(&mut daemon);
+        assert_eq!(daemon.calls(), ["install 3.2 @acme/jobs"]);
+        daemon.installed.insert("@acme/jobs".to_owned());
+        machine.on_installed(3, 2, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(daemon.calls(), [develop_reload("jobs", "nova, orbit-日本")]);
+    }
+
+    #[test]
+    fn a_configuration_waiting_for_an_install_whose_frame_moves_it_is_reloaded_as_refused() {
+        let mut daemon = importing();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("a", &["orbit-日本"])),
+            &mut daemon,
+        );
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", &["orbit-日本"])),
+            &mut daemon,
+        );
+        daemon.calls();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", &["nova", "orbit-日本"])),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [
+                "refuse configuration develop: plugin `@acme/jobs` is being installed \
+                 (orbit-日本 of nova, orbit-日本)"
+            ]
+        );
+        assert_eq!(machine.fault_line(), None);
+        assert_eq!(
+            installing(&machine),
+            Some(("develop".to_owned(), names(&["@acme/jobs"])))
+        );
+    }
+
+    #[test]
+    fn a_plugin_refused_configuration_whose_frame_moves_it_is_reloaded_with_its_new_placement() {
+        let mut daemon = importing();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", &["orbit-日本"])),
+            &mut daemon,
+        );
+        machine.on_installed(3, 1, failed("@acme/jobs", UNLISTED), &mut daemon);
+        daemon.calls();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(develop_among("jobs", &["nova", "orbit-日本"])),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [format!(
+                "refuse configuration develop: plugin `@acme/jobs` could not be installed: \
+                 {UNLISTED} (orbit-日本 of nova, orbit-日本)"
+            )]
         );
     }
 }
