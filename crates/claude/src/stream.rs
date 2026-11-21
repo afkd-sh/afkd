@@ -4,7 +4,7 @@
 //! line for [`crate::worker::classify`]; [`StreamState`], the one stateful part, also
 //! pairs each `tool_use` with its `tool_result` into trace events. All sink-free.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -193,7 +193,13 @@ pub(crate) struct StreamState {
     node_of: HashMap<String, u64>,
     /// `tool_use.id` → pending close facts; a call with no result leaves its node open.
     open: HashMap<String, Pending>,
+    /// The ids of the `StructuredOutput` calls seen and not yet answered: no node was opened
+    /// for them, so their results close none.
+    silent: HashSet<String>,
 }
+
+/// The tool the CLI's structured reply is made through: not a step of the agent's work.
+const STRUCTURED_OUTPUT: &str = "StructuredOutput";
 
 /// The facts a `tool_use` carries until its `tool_result` closes it: the node to close,
 /// when it opened (for the elapsed span), and how to size its output.
@@ -222,6 +228,7 @@ impl StreamState {
             ids,
             node_of: HashMap::new(),
             open: HashMap::new(),
+            silent: HashSet::new(),
         }
     }
 
@@ -236,7 +243,9 @@ impl StreamState {
     }
 
     /// Walks a frame's blocks, opening a node per `tool_use`, parented on its `Task` or the
-    /// agent, and closing the matching one per `tool_result`; an unknown id is ignored.
+    /// agent, and closing the matching one per `tool_result`; an unknown id is ignored. Each
+    /// text block is what the agent said, under the same parent; the `StructuredOutput` call
+    /// and its result are neither.
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
         let (Frame::Assistant {
             message,
@@ -249,16 +258,31 @@ impl StreamState {
         else {
             return Vec::new();
         };
+        let agent_speaks = matches!(frame, Frame::Assistant { .. });
         let mut events = Vec::new();
         for block in &message.content {
+            // The `Task` node this frame descends from, else the agent's own node.
+            let parent = parent_tool_use_id
+                .as_deref()
+                .and_then(|pid| self.node_of.get(pid).copied())
+                .or(self.parent);
             match block {
+                // What the agent says is the node's, as a tool call is; the text of a `user`
+                // frame is what it was told, not what it said.
+                Block::Text { text } if agent_speaks && !text.trim().is_empty() => {
+                    events.push(TraceEvent::Said {
+                        parent,
+                        text: text.clone(),
+                    });
+                }
+                // The call a structured reply is made through is no step: it opens no node,
+                // and its result has none to close.
+                Block::ToolUse { id, name, .. } if name == STRUCTURED_OUTPUT => {
+                    self.silent.insert(id.clone());
+                }
+                Block::ToolResult { tool_use_id, .. } if self.silent.remove(tool_use_id) => {}
                 Block::ToolUse { id, name, input } => {
                     let node_id = self.ids.fetch_add(1, Ordering::Relaxed);
-                    // The `Task` node this frame descends from, else the agent's own node.
-                    let parent = parent_tool_use_id
-                        .as_deref()
-                        .and_then(|pid| self.node_of.get(pid).copied())
-                        .or(self.parent);
                     self.node_of.insert(id.clone(), node_id);
                     self.open.insert(
                         id.clone(),
@@ -732,6 +756,83 @@ mod tests {
         for (line, now, expected) in script {
             assert_eq!(state.feed(&line, now).1, expected, "{line}");
         }
+    }
+
+    /// An assistant frame of the sub-agent behind the `Task` call `task`, or the top-level
+    /// agent's when `task` is `None`, carrying one text block.
+    fn text_line(task: Option<&str>, text: &str) -> String {
+        let parent = task.map_or(String::new(), |id| {
+            format!(r#""parent_tool_use_id":"{id}","#)
+        });
+        let text = serde_json::to_string(text).expect("text encodes");
+        format!(
+            r#"{{"type":"assistant",{parent}"message":{{"content":[{{"type":"text","text":{text}}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn each_text_block_is_said_under_the_agent_or_the_task_it_came_from() {
+        let mut state = StreamState::new(Some(42), ids());
+        let said = |parent, text: &str| TraceEvent::Said {
+            parent,
+            text: text.into(),
+        };
+        // The agent's own text, wide and multi-line, whole.
+        let first = "Reviewing — 確認します ✓\nsecond \"line\"";
+        assert_eq!(
+            state.feed(&text_line(None, first), at(0, 0)).1,
+            [said(Some(42), first)]
+        );
+        // A `Task` sub-agent's text goes under the Task's node, as its tool calls do.
+        let task = tool_use_line("task1", "Task", r#"{"description":"sub"}"#);
+        assert_eq!(state.feed(&task, at(0, 0)).1.len(), 1);
+        assert_eq!(
+            state
+                .feed(&text_line(Some("task1"), "from the sub-agent"), at(0, 0))
+                .1,
+            [said(Some(1), "from the sub-agent")]
+        );
+        // A parent no call opened falls back to the agent's node, as a tool call's does.
+        assert_eq!(
+            state
+                .feed(&text_line(Some("unknown"), "orphan"), at(0, 0))
+                .1,
+            [said(Some(42), "orphan")]
+        );
+        // Blank text says nothing, and the rendered lines are what they were.
+        let (rendered, events) = state.feed(&text_line(None, "  \n"), at(0, 0));
+        assert_eq!((rendered.len(), events), (1, vec![]));
+        let (rendered, events) = state.feed(&text_line(None, "hi"), at(0, 0));
+        assert_eq!(
+            (rendered, events),
+            (vec!["hi".to_owned()], vec![said(Some(42), "hi")])
+        );
+        // What a `user` frame carries is what the agent was told, not what it said.
+        let told = r#"{"type":"user","message":{"content":[{"type":"text","text":"keep going"}]}}"#;
+        assert_eq!(state.feed(told, at(0, 0)).1, []);
+    }
+
+    #[test]
+    fn a_structured_output_call_and_its_result_open_and_close_no_node() {
+        let mut state = StreamState::new(Some(42), ids());
+        let call = tool_use_line("so1", "StructuredOutput", r#"{"verdict":"pass — 合格"}"#);
+        let (rendered, events) = state.feed(&call, at(0, 0));
+        assert_eq!(events, []);
+        assert_eq!(rendered.len(), 1, "the log line still reads as a tool call");
+        assert_eq!(
+            state
+                .feed(&tool_result_line("so1", false, "ok"), at(1, 0))
+                .1,
+            []
+        );
+        // A node opened for another call beside it takes the next id: none was spent on it.
+        let (_, events) = state.feed(&tool_use_line("b", "Bash", r#"{"command":"b"}"#), at(2, 0));
+        assert!(
+            matches!(&events[..], [TraceEvent::Opened { node, .. }] if node.id == 1),
+            "{events:?}"
+        );
+        // Answered once: the remembered id is spent.
+        assert!(state.silent.is_empty());
     }
 
     #[test]

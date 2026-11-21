@@ -549,7 +549,10 @@ impl Feed {
     /// folds it into the steps open in that run, under the one lock, so a link's catch-up and the
     /// queue part at the same event.
     fn trace(&self, (configuration, instance): (String, String), event: EngineTraceEvent) {
-        let event = trace_event_to_wire(event);
+        // An agent's text and a step's failure are in `trace.jsonl` alone.
+        let Some(event) = trace_event_to_wire(event) else {
+            return;
+        };
         let mut state = self.state();
         fold_open(
             state

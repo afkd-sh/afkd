@@ -345,6 +345,7 @@ fn lower_proc(proc: &ir::Proc) -> Workflow {
 fn lower_main(proc: &ir::Proc) -> Arc<ir::Code> {
     let code = &proc.code;
     Arc::new(ir::Code {
+        name: "main".to_owned(),
         slot_params: code
             .params
             .iter()

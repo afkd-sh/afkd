@@ -252,7 +252,7 @@ fn push_json_string(out: &mut String, s: &str) {
 ///
 /// The file opens lazily on the first event, so a run that opens no node leaves no
 /// file; a failed open drops the run's events and never faults it. Beside its node events
-/// the file carries `{"ev":"began"}` and `{"ev":"ended",…}` records, which settle the
+/// the file carries `{"ev":"began","root":…}` and `{"ev":"ended",…}` records, which settle the
 /// run's verdict for `afkd runs`: an unsandboxed body opens one root per top-level step,
 /// so "every root closed" cannot tell a run between steps from an ended one. Every line is
 /// flushed, so a killed run keeps what it emitted.
@@ -275,9 +275,12 @@ type TraceOpen = Box<dyn FnOnce() -> Option<Box<dyn Write + Send>> + Send>;
 enum TraceDest {
     /// Between runs (and after a failed open): every event drops.
     Idle,
-    /// Armed by `install`, not yet opened. `began` is set once the run has begun, so the
-    /// open writes the `began` record ahead of the first event.
-    Pending { open: TraceOpen, began: bool },
+    /// Armed by `install`, not yet opened. `began` holds the run's root line once the run
+    /// has begun, so the open writes the `began` record ahead of the first event.
+    Pending {
+        open: TraceOpen,
+        began: Option<String>,
+    },
     /// This run's open writer, receiving one JSON line per event.
     Open(Box<dyn Write + Send>),
 }
@@ -293,16 +296,17 @@ impl JsonlTraceSink {
 
     /// Arms this run's file target: `open` is called once, on the first emitted event.
     pub fn install(&self, open: TraceOpen) {
-        *lock(&self.current) = TraceDest::Pending { open, began: false };
+        *lock(&self.current) = TraceDest::Pending { open, began: None };
     }
 
-    /// Records that this run's body has begun; on an unopened file it waits for the lazy
-    /// open. An idle sink drops it.
-    pub fn run_began(&self) {
+    /// Records that this run's body has begun, with `root`, the line its tree's root reads
+    /// as (`main`, `on_run(fix-the-build)`); on an unopened file it waits for the lazy open. An
+    /// idle sink drops it.
+    pub fn run_began(&self, root: &str) {
         let mut dest = lock(&self.current);
         match &mut *dest {
-            TraceDest::Pending { began, .. } => *began = true,
-            TraceDest::Open(writer) => write_jsonl_line(writer, RUN_BEGAN.to_owned()),
+            TraceDest::Pending { began, .. } => *began = Some(root.to_owned()),
+            TraceDest::Open(writer) => write_jsonl_line(writer, render_run_began(root)),
             TraceDest::Idle => {}
         }
     }
@@ -340,8 +344,8 @@ impl TraceSink for JsonlTraceSink {
             let Some(mut writer) = open() else {
                 return;
             };
-            if began {
-                write_jsonl_line(&mut writer, RUN_BEGAN.to_owned());
+            if let Some(root) = began {
+                write_jsonl_line(&mut writer, render_run_began(&root));
             }
             *dest = TraceDest::Open(writer);
         }
@@ -359,8 +363,13 @@ fn write_jsonl_line(writer: &mut Box<dyn Write + Send>, mut line: String) {
     let _ = writer.flush();
 }
 
-/// The run's beginning record.
-const RUN_BEGAN: &str = "{\"ev\":\"began\"}";
+/// Renders the run's beginning record, with the line its tree's root reads as.
+fn render_run_began(root: &str) -> String {
+    let mut out = String::from("{\"ev\":\"began\",\"root\":");
+    push_json_string(&mut out, root);
+    out.push('}');
+    out
+}
 
 /// Renders the run's end record, its outcome and wall time, as one JSON line.
 fn render_run_ended(ok: bool, elapsed_ms: u64) -> String {
@@ -422,6 +431,20 @@ fn render_event(ev: &TraceEvent) -> String {
             push_json_string(&mut out, label);
             out.push('}');
         }
+        TraceEvent::Said { parent, text } => {
+            out.push_str("{\"ev\":\"said\",\"parent\":");
+            push_opt(&mut out, *parent);
+            out.push_str(",\"text\":");
+            push_json_string(&mut out, text);
+            out.push('}');
+        }
+        TraceEvent::Failed { id, error } => {
+            out.push_str("{\"ev\":\"failed\",\"id\":");
+            push_opt(&mut out, *id);
+            out.push_str(",\"error\":");
+            push_json_string(&mut out, error);
+            out.push('}');
+        }
     }
     out
 }
@@ -444,6 +467,7 @@ fn node_kind_str(kind: NodeKind) -> &'static str {
         NodeKind::Fs => "fs",
         NodeKind::Lifecycle => "lifecycle",
         NodeKind::Http => "http",
+        NodeKind::Call => "call",
     }
 }
 
@@ -1393,14 +1417,14 @@ mod tests {
         };
         let idle = JsonlTraceSink::new();
         idle.emit(closed());
-        idle.run_began();
+        idle.run_began("main");
         idle.run_ended(true, 1);
 
         let sink = JsonlTraceSink::new();
         let buf = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(AtomicUsize::new(0));
         sink.install(counting_factory(&buf, &calls));
-        sink.run_began();
+        sink.run_began("main");
         sink.run_ended(false, 5);
         sink.clear();
         sink.emit(closed());
@@ -1449,7 +1473,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         sink.install(counting_factory(&buf, &calls));
 
-        sink.run_began();
+        sink.run_began("on_run(ENG-2011)");
         sink.emit(TraceEvent::Opened {
             node: TraceNode {
                 id: 1,
@@ -1474,7 +1498,7 @@ mod tests {
         let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = written.lines().collect();
         assert_eq!(lines.len(), 4, "{written}");
-        assert_eq!(lines[0], "{\"ev\":\"began\"}");
+        assert_eq!(lines[0], "{\"ev\":\"began\",\"root\":\"on_run(ENG-2011)\"}");
         assert!(
             lines[1].starts_with("{\"ev\":\"opened\",\"id\":1,"),
             "{}",
@@ -1505,16 +1529,83 @@ mod tests {
             id: 1,
             label: "early".into(),
         });
-        sink.run_began();
+        sink.run_began("init");
         sink.run_ended(false, 7);
 
         let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = written.lines().collect();
         assert_eq!(lines.len(), 3, "{written}");
-        assert_eq!(lines[1], "{\"ev\":\"began\"}");
+        assert_eq!(lines[1], "{\"ev\":\"began\",\"root\":\"init\"}");
         assert_eq!(
             lines[2],
             "{\"ev\":\"ended\",\"outcome\":\"failed\",\"elapsed_ms\":7}"
+        );
+    }
+
+    /// A root line is escaped as any label is, so a quote, a newline or a wide character in
+    /// a claim cannot break the record.
+    #[test]
+    fn the_root_line_is_a_json_string() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+        sink.run_began("on_run(\"日本\"\n2)");
+        sink.emit(TraceEvent::Relabeled {
+            id: 1,
+            label: "x".into(),
+        });
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            written.lines().next(),
+            Some("{\"ev\":\"began\",\"root\":\"on_run(\\\"日本\\\"\\n2)\"}")
+        );
+    }
+
+    /// `Said` and `Failed` and a `call` node are written in the fixed schema the reader
+    /// mirrors: an absent parent or id is `null`, and the text is escaped.
+    #[test]
+    fn renders_said_failed_and_call_lines() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+        sink.emit(TraceEvent::Opened {
+            node: TraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Call,
+                label: "git.fetch(\"origin\", \"master\")".into(),
+                detail: String::new(),
+            },
+            at: fixed(),
+        });
+        sink.emit(TraceEvent::Said {
+            parent: Some(1),
+            text: "done — \"日本\"\nnext".into(),
+        });
+        sink.emit(TraceEvent::Said {
+            parent: None,
+            text: "orphan".into(),
+        });
+        sink.emit(TraceEvent::Failed {
+            id: Some(1),
+            error: "exit status 1".into(),
+        });
+        sink.emit(TraceEvent::Failed {
+            id: None,
+            error: "a type fault".into(),
+        });
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            written,
+            "{\"ev\":\"opened\",\"id\":1,\"parent\":null,\"kind\":\"call\",\
+             \"label\":\"git.fetch(\\\"origin\\\", \\\"master\\\")\",\"detail\":\"\",\
+             \"at\":\"260626 17:42:09.123\"}\n\
+             {\"ev\":\"said\",\"parent\":1,\"text\":\"done — \\\"日本\\\"\\nnext\"}\n\
+             {\"ev\":\"said\",\"parent\":null,\"text\":\"orphan\"}\n\
+             {\"ev\":\"failed\",\"id\":1,\"error\":\"exit status 1\"}\n\
+             {\"ev\":\"failed\",\"id\":null,\"error\":\"a type fault\"}\n"
         );
     }
 
@@ -1543,7 +1634,7 @@ mod tests {
         for (source, open) in rows {
             let sink = JsonlTraceSink::new();
             sink.install(open);
-            sink.run_began();
+            sink.run_began("main");
             let first = std::panic::catch_unwind(AssertUnwindSafe(|| sink.emit(opened())));
             assert!(first.is_err(), "{source}: run 1 panicked");
             assert!(
@@ -1555,7 +1646,7 @@ mod tests {
             let buf = Arc::new(Mutex::new(Vec::new()));
             let calls = Arc::new(AtomicUsize::new(0));
             sink.install(counting_factory(&buf, &calls));
-            sink.run_began();
+            sink.run_began("main");
             sink.emit(opened());
             sink.emit(TraceEvent::Closed {
                 id: 1,
@@ -1571,7 +1662,7 @@ mod tests {
             let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
             let lines: Vec<&str> = written.lines().collect();
             assert_eq!(lines.len(), 4, "{source}: {written}");
-            assert_eq!(lines[0], "{\"ev\":\"began\"}", "{source}");
+            assert_eq!(lines[0], "{\"ev\":\"began\",\"root\":\"main\"}", "{source}");
             assert!(
                 lines[1].starts_with("{\"ev\":\"opened\",\"id\":1,"),
                 "{source}: {}",

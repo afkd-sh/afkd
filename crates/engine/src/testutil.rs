@@ -2737,6 +2737,7 @@ impl Reporter for RecordingReporter {
 pub fn code_body(stmts: Vec<ir::Stmt>) -> Body {
     Body::new(Some(Arc::new(ir::Code {
         file: PathBuf::from("daemon.afk"),
+        name: "main".to_owned(),
         line: 1,
         params: Vec::new(),
         slot_params: Vec::new(),

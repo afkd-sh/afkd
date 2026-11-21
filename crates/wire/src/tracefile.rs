@@ -96,19 +96,24 @@ pub(crate) enum RunSpan {
     Ended { ok: bool, elapsed_ms: u64 },
 }
 
-/// Reads a `trace.jsonl` into its events and its [`RunSpan`] in one pass. The last run record
-/// wins.
-pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan) {
+/// Reads a `trace.jsonl` into its events, its [`RunSpan`] and the run's root line, the one its
+/// beginning record names, in one pass; empty when the trace has no beginning record. The last
+/// run record wins.
+pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan, String) {
     let body = std::fs::read_to_string(path).unwrap_or_default();
     let mut events = Vec::new();
     let mut span = RunSpan::Unrecorded;
+    let mut root = String::new();
     for line in body.lines() {
         if let Some(event) = trace_line_to_engine(line) {
             events.push(event);
             continue;
         }
         match serde_json::from_str(line) {
-            Ok(JsonlRunRecord::Began) => span = RunSpan::Begun,
+            Ok(JsonlRunRecord::Began { root: named }) => {
+                span = RunSpan::Begun;
+                root = named;
+            }
             Ok(JsonlRunRecord::Ended {
                 outcome,
                 elapsed_ms,
@@ -122,7 +127,7 @@ pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan) {
             Err(_) => {}
         }
     }
-    (events, span)
+    (events, span, root)
 }
 
 /// Parses every line of a `trace.jsonl` body into events, dropping the malformed ones.
@@ -198,14 +203,18 @@ enum JsonlEvent {
     },
     /// An open node's label changing mid-step.
     Relabeled { id: u64, label: String },
+    /// What an agent said, under the node `parent`, or under none.
+    Said { parent: Option<u64>, text: String },
+    /// Why the node `id` failed, or the run did when `id` is `null`.
+    Failed { id: Option<u64>, error: String },
 }
 
 /// A run's own record in `trace.jsonl`.
 #[derive(Deserialize)]
 #[serde(tag = "ev", rename_all = "lowercase")]
 enum JsonlRunRecord {
-    /// The run's body has begun.
-    Began,
+    /// The run's body has begun, as the line its tree's root reads as.
+    Began { root: String },
     /// The run's body has returned: `outcome` is `ok` or `failed`, `elapsed_ms` its wall time.
     Ended { outcome: String, elapsed_ms: u64 },
 }
@@ -260,6 +269,8 @@ fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
             tokens,
         },
         JsonlEvent::Relabeled { id, label } => TraceEvent::Relabeled { id, label },
+        JsonlEvent::Said { parent, text } => TraceEvent::Said { parent, text },
+        JsonlEvent::Failed { id, error } => TraceEvent::Failed { id, error },
     })
 }
 
@@ -280,6 +291,7 @@ fn kind_from_str(kind: &str) -> NodeKind {
         "fs" => NodeKind::Fs,
         "lifecycle" => NodeKind::Lifecycle,
         "http" => NodeKind::Http,
+        "call" => NodeKind::Call,
         // `cmd`, and an unknown kind.
         _ => NodeKind::Cmd,
     }
@@ -424,7 +436,7 @@ mod tests {
         ]
         .join("\n");
         std::fs::write(&path, body).expect("write trace");
-        let (events, _) = read_trace_and_span(&path);
+        let (events, ..) = read_trace_and_span(&path);
         let kinds: Vec<NodeKind> = events
             .iter()
             .filter_map(|ev| match ev {
@@ -471,7 +483,7 @@ mod tests {
         ]
         .join("\n");
         std::fs::write(&path, body).expect("write trace");
-        let (events, _) = read_trace_and_span(&path);
+        let (events, ..) = read_trace_and_span(&path);
         let kinds: Vec<NodeKind> = events
             .iter()
             .filter_map(|ev| match ev {
@@ -518,7 +530,7 @@ mod tests {
         ]
         .join("\n");
         std::fs::write(&path, body).expect("write trace");
-        let (events, _) = read_trace_and_span(&path);
+        let (events, ..) = read_trace_and_span(&path);
         assert_eq!(
             events.len(),
             5,
@@ -655,7 +667,7 @@ mod tests {
                 .map(|f| Box::new(f) as Box<dyn io::Write + Send>)
         }));
         if ended.is_some() {
-            sink.run_began();
+            sink.run_began("main");
         }
         for ev in events {
             sink.emit(ev.clone());
@@ -751,10 +763,11 @@ mod tests {
         assert_eq!(bare_tree.len(), 5, "{bare_tree:?}");
         assert_eq!(bare_tree, tree(&bracketed));
 
-        let (bare_events, bare_span) = read_trace_and_span(&bare);
+        let (bare_events, bare_span, bare_root) = read_trace_and_span(&bare);
         assert_eq!(bare_events, read_trace_events(&bare));
-        assert_eq!(bare_span, RunSpan::Unrecorded);
-        let (bracketed_events, bracketed_span) = read_trace_and_span(&bracketed);
+        assert_eq!((bare_span, bare_root), (RunSpan::Unrecorded, String::new()));
+        let (bracketed_events, bracketed_span, bracketed_root) = read_trace_and_span(&bracketed);
+        assert_eq!(bracketed_root, "main");
         assert_eq!(bracketed_events, read_trace_events(&bracketed));
         assert_eq!(
             bracketed_span,
@@ -774,9 +787,10 @@ mod tests {
         let span_of = |body: &str| {
             let path = dir.path().join(TRACE_FILE);
             std::fs::write(&path, body).expect("write trace");
-            read_trace_and_span(&path)
+            let (events, span, _) = read_trace_and_span(&path);
+            (events, span)
         };
-        let began = "{\"ev\":\"began\"}";
+        let began = "{\"ev\":\"began\",\"root\":\"main\"}";
         let node = format!(
             "{}\n{}",
             opened_line(1, "null", "cmd", "echo one"),
@@ -829,6 +843,107 @@ mod tests {
         assert_eq!(span, RunSpan::Unrecorded);
         let (events, span) = span_of("");
         assert_eq!((events.len(), span), (0, RunSpan::Unrecorded));
+    }
+
+    #[test]
+    fn the_roots_said_failed_and_call_records_round_trip_through_the_real_writer() {
+        // Written through the real sink and read back by the real reader: the run's root line,
+        // an agent's text under its node and under none, a failure on a node and on the run's
+        // own, and a `call` node, each field escaped and wide-char text intact.
+        let at = StampTime {
+            year: 2026,
+            month: 11,
+            day: 21,
+            hour: 15,
+            minute: 50,
+            second: 5,
+            millis: 7,
+        };
+        let opened =
+            |id: u64, parent: Option<u64>, kind: NodeKind, label: &str| TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent,
+                    kind,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at,
+            };
+        let events = [
+            opened(1, None, NodeKind::Call, "git.fetch(\"origin\", \"master\")"),
+            opened(2, Some(1), NodeKind::Cmd, "git fetch 'origin' 'master'"),
+            TraceEvent::Failed {
+                id: Some(2),
+                error: "exit status 128: fatal — 失敗\n\"quoted\"".into(),
+            },
+            TraceEvent::Closed {
+                id: 2,
+                status: NodeStatus::Failed,
+                elapsed_ms: 31,
+                out: Some(OutSize::Lines(1)),
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+            TraceEvent::Closed {
+                id: 1,
+                status: NodeStatus::Failed,
+                elapsed_ms: 32,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+            opened(3, None, NodeKind::Agent, "reviewer"),
+            TraceEvent::Said {
+                parent: Some(3),
+                text: "Looks fine — 問題なし ✓\nsecond \"line\"".into(),
+            },
+            TraceEvent::Said {
+                parent: None,
+                text: "said with no node open".into(),
+            },
+            TraceEvent::Failed {
+                id: None,
+                error: "daemon.afk:9: no key \"api\"".into(),
+            },
+        ];
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(TRACE_FILE);
+        {
+            use afkd_engine::log::JsonlTraceSink;
+            use afkd_engine::trace::TraceSink;
+            let sink = JsonlTraceSink::new();
+            let target = path.clone();
+            sink.install(Box::new(move || {
+                std::fs::File::create(&target)
+                    .ok()
+                    .map(|f| Box::new(f) as Box<dyn io::Write + Send>)
+            }));
+            sink.run_began("on_run(ENG-2011 — \"日本\")");
+            for ev in events.clone() {
+                sink.emit(ev);
+            }
+            sink.run_ended(false, 90);
+            sink.clear();
+        }
+        let (read, span, root) = read_trace_and_span(&path);
+        assert_eq!(read, events);
+        assert_eq!(
+            span,
+            RunSpan::Ended {
+                ok: false,
+                elapsed_ms: 90
+            }
+        );
+        assert_eq!(root, "on_run(ENG-2011 — \"日本\")");
+        // The folded tree ignores the text and the failures, and draws the call as a node.
+        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+            .expect("the real writer's output reads back");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].contains("git.fetch("), "{}", lines[0]);
+        assert!(lines.iter().all(|l| !l.contains("fatal")), "{lines:?}");
     }
 
     #[test]

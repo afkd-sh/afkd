@@ -36,12 +36,12 @@ use super::leaves::{control_of, targets_self};
 use super::math;
 use super::rnd;
 use super::value::{self, done, outcome, record, CallError, Session, Time, Val};
-use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
+use super::{expected, ms, spelled, Evaluator, Fault, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
 use crate::daemoncall::{Daemon, DaemonReply, DaemonRequest, DaemonTarget};
-use crate::http::{host_of, with_content_type, HttpRequest, HttpResponse};
+use crate::http::{with_content_type, HttpRequest, HttpResponse};
 use crate::log::LogStream;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus, OutSize};
@@ -225,8 +225,8 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// An http call's result (§14.17), its request sent as an `Http` node labelled with its
-    /// method and host, and relabelled with the status an answer gives: `.ok` of the response,
+    /// An http call's result (§14.17), its request sent as an `Http` node labelled
+    /// `net.<name>(args)`, and relabelled with the status an answer gives: `.ok` of the response,
     /// whatever its status; or `.err` of the `net.Http_Error` of why no answer came. A negative
     /// timeout fails the run; a fault of another wording is an argument the checker rules out.
     fn http(
@@ -236,20 +236,31 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let (method, url, body, headers, timeout) = match name {
+        let (method, url, body, headers, timeout, written) = match name {
             "http_get" => {
-                let [url, headers, timeout] =
-                    self.bind(frame, args, ["url", "headers", "timeout"], ctx)?;
-                ("GET".to_owned(), url, None, headers, timeout)
+                let ([url, headers, timeout], written) =
+                    self.bind_written_http(frame, args, ["url", "headers", "timeout"], ctx)?;
+                ("GET".to_owned(), url, None, headers, timeout, written)
             }
             "http_post" => {
-                let [url, body, headers, timeout] =
-                    self.bind(frame, args, ["url", "body", "headers", "timeout"], ctx)?;
+                let ([url, body, headers, timeout], written) = self.bind_written_http(
+                    frame,
+                    args,
+                    ["url", "body", "headers", "timeout"],
+                    ctx,
+                )?;
                 let body = string(frame, body, "net.http_post's body")?;
-                ("POST".to_owned(), url, Some(body), headers, timeout)
+                (
+                    "POST".to_owned(),
+                    url,
+                    Some(body),
+                    headers,
+                    timeout,
+                    written,
+                )
             }
             _ => {
-                let [method, url, body, headers, timeout] = self.bind(
+                let ([method, url, body, headers, timeout], written) = self.bind_written_http(
                     frame,
                     args,
                     ["method", "url", "body", "headers", "timeout"],
@@ -261,7 +272,14 @@ impl Evaluator<'_, '_> {
                     body => string(frame, body, "net.http_request's body")?,
                 };
                 let body = Some(body).filter(|body| !body.is_empty());
-                (method.to_ascii_uppercase(), url, body, headers, timeout)
+                (
+                    method.to_ascii_uppercase(),
+                    url,
+                    body,
+                    headers,
+                    timeout,
+                    written,
+                )
             }
         };
         let url = string(frame, url, &format!("net.{name}'s url"))?;
@@ -298,7 +316,9 @@ impl Evaluator<'_, '_> {
             body,
             timeout,
         };
-        let label = format!("{} {}", request.method, host_of(&request.url));
+        // The headers, which may carry a credential, are `{…}` in what the call writes, and
+        // a URL's userinfo password is `***`.
+        let label = format!("net.{name}({written})");
         let id = ctx
             .trace
             .opened(ctx.trace_node, NodeKind::Http, label.clone(), String::new());
@@ -310,9 +330,24 @@ impl Evaluator<'_, '_> {
                 ctx.trace
                     .relabeled(id, format!("{label} {}", response.status));
                 let size = u64::try_from(response.body.len()).unwrap_or(u64::MAX);
-                (NodeStatus::Ok, Some(OutSize::Bytes(size)))
+                // An answer is the call's value whatever its status, but a refusal or an
+                // error status is a step that failed.
+                if response.status >= 400 {
+                    ctx.trace
+                        .failed(Some(id), format!("HTTP {}", response.status));
+                    (NodeStatus::Failed, Some(OutSize::Bytes(size)))
+                } else {
+                    (NodeStatus::Ok, Some(OutSize::Bytes(size)))
+                }
             }
-            Err(_) => (NodeStatus::Failed, None),
+            Err(err) => {
+                // A transport error may quote the request's URL, whose password stays out
+                // of the trace as it does of the label.
+                let shown = crate::http::without_password(&request.url);
+                let why = err.to_string().replace(&request.url, &shown);
+                ctx.trace.failed(Some(id), why);
+                (NodeStatus::Failed, None)
+            }
         };
         ctx.trace
             .closed(id, status, super::millis(elapsed), out, None, None, None);
@@ -330,12 +365,17 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let [path, text] = self.bind(frame, args, ["path", "text"], ctx)?;
+        let ([path, text], written) = self.bind_written(frame, args, ["path", "text"], ctx)?;
         let given = string(frame, path, "fs.write_file's path")?;
         let text = string(frame, text, "fs.write_file's text")?;
         let path = ctx.resolve_path(&given);
-        let label = format!("write_file {given}");
-        let written = self.fs_node(label, ctx, || self.seams.fs.write(&path, &text));
+        let label = format!("fs.write_file({written})");
+        let written = self.fs_node(
+            label,
+            ctx,
+            || self.seams.fs.write(&path, &text),
+            write_reason,
+        );
         Ok(done(written.err().map(|err| {
             CallError::new(write_reason(&err)).with("path", given)
         })))
@@ -785,26 +825,30 @@ impl Evaluator<'_, '_> {
                 }))
             }
             (Some("fs"), "make_dir") => {
-                let [path, parents] = self.bind(frame, args, ["path", "parents"], ctx)?;
+                let ([path, parents], written) =
+                    self.bind_written(frame, args, ["path", "parents"], ctx)?;
                 let path = string(frame, path, "the path")?;
                 let parents = flag(frame, parents, "parents")?;
-                let fault = self.seams.create_dir(&path, parents, ctx);
+                let fault = self.seams.create_dir(&path, parents, &written, ctx);
                 Ok(fs_done(path, fault))
             }
             (Some("fs"), "remove_file") => {
-                let [path, force] = self.bind(frame, args, ["path", "force"], ctx)?;
+                let ([path, force], written) =
+                    self.bind_written(frame, args, ["path", "force"], ctx)?;
                 let path = string(frame, path, "the path")?;
                 let force = flag(frame, force, "force")?;
-                let fault = self.seams.delete_file(&path, force, ctx);
+                let fault = self.seams.delete_file(&path, force, &written, ctx);
                 Ok(fs_done(path, fault))
             }
             (Some("fs"), "remove_dir") => {
-                let [path, recursive, force] =
-                    self.bind(frame, args, ["path", "recursive", "force"], ctx)?;
+                let ([path, recursive, force], written) =
+                    self.bind_written(frame, args, ["path", "recursive", "force"], ctx)?;
                 let path = string(frame, path, "the path")?;
                 let recursive = flag(frame, recursive, "recursive")?;
                 let force = flag(frame, force, "force")?;
-                let fault = self.seams.delete_dir(&path, recursive, force, ctx);
+                let fault = self
+                    .seams
+                    .delete_dir(&path, recursive, force, &written, ctx);
                 Ok(fs_done(path, fault))
             }
             (Some("afkd"), "start") => {
@@ -820,24 +864,25 @@ impl Evaluator<'_, '_> {
                 self.service_action(frame, LifecycleAction::Trigger, name, args, ctx)
             }
             (Some("afkd"), call @ ("reload" | "quit")) => {
-                let [daemon] = self.bind(frame, args, ["daemon"], ctx)?;
-                let label = format!("afkd.{call}");
+                let ([daemon], written) = self.bind_written(frame, args, ["daemon"], ctx)?;
+                let call = format!("afkd.{call}");
+                let label = format!("{call}({written})");
                 let fault = match daemon_arg(frame, daemon)? {
                     Some(daemon) => {
-                        let request = match call {
-                            "reload" => DaemonRequest::Reload,
+                        let request = match call.as_str() {
+                            "afkd.reload" => DaemonRequest::Reload,
                             _ => DaemonRequest::Quit,
                         };
                         daemon
-                            .target(&label)
+                            .target(&call)
                             .and_then(|target| {
                                 let node = (NodeKind::Lifecycle, label, String::new());
                                 self.over_endpoint(node, target, &request, ctx)
                             })
                             .err()
                     }
-                    None if call == "reload" => Interpreter::reload(ctx),
-                    None => Interpreter::quit(ctx),
+                    None if call == "afkd.reload" => self.seams.reload(&label, ctx),
+                    None => self.seams.quit(&label, ctx),
                 };
                 Ok(done(fault.map(|fault| daemon_error("", fault))))
             }
@@ -846,31 +891,33 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Bool(ctx.stop.is_stopped()))
             }
             (Some("afkd"), "set_capacity") => {
-                let [queue, capacity, daemon] =
-                    self.bind(frame, args, ["q", "capacity", "daemon"], ctx)?;
+                let ([queue, capacity, daemon], written) =
+                    self.bind_written(frame, args, ["q", "capacity", "daemon"], ctx)?;
                 let queue = string(frame, queue, "the queue")?;
                 let capacity = match capacity {
                     Some(Val::Int(capacity)) => capacity,
                     other => return Err(frame.fault(expected_opt("capacity", "an int", other))),
                 };
                 let daemon = daemon_arg(frame, daemon)?;
-                Ok(self.set_capacity(&queue, capacity, daemon.as_ref(), ctx))
+                Ok(self.set_capacity(&queue, capacity, &written, daemon.as_ref(), ctx))
             }
             (Some("afkd"), "get_capacity") => {
-                let [queue, daemon] = self.bind(frame, args, ["q", "daemon"], ctx)?;
+                let ([queue, daemon], written) =
+                    self.bind_written(frame, args, ["q", "daemon"], ctx)?;
                 let queue = string(frame, queue, "the queue")?;
                 let daemon = daemon_arg(frame, daemon)?;
-                Ok(self.get_capacity(&queue, daemon.as_ref(), ctx))
+                Ok(self.get_capacity(&queue, &written, daemon.as_ref(), ctx))
             }
             (Some("afkd"), "reset_capacity") => {
-                let [queue, daemon] = self.bind(frame, args, ["q", "daemon"], ctx)?;
+                let ([queue, daemon], written) =
+                    self.bind_written(frame, args, ["q", "daemon"], ctx)?;
                 let queue = string(frame, queue, "the queue")?;
                 let daemon = daemon_arg(frame, daemon)?;
                 match endpoint("afkd.reset_capacity", daemon.as_ref(), ctx) {
                     Ok(None) => {}
                     Ok(Some(target)) => {
                         let request = DaemonRequest::ResetCapacity(queue.clone());
-                        let node = lane_node(&queue, "declared capacity".to_owned());
+                        let node = lane_node("reset_capacity", &written, "declared capacity");
                         let reply = self.over_endpoint(node, target, &request, ctx);
                         return Ok(done(reply.err().map(|error| daemon_error("", error))));
                     }
@@ -881,8 +928,10 @@ impl Evaluator<'_, '_> {
                     let error = format!("no queue {queue} is declared");
                     return Ok(done(Some(daemon_error("", error))));
                 };
+                let detail = format!("capacity {}", declared.capacity);
+                let node = lane_node("reset_capacity", &written, &detail);
                 self.seams
-                    .set_queue_capacity(&declared.name, declared.capacity, ctx);
+                    .set_queue_capacity(&declared.name, declared.capacity, node, ctx);
                 Ok(done(None))
             }
             (Some("afkd"), "connect") => {
@@ -1010,8 +1059,8 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let [service, wait, timeout, daemon] =
-            self.bind(frame, args, ["s", "wait", "timeout", "daemon"], ctx)?;
+        let ([service, wait, timeout, daemon], written) =
+            self.bind_written(frame, args, ["s", "wait", "timeout", "daemon"], ctx)?;
         let daemon = daemon_arg(frame, daemon)?;
         let name = match service {
             Some(Val::Str(name)) => name,
@@ -1038,7 +1087,7 @@ impl Evaluator<'_, '_> {
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
         };
         let call = format!("afkd.{verb}");
-        let label = format!("{call} {name}");
+        let label = format!("{call}({written})");
         // Another daemon's service is never the running one.
         if daemon.is_none() && targets_self(ctx, &name) {
             if wait {
@@ -1098,10 +1147,12 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Val {
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
-        let status = if error.is_some() {
-            NodeStatus::Failed
-        } else {
-            NodeStatus::Ok
+        let status = match &error {
+            Some(error) => {
+                ctx.trace.failed(Some(id), error.clone());
+                NodeStatus::Failed
+            }
+            None => NodeStatus::Ok,
         };
         ctx.trace
             .closed(id, status, super::millis(elapsed), None, None, None, None);
@@ -1113,12 +1164,18 @@ impl Evaluator<'_, '_> {
     /// lane of that name is declared. Without the daemon's lanes nothing can have changed a
     /// lane, so the declared capacity is the one it has. A script, or a call with a
     /// `daemon`, asks that daemon.
-    fn get_capacity(&self, queue: &str, daemon: Option<&Daemon>, ctx: &RunContext) -> Val {
+    fn get_capacity(
+        &self,
+        queue: &str,
+        written: &str,
+        daemon: Option<&Daemon>,
+        ctx: &RunContext,
+    ) -> Val {
         let request = DaemonRequest::GetCapacity(queue.to_owned());
         let reply = match endpoint(request.call_name(), daemon, ctx) {
             Ok(None) => None,
             Ok(Some(target)) => {
-                let node = lane_node(queue, "read".to_owned());
+                let node = lane_node("get_capacity", written, "read");
                 let reply = self.over_endpoint(node, target, &request, ctx);
                 Some(reply.and_then(|capacity| {
                     capacity.ok_or_else(|| {
@@ -1154,6 +1211,7 @@ impl Evaluator<'_, '_> {
         &self,
         queue: &str,
         capacity: i64,
+        written: &str,
         daemon: Option<&Daemon>,
         ctx: &RunContext,
     ) -> Val {
@@ -1171,7 +1229,7 @@ impl Evaluator<'_, '_> {
         match endpoint(request.call_name(), daemon, ctx) {
             Ok(None) => {}
             Ok(Some(target)) => {
-                let node = lane_node(queue, format!("capacity {capacity}"));
+                let node = lane_node("set_capacity", written, &format!("capacity {capacity}"));
                 let reply = self.over_endpoint(node, target, &request, ctx);
                 return done(reply.err().map(|error| daemon_error("", error)));
             }
@@ -1181,7 +1239,8 @@ impl Evaluator<'_, '_> {
         let queue = self
             .declared_lane(&queue)
             .map_or(queue.as_str(), |declared| &declared.name);
-        self.seams.set_queue_capacity(queue, places, ctx);
+        let node = lane_node("set_capacity", written, &format!("capacity {places}"));
+        self.seams.set_queue_capacity(queue, places, node, ctx);
         done(None)
     }
 
@@ -1279,10 +1338,14 @@ fn endpoint<'d>(
     }
 }
 
-/// The `Lifecycle` node a lane call opens on `queue`, with `detail`, as
-/// `Interpreter::set_queue_capacity`'s.
-fn lane_node(queue: &str, detail: String) -> (NodeKind, String, String) {
-    (NodeKind::Lifecycle, format!("afkd_queue {queue}"), detail)
+/// The `Lifecycle` node a lane call `afkd.<verb>(args)` opens, `args` as the call writes them,
+/// with `detail`, as `Interpreter::set_queue_capacity`'s.
+fn lane_node(verb: &str, written: &str, detail: &str) -> (NodeKind, String, String) {
+    (
+        NodeKind::Lifecycle,
+        format!("afkd.{verb}({written})"),
+        detail.to_owned(),
+    )
 }
 
 /// The `afkd.Daemon_Error` message of how a lifecycle send's wait ended, `None` for the outcomes

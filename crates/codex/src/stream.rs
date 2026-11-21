@@ -184,7 +184,7 @@ impl StreamState {
     }
 
     /// Opens a node per started tool item and closes it on completion; a completion never
-    /// opened here is ignored.
+    /// opened here is ignored. A completed `agent_message` is what the agent said.
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
         match frame {
             // The agent's message and reasoning are prose, not work, and open nothing.
@@ -210,6 +210,16 @@ impl StreamState {
                     at: now,
                 }]
             }
+            // What the agent said, each message once it is complete, on the agent's own node.
+            Frame::ItemCompleted { item } if item.kind == AGENT_MESSAGE => item
+                .text
+                .iter()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| TraceEvent::Said {
+                    parent: self.parent,
+                    text: text.clone(),
+                })
+                .collect(),
             Frame::ItemCompleted { item } => {
                 // Pair by id: codex runs several items at once.
                 let Some(pending) = self.open.remove(&item.id) else {
@@ -538,7 +548,15 @@ mod tests {
                 at(1, 500),
                 vec![closed(1, 1_500, 3)],
             ),
-            (ITEM_COMPLETED.to_owned(), at(1, 600), vec![]),
+            // The completed message is what the agent said, and no node.
+            (
+                ITEM_COMPLETED.to_owned(),
+                at(1, 600),
+                vec![TraceEvent::Said {
+                    parent: Some(7),
+                    text: "…".into(),
+                }],
+            ),
             (completed("item_9", "completed", 0, "x"), at(1, 700), vec![]),
             (
                 started("item_c", "sleep 600"),
@@ -549,6 +567,38 @@ mod tests {
         for (line, now, expected) in script {
             assert_eq!(state.feed(&line, now).1, expected, "{line}");
         }
+    }
+
+    #[test]
+    fn each_completed_agent_message_is_said_on_the_agents_node() {
+        let mut state = StreamState::new(Some(7), ids());
+        let said = |text: &str| TraceEvent::Said {
+            parent: Some(7),
+            text: text.into(),
+        };
+        // Whole, wide and multi-line, with what a JSON string escapes.
+        let message = r#"{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"yes\n\nThe diff renames `ünï` — \"safe\" ✓ 日本"}}"#;
+        assert_eq!(
+            state.feed(message, at(0, 0)).1,
+            [said("yes\n\nThe diff renames `ünï` — \"safe\" ✓ 日本")]
+        );
+        // A started message is not yet said, so nothing is said twice; reasoning is private;
+        // a message with no text, or blank, says nothing.
+        let started = r#"{"type":"item.started","item":{"id":"item_6","type":"agent_message","status":"in_progress"}}"#;
+        let reasoning =
+            r#"{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"thinking"}}"#;
+        let bare = r#"{"type":"item.completed","item":{"id":"item_7","type":"agent_message"}}"#;
+        let blank = r#"{"type":"item.completed","item":{"id":"item_8","type":"agent_message","text":" \n"}}"#;
+        for line in [started, reasoning, bare, blank] {
+            assert_eq!(state.feed(line, at(0, 1)).1, [], "{line}");
+        }
+        // The rendered lines are what they were, and an agent with no node says it under none.
+        let (rendered, events) = StreamState::new(None, ids()).feed(message, at(0, 2));
+        assert_eq!(rendered.len(), 1);
+        assert!(
+            matches!(&events[..], [TraceEvent::Said { parent: None, .. }]),
+            "{events:?}"
+        );
     }
 
     #[test]

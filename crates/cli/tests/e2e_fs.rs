@@ -161,31 +161,31 @@ keeper :: service(interval) {
     let trace = run_traces(dir.path(), "keeper")
         .into_iter()
         .map(|path| std::fs::read_to_string(path).expect("read a trace"))
-        .find(|trace| trace.contains("\"lock build — 日本.lock\""))
+        .find(|trace| trace.contains("fs.lock(\\\"build — 日本.lock\\\")"))
         .unwrap_or_else(|| panic!("no run traced the lock; stderr=\n{stderr}"));
     let nodes = opened(&trace);
     for label in [
-        "copy site — 日本 backup ✓",
-        "move backup ✓/index.md backup ✓/moved — ü.md",
-        "append_file deploy.log",
-        "symlink site — 日本 current",
-        "lock build — 日本.lock",
+        "fs.copy(\"site — 日本\", \"backup ✓\")",
+        "fs.move(\"backup ✓/index.md\", \"backup ✓/moved — ü.md\")",
+        "fs.append_file(\"deploy.log\", \"一 ✓\\n\")",
+        "fs.symlink(\"site — 日本\", \"current\")",
+        "fs.lock(\"build — 日本.lock\")",
     ] {
         let (_, kind, _) = &nodes[&id_of(&nodes, label)];
         assert_eq!(kind, "fs", "{label}: {trace}");
     }
-    let temp_node = id_of(&nodes, &format!("temp_dir {temp_dir}"));
-    let left = id_of(&nodes, "write_file left.txt");
+    let temp_node = id_of(&nodes, &format!("fs.temp_dir() {temp_dir}"));
+    let left = id_of(&nodes, "fs.write_file(\"left.txt\", \"x\")");
     assert_eq!(nodes[&left].0, Some(temp_node), "{trace}");
-    let lock = id_of(&nodes, "lock build — 日本.lock");
+    let lock = id_of(&nodes, "fs.lock(\"build — 日本.lock\")");
     let echo = id_of(&nodes, "echo inside the lock");
     assert_eq!(nodes[&echo].0, Some(lock), "{trace}");
     assert!(
         !nodes
             .values()
-            .any(|(_, _, label)| label.starts_with("list_dir")
-                || label.starts_with("glob")
-                || label.starts_with("stat")),
+            .any(|(_, _, label)| label.starts_with("fs.list_dir")
+                || label.starts_with("fs.glob")
+                || label.starts_with("fs.stat")),
         "a read opens no node: {trace}"
     );
 }

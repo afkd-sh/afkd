@@ -550,12 +550,23 @@ develop :: service(interval) {
     let trace = std::fs::read_to_string(run_dir.join("trace.jsonl"))
         .unwrap_or_else(|e| panic!("the failed run kept no trace at {}: {e}", run_dir.display()));
     let lines: Vec<&str> = trace.lines().collect();
-    assert_eq!(lines[0], r#"{"ev":"began"}"#, "{trace}");
+    // The run is rooted at the slot it runs, and the panic is the run's own failure, said
+    // once in the trace: it opened no step, so it holds no node.
+    assert_eq!(lines[0], r#"{"ev":"began","root":"on_run"}"#, "{trace}");
     assert!(
         lines[lines.len() - 1].starts_with(r#"{"ev":"ended","outcome":"failed""#),
         "the trace closes failed: {trace}"
     );
-    assert!(trace.contains(&reason), "{trace}");
+    let failed: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.starts_with(r#"{"ev":"failed""#))
+        .collect();
+    assert_eq!(
+        failed,
+        [&format!(r#"{{"ev":"failed","id":null,"error":"{reason}"}}"#).as_str()],
+        "{trace}"
+    );
+    assert!(!trace.contains(r#""ev":"opened""#), "{trace}");
     let run_log = std::fs::read_to_string(run_dir.join("run.log")).expect("the run's run.log");
     assert!(
         run_log
@@ -568,14 +579,15 @@ develop :: service(interval) {
         "the run panicked before its body; trace=\n{trace}\nrun.log=\n{run_log}"
     );
 
-    // The listed pair is a `trace` argument, and the tree names the panic.
+    // The listed pair is a `trace` argument. The tree is the steps the run took, and the run
+    // took none: its panic is the run's own failure, in `trace.jsonl` and `run.log`.
     let (code, tree, err) = afkd(home, &["trace", &format!("{service}/{run}")]);
     assert_eq!(
         code,
         Some(0),
         "the failed run did not trace; stderr=\n{err}"
     );
-    assert!(tree.contains(&reason), "{tree}");
+    assert!(tree.trim().is_empty(), "{tree}");
 
     // Counted under `fail`, with the panic as its last error.
     let entry = folded(1);

@@ -34,22 +34,29 @@ pub(super) fn control_of(action: LifecycleAction, name: String) -> ServiceContro
     }
 }
 
-/// The `Fs` node a filesystem leaf of verb `verb` on `path` opens.
-fn fs_node(verb: &str, path: &str) -> Node {
-    (NodeKind::Fs, format!("{verb} {path}"), String::new())
+/// The `Fs` node a filesystem leaf of verb `verb` opens: `fs.<verb>(args)`, `args` as the call
+/// writes them.
+fn fs_node(verb: &str, written: &str) -> Node {
+    (NodeKind::Fs, format!("fs.{verb}({written})"), String::new())
+}
+
+/// A leaf's fault as its flow: the signal, and the failure its node says.
+fn faulted(reason: String) -> Flow {
+    Flow::of(Signal::Fault(reason.clone())).failing(reason)
 }
 
 impl Interpreter<'_> {
     /// `fs.make_dir` (§14.2): bare, a strict `mkdir` that faults on a missing parent or an
     /// existing path; `create_parents` is `mkdir -p`, which still faults on an existing file.
-    /// The fault, or `None`.
+    /// The fault, or `None`. `written` is the call's arguments as written.
     pub(super) fn create_dir(
         &self,
         path: &str,
         create_parents: bool,
+        written: &str,
         ctx: &RunContext,
     ) -> Option<String> {
-        let (flow, _) = self.traced(Some(fs_node("create_dir", path)), ctx, |ctx| {
+        let (flow, _) = self.traced(Some(fs_node("make_dir", written)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
             Self::narrate(ctx, "RUN", &format!("create_dir {path}"));
             let start = self.clock.now();
@@ -73,7 +80,7 @@ impl Interpreter<'_> {
                 }
                 Err(e) => {
                     Self::narrate(ctx, "ERR", &format!("create_dir {path} ({e})"));
-                    Flow::of(Signal::Fault(format!("could not create {path}: {e}"))).timed(dur)
+                    faulted(format!("could not create {path}: {e}")).timed(dur)
                 }
             }
         });
@@ -82,14 +89,20 @@ impl Interpreter<'_> {
 
     /// `fs.remove_file` (§14.2): faults when the target is absent, not a file, or removal
     /// fails; `force` makes only a missing target a no-op. The fault, or `None`.
-    pub(super) fn delete_file(&self, path: &str, force: bool, ctx: &RunContext) -> Option<String> {
-        let (flow, _) = self.traced(Some(fs_node("delete_file", path)), ctx, |ctx| {
+    pub(super) fn delete_file(
+        &self,
+        path: &str,
+        force: bool,
+        written: &str,
+        ctx: &RunContext,
+    ) -> Option<String> {
+        let (flow, _) = self.traced(Some(fs_node("remove_file", written)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
             Self::narrate(ctx, "RUN", &format!("delete_file {path}"));
             let start = self.clock.now();
             if self.fs.is_dir(&resolved) {
                 Self::narrate(ctx, "ERR", &format!("delete_file {path} (not a file)"));
-                return Flow::of(Signal::Fault(format!("not a file: {path}")));
+                return faulted(format!("not a file: {path}"));
             }
             // Always attempt the delete, so the attempt is recorded, then read the outcome.
             let outcome = self.fs.delete(&resolved);
@@ -112,12 +125,12 @@ impl Interpreter<'_> {
                         Flow::proceed().timed(dur)
                     } else {
                         Self::narrate(ctx, "ERR", &format!("delete_file {path} (absent)"));
-                        Flow::of(Signal::Fault(format!("file not found: {path}"))).timed(dur)
+                        faulted(format!("file not found: {path}")).timed(dur)
                     }
                 }
                 Err(e) => {
                     Self::narrate(ctx, "ERR", &format!("delete_file {path} ({e})"));
-                    Flow::of(Signal::Fault(format!("could not delete {path}: {e}"))).timed(dur)
+                    faulted(format!("could not delete {path}: {e}")).timed(dur)
                 }
             }
         });
@@ -131,9 +144,10 @@ impl Interpreter<'_> {
         path: &str,
         recurse: bool,
         force: bool,
+        written: &str,
         ctx: &RunContext,
     ) -> Option<String> {
-        let (flow, _) = self.traced(Some(fs_node("delete_dir", path)), ctx, |ctx| {
+        let (flow, _) = self.traced(Some(fs_node("remove_dir", written)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
             Self::narrate(ctx, "RUN", &format!("delete_dir {path}"));
             let start = self.clock.now();
@@ -143,12 +157,12 @@ impl Interpreter<'_> {
                     Flow::proceed()
                 } else {
                     Self::narrate(ctx, "ERR", &format!("delete_dir {path} (absent)"));
-                    Flow::of(Signal::Fault(format!("directory not found: {path}")))
+                    faulted(format!("directory not found: {path}"))
                 };
             }
             if !self.fs.is_dir(&resolved) {
                 Self::narrate(ctx, "ERR", &format!("delete_dir {path} (not a directory)"));
-                return Flow::of(Signal::Fault(format!("not a directory: {path}")));
+                return faulted(format!("not a directory: {path}"));
             }
             let outcome = if recurse {
                 self.fs.remove_dir_all(&resolved)
@@ -170,7 +184,7 @@ impl Interpreter<'_> {
                 }
                 Err(e) => {
                     Self::narrate(ctx, "ERR", &format!("delete_dir {path} ({e})"));
-                    Flow::of(Signal::Fault(format!("could not delete {path}: {e}"))).timed(dur)
+                    faulted(format!("could not delete {path}: {e}")).timed(dur)
                 }
             }
         });
@@ -198,39 +212,56 @@ impl Interpreter<'_> {
     }
 
     /// `afkd.quit()` (§14.3): raise daemon-wide quit intent and return. Draining inline
-    /// would deadlock, since this service is itself in the drain set. The fault, or `None`.
-    pub(super) fn quit(ctx: &RunContext) -> Option<String> {
-        match ctx.report.quit_requested() {
-            Ok(()) => None,
-            Err(reason) => {
-                Self::narrate(ctx, "ERR", &format!("afkd_quit (refused: {reason})"));
-                Some(format!("afkd.quit: {reason}"))
-            }
-        }
+    /// would deadlock, since this service is itself in the drain set. A `Lifecycle` node
+    /// labelled `label`, the call as written, holds a refusal as its failure. The fault, or
+    /// `None`.
+    pub(super) fn quit(&self, label: &str, ctx: &RunContext) -> Option<String> {
+        self.requested("quit", label, ctx, || ctx.report.quit_requested())
     }
 
     /// `afkd.reload()` (§14.3): queue a reload and return. Reconciling inline would swap
     /// the config under the running service; the main loop applies it between runs. A
-    /// quitting daemon queues nothing and says why. The fault, or `None`.
-    pub(super) fn reload(ctx: &RunContext) -> Option<String> {
-        match ctx.report.reload_requested() {
-            Ok(()) => None,
+    /// quitting daemon queues nothing and says why. Its node and fault are
+    /// [`quit`](Self::quit)'s.
+    pub(super) fn reload(&self, label: &str, ctx: &RunContext) -> Option<String> {
+        self.requested("reload", label, ctx, || ctx.report.reload_requested())
+    }
+
+    /// The daemon-wide request `request` (`quit` or `reload`), as the `Lifecycle` node `label`:
+    /// the fault of the refusal `ask` gives, narrated, and the node's failure, or `None`.
+    fn requested(
+        &self,
+        request: &str,
+        label: &str,
+        ctx: &RunContext,
+        ask: impl FnOnce() -> Result<(), String>,
+    ) -> Option<String> {
+        let node = Some((NodeKind::Lifecycle, label.to_owned(), String::new()));
+        let mut fault = None;
+        self.traced(node, ctx, |ctx| match ask() {
+            Ok(()) => Flow::proceed(),
             Err(reason) => {
-                Self::narrate(ctx, "ERR", &format!("afkd_reload (refused: {reason})"));
-                Some(format!("afkd.reload: {reason}"))
+                Self::narrate(ctx, "ERR", &format!("afkd_{request} (refused: {reason})"));
+                let refused = format!("afkd.{request}: {reason}");
+                fault = Some(refused.clone());
+                Flow::proceed().status(NodeStatus::Failed).failing(refused)
             }
-        }
+        });
+        fault
     }
 
     /// `afkd.set_capacity` (§14.4): retune the lane `queue` to `capacity` inline, unlike
     /// quit and reload. It only takes the slot's state lock while this code holds a guard,
-    /// so narrowing its own lane cannot deadlock, and the held guard is untouched.
-    pub(super) fn set_queue_capacity(&self, queue: &str, capacity: usize, ctx: &RunContext) {
-        let node = Some((
-            NodeKind::Lifecycle,
-            format!("afkd_queue {queue}"),
-            format!("capacity {capacity}"),
-        ));
+    /// so narrowing its own lane cannot deadlock, and the held guard is untouched. Its
+    /// `Lifecycle` node is `node`, the call as written.
+    pub(super) fn set_queue_capacity(
+        &self,
+        queue: &str,
+        capacity: usize,
+        node: Node,
+        ctx: &RunContext,
+    ) {
+        let node = Some(node);
         self.traced(node, ctx, |ctx| {
             // One `OK` line: there is no wait to bracket.
             Self::narrate(
@@ -267,7 +298,9 @@ impl Interpreter<'_> {
                     let prefix = format!("{}: ", request.call_name());
                     let why = message.strip_prefix(&prefix).unwrap_or(message);
                     Self::narrate(ctx, "ERR", &format!("{label} ({why})"));
-                    Flow::proceed().status(NodeStatus::Failed)
+                    Flow::proceed()
+                        .status(NodeStatus::Failed)
+                        .failing(why.to_owned())
                 }
             }
         });
@@ -549,26 +582,31 @@ mod tests {
         });
         assert_eq!(lines, ["[svc] [OK] afkd_stop db (not delivered)"]);
 
+        let capacity_node = || {
+            (
+                NodeKind::Lifecycle,
+                "afkd.set_capacity(\"ops.媒体-lane\", 12)".to_owned(),
+                "capacity 12".to_owned(),
+            )
+        };
         assert_eq!(
-            p.narrated(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, c)),
+            p.narrated(|interp, c| interp.set_queue_capacity(
+                "ops.媒体-lane",
+                12,
+                capacity_node(),
+                c
+            )),
             vec!["[svc] [OK] afkd_queue ops.媒体-lane (capacity 12)"],
         );
         let opened: Vec<(NodeKind, String, String)> = p
-            .traced(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, c))
+            .traced(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, capacity_node(), c))
             .into_iter()
             .filter_map(|ev| match ev {
                 TraceEvent::Opened { node, .. } => Some((node.kind, node.label, node.detail)),
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            opened,
-            vec![(
-                NodeKind::Lifecycle,
-                "afkd_queue ops.媒体-lane".to_owned(),
-                "capacity 12".to_owned(),
-            )],
-        );
+        assert_eq!(opened, vec![capacity_node()]);
     }
 
     /// A send to another service waits only when `wait` is `true` (ADR-0052 §4/§8). The

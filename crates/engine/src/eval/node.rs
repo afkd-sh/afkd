@@ -24,6 +24,10 @@ pub(super) struct Flow {
     /// The span a self-timing leaf already measured for its narration line, so the node
     /// closes with the same value; `None` measures it in the bracket.
     pub(super) node_elapsed: Option<Duration>,
+    /// Why the leaf failed, as its node's `Failed` event says it; `None` for a leaf that did
+    /// not, or whose failure the trace already holds. A scope never passes its body's up:
+    /// the body's own node holds it.
+    pub(super) failure: Option<String>,
 }
 
 impl Flow {
@@ -39,7 +43,14 @@ impl Flow {
             usage: Usage::default(),
             node_status: None,
             node_elapsed: None,
+            failure: None,
         }
+    }
+
+    /// Records `why` as the failure the leaf's node emits before it closes.
+    pub(super) fn failing(mut self, why: impl Into<String>) -> Self {
+        self.failure = Some(why.into());
+        self
     }
 
     /// Carries `dur` as this leaf's already-measured node span.
@@ -94,6 +105,7 @@ impl Interpreter<'_> {
     /// Runs `body` bracketed by the trace node `node` when there is one: opened before, and
     /// closed once after, so a leaf's early returns need no close of their own. The body runs
     /// under a context whose current node is the new one, so anything it opens parents here.
+    /// A failure the body's flow carries is emitted as the node's `Failed` before it closes.
     pub(super) fn traced(
         &self,
         node: Option<Node>,
@@ -111,9 +123,14 @@ impl Interpreter<'_> {
             return (flow, elapsed);
         };
         let id = ctx.trace.opened(ctx.trace_node, kind, label, detail);
-        let flow = body(&ctx.with_node(id));
+        let mut flow = body(&ctx.with_node(id));
         let elapsed = span(&flow);
         let status = flow.node_status.unwrap_or_else(|| status_of(&flow.signal));
+        // Said once, here: the flow handed back no longer carries it, so no scope around
+        // this node says it again.
+        if let Some(why) = flow.failure.take() {
+            ctx.trace.failed(Some(id), why);
+        }
         ctx.trace.closed(
             id,
             status,

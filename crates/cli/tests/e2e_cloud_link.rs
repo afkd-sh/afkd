@@ -1258,7 +1258,7 @@ fn a_link_opened_again_mid_run_is_sent_the_steps_still_open_right_after_the_line
             event["node"]["kind"] == "workflow"
                 && event["node"]["label"]
                     .as_str()
-                    .is_some_and(|label| label.ends_with("build_step"))
+                    .is_some_and(|label| label == "build_step()")
         })
         .unwrap_or_else(|| panic!("the proc's step is caught up: {again:#?}"));
     let line = steps

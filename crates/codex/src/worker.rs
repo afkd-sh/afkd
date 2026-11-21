@@ -983,12 +983,7 @@ mod tests {
         // Open the `Agent` node the interpreter's `run_agent` bracket would, drawing its
         // id from the SAME handle so the item node ids continue the one per-service
         // sequence — then hand the node id to the task as the item nodes' parent.
-        let agent_id = handle.opened(
-            None,
-            NodeKind::Agent,
-            "run_agent: planner".into(),
-            String::new(),
-        );
+        let agent_id = handle.opened(None, NodeKind::Agent, "planner".into(), String::new());
         let task = WorkerTask {
             run_token: "run-trace".into(),
             trace: Some(handle.clone()),

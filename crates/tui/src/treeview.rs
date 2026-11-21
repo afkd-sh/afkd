@@ -597,7 +597,8 @@ impl TreeRow {
 
 /// The `OUT` cell content, unpadded: blank while running or for a node that never measured
 /// one, else the closed value by kind. Nothing happened is a number: `$0.00`, `0 ln`. A kind
-/// with no metric of its own (a sleep, a container) is blank, never a misleading `0 ln`.
+/// with no metric of its own (a sleep, a container, a call) is blank, never a misleading
+/// `0 ln`.
 pub(crate) fn out_content(rail: &Rail) -> String {
     if matches!(
         rail.status,
@@ -926,6 +927,7 @@ pub fn kind_glyph(kind: NodeKind) -> &'static str {
         NodeKind::Fs => "✎\u{fe0e}",
         NodeKind::Lifecycle => "⚑\u{fe0e}",
         NodeKind::Http => "🌐",
+        NodeKind::Call => "🔌",
     }
 }
 
@@ -1322,6 +1324,7 @@ mod tests {
             NodeKind::Fs,
             NodeKind::Lifecycle,
             NodeKind::Http,
+            NodeKind::Call,
         ] {
             assert_alignment_safe(kind_glyph(kind));
         }
@@ -1348,8 +1351,11 @@ mod tests {
         // The lane's two glyphs are width-2 emoji too, the held place and its wait.
         assert_eq!(kind_glyph(NodeKind::Queue), "🚦");
         assert_eq!(kind_glyph(NodeKind::QueueWait), "⏳");
-        // A request is the globe, width-2 as well.
+        // A request is the globe, width-2 as well, and a call out of the run's own process,
+        // a `git.*` call or a plugin's, the plug.
         assert_eq!(kind_glyph(NodeKind::Http), "🌐");
+        assert_eq!(kind_glyph(NodeKind::Call), "🔌");
+        assert_eq!(UnicodeWidthStr::width(kind_glyph(NodeKind::Call)), 2);
     }
 
     #[test]

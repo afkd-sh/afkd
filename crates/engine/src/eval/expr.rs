@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::env::VarError;
+use std::time::Duration;
 
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{Arg, Callee, DefRef, Expr, Part};
@@ -10,9 +11,10 @@ use afkd_lang::Value;
 
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
 use super::value::{binary, outcome, process, unary, CallError, MemberVal, Val};
-use super::{self_ref, Evaluator, Fault};
+use super::{millis, self_ref, written_arg, Evaluator, Fault};
 use crate::action::Made;
 use crate::context::RunContext;
+use crate::trace::{NodeKind, NodeStatus};
 
 impl Evaluator<'_, '_> {
     /// `expr`'s value. A missing map key and an unset `env.get(name)` are `nil` (§5.7).
@@ -245,8 +247,8 @@ impl Evaluator<'_, '_> {
                     Val::Bound(bound) => self.call_bound(frame, &bound, args, ctx)?,
                     // `fn.compose`'s value takes one argument, by its place (§14.21).
                     composed @ Val::Composed(_) => {
-                        let (positional, _) = self.call_args(frame, args, ctx)?;
-                        self.call_value(frame, &composed, positional, ctx)?
+                        let call = self.call_args(frame, args, ctx)?;
+                        self.call_value(frame, &composed, call.positional, ctx)?
                     }
                     other => {
                         return Err(frame.fault(format!("{} is not callable", other.describe())))
@@ -299,15 +301,27 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let values = self.plugin_args(frame, install, action, args, ctx)?;
+        let (values, written) = self.plugin_args(frame, install, action, args, ctx)?;
+        let started = self.seams.clock.now();
         let end = if ctx.actions.serves(install) {
             ctx.actions.call(install, action, values)
         } else {
             self.seams.plugin_calls.call(install, action, values, ctx)
-        }
-        .map_err(|m| frame.fault(m))?;
+        };
+        let end = match end {
+            Ok(end) => end,
+            Err(message) => {
+                // The call never reached the plugin: its node still shows where it failed.
+                let span = self.seams.clock.now().saturating_duration_since(started);
+                let fault = frame.fault(&message).traced();
+                let label = plugin_label(install, action, &written);
+                plugin_node(ctx, label, Some(&fault.reason), span);
+                return Err(fault);
+            }
+        };
         ctx.mask.extend(&end.secrets);
-        Ok(outcome(match (end.made, end.ok) {
+        let (reason, span) = (end.error.clone(), end.duration);
+        let result = match (end.made, end.ok) {
             (Made::Nothing, true) => Ok(Val::Nil),
             (Made::Handle(Some(item)), true) => Ok(super::slot::handle(&item)),
             (Made::Handles(Some(items)), true) => {
@@ -317,11 +331,17 @@ impl Evaluator<'_, '_> {
             (Made::Nothing | Made::Handle(_) | Made::Handles(_) | Made::Value(_), _) => {
                 Err(CallError::new(end.error))
             }
-        }))
+        };
+        // Opened only now, once the secrets the reply held are masked, so the label cannot
+        // show one an argument carried.
+        let label = plugin_label(install, action, &written);
+        plugin_node(ctx, label, result.is_err().then_some(&reason), span);
+        Ok(outcome(result))
     }
 
     /// The arguments of a call of plugin `install`'s action or withable `name`, in written
-    /// order: each evaluated to data, an enum value as its member's name.
+    /// order: each evaluated to data, an enum value as its member's name, with the arguments
+    /// as written ([`written_arg`]), in the same order.
     pub(super) fn plugin_args(
         &self,
         frame: &mut Frame,
@@ -329,10 +349,12 @@ impl Evaluator<'_, '_> {
         name: &str,
         args: &[Arg],
         ctx: &RunContext,
-    ) -> Result<Vec<(Option<String>, Value)>, Fault> {
+    ) -> Result<(PluginArgs, String), Fault> {
         let mut values = Vec::with_capacity(args.len());
+        let mut written = Vec::with_capacity(args.len());
         for arg in args {
             let value = self.eval(frame, &arg.value, ctx)?;
+            written.push(written_arg(arg, &value, ctx));
             let value = value.to_data().ok_or_else(|| {
                 frame.fault(format!(
                     "{install}.{name}: {} is not a value a plugin takes",
@@ -341,7 +363,7 @@ impl Evaluator<'_, '_> {
             })?;
             values.push((arg.name.clone(), value));
         }
-        Ok(values)
+        Ok((values, written.join(", ")))
     }
 
     /// A string's text, each `#{…}` inserted as is (§2.6).
@@ -363,6 +385,34 @@ impl Evaluator<'_, '_> {
         }
         Ok(text)
     }
+}
+
+/// A plugin call's arguments as data, in written order, each with the name it was passed by.
+pub(super) type PluginArgs = Vec<(Option<String>, Value)>;
+
+/// The `Call` node of a plugin call that has returned: opened and closed at once, with the
+/// `span` the call took, and when it failed (`failure`), why.
+fn plugin_node(ctx: &RunContext, label: String, failure: Option<&String>, span: Duration) {
+    let id = ctx
+        .trace
+        .opened(ctx.trace_node, NodeKind::Call, label, String::new());
+    let status = match failure {
+        None => NodeStatus::Ok,
+        Some(reason) => {
+            ctx.trace.failed(Some(id), reason.clone());
+            NodeStatus::Failed
+        }
+    };
+    ctx.trace
+        .closed(id, status, millis(span), None, None, None, None);
+}
+
+/// The label of a call of plugin `install`'s `action` as written with `args`:
+/// `kanban.move_to("card-7", at="top")`, its install's leaf for the name the config binds
+/// it under, which the IR does not keep.
+pub(super) fn plugin_label(install: &str, action: &str, args: &str) -> String {
+    let leaf = install.rsplit('/').next().unwrap_or(install);
+    format!("{leaf}.{action}({args})")
 }
 
 /// The load-time value `expr` reads when it and every base and index under it are

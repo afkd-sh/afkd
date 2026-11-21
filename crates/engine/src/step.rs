@@ -136,6 +136,20 @@ impl Body {
     pub fn sandbox(&self) -> Option<&str> {
         self.sandbox.as_deref()
     }
+
+    /// The line the run of this body is the root of in the trace: the code's name, `main` or
+    /// the slot's key, and the unit the run claimed in parentheses when it claimed one,
+    /// `on_run(fix-the-build)`. Empty for an empty body, which no run records.
+    #[must_use]
+    pub fn root(&self, claim: Option<&str>) -> String {
+        let Some(code) = &self.code else {
+            return String::new();
+        };
+        match claim {
+            Some(claim) => format!("{}({claim})", code.name),
+            None => code.name.clone(),
+        }
+    }
 }
 
 /// The interpreter entry a trigger runs once per cycle, plus the
@@ -190,6 +204,15 @@ mod tests {
         let parked = faulted.post_run(true);
         assert!(parked.ok);
         assert_eq!(parked.error, "");
+    }
+
+    #[test]
+    fn a_bodys_root_is_its_codes_name_and_the_claim_it_runs_for() {
+        let body = crate::testutil::shell_body("echo 'grooming — 整理 ✓'");
+        assert_eq!(body.root(None), "main");
+        assert_eq!(body.root(Some("ENG-2011")), "main(ENG-2011)");
+        assert_eq!(body.root(Some("acme/widgets#7")), "main(acme/widgets#7)");
+        assert_eq!(Body::default().root(Some("ENG-2011")), "");
     }
 
     #[test]

@@ -491,14 +491,15 @@ impl ServiceRunner {
 
     /// Interprets `body` under `ctx`, bracketed by the run's `began` and `ended` records on
     /// the trace sink, so `afkd runs` can tell a run between two top-level steps from one that
-    /// has ended. Written here because this is inside the armed window for both scratch
+    /// has ended; `began` also names the run's root line, [`Body::root`]. Written here because
+    /// this is inside the armed window for both scratch
     /// policies; the outcome maps as the `ReportingRunner`'s does, so the two agree. A panic
     /// inside the interpretation is the run's fault, `panicked: <message>`, recorded like any
     /// other, so the run closes its trace, writes its `[fail]` line and is kept.
     fn interpret(&self, body: &Body, ctx: &RunContext, on_lane: bool) -> RunFacts {
         let sink = self.trace_sink.as_deref();
         if let Some(sink) = sink {
-            sink.run_began();
+            sink.run_began(&ctx.mask.mask(&body.root(ctx.claim.as_deref())));
         }
         let started = self.clock.now();
         let declared = self.queues.declared();
@@ -1908,17 +1909,19 @@ mod tests {
         (signal, trace, log, console.trimmed())
     }
 
-    /// The `trace.jsonl` lines that open a root `lifecycle` node and close one failed.
-    fn failed_lifecycle_roots(trace: &str) -> (Vec<&str>, Vec<&str>) {
-        let opened = trace
-            .lines()
-            .filter(|l| l.contains("\"kind\":\"lifecycle\"") && l.contains("\"parent\":null"))
-            .collect();
+    /// The `trace.jsonl` lines that say why a step failed, and those that open a `lifecycle`
+    /// node: a fault is the first, on the node it arose in or the run's own (`"id":null`),
+    /// and never the second.
+    fn failed_events(trace: &str) -> (Vec<&str>, Vec<&str>) {
         let failed = trace
             .lines()
-            .filter(|l| l.contains("\"status\":\"failed\""))
+            .filter(|l| l.starts_with("{\"ev\":\"failed\""))
             .collect();
-        (opened, failed)
+        let lifecycle = trace
+            .lines()
+            .filter(|l| l.contains("\"kind\":\"lifecycle\""))
+            .collect();
+        (failed, lifecycle)
     }
 
     #[test]
@@ -1949,11 +1952,15 @@ mod tests {
                 &[],
             ),
             // Nested: a run that faults before its first step still leaves the trace that makes it
-            // a run.
+            // a run, its fault the run's own `failed` record.
             (
                 "x := \"a\"\nif x != \"\" {\n  fail(\"boom in if\")\n}\n$ echo not reached",
                 Some(": boom in if"),
-                Some(("failed", "\"kind\":\"lifecycle\"", Some("not reached"))),
+                Some((
+                    "failed",
+                    "\"ev\":\"failed\",\"id\":null",
+                    Some("not reached"),
+                )),
                 &[],
             ),
             // A clean run's trace sits beside its `run.log`, which the tee stamps.
@@ -1973,10 +1980,10 @@ mod tests {
                     };
                     assert!(reason.ends_with(suffix), "{reason}");
                     let trace = trace.as_deref().expect("a faulted run leaves a trace");
-                    let (opened, failed) = failed_lifecycle_roots(trace);
-                    assert_eq!((opened.len(), failed.len()), (1, 1), "{trace}");
+                    let (failed, lifecycle) = failed_events(trace);
+                    assert_eq!((failed.len(), lifecycle.len()), (1, 0), "{trace}");
                     let message = suffix.rsplit(": ").next().unwrap();
-                    assert!(opened[0].contains(message), "{trace}");
+                    assert!(failed[0].contains(message), "{trace}");
                     let line = format!("[site] [fail] {reason}");
                     assert!(
                         log.lines().any(|l| l.trim_end().ends_with(&line)),
@@ -1990,7 +1997,11 @@ mod tests {
                 Some((outcome, holds, lacks)) => {
                     let trace = trace.expect("the run wrote its trace");
                     let lines: Vec<&str> = trace.lines().collect();
-                    assert_eq!(lines[0], "{\"ev\":\"began\"}", "{trace}");
+                    // The run's root line is its slot's key.
+                    assert_eq!(
+                        lines[0], "{\"ev\":\"began\",\"root\":\"on_run\"}",
+                        "{trace}"
+                    );
                     let ended =
                         format!("{{\"ev\":\"ended\",\"outcome\":\"{outcome}\",\"elapsed_ms\":");
                     assert!(lines[lines.len() - 1].starts_with(&ended), "{trace}");
@@ -2005,6 +2016,94 @@ mod tests {
                 assert!(log.contains(text), "{text}: {log}");
             }
         }
+    }
+
+    /// The first line of a `trace.jsonl`: the run's beginning, with the root line its tree
+    /// reads as.
+    fn began_line(trace: &Path) -> String {
+        let text = std::fs::read_to_string(trace).expect("the run wrote its trace");
+        text.lines().next().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn a_runs_root_line_is_its_codes_name_and_the_claim_it_runs_for() {
+        // A script's run is rooted at `main`; a service's slot at its key, with the unit the
+        // run claimed in parentheses when it claimed one, as a plugin trigger's run does.
+        let script = TempDir::new().unwrap();
+        let config = v2_config("main :: proc() {\n  $ echo 日本\n}\n");
+        let trace_sink = Arc::new(JsonlTraceSink::new());
+        let runner = ServiceRunner::new(
+            Arc::new(RecordingWorker::new()),
+            ChildProcessGroups::new(),
+            script.path(),
+            ServiceDef {
+                on_trigger: Body::new(config.main.clone()),
+                workflows: config.workflows.clone(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::PerRunSubdir { manual: false },
+            LinePrefix::plain("script"),
+        )
+        .with_naming_clock(fixed_clock())
+        .with_trace_sink(Some(Arc::clone(&trace_sink)));
+        let handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "script",
+            fixed_clock(),
+        );
+        assert_eq!(
+            runner.run_once(&base_in(&script).with_trace(handle)),
+            Signal::Proceed
+        );
+        let run_dir = script.path().join(format!("scratch/{FIXED_NAME}"));
+        assert_eq!(
+            began_line(&run_dir.join(TRACE_FILE)),
+            "{\"ev\":\"began\",\"root\":\"main\"}"
+        );
+
+        // A claimed run: its trigger prepared its dir and armed its trace file.
+        let dir = TempDir::new().unwrap();
+        let config = v2_config(&v2_site("$ echo claimed"));
+        let site = config.services.iter().find(|s| s.name == "site").unwrap();
+        let trace_sink = Arc::new(JsonlTraceSink::new());
+        let runner = ServiceRunner::new(
+            Arc::new(RecordingWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: Body::new(site.on_trigger.clone()),
+                workflows: config.workflows.clone(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::CallerPrepared,
+            LinePrefix::plain("site"),
+        )
+        .with_trace_sink(Some(Arc::clone(&trace_sink)));
+        let vendor = dir.path().join("260722-141802-card-IZBI0GeQ-1");
+        std::fs::create_dir_all(&vendor).unwrap();
+        let file = vendor.join(TRACE_FILE);
+        let target = file.clone();
+        trace_sink.install(Box::new(move || {
+            std::fs::File::create(&target)
+                .ok()
+                .map(|f| Box::new(f) as Box<dyn Write + Send>)
+        }));
+        let handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "site",
+            fixed_clock(),
+        );
+        let mut ctx = RunContext::new(dir.path(), &vendor, RunToken::new("card-IZBI0GeQ-1"))
+            .with_trace(handle);
+        ctx.claim = Some("ENG-2011 — 日本".to_owned());
+        assert_eq!(runner.run_once(&ctx), Signal::Proceed);
+        trace_sink.clear();
+        assert_eq!(
+            began_line(&file),
+            "{\"ev\":\"began\",\"root\":\"on_run(ENG-2011 — 日本)\"}"
+        );
     }
 
     /// A [`PluginCalls`] whose every call panics, as a bug in afkd's own code under a run
@@ -2124,7 +2223,7 @@ mod tests {
         assert!(run_dir.is_dir(), "a faulted run's dir is kept");
         let trace = std::fs::read_to_string(run_dir.join(TRACE_FILE)).unwrap();
         let lines: Vec<&str> = trace.lines().collect();
-        assert_eq!(lines[0], "{\"ev\":\"began\"}", "{trace}");
+        assert_eq!(lines[0], "{\"ev\":\"began\",\"root\":\"main\"}", "{trace}");
         assert!(
             lines[lines.len() - 1].starts_with("{\"ev\":\"ended\",\"outcome\":\"failed\","),
             "{trace}"
@@ -2133,10 +2232,15 @@ mod tests {
             trace.contains("\"label\":\"echo before 日本\""),
             "the step before the panic stays recorded: {trace}"
         );
-        let (opened, failed) = failed_lifecycle_roots(&trace);
-        assert_eq!(opened.len(), 1, "one root lifecycle node: {trace}");
-        assert!(opened[0].contains(reason), "{trace}");
-        assert_eq!(failed.len(), 1, "it closes failed: {trace}");
+        // The panic is the run's own failure, once, and opens no node of its own.
+        let (failed, lifecycle) = failed_events(&trace);
+        assert_eq!(lifecycle.len(), 0, "{trace}");
+        assert_eq!(failed.len(), 1, "one failure: {trace}");
+        assert_eq!(
+            failed[0],
+            format!("{{\"ev\":\"failed\",\"id\":null,\"error\":\"{reason}\"}}"),
+            "{trace}"
+        );
         let fail_line = format!("[site] [fail] {reason}");
         let log = std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap();
         assert!(
@@ -2250,9 +2354,16 @@ mod tests {
             .lines()
             .filter(|l| l.contains("\"ev\":\"opened\""))
             .filter(|l| l.contains("\"kind\":\"lifecycle\""))
-            .filter(|l| l.contains("\"label\":\"afkd_queue heavy\""))
             .collect();
         assert_eq!(lanes.len(), 2, "{written}");
+        assert!(
+            lanes[0].contains("\"label\":\"afkd.set_capacity(\\\"heavy\\\", 5)\""),
+            "{written}"
+        );
+        assert!(
+            lanes[1].contains("\"label\":\"afkd.reset_capacity(\\\"heavy\\\")\""),
+            "{written}"
+        );
         assert!(lanes[1].contains("\"detail\":\"capacity 2\""), "{written}");
 
         // The `init`/`cleanup` entry runs the same code through its own interpreter.

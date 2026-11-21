@@ -323,6 +323,14 @@ pub fn rebased_parity_events(offset: u64) -> Vec<TraceEvent> {
                 id: id + offset,
                 label,
             },
+            TraceEvent::Said { parent, text } => TraceEvent::Said {
+                parent: parent.map(|p| p + offset),
+                text,
+            },
+            TraceEvent::Failed { id, error } => TraceEvent::Failed {
+                id: id.map(|id| id + offset),
+                error,
+            },
             TraceEvent::Closed {
                 id,
                 status,

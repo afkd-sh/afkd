@@ -592,7 +592,10 @@ fn named_procs(outcome: &LoadOutcome, workflow: &str) -> Vec<String> {
         .iter()
         .find(|w| w.name == workflow)
         .unwrap_or_else(|| panic!("no workflow {workflow}"));
-    let code = format!("{:?}", workflow.code);
+    // The procs its statements name, not the name it is called by.
+    let mut named = (*workflow.code).clone();
+    named.name.clear();
+    let code = format!("{named:?}");
     ["main", "main#2"]
         .into_iter()
         .filter(|name| code.contains(&format!("\"{name}\"")))

@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Block, Callee, Expr};
-use afkd_lang::{QueuePriority, Value, MAX_QUEUE_WEIGHT};
+use afkd_lang::{QueuePriority, MAX_QUEUE_WEIGHT};
 
+use super::expr::{plugin_label, PluginArgs};
 use super::frame::Frame;
 use super::node::{Flow, Node};
 use super::stdlib::{def, optional_string, string, write_reason};
 use super::value::Val;
-use super::{expected, vars, Ctl, Evaluator, Fault, Interpreter};
+use super::{expected, millis, vars, Ctl, Evaluator, Fault, Interpreter};
 use crate::clock::WaitOutcome;
 use crate::context::RunContext;
 use crate::queue::Place;
@@ -34,20 +35,27 @@ pub(super) enum Withable {
     /// it.
     Queue { lane: String, place: Place },
     /// `git.worktree(rev, ~repo)`: the revision the worktree is cut from, and the checkout it
-    /// is cut in as the call wrote it, `None` for the run's own.
-    Worktree { rev: String, repo: Option<String> },
+    /// is cut in as the call wrote it, `None` for the run's own, with the call's arguments as
+    /// written.
+    Worktree {
+        rev: String,
+        repo: Option<String>,
+        written: String,
+    },
     /// `fs.temp_dir()`.
     TempDir,
-    /// `fs.lock(path)`: the path as the call was given it.
-    Lock(String),
+    /// `fs.lock(path)`: the path as the call was given it, and the call's arguments as
+    /// written.
+    Lock { path: String, written: String },
     /// `env.vars(vars)`: the variables overlaid.
     Env(BTreeMap<String, String>),
     /// `<leaf>.name(args)`: plugin `install`'s withable `withable`, set up and torn down
-    /// by the plugin (§15.2), its arguments evaluated to data.
+    /// by the plugin (§15.2), its arguments evaluated to data, and as written.
     Plugin {
         install: String,
         withable: String,
-        args: Vec<(Option<String>, Value)>,
+        args: PluginArgs,
+        written: String,
     },
 }
 
@@ -133,6 +141,14 @@ impl Evaluator<'_, '_> {
         body: impl FnOnce(&Self, &mut Frame, &RunContext) -> Result<R, Fault>,
     ) -> Result<R, Fault> {
         let withable = self.withable(frame, scope, ctx)?;
+        // The scopes whose node holds why a setup that fails did, where it arose.
+        let says_why = matches!(
+            withable,
+            Withable::Worktree { .. }
+                | Withable::TempDir
+                | Withable::Lock { .. }
+                | Withable::Plugin { .. }
+        );
         let mut ran = None;
         let run = |inner: &RunContext| {
             let result = body(self, frame, inner);
@@ -148,22 +164,27 @@ impl Evaluator<'_, '_> {
         let signal = match withable {
             Withable::Sandbox(name) => self.seams.in_sandbox(&name, ctx, run),
             Withable::Queue { lane, place } => self.seams.in_queue(&lane, place, ctx, run),
-            Withable::Worktree { rev, repo } => {
-                self.seams.in_worktree(&rev, repo.as_deref(), ctx, run)
+            Withable::Worktree { rev, repo, written } => {
+                self.seams
+                    .in_worktree(&rev, repo.as_deref(), &written, ctx, run)
             }
             Withable::TempDir => self.seams.in_temp_dir(ctx, run),
-            Withable::Lock(path) => self.seams.in_lock(&path, ctx, run),
+            Withable::Lock { path, written } => self.seams.in_lock(&path, &written, ctx, run),
             // Dropping the overlaid context is the teardown.
             Withable::Env(vars) => run(&ctx.with_env(&vars)),
             Withable::Plugin {
                 install,
                 withable,
                 args,
-            } => self.in_plugin_scope(&install, &withable, args, ctx, run),
+                written,
+            } => self.in_plugin_scope(&install, &withable, args, &written, ctx, run),
         };
         match (ran, signal) {
             (Some(result), _) => result,
-            (None, Signal::Fault(reason)) => Err(frame.fault(reason)),
+            (None, Signal::Fault(reason)) => {
+                let fault = frame.fault(reason);
+                Err(if says_why { fault.traced() } else { fault })
+            }
             (None, _) => Err(frame.fault("the withable did not run its block")),
         }
     }
@@ -202,10 +223,12 @@ impl Evaluator<'_, '_> {
                 ns: Some("git"),
                 name: "worktree",
             } => {
-                let [rev, repo] = self.bind(frame, args, ["rev", "repo"], ctx)?;
+                let ([rev, repo], written) =
+                    self.bind_written(frame, args, ["rev", "repo"], ctx)?;
                 Ok(Withable::Worktree {
                     rev: string(frame, rev, "the revision")?,
                     repo: optional_string(frame, repo, "git.worktree's repo")?,
+                    written,
                 })
             }
             Callee::Std {
@@ -219,8 +242,11 @@ impl Evaluator<'_, '_> {
                 ns: Some("fs"),
                 name: "lock",
             } => {
-                let [path] = self.bind(frame, args, ["path"], ctx)?;
-                Ok(Withable::Lock(string(frame, path, "fs.lock's path")?))
+                let ([path], written) = self.bind_written(frame, args, ["path"], ctx)?;
+                Ok(Withable::Lock {
+                    path: string(frame, path, "fs.lock's path")?,
+                    written,
+                })
             }
             Callee::Std {
                 ns: Some("env"),
@@ -229,11 +255,15 @@ impl Evaluator<'_, '_> {
                 let [vars_arg] = self.bind(frame, args, ["vars"], ctx)?;
                 Ok(Withable::Env(vars(frame, vars_arg, "vars")?))
             }
-            Callee::Plugin { install, action } => Ok(Withable::Plugin {
-                install: install.clone(),
-                withable: action.clone(),
-                args: self.plugin_args(frame, install, action, args, ctx)?,
-            }),
+            Callee::Plugin { install, action } => {
+                let (args, written) = self.plugin_args(frame, install, action, args, ctx)?;
+                Ok(Withable::Plugin {
+                    install: install.clone(),
+                    withable: action.clone(),
+                    args,
+                    written,
+                })
+            }
             _ => Err(frame.fault("with takes an afkd.Scope")),
         }
     }
@@ -243,27 +273,50 @@ impl Evaluator<'_, '_> {
     /// it serves `install` and a child for the block otherwise, then torn down after
     /// `body` however it ended. A setup the plugin refuses is the fault returned, `body`
     /// not run; a teardown it refuses is narrated, and `body`'s signal stands.
+    ///
+    /// The scope's `Call` node opens once the setup has returned, so the secrets it
+    /// registered are masked in its label, holds the block, and closes after the teardown. A
+    /// refused setup opens and closes it failed, holding why.
     fn in_plugin_scope(
         &self,
         install: &str,
         withable: &str,
-        args: Vec<(Option<String>, Value)>,
+        args: PluginArgs,
+        written: &str,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
+        let started = self.seams.clock.now();
         let entered = if ctx.actions.serves(install) {
             ctx.actions.enter(install, withable, args)
         } else {
             self.seams.plugin_calls.enter(install, withable, args, ctx)
         };
+        let label = plugin_label(install, withable, written);
+        let id = ctx
+            .trace
+            .opened(ctx.trace_node, NodeKind::Call, label, String::new());
         let scope = match entered {
             Ok(scope) => scope,
-            Err(reason) => return Signal::Fault(reason),
+            Err(reason) => {
+                ctx.trace.failed(Some(id), reason.clone());
+                let span = self.seams.clock.now().saturating_duration_since(started);
+                ctx.trace
+                    .closed(id, NodeStatus::Failed, millis(span), None, None, None, None);
+                return Signal::Fault(reason);
+            }
         };
-        let signal = body(ctx);
+        let signal = body(&ctx.with_node(id));
         if let Err(reason) = scope.exit() {
             Interpreter::narrate(ctx, "ERR", &reason);
         }
+        let status = match signal {
+            Signal::Fault(_) => NodeStatus::Failed,
+            Signal::Proceed | Signal::Break => NodeStatus::Ok,
+        };
+        let span = self.seams.clock.now().saturating_duration_since(started);
+        ctx.trace
+            .closed(id, status, millis(span), None, None, None, None);
         signal
     }
 }
@@ -271,16 +324,18 @@ impl Evaluator<'_, '_> {
 impl Interpreter<'_> {
     /// Runs `body` inside a worktree cut from `rev` for `with git.worktree(rev, ~repo)`
     /// (reference §4.12), of the checkout at `repo` when it names one: its narration, a
-    /// `Worktree` node and teardown. The node opens once the copy is cut and names it, the
-    /// checkout's absolute path its detail; a cut that is refused still opens it, with no
-    /// detail, and closes it failed. Otherwise the node closes by `body`'s signal; the signal
-    /// returned is `body`'s, or the fault that kept it from running. A worktree inside
-    /// another of the same repository, with no `parallel` branch or tool call between the
-    /// two, fails at the `with`, `body` not run.
+    /// `Worktree` node and teardown. The node opens once the copy is cut, labelled with the
+    /// call as written, `git.worktree(args)`, the checkout's absolute path its detail; a cut
+    /// that is refused still opens it, with no detail, and closes it failed, holding why.
+    /// Otherwise the node closes by `body`'s signal; the signal returned is `body`'s, or the
+    /// fault that kept it from running. A worktree inside another of the same repository,
+    /// with no `parallel` branch or tool call between the two, fails at the `with`, `body`
+    /// not run.
     pub(super) fn in_worktree(
         &self,
         rev: &str,
         repo: Option<&str>,
+        written: &str,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
@@ -305,10 +360,14 @@ impl Interpreter<'_> {
             }
             Err(_) => String::new(),
         };
-        let node = (NodeKind::Worktree, rev.to_owned(), detail);
+        let node = (
+            NodeKind::Worktree,
+            format!("git.worktree({written})"),
+            detail,
+        );
         self.traced(Some(node), ctx, |ctx| match created {
             Ok(worktree) => self.worktree_scope(worktree, rev, ctx, |inner| Flow::of(body(inner))),
-            Err(err) => Flow::of(Signal::Fault(err.to_string())),
+            Err(err) => Flow::of(Signal::Fault(err.to_string())).failing(err.to_string()),
         })
         .0
         .signal
@@ -402,24 +461,25 @@ impl Interpreter<'_> {
     }
 
     /// Runs `body` in a new directory for `with fs.temp_dir()` (reference §4.12): an `Fs` node
-    /// labelled with the directory once it is made, `temp-<n>` under the run's scratch dir
-    /// with the first free `n` from 1, as the current directory of `body`, removed after it
-    /// however it ends. A directory that cannot be made fails at the `with`, `body` not run;
-    /// one that cannot be removed is narrated, and `body`'s signal stands.
+    /// labelled `fs.temp_dir()`, and with the directory after it once it is made, `temp-<n>`
+    /// under the run's scratch dir with the first free `n` from 1, as the current directory of
+    /// `body`, removed after it however it ends. A directory that cannot be made fails at the
+    /// `with`, `body` not run; one that cannot be removed is narrated, and `body`'s signal
+    /// stands.
     pub(super) fn in_temp_dir(
         &self,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
-        let node = (NodeKind::Fs, "temp_dir".to_owned(), String::new());
+        let node = (NodeKind::Fs, "fs.temp_dir()".to_owned(), String::new());
         self.traced(Some(node), ctx, |ctx| {
             let dir = match self.make_temp_dir(&ctx.scratch_dir) {
                 Ok(dir) => dir,
-                Err(fault) => return Flow::of(Signal::Fault(fault)),
+                Err(fault) => return Flow::of(Signal::Fault(fault.clone())).failing(fault),
             };
             if let Some(id) = ctx.trace_node {
                 ctx.trace
-                    .relabeled(id, format!("temp_dir {}", dir.display()));
+                    .relabeled(id, format!("fs.temp_dir() {}", dir.display()));
             }
             let inner = RunContext {
                 working_dir: dir.clone(),
@@ -459,9 +519,10 @@ impl Interpreter<'_> {
     }
 
     /// Runs `body` holding an exclusive lock on the file `path` for `with fs.lock(path)`
-    /// (reference §4.12): an `Fs` node labelled `lock <path>` around the wait and `body`, the
-    /// lock released however `body` ends. A file the run already holds the lock on, through an
-    /// enclosing block, is gone straight through, taking no second lock.
+    /// (reference §4.12): an `Fs` node labelled `fs.lock(args)`, the call as written, around
+    /// the wait and `body`, the lock released however `body` ends. A file the run already
+    /// holds the lock on, through an enclosing block, is gone straight through, taking no
+    /// second lock.
     ///
     /// A lock someone else holds is tried again every [`LOCK_POLL`], the first miss narrated.
     /// A stop that cuts the wait, or a file that cannot be opened, fails at the `with`, `body`
@@ -469,6 +530,7 @@ impl Interpreter<'_> {
     pub(super) fn in_lock(
         &self,
         path: &str,
+        written: &str,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
@@ -476,7 +538,7 @@ impl Interpreter<'_> {
         if ctx.holds_lock(&resolved) {
             return body(ctx);
         }
-        let node = (NodeKind::Fs, format!("lock {path}"), String::new());
+        let node = (NodeKind::Fs, format!("fs.lock({written})"), String::new());
         self.traced(Some(node), ctx, |ctx| {
             let mut waited = false;
             // Held to the end of this closure, so the lock is released however `body` ends.
@@ -487,7 +549,7 @@ impl Interpreter<'_> {
                     Err(err) => {
                         let reason = write_reason(&err);
                         let fault = format!("fs.lock: could not open {path}: {reason}");
-                        return Flow::of(Signal::Fault(fault));
+                        return Flow::of(Signal::Fault(fault.clone())).failing(fault);
                     }
                 }
                 if !waited {
@@ -496,7 +558,7 @@ impl Interpreter<'_> {
                 }
                 if self.clock.wait(LOCK_POLL, &ctx.stop) == WaitOutcome::Interrupted {
                     let fault = format!("stopped while waiting on lock {path}");
-                    return Flow::of(Signal::Fault(fault));
+                    return Flow::of(Signal::Fault(fault.clone())).failing(fault);
                 }
             };
             Flow::of(body(&ctx.with_lock_held(&resolved)))
@@ -527,7 +589,11 @@ impl Interpreter<'_> {
         // Teardown always runs and never masks the body's outcome.
         self.worktrees.teardown(worktree);
         Self::narrate(ctx, "wt", &format!("leave in_worktree {rev}"));
-        flow
+        // A failure the body's own node holds is not the scope's.
+        Flow {
+            failure: None,
+            ..flow
+        }
     }
 
     /// The body of a sandbox scope: a `with sandbox(s)`'s, or a service's own sandbox
@@ -551,7 +617,11 @@ impl Interpreter<'_> {
         let inner = ctx.with_pushed_sandbox(policy.clone().named(name));
         let flow = body(&inner);
         Self::narrate(ctx, "sbox", &format!("leave {name}"));
-        flow
+        // A failure the body's own node holds is not the scope's.
+        Flow {
+            failure: None,
+            ..flow
+        }
     }
 }
 
@@ -611,7 +681,9 @@ mod tests {
         let (c, rec) = traced_ctx();
         let signal = p
             .interp()
-            .in_worktree("main", None, &c, |inner| run(&p, "inside", inner));
+            .in_worktree("main", None, "\"main\"", &c, |inner| {
+                run(&p, "inside", inner)
+            });
         assert_eq!(signal, Signal::Proceed);
         let details: Vec<String> = rec
             .0
@@ -651,10 +723,16 @@ mod tests {
             SandboxPolicy::new(SettingsTree::default()),
         ));
         let lines = p.narrated(|interp, c| {
-            interp.in_worktree("origin/日本-main", None, c, |inner| {
-                Interpreter::narrate(inner, "OK", "inside");
-                Signal::Proceed
-            });
+            interp.in_worktree(
+                "origin/日本-main",
+                None,
+                "\"origin/日本-main\"",
+                c,
+                |inner| {
+                    Interpreter::narrate(inner, "OK", "inside");
+                    Signal::Proceed
+                },
+            );
             interp.in_sandbox("repo-only", c, |_| Signal::Proceed);
         });
         assert_eq!(
@@ -797,12 +875,129 @@ mod tests {
         };
         assert_eq!(
             (label.as_str(), make.as_str(), parent),
-            ("temp_dir", "make", scope)
+            ("fs.temp_dir()", "make", scope)
         );
         assert!(events.iter().any(|ev| matches!(
             ev,
-            TraceEvent::Relabeled { id, label } if id == scope && label == "temp_dir /scratch/run1/temp-1"
+            TraceEvent::Relabeled { id, label } if id == scope && label == "fs.temp_dir() /scratch/run1/temp-1"
         )));
+    }
+
+    /// A directory that cannot be made, a lock that cannot be opened and a wait a stop cuts
+    /// each fail their node once, with why, and a body that fails inside the scope leaves
+    /// the scope's node with no `Failed` of its own.
+    #[test]
+    fn a_scope_that_cannot_be_entered_says_why_on_its_node() {
+        let p = Parts::new();
+        let events = p.traced(|interp, c| {
+            interp.in_temp_dir(c, |inner| run(&p, "x", inner));
+        });
+        assert_eq!(
+            failures(&events),
+            [(
+                Some(1),
+                "fs.temp_dir: could not create /scratch/run1/temp-1: no such directory".to_owned()
+            )]
+        );
+
+        let p = Parts::new();
+        p.fs.mkdir("/work");
+        let events = p.traced(|interp, c| {
+            interp.in_lock(
+                "gone ✓/build.lock",
+                "\"gone ✓/build.lock\"",
+                c,
+                |inner| run(&p, "x", inner),
+            );
+        });
+        assert_eq!(
+            failures(&events),
+            [(
+                Some(1),
+                "fs.lock: could not open gone ✓/build.lock: no such directory".to_owned()
+            )]
+        );
+        assert_eq!(opened_labels(&events), ["fs.lock(\"gone ✓/build.lock\")"]);
+
+        // A body that fails leaves its own node to say why; the scope adds nothing.
+        let p = Parts::new();
+        p.fs.mkdir("/scratch/run1");
+        let events = p.traced(|interp, c| {
+            interp.in_temp_dir(c, |_| Signal::Fault("make failed".into()));
+        });
+        assert_eq!(failures(&events), []);
+    }
+
+    /// The `Failed` events of `events`: the node each is on, and its text.
+    fn failures(events: &[TraceEvent]) -> Vec<(Option<u64>, String)> {
+        events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Failed { id, error } => Some((*id, error.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The label of each node `events` opens, in order.
+    fn opened_labels(events: &[TraceEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => Some(node.label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A worktree's node reads as the call is written, `git.worktree(args)`, with the copy's
+    /// absolute path as its detail; one that cannot be cut opens it with no detail and holds
+    /// why it failed.
+    #[test]
+    fn a_worktree_node_is_the_call_as_written_with_the_copys_path() {
+        let p = Parts::new();
+        let events = p.traced(|interp, c| {
+            interp.in_worktree(
+                "origin/日本",
+                Some("repos/app"),
+                "\"origin/日本\", repo=\"repos/app\"",
+                c,
+                |_| Signal::Proceed,
+            );
+        });
+        let nodes: Vec<_> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => {
+                    Some((node.kind, node.label.clone(), node.detail.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let [(NodeKind::Worktree, label, detail)] = nodes.as_slice() else {
+            panic!("one worktree node: {nodes:?}");
+        };
+        assert_eq!(label, "git.worktree(\"origin/日本\", repo=\"repos/app\")");
+        assert!(
+            detail.starts_with('/') && detail.contains("/wt/"),
+            "{detail}"
+        );
+        assert_eq!(failures(&events), []);
+
+        let mut p = Parts::new();
+        p.worktrees = MockWorktrees::failing();
+        let mut refused = None;
+        let events = p.traced(|interp, c| {
+            refused = Some(
+                interp.in_worktree("main", None, "\"main\"", c, |inner| run(&p, "never", inner)),
+            );
+        });
+        let Some(Signal::Fault(why)) = refused else {
+            panic!("a refused cut is a fault: {refused:?}");
+        };
+        assert!(why.contains("mock failure"), "{why}");
+        assert_eq!(failures(&events), [(Some(1), why)]);
+        assert!(p.commands.seen().is_empty(), "the body did not run");
     }
 
     /// A directory that cannot be made fails at the `with`, its body not run.
@@ -850,7 +1045,7 @@ mod tests {
         p.fs.mkdir("/work");
         p.fs.contend("/work/ビルド.lock", 2);
         let narrated = p.narrated(|interp, c| {
-            let signal = interp.in_lock("ビルド.lock", c, |inner| {
+            let signal = interp.in_lock("ビルド.lock", "\"ビルド.lock\"", c, |inner| {
                 Interpreter::narrate(inner, "OK", "inside");
                 Signal::Proceed
             });
@@ -877,9 +1072,11 @@ mod tests {
         let p = Parts::new();
         p.fs.mkdir("/work");
         let interp = p.interp();
-        let signal = interp.in_lock("build.lock", &ctx(), |outer| {
-            interp.in_lock("/work/build.lock", outer, |inner| {
-                interp.in_lock("other.lock", inner, |last| run(&p, "inside", last))
+        let signal = interp.in_lock("build.lock", "\"build.lock\"", &ctx(), |outer| {
+            interp.in_lock("/work/build.lock", "\"/work/build.lock\"", outer, |inner| {
+                interp.in_lock("other.lock", "\"other.lock\"", inner, |last| {
+                    run(&p, "inside", last)
+                })
             })
         });
         assert_eq!(signal, Signal::Proceed);
@@ -901,12 +1098,19 @@ mod tests {
         p.fs.mkdir("/work");
         let _theirs = p.fs.hold_lock("/work/build.lock");
         let interp = p.interp();
-        let stopped = interp.in_lock("build.lock", &ctx(), |inner| run(&p, "x", inner));
+        let stopped = interp.in_lock("build.lock", "\"build.lock\"", &ctx(), |inner| {
+            run(&p, "x", inner)
+        });
         assert_eq!(
             stopped,
             Signal::Fault("stopped while waiting on lock build.lock".into())
         );
-        let unopened = interp.in_lock("gone ✓/build.lock", &ctx(), |inner| run(&p, "x", inner));
+        let unopened = interp.in_lock(
+            "gone ✓/build.lock",
+            "\"gone ✓/build.lock\"",
+            &ctx(),
+            |inner| run(&p, "x", inner),
+        );
         assert_eq!(
             unopened,
             Signal::Fault("fs.lock: could not open gone ✓/build.lock: no such directory".into())
@@ -948,7 +1152,7 @@ mod tests {
         let events = reporter.events();
         let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
         let interp = p.interp();
-        let signal = interp.in_worktree("main", None, &c, |c| {
+        let signal = interp.in_worktree("main", None, "\"main\"", &c, |c| {
             interp.in_sandbox("repo-only", c, |c| {
                 interp.send("coder", "review — 日本".into(), None, None, None, c);
                 Signal::Proceed

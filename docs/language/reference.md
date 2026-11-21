@@ -2770,7 +2770,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - Instances are fixed at load. Assigning a field, through the instance or through a parameter or local that holds it, is an error.
 - A schema's value is never compared with `==` or `!=`, looked for with `contains` or interpolated: interpolate a field. A slot is called, never read as a value.
 - Schemas and instances are exported across packages: `deploy.Target`, `deploy.staging`, `deploy.staging.on_done()`.
-- A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is the node a run's tree shows. A call of it is a proc call, which counts toward the depth limit (§6.3), so a slot may call back into the proc that called it. It is a node of the call graph, and a call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
+- A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is its identity; the node a run's tree shows is `on_done()`, its key and the arguments it was called with (§17.7). A call of it is a proc call, which counts toward the depth limit (§6.3), so a slot may call back into the proc that called it. It is a node of the call graph, and a call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
 - A slot that names a proc runs as that proc, under the proc's own name, so a run's tree shows `first_host`. The slot still has its node in the call graph, with an edge to the proc (§6.3).
 - An instance runs nothing by itself: it has no trigger and no lifecycle, and only code calls its slots.
 - **Descriptions.** `///` lines directly above an instance are its description (§1.2).
@@ -2862,7 +2862,7 @@ A constant, struct, enum, type alias, agent, sandbox or proc may be declared ins
 - **No shadowing.** A local definition whose name is already in scope is an error: a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports, so unlike a local (§4.3) it never shadows a top-level or imported name. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs capture nothing.** A local proc sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4).
 - **Descriptions.** `///` lines directly above a local definition of any kind are its description, as above a top-level one (§1.2). The parser reads them on a service, queue, schema or instance too, though §5.6 refuses those declared here.
-- **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity shows where an agent's or a proc's name does, in a run's tree and in a worker's task, and it keys a local agent's conversations (§7.5). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them.
+- **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity is what a worker's task and a local agent's conversations (§7.5) carry; a run's tree shows the written name, without the owner or `#n` (§17.7). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them.
 
 ```afk
 import "afkd"
@@ -3215,7 +3215,7 @@ A proc has no context of its own: it runs in the one its caller set up.
 - **Its caller's scopes.** A proc runs in the service's `work_dir`, `env` and `sandbox` (§10.2), inside every `with` scope its call stands in (§4.12), and in the current directory a `with git.worktree(…)` moved to. So a service's sandbox confines every proc it calls, and every agent those procs call.
 - **No `self`.** `self` is lexical to a service's own slots (§10.7). A proc that needs the service takes it as a parameter, `s: afkd.Service`, and a proc that needs run data takes `run: afkd.Run`.
 - **No run by itself.** A proc that takes an `afkd.Run` is called from a slot that has one (§10.3).
-- **Tracing.** Each call is a node of the run's tree, named `pkg.proc`, or the plain name in package main, with its duration and outcome. A local proc's node carries its hidden identity (§5.6), a schema slot's `<instance>::<slot>` (§5.5), and a call through a proc value the name of the proc it holds.
+- **Tracing.** Each call is a node of the run's tree, labelled with the proc's name, `pkg.proc`, or the plain name in package main, and the arguments the call was given, `add(1, 10)`, with its duration and outcome (§17.7). A local proc's node carries the name it was written under (§5.6), a schema slot's its key (§5.5), and a call through a proc value the name of the proc it holds and the arguments that call wrote.
 - **A tool call is its caller's.** A proc an agent calls as a tool (§7.6) runs in the context of the call that sent to the agent: its work dir, env, sandbox and scopes, and its node is under the agent's.
 
 <!-- validate: decl -->
@@ -5834,7 +5834,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - **`with fs.temp_dir()`** makes `temp-<n>` under the run's scratch dir, the first `n` free from 1, and moves the current directory into it for the block (§17.3). A sandbox always binds the scratch dir read-write (§8.2). `with` binds no name, so the block reaches the directory as its current one: `path.abs(".")` names it, and a path taken before the `with` needs `path.abs` first. The directory and all in it are removed when the block ends, however it ends. One that cannot be removed is reported as an `[ERR]` line, and the block's outcome stands.
 - **`with fs.lock(path)`** opens the file `path`, creating it and never truncating it, and holds an exclusive `flock` on it for the block. Every process that locks the same file waits for it: another run, another service, another daemon. A lock held elsewhere is tried again every 25ms, and the first miss is reported as a `[lock] wait <path>` line. Waiters are not served in order. A block inside another on the same file, its path resolved, goes straight through, as a held lane does, so a proc that locks can call another that locks the same file. The two must name it alike once joined to the current directory: a block that reaches the file another way, through `..` or a linked directory, waits on its own lock until a stop. Parallel branches that each take the lock still wait for each other. The file is left in place after the block, since removing it would race a waiter that has it open.
 - **The withables return an `afkd.Scope`, not an error**, so a withable that cannot be set up fails the run at the `with`, its block not run, as `git.worktree` does.
-- **The writes are nodes of the run tree** (§17.7), labelled with the operation and its paths as given: `copy <from> <to>`, `move <from> <to>`, `append_file <path>`, `symlink <target> <link>`. `with fs.temp_dir()` is a node labelled `temp_dir` and the directory it made, and `with fs.lock(…)` one labelled `lock` and its path. `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256` open none.
+- **The writes are nodes of the run tree** (§17.7), labelled as the call is written: `fs.copy("docs", "backup")`, `fs.move(…)`, `fs.append_file(…)`, `fs.symlink(…)`. `with fs.temp_dir()` is a node labelled `fs.temp_dir()` and then the directory it made, and `with fs.lock(…)` one labelled `fs.lock("build.lock")`. A write that fails says why on its node (§17.7). `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256` open none.
 
 <!-- validate: steps -->
 ```afk
@@ -6994,7 +6994,7 @@ main :: proc(args: list[str]) {
 - **Redirects** are followed, at most 10 of them, and an 11th is an error. A 301, 302 or 303 is followed as a `GET`, a `HEAD` staying one. A 307 or 308 keeps the method, and one answering a `POST`, `PUT`, `PATCH` or `DELETE` is the error `redirect failed`, since its body is not sent again.
 - **`timeout`** bounds the whole call, redirects and the body included: `30s` by default, and `0s` gets no answer at all. A negative timeout fails the run.
 - **The sandbox's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call checks the URL's host and port against the network list of every sandbox it runs in, and checks each redirect before it follows it. Where every list names them, or outside any sandbox, it sends. Anywhere else it sends nothing and gives an `.err` of a `net.Http_Error` that names the sandbox whose list does not name them. The loopback, as `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name, is named only as an entry names it. The check reads the URL's name, not where the daemon's resolver sends it: a listed name that resolves to the loopback is reached, as afkd itself sends the request.
-- **Each call is a node of the run tree**, labelled with its method and host, as `GET api.acme.example`, and, once an answer comes, its status, as `GET api.acme.example 200` (§17.7). The label never holds the URL's path, query or password. A call with no answer is a failed node.
+- **Each call is a node of the run tree**, labelled as the call is written, as `net.http_get("https://api.acme.example/v1/cards")`, and, once an answer comes, its status after it, as `… 200` (§17.7). The `headers` are `{…}` in the label, so a credential sent as a header never shows, and the password of a URL's userinfo is `***` (`https://user:***@host/`, a userinfo with no password `https://***@host/`); a credential written into the path or query shows, so send it as a header. A status of 400 or more, and a call with no answer, are failed nodes, though the call's result is a value the code reads (§4.13).
 - Each call returns a result, read with `match` or `??` (§4.13).
 
 A script that lists a ticket API's open tickets and comments on one with the count:
@@ -7212,7 +7212,7 @@ main :: proc(args: list[str]) {
 | `fn.compose(f: proc(x: A) -> B, g: proc(y: B) -> C) -> proc(x: A) -> C` | a proc value that runs `f`, then `g` on its result | yes |
 | `fn.partial(p, param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) | yes |
 
-- **Each but `partial` takes its proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. It calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree named after the proc it holds.
+- **Each but `partial` takes its proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. It calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree labelled with the name of the proc it holds and the item it was given, `shout("web")`.
 - **What fits.** The proc fits the shape its parameter writes as any proc fits a proc type (§2.7). `T` is the item type of `xs`, and `U`, `K`, `B` and `C` are the type of the one value the proc returns. So `keep` is a `proc(x: T) -> bool` exactly: a proc of another parameter type, of a second parameter, defaulted or not, of a `~` parameter, or that returns another type does not fit, and neither does one that returns nothing, several values or `!` where a letter after the arrow is wanted. A `sort_by` key is a `str`, an `int` or a `float`, which `sort` orders (§14.2), and `compose`'s `g` takes what its `f` returns.
 - **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
 - **`any`, `all` and `find` stop at the first item that settles them**: `any` and `find` at the first item that passes, `all` at the first that does not, and the proc is never called on the items after it. `any` of an empty list is `false`, `all` of one is `true` and `find` of one is `nil`.
@@ -7583,30 +7583,35 @@ A stop during the loop wakes the `time.sleep`, and `afkd.is_stopping()` is then 
 
 ### 17.7 The run tree
 
-Each run records a tree of what it did, one node per:
+Each run records a tree of what it did, one node per the steps below, each labelled as the config writes it: the call's name, then the arguments it was given, in the order they were written. A string is written escaped, as in source, a number, a duration, a list and a `nil` as their literals, and a map, a struct, a handle, a daemon or any other value that holds fields as `{…}`, so a header or an `env` never shows in a label. A secret a plugin struct's `secret` field holds shows as `***` (§13.3).
 
 | Node | Labelled |
 | --- | --- |
-| proc call, schema slot or call through a proc value | the proc's identity: `add`, `lib.tidy`, `staging::on_done` (§6.5) |
-| `$` line, `sh(…)`, `exec(…)` and every `git` call but `git.worktree` | the command, an `exec` list's items shell-quoted where they need it |
-| agent call | the agent |
-| `fs.write_file`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` | the operation and its paths: `write_file notes — メモ.md`, `create_dir a/b`, `delete_file missing.txt`, `copy docs backup`, `symlink releases/v2 current` |
+| proc call, schema slot or call through a proc value | the proc's name and its arguments: `add(1, 10)`, `tidy()`, `lib.tidy()`, `on_done()` (a slot by its key); a proc passed as an argument by its name, `retry_with(lint, "/srv/app")` (§6.5) |
+| `$` line, `sh(…)` and `exec(…)` | the command, an `exec` list's items shell-quoted where they need it; an `exec` node's detail is `exec` |
+| every `git` call but `git.worktree` | a `🔌` call node, `git.fetch("origin", "master")`, with the command it ran beneath it |
+| a plugin's action | a `🔌` call node, `kanban.move_to("card-7", at="top")`, its name the plugin's own, opened once the call has returned |
+| agent call | the agent's name as written, `reviewer`, not its identity; its detail is the first line of its prompt with any text, and `…` after it when more follows |
+| `fs.write_file`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` | the call: `fs.write_file("notes — メモ.md", "meeting notes\n")`, `fs.make_dir("a/b", parents=true)`, `fs.remove_file("missing.txt")`, `fs.copy("docs", "backup")` |
 | `time.sleep` | `sleep` and its duration |
-| `net.http_get`, `net.http_post` and `net.http_request` | the method and the host, then the status once an answer comes: `GET api.acme.example 200` |
-| `afkd.start`, `stop`, `restart` and `run` | `afkd.<verb> <service>`, a deferred one closed at once |
-| `with sandbox(…)` and `with git.worktree(…)` | the sandbox, or the worktree |
-| `with fs.temp_dir()` and `with fs.lock(…)` | `temp_dir` and the directory it made, or `lock` and the path as given |
+| `net.http_get`, `net.http_post` and `net.http_request` | the call, `net.http_get("https://api.acme.example/v1/cards")`, then the status once an answer comes: `… 200`; a status of 400 or more, and a call with no answer, fail the node; the `headers` are `{…}` and the password of a URL's userinfo is `***` |
+| `afkd.start`, `stop`, `restart`, `run`, `reload`, `quit`, `set_capacity`, `get_capacity` and `reset_capacity` | the call: `afkd.stop("web", wait=true)`, `afkd.set_capacity("heavy", 3)`; a deferred one closed at once |
+| `with sandbox(…)` | the sandbox |
+| `with git.worktree(…)` | `git.worktree("origin/master")`, its detail the copy's absolute path |
+| `with fs.temp_dir()` and `with fs.lock(…)` | `fs.temp_dir()` and the directory it made after it, or `fs.lock("build.lock")` |
+| `with` a plugin's scope | a `🔌` call node, `kanban.lock({…})`, holding the block, closed after the teardown |
 | `with queue(…)`, `🚦`, and its wait for a place, `⏳`, opened only when it waits | the lane |
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines, and a request's the size of the body it got back.
+- A step that fails says why in the trace, once, where it failed: a command's exit status, signal or timeout on its command's node, a `fail` on the node of the proc it was called in, a refused request, scope or `afkd.*` call, an agent's reason (`timed out after 5m`, `ran out of turns`, `no reply`, …) and a plugin's error each on their own. Any other fault holds its reason as the run's own, or its sandbox's. The proc nodes a fault unwound through close failed and say nothing more.
 - `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, the `fs` predicates, `env.get`, the `int` and `float` calls, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
-- The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
+- The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live. Beside the nodes, `trace.jsonl` holds what the tree does not draw: the line the run is rooted at, `main` for a script and a slot's key for a service's, with the unit it claimed after it when it claimed one, `on_run(ENG-2011)`; what an agent said, each text as it came; and the failures above.
 
 ```text
-⚙︎ echo "inner scratch=$AFKD_SCRATCH_DIR greeting=$GREETING"       1 ln    0.0s  ✓︎
-✎︎ write_file notes — メモ.md                                               0.0s  ✓︎
-✎︎ delete_file missing.txt                                                  0.0s  ✗︎
+⚙︎ echo "inner scratch=$AFKD_SCRATCH_DIR greeting=$GREETING"        1 ln    0.0s  ✓︎
+✎︎ fs.write_file("notes — メモ.md", "meeting notes\n")                      0.0s  ✓︎
+✎︎ fs.remove_file("missing.txt")                                            0.0s  ✗︎
 ⏱︎ sleep 10ms                                                               0.0s  ✓︎
 ⊟ ∥︎ parallel                                                               0.0s  ✓︎
 ├─ ⊟ ∥︎ branch 1                                                            0.0s  ✓︎
@@ -7614,11 +7619,11 @@ Each run records a tree of what it did, one node per:
 └─ ⊟ ∥︎ branch 2                                                            0.0s  ✓︎
    └─ ⚙︎ echo two                                                   1 ln    0.0s  ✓︎
 ⚙︎ sleep 5                                                          0 ln    1.1s  ✗︎
-⊟ 🚀 add                                                                   0.0s  ✓︎
+⊟ 🚀 add(1, 2)                                                             0.0s  ✓︎
 └─ ⚙︎ echo '3'                                                      1 ln    0.0s  ✓︎
 ```
 
-The `delete_file` node failed, and the run went on: `fs.remove_file`'s error is a value (§4.13). The `sleep 5` node is an `sh` call that timed out.
+The `fs.remove_file` node failed, and the run went on: its error is a value (§4.13). The `sleep 5` node is an `sh` call that timed out.
 
 ## 18. Scripts
 

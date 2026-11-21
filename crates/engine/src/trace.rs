@@ -23,8 +23,8 @@ pub struct TraceNode {
     pub kind: NodeKind,
     /// The node's headline label, such as the command line or the agent name.
     pub label: String,
-    /// A secondary detail shown after the label, such as an agent's prompt token; may be
-    /// empty.
+    /// A secondary detail shown after the label, such as an agent's prompt's first line; may
+    /// be empty.
     pub detail: String,
 }
 
@@ -62,6 +62,9 @@ pub enum NodeKind {
     Lifecycle,
     /// A request a `net` call sends.
     Http,
+    /// A call out of the run's own process: a `git.*` call, or a plugin's action or
+    /// withable.
+    Call,
 }
 
 /// A node's terminal status; `Running` is the transient pre-close status.
@@ -132,6 +135,24 @@ pub enum TraceEvent {
         id: u64,
         /// The node's new headline label, replacing the one it opened with.
         label: String,
+    },
+    /// What an agent said: a text block of its reply, as it arrived. Narration only; the
+    /// wire does not carry it.
+    Said {
+        /// The node the text belongs to: the agent's, or the `Task` it ran under; `None`
+        /// when no node is open.
+        parent: Option<u64>,
+        /// The text.
+        text: String,
+    },
+    /// Why a step failed, emitted once, where the failure arises. Narration only; the wire
+    /// does not carry it.
+    Failed {
+        /// The node of the step that failed; `None` for the run itself, when a fault came
+        /// before any node opened.
+        id: Option<u64>,
+        /// The error, as the step reports it.
+        error: String,
     },
 }
 
@@ -249,7 +270,8 @@ impl TraceHandle {
     }
 
     /// This handle with every secret `mask` holds, now or later, shown as `***` in each
-    /// node's label and detail and each relabel (reference §13.3).
+    /// node's label and detail, each relabel, each text an agent said and each error
+    /// (reference §13.3).
     #[must_use]
     pub fn masked(&self, mask: &Mask) -> Self {
         self.through(Arc::new(MaskedTrace {
@@ -279,6 +301,16 @@ impl TraceHandle {
     /// Emits a [`TraceEvent::Relabeled`] giving the open node `id` a new headline label.
     pub fn relabeled(&self, id: u64, label: String) {
         self.sink.emit(TraceEvent::Relabeled { id, label });
+    }
+
+    /// Emits a [`TraceEvent::Said`]: `text`, an agent's, under `parent`.
+    pub fn said(&self, parent: Option<u64>, text: String) {
+        self.sink.emit(TraceEvent::Said { parent, text });
+    }
+
+    /// Emits a [`TraceEvent::Failed`]: why the step `id` failed, or the run if `None`.
+    pub fn failed(&self, id: Option<u64>, error: String) {
+        self.sink.emit(TraceEvent::Failed { id, error });
     }
 
     /// Emits an [`TraceEvent::Closed`] for `id` with its terminal outcome.
@@ -339,6 +371,14 @@ impl TraceSink for MaskedTrace {
             TraceEvent::Relabeled { id, label } => TraceEvent::Relabeled {
                 id,
                 label: masked(label),
+            },
+            TraceEvent::Said { parent, text } => TraceEvent::Said {
+                parent,
+                text: masked(text),
+            },
+            TraceEvent::Failed { id, error } => TraceEvent::Failed {
+                id,
+                error: masked(error),
             },
             closed @ TraceEvent::Closed { .. } => closed,
         });
@@ -414,6 +454,9 @@ mod tests {
             "prompt: tok-秘密\nsecond line".into(),
         );
         masked.relabeled(b, "pass 2: tok-秘密".into());
+        masked.said(Some(b), "the token is tok-秘密 — 日本".into());
+        masked.failed(Some(b), "denied for tok-秘密".into());
+        masked.failed(None, "run faulted: tok-秘密".into());
         masked.closed(b, NodeStatus::Ok, 5, None, None, None, None);
         // The unmasked handle draws from the same ids.
         let c = handle.opened(None, NodeKind::Cmd, "plain".into(), String::new());
@@ -426,6 +469,8 @@ mod tests {
                     Some(format!("{} | {}", node.label, node.detail))
                 }
                 TraceEvent::Relabeled { label, .. } => Some(label.clone()),
+                TraceEvent::Said { parent, text } => Some(format!("said {parent:?}: {text}")),
+                TraceEvent::Failed { id, error } => Some(format!("failed {id:?}: {error}")),
                 TraceEvent::Closed { .. } => None,
             })
             .collect();
@@ -435,13 +480,16 @@ mod tests {
                 "echo tok-秘密 | ",
                 "echo *** ✓ | prompt: ***\nsecond line",
                 "pass 2: ***",
+                "said Some(2): the token is *** — 日本",
+                "failed Some(2): denied for ***",
+                "failed None: run faulted: ***",
                 "plain | ",
             ]
         );
         assert!(
-            matches!(events[3], TraceEvent::Closed { id: 2, .. }),
+            matches!(events[6], TraceEvent::Closed { id: 2, .. }),
             "a close passes through: {:?}",
-            events[3]
+            events[6]
         );
     }
 }

@@ -102,7 +102,7 @@ fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
         );
     }
 
-    // The trace: the proc call is a `workflow` node named by its identity, its `$` line a
+    // The trace: the proc call is a `workflow` node written as the call is, its `$` line a
     // `cmd` under it, and the `sh` probe a `cmd` of its own.
     let traces: String = run_traces(home.path(), "tools.beat")
         .iter()
@@ -117,7 +117,8 @@ fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
             e["ev"] == "opened" && e["kind"] == kind && e["label"].as_str() == Some(label)
         })
     };
-    let proc_node = opened("workflow", "tools.say").expect("the proc call is traced");
+    let proc_node = opened("workflow", "tools.say(\"héllo wörld ✓ 'q' 日本\")")
+        .expect("the proc call is traced");
     let echo = events
         .iter()
         .find(|e| {
@@ -192,7 +193,12 @@ fn a_package_imported_under_as_runs_under_its_identity() {
         .filter(|e| e["ev"] == "opened" && e["kind"] == "workflow")
         .filter_map(|e| e["label"].as_str().map(str::to_owned))
         .collect();
-    assert!(labels.iter().any(|l| l == "tools.say"), "{labels:?}");
+    assert!(
+        labels
+            .iter()
+            .any(|l| l == "tools.say(\"main 日本 — relay ✓\")"),
+        "{labels:?}"
+    );
     assert!(!traces.contains("kit.say"), "{traces}");
 }
 

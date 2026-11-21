@@ -895,6 +895,9 @@ pub enum NodeKind {
     Lifecycle,
     /// A request a `net` call sends.
     Http,
+    /// A call out of the run's own process: a `git.*` call, or a plugin's action or
+    /// withable.
+    Call,
     /// An unrecognised kind, ignored.
     #[serde(other)]
     Unknown,
@@ -1353,6 +1356,7 @@ mod tests {
         for (kind, tag) in [
             (NodeKind::Queue, r#""queue""#),
             (NodeKind::QueueWait, r#""queue_wait""#),
+            (NodeKind::Call, r#""call""#),
         ] {
             let wire = serde_json::to_string(&kind).unwrap();
             assert_eq!(wire, tag);

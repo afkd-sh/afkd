@@ -329,6 +329,9 @@ pub enum SettingValue {
 pub struct Code {
     /// The file the code is written in.
     pub file: PathBuf,
+    /// What the code is called: a slot's key, `main` for a script's body, a proc's
+    /// identity. [`crate::written_name`] gives the name it was written under.
+    pub name: String,
     /// The line of the proc's name, or of the slot's key; of the proc's name for a slot
     /// written as one (§12.6).
     pub line: usize,

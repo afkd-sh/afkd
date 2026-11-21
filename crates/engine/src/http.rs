@@ -115,6 +115,25 @@ pub fn host_of(url: &str) -> &str {
         .map_or(authority, |(_, host)| host)
 }
 
+/// `url` as a run's tree may show it: the password of its userinfo written `***`
+/// (`https://user:***@host/`), and a userinfo with no password, which is a token, written
+/// `***` whole. A text with no `scheme://` is returned as it is.
+#[must_use]
+pub fn without_password(url: &str) -> String {
+    let Some(start) = url.find("://").map(|at| at + 3) else {
+        return url.to_owned();
+    };
+    let rest = &url[start..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let Some((userinfo, host)) = rest[..end].rsplit_once('@') else {
+        return url.to_owned();
+    };
+    let shown = userinfo
+        .split_once(':')
+        .map_or_else(|| "***".to_owned(), |(user, _)| format!("{user}:***"));
+    format!("{}{shown}@{host}{}", &url[..start], &rest[end..])
+}
+
 /// `headers` with the content type a request with `body` is sent with, unless one is given
 /// under any case: `application/json` for a body that parses as one JSON value, and
 /// `text/plain; charset=utf-8` for any other.
@@ -170,6 +189,27 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(host_of(url), host, "{url}");
+        }
+    }
+
+    #[test]
+    fn without_password_masks_the_userinfo_and_keeps_the_rest() {
+        for (url, shown) in [
+            (
+                "https://user:tok@api.例え.jp:8443/v1?token=secret",
+                "https://user:***@api.例え.jp:8443/v1?token=secret",
+            ),
+            (
+                "https://tok@api.example.com/x",
+                "https://***@api.example.com/x",
+            ),
+            ("https://u:p:q@h?a=b@c", "https://u:***@h?a=b@c"),
+            ("http://127.0.0.1:8080/ping", "http://127.0.0.1:8080/ping"),
+            ("https://h/a@b:c", "https://h/a@b:c"),
+            ("not a url a:b@c", "not a url a:b@c"),
+            ("", ""),
+        ] {
+            assert_eq!(without_password(url), shown, "{url}");
         }
     }
 

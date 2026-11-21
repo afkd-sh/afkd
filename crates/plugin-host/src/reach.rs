@@ -92,6 +92,7 @@ pub fn collect_reachable_refs(
 ) {
     let ir::Code {
         file: _,
+        name: _,
         line: _,
         params,
         slot_params: _,

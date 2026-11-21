@@ -12,7 +12,7 @@ use afkd_lang::ir::Arg;
 use super::frame::Frame;
 use super::stdlib::to_str;
 use super::value::{self, ComposedVal, Val};
-use super::{Evaluator, Fault};
+use super::{Evaluator, Fault, ProcCall};
 use crate::context::RunContext;
 
 impl Evaluator<'_, '_> {
@@ -128,13 +128,14 @@ impl Evaluator<'_, '_> {
                 Some((ns, "to_str")) => to_str(frame, ns, positional.into_iter().next()),
                 Some(_) => Err(frame.fault(format!("{identity} is not a value"))),
                 None => {
-                    let none = BTreeMap::new();
-                    self.call_proc_with(frame, identity, none, positional, BTreeMap::new(), ctx)
+                    let call = ProcCall::made(positional, BTreeMap::new(), &ctx.mask);
+                    self.call_proc_with(frame, identity, BTreeMap::new(), call, ctx)
                 }
             },
             Val::Bound(bound) => {
                 let values = bound.values.clone();
-                self.call_proc_with(frame, &bound.proc, values, positional, BTreeMap::new(), ctx)
+                let call = ProcCall::made(positional, BTreeMap::new(), &ctx.mask);
+                self.call_proc_with(frame, &bound.proc, values, call, ctx)
             }
             Val::Composed(composed) => {
                 let between = self.call_value(frame, &composed.first, positional, ctx)?;

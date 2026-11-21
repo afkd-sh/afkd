@@ -177,8 +177,8 @@ fn read_run_trace(dir: &Path) -> Option<RunTrace> {
             min_id = min_id.min(node.id);
             max_id = max_id.max(node.id);
             nodes += 1;
-            ran |= is_run_node(ev);
         }
+        ran |= is_run_node(ev);
     }
     ran.then_some(RunTrace {
         events,
@@ -203,10 +203,11 @@ pub fn served_backfill_lines(bases: &RunBases, services: &[(String, bool)]) -> V
         // The same name folding `scratch_root` wrote with.
         let service_runs = bases.segment(&afkd_lang::name_segment(service));
         let window = tree_backfill_window(&service_runs);
-        for event in window.events {
+        // What the wire does not carry, an agent's text and a step's failure, is left out.
+        for event in window.events.into_iter().filter_map(trace_event_to_wire) {
             lines.push(framed(&Frame::Backfill(Trace {
                 service: service.clone(),
-                event: trace_event_to_wire(event),
+                event,
             })));
         }
         // The log tail, after the tree and before the live stream, off the exact dir the tree
@@ -257,14 +258,16 @@ fn is_real_run_dir(path: &Path) -> bool {
     path.is_dir() && path.join(TRACE_FILE).is_file()
 }
 
-/// Whether one trace event is a run's: an `Opened` that is no sandbox or worktree wrapper. The
-/// one definition every run reader shares.
+/// Whether one trace event is a run's: an `Opened` that is no sandbox or worktree wrapper, or
+/// a `Failed`, which only a body that ran can say: a run that faulted before any step opened
+/// has no node, and its failure is what makes it a run. The one definition every run reader
+/// shares.
 fn is_run_node(ev: &TraceEvent) -> bool {
     matches!(
         ev,
         TraceEvent::Opened { node, .. }
             if !matches!(node.kind, NodeKind::Sandbox | NodeKind::Worktree)
-    )
+    ) || matches!(ev, TraceEvent::Failed { .. })
 }
 
 /// Whether `path` recorded a real run: a real run dir whose trace holds a run node. An empty
@@ -344,7 +347,7 @@ pub fn run_listing(service_runs: &ServiceRuns, n: usize) -> Vec<RunEntry> {
         .filter(|dir| records_a_run(dir))
         .take(n)
         .map(|dir| {
-            let (events, span) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
+            let (events, span, _) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
             let verdict = verdict_of(&events, span);
             RunEntry {
                 run: dir
@@ -495,7 +498,7 @@ pub fn run_history_seed(corpus: &RunCorpus, seed: &[ServiceState]) -> HashMap<St
 /// trace from before the records falls back to its roots: their summed time, failed iff any
 /// failed or was killed, uncountable if any never closed.
 fn run_verdict(dir: &Path) -> Option<(bool, u64)> {
-    let (events, span) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
+    let (events, span, _) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
     verdict_of(&events, span)
 }
 
@@ -587,7 +590,7 @@ mod tests {
         ended: Option<(bool, u64)>,
     ) -> PathBuf {
         let (run_dir, sink) = trace_sink_at(home, service, run);
-        sink.run_began();
+        sink.run_began("main");
         for ev in events {
             sink.emit(ev.clone());
         }
@@ -693,6 +696,47 @@ mod tests {
             !records_a_run(&abandoned),
             "a trace-less arming dir is no run (fails the presence gate first)",
         );
+    }
+
+    #[test]
+    fn a_run_that_failed_before_any_step_is_a_run_and_reads_its_verdict() {
+        // A fault before the first step opens no node, so its `Failed` is what shows a body
+        // ran: the run, its own failure the first, or a lone sandbox wrapper's, is listed
+        // failed, where the same trace without one is no run.
+        let home = tempfile::tempdir().expect("tempdir");
+        let failed = |id| TraceEvent::Failed {
+            id,
+            error: "daemon.afk:6: boom — 失敗".into(),
+        };
+        let bare = write_bracketed_run(
+            home.path(),
+            "lunchbox.digest",
+            "260724-073949",
+            &[failed(None)],
+            Some((false, 5)),
+        );
+        let mut under_sandbox = scope_wrapper_events(NodeKind::Sandbox);
+        under_sandbox.push(failed(Some(1)));
+        let sandboxed = write_bracketed_run(
+            home.path(),
+            "lunchbox.digest",
+            "260724-073950",
+            &under_sandbox,
+            Some((false, 9)),
+        );
+        let empty = write_bracketed_run(
+            home.path(),
+            "lunchbox.digest",
+            "260724-073951",
+            &scope_wrapper_events(NodeKind::Sandbox),
+            Some((true, 1)),
+        );
+        assert!(records_a_run(&bare), "a fault before any step is a run");
+        assert!(records_a_run(&sandboxed), "so is a wrapper that failed");
+        assert!(!records_a_run(&empty), "a wrapper alone is none");
+        assert_eq!(run_verdict(&bare), Some((false, 5)));
+        assert_eq!(run_verdict(&sandboxed), Some((false, 9)));
+        assert_eq!(run_verdict(&empty), None);
     }
 
     #[test]

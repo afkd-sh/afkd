@@ -3855,6 +3855,18 @@ pub(crate) fn slot_identity(instance: &str, slot: &str) -> String {
     format!("{instance}::{slot}")
 }
 
+/// The name an identity was written under: the text after its last `::` (a local's
+/// `<parent>::` and a slot's instance) without a trailing `#<n>`. A package prefix and a
+/// `[…]` type suffix stay: `add::ag#2` is `ag`, `shared.reviewer` is itself.
+#[must_use]
+pub fn written_name(identity: &str) -> &str {
+    let tail = identity.rsplit("::").next().unwrap_or(identity);
+    match tail.rsplit_once('#') {
+        Some((name, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => tail,
+    }
+}
+
 /// An `as` name for `install` that no other plugin shares: its scope and leaf.
 fn alias_for(install: &str) -> String {
     install
@@ -4201,4 +4213,24 @@ pub(crate) fn structs(schema: &PluginSchema) -> &BTreeMap<String, Arc<StructSche
 /// A manifest's enums, for [`provider_type`].
 pub(crate) fn enums(schema: &PluginSchema) -> &BTreeMap<String, Arc<EnumType>> {
     &schema.enums
+}
+
+#[cfg(test)]
+mod written_name_tests {
+    use super::written_name;
+
+    #[test]
+    fn a_local_keeps_only_its_own_name() {
+        assert_eq!(written_name("add::ag#2"), "ag");
+        assert_eq!(written_name("a::b::c#3"), "c");
+        assert_eq!(written_name("staging::on_done"), "on_done");
+        assert_eq!(written_name("main#2"), "main");
+    }
+
+    #[test]
+    fn a_package_prefix_and_a_type_suffix_stay() {
+        assert_eq!(written_name("shared.reviewer"), "shared.reviewer");
+        assert_eq!(written_name("lib.tidy[int]"), "lib.tidy[int]");
+        assert_eq!(written_name("main"), "main");
+    }
 }

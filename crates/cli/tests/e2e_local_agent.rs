@@ -4,7 +4,7 @@
 //! `writer := claude.agent(model=…)` with it, so the model is known only when the run gets
 //! there. A fake `claude` on the child's `PATH` records the argv it was launched with; the
 //! test reads it back, and reads the run's trace, which names the send's agent node by the
-//! local's identity, `worker::writer` (§5.6: a slot's local is its service's).
+//! local's written name, `writer`.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -113,7 +113,7 @@ fn a_local_agent_launches_with_the_model_its_run_read() {
         launches[0]
     );
 
-    // The send's node in the run tree is named by the local's identity.
+    // The send's node in the run tree is named by the local's written name.
     let agents: Vec<String> = run_traces(dir.path(), "worker")
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
@@ -127,7 +127,7 @@ fn a_local_agent_launches_with_the_model_its_run_read() {
         })
         .collect();
     assert!(
-        !agents.is_empty() && agents.iter().all(|label| label == "worker::writer"),
+        !agents.is_empty() && agents.iter().all(|label| label == "writer"),
         "{agents:?}"
     );
 }

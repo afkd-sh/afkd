@@ -138,6 +138,9 @@ impl TraceTree {
                     node.relabel = Some(label);
                 }
             }
+            // What an agent said and why a step failed are `trace.jsonl`'s: the tree is the
+            // steps themselves, and each closes with its own status.
+            TraceEvent::Said { .. } | TraceEvent::Failed { .. } => {}
         }
     }
 
@@ -543,6 +546,50 @@ mod tests {
             "the last live relabel is the closed node's settled label",
         );
         assert_eq!(closed_node.status, NodeStatus::Ok);
+    }
+
+    #[test]
+    fn what_an_agent_said_and_why_a_step_failed_change_no_node() {
+        // The tree is the steps and what each closed as: an agent's text and a failure, of a
+        // node held, of one never opened, and of the run, add no node and touch none, a
+        // `Call` node drawn as any other.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened_kind(2, Some(1), NodeKind::Call));
+        tree.apply(opened_kind(3, Some(2), NodeKind::Cmd));
+        let before = shape(&tree);
+        for event in [
+            TraceEvent::Said {
+                parent: Some(2),
+                text: "Looks fine — 問題なし ✓\nsecond line".into(),
+            },
+            TraceEvent::Said {
+                parent: Some(404),
+                text: "said under a node never opened".into(),
+            },
+            TraceEvent::Said {
+                parent: None,
+                text: String::new(),
+            },
+            TraceEvent::Failed {
+                id: Some(3),
+                error: "exit status 1".into(),
+            },
+            TraceEvent::Failed {
+                id: Some(404),
+                error: "unknown".into(),
+            },
+            TraceEvent::Failed {
+                id: None,
+                error: "the run's own".into(),
+            },
+        ] {
+            tree.apply(event);
+            assert_eq!(shape(&tree), before);
+        }
+        assert_eq!(tree.len(), 3);
+        assert_eq!(tree.get(2).expect("call").kind, NodeKind::Call);
+        assert_eq!(tree.get(3).expect("cmd").status, NodeStatus::Running);
     }
 
     #[test]

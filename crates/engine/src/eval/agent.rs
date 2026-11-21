@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg, ToolItems, ToolList};
-use afkd_lang::{two_tools_fault, Agent, ReplyShape, Value};
+use afkd_lang::{two_tools_fault, written_name, Agent, ReplyShape, Value};
 
 use super::frame::Frame;
 use super::json;
@@ -360,6 +360,22 @@ fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
     }
 }
 
+/// What a send's `Agent` node shows beside the agent's name: the prompt's first line with any
+/// text on it, trimmed, and `…` after it when more text follows on later lines.
+fn prompt_summary(prompt: &str) -> String {
+    let mut lines = prompt
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    match lines.next() {
+        Some(_) => format!("{first}…"),
+        None => first.to_owned(),
+    }
+}
+
 /// The prompt token shown after the agent name on a send's narration line, with a
 /// two-space separator: `  prompt=<leading-snippet>...`, newlines folded to spaces.
 fn prompt_token(prompt: &str) -> String {
@@ -421,8 +437,8 @@ impl Interpreter<'_> {
     ) -> Sent {
         let node = (
             NodeKind::Agent,
-            agent.to_owned(),
-            prompt_token(&prompt).trim().to_owned(),
+            written_name(agent).to_owned(),
+            prompt_summary(&prompt),
         );
         let mut end = AgentEnd::NotRun(String::new());
         let (flow, elapsed) = self.traced(Some(node), ctx, |ctx| {
@@ -469,7 +485,8 @@ impl Interpreter<'_> {
         let Some(agent) = made.map(|made| &**made).or_else(declared) else {
             let flow = Flow::of(Signal::Fault(format!(
                 "agent '{name}' did not finish its run: unknown agent"
-            )));
+            )))
+            .failing("unknown agent");
             return (flow, AgentEnd::NotRun("unknown agent".to_owned()));
         };
         let server = match tools {
@@ -480,7 +497,8 @@ impl Interpreter<'_> {
                     let why = format!("cannot serve its tools: {why}");
                     let flow = Flow::of(Signal::Fault(format!(
                         "agent '{name}' did not finish its run: {why}"
-                    )));
+                    )))
+                    .failing(why.clone());
                     return (flow, AgentEnd::NotRun(why));
                 }
             },
@@ -567,15 +585,16 @@ impl Interpreter<'_> {
             }
             _ => None,
         };
-        // A send that did not finish: its `ERR` line names `detail` beside the span, and
-        // its fault names the agent, then `why`.
-        let failed = |detail: &str, why: &str| {
+        // A send that did not finish: its `ERR` line names `detail` beside the span, its
+        // fault names the agent, then `why`, and its node says `failure`.
+        let failed = |detail: &str, why: &str, failure: String| {
             let line = format!("{label} ({detail}, {})", narrate::format_duration(dur));
             Self::narrate(ctx, "ERR", &line);
             Flow::of(Signal::Fault(format!(
                 "agent '{name}' did not finish its run{why}"
             )))
             .timed(dur)
+            .failing(failure)
         };
         let flow = match (&outcome, &value) {
             (
@@ -652,14 +671,23 @@ impl Interpreter<'_> {
                     ..Flow::of(Signal::Fault(format!("agent '{name}': {why}")))
                 }
                 .timed(dur)
+                .failing(format!("reply does not fit: {why}"))
             }
-            (Ok(RunOutcome::Unfinished), _) => failed("turn limit", " (Unfinished)"),
+            (Ok(RunOutcome::Unfinished), _) => {
+                failed("turn limit", " (Unfinished)", "ran out of turns".to_owned())
+            }
             (Ok(RunOutcome::Abandoned { pending }), _) => {
                 let noun = if *pending == 1 { "task" } else { "tasks" };
                 let detail = format!("ended with {pending} background {noun} running");
-                failed(&detail, " (Abandoned)")
+                failed(&detail, " (Abandoned)", detail.clone())
             }
-            (Ok(RunOutcome::NoReply { .. }), _) => failed("no reply", " (NoReply)"),
+            (Ok(RunOutcome::NoReply { reason }), _) => {
+                let failure = match reason {
+                    Some(reason) => format!("no reply: {reason}"),
+                    None => "no reply".to_owned(),
+                };
+                failed("no reply", " (NoReply)", failure)
+            }
             (Ok(RunOutcome::CutShort), _) => {
                 // The deadline reason rides a separate earlier `[wf]` line. The engine cannot
                 // see which signal reaped the child, so it names SIGKILL, the guaranteed final
@@ -679,8 +707,9 @@ impl Interpreter<'_> {
                 // afkd killed the child on its deadline: a `Killed` node, not `Failed`.
                 .timed(dur)
                 .status(NodeStatus::Killed)
+                .failing(format!("timed out after {}", spelled(agent.timeout)))
             }
-            (Err(err), _) => failed("no reply", &format!(": {err}")),
+            (Err(err), _) => failed("no reply", &format!(": {err}"), format!("no reply: {err}")),
         };
         (
             flow,
@@ -964,6 +993,186 @@ mod tests {
             task.log_capture.map(|capture| capture.node),
             Some(Some(agent_node)),
             "the ctx capture flowed onto the worker task, tagged with the send's node",
+        );
+    }
+
+    // ---- the agent's node ---------------------------------------------------
+
+    #[test]
+    fn a_prompt_summary_is_its_first_line_with_text_and_an_ellipsis_when_more_follows() {
+        assert_eq!(prompt_summary("fix it"), "fix it");
+        assert_eq!(prompt_summary("  fix it — 日本  \n"), "fix it — 日本");
+        // The first line with any text, past blank ones, and the mark for what follows.
+        assert_eq!(
+            prompt_summary("\n  \t\n  レビュー the diff ✓\nthen file a card"),
+            "レビュー the diff ✓…"
+        );
+        // Blank lines after it are no text.
+        assert_eq!(prompt_summary("one\n\n   \n"), "one");
+        assert_eq!(prompt_summary(""), "");
+        assert_eq!(prompt_summary("\n \n"), "");
+        // Whole, however wide: the renderer truncates to the width.
+        let wide = "あ".repeat(120);
+        assert_eq!(prompt_summary(&wide), wide);
+    }
+
+    /// The agent nodes a trace recorded, as `(id, label, detail)`, and every `Failed` it holds,
+    /// as `(node, error)`.
+    type Recorded = (Vec<(u64, String, String)>, Vec<(Option<u64>, String)>);
+
+    /// The `Opened` agent nodes and every `Failed` of what `rec` recorded.
+    fn agent_nodes(rec: &crate::eval::fixture::RecordingTrace) -> Recorded {
+        let events = lock(&rec.0);
+        let nodes = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Agent => {
+                    Some((node.id, node.label.clone(), node.detail.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let failed = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Failed { id, error } => Some((*id, error.clone())),
+                _ => None,
+            })
+            .collect();
+        (nodes, failed)
+    }
+
+    #[test]
+    fn an_agent_node_is_the_name_it_was_written_under_and_its_prompts_first_line() {
+        let mut p = Parts::new();
+        p.agents.push(agent("add::ag#2"));
+        p.agents.push(agent("shared.reviewer"));
+        let worker = CapturingWorker::new();
+        let (c, rec) = traced_ctx();
+        let interp = p.interp_with(&worker);
+        interp.send(
+            "add::ag#2",
+            "\n  レビュー the diff — 日本 ✓\nthen file a card\n".into(),
+            None,
+            None,
+            None,
+            &c,
+        );
+        interp.send("shared.reviewer", "go".into(), None, None, None, &c);
+        let (nodes, failed) = agent_nodes(&rec);
+        let shown: Vec<_> = nodes
+            .iter()
+            .map(|(_, label, detail)| (label.as_str(), detail.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("ag", "レビュー the diff — 日本 ✓…"),
+                ("shared.reviewer", "go"),
+            ]
+        );
+        assert_eq!(failed, []);
+        // The worker is handed the agent by its identity, not the name it was written under.
+        assert_eq!(worker.task().agent_name, "shared.reviewer");
+    }
+
+    /// A worker that ends every run as `outcome` or the error `error`.
+    struct Ending(Mutex<Option<Result<RunOutcome, String>>>);
+
+    impl Worker for Ending {
+        fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+            match lock(&self.0).take().expect("one run") {
+                Ok(outcome) => Ok(outcome),
+                Err(error) => Err(WorkerError::Unavailable(error)),
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_that_does_not_finish_says_why_once_on_its_node() {
+        let rows: [(Result<RunOutcome, String>, &str); 6] = [
+            (Ok(RunOutcome::Unfinished), "ran out of turns"),
+            (
+                Ok(RunOutcome::Abandoned { pending: 1 }),
+                "ended with 1 background task running",
+            ),
+            (
+                Ok(RunOutcome::Abandoned { pending: 3 }),
+                "ended with 3 background tasks running",
+            ),
+            (Ok(RunOutcome::no_reply()), "no reply"),
+            (
+                Ok(RunOutcome::NoReply {
+                    reason: Some("Failed to authenticate — 認証 401".to_owned()),
+                }),
+                "no reply: Failed to authenticate — 認証 401",
+            ),
+            (
+                Err("the worker could not start".to_owned()),
+                "no reply: the worker could not start",
+            ),
+        ];
+        for (end, why) in rows {
+            let mut p = Parts::new();
+            p.agents.push(agent("planner"));
+            let (c, rec) = traced_ctx();
+            p.interp_with(&Ending(Mutex::new(Some(end)))).send(
+                "planner",
+                "plan".into(),
+                None,
+                None,
+                None,
+                &c,
+            );
+            let (nodes, failed) = agent_nodes(&rec);
+            assert_eq!(failed, [(Some(nodes[0].0), why.to_owned())], "{why}");
+        }
+
+        // A reply that does not fit its type says so, with how.
+        let mut p = Parts::new();
+        p.agents.push(agent("planner"));
+        let (c, rec) = traced_ctx();
+        let unfit = RunOutcome::Unfit {
+            turns: Some(2),
+            cost: None,
+            tokens: None,
+            session: None,
+            text: Some("not json — 日本".to_owned()),
+        };
+        p.interp_with(&Ending(Mutex::new(Some(Ok(unfit))))).send(
+            "planner",
+            "plan".into(),
+            None,
+            None,
+            None,
+            &c,
+        );
+        let (nodes, failed) = agent_nodes(&rec);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0].0, Some(nodes[0].0));
+        assert!(
+            failed[0].1.starts_with("reply does not fit: "),
+            "{:?}",
+            failed[0]
+        );
+
+        // An agent no declaration names.
+        let p = Parts::new();
+        let (c, rec) = traced_ctx();
+        p.interp().send("ghost", "hi".into(), None, None, None, &c);
+        let (nodes, failed) = agent_nodes(&rec);
+        assert_eq!(failed, [(Some(nodes[0].0), "unknown agent".to_owned())]);
+
+        // A deadline: the node closes killed, and says how long it was given.
+        let mut p = Parts::new();
+        p.agents.push(slow_agent());
+        let (c, rec) = traced_ctx();
+        p.interp_with(&SlowWorker)
+            .send("slow", "fix it".into(), None, None, None, &c);
+        let (nodes, failed) = agent_nodes(&rec);
+        assert_eq!(
+            failed,
+            [(Some(nodes[0].0), "timed out after 20ms".to_owned())]
         );
     }
 

@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use afkd_lang::ast::{BinaryOp, UnaryOp};
-use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault, ProcRef};
+use afkd_lang::consts::{self, apply_binary, apply_unary, Instance, OpFault, ProcRef};
 use afkd_lang::ir::DefRef;
 use afkd_lang::parser::{ERR_MEMBER, OK_MEMBER};
-use afkd_lang::{Agent, Entries, Float, Value};
+use afkd_lang::{written_name, Agent, Entries, Float, Value};
 
 use super::tools::LiveTool;
 use crate::daemoncall::Daemon;
+use crate::secret::Mask;
 
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
 /// yields its own copy, so nothing is shared between names.
@@ -471,6 +472,53 @@ impl Val {
         }
     }
 
+    /// The value as the config would write it, for a step's label in the trace: an afk
+    /// literal as [`Value`] writes it, a proc or a definition by the name it was written under,
+    /// and `{…}` for anything that holds fields (a map, a record, a handle, an error, a result,
+    /// a session, a daemon, a made agent), so a header or an env never prints. Each string is
+    /// masked before it is escaped, so a secret holding a `"` or a newline is still shown as
+    /// `***`.
+    pub(crate) fn written(&self, mask: &Mask) -> String {
+        const ELIDED: &str = "{…}";
+        match self {
+            Self::Int(v) => Value::Int(*v).to_string(),
+            Self::Float(v) => Value::Float(*v).to_string(),
+            Self::Bool(v) => Value::Bool(*v).to_string(),
+            Self::Str(text) => Value::Str(mask.mask(text).into_owned()).to_string(),
+            Self::Duration(ms) => Value::Duration(*ms).to_string(),
+            Self::Nil | Self::Unit => Value::Nil.to_string(),
+            Self::Time(time) => format!("time.from_unix({})", time.unix),
+            Self::List(items) if items.is_empty() => "[ ]".to_owned(),
+            Self::List(items) => {
+                let items: Vec<_> = items.iter().map(|item| item.written(mask)).collect();
+                format!("[ {} ]", items.join(", "))
+            }
+            Self::Member(member) => {
+                let values: Vec<_> = member.values.iter().map(|v| v.written(mask)).collect();
+                format!(".{}({})", member.name, values.join(", "))
+            }
+            Self::Ok(value) => format!(".{OK_MEMBER}({})", value.written(mask)),
+            Self::Err(value) => format!(".{ERR_MEMBER}({})", value.written(mask)),
+            Self::Def(def) => written_name(&def.identity).to_owned(),
+            Self::Instance(instance) => written_name(&instance.identity).to_owned(),
+            Self::Proc(identity) => proc_written(identity),
+            Self::Bound(bound) => proc_written(&bound.proc),
+            Self::Composed(composed) => format!(
+                "fn.compose({}, {})",
+                composed.first.written(mask),
+                composed.then.written(mask)
+            ),
+            Self::Map(_)
+            | Self::Result(_)
+            | Self::Error(_)
+            | Self::Handle(_)
+            | Self::Made(_)
+            | Self::Session(_)
+            | Self::Daemon(_)
+            | Self::Values(_) => ELIDED.to_owned(),
+        }
+    }
+
     /// How a message names the value's kind.
     pub(crate) fn describe(&self) -> &'static str {
         match self {
@@ -499,6 +547,15 @@ impl Val {
             Self::Nil => "nil",
             Self::Values(_) => "several values",
         }
+    }
+}
+
+/// The proc `identity` as the config names it: a std function as `int.to_str`, any other by
+/// [`written_name`].
+fn proc_written(identity: &str) -> String {
+    match consts::std_proc(identity) {
+        Some((ns, name)) => format!("{ns}.{name}"),
+        None => written_name(identity).to_owned(),
     }
 }
 
@@ -886,6 +943,110 @@ mod tests {
         assert_eq!(noun("Card"), "card");
         assert_eq!(noun("Pull_Request"), "pull request");
         assert_eq!(noun("Item"), "item");
+    }
+
+    fn written(val: &Val) -> String {
+        val.written(&Mask::default())
+    }
+
+    #[test]
+    fn written_scalars_are_afk_literals() {
+        assert_eq!(written(&Val::Int(-7)), "-7");
+        assert_eq!(written(&floats(&[0.5])[0]), "0.5");
+        assert_eq!(written(&Val::Bool(true)), "true");
+        assert_eq!(written(&Val::Nil), "nil");
+        assert_eq!(written(&Val::Duration(90 * 60_000)), "90m");
+        assert_eq!(written(&Val::Duration(1500)), "1500ms");
+        assert_eq!(written(&Val::Str("origin".to_owned())), "\"origin\"");
+    }
+
+    #[test]
+    fn written_strings_escape_what_a_literal_escapes() {
+        let text = |s: &str| written(&Val::Str(s.to_owned()));
+        assert_eq!(text("say \"hi\""), r#""say \"hi\"""#);
+        assert_eq!(text(r"C:\tmp"), r#""C:\\tmp""#);
+        assert_eq!(text("a\nb\tc"), r#""a\nb\tc""#);
+        assert_eq!(text("#{x} # {y}"), "\"##{x} # {y}\"");
+    }
+
+    #[test]
+    fn written_unicode_and_wide_text_are_kept_whole() {
+        let text = |s: &str| written(&Val::Str(s.to_owned()));
+        assert_eq!(text("Zoë — 日本語 ✓ 🔌"), "\"Zoë — 日本語 ✓ 🔌\"");
+        let wide = "あ".repeat(300);
+        assert_eq!(text(&wide), format!("\"{wide}\""));
+    }
+
+    #[test]
+    fn written_lists_nest_and_elide_the_maps_inside() {
+        assert_eq!(written(&Val::List(Vec::new())), "[ ]");
+        let nested = Val::List(vec![
+            Val::Int(1),
+            Val::List(texts(&["a", "日本"])),
+            Val::List(Vec::new()),
+        ]);
+        assert_eq!(written(&nested), "[ 1, [ \"a\", \"日本\" ], [ ] ]");
+        let header = Val::Map(BTreeMap::from([(
+            "Authorization".to_owned(),
+            Val::Str("Bearer s3cret".to_owned()),
+        )]));
+        let mixed = Val::List(vec![Val::Int(1), header.clone(), Val::Nil]);
+        assert_eq!(written(&mixed), "[ 1, {…}, nil ]");
+        assert_eq!(written(&header), "{…}");
+        assert!(!written(&mixed).contains("s3cret"));
+    }
+
+    #[test]
+    fn written_members_results_and_procs_use_their_written_names() {
+        let member = Val::Member(Box::new(MemberVal {
+            name: "failed".to_owned(),
+            values: vec![Val::Str("red".to_owned()), Val::Int(101)],
+        }));
+        assert_eq!(written(&member), ".failed(\"red\", 101)");
+        assert_eq!(written(&Val::Ok(Box::new(Val::Int(1)))), ".ok(1)");
+        assert_eq!(
+            written(&Val::Err(Box::new(Val::Str("no".to_owned())))),
+            ".err(\"no\")"
+        );
+        assert_eq!(written(&Val::Proc("add::ag#2".to_owned())), "ag");
+        assert_eq!(written(&Val::Proc("shared.tidy".to_owned())), "shared.tidy");
+        let bound = Val::Bound(Box::new(BoundVal {
+            proc: "notify".to_owned(),
+            values: BTreeMap::from([("via".to_owned(), Val::Str("pager".to_owned()))]),
+        }));
+        assert_eq!(written(&bound), "notify");
+        let def = Val::Def(DefRef {
+            kind: afkd_lang::ast::DefKind::Agent,
+            identity: "reviewer".to_owned(),
+        });
+        assert_eq!(written(&def), "reviewer");
+    }
+
+    #[test]
+    fn written_values_that_hold_fields_are_elided() {
+        let error = Val::Error(Box::new(CallError::new("boom".to_owned())));
+        assert_eq!(written(&error), "{…}");
+        let result = Val::Result(Box::new(CallResult {
+            code: 0,
+            stdout: "out".to_owned(),
+            stderr: String::new(),
+            error: None,
+            duration_ms: 1,
+        }));
+        assert_eq!(written(&result), "{…}");
+        assert_eq!(written(&item("@a/b", "Card", "1", "k", "t")), "{…}");
+    }
+
+    #[test]
+    fn written_masks_a_secret_before_escaping_it() {
+        let mask = Mask::default();
+        mask.add("pa\"ss\nword");
+        let secret = Val::Str("pa\"ss\nword".to_owned());
+        assert_eq!(secret.written(&mask), "\"***\"");
+        let inside = Val::Str("token pa\"ss\nword!".to_owned());
+        assert_eq!(inside.written(&mask), "\"token ***!\"");
+        let listed = Val::List(vec![secret, Val::Int(1)]);
+        assert_eq!(listed.written(&mask), "[ \"***\", 1 ]");
     }
 
     #[test]

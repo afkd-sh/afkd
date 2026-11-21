@@ -333,6 +333,8 @@ impl FamilyTrace {
                 };
                 TraceEvent::Relabeled { id, label }
             }
+            // Nothing of the tree: what the tree ignores is not folded.
+            TraceEvent::Said { .. } | TraceEvent::Failed { .. } => return,
         };
         tree.apply_from(slot, event);
     }

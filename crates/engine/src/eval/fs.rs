@@ -1,7 +1,7 @@
 //! `std:fs`'s listing, copying and linking calls (reference §14.3), over the file seam. The
 //! reads, `list_dir`, `glob` and `stat`, return a result, `.ok` of their value or `.err` of an
 //! `fs.Error`, and open no node. The writes, `copy`, `move`, `append_file` and `symlink`,
-//! each open one `Fs` node labelled with the verb and the paths as the call gave them, and hand
+//! each open one `Fs` node labelled `fs.<verb>(args)`, as the call is written, and hand
 //! back `nil` or an `fs.Error`. An `fs.Error`'s `message` is the bare reason, and its `path`
 //! the path, as given, that the failure concerns.
 
@@ -122,25 +122,36 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let [from, to] = self.bind(frame, args, ["from", "to"], ctx)?;
+        let ([from, to], written) = self.bind_written(frame, args, ["from", "to"], ctx)?;
         let from = string(frame, from, &format!("fs.{verb}'s from"))?;
         let to = string(frame, to, &format!("fs.{verb}'s to"))?;
         let (source, dest) = (ctx.resolve_path(&from), ctx.resolve_path(&to));
         let fs = self.seams.fs;
-        let moved = self.fs_node(format!("{verb} {from} {to}"), ctx, || {
-            if verb == "copy" {
-                fs.copy_path(&source, &dest)
-            } else {
-                fs.move_path(&source, &dest)
-            }
-        });
-        Ok(done(moved.err().map(|err| match err {
-            TransferError::From(err) => fs_error(read_reason(&err), from),
-            TransferError::To(err) => fs_error(onto_reason(&err), to),
-            TransferError::IntoItself => {
-                fs_error(format!("cannot {verb} a directory into itself"), to)
-            }
-            TransferError::SameFile => fs_error("from and to are the same file".into(), to),
+        let reason = |err: &TransferError| match err {
+            TransferError::From(err) => read_reason(err),
+            TransferError::To(err) => onto_reason(err),
+            TransferError::IntoItself => format!("cannot {verb} a directory into itself"),
+            TransferError::SameFile => "from and to are the same file".to_owned(),
+        };
+        let moved = self.fs_node(
+            format!("fs.{verb}({written})"),
+            ctx,
+            || {
+                if verb == "copy" {
+                    fs.copy_path(&source, &dest)
+                } else {
+                    fs.move_path(&source, &dest)
+                }
+            },
+            reason,
+        );
+        Ok(done(moved.err().map(|err| {
+            // The side the failure concerns is the error's `path`.
+            let path = match err {
+                TransferError::From(_) => from,
+                _ => to,
+            };
+            fs_error(reason(&err), path)
         })))
     }
 
@@ -152,12 +163,17 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let [path, text] = self.bind(frame, args, ["path", "text"], ctx)?;
+        let ([path, text], written) = self.bind_written(frame, args, ["path", "text"], ctx)?;
         let given = string(frame, path, "fs.append_file's path")?;
         let text = string(frame, text, "fs.append_file's text")?;
         let path = ctx.resolve_path(&given);
-        let label = format!("append_file {given}");
-        let added = self.fs_node(label, ctx, || self.seams.fs.append(&path, &text));
+        let label = format!("fs.append_file({written})");
+        let added = self.fs_node(
+            label,
+            ctx,
+            || self.seams.fs.append(&path, &text),
+            write_reason,
+        );
         Ok(done(
             added.err().map(|err| fs_error(write_reason(&err), given)),
         ))
@@ -172,25 +188,30 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let [target, link] = self.bind(frame, args, ["target", "link"], ctx)?;
+        let ([target, link], written) = self.bind_written(frame, args, ["target", "link"], ctx)?;
         let target = string(frame, target, "fs.symlink's target")?;
         let given = string(frame, link, "fs.symlink's link")?;
         let link = ctx.resolve_path(&given);
-        let label = format!("symlink {target} {given}");
-        let linked = self.fs_node(label, ctx, || {
-            self.seams.fs.symlink(Path::new(&target), &link)
-        });
+        let label = format!("fs.symlink({written})");
+        let linked = self.fs_node(
+            label,
+            ctx,
+            || self.seams.fs.symlink(Path::new(&target), &link),
+            onto_reason,
+        );
         Ok(done(
             linked.err().map(|err| fs_error(onto_reason(&err), given)),
         ))
     }
 
-    /// Runs `write` as one `Fs` node labelled `label`, closed ok or failed by its outcome.
+    /// Runs `write` as one `Fs` node labelled `label`, closed ok or failed by its outcome; a
+    /// failure is the node's `Failed`, worded as `reason` words it.
     pub(super) fn fs_node<E>(
         &self,
         label: String,
         ctx: &RunContext,
         write: impl FnOnce() -> Result<(), E>,
+        reason: impl FnOnce(&E) -> String,
     ) -> Result<(), E> {
         let id = ctx
             .trace
@@ -198,10 +219,12 @@ impl Evaluator<'_, '_> {
         let started = self.seams.clock.now();
         let written = write();
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
-        let status = if written.is_ok() {
-            NodeStatus::Ok
-        } else {
-            NodeStatus::Failed
+        let status = match &written {
+            Ok(()) => NodeStatus::Ok,
+            Err(err) => {
+                ctx.trace.failed(Some(id), reason(err));
+                NodeStatus::Failed
+            }
         };
         ctx.trace
             .closed(id, status, super::millis(elapsed), None, None, None, None);

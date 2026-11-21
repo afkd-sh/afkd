@@ -539,7 +539,7 @@ impl<'a> Builder<'a> {
                 self.instances_of(file, decl, proc, &origin);
             }
             DeclValue::Proc(proc) => {
-                let code = self.proc_code(&mut cx, proc, origin.line);
+                let code = self.proc_code(&mut cx, proc, &origin.identity, origin.line);
                 let tools = self.cards(file.id, decl);
                 self.out.procs.push(Proc {
                     origin,
@@ -576,9 +576,10 @@ impl<'a> Builder<'a> {
                 parent: origin.identity.clone(),
                 instance: Some(index),
             };
-            let code = self.proc_code(&mut cx, proc, origin.line);
+            let identity = self.instances.built[index].identity.clone();
+            let code = self.proc_code(&mut cx, proc, &identity, origin.line);
             let origin = Origin {
-                identity: self.instances.built[index].identity.clone(),
+                identity,
                 ..origin.clone()
             };
             let tools = self.cards(file.id, decl);
@@ -610,7 +611,7 @@ impl<'a> Builder<'a> {
             self.taken.insert(identity.clone());
             let line = self.line(cx.file, setting.key.span);
             let mut inner = cx.hoist(identity.clone());
-            let code = self.slot_code(&mut inner, slot, line);
+            let code = self.slot_code(&mut inner, slot, &setting.key.name, line);
             let origin = Origin {
                 identity,
                 line,
@@ -626,7 +627,7 @@ impl<'a> Builder<'a> {
 
     /// A schema slot's code, as a proc's (§5.11): its parameters positional, a `_` kept so
     /// the arguments after it keep their places.
-    fn slot_code(&mut self, cx: &mut Cx<'_>, slot: &ast::Slot, line: usize) -> Code {
+    fn slot_code(&mut self, cx: &mut Cx<'_>, slot: &ast::Slot, key: &str, line: usize) -> Code {
         let params = slot
             .params
             .iter()
@@ -645,6 +646,7 @@ impl<'a> Builder<'a> {
         let body = self.block(cx, &slot.body);
         Code {
             file: cx.path.to_path_buf(),
+            name: key.to_owned(),
             line,
             params,
             slot_params: Vec::new(),
@@ -728,7 +730,14 @@ impl<'a> Builder<'a> {
         found
     }
 
-    fn proc_code(&mut self, cx: &mut Cx<'_>, proc: &ast::Proc, line: usize) -> Code {
+    /// A proc's code, named by its `identity`.
+    fn proc_code(
+        &mut self,
+        cx: &mut Cx<'_>,
+        proc: &ast::Proc,
+        identity: &str,
+        line: usize,
+    ) -> Code {
         let params = proc
             .params
             .iter()
@@ -747,6 +756,7 @@ impl<'a> Builder<'a> {
         let body = self.block_as(cx, &proc.body, tail);
         Code {
             file: cx.path.to_path_buf(),
+            name: identity.to_owned(),
             line,
             params,
             slot_params: Vec::new(),
@@ -984,7 +994,7 @@ impl<'a> Builder<'a> {
                 let passed_run = matches!(sig.timing, Timing::Run | Timing::PostRun);
                 self.named_slot(cx, &setting.key.name, passed_run, expr)
             }
-            (ty, value) => self.setting_value(cx, ty, value, line),
+            (ty, value) => self.setting_value(cx, &setting.key.name, ty, value, line),
         };
         Some(Setting {
             key: setting.key.name.clone(),
@@ -1018,6 +1028,7 @@ impl<'a> Builder<'a> {
         }
         SettingValue::Code(Code {
             file: cx.path.to_path_buf(),
+            name: key.to_owned(),
             line: self.line(cx.file, expr.span),
             params: Vec::new(),
             slot_params: Vec::new(),
@@ -1038,6 +1049,7 @@ impl<'a> Builder<'a> {
                 .find(|proc| proc.origin.identity == named.proc)
                 .map(|proc| Code {
                     file: proc.code.file.clone(),
+                    name: named.key.clone(),
                     line: proc.code.line,
                     params: Vec::new(),
                     slot_params: proc
@@ -1113,6 +1125,7 @@ impl<'a> Builder<'a> {
     fn setting_value(
         &mut self,
         cx: &mut Cx<'_>,
+        key: &str,
         ty: &ValueType,
         value: &ast::SettingValue,
         line: usize,
@@ -1130,6 +1143,7 @@ impl<'a> Builder<'a> {
                 cx.leave(mark);
                 SettingValue::Code(Code {
                     file: cx.path.to_path_buf(),
+                    name: key.to_owned(),
                     line,
                     params: Vec::new(),
                     slot_params,
@@ -1640,7 +1654,7 @@ impl<'a> Builder<'a> {
             let mut inner = cx.hoist(identity);
             match &decl.value {
                 DeclValue::Proc(proc) => {
-                    let code = self.proc_code(&mut inner, proc, origin.line);
+                    let code = self.proc_code(&mut inner, proc, &origin.identity, origin.line);
                     let tools = self.cards(cx.file, decl);
                     self.out.procs.push(Proc {
                         origin,

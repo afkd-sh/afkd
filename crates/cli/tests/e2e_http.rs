@@ -128,19 +128,32 @@ caller :: service(interval) {{
         "only the listed port and no sandbox send"
     );
 
-    // The run's tree holds a node per call, labelled with its method and host, and the two
-    // answered ones relabelled with their status.
+    // The run's tree holds a node per call, labelled as the call is written with its headers
+    // elided, and the two answered ones relabelled with their status.
     let trace = run_traces(dir.path(), "caller")
         .into_iter()
         .map(|path| std::fs::read_to_string(path).expect("read a trace"))
         .find(|trace| trace.contains("\"kind\":\"http\""))
         .unwrap_or_else(|| panic!("no run traced an http node; stderr=\n{stderr}"));
-    let opened = format!("\"kind\":\"http\",\"label\":\"GET {host}\"");
-    let relabeled = format!("\"label\":\"GET {host} 200\"");
-    assert_eq!(trace.matches(&opened).count(), 4, "{trace}");
-    assert_eq!(trace.matches(&relabeled).count(), 2, "{trace}");
+    let events: Vec<serde_json::Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a trace line is JSON"))
+        .collect();
+    let written = format!("net.http_get(\"http://{host}/ping\", headers={{…}})");
+    let opened = events
+        .iter()
+        .filter(|event| event["ev"] == "opened" && event["kind"] == "http")
+        .filter(|event| event["label"] == written.as_str())
+        .count();
+    let answered = format!("{written} 200");
+    let relabeled = events
+        .iter()
+        .filter(|event| event["ev"] == "relabeled" && event["label"] == answered.as_str())
+        .count();
+    assert_eq!(opened, 4, "{trace}");
+    assert_eq!(relabeled, 2, "{trace}");
     assert!(
-        !trace.contains("/ping"),
-        "the path never reaches the trace: {trace}"
+        !trace.contains("application/json"),
+        "a header's value never reaches the trace: {trace}"
     );
 }

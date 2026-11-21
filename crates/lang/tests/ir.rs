@@ -1517,6 +1517,9 @@ first_host :: proc(hosts: list[str]) -> str {
     assert!(on_run.passed_run);
     assert_eq!(on_run.body, build.body);
     assert_eq!((&on_run.file, on_run.line), (&build.file, build.line));
+    // A slot is named by its key, the proc it names by its own name.
+    assert_eq!(on_run.name, "on_run");
+    assert_eq!(build.name, "build");
     assert_eq!(on_run.body.stmts.len(), 1, "{on_run:?}");
     let Some(SettingValue::Code(on_start)) = ship.get("on_start") else {
         panic!("on_start is a code slot: {ship:?}");
@@ -1541,6 +1544,50 @@ first_host :: proc(hosts: list[str]) -> str {
         .procs
         .iter()
         .any(|p| p.origin.identity == "staging::pick"));
+}
+
+#[test]
+fn code_is_named_by_its_slot_key_its_proc_or_main() {
+    let program = ir_of(
+        r#"import "afkd"; import "svc:manual"
+
+w :: service(manual) {
+  work_dir "/srv/アプリ"
+  on_run proc(run: afkd.Run) {
+    $ echo 日本
+  }
+}
+
+main :: proc() {
+  tidy()
+}
+
+tidy :: proc() {
+  inner :: proc() {
+    $ true
+  }
+  inner()
+}
+"#,
+        &[],
+    );
+    let Some(SettingValue::Code(on_run)) = service(&program, "w").get("on_run") else {
+        panic!("on_run is a code slot");
+    };
+    assert_eq!(on_run.name, "on_run");
+    let names: Vec<_> = program
+        .procs
+        .iter()
+        .map(|p| (p.origin.identity.as_str(), p.code.name.as_str()))
+        .collect();
+    assert!(names.contains(&("main", "main")), "{names:?}");
+    assert!(names.contains(&("tidy", "tidy")), "{names:?}");
+    let local = names
+        .iter()
+        .find(|(identity, _)| identity.ends_with("inner"));
+    let (identity, name) = local.unwrap_or_else(|| panic!("a local proc: {names:?}"));
+    assert_eq!(identity, name, "{names:?}");
+    assert_eq!(afkd_lang::written_name(name), "inner");
 }
 
 #[test]

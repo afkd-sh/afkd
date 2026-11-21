@@ -852,6 +852,21 @@ impl Harness {
             )
     }
 
+    /// The label of the first call node of proc `name`, `name(args)` as that call was written.
+    #[track_caller]
+    fn proc(&self, name: &str) -> String {
+        self.opened()
+            .into_iter()
+            .filter(|(_, _, kind, _)| *kind == NodeKind::Workflow)
+            .map(|(.., label)| label)
+            .find(|label| {
+                label
+                    .split_once('(')
+                    .is_some_and(|(called, _)| called == name)
+            })
+            .unwrap_or_else(|| panic!("no call of {name:?}"))
+    }
+
     /// The ids of the nodes closed, in the order they closed.
     fn closed_ids(&self) -> Vec<u64> {
         self.events()
@@ -914,9 +929,15 @@ fn schema_slots_are_call_nodes_named_by_instance() {
     // it prints.
     let h = Harness::case(run_case!("schema_slots_take_arguments_and_return"));
     assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.call_names(), ["pick", "pick", "pick"]);
+    // Each reads as the call is written: its name, then the arguments it was given.
     assert_eq!(
         h.calls(),
-        ["staging::pick", "staging::pick", "production::pick"]
+        [
+            "pick([ \"a\", \"line one\\nline 二\" ])",
+            "pick([ \"x\", \"y\" ])",
+            "pick([ \"x\", \"y\" ])"
+        ]
     );
 }
 
@@ -937,10 +958,8 @@ fn another_packages_slots_are_call_nodes_named_by_qualified_instance() {
         ),
     ]);
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.calls(),
-        ["deploy.staging::on_done", "ship", "local_target::on_done"]
-    );
+    assert_eq!(h.call_names(), ["on_done", "ship", "on_done"]);
+    assert_eq!(h.calls(), ["on_done()", "ship(local_target)", "on_done()"]);
 }
 
 // --- §8.1: procs as values ------------------------------------------------------------
@@ -960,6 +979,17 @@ impl Harness {
             .into_iter()
             .filter(|(_, _, kind, _)| *kind == NodeKind::Workflow)
             .map(|(.., label)| label)
+            .collect()
+    }
+
+    /// [`Self::calls`] without their arguments: the name each proc was called by.
+    fn call_names(&self) -> Vec<String> {
+        self.calls()
+            .into_iter()
+            .map(|label| match label.split_once('(') {
+                Some((name, _)) => name.to_owned(),
+                None => label,
+            })
             .collect()
     }
 
@@ -988,8 +1018,19 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
         );
     }
     assert_eq!(
-        h.calls(),
+        h.call_names(),
         ["run_all", "retry_with", "lint", "retry_with", "run_tests"]
+    );
+    // A proc passed as a value is written by its name, and each call by what it was given.
+    assert_eq!(
+        h.calls(),
+        [
+            "run_all(\"/srv/リポ\")",
+            "retry_with(lint, \"/srv/リポ\")",
+            "lint(\"/srv/リポ\")",
+            "retry_with(run_tests, \"/srv/リポ\")",
+            "run_tests(\"/srv/リポ\")",
+        ]
     );
 
     // The tests fail every try: `retry_with` calls through its value three times, then
@@ -1006,7 +1047,7 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
     assert_eq!(h.shell_lines().len(), 4);
     assert_eq!(h.commands.seen(), ["echo 'test' failed in チェック"]);
     assert_eq!(
-        h.calls(),
+        h.call_names(),
         [
             "run_all",
             "retry_with",
@@ -1045,9 +1086,9 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
         ]
     );
     // A local proc's node carries its hidden identity, as a call by name would.
-    let calls = h.calls();
+    let calls = h.call_names();
     assert_eq!(
-        calls.iter().filter(|c| *c == "locals::helper").count(),
+        calls.iter().filter(|c| *c == "helper").count(),
         3,
         "{calls:?}"
     );
@@ -1092,8 +1133,18 @@ open(via="mail ✉")"#,
             "echo 'c-1' 'open — 開' '2' 'mail ✉' 'false'",
         ]
     );
-    // A call through a bound proc is its proc's call node (§8.5).
-    assert_eq!(h.calls(), ["post", "post", "post", "post"]);
+    // A call through a bound proc is its proc's call node (§8.5), written with the arguments
+    // the call gave it alone, a map as `{…}`: what `fn.partial` set is not in it.
+    assert_eq!(h.call_names(), ["post", "post", "post", "post"]);
+    assert_eq!(
+        h.calls(),
+        [
+            "post(\"hello\", 3)",
+            "post({…})",
+            "post(\"up\", 1)",
+            "post(via=\"mail ✉\")"
+        ]
+    );
 }
 
 /// Two procs of one type, each with defaults of its own for a positional and a named-only
@@ -1143,8 +1194,41 @@ each(other)"#,
         ]
     );
     assert_eq!(
-        h.calls(),
+        h.call_names(),
         ["retry", "retry", "retry", "other", "each", "other", "other"]
+    );
+    // Each call's label shows what the call gave it, not the defaults the proc filled in.
+    assert_eq!(
+        h.calls(),
+        [
+            "retry(\"cargo build — ビルド\")",
+            "retry(\"cargo test\", 5, pause=2s)",
+            "retry(\"each\")",
+            "other(\"each\")",
+            "each(other)",
+            "other(\"from a parameter — 引数\")",
+            "other(\"paced\", pause=3s)"
+        ]
+    );
+}
+
+#[test]
+fn a_calls_arguments_are_written_in_the_order_the_call_writes_them() {
+    // The label is the call as written: the positional arguments, then the named ones in the
+    // order they were written, not the parameters' or the names' order, each value as an afk
+    // literal: a string escaped, a list and a duration as written, and a map as `{…}`.
+    let h = Harness::new(
+        "pair(\"cargo — \\\"test\\\"\\n日本\", 7, zed=2s, alpha=90m)\npair(\"b\", 1, alpha=5ms, zed=0s)\nsummary([ 1, 2 ], { k: \"v\" }, note=\"x\", keys=[ ])",
+        "\npair :: proc(a: str, n: int, ~zed := 1s, ~alpha := 1s) {\n  $ true\n}\n\nsummary :: proc(xs: list[int], m: map[str, str], ~note: str, ~keys: list[str]) {\n  $ true\n}\n",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.calls(),
+        [
+            "pair(\"cargo — \\\"test\\\"\\n日本\", 7, zed=2s, alpha=90m)",
+            "pair(\"b\", 1, alpha=5ms, zed=0s)",
+            "summary([ 1, 2 ], {…}, note=\"x\", keys=[ ])",
+        ]
     );
 }
 
@@ -1156,15 +1240,19 @@ fn a_bound_proc_is_named_after_its_proc_from_every_position() {
     let h = Harness::case(run_case!("a_bound_proc_carries_the_values_bound"));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
+        h.call_names(),
+        ["comment", "apply", "comment", "comment", "notify", "notify", "label"]
+    );
+    assert_eq!(
         h.calls(),
         [
-            "comment",
-            "apply",
-            "comment",
-            "comment",
-            "notify",
-            "notify",
-            "site::label"
+            "comment(\"direct\")",
+            "apply(comment, \"through a value\")",
+            "comment(\"through a value\")",
+            "comment(\"from a constant\")",
+            "notify(\"from a proc at load\")",
+            "notify(\"from a field\")",
+            "label(3)"
         ]
     );
 }
@@ -1326,8 +1414,17 @@ fn a_tool_call_runs_its_proc_on_the_arguments_the_agent_sent() {
             "echo 'c-1 — 日本' 'hi'",
         ]
     );
-    // Each call is its proc's node, under the node of the call that runs it.
-    assert_eq!(h.calls(), ["file_row", "file_row", "say"]);
+    // Each call is its proc's node, under the node of the call that runs it, written with the
+    // arguments the agent sent, by name.
+    assert_eq!(h.call_names(), ["file_row", "file_row", "say"]);
+    assert_eq!(
+        h.calls(),
+        [
+            "file_row(row={…}, tag=\"t-1\")",
+            "file_row(loud=true, row={…}, tag=\"t-2\")",
+            "say(word=\"hi\")"
+        ]
+    );
 }
 
 #[test]
@@ -1403,13 +1500,34 @@ fn a_failing_tool_proc_answers_with_its_reason_and_the_run_goes_on() {
         evaluator.call(&refuse, &serde_json::json!({"why": "lint — 赤"}), &ctx),
         Err(format!("{}: no make: lint — 赤", h.at("fail(\"no make")))
     );
-    assert_eq!(h.closed("refuse").0, NodeStatus::Failed);
+    assert_eq!(h.closed("refuse(why=\"lint — 赤\")").0, NodeStatus::Failed);
+    // Said once, on the node of the proc whose `fail` it was.
+    let failures = failures_of(&h);
+    let (refuse, ..) = h.node("refuse(why=\"lint — 赤\")");
+    assert_eq!(
+        failures,
+        [(
+            Some(refuse),
+            format!("{}: no make: lint — 赤", h.at("fail(\"no make"))
+        )]
+    );
     let say = h.tool("fixer", "say");
     assert_eq!(
         evaluator.call(&say, &serde_json::json!({"word": "after"}), &ctx),
         Ok(None)
     );
     assert_eq!(h.commands.seen(), ["echo 'c-1 — 日本' 'after'"]);
+}
+
+/// Every `Failed` event `h`'s run traced: the node it is on, and why.
+fn failures_of(h: &Harness) -> Vec<(Option<u64>, String)> {
+    h.events()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            TraceEvent::Failed { id, error } => Some((id, error)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -1438,7 +1556,7 @@ fn a_tool_proc_past_its_own_timeout_answers_with_the_timeout() {
         ))
     );
     assert_eq!(h.closed("sleep 900").0, NodeStatus::Killed);
-    assert_eq!(h.closed("slow").0, NodeStatus::Failed);
+    assert_eq!(h.closed("slow()").0, NodeStatus::Failed);
 
     h.commands.push_shell(ShellOutcome {
         end: ShellEnd::TimedOut,
@@ -1652,7 +1770,7 @@ $ echo after"#,
     assert_eq!(task.read_only_paths, [PathBuf::from("/usr/local/bin/afkd")]);
     // The tool call is its proc's node, under the send's.
     let (agent, ..) = h.node("locator");
-    assert_eq!(h.node("locate").1, Some(agent));
+    assert_eq!(h.node(&h.proc("locate")).1, Some(agent));
 }
 
 #[test]
@@ -1673,7 +1791,7 @@ fn the_agents_timeout_stops_its_tool_calls() {
         move |_| {
             lock_events(&trace)
                 .iter()
-                .any(|ev| matches!(ev, TraceEvent::Opened { node, .. } if node.label == "hold"))
+                .any(|ev| matches!(ev, TraceEvent::Opened { node, .. } if node.label == "hold()"))
         },
         "too late",
     );
@@ -1686,7 +1804,14 @@ fn the_agents_timeout_stops_its_tool_calls() {
         started.elapsed()
     );
     assert_eq!(h.closed("waiter").0, NodeStatus::Killed);
-    assert_eq!(h.closed("hold").0, NodeStatus::Failed);
+    assert_eq!(h.closed("hold()").0, NodeStatus::Failed);
+    // Each says why it ended once, at the node it ended: the agent's deadline, the tool's wait.
+    let (waiter, ..) = h.node("waiter");
+    assert!(
+        failures_of(&h).contains(&(Some(waiter), "timed out after 1s".to_owned())),
+        "{:?}",
+        failures_of(&h)
+    );
     assert_eq!(h.process.killed_groups(), ["run1"]);
     assert_eq!(h.process.terminated_groups(), ["run1+1"]);
     assert_eq!(h.commands.seen(), ["echo 'timed out after 1s'"]);
@@ -1730,7 +1855,7 @@ fn a_failing_tool_proc_leaves_the_agents_call_going() {
             "isError": true,
         })
     );
-    assert_eq!(h.closed("refuse").0, NodeStatus::Failed);
+    assert_eq!(h.closed("refuse(why=\"lint — 赤\")").0, NodeStatus::Failed);
 }
 
 /// A tool proc that builds once the `build` queue lets it, and an agent that may call it.
@@ -1904,7 +2029,7 @@ fn a_call_cancelled_while_it_waits_never_runs_its_command() {
     assert_eq!(h.commands.seen(), ["echo 'gave up'"], "no build ran");
     assert_eq!(answering(&host, 1), Vec::<String>::new(), "no answer");
     assert_eq!(h.closed("build").0, NodeStatus::Killed, "the wait was left");
-    assert_eq!(h.closed("queued").0, NodeStatus::Failed);
+    assert_eq!(h.closed("queued()").0, NodeStatus::Failed);
     assert_eq!(
         (lane.held(), lane.waiting()),
         (1, 0),
@@ -1951,8 +2076,8 @@ fn a_call_cancelled_while_it_runs_is_terminated_and_unanswered() {
     assert_eq!(h.process.terminated_groups(), ["run1+1"]);
     assert_eq!(answering(&host, 1), Vec::<String>::new(), "no answer");
     assert_eq!(answering(&host, 2).len(), 1, "{:#?}", host.answers());
-    assert_eq!(h.closed("hold").0, NodeStatus::Failed);
-    assert_eq!(h.closed("locate").0, NodeStatus::Ok);
+    assert_eq!(h.closed("hold()").0, NodeStatus::Failed);
+    assert_eq!(h.closed("locate()").0, NodeStatus::Ok);
     assert_eq!(h.commands.seen(), ["pwd", "echo 'ok'"]);
     assert!(
         !host
@@ -2327,6 +2452,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
             Err(Fault {
                 reason: format!("daemon.afk:3: {reason}"),
                 recorded: false,
+                traced: false,
                 ends_quietly: false,
                 unwinds: None,
             })
@@ -2402,6 +2528,7 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
     let fault = |reason: &str| Fault {
         reason: format!("daemon.afk:3: {reason}"),
         recorded: false,
+        traced: false,
         ends_quietly: false,
         unwinds: None,
     };
@@ -2875,9 +3002,10 @@ fn every_scope_tears_down_however_its_block_ends() {
             );
             match kind {
                 ScopeKind::Worktree => {
-                    assert_eq!(h.closed("origin/master").0, status, "{label}");
-                    assert_eq!(h.node("origin/master").2, NodeKind::Worktree);
-                    assert_eq!(h.detail("origin/master"), "/wt/run1", "{label}");
+                    let node = "git.worktree(\"origin/master\")";
+                    assert_eq!(h.closed(node).0, status, "{label}");
+                    assert_eq!(h.node(node).2, NodeKind::Worktree);
+                    assert_eq!(h.detail(node), "/wt/run1", "{label}");
                 }
                 ScopeKind::Lock => assert_eq!(
                     plugin.names().last().map(String::as_str),
@@ -2930,9 +3058,32 @@ fn every_scope_tears_down_however_its_block_ends() {
             "{kind:?}: no teardown of a scope never set up"
         );
         if kind == ScopeKind::Worktree {
-            assert_eq!(h.node("origin/master").2, NodeKind::Worktree);
-            assert_eq!(h.detail("origin/master"), "", "a refused cut names no copy");
-            assert_eq!(h.closed("origin/master").0, NodeStatus::Failed);
+            let node = "git.worktree(\"origin/master\")";
+            assert_eq!(h.node(node).2, NodeKind::Worktree);
+            assert_eq!(h.detail(node), "", "a refused cut names no copy");
+            assert_eq!(h.closed(node).0, NodeStatus::Failed);
+            // The refusal is said once, on the node the cut failed.
+            let (id, ..) = h.node(node);
+            assert_eq!(
+                failures_of(&h),
+                [(
+                    Some(id),
+                    "could not create worktree from 'origin/master': mock failure".to_owned()
+                )]
+            );
+        } else {
+            // A plugin's scope refused at its setup is a `Call` node, failed with why.
+            let calls: Vec<_> = h
+                .opened()
+                .into_iter()
+                .filter(|(_, _, kind, _)| *kind == NodeKind::Call)
+                .collect();
+            let [(id, _, _, label)] = calls.as_slice() else {
+                panic!("one Call node: {calls:?}");
+            };
+            assert!(label.starts_with("kanban.lock("), "{label}");
+            assert_eq!(h.closed(label).0, NodeStatus::Failed);
+            assert_eq!(failures_of(&h), [(Some(*id), reason.to_owned())]);
         }
     }
 }
@@ -3010,11 +3161,12 @@ fn a_stop_tears_scopes_down_innermost_first() {
     assert_eq!(h.worktrees.teardown_count(), 1);
     // The worktree's node closes only once its teardown has run, so it closing
     // before the sandbox's is the worktree torn down first.
-    let (worktree, sandbox) = (h.node("main").0, h.node("box").0);
+    let worktree_node = "git.worktree(\"main\")";
+    let (worktree, sandbox) = (h.node(worktree_node).0, h.node("box").0);
     let closed = h.closed_ids();
     let at = |id| closed.iter().position(|&c| c == id).unwrap();
     assert!(at(worktree) < at(sandbox), "{closed:?}");
-    assert_eq!(h.closed("main").0, NodeStatus::Failed);
+    assert_eq!(h.closed(worktree_node).0, NodeStatus::Failed);
     assert_eq!(h.closed("box").0, NodeStatus::Failed);
 }
 
@@ -3096,10 +3248,11 @@ fn a_worktree_scope_moves_the_current_directory_in() {
         .collect();
     assert_eq!(dirs, [PathBuf::from("/wt/run1"), PathBuf::from("/work")]);
     assert_eq!(h.commands.seen(), ["printf %s 'wt ✓ notes\n日本'"]);
-    let (_, _, kind) = h.node("origin/master");
+    let node = "git.worktree(\"origin/master\")";
+    let (_, _, kind) = h.node(node);
     assert_eq!(kind, NodeKind::Worktree);
-    assert_eq!(h.detail("origin/master"), "/wt/run1");
-    assert_eq!(h.closed("origin/master").0, NodeStatus::Ok);
+    assert_eq!(h.detail(node), "/wt/run1");
+    assert_eq!(h.closed(node).0, NodeStatus::Ok);
 }
 
 /// A worktree's `repo` reaches the adapter resolved against the current directory: the
@@ -3548,7 +3701,7 @@ fn a_dollar_value_runs_as_sh_with_its_defaults() {
 fn a_failing_proc_closes_its_node_failed() {
     let h = Harness::case(run_case!("a_failing_procs_fault_reaches_the_caller"));
     assert_eq!(h.run(), h.fault("fail(\"boom\")", "boom"));
-    assert_eq!(h.closed("boom").0, NodeStatus::Failed);
+    assert_eq!(h.closed("boom()").0, NodeStatus::Failed);
 }
 
 // --- §7.10 a fault on the run's record ---------------------------------------------------
@@ -3556,23 +3709,34 @@ fn a_failing_proc_closes_its_node_failed() {
 /// A node of a run's record: its id, parent, kind, label and the status it closed with.
 type RecordedNode = (u64, Option<u64>, NodeKind, String, Option<NodeStatus>);
 
-/// What a run left on its record: every node it opened, in order, the ids in the order
-/// they closed, and every line it narrated.
+/// What a run left on its record: every node it opened, in order, every `Failed` event, and
+/// every line it narrated.
 struct Record {
     nodes: Vec<RecordedNode>,
-    closed: Vec<u64>,
+    /// Each `Failed` event: the node it is on, or `None` for the run's root, and why.
+    failed: Vec<(Option<u64>, String)>,
     lines: Vec<String>,
 }
 
 impl Record {
-    /// The nodes a fault was recorded as: the `Lifecycle` ones, as `(parent, label,
-    /// status)`, their ids aside so two runs' records compare.
-    fn faults(&self) -> Vec<(Option<u64>, String, Option<NodeStatus>)> {
-        self.nodes
+    /// Each failure the record holds, as `(label of the node it is on, why)`: `None` for the
+    /// run's root, which no node stands for.
+    fn failures(&self) -> Vec<(Option<&str>, &str)> {
+        self.failed
             .iter()
-            .filter(|(_, _, kind, ..)| *kind == NodeKind::Lifecycle)
-            .map(|(_, parent, _, label, status)| (*parent, label.clone(), *status))
+            .map(|(id, why)| {
+                let label = id.map(|id| {
+                    let node = self.nodes.iter().find(|(node, ..)| *node == id);
+                    node.map_or("<no such node>", |(_, _, _, label, _)| label.as_str())
+                });
+                (label, why.as_str())
+            })
             .collect()
+    }
+
+    /// Whether the run opened a node of `kind`.
+    fn opened_kind(&self, kind: NodeKind) -> bool {
+        self.nodes.iter().any(|(_, _, found, ..)| *found == kind)
     }
 
     /// The narrated lines holding a `[fail]` tag.
@@ -3631,16 +3795,16 @@ impl Harness {
                 _ => None,
             })
             .collect();
-        let closed = events
+        let failed = events
             .iter()
             .filter_map(|ev| match ev {
-                TraceEvent::Closed { id, .. } => Some(*id),
+                TraceEvent::Failed { id, error } => Some((*id, error.clone())),
                 _ => None,
             })
             .collect();
         let record = Record {
             nodes,
-            closed,
+            failed,
             lines: sink.trimmed(),
         };
         (signal, record)
@@ -3678,8 +3842,8 @@ fn an_empty_body_proceeds_and_records_nothing() {
 #[test]
 fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
     // A service's `sandbox` is the outermost scope of its slot's code: the `Sandbox`
-    // node is the run's root, every node the code opens — the fault the record did not
-    // yet name included — parents under it, the `[fail]` line lands before `[sbox]
+    // node is the run's root, every node the code opens parents under it, the fault the
+    // record did not yet name is its `Failed`, the `[fail]` line lands before `[sbox]
     // leave`, and the node closes failed with the send's usage.
     let h = Harness::new(
         "builder(\"fix the ünï 日本 test\")\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
@@ -3712,8 +3876,12 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
         [
             (Some(jail), NodeKind::Agent, "builder".to_owned()),
             (Some(jail), NodeKind::Cmd, "echo 'after — 後'".to_owned()),
-            (Some(jail), NodeKind::Lifecycle, reason(&fault).to_owned()),
         ]
+    );
+    assert_eq!(
+        failures_of(&h),
+        [(Some(jail), reason(&fault).to_owned())],
+        "the fault is the sandbox node's, said once"
     );
     let closed = h.events().into_iter().find_map(|ev| match ev {
         TraceEvent::Closed {
@@ -3766,16 +3934,17 @@ fn reason(signal: &Signal) -> &str {
 
 #[test]
 fn a_fault_is_recorded_once_as_a_failed_root() {
-    // However the run faults, the fault is recorded once, as a failed root node opened
-    // and closed last: a run whose last step's node closed ok would otherwise read ok,
-    // and a fault with no node before it would leave no trace. `ran` is the steps whose
-    // root nodes closed ok before it.
+    // However the run faults, the fault is recorded once, as one `Failed` event, on the
+    // node of the step it arose in: a run with no node before it holds it as the run's
+    // own (`None`), with no node of its own opened for it. `ran` is the steps whose root
+    // nodes closed ok before it, and `on` the label of the node that holds the `Failed`.
     struct Row {
         body: &'static str,
         rest: &'static str,
         at: &'static str,
         message: &'static str,
         ran: &'static [&'static str],
+        on: Option<&'static str>,
     }
     let rows = [
         Row {
@@ -3784,6 +3953,7 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
             at: "fail(",
             message: "boom — 失敗",
             ran: &["echo before"],
+            on: None,
         },
         // Nested: the fault is the run's first node.
         Row {
@@ -3792,14 +3962,17 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
             at: "fail(",
             message: "boom in if",
             ran: &[],
+            on: None,
         },
-        // Two procs deep: the procs' nodes close failed, then the run records the fault.
+        // Two procs deep: the procs' nodes close failed, and the `Failed` is the innermost's,
+        // where `fail` ran.
         Row {
             body: "outer()\n$ echo never",
             rest: "outer :: proc() {\n  inner()\n}\n\ninner :: proc() {\n  $ echo inside\n  fail(\"deep — 深い\")\n}\n",
             at: "fail(",
             message: "deep — 深い",
             ran: &[],
+            on: Some("inner()"),
         },
         Row {
             body: "m := { \"web-ui\": \"日本\" }\nbranch := m[\"api-v2\"] ?? fail(\"no key — キー\")\n$ echo #{branch}",
@@ -3807,22 +3980,34 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
             at: "branch :=",
             message: "no key — キー",
             ran: &[],
+            on: None,
         },
-        // A reason over two lines is one node, narrated a line at a time.
+        // A reason over two lines is one event, narrated a line at a time.
         Row {
             body: "fail(\"first line\\nsecond line\")",
             rest: "",
             at: "fail(",
             message: "first line\nsecond line",
             ran: &[],
+            on: None,
         },
-        // A fault the evaluator raises of itself, not `fail`.
+        // A fault the evaluator raises of itself, not `fail`: the run's own.
         Row {
             body: "m := { \"web-ui\": 1 }\nm[\"api\"] += 1\n$ echo never",
             rest: "",
             at: "+=",
             message: "no key \"api\"",
             ran: &[],
+            on: None,
+        },
+        // The same, raised inside a proc: the proc's node closes failed, and the run holds why.
+        Row {
+            body: "tidy()\n$ echo never",
+            rest: "tidy :: proc() {\n  m := { \"web-ui\": 1 }\n  m[\"api\"] += 1\n}\n",
+            at: "+=",
+            message: "no key \"api\"",
+            ran: &[],
+            on: None,
         },
     ];
     for row in rows {
@@ -3831,10 +4016,15 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
         assert_eq!(signal, h.fault(row.at, row.message), "{}", row.body);
         let located = reason(&signal).to_owned();
         assert_eq!(
-            record.faults(),
-            [(None, located.clone(), Some(NodeStatus::Failed))],
+            record.failures(),
+            [(row.on, located.as_str())],
             "{}",
             row.body
+        );
+        assert!(
+            !record.opened_kind(NodeKind::Lifecycle),
+            "no node is opened for a fault: {:?}",
+            record.nodes
         );
         let ran: Vec<_> = record
             .nodes
@@ -3848,9 +4038,6 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
             .map(|label| (*label, Some(NodeStatus::Ok)))
             .collect();
         assert_eq!(ran, expected, "{}", row.body);
-        // Opened and closed last, after every node it unwound through.
-        let (last, ..) = record.nodes.last().unwrap();
-        assert_eq!(record.closed.last(), Some(last), "{}", row.body);
         for (_, _, kind, label, status) in &record.nodes {
             if *kind == NodeKind::Workflow {
                 assert_eq!(*status, Some(NodeStatus::Failed), "{label}");
@@ -3871,7 +4058,8 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
 
 #[test]
 fn a_failed_dollar_line_is_not_recorded_twice() {
-    // Its `Cmd` node closed failed is its record, as the command seam's `[ERR]` is.
+    // Its `Cmd` node closed failed, holding why, is its record, as the command seam's `[ERR]`
+    // is: nothing more is said of the fault on the run.
     let h = Harness::new("$ false\n$ echo never", "");
     h.commands.push(CommandStatus::code(1));
     let (signal, record) = h.recorded_run();
@@ -3879,7 +4067,7 @@ fn a_failed_dollar_line_is_not_recorded_twice() {
         signal,
         h.fault("$ false", "command failed: false (exit status 1)")
     );
-    assert_eq!(record.faults(), []);
+    assert_eq!(record.failures(), [(Some("false"), "exit status 1")]);
     assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
     assert_eq!(
         record
@@ -3893,7 +4081,7 @@ fn a_failed_dollar_line_is_not_recorded_twice() {
     let h = Harness::new("tidy()", "tidy :: proc() {\n  $ false\n}\n");
     h.commands.push(CommandStatus::code(1));
     let (_, record) = h.recorded_run();
-    assert_eq!(record.faults(), []);
+    assert_eq!(record.failures(), [(Some("false"), "exit status 1")]);
     assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
 }
 
@@ -3908,6 +4096,78 @@ fn a_timed_out_sh_closes_its_node_killed() {
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '-1' 'timed out after 200ms'"]);
     assert_eq!(h.closed("sleep 5").0, NodeStatus::Killed);
+}
+
+#[test]
+fn an_argv_command_is_a_cmd_node_detailed_exec() {
+    // Only a command no shell reads says so: `sh` and a `$` line keep the detail empty.
+    let h = Harness::new(
+        "_ = exec([ \"make\", \"lint\" ])\n_ = sh(\"echo hi\")\n$ echo done",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let cmds: Vec<(String, String)> = h
+        .events()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            TraceEvent::Opened { node, .. } if node.kind == NodeKind::Cmd => {
+                Some((node.label, node.detail))
+            }
+            _ => None,
+        })
+        .collect();
+    let pair = |label: &str, detail: &str| (label.to_owned(), detail.to_owned());
+    assert_eq!(
+        cmds,
+        [
+            pair("make lint", "exec"),
+            pair("echo hi", ""),
+            pair("echo done", "")
+        ]
+    );
+}
+
+#[test]
+fn a_command_that_does_not_succeed_fails_its_node_saying_why() {
+    // Each way a command can end without success is a `Failed` on its own `Cmd` node, in the
+    // words the run's fault would use, once.
+    let h = Harness::new(
+        "_ = sh(\"a\")\n_ = sh(\"b\")\n_ = sh(\"c\", timeout=90s)\n_ = exec([ \"d\" ])\n_ = sh(\"e\")",
+        "",
+    );
+    h.commands.push_shell(exited(7));
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::Signalled(15),
+        ..ShellOutcome::ok()
+    });
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::TimedOut,
+        ..ShellOutcome::ok()
+    });
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::HostFailure("could not launch d: No such file or directory".into()),
+        ..ShellOutcome::ok()
+    });
+    h.commands.push_shell(ShellOutcome::ok());
+    assert_eq!(h.run(), Signal::Proceed);
+    let id = |label: &str| Some(h.node(label).0);
+    assert_eq!(
+        failures_of(&h),
+        [
+            (id("a"), "exit status 7".to_owned()),
+            (id("b"), "killed by SIGTERM".to_owned()),
+            (id("c"), "timed out after 90s".to_owned()),
+            (
+                id("d"),
+                "could not launch d: No such file or directory".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(h.closed("a").0, NodeStatus::Failed);
+    assert_eq!(h.closed("b").0, NodeStatus::Killed);
+    assert_eq!(h.closed("c").0, NodeStatus::Killed);
+    assert_eq!(h.closed("d").0, NodeStatus::Failed);
+    assert_eq!(h.closed("e").0, NodeStatus::Ok);
 }
 
 // --- Results and trace nodes -----------------------------------------------------------
@@ -4337,11 +4597,11 @@ fn proc_calls_are_workflow_nodes() {
     assert_eq!(
         labels,
         [
-            (NodeKind::Workflow, "tidy"),
+            (NodeKind::Workflow, "tidy(\"web\")"),
             (NodeKind::Cmd, "echo 'web' '2' 'false'"),
-            (NodeKind::Workflow, "tidy"),
+            (NodeKind::Workflow, "tidy(\"docs ✓\", 3, verbose=true)"),
             (NodeKind::Cmd, "echo 'docs ✓' '3' 'true'"),
-            (NodeKind::Workflow, "lib.tidy"),
+            (NodeKind::Workflow, "lib.tidy()"),
             (NodeKind::Cmd, "echo lib"),
             (NodeKind::Cmd, "exit 2 # make lint"),
             (NodeKind::Cmd, "echo lint '2'"),
@@ -4356,7 +4616,7 @@ fn proc_calls_are_workflow_nodes() {
     assert_eq!(parent(6), Some(opened[4].0));
     // A used failed `sh` fails its own node, not its proc's.
     assert_eq!(h.closed("exit 2 # make lint").0, NodeStatus::Failed);
-    assert_eq!(h.closed("lib.tidy").0, NodeStatus::Ok);
+    assert_eq!(h.closed("lib.tidy()").0, NodeStatus::Ok);
 }
 
 /// Expressions the constant evaluator folds at load and the evaluator computes at
@@ -5811,7 +6071,8 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
         session_keys(&h),
         [None, chat(1), None, None, chat(2), None, None]
     );
-    // Each send is an `Agent` node named by the local's identity.
+    // Each send is an `Agent` node named as the local was written: the worker is handed its
+    // identity, `pick::writer`, and the node shows `writer`.
     let agents: Vec<String> = h
         .opened()
         .into_iter()
@@ -5820,9 +6081,10 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
         .collect();
     assert_eq!(agents.len(), 7);
     assert!(
-        agents[..6].iter().all(|label| label == "pick::writer"),
+        agents[..6].iter().all(|label| label == "writer"),
         "{agents:?}"
     );
+    assert_eq!(agents[6], "plain");
 }
 
 #[test]
@@ -6056,11 +6318,14 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
         labels,
         [
             (NodeKind::Agent, "builder"),
-            (NodeKind::Workflow, "ask"),
+            (NodeKind::Workflow, "ask()"),
             (NodeKind::Agent, "reviewer"),
             (NodeKind::Cmd, "echo '1'"),
         ]
     );
+    // An agent node's detail is its prompt's first line.
+    assert_eq!(h.detail("builder"), "top");
+    assert_eq!(h.detail("reviewer"), "from a proc");
     // The top send is a root of the slot; the proc's send is the proc's child.
     assert_eq!(opened[0].1, None);
     assert_eq!(opened[2].1, Some(opened[1].0));
@@ -6367,7 +6632,7 @@ fn fs_predicates_answer_without_opening_a_node() {
 }
 
 /// One `fs` write and how it ends: the call, `None` for a nil result or the error's
-/// message, its node's label, and what the disk holds after.
+/// message, the label its narration gives it, and what the disk holds after.
 struct FsWrite {
     call: &'static str,
     error: Option<&'static str>,
@@ -6379,8 +6644,9 @@ struct FsWrite {
 /// `stdlib.rs`'s routing of each flag to its seam parameter is seen. Over a tree of `web/`
 /// (holding `index.html`), an empty `empty/` and `notes ünï.txt`, one row per call
 /// `r := <call>`: `r` reads `nil` or `<path> — <message>` (the path as given, the
-/// message the bare reason), the call opens one `Fs` node labelled `<verb> <path>` that
-/// closes ok or failed and, but for a write, is narrated `[OK]` or `[ERR]`, and the disk
+/// message the bare reason), the call opens one `Fs` node labelled as it is written, which
+/// closes ok or failed, holding why when it failed, and, but for a write, is narrated `[OK]` or
+/// `[ERR]` as `<verb> <path>`, and the disk
 /// is left as the row says. `force` restores the no-op-on-absent reading but not a wrong-kind
 /// target, `recursive` takes a non-empty tree, `parents` is idempotent and makes missing
 /// parents, and a write never makes its parent. A write's text reads back byte for
@@ -6528,7 +6794,18 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
             .filter(|(_, _, kind, ..)| *kind == NodeKind::Fs)
             .map(|(_, _, _, label, status)| (label.as_str(), *status))
             .collect();
-        assert_eq!(fs_nodes, [(row.label, Some(status))], "{}", row.call);
+        assert_eq!(fs_nodes, [(row.call, Some(status))], "{}", row.call);
+        // A failed one says why on its node, once: the leaf's own fault, or the write's
+        // reason, which is the error's message, perhaps with the path before it.
+        let failed = record.failures();
+        match row.error {
+            None => assert_eq!(failed, [], "{}", row.call),
+            Some(message) => {
+                assert_eq!(failed.len(), 1, "{}: {failed:?}", row.call);
+                assert_eq!(failed[0].0, Some(row.call), "{}", row.call);
+                assert!(failed[0].1.ends_with(message), "{}: {failed:?}", row.call);
+            }
+        }
         // The leaf verbs narrate their end; `write_file` is a node only.
         let narrated = format!("[site] [{tag}] {}", row.label);
         assert_eq!(
@@ -6565,7 +6842,11 @@ $ printf %s #{again}"##,
         h.fs.read(Path::new("/work/notes ünï/plan ✓.md")).unwrap(),
         "second"
     );
-    assert_eq!(h.closed("write_file notes ünï/plan ✓.md").0, NodeStatus::Ok);
+    assert_eq!(
+        h.closed("fs.write_file(\"notes ünï/plan ✓.md\", \"second\")")
+            .0,
+        NodeStatus::Ok
+    );
 
     // Alone, one failing call of each verb is dropped, and the run goes on (§7.9).
     let h = Harness::new(
@@ -6576,7 +6857,7 @@ $ printf %s #{again}"##,
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo after"]);
     assert_eq!(
-        h.closed("write_file gone ünï/bare ✓.md").0,
+        h.closed("fs.write_file(\"gone ünï/bare ✓.md\", \"x\")").0,
         NodeStatus::Failed
     );
 }
@@ -6876,7 +7157,16 @@ fn each_fs_copy_move_append_and_link_ends_as_it_says() {
             .filter(|(_, _, kind, ..)| *kind == NodeKind::Fs)
             .map(|(_, _, _, label, status)| (label.as_str(), *status))
             .collect();
-        assert_eq!(fs_nodes, [(row.label, Some(status))], "{}", row.call);
+        assert_eq!(fs_nodes, [(row.call, Some(status))], "{}", row.call);
+        match row.error {
+            None => assert_eq!(record.failures(), [], "{}", row.call),
+            Some((_, message)) => assert_eq!(
+                record.failures(),
+                [(Some(row.call), message)],
+                "{}",
+                row.call
+            ),
+        }
         assert!(
             !record.lines.iter().any(|line| line.contains(row.label)),
             "{}: {:?}",
@@ -6932,10 +7222,10 @@ with fs.lock("ビルド.lock") {
             .unwrap_or_else(|| panic!("no node {label:?} in {:?}", record.nodes))
             .clone()
     };
-    let (temp, ..) = node("temp_dir");
-    let (_, written_in, ..) = node("write_file rapport — 日本.md");
+    let (temp, ..) = node("fs.temp_dir()");
+    let (_, written_in, ..) = node("fs.write_file(\"rapport — 日本.md\", \"x\")");
     assert_eq!(written_in, Some(temp));
-    let (lock, _, kind, _, status) = node("lock ビルド.lock");
+    let (lock, _, kind, _, status) = node("fs.lock(\"ビルド.lock\")");
     assert_eq!((kind, status), (NodeKind::Fs, Some(NodeStatus::Ok)));
     let (_, echoed_in, ..) = node("echo locked");
     assert_eq!(echoed_in, Some(lock));
@@ -6978,8 +7268,32 @@ fn git_calls_run_their_command_line_and_read_its_end() {
         }
     );
     assert_eq!(shells[0].working_dir, PathBuf::from("/work"));
-    assert_eq!(h.opened()[0].2, NodeKind::Cmd);
-    assert_eq!(h.opened()[0].3, line);
+    // The call is a `Call` node as it was written, and the command line runs beneath it as
+    // a `Cmd` node.
+    let call = "git.fetch(\"origin\", \"feat/ünï it's\")";
+    let opened = h.opened();
+    assert_eq!((opened[0].2, opened[0].3.as_str()), (NodeKind::Call, call));
+    assert_eq!((opened[1].2, opened[1].3.as_str()), (NodeKind::Cmd, line));
+    assert_eq!((opened[0].1, opened[1].1), (None, Some(opened[0].0)));
+    // The failed one, the bare call, holds why on its command's node, where it arose, and
+    // its own node closes failed with it.
+    assert_eq!((opened[3].2, opened[3].3.as_str()), (NodeKind::Call, call));
+    assert_eq!((opened[4].2, opened[4].3.as_str()), (NodeKind::Cmd, line));
+    assert_eq!(
+        failures_of(&h),
+        [(Some(opened[4].0), "exit status 128".to_owned())]
+    );
+    let statuses: Vec<_> = h
+        .events()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            TraceEvent::Closed { id, status, .. } if id == opened[0].0 || id == opened[3].0 => {
+                Some(status)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(statuses, [NodeStatus::Ok, NodeStatus::Failed]);
 
     let h = Harness::new(
         "m1 := git.is_merged(\"feat/ünï\", into=\"master\") ?? false\nm2 := git.is_merged(\"abc123\", into=\"master\") ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  .ok(m3) => $ echo #{m3}\n  .err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  .ok(m4) => $ echo #{m4}\n  .err(e4) => $ printf %s #{e4.message}\n}\nm5 := git.is_merged(\"main\", into=\"feat/日本 it's\") ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
@@ -7401,7 +7715,7 @@ fn daemon_start_and_restart_send_their_control_and_wait() {
         assert_eq!(format!("{command:?}"), sent);
         assert_eq!(scope, ControlScope::Family, "{verb}");
         assert_eq!(h.commands.seen(), ["echo 'true'"], "{verb}");
-        let label = format!("afkd.{verb} web");
+        let label = format!("afkd.{verb}(\"web\", wait=true)");
         assert_eq!(h.closed(&label).0, NodeStatus::Ok, "{verb}");
         assert_eq!(h.node(&label).2, NodeKind::Lifecycle, "{verb}");
     }
@@ -7435,7 +7749,10 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
         h.commands.seen(),
         ["echo 'web' 'the daemon is shutting down'", "echo after"]
     );
-    assert_eq!(h.closed("afkd.start web").0, NodeStatus::Failed);
+    assert_eq!(
+        h.closed("afkd.start(\"web\", wait=true)").0,
+        NodeStatus::Failed
+    );
 
     // A quitting daemon queues no reload (the restart reads the config anyway), and its
     // reporter says so to the body that asked.
@@ -7450,6 +7767,7 @@ fn a_quitting_daemon_refuses_start_and_reload_as_daemon_errors() {
         h.commands.seen(),
         ["echo 'afkd.reload: the daemon is shutting down'"]
     );
+    assert_eq!(h.closed("afkd.reload()").0, NodeStatus::Failed);
 }
 
 #[test]
@@ -7474,7 +7792,8 @@ fn daemon_stop_that_times_out_is_a_failed_result() {
     assert_eq!(requests.len(), 2);
     assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
     assert!(requests[0].ack.is_some());
-    assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Failed);
+    let stop = "afkd.stop(\"web\", wait=true, timeout=30s)";
+    assert_eq!(h.closed(stop).0, NodeStatus::Failed);
 }
 
 #[test]
@@ -7497,7 +7816,10 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     assert_eq!(requests.len(), 1);
     assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
     assert!(requests[0].ack.is_some());
-    assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Failed);
+    assert_eq!(
+        h.closed("afkd.stop(\"web\", wait=true)").0,
+        NodeStatus::Failed
+    );
 
     // A written timeout replaces the default.
     let h = Harness::new(
@@ -7509,7 +7831,10 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
     assert_eq!(h.clock.inner.waits(), [Duration::from_hours(1)]);
-    assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Ok);
+    assert_eq!(
+        h.closed("afkd.stop(\"web\", wait=true, timeout=1h)").0,
+        NodeStatus::Ok
+    );
 }
 
 #[test]
@@ -7571,7 +7896,7 @@ fn a_computed_name_the_daemon_has_no_service_by_is_a_no_op() {
             assert!(sent.is_empty(), "{label}: sent {sent:?}");
             assert_eq!(h.clock.inner.waits(), [] as [Duration; 0], "{label}");
             assert_eq!(
-                h.closed(&format!("afkd.{verb} nosuch")).0,
+                h.closed(&format!("afkd.{verb}(\"nosuch\", wait={wait})")).0,
                 NodeStatus::Ok,
                 "{label}"
             );
@@ -7622,7 +7947,7 @@ fn a_call_waits_only_when_it_says_wait_true() {
     assert!(matches!(&sent[..], [
         ControlRequest { command: ServiceControl::Stop(name), scope: ControlScope::Family, ack: None },
     ] if name == "web"));
-    assert_eq!(h.closed("afkd.stop web").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.stop(\"web\")").0, NodeStatus::Ok);
 
     // …with it, the call waits, bounded by the 10m default…
     let h = Harness::new(
@@ -7695,7 +8020,8 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
     assert!(matches!(&sent[0].command, ServiceControl::Stop(name) if name == "site"));
     assert!(sent[0].ack.is_none());
     assert_eq!(sent[0].scope, ControlScope::One);
-    assert_eq!(h.closed("afkd.stop site").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.stop(site)").0, NodeStatus::Ok);
+    assert_eq!(h.detail("afkd.stop(site)"), "deferred");
 
     // A copy naming its family base defers too, and reaches every copy; a failed slot
     // still sends what it deferred.
@@ -7779,10 +8105,14 @@ fn a_scripts_service_calls_go_to_its_daemon_through_the_reporter() {
         ]
     );
     // Each is one `Lifecycle` node, as in a daemon's run, failed when the call is.
-    assert_eq!(h.node("afkd.stop lunchbox.develop").2, NodeKind::Lifecycle);
-    assert_eq!(h.closed("afkd.stop lunchbox.develop").0, NodeStatus::Ok);
-    assert_eq!(h.closed("afkd.run develop.1").0, NodeStatus::Ok);
-    assert_eq!(h.closed("afkd.restart ウェブ").0, NodeStatus::Failed);
+    let stop = "afkd.stop(\"lunchbox.develop\", wait=true, timeout=2h)";
+    assert_eq!(h.node(stop).2, NodeKind::Lifecycle);
+    assert_eq!(h.closed(stop).0, NodeStatus::Ok);
+    assert_eq!(
+        h.closed("afkd.run(\"develop.1\", wait=false)").0,
+        NodeStatus::Ok
+    );
+    assert_eq!(h.closed("afkd.restart(\"ウェブ\")").0, NodeStatus::Failed);
 }
 
 #[test]
@@ -7880,8 +8210,11 @@ fn a_call_with_a_daemon_goes_to_that_daemon_even_from_a_daemons_run() {
     assert!(!h.reporter.saw("queue_capacity_requested"));
     assert!(!h.reporter.saw("reload_requested"));
     assert!(!h.reporter.saw("quit_requested"));
-    assert_eq!(h.closed("afkd.stop site at orion:8788").0, NodeStatus::Ok);
-    assert_eq!(h.closed("afkd.reload at orion:8788").0, NodeStatus::Failed);
+    // Each node reads as the call is written, the daemon `{…}`, with the endpoint after it.
+    let stop = "afkd.stop(\"site\", daemon={…}, wait=true, timeout=2h) at orion:8788";
+    assert_eq!(h.closed(stop).0, NodeStatus::Ok);
+    let reload = "afkd.reload(daemon={…}) at orion:8788";
+    assert_eq!(h.closed(reload).0, NodeStatus::Failed);
 }
 
 #[test]
@@ -7906,17 +8239,18 @@ fn a_daemons_password_shows_in_no_trace_narration_or_message() {
         h.commands.seen(),
         ["echo 'afkd.restart: the daemon at build-box.lan:9000 refused the connection: wrong password' / ['ウェブ'] 'afkd.stop: \"東京:http\" is not a host[:port]: a host name holds only ASCII letters, digits, hyphens and dots'"]
     );
+    // The daemon is `{…}` in the call as the trace writes it, so its password is never in it.
+    let restart = "afkd.restart(\"ウェブ\", wait=true, daemon={…}) at build-box.lan:9000";
     assert_eq!(
-        record.faults(),
+        record.failures(),
         [(
-            None,
-            "afkd.restart ウェブ at build-box.lan:9000".to_owned(),
-            Some(NodeStatus::Failed)
+            Some(restart),
+            "the daemon at build-box.lan:9000 refused the connection: wrong password"
         )]
     );
     assert_eq!(
         record.lines,
-        ["[site] [ERR] afkd.restart ウェブ at build-box.lan:9000 (the daemon at build-box.lan:9000 refused the connection: wrong password)"]
+        [format!("[site] [ERR] {restart} (the daemon at build-box.lan:9000 refused the connection: wrong password)")]
     );
     // The endpoint that is no host[:port] never reached the reporter.
     let shown = h.reporter.snapshot().join("\n");
@@ -7972,7 +8306,7 @@ fn a_run_that_reaches_no_daemon_says_so_in_its_error() {
 }
 
 #[test]
-fn daemon_reload_and_quit_ask_without_a_node() {
+fn daemon_reload_and_quit_are_nodes_of_their_own() {
     let h = Harness::new(
         "r := match afkd.reload() {\n  .ok(_) => true\n  .err(_) => false\n}\nq := match afkd.quit() {\n  .ok(_) => true\n  .err(_) => false\n}\n$ echo #{r} #{q}",
         "",
@@ -7981,8 +8315,12 @@ fn daemon_reload_and_quit_ask_without_a_node() {
     assert!(h.reporter.saw("reload_requested:site"));
     assert!(h.reporter.saw("quit_requested:site"));
     assert_eq!(h.commands.seen(), ["echo 'true' 'true'"]);
-    // Neither reload nor quit is a node.
-    assert_eq!(h.opened().len(), 1);
+    // Each is a `Lifecycle` node of its own, closed ok, as the call is written.
+    for label in ["afkd.reload()", "afkd.quit()"] {
+        assert_eq!(h.node(label).2, NodeKind::Lifecycle, "{label}");
+        assert_eq!(h.closed(label).0, NodeStatus::Ok, "{label}");
+    }
+    assert_eq!(h.opened().len(), 3);
 }
 
 #[test]
@@ -7999,6 +8337,21 @@ fn daemon_quit_that_reaches_no_daemon_is_a_daemon_error() {
     assert_eq!(
         h.commands.seen(),
         ["echo 'afkd.quit: no afkd daemon reachable'", "echo after"]
+    );
+    // The refusal is the node's failure, said once where it arose.
+    assert_eq!(h.closed("afkd.quit()").0, NodeStatus::Failed);
+    let (id, ..) = h.node("afkd.quit()");
+    let failed: Vec<_> = h
+        .events()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            TraceEvent::Failed { id, error } => Some((id, error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        failed,
+        [(Some(id), "afkd.quit: no afkd daemon reachable".to_owned())]
     );
 }
 
@@ -8092,7 +8445,7 @@ fn a_failed_stdout_print_ends_the_run_quietly() {
     let (signal, record) = h.recorded_run();
     assert_eq!(signal, Signal::Proceed);
     assert_eq!(h.commands.seen(), [] as [String; 0]);
-    assert!(record.faults().is_empty(), "{:?}", record.faults());
+    assert!(record.failures().is_empty(), "{:?}", record.failures());
     assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
 
     // From inside a scope in a `parallel` branch: the scope tears down, no later branch
@@ -8109,7 +8462,7 @@ fn a_failed_stdout_print_ends_the_run_quietly() {
         (h.worktrees.created().len(), h.worktrees.teardown_count()),
         (1, 1)
     );
-    assert!(record.faults().is_empty(), "{:?}", record.faults());
+    assert!(record.failures().is_empty(), "{:?}", record.failures());
     assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
 }
 
@@ -8157,7 +8510,10 @@ fn daemon_set_capacity_sets_a_lanes_capacity() {
             "queue_capacity_requested:site:heavy:0",
         ]
     );
-    assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Ok);
+    let set = "afkd.set_capacity(\"heavy\", 1)";
+    assert_eq!(h.closed(set).0, NodeStatus::Ok);
+    assert_eq!(h.node(set).2, NodeKind::Lifecycle);
+    assert_eq!(h.detail(set), "capacity 1");
 }
 
 #[test]
@@ -8229,8 +8585,9 @@ fn a_configurations_run_resolves_every_name_within_its_configuration() {
         ["start develop/builder", "restart develop/site"]
     );
     assert_eq!(sent[1].scope, ControlScope::One);
-    assert_eq!(h.closed("afkd.start develop/builder").0, NodeStatus::Ok);
-    assert_eq!(h.closed("afkd.stop develop/ops/builder").0, NodeStatus::Ok);
+    // A node is the call as written; the name it reached is the control's.
+    assert_eq!(h.closed("afkd.start(\"builder\")").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.stop(\"ops/builder\")").0, NodeStatus::Ok);
     let requested: Vec<String> = h
         .reporter
         .snapshot()
@@ -8264,7 +8621,7 @@ fn a_configurations_run_resolves_every_name_within_its_configuration() {
     let (signal, sent) = run_controlled(&h, "site");
     assert_eq!(signal, Signal::Proceed);
     assert_eq!(lifecycle_names(&sent), ["start builder", "restart site"]);
-    assert_eq!(h.closed("afkd.stop ops/builder").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.stop(\"ops/builder\")").0, NodeStatus::Ok);
     assert!(h.reporter.saw("queue_capacity_requested:site:heavy:3"));
     assert_eq!(h.worker.tasks()[0].agent_name, "reviewer");
 }
@@ -8277,9 +8634,7 @@ fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
     fn read_only(h: &Harness) {
         let opened = h.opened();
         assert!(
-            opened
-                .iter()
-                .all(|(.., label)| !label.starts_with("afkd_queue")),
+            opened.iter().all(|(.., label)| !label.starts_with("afkd.")),
             "{opened:?}"
         );
         assert!(!h.reporter.saw("queue_capacity_requested"));
@@ -8336,7 +8691,12 @@ fn daemon_capacity_calls_find_a_lane_written_in_another_case() {
             "queue_capacity_requested:site:heavy:3",
         ]
     );
-    assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Ok);
+    // Each node is the call as written, though the lane is the one as declared.
+    assert_eq!(
+        h.closed("afkd.set_capacity(\"HEAVY\", 1)").0,
+        NodeStatus::Ok
+    );
+    assert_eq!(h.closed("afkd.reset_capacity(\"hEAVY\")").0, NodeStatus::Ok);
 }
 
 #[test]
@@ -8936,8 +9296,12 @@ apply_float :: proc(x: float, f: proc(x: float) -> str) -> str { f(x) }
     let labels: Vec<String> = h.opened().into_iter().map(|(.., label)| label).collect();
     assert_eq!(
         labels,
-        ["apply", "apply_float", "echo '-7' '-0.0025' '1000'"],
-        "the std values open no node"
+        [
+            "apply(-7, int.to_str)",
+            "apply_float(-0.0025, float.to_str)",
+            "echo '-7' '-0.0025' '1000'"
+        ],
+        "the std values open no node, and are written as the config names them"
     );
 }
 
@@ -9094,7 +9458,14 @@ fn fn_functions_call_their_proc_on_each_item_as_its_own_node() {
         calls.extend(["title", "shout"].map(str::to_owned));
     }
     calls.extend(["title", "shout"].map(str::to_owned));
-    assert_eq!(h.calls(), calls);
+    assert_eq!(h.call_names(), calls);
+    // A call `fn.map` makes is written with the item it passed, a map as `{…}`.
+    let labels = h.calls();
+    assert_eq!(labels[0], "said({…})");
+    assert!(
+        labels.contains(&"shout(\"web — 日本\")".to_owned()),
+        "{labels:?}"
+    );
 }
 
 #[test]
@@ -9106,7 +9477,11 @@ fn fn_any_all_and_find_call_no_further_than_the_item_that_settles_them() {
         "fn_any_all_and_find_stop_at_the_item_that_settles_them"
     ));
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.calls(), vec!["check".to_owned(); 6]);
+    assert_eq!(h.call_names(), vec!["check".to_owned(); 6]);
+    assert_eq!(
+        h.calls(),
+        ["check(1)", "check(2)", "check(2)", "check(1)", "check(1)", "check(3)"]
+    );
 }
 
 #[test]
@@ -9118,7 +9493,7 @@ fn a_fail_in_an_fn_proc_fails_the_run_at_the_fail() {
         h.run(),
         h.fault("fail(\"an empty name", "an empty name — 空")
     );
-    assert_eq!(h.calls(), ["size", "size"]);
+    assert_eq!(h.calls(), ["size(\"a\")", "size(\"\")"]);
     assert_eq!(h.commands.seen(), ["echo before"]);
 }
 
@@ -9401,10 +9776,11 @@ match net.http_request("DELETE", "#{api}/1") {
 }
 
 #[test]
-fn an_http_call_is_a_node_labelled_with_its_method_host_and_status() {
-    // The node opens as `<METHOD> <host>`, never the path, query or userinfo, and an answer
-    // relabels it with its status and closes it ok with the body's size, a 404 too; a call
-    // with no answer closes failed under its first label.
+fn an_http_call_is_a_node_labelled_as_written_and_with_its_status() {
+    // The node opens as `net.<name>(args)`, as the call is written, and an answer relabels it
+    // with its status and closes it with the body's size, ok, or failed for a status of 400
+    // or more, a 404 here; a call with no answer closes failed under its first label. Each
+    // failed one says why, once.
     let h = Harness::new(
         r#"_ = net.http_get("http://127.0.0.1:8080/ping")
 _ = net.http_request("put", "https://user:tok@api.例え.jp:8443/v1?token=secret", body="✓")
@@ -9425,12 +9801,16 @@ _ = net.http_post("https://api.example.com/hook", "{}")"#,
         .map(|(_, _, kind, label)| (kind, label))
         .filter(|(kind, _)| *kind != NodeKind::Workflow)
         .collect();
+    let get = "net.http_get(\"http://127.0.0.1:8080/ping\")";
+    // The URL's userinfo password never reaches the label: `tok` is `***`.
+    let put = "net.http_request(\"put\", \"https://user:***@api.例え.jp:8443/v1?token=secret\", body=\"✓\")";
+    let post = "net.http_post(\"https://api.example.com/hook\", \"{}\")";
     assert_eq!(
         opened,
         [
-            (NodeKind::Http, "GET 127.0.0.1:8080".to_owned()),
-            (NodeKind::Http, "PUT api.例え.jp:8443".to_owned()),
-            (NodeKind::Http, "POST api.example.com".to_owned()),
+            (NodeKind::Http, get.to_owned()),
+            (NodeKind::Http, put.to_owned()),
+            (NodeKind::Http, post.to_owned()),
         ]
     );
     let relabels: Vec<(u64, String)> = h
@@ -9445,14 +9825,8 @@ _ = net.http_post("https://api.example.com/hook", "{}")"#,
     assert_eq!(
         relabels,
         [
-            (
-                id("GET 127.0.0.1:8080"),
-                "GET 127.0.0.1:8080 200".to_owned()
-            ),
-            (
-                id("PUT api.例え.jp:8443"),
-                "PUT api.例え.jp:8443 404".to_owned()
-            ),
+            (id(get), format!("{get} 200")),
+            (id(put), format!("{put} 404")),
         ]
     );
     let closed = |label: &str| {
@@ -9460,15 +9834,70 @@ _ = net.http_post("https://api.example.com/hook", "{}")"#,
         (status, out)
     };
     let body = "{\"ok\":\"日本 ✓\"}".len() as u64;
+    assert_eq!(closed(get), (NodeStatus::Ok, Some(OutSize::Bytes(body))));
+    assert_eq!(closed(put), (NodeStatus::Failed, Some(OutSize::Bytes(3))));
+    assert_eq!(closed(post), (NodeStatus::Failed, None));
+    let timed_out = HttpError::TimedOut {
+        after: Duration::from_secs(30),
+    };
     assert_eq!(
-        closed("GET 127.0.0.1:8080"),
-        (NodeStatus::Ok, Some(OutSize::Bytes(body)))
+        failures_of(&h),
+        [
+            (Some(id(put)), "HTTP 404".to_owned()),
+            (Some(id(post)), timed_out.to_string()),
+        ]
     );
+    let shown = format!("{:?}", h.events());
+    assert!(!shown.contains("tok@"), "{shown}");
+}
+
+#[test]
+fn an_http_transport_error_quoting_the_url_shows_no_password() {
+    // The client's `invalid url "<url>"` carries the URL as it was given, userinfo and all;
+    // the node's `Failed` writes its password `***`, as the label does.
+    let url = "not a url://user:hunter2@api.example.com/v1";
+    let h =
+        Harness::new(&format!("_ = net.http_get(\"{url}\")"), "").with_http(FakeHttp::answering([
+            Err(HttpError::Failed(format!(
+                "invalid url \"{url}\": relative URL without a base"
+            ))),
+        ]));
+    assert_eq!(h.run(), Signal::Proceed);
+    let (node, _, _) = h.node("net.http_get(\"not a url://user:***@api.example.com/v1\")");
     assert_eq!(
-        closed("PUT api.例え.jp:8443"),
-        (NodeStatus::Ok, Some(OutSize::Bytes(3)))
+        failures_of(&h),
+        [(
+            Some(node),
+            "invalid url \"not a url://user:***@api.example.com/v1\": relative URL without a base"
+                .to_owned()
+        )]
     );
-    assert_eq!(closed("POST api.example.com"), (NodeStatus::Failed, None));
+    let shown = format!("{:?}", h.events());
+    assert!(!shown.contains("hunter2"), "{shown}");
+}
+
+#[test]
+fn an_http_calls_headers_are_never_shown_in_its_node() {
+    // The headers, which carry the credentials, are `{…}` in the call as the trace writes
+    // it, so none reaches a label.
+    let h = Harness::new(
+        &format!(
+            "_ = net.http_get(\"https://api.example.com/v1\", headers={{ Authorization: \"Bearer {SECRET}\", \"X-Key\": \"k\" }})"
+        ),
+        "",
+    )
+    .with_http(FakeHttp::answering([Ok(answer(200, "ok"))]));
+    assert_eq!(h.run(), Signal::Proceed);
+    let labels: Vec<String> = h.opened().into_iter().map(|(.., label)| label).collect();
+    assert_eq!(
+        labels,
+        ["net.http_get(\"https://api.example.com/v1\", headers={…})"]
+    );
+    let shown = format!("{:?}", h.events());
+    assert!(
+        !shown.contains(SECRET) && !shown.contains("Bearer"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -9505,7 +9934,10 @@ _ = net.http_get("https://api.example.com")"#,
             vec![]
         ]
     );
-    assert_eq!(h.closed("GET api.example.com").0, NodeStatus::Failed);
+    assert_eq!(
+        h.closed("net.http_get(\"https://api.example.com\")").0,
+        NodeStatus::Failed
+    );
 }
 
 #[test]
@@ -10690,6 +11122,144 @@ fn a_plugin_withable_runs_its_block_inside_the_plugins_scope() {
         "set up before the block's first statement, torn down after its last"
     );
     assert_eq!(h.commands.seen(), ["echo in", "echo after"]);
+    // The scope is a `Call` node as the call is written, holding the block's nodes: the
+    // actions it makes, and its commands.
+    let nodes = h.opened();
+    let (scope, None, NodeKind::Call, label) = &nodes[0] else {
+        panic!("the scope opens first, as a Call node: {nodes:?}");
+    };
+    assert_eq!(label, "kanban.lock({…})");
+    let inside: Vec<_> = nodes[1..]
+        .iter()
+        .map(|(_, parent, kind, label)| (*parent, *kind, label.as_str()))
+        .collect();
+    assert_eq!(
+        inside,
+        [
+            (
+                Some(*scope),
+                NodeKind::Call,
+                "kanban.note(\"first — 中 ✓\\nline two\")"
+            ),
+            (Some(*scope), NodeKind::Cmd, "echo in"),
+            (Some(*scope), NodeKind::Call, "kanban.note(\"last\")"),
+            (None, NodeKind::Cmd, "echo after"),
+        ]
+    );
+    assert_eq!(h.closed(label).0, NodeStatus::Ok);
+    assert_eq!(failures_of(&h), []);
+}
+
+/// A trigger child whose every action succeeds and whose reply registers `secret`, as a
+/// plugin's reply holding a `secret` field does.
+struct SecretReply {
+    secret: &'static str,
+}
+
+impl PluginActions for SecretReply {
+    fn serves(&self, install: &str) -> bool {
+        install == "@test/kanban"
+    }
+
+    fn call(
+        &self,
+        _install: &str,
+        _action: &str,
+        _args: Vec<(Option<String>, Value)>,
+    ) -> Result<ActionEnd, String> {
+        let mut secrets = Secrets::default();
+        secrets.add(self.secret);
+        Ok(ActionEnd {
+            ok: true,
+            error: String::new(),
+            made: Made::Nothing,
+            duration: Duration::from_millis(40),
+            secrets,
+        })
+    }
+
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        _args: Vec<(Option<String>, Value)>,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        Err(format!("{install}.{withable}: not served"))
+    }
+}
+
+#[test]
+fn a_plugin_call_is_a_node_opened_after_its_reply_masked_what_the_reply_registered() {
+    // The call's own argument carries what the reply then registers as a secret, a `"` and a
+    // newline in it: the node opens only once the call has returned, so its label shows
+    // `***`, and the secret is in no event the run traces.
+    let secret = "pa\"ss\nword — 日本";
+    let h = Harness::files(&[(
+        "daemon.afk",
+        &kanban_run(
+            "kanban.note(\"pa\\\"ss\\nword — 日本\", labels=[\"a\"])\n$ echo after",
+            "",
+        ),
+    )]);
+    let mut ctx = h.carded(&Arc::default());
+    ctx.actions = ActionHandle::new(Arc::new(SecretReply { secret }));
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    let calls: Vec<_> = h
+        .opened()
+        .into_iter()
+        .filter(|(_, _, kind, _)| *kind == NodeKind::Call)
+        .collect();
+    let [(id, None, NodeKind::Call, label)] = calls.as_slice() else {
+        panic!("one root Call node: {calls:?}");
+    };
+    assert_eq!(label, "kanban.note(\"***\", labels=[ \"a\" ])");
+    // The span is the one the call measured.
+    assert_eq!(h.closed(label), (NodeStatus::Ok, 40, None));
+    let traced = format!("{:?}", h.events());
+    assert!(
+        !traced.contains("pa\\\"ss") && !traced.contains("word — 日本"),
+        "{traced} (call node {id})"
+    );
+}
+
+#[test]
+fn a_plugin_action_that_fails_closes_its_node_failed_with_why() {
+    let h = Harness::files(&[(
+        "daemon.afk",
+        &kanban_run(
+            "match kanban.comment(\"hej — 日本\", 3) {\n  .ok(_) => { }\n  .err(r) => {\n    $ echo #{r.message}\n  }\n}\nkanban.frobnicate()\n$ echo never",
+            "",
+        ),
+    )]);
+    let plugin = RecordingActions::refusing("comment", "board is read-only — 読み取り専用");
+    assert_eq!(
+        h.run_over(&h.commands, &h.carded(&plugin)),
+        h.fault("kanban.frobnicate", "@test/kanban has no action frobnicate")
+    );
+    // The refused action is a value the code read, its node failed with the plugin's text and
+    // the span the plugin measured; the call that never reached the plugin is a fault, its
+    // node failed with it, once.
+    let comment = "kanban.comment(\"hej — 日本\", 3)";
+    assert_eq!(h.node(comment).2, NodeKind::Call);
+    assert_eq!(h.closed(comment), (NodeStatus::Failed, 1500, None));
+    let (comment_id, ..) = h.node(comment);
+    let (frob_id, ..) = h.node("kanban.frobnicate()");
+    let failed = failures_of(&h);
+    assert_eq!(
+        failed[0],
+        (
+            Some(comment_id),
+            "board is read-only — 読み取り専用".to_owned()
+        )
+    );
+    assert_eq!(
+        failed[1],
+        (
+            Some(frob_id),
+            h.at("kanban.frobnicate") + ": @test/kanban has no action frobnicate"
+        )
+    );
+    assert_eq!(failed.len(), 2, "{failed:?}");
 }
 
 #[test]
@@ -11295,7 +11865,7 @@ fn masked_run(h: &Harness, calls: &(dyn PluginCalls + Sync)) -> (Signal, String,
         .filter_map(|ev| match ev {
             TraceEvent::Opened { node, .. } => Some(format!("{} {}", node.label, node.detail)),
             TraceEvent::Relabeled { label, .. } => Some(label),
-            TraceEvent::Closed { .. } => None,
+            TraceEvent::Closed { .. } | TraceEvent::Said { .. } | TraceEvent::Failed { .. } => None,
         })
         .collect();
     (signal, sink.text(), labels)

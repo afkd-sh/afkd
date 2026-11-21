@@ -48,6 +48,8 @@ fn a_proc_that_calls_itself_opens_a_node_per_call_each_under_the_last() {
             "each call is under the one before"
         );
     }
+    // Each reads as the call is written, with the argument it was made with.
+    assert_eq!(h.calls(), ["depth(3)", "depth(2)", "depth(1)"]);
 }
 
 #[test]

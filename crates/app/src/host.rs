@@ -1407,9 +1407,13 @@ impl TraceSink for BroadcastTraceSink {
     fn emit(&self, ev: EngineTraceEvent) {
         // The on-disk surface first; the wire fan-out is purely additive.
         self.inner.emit(ev.clone());
+        // An agent's text and a step's failure are in `trace.jsonl` alone.
+        let Some(event) = trace_event_to_wire(ev) else {
+            return;
+        };
         let line = framed(&Frame::Trace(Trace {
             service: self.service.clone(),
-            event: trace_event_to_wire(ev),
+            event,
         }));
         lock(&self.shared).offer_run_output(&self.service, &line);
     }
@@ -6872,7 +6876,7 @@ mod tests {
     fn planted_wire_events() -> Vec<TraceEvent> {
         afkd_wire::testutil::parity_events()
             .into_iter()
-            .map(trace_event_to_wire)
+            .filter_map(trace_event_to_wire)
             .collect()
     }
 

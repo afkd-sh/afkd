@@ -11,10 +11,11 @@ use afkd_engine::trace::{
 use crate::proto::{NodeKind, NodeStatus, OutSize, Trace, TraceEvent, TraceNode, TraceStamp};
 
 /// Maps an engine [`TraceEvent`](afkd_engine::trace::TraceEvent) to its wire mirror, the
-/// inverse of [`trace_to_engine`].
+/// inverse of [`trace_to_engine`]; `None` for what the wire does not carry, an agent's text
+/// and a step's failure, which only `trace.jsonl` holds.
 #[must_use]
-pub fn trace_event_to_wire(ev: EngineTraceEvent) -> TraceEvent {
-    match ev {
+pub fn trace_event_to_wire(ev: EngineTraceEvent) -> Option<TraceEvent> {
+    Some(match ev {
         EngineTraceEvent::Opened { node, at } => TraceEvent::Opened {
             node: trace_node_to_wire(node),
             at: stamp_to_wire(at),
@@ -37,7 +38,8 @@ pub fn trace_event_to_wire(ev: EngineTraceEvent) -> TraceEvent {
             tokens,
         },
         EngineTraceEvent::Relabeled { id, label } => TraceEvent::Relabeled { id, label },
-    }
+        EngineTraceEvent::Said { .. } | EngineTraceEvent::Failed { .. } => return None,
+    })
 }
 
 /// Maps an engine [`TraceNode`](afkd_engine::trace::TraceNode) to its wire mirror.
@@ -69,6 +71,7 @@ fn kind_to_wire(kind: EngineNodeKind) -> NodeKind {
         EngineNodeKind::Fs => NodeKind::Fs,
         EngineNodeKind::Lifecycle => NodeKind::Lifecycle,
         EngineNodeKind::Http => NodeKind::Http,
+        EngineNodeKind::Call => NodeKind::Call,
     }
 }
 
@@ -180,6 +183,7 @@ fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
         NodeKind::Fs => EngineNodeKind::Fs,
         NodeKind::Lifecycle => EngineNodeKind::Lifecycle,
         NodeKind::Http => EngineNodeKind::Http,
+        NodeKind::Call => EngineNodeKind::Call,
     }
 }
 
@@ -216,5 +220,69 @@ pub fn stamp_to_engine(at: TraceStamp) -> StampTime {
         minute: at.minute,
         second: at.second,
         millis: at.millis,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_events_only_the_trace_file_holds_map_to_nothing() {
+        let said = EngineTraceEvent::Said {
+            parent: Some(3),
+            text: "Looks fine — 問題なし ✓\n\"quoted\"".into(),
+        };
+        assert_eq!(trace_event_to_wire(said), None);
+        for id in [Some(7), None] {
+            let failed = EngineTraceEvent::Failed {
+                id,
+                error: "exit status 1 — 失敗".into(),
+            };
+            assert_eq!(trace_event_to_wire(failed), None, "{id:?}");
+        }
+        // The events the wire carries still map.
+        let relabeled = EngineTraceEvent::Relabeled {
+            id: 2,
+            label: "times 2/3".into(),
+        };
+        assert_eq!(
+            trace_event_to_wire(relabeled),
+            Some(TraceEvent::Relabeled {
+                id: 2,
+                label: "times 2/3".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_call_node_maps_both_ways() {
+        let at = StampTime {
+            year: 2026,
+            month: 11,
+            day: 21,
+            hour: 15,
+            minute: 50,
+            second: 5,
+            millis: 7,
+        };
+        let node = EngineTraceNode {
+            id: 4,
+            parent: Some(1),
+            kind: EngineNodeKind::Call,
+            label: "git.fetch(\"origin\", \"master\")".into(),
+            detail: String::new(),
+        };
+        let wire = trace_event_to_wire(EngineTraceEvent::Opened {
+            node: node.clone(),
+            at,
+        })
+        .expect("an opening is on the wire");
+        let TraceEvent::Opened { node: mirrored, .. } = &wire else {
+            panic!("an opening: {wire:?}");
+        };
+        assert_eq!(mirrored.kind, NodeKind::Call);
+        let back = trace_event_to_engine(wire);
+        assert_eq!(back, EngineTraceEvent::Opened { node, at });
     }
 }

@@ -1,6 +1,7 @@
 //! `std:git`'s calls but the withable `git.worktree` (reference §14.4). Each runs one git
 //! command line through `/bin/sh` in the current directory, as `$ git` does: captured, bounded
-//! at 10m, as one `Cmd` node labelled with the line. Every argument is one quoted word. In
+//! at 10m, as one `Cmd` node labelled with the line, beneath a `Call` node labelled
+//! `git.<name>(args)` as the call is written. Every argument is one quoted word. In
 //! every call but `fetch` and `is_merged`, a revision, ref, remote or url follows
 //! `--end-of-options`, and a path follows `--`, so a value that starts with `-` never reaches
 //! git as a flag. Every call but `clone` given a `repo` runs `git -C <repo>`, so git resolves
@@ -25,9 +26,10 @@ use afkd_lang::ir::Arg;
 use super::frame::Frame;
 use super::stdlib::{cannot_run_yet, captured, flag, optional_string, string, strings};
 use super::value::{done, outcome, process, CallError, CallResult, Val};
-use super::{Evaluator, Fault};
+use super::{millis, Evaluator, Fault};
 use crate::command::shell_quote;
 use crate::context::RunContext;
+use crate::trace::{NodeKind, NodeStatus};
 
 impl Evaluator<'_, '_> {
     /// Calls `git.<name>`, any git function but `worktree` (§14.5). A fault is an argument the
@@ -39,47 +41,49 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        // Each call's command line, and what its end reads as.
-        let (line, answer): (String, fn(CallResult) -> Val) = match name {
+        // Each call's command line, what its end reads as, and its arguments as written.
+        let (line, answer, written): (String, fn(CallResult) -> Val, String) = match name {
             "fetch" => {
-                let [remote, reference, repo] =
-                    self.bind(frame, args, ["remote", "ref", "repo"], ctx)?;
+                let ([remote, reference, repo], written) =
+                    self.bind_written(frame, args, ["remote", "ref", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let remote = word(frame, remote, "the remote")?;
                 let reference = word(frame, reference, "the ref")?;
                 let line = format!("{git} fetch {remote} {reference}");
-                (line, process)
+                (line, process, written)
             }
             "is_merged" => {
-                let [commit, into, repo] =
-                    self.bind(frame, args, ["commit", "into", "repo"], ctx)?;
+                let ([commit, into, repo], written) =
+                    self.bind_written(frame, args, ["commit", "into", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let commit = word(frame, commit, "the commit")?;
                 let into = word(frame, into, "into")?;
                 let line = format!("{git} merge-base --is-ancestor {commit} {into}");
-                (line, |result| is_merged(&result))
+                (line, |result| is_merged(&result), written)
             }
             "rev_parse" => {
-                let [rev, repo] = self.bind(frame, args, ["rev", "repo"], ctx)?;
+                let ([rev, repo], written) =
+                    self.bind_written(frame, args, ["rev", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let rev = word(frame, rev, "git.rev_parse's rev")?;
                 let line = format!("{git} rev-parse --verify --end-of-options {rev}");
-                (line, |result| rev_parse(&result))
+                (line, |result| rev_parse(&result), written)
             }
             "current_branch" => {
-                let [repo] = self.bind(frame, args, ["repo"], ctx)?;
+                let ([repo], written) = self.bind_written(frame, args, ["repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let line = format!("{git} symbolic-ref --quiet HEAD");
-                (line, |result| current_branch(&result))
+                (line, |result| current_branch(&result), written)
             }
             "is_clean" => {
-                let [repo] = self.bind(frame, args, ["repo"], ctx)?;
+                let ([repo], written) = self.bind_written(frame, args, ["repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let line = format!("{git} status --porcelain --untracked-files=normal");
-                (line, |result| is_clean(&result))
+                (line, |result| is_clean(&result), written)
             }
             "changed_files" => {
-                let [from, to, repo] = self.bind(frame, args, ["from", "to", "repo"], ctx)?;
+                let ([from, to, repo], written) =
+                    self.bind_written(frame, args, ["from", "to", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let from = word(frame, from, "git.changed_files's from")?;
                 let to = match to {
@@ -91,19 +95,22 @@ impl Evaluator<'_, '_> {
                     "{git} -c core.quotePath=false diff --name-only --no-renames \
                      --end-of-options {from} {to} --"
                 );
-                (line, |result| changed_files(&result))
+                (line, |result| changed_files(&result), written)
             }
             "checkout" => {
-                let [rev, repo] = self.bind(frame, args, ["rev", "repo"], ctx)?;
+                let ([rev, repo], written) =
+                    self.bind_written(frame, args, ["rev", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let rev = word(frame, rev, "git.checkout's rev")?;
                 (
                     format!("{git} checkout --end-of-options {rev} --"),
-                    |result| written(&result),
+                    |result| settled(&result),
+                    written,
                 )
             }
             "reset" => {
-                let [rev, hard, repo] = self.bind(frame, args, ["rev", "hard", "repo"], ctx)?;
+                let ([rev, hard, repo], written) =
+                    self.bind_written(frame, args, ["rev", "hard", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let rev = word(frame, rev, "git.reset's rev")?;
                 let hard = if flag(frame, hard, "git.reset's hard")? {
@@ -113,35 +120,41 @@ impl Evaluator<'_, '_> {
                 };
                 (
                     format!("{git} reset{hard} --end-of-options {rev} --"),
-                    |result| written(&result),
+                    |result| settled(&result),
+                    written,
                 )
             }
             "rebase" => {
-                let [onto, repo] = self.bind(frame, args, ["onto", "repo"], ctx)?;
+                let ([onto, repo], written) =
+                    self.bind_written(frame, args, ["onto", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let onto = word(frame, onto, "git.rebase's onto")?;
-                (rebase_line(&git, &onto), |result| written(&result))
+                (rebase_line(&git, &onto), |result| settled(&result), written)
             }
             "add" => {
-                let [paths, repo] = self.bind(frame, args, ["paths", "repo"], ctx)?;
+                let ([paths, repo], written) =
+                    self.bind_written(frame, args, ["paths", "repo"], ctx)?;
                 let mut line = format!("{} add --", git_in(frame, repo)?);
                 for path in strings(frame, paths, "git.add's paths")? {
                     line.push(' ');
                     line.push_str(&shell_quote(&path));
                 }
-                (line, |result| written(&result))
+                (line, |result| settled(&result), written)
             }
             "commit" => {
-                let [message, repo] = self.bind(frame, args, ["message", "repo"], ctx)?;
+                let ([message, repo], written) =
+                    self.bind_written(frame, args, ["message", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let message = word(frame, message, "git.commit's message")?;
-                (format!("{git} commit -m {message}"), |result| {
-                    written(&result)
-                })
+                (
+                    format!("{git} commit -m {message}"),
+                    |result| settled(&result),
+                    written,
+                )
             }
             "push" => {
-                let [remote, reference, force, repo] =
-                    self.bind(frame, args, ["remote", "ref", "force", "repo"], ctx)?;
+                let ([remote, reference, force, repo], written) =
+                    self.bind_written(frame, args, ["remote", "ref", "force", "repo"], ctx)?;
                 let git = git_in(frame, repo)?;
                 let remote = word(frame, remote, "git.push's remote")?;
                 let reference = word(frame, reference, "git.push's ref")?;
@@ -151,20 +164,39 @@ impl Evaluator<'_, '_> {
                     ""
                 };
                 let line = format!("{git} push{force} --end-of-options {remote} {reference}");
-                (line, |result| written(&result))
+                (line, |result| settled(&result), written)
             }
             "clone" => {
-                let [url, dir] = self.bind(frame, args, ["url", "dir"], ctx)?;
+                let ([url, dir], written) = self.bind_written(frame, args, ["url", "dir"], ctx)?;
                 let url = word(frame, url, "git.clone's url")?;
                 let dir = word(frame, dir, "git.clone's dir")?;
                 (
                     format!("git clone --end-of-options {url} {dir}"),
-                    |result| written(&result),
+                    |result| settled(&result),
+                    written,
                 )
             }
             _ => return Err(cannot_run_yet(frame, Some("git"), name)),
         };
-        Ok(answer(self.shell(&captured(line), &BTreeMap::new(), ctx)))
+        // The call is a node, and the command it runs one beneath it.
+        let id = ctx.trace.opened(
+            ctx.trace_node,
+            NodeKind::Call,
+            format!("git.{name}({written})"),
+            String::new(),
+        );
+        let started = self.seams.clock.now();
+        let result = self.shell(&captured(line), &BTreeMap::new(), &ctx.with_node(id));
+        let elapsed = self.seams.clock.now().saturating_duration_since(started);
+        // A git call failing is a value the program reads, never the run's fault. Why it
+        // failed is the `Failed` its command's node holds, where it arose.
+        let status = match result.error {
+            None => NodeStatus::Ok,
+            Some(_) => NodeStatus::Failed,
+        };
+        ctx.trace
+            .closed(id, status, millis(elapsed), None, None, None, None);
+        Ok(answer(result))
     }
 }
 
@@ -220,7 +252,7 @@ fn error(result: &CallResult) -> Option<CallError> {
 }
 
 /// A write's result: `.ok(nil)`, or `.err` of the `git.Error` of why git failed.
-fn written(result: &CallResult) -> Val {
+fn settled(result: &CallResult) -> Val {
     done(error(result))
 }
 

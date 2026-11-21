@@ -5468,6 +5468,189 @@ fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
 }
 
 #[test]
+fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
+    // The reference's §17.7 tree is laid out as `afkd trace` lays out a run of one step of
+    // each kind the table names: the nodes, whose labels are typed here as the config writes
+    // them, are written through the real trace writer, read back and drawn by the renderer
+    // the dump is a capture of, at the width the block was captured at. This pins the block's
+    // layout and width, not the labels: those are pinned where the engine writes them, by
+    // the engine's own tests.
+    use afkd_engine::logclock::StampTime;
+    use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode, TraceSink};
+
+    /// (id, parent, kind, label, status, output lines, elapsed ms)
+    type Step<'a> = (
+        u64,
+        Option<u64>,
+        NodeKind,
+        &'a str,
+        NodeStatus,
+        Option<u64>,
+        u64,
+    );
+    const WIDTH: usize = 82;
+    let at = StampTime {
+        year: 2026,
+        month: 7,
+        day: 14,
+        hour: 9,
+        minute: 30,
+        second: 15,
+        millis: 250,
+    };
+    let steps: [Step<'_>; 12] = [
+        (
+            1,
+            None,
+            NodeKind::Cmd,
+            r#"echo "inner scratch=$AFKD_SCRATCH_DIR greeting=$GREETING""#,
+            NodeStatus::Ok,
+            Some(1),
+            0,
+        ),
+        (
+            2,
+            None,
+            NodeKind::Fs,
+            r#"fs.write_file("notes — メモ.md", "meeting notes\n")"#,
+            NodeStatus::Ok,
+            None,
+            0,
+        ),
+        (
+            3,
+            None,
+            NodeKind::Fs,
+            r#"fs.remove_file("missing.txt")"#,
+            NodeStatus::Failed,
+            None,
+            0,
+        ),
+        (
+            4,
+            None,
+            NodeKind::Sleep,
+            "sleep 10ms",
+            NodeStatus::Ok,
+            None,
+            0,
+        ),
+        (
+            5,
+            None,
+            NodeKind::Parallel,
+            "parallel",
+            NodeStatus::Ok,
+            None,
+            0,
+        ),
+        (
+            6,
+            Some(5),
+            NodeKind::Parallel,
+            "branch 1",
+            NodeStatus::Ok,
+            None,
+            0,
+        ),
+        (
+            7,
+            Some(6),
+            NodeKind::Cmd,
+            "echo one",
+            NodeStatus::Ok,
+            Some(1),
+            0,
+        ),
+        (
+            8,
+            Some(5),
+            NodeKind::Parallel,
+            "branch 2",
+            NodeStatus::Ok,
+            None,
+            0,
+        ),
+        (
+            9,
+            Some(8),
+            NodeKind::Cmd,
+            "echo two",
+            NodeStatus::Ok,
+            Some(1),
+            0,
+        ),
+        (
+            10,
+            None,
+            NodeKind::Cmd,
+            "sleep 5",
+            NodeStatus::Killed,
+            Some(0),
+            1100,
+        ),
+        (
+            11,
+            None,
+            NodeKind::Workflow,
+            "add(1, 2)",
+            NodeStatus::Ok,
+            None,
+            0,
+        ),
+        (
+            12,
+            Some(11),
+            NodeKind::Cmd,
+            "echo '3'",
+            NodeStatus::Ok,
+            Some(1),
+            0,
+        ),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("trace.jsonl");
+    let sink = afkd_engine::log::JsonlTraceSink::new();
+    let target = path.clone();
+    sink.install(Box::new(move || {
+        std::fs::File::create(&target)
+            .ok()
+            .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+    }));
+    for (id, parent, kind, label, status, lines, elapsed_ms) in steps {
+        sink.emit(TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at,
+        });
+        sink.emit(TraceEvent::Closed {
+            id,
+            status,
+            elapsed_ms,
+            out: lines.map(OutSize::Lines),
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+    }
+    sink.clear();
+    let dump = afkd_wire::tracefile::render_run_tree(&path.display().to_string(), WIDTH)
+        .expect("the real writer's output reads back")
+        .join("\n");
+    let shown = fenced_block_containing(REFERENCE_MD, "text", "branch 1")
+        .expect("the reference shows a `text` run tree");
+    assert_eq!(
+        shown, dump,
+        "docs/language/reference.md §17.7's run tree is not `afkd trace`'s own dump"
+    );
+}
+
+#[test]
 fn the_readme_reprints_the_install_lines_the_first_config_and_the_dashboard_frame_verbatim() {
     // So the README holds a copy, and this is the keeper that makes it a copy rather than a
     // paraphrase — a refreshed capture that lands on one page alone reddens here.

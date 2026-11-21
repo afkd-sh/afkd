@@ -13,7 +13,7 @@ pub use afkd_lang::stdcore::MAX_TEXT;
 use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::consts;
 use afkd_lang::ir::{self, Arg, Iter, Pattern, ShellLine, ShellPart, StmtKind};
-use afkd_lang::{Agent, Queue, Secrets, Value, Workflow};
+use afkd_lang::{written_name, Agent, Queue, Secrets, Value, Workflow};
 
 use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
@@ -28,6 +28,7 @@ use crate::process::ProcessGroups;
 use crate::queue::QueueRegistry;
 use crate::random::Random;
 use crate::sandbox::SandboxPolicy;
+use crate::secret::Mask;
 use crate::signal::Signal;
 use crate::skills::SkillPrep;
 use crate::step::{Body, RunFacts};
@@ -290,6 +291,9 @@ pub(crate) struct Fault {
     /// The run's record already names this fault: a failed `$` line's `Cmd` node
     /// closed failed and the command seam narrated its `[ERR]`.
     pub(crate) recorded: bool,
+    /// The trace already holds a `Failed` event for this fault, emitted where it arose, so
+    /// nothing further up emits another.
+    pub(crate) traced: bool,
     /// Not a failure: the run's stdout is gone (§14.11), so it ends here as a success
     /// with nothing said.
     pub(crate) ends_quietly: bool,
@@ -308,6 +312,14 @@ impl Fault {
         }
     }
 
+    /// This fault, marked as one the trace already holds a `Failed` event for.
+    fn traced(self) -> Self {
+        Self {
+            traced: true,
+            ..self
+        }
+    }
+
     /// This fault, marked as the quiet end a gone stdout makes.
     fn quiet(self) -> Self {
         Self {
@@ -322,6 +334,38 @@ impl Fault {
         Self {
             unwinds: Some(Box::new(ctl)),
             ..frame.fault("a return, break or continue left a block whose value is used")
+        }
+    }
+}
+
+/// The arguments of a proc call, evaluated.
+struct ProcCall {
+    /// The positional ones, in order.
+    positional: Vec<Val>,
+    /// The named ones, by name.
+    named: BTreeMap<String, Val>,
+    /// The call's arguments as written, in written order: what its node is labelled with.
+    written: String,
+}
+
+impl ProcCall {
+    /// A call no source line wrote, a proc a `fn` function or an agent's tool runs, its
+    /// arguments written positional first, then the named ones by name.
+    fn made(positional: Vec<Val>, named: BTreeMap<String, Val>, mask: &Mask) -> Self {
+        let written = positional
+            .iter()
+            .map(|value| value.written(mask))
+            .chain(
+                named
+                    .iter()
+                    .map(|(name, value)| format!("{name}={}", value.written(mask))),
+            )
+            .collect::<Vec<_>>()
+            .join(", ");
+        Self {
+            positional,
+            named,
+            written,
         }
     }
 }
@@ -389,7 +433,10 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
         Err(fault) if fault.ends_quietly => Signal::Proceed,
         Err(fault) => {
             if !fault.recorded {
-                record_fault(ctx, &fault.reason);
+                Interpreter::narrate(ctx, "fail", &fault.reason);
+            }
+            if !fault.traced {
+                ctx.trace.failed(ctx.trace_node, fault.reason.clone());
             }
             Signal::Fault(fault.reason)
         }
@@ -408,19 +455,12 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
     }
 }
 
-/// Records a fault the run's record does not yet name: a `Lifecycle` node under the run's
-/// node, labelled with `reason` and closed failed, and a `[fail]` line on the run's console,
-/// so the run reads failed and leaves a trace even when it faulted before any step.
+/// Records a fault the run's record does not yet name: a `[fail]` line on the run's console
+/// and a `Failed` event on the current node (the run's root when none is open), so the run
+/// reads failed and leaves a trace even when it faulted before any step.
 pub fn record_fault(ctx: &RunContext, reason: &str) {
-    let id = ctx.trace.opened(
-        ctx.trace_node,
-        NodeKind::Lifecycle,
-        reason.to_owned(),
-        String::new(),
-    );
-    Interpreter::narrate(&ctx.with_node(id), "fail", reason);
-    ctx.trace
-        .closed(id, NodeStatus::Failed, 0, None, None, None, None);
+    Interpreter::narrate(ctx, "fail", reason);
+    ctx.trace.failed(ctx.trace_node, reason.to_owned());
 }
 
 /// Runs statements and evaluates expressions over the borrowed seams. `Sync`, so the
@@ -790,6 +830,16 @@ impl Evaluator<'_, '_> {
         } else {
             NodeStatus::Failed
         };
+        let error = (!outcome.status.succeeded()).then(|| match outcome.status.exit_code() {
+            Some(code) => format!("exit status {code}"),
+            None if outcome.status.was_timed_out() => {
+                format!("timed out after {}", spelled(SH_TIMEOUT))
+            }
+            None => "killed by a signal".to_owned(),
+        });
+        if let Some(error) = &error {
+            ctx.trace.failed(Some(id), error.clone());
+        }
         ctx.trace.closed(
             id,
             status,
@@ -799,19 +849,13 @@ impl Evaluator<'_, '_> {
             None,
             None,
         );
-        if outcome.status.succeeded() {
-            return Ok(());
+        match error {
+            None => Ok(()),
+            Some(error) => Err(frame
+                .fault(format!("command failed: {line} ({error})"))
+                .recorded()
+                .traced()),
         }
-        let error = match outcome.status.exit_code() {
-            Some(code) => format!("exit status {code}"),
-            None if outcome.status.was_timed_out() => {
-                format!("timed out after {}", spelled(SH_TIMEOUT))
-            }
-            None => "killed by a signal".to_owned(),
-        };
-        Err(frame
-            .fault(format!("command failed: {line} ({error})"))
-            .recorded())
     }
 
     /// A `$` statement with options (§7.11): its options evaluated left to right, then its
@@ -832,7 +876,8 @@ impl Evaluator<'_, '_> {
             None => Ok(()),
             Some(error) => Err(frame
                 .fault(format!("command failed: {command} ({error})"))
-                .recorded()),
+                .recorded()
+                .traced()),
         }
     }
 
@@ -874,8 +919,8 @@ impl Evaluator<'_, '_> {
         Ok(line)
     }
 
-    /// A proc call (§8.2) as a `Workflow` node named by its identity (§8.5): its
-    /// arguments evaluated left to right in the caller's frame and copied into a
+    /// A proc call (§8.2) as a `Workflow` node labelled `name(args)` with the name as written
+    /// (§8.5): its arguments evaluated left to right in the caller's frame and copied into a
     /// frame of its own.
     fn call_proc(
         &self,
@@ -888,22 +933,25 @@ impl Evaluator<'_, '_> {
         if let Some((ns, name)) = consts::std_proc(identity) {
             return self.std(frame, Some(ns), name, args, ctx);
         }
-        let (positional, named) = self.call_args(frame, args, ctx)?;
-        self.call_proc_with(frame, identity, BTreeMap::new(), positional, named, ctx)
+        let call = self.call_args(frame, args, ctx)?;
+        self.call_proc_with(frame, identity, BTreeMap::new(), call, ctx)
     }
 
     /// A call's arguments, evaluated left to right in `frame`: the positional ones in
-    /// order, and the named ones by name.
+    /// order, and the named ones by name, with the arguments as written ([`written_arg`]),
+    /// in the order the call writes them.
     fn call_args(
         &self,
         frame: &mut Frame,
         args: &[Arg],
         ctx: &RunContext,
-    ) -> Result<(Vec<Val>, BTreeMap<String, Val>), Fault> {
+    ) -> Result<ProcCall, Fault> {
         let mut positional = Vec::new();
         let mut named = BTreeMap::new();
+        let mut written = Vec::with_capacity(args.len());
         for arg in args {
             let value = self.eval(frame, &arg.value, ctx)?;
+            written.push(written_arg(arg, &value, ctx));
             match &arg.name {
                 Some(name) => {
                     named.insert(name.clone(), value);
@@ -911,7 +959,11 @@ impl Evaluator<'_, '_> {
                 None => positional.push(value),
             }
         }
-        Ok((positional, named))
+        Ok(ProcCall {
+            positional,
+            named,
+            written: written.join(", "),
+        })
     }
 
     /// A call of proc `identity`, as [`call_proc`](Self::call_proc) makes it, with its
@@ -923,10 +975,14 @@ impl Evaluator<'_, '_> {
         frame: &Frame,
         identity: &str,
         mut bound: BTreeMap<String, Val>,
-        positional: Vec<Val>,
-        mut named: BTreeMap<String, Val>,
+        call: ProcCall,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
+        let ProcCall {
+            positional,
+            mut named,
+            written,
+        } = call;
         let depth = ctx.calls + 1;
         if depth > MAX_CALL_DEPTH {
             return Err(frame.fault(format!(
@@ -968,7 +1024,7 @@ impl Evaluator<'_, '_> {
         let id = ctx.trace.opened(
             ctx.trace_node,
             NodeKind::Workflow,
-            identity.to_owned(),
+            format!("{}({written})", written_name(&code.name)),
             String::new(),
         );
         let started = self.seams.clock.now();
@@ -994,11 +1050,11 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let (positional, values) = self.call_args(frame, args, ctx)?;
-        match positional.as_slice() {
+        let set = self.call_args(frame, args, ctx)?;
+        match set.positional.as_slice() {
             [Val::Proc(proc)] => Ok(Val::Bound(Box::new(BoundVal {
                 proc: proc.clone(),
-                values,
+                values: set.named,
             }))),
             _ => Err(frame.fault("fn.partial takes a proc and the parameters it sets by name")),
         }
@@ -1013,9 +1069,9 @@ impl Evaluator<'_, '_> {
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let (positional, named) = self.call_args(frame, args, ctx)?;
+        let call = self.call_args(frame, args, ctx)?;
         let values = bound.values.clone();
-        self.call_proc_with(frame, &bound.proc, values, positional, named, ctx)
+        self.call_proc_with(frame, &bound.proc, values, call, ctx)
     }
 
     /// `sh(cmd, ~timeout, ~detached, ~capture, ~cwd, ~env)` (§14.1): a `Cmd` node
@@ -1088,12 +1144,13 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> CallResult {
         let ctx = ctx.with_env(vars);
-        let id = ctx.trace.opened(
-            ctx.trace_node,
-            NodeKind::Cmd,
-            req.cmd.label(),
-            String::new(),
-        );
+        let detail = match req.cmd {
+            ShellCommand::Line(_) => String::new(),
+            ShellCommand::Argv(_) => "exec".to_owned(),
+        };
+        let id = ctx
+            .trace
+            .opened(ctx.trace_node, NodeKind::Cmd, req.cmd.label(), detail);
         let outcome = self.seams.commands.run_shell(req, &ctx.with_node(id));
         let (status, code, error) = match &outcome.end {
             ShellEnd::Exited(0) | ShellEnd::Launched => (NodeStatus::Ok, 0, String::new()),
@@ -1118,6 +1175,9 @@ impl Evaluator<'_, '_> {
             ShellEnd::HostFailure(text) => (NodeStatus::Failed, -1, text.clone()),
         };
         let out = (!req.detached).then_some(outcome.out);
+        if status != NodeStatus::Ok {
+            ctx.trace.failed(Some(id), error.clone());
+        }
         ctx.trace
             .closed(id, status, millis(outcome.elapsed), out, None, None, None);
         CallResult {
@@ -1156,6 +1216,57 @@ impl Evaluator<'_, '_> {
         names: [&str; N],
         ctx: &RunContext,
     ) -> Result<[Option<Val>; N], Fault> {
+        self.bind_each(frame, args, names, ctx, |_, _| {})
+    }
+
+    /// [`bind`](Self::bind), and the arguments as written ([`written_arg`]), in the order the
+    /// call writes them: what a std call that opens a node labels it with.
+    fn bind_written<const N: usize>(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        names: [&str; N],
+        ctx: &RunContext,
+    ) -> Result<([Option<Val>; N], String), Fault> {
+        self.bind_written_by(frame, args, names, ctx, written_arg)
+    }
+
+    /// [`bind_written`](Self::bind_written) for an http call, whose URLs show no password.
+    fn bind_written_http<const N: usize>(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        names: [&str; N],
+        ctx: &RunContext,
+    ) -> Result<([Option<Val>; N], String), Fault> {
+        self.bind_written_by(frame, args, names, ctx, written_http_arg)
+    }
+
+    /// [`bind_written`](Self::bind_written), each argument written by `write`.
+    fn bind_written_by<const N: usize>(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        names: [&str; N],
+        ctx: &RunContext,
+        write: fn(&Arg, &Val, &RunContext) -> String,
+    ) -> Result<([Option<Val>; N], String), Fault> {
+        let mut written = Vec::with_capacity(args.len());
+        let bound = self.bind_each(frame, args, names, ctx, |arg, value| {
+            written.push(write(arg, value, ctx));
+        })?;
+        Ok((bound, written.join(", ")))
+    }
+
+    /// [`bind`](Self::bind), calling `each` with every argument and its value as it is bound.
+    fn bind_each<const N: usize>(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        names: [&str; N],
+        ctx: &RunContext,
+        mut each: impl FnMut(&Arg, &Val),
+    ) -> Result<[Option<Val>; N], Fault> {
         let mut bound: [Option<Val>; N] = std::array::from_fn(|_| None);
         let mut next = 0;
         for arg in args {
@@ -1166,6 +1277,7 @@ impl Evaluator<'_, '_> {
                 Some(next - 1)
             };
             let value = self.eval(frame, &arg.value, ctx)?;
+            each(arg, &value);
             match at.and_then(|at| bound.get_mut(at)) {
                 Some(slot) => *slot = Some(value),
                 None => return Err(frame.fault("an argument the function does not take")),
@@ -1228,13 +1340,17 @@ impl Evaluator<'_, '_> {
     }
 
     /// The fault `fail(reason)` ends the run with (§7.10), on its own line or inside an
-    /// expression: the reason's text, `failed` without one, or the reason's own fault.
+    /// expression: the reason's text, `failed` without one, or the reason's own fault. The
+    /// failure is emitted on the current node, here, where it arises.
     fn fail(&self, frame: &mut Frame, reason: Option<&ir::Expr>, ctx: &RunContext) -> Fault {
-        match reason.map(|reason| self.text(frame, reason, ctx)) {
-            Some(Ok(reason)) => frame.fault(reason),
-            Some(Err(fault)) => fault,
-            None => frame.fault("failed"),
-        }
+        let reason = match reason.map(|reason| self.text(frame, reason, ctx)) {
+            Some(Ok(reason)) => reason,
+            Some(Err(fault)) => return fault,
+            None => "failed".to_owned(),
+        };
+        let fault = frame.fault(reason);
+        ctx.trace.failed(ctx.trace_node, fault.reason.clone());
+        fault.traced()
     }
 
     /// The text `#{…}` inserts for `value` (§2.6): [`Val::interp_text`], and a time as RFC 3339
@@ -1255,6 +1371,32 @@ impl Evaluator<'_, '_> {
             Val::Str(text) => Ok(text),
             other => Err(frame.fault(format!("expected a str, not {}", other.describe()))),
         }
+    }
+}
+
+/// `arg`, whose value is `value`, as the config writes it in a step's label: the value as
+/// an afk literal ([`Val::written`]), or `name=value` for a named argument.
+fn written_arg(arg: &Arg, value: &Val, ctx: &RunContext) -> String {
+    labelled(arg, value.written(&ctx.mask))
+}
+
+/// [`written_arg`] for an http call's argument: a str's URL has the password of its
+/// userinfo written `***` ([`crate::http::without_password`]), as headers are `{…}`.
+fn written_http_arg(arg: &Arg, value: &Val, ctx: &RunContext) -> String {
+    match value {
+        Val::Str(text) => labelled(
+            arg,
+            Val::Str(crate::http::without_password(text)).written(&ctx.mask),
+        ),
+        other => written_arg(arg, other, ctx),
+    }
+}
+
+/// `value`, written, as `arg` passes it: with its name when it is a named argument.
+fn labelled(arg: &Arg, value: String) -> String {
+    match &arg.name {
+        Some(name) => format!("{name}={value}"),
+        None => value,
     }
 }
 

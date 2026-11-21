@@ -21,7 +21,7 @@ use super::frame::Frame;
 use super::json;
 use super::parallel::CANCEL_GRACE;
 use super::value::{BoundVal, Val};
-use super::{Evaluator, Fault, Interpreter, RUN_STACK};
+use super::{Evaluator, Fault, Interpreter, ProcCall, RUN_STACK};
 use crate::clock::WaitOutcome;
 use crate::context::{RunContext, RunToken};
 use crate::mcp::{self, Answer};
@@ -197,15 +197,9 @@ impl ToolCalls for Evaluator<'_, '_> {
             .map(|workflow| &workflow.code)
             .ok_or_else(|| format!("unknown proc {}", tool.proc))?;
         let frame = Frame::new(code.file.clone(), code.line);
+        let call = ProcCall::made(Vec::new(), named, &ctx.mask);
         let value = self
-            .call_proc_with(
-                &frame,
-                &tool.proc,
-                tool.bound.clone(),
-                Vec::new(),
-                named,
-                ctx,
-            )
+            .call_proc_with(&frame, &tool.proc, tool.bound.clone(), call, ctx)
             .map_err(|fault| fault.reason)?;
         match &def.returns {
             Some(shape) => json::encode(&value, shape, false).map(Some),
@@ -528,7 +522,8 @@ impl TraceSink for CallActivity {
                         node.2.clone_from(label);
                     }
                 }
-                TraceEvent::Opened { .. } => {}
+                TraceEvent::Opened { .. } | TraceEvent::Said { .. } | TraceEvent::Failed { .. } => {
+                }
             }
         }
         self.trace.emit(ev);
