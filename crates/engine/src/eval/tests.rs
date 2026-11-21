@@ -828,6 +828,18 @@ impl Harness {
             .collect()
     }
 
+    /// The detail of the first node labelled `label`.
+    #[track_caller]
+    fn detail(&self, label: &str) -> String {
+        self.events()
+            .into_iter()
+            .find_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } if node.label == label => Some(node.detail),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no node {label:?}"))
+    }
+
     /// The first node labelled `label`: its id, parent and kind.
     #[track_caller]
     fn node(&self, label: &str) -> (u64, Option<u64>, NodeKind) {
@@ -2670,7 +2682,7 @@ fn a_polling_loop_that_checks_is_stopping_ends_when_a_drain_wakes_its_sleep() {
 /// The scope kinds a `with` block opens, each torn down in its own code (`worktree_scope`,
 /// `in_plugin_scope`, the lane guard `in_queue` holds) after `with_` handles the ways out once
 /// for all.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScopeKind {
     Worktree,
     Lock,
@@ -2865,6 +2877,7 @@ fn every_scope_tears_down_however_its_block_ends() {
                 ScopeKind::Worktree => {
                     assert_eq!(h.closed("origin/master").0, status, "{label}");
                     assert_eq!(h.node("origin/master").2, NodeKind::Worktree);
+                    assert_eq!(h.detail("origin/master"), "/wt/run1", "{label}");
                 }
                 ScopeKind::Lock => assert_eq!(
                     plugin.names().last().map(String::as_str),
@@ -2916,6 +2929,11 @@ fn every_scope_tears_down_however_its_block_ends() {
             0,
             "{kind:?}: no teardown of a scope never set up"
         );
+        if kind == ScopeKind::Worktree {
+            assert_eq!(h.node("origin/master").2, NodeKind::Worktree);
+            assert_eq!(h.detail("origin/master"), "", "a refused cut names no copy");
+            assert_eq!(h.closed("origin/master").0, NodeStatus::Failed);
+        }
     }
 }
 
@@ -3080,6 +3098,7 @@ fn a_worktree_scope_moves_the_current_directory_in() {
     assert_eq!(h.commands.seen(), ["printf %s 'wt ✓ notes\n日本'"]);
     let (_, _, kind) = h.node("origin/master");
     assert_eq!(kind, NodeKind::Worktree);
+    assert_eq!(h.detail("origin/master"), "/wt/run1");
     assert_eq!(h.closed("origin/master").0, NodeStatus::Ok);
 }
 

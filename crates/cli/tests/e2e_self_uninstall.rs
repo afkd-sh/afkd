@@ -1,6 +1,7 @@
 //! End-to-end `afkd self-uninstall` through the real binary: a sandbox home with a seeded
 //! config, two killed runs that left their worktrees and `afkd/run/` branches in a scratch
-//! repo (one of them a `keep_runs on_fail` run whose record lives in temp), an installed
+//! repo (one of them a `keep_runs on_fail` run whose record lives in temp), each service
+//! working in a plain directory so only its trace names the repo, an installed
 //! conf pack the config imports, its settings file, a user unit with its `wants` link, and
 //! a live daemon.
 //!
@@ -27,12 +28,14 @@ use crate::common::*;
 const BYPASS: &str =
     "removed even where your configuration still uses them — afkd itself is going away";
 
-/// One sandbox: the home, the scratch repo the services run in, the directory their runs
-/// stamp their sleepers' pids into, and the stub `systemctl` (kept outside the home, so it
-/// is no part of the listing).
+/// One sandbox: the home, the scratch repo the services cut their worktrees of, the plain
+/// directory they work in, the directory their runs stamp their sleepers' pids into, and the
+/// stub `systemctl` (kept outside the home, so it is no part of the listing).
 struct Sandbox {
     home: TempDir,
     repo: TempDir,
+    /// The services' `work_dir`: no repository, and outside the home.
+    work: TempDir,
     markers: TempDir,
     stub: TempDir,
     /// Where the operator's own `topic` worktree of the repo lives.
@@ -47,6 +50,7 @@ impl Sandbox {
         let sandbox = Self {
             home: TempDir::new().expect("home"),
             repo: TempDir::new().expect("repo"),
+            work: TempDir::new().expect("work"),
             markers: TempDir::new().expect("markers"),
             stub: TempDir::new().expect("stub"),
             elsewhere: TempDir::new().expect("elsewhere"),
@@ -213,23 +217,26 @@ fn write(path: &Path, body: &str) {
     std::fs::write(path, body).expect("write file");
 }
 
-/// The two services: each cuts a worktree and parks a sleeper in it until its marker
-/// exists, so a `SIGKILL`ed daemon leaves the worktree and its branch behind. The sleeper's
-/// pid is the marker's content (`sh` execs into `sleep`), so the test can reap it. `beta`
-/// keeps its runs only on a fault, so its live scratch — and its `run.log` — is in temp.
-fn services(repo: &Path, markers: &Path, every: &str) -> String {
+/// The two services: each works in the plain directory `work`, cuts a worktree of `repo`
+/// and parks a sleeper in it until its marker exists, so a `SIGKILL`ed daemon leaves the
+/// worktree and its branch behind. `work` is no repository and no service's `work_dir` is
+/// one, so a killed run's repo is found only through the `Worktree` node in its
+/// `trace.jsonl`. The sleeper's pid is the marker's content (`sh` execs into `sleep`), so
+/// the test can reap it. `beta` keeps its runs only on a fault, so its live scratch — and
+/// its `trace.jsonl` — is in temp.
+fn services(repo: &Path, work: &Path, markers: &Path, every: &str) -> String {
     let service = |name: &str, extra: &str| {
         let pid = markers.join(format!("{name}.pid"));
         let pid = pid.display();
         format!(
             r#"{name} :: service(interval) {{
   every {every}
-  work_dir "{repo}"{extra}
+  work_dir "{work}"{extra}
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {pid}") {{
       .ok(_) => {{
-        with git.worktree("HEAD") {{
+        with git.worktree("HEAD", repo="{repo}") {{
           $ sh -c 'echo $$ > {pid}; exec sleep 20'
         }}
       }}
@@ -238,7 +245,8 @@ fn services(repo: &Path, markers: &Path, every: &str) -> String {
   }}
 }}
 "#,
-            repo = repo.display()
+            repo = repo.display(),
+            work = work.display()
         )
     };
     format!(
@@ -320,7 +328,8 @@ fn seeded() -> Option<(Sandbox, Daemon)> {
     let (out, err, code) = sandbox.run(&["install", &source.display().to_string()]);
     assert_eq!(code, Some(0), "{out}{err}");
     let config = daemon_afk(home);
-    write(&config, &services(repo, sandbox.markers.path(), "1s"));
+    let work = sandbox.work.path();
+    write(&config, &services(repo, work, sandbox.markers.path(), "1s"));
     write(
         &plugins_root(home).join("@local/notes.afk"),
         "# 会議ノート settings\n",
@@ -380,7 +389,7 @@ fn seeded() -> Option<(Sandbox, Daemon)> {
     assert_eq!(code, Some(1), "{out}{err}");
 
     // Daemon 2 runs idle (no tick within the test) and stays up.
-    write(&config, &services(repo, sandbox.markers.path(), "1h"));
+    write(&config, &services(repo, work, sandbox.markers.path(), "1h"));
     let second = sandbox.daemon();
     sandbox.wait_until_running();
     Some((Sandbox { before, ..sandbox }, second))

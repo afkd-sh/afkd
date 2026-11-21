@@ -21,6 +21,7 @@ use crate::context::RunContext;
 use crate::queue::Place;
 use crate::signal::Signal;
 use crate::trace::{NodeKind, NodeStatus};
+use crate::worktree::Worktree;
 
 /// How long a `with fs.lock(…)` block waits between two tries at a lock someone holds.
 const LOCK_POLL: Duration = Duration::from_millis(25);
@@ -269,11 +270,13 @@ impl Evaluator<'_, '_> {
 
 impl Interpreter<'_> {
     /// Runs `body` inside a worktree cut from `rev` for `with git.worktree(rev, ~repo)`
-    /// (reference §4.12), of the checkout at `repo` when it names one: a `Worktree` node, its
-    /// narration and teardown. The node closes by `body`'s signal; the signal returned is
-    /// `body`'s, or the fault that kept it from running. A worktree inside another of the
-    /// same repository, with no `parallel` branch or tool call between the two, fails at the
-    /// `with`, `body` not run.
+    /// (reference §4.12), of the checkout at `repo` when it names one: its narration, a
+    /// `Worktree` node and teardown. The node opens once the copy is cut and names it, the
+    /// checkout's absolute path its detail; a cut that is refused still opens it, with no
+    /// detail, and closes it failed. Otherwise the node closes by `body`'s signal; the signal
+    /// returned is `body`'s, or the fault that kept it from running. A worktree inside
+    /// another of the same repository, with no `parallel` branch or tool call between the
+    /// two, fails at the `with`, `body` not run.
     pub(super) fn in_worktree(
         &self,
         rev: &str,
@@ -281,9 +284,31 @@ impl Interpreter<'_> {
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
-        let node = (NodeKind::Worktree, rev.to_owned(), String::new());
-        self.traced(Some(node), ctx, |ctx| {
-            self.worktree_scope(rev, repo, ctx, |inner| Flow::of(body(inner)))
+        ctx.report.step_entered("in_worktree");
+        Self::narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
+        // A relative checkout starts at the current directory, as a command's path does.
+        let repo = repo.map(|repo| ctx.working_dir.join(repo));
+        // Cut the copy knowing the ones the run has open around it, so one of the same
+        // repository is refused rather than cleared.
+        let created =
+            self.worktrees
+                .create(rev, repo.as_deref(), &ctx.run_token, &ctx.worktrees_held);
+        // A service's working directory can be relative, so the path recorded is made
+        // absolute, as `path.abs` does; one that cannot be stays as it is.
+        let detail = match &created {
+            Ok(worktree) => {
+                let path = worktree.path();
+                std::path::absolute(path)
+                    .unwrap_or_else(|_| path.to_path_buf())
+                    .to_string_lossy()
+                    .into_owned()
+            }
+            Err(_) => String::new(),
+        };
+        let node = (NodeKind::Worktree, rev.to_owned(), detail);
+        self.traced(Some(node), ctx, |ctx| match created {
+            Ok(worktree) => self.worktree_scope(worktree, rev, ctx, |inner| Flow::of(body(inner))),
+            Err(err) => Flow::of(Signal::Fault(err.to_string())),
         })
         .0
         .signal
@@ -480,32 +505,18 @@ impl Interpreter<'_> {
         .signal
     }
 
-    /// The body of a worktree scope.
+    /// The body of a worktree scope, inside the node that names the copy `worktree`, cut from
+    /// `rev`: `body` runs with the working dir switched to the copy, which is then torn down.
     fn worktree_scope(
         &self,
+        worktree: Worktree,
         rev: &str,
-        repo: Option<&str>,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Flow,
     ) -> Flow {
-        ctx.report.step_entered("in_worktree");
-        // Run the body with the working dir switched to a copy cut from `rev`, then tear it
-        // down. The copy's backing store lives outside the working tree, so it is stamped
-        // on the body's context for a confined spawn to reach; otherwise its work is
-        // discarded at teardown.
-        Self::narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
-        // A relative checkout starts at the current directory, as a command's path does.
-        let repo = repo.map(|repo| ctx.working_dir.join(repo));
-        // Cut the copy knowing the ones the run has open around it, so one of the same
-        // repository is refused rather than cleared.
-        let created =
-            self.worktrees
-                .create(rev, repo.as_deref(), &ctx.run_token, &ctx.worktrees_held);
-        let worktree = match created {
-            Ok(worktree) => worktree,
-            Err(err) => return Flow::of(Signal::Fault(err.to_string())),
-        };
-        // The scratch dir still points outside the copy.
+        // The copy's backing store lives outside the working tree, so it is stamped on the
+        // body's context for a confined spawn to reach; otherwise its work is discarded at
+        // teardown. The scratch dir still points outside the copy.
         let inner = RunContext {
             working_dir: worktree.path().to_path_buf(),
             ..ctx
@@ -551,13 +562,13 @@ pub(super) fn sandbox_node(name: &str) -> Node {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, PoisonError};
 
     use afkd_lang::SettingsTree;
 
     use super::*;
     use crate::command::CommandRunner;
-    use crate::eval::fixture::{ctx, Parts};
+    use crate::eval::fixture::{ctx, traced_ctx, Parts};
     use crate::filesystem::FileSystem;
     use crate::queue::QueueRegistry;
     use crate::report::ReportHandle;
@@ -597,11 +608,28 @@ mod tests {
         );
         let mut p = Parts::new();
         p.worktrees = MockWorktrees::with_backing_store(store.clone());
-        let c = ctx();
+        let (c, rec) = traced_ctx();
         let signal = p
             .interp()
             .in_worktree("main", None, &c, |inner| run(&p, "inside", inner));
         assert_eq!(signal, Signal::Proceed);
+        let details: Vec<String> = rec
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Worktree => {
+                    Some(node.detail.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            details,
+            [format!("/wt/{}", c.run_token.as_str())],
+            "the node names the copy"
+        );
         assert_eq!(run(&p, "outside", &c), Signal::Proceed);
         let stores = p.commands.backing_stores();
         assert_eq!(p.commands.seen(), vec!["inside", "outside"]);

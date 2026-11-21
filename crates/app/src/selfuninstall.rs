@@ -1,8 +1,8 @@
 //! `afkd self-uninstall`: find everything afkd left on this machine and remove it item by
 //! item, leaving nothing but the operator's configuration. A read-only survey, then the
 //! daemon stopped, then one removal per chosen [`Item`], in the order the verb asks: run
-//! worktrees and branches per repository (found from the run history, so surveyed first),
-//! history and state, plugins, a user systemd unit, runtime files, the binary, the
+//! worktrees and branches per repository (found from the run history's traces, so surveyed
+//! first), history and state, plugins, a user systemd unit, runtime files, the binary, the
 //! configuration. Only what afkd made goes: in a repository that is decided by afkd's own
 //! namespaces alone, and nothing is forced. Every environment and config read happens once,
 //! in [`Layout::from_env`], through the daemon's own resolvers; below it everything is pure
@@ -11,15 +11,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use afkd_lang::{instance_base, instance_name, name_segment, Config, MAX_INSTANCES};
 
-use afkd_engine::log::RUN_LOG_FILE;
+use afkd_engine::log::TRACE_FILE;
+use afkd_engine::trace::{NodeKind, TraceEvent};
 use afkd_wire::paths::{self, DefaultConfigPathError, Family};
+use afkd_wire::tracefile::read_trace_events;
 
 /// How long [`stop_daemon`] waits for the drain to release the run lock before it refuses;
 /// a long agent run can outlive it, and then nothing is removed rather than forced.
@@ -28,13 +29,9 @@ const STOP_WAIT: Duration = Duration::from_secs(60);
 /// How often the lock is re-probed while waiting for the drain.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
-/// How deep under a run base a `run.log` is looked for: `<service>/<run>/run.log` under
-/// the persistent base, with a level to spare for an attempt directory.
-const RUN_LOG_DEPTH: usize = 4;
-
-/// The line the worktree adapter writes when it cuts a run's worktree: the run history's
-/// only record of which repository a run worked in.
-const WORKTREE_ADD: &str = "[RUN] git worktree add --force -B ";
+/// How deep under a run base a `trace.jsonl` is looked for: `<service>/<run>/trace.jsonl`
+/// under the persistent base, with a level to spare for an attempt directory.
+const TRACE_DEPTH: usize = 4;
 
 /// The branch namespace every run's branch is cut under (`afkd/run/<service>/<token>`).
 const RUN_BRANCH_PREFIX: &str = "afkd/run/";
@@ -133,7 +130,7 @@ impl Layout {
             self.runs_dir_trees = segments.keys().map(|segment| root.join(segment)).collect();
             self.runs_dir = Some(root);
         }
-        // A relative `work_dir` depends on a start directory nothing records; the `run.log`
+        // A relative `work_dir` depends on a start directory nothing records; the trace
         // scan still finds its repo.
         let roots: BTreeSet<PathBuf> = config
             .services
@@ -144,8 +141,8 @@ impl Layout {
         self.service_roots = roots.into_iter().collect();
     }
 
-    /// Every base a `run.log` may sit under, the temp trees included: a `keep_runs on_fail`
-    /// run killed with its daemon is never relocated.
+    /// Every base a run's `trace.jsonl` may sit under, the temp trees included: a
+    /// `keep_runs on_fail` run killed with its daemon is never relocated.
     fn run_bases(&self) -> Vec<PathBuf> {
         let mut bases = vec![self.state_dir.join(paths::RUNS_LEAF)];
         bases.extend(self.runs_dir_trees.iter().cloned());
@@ -399,13 +396,14 @@ struct Repository {
     dirs: Vec<PathBuf>,
 }
 
-/// Every repository afkd ran in: each recorded `git worktree add`'s repo and each configured
+/// Every repository afkd ran in: each repo a run's trace records a worktree being cut in,
+/// by the `Worktree` node afkd writes and not by any narration, and each configured
 /// `work_dir`, de-duplicated by git common dir.
 fn repositories(layout: &Layout) -> Vec<Repository> {
     let mut dirs = BTreeSet::new();
     for base in layout.run_bases() {
-        for log in run_logs(&base) {
-            dirs.extend(worktree_repos_in(&log));
+        for trace in run_traces(&base) {
+            dirs.extend(worktree_repos_in(&trace));
         }
     }
     dirs.extend(layout.service_roots.iter().cloned());
@@ -424,8 +422,9 @@ fn repositories(layout: &Layout) -> Vec<Repository> {
     by_common.into_values().collect()
 }
 
-/// Every `run.log` under `base`, at most [`RUN_LOG_DEPTH`] down, not following symlinks.
-fn run_logs(base: &Path) -> Vec<PathBuf> {
+/// Every `trace.jsonl` under `base`, at most [`TRACE_DEPTH`] down, not following symlinks:
+/// where each run's `Worktree` nodes are recorded, not its narration.
+fn run_traces(base: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -437,53 +436,31 @@ fn run_logs(base: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             if kind.is_dir() && depth > 1 {
                 walk(&path, depth - 1, found);
-            } else if kind.is_file() && entry.file_name() == RUN_LOG_FILE {
+            } else if kind.is_file() && entry.file_name() == TRACE_FILE {
                 found.push(path);
             }
         }
     }
     let mut found = Vec::new();
-    walk(base, RUN_LOG_DEPTH, &mut found);
+    walk(base, TRACE_DEPTH, &mut found);
     found.sort();
     found
 }
 
-/// The repository of each run worktree `log` records cutting.
-fn worktree_repos_in(log: &Path) -> BTreeSet<PathBuf> {
-    let Ok(file) = File::open(log) else {
-        return BTreeSet::new();
-    };
-    BufReader::new(file)
-        .split(b'\n')
-        .map_while(Result::ok)
-        .filter_map(|line| {
-            let line = String::from_utf8_lossy(&line);
-            let (_, dir) = parse_worktree_add(&line)?;
-            repo_of(&dir)
+/// The repository of each run worktree the `trace` records cutting: the absolute checkout
+/// path of each `Worktree` node afkd opened, inside a `.afkd/worktrees` namespace. Only afkd
+/// writes such a node, so an agent echoing a command cannot pass for one.
+fn worktree_repos_in(trace: &Path) -> BTreeSet<PathBuf> {
+    read_trace_events(trace)
+        .into_iter()
+        .filter_map(|event| match event {
+            TraceEvent::Opened { node, .. } if node.kind == NodeKind::Worktree => {
+                let dir = PathBuf::from(node.detail);
+                dir.is_absolute().then(|| repo_of(&dir)).flatten()
+            }
+            _ => None,
         })
         .collect()
-}
-
-/// The branch and directory of a `run.log` line recording a worktree cut, or `None`. Only the
-/// adapter's own `[RUN]` tag right after the stamp matches, so an agent echoing the command
-/// cannot pass for one. A path may hold spaces and refs cannot, so the branch is the first
-/// word, the revision the last.
-fn parse_worktree_add(line: &str) -> Option<(String, PathBuf)> {
-    let mut words = line.splitn(3, ' ');
-    let date = words.next()?;
-    let time = words.next()?;
-    let stamped = date.len() == 6
-        && date.bytes().all(|b| b.is_ascii_digit())
-        && time.len() == 12
-        && time.as_bytes()[2] == b':';
-    let rest = words.next()?.strip_prefix(WORKTREE_ADD)?;
-    if !stamped {
-        return None;
-    }
-    let (branch, rest) = rest.split_once(' ')?;
-    let (dir, from) = rest.trim_end().rsplit_once(' ')?;
-    let dir = PathBuf::from(dir);
-    (!branch.is_empty() && !from.is_empty() && dir.is_absolute()).then(|| (branch.to_owned(), dir))
 }
 
 /// The directory a run worktree at `dir` was cut from, before its last `.afkd/worktrees`.
@@ -1391,24 +1368,62 @@ mod tests {
         path
     }
 
-    /// The narration line a run's `run.log` holds for a worktree it cut.
-    fn add_line(branch: &str, dir: &Path) -> String {
-        format!(
-            "261021 04:57:42.938 [RUN] git worktree add --force -B {branch} {} origin/master",
-            dir.display()
-        )
+    /// Writes `nodes`, each as `(kind, label, detail)` opened and closed, through the real
+    /// `JsonlTraceSink` to the `trace.jsonl` at `path`, as a run does.
+    fn write_trace(path: &Path, nodes: &[(NodeKind, &str, &str)]) {
+        use afkd_engine::log::JsonlTraceSink;
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeStatus, TraceNode, TraceSink};
+
+        let sink = JsonlTraceSink::new();
+        let target = path.to_path_buf();
+        sink.install(Box::new(move || {
+            File::create(target)
+                .ok()
+                .map(|file| Box::new(file) as Box<dyn std::io::Write + Send>)
+        }));
+        let at = StampTime {
+            year: 2026,
+            month: 10,
+            day: 21,
+            hour: 4,
+            minute: 57,
+            second: 42,
+            millis: 938,
+        };
+        for (id, (kind, label, detail)) in (1..).zip(nodes) {
+            sink.emit(TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent: None,
+                    kind: *kind,
+                    label: (*label).into(),
+                    detail: (*detail).into(),
+                },
+                at,
+            });
+            sink.emit(TraceEvent::Closed {
+                id,
+                status: NodeStatus::Ok,
+                elapsed_ms: 94,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            });
+        }
+        sink.clear();
     }
 
-    /// Writes a `run.log` holding `lines` at `<base>/<rel>/run.log`.
-    fn run_log(base: &Path, rel: &str, lines: &[String]) {
-        let dir = base.join(rel);
-        std::fs::create_dir_all(&dir).expect("mk run dir");
-        let mut body = String::from("261021 04:57:42.937 [wt] enter in_worktree origin/master\n");
-        for line in lines {
-            body.push_str(line);
-            body.push('\n');
-        }
-        std::fs::write(dir.join(RUN_LOG_FILE), body).expect("write run.log");
+    /// Writes the `trace.jsonl` of a run at `<base>/<rel>` that cut the worktree `dir`.
+    fn run_trace(base: &Path, rel: &str, dir: &Path) {
+        let run = base.join(rel);
+        std::fs::create_dir_all(&run).expect("mk run dir");
+        let dir = dir.display().to_string();
+        write_trace(
+            &run.join(TRACE_FILE),
+            &[(NodeKind::Worktree, "origin/master", &dir)],
+        );
     }
 
     fn write(path: &Path, body: &str) {
@@ -1437,56 +1452,52 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_add_line_names_its_branch_and_directory() {
-        let real = "261021 04:57:42.938 [RUN] git worktree add --force -B \
-                    afkd/run/selfdev.develop.1/261021-045741-unit-4AK7KNpS-1 \
-                    /srv/shop/.afkd/worktrees/shop.develop.1/260102-030405-unit-Ab12Cd34-1 \
-                    origin/master";
-        let (branch, dir) = parse_worktree_add(real).expect("the adapter's own line");
-        assert_eq!(
-            branch,
-            "afkd/run/selfdev.develop.1/261021-045741-unit-4AK7KNpS-1"
+    fn a_worktree_node_in_a_trace_names_its_repo() {
+        let root = TempDir::new().expect("tempdir");
+        let trace = root.path().join(TRACE_FILE);
+        write_trace(
+            &trace,
+            &[
+                // The node `in_worktree` writes.
+                (
+                    NodeKind::Worktree,
+                    "origin/master",
+                    "/srv/shop/.afkd/worktrees/shop.develop.1/260102-030405-unit-Ab12Cd34-1",
+                ),
+                // A repo path with a space and a CJK segment.
+                (
+                    NodeKind::Worktree,
+                    "HEAD",
+                    "/home/ゆき/My Projects/ノート/.afkd/worktrees/notes/tok",
+                ),
+                // A repo that is itself a run worktree: the last namespace is the one that
+                // counts.
+                (
+                    NodeKind::Worktree,
+                    "main",
+                    "/srv/a/.afkd/worktrees/x/t/.afkd/worktrees/y/u",
+                ),
+                // A provider's tool call echoing a path, as an agent can.
+                (NodeKind::Tool, "git worktree add", "/r/.afkd/worktrees/a/t"),
+                // A relative directory names no repo afkd can find again.
+                (NodeKind::Worktree, "HEAD", "r/.afkd/worktrees/a/t"),
+                // Another kind of node, whatever it carries.
+                (NodeKind::Cmd, "make", "/q/.afkd/worktrees/a/t"),
+            ],
         );
         assert_eq!(
-            dir,
-            Path::new(
-                "/srv/shop/.afkd/worktrees/shop.develop.1/260102-030405-unit-Ab12Cd34-1"
-            )
+            worktree_repos_in(&trace),
+            BTreeSet::from([
+                PathBuf::from("/srv/shop"),
+                PathBuf::from("/home/ゆき/My Projects/ノート"),
+                PathBuf::from("/srv/a/.afkd/worktrees/x/t"),
+            ])
         );
-        assert_eq!(repo_of(&dir), Some(PathBuf::from("/srv/dev/afkd")));
-
-        // A repo path with a space and a CJK segment: the path is everything between the
-        // branch and the revision.
-        let spaced = "261021 04:57:42.938 [RUN] git worktree add --force -B afkd/run/notes/tok \
-                      /home/ゆき/My Projects/ノート/.afkd/worktrees/notes/tok HEAD";
-        let (_, dir) = parse_worktree_add(spaced).expect("a path with a space");
         assert_eq!(
-            repo_of(&dir),
-            Some(PathBuf::from("/home/ゆき/My Projects/ノート"))
+            worktree_repos_in(&root.path().join("missing")),
+            BTreeSet::new(),
+            "no trace names nothing"
         );
-
-        // A repo that is itself a run worktree: the last namespace is the one that counts.
-        let nested = Path::new("/srv/a/.afkd/worktrees/x/t/.afkd/worktrees/y/u");
-        assert_eq!(
-            repo_of(nested),
-            Some(PathBuf::from("/srv/a/.afkd/worktrees/x/t"))
-        );
-
-        for other in [
-            // The result line after it.
-            "261021 04:57:43.032 [OK] git worktree add --force -B afkd/run/a/t /r/.afkd/worktrees/a/t HEAD (exit 0, 94ms)",
-            // An agent transcript echoing the command, under its own tag.
-            "261021 04:57:46.674 [selfdev.builder] [RUN] git worktree add --force -B afkd/run/a/t /r/.afkd/worktrees/a/t HEAD",
-            // A line cut short by a crash: no revision.
-            "261021 04:57:42.938 [RUN] git worktree add --force -B afkd/run/a/t",
-            // No stamp.
-            "[RUN] git worktree add --force -B afkd/run/a/t /r/.afkd/worktrees/a/t HEAD",
-            // A relative directory names no repo afkd can find again.
-            "261021 04:57:42.938 [RUN] git worktree add --force -B afkd/run/a/t r/.afkd/worktrees/a/t HEAD",
-            "",
-        ] {
-            assert_eq!(parse_worktree_add(other), None, "{other:?}");
-        }
         assert_eq!(repo_of(Path::new("/srv/elsewhere/worktrees/a/t")), None);
     }
 
@@ -1517,11 +1528,7 @@ mod tests {
         );
 
         let mut layout = layout(root.path());
-        run_log(
-            &layout.state_dir.join(paths::RUNS_LEAF),
-            "svc/r1",
-            &[add_line("afkd/run/svc/t1", &clean)],
-        );
+        run_trace(&layout.state_dir.join(paths::RUNS_LEAF), "svc/r1", &clean);
         layout.service_roots = Vec::new();
         let survey = survey_at(layout);
 
@@ -1744,7 +1751,7 @@ mod tests {
         let alpha = layout.temp_runs.join("alpha");
         layout.temp_trees = vec![("alpha".to_owned(), alpha.clone())];
         // A `keep_runs on_fail` run killed with its daemon: its record is in temp alone.
-        run_log(&alpha, "r1", &[add_line("afkd/run/alpha/tok", &copy)]);
+        run_trace(&alpha, "r1", &copy);
         let other = layout.temp_runs.join("other").join("keep");
         write(&other, "another home's scratch\n");
         layout.config_unread = Some(root.path().join("config/daemon.afk"));
@@ -1753,7 +1760,7 @@ mod tests {
         assert_eq!(
             repo_items(&survey)[0].kind,
             ItemKind::Worktrees { repo: repo.clone() },
-            "the temp tree's run.log names the repo"
+            "the temp tree's trace names the repo"
         );
         let runtime = item(&survey, &ItemKind::Runtime);
         assert_eq!(runtime.details, [alpha.display().to_string()]);

@@ -1196,7 +1196,7 @@ configuration you wrote. It is not the plain `uninstall`, which removes one plug
 It finds, in this order:
 
 1. **run worktrees and `afkd/run/` branches**, one item per repository. The
-   repositories are the ones the run history's `run.log`s record a worktree being cut
+   repositories are the ones the run history's `trace.jsonl`s record a worktree being cut
    in, plus each configured service's `work_dir`, so this is surveyed before the history
    goes;
 2. **run history, logs and daemon state**: the run corpus (and each service's tree
