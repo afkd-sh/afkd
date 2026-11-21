@@ -1072,3 +1072,67 @@ s :: service(manual) {
         assert_eq!(description_of(src, "A"), None, "for {src:?}");
     }
 }
+
+/// The description of the file `src`, after asserting it parses without a diagnostic.
+#[track_caller]
+fn file_description(src: &str) -> Option<String> {
+    let parsed = parse(src, support::agents());
+    assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
+    parsed.file.description
+}
+
+#[test]
+fn a_leading_doc_block_with_a_blank_line_after_it_describes_the_file() {
+    for first in ["import \"std:fs\"\n", "LIMIT :: 3\n"] {
+        let src = format!("{DOC}\n{first}");
+        assert_eq!(
+            file_description(&src).as_deref(),
+            Some(DOC_TEXT),
+            "for {src:?}"
+        );
+        let crlf = src.replace('\n', "\r\n");
+        assert_eq!(
+            file_description(&crlf).as_deref(),
+            Some(DOC_TEXT),
+            "for {crlf:?}"
+        );
+    }
+    let src = format!("{DOC}\nLIMIT :: 3\n");
+    assert_eq!(description_of(&src, "LIMIT"), None);
+}
+
+#[test]
+fn a_blank_line_before_the_first_nodes_own_comments_ends_the_file_description() {
+    let src = "/// a\n\n/// b\nX :: 1\n";
+    assert_eq!(file_description(src).as_deref(), Some("a"));
+    assert_eq!(description_of(src, "X").as_deref(), Some("b"));
+
+    let src = "/// a\n\n// b\nimport \"std:fs\"\n";
+    assert_eq!(file_description(src).as_deref(), Some("a"));
+}
+
+#[test]
+fn a_leading_doc_block_without_a_blank_line_after_it_is_read_as_before() {
+    let src = "/// a\n/// b\nX :: 1\n";
+    assert_eq!(file_description(src), None);
+    assert_eq!(description_of(src, "X").as_deref(), Some("a\nb"));
+
+    let src = "/// a\nimport \"std:fs\"\n";
+    assert_eq!(file_description(src), None);
+    assert_plain_comment(src, &["/// a"], |file| &file.imports[0].trivia);
+}
+
+#[test]
+fn anything_but_a_doc_block_and_a_blank_line_gives_the_file_no_description() {
+    for src in [
+        "/// a\n// b\n\nX :: 1\n",
+        "//// a\n\nX :: 1\n",
+        "// a\n\nX :: 1\n",
+        "// a\n\nimport \"std:fs\"\n",
+        "/// a\n/// b\n",
+        "/// a\n\n",
+        "",
+    ] {
+        assert_eq!(file_description(src), None, "for {src:?}");
+    }
+}

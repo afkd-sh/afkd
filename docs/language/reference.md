@@ -115,13 +115,29 @@ block_comment = '/*' { block_comment | any character } '*/'
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
 - `///` lines directly above any declaration are its description: a constant, a struct, an enum, a type alias, a schema, a schema instance, a queue, a sandbox, an agent, a service or a proc, top-level or local (§5.6). So are those above a struct field, a schema field or slot, and an enum's member. A typed agent's JSON schema carries a struct's, an enum's, a field's and a member's description (§7.4), and an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
 - `///` lines directly above a proc, top-level or local, are read the same way, and in them a line that starts with `@` and a word of ASCII letters, then a space or the end of the line, is a tag, as Javadoc writes one: `@param <name> <text>` says what a parameter is, and `@return <text>` what the proc returns. A line after a tag that is no tag continues it, and the lines before the first tag, less the empty lines that end them, are the proc's description, so `/// @local/inbox/triage` is text. The checker holds every proc's tags to its signature, below, and an agent is handed a proc in its `tools` with its description and tags (§7.6). Every other description takes no tags: its `@param` line is text.
-- A `////` line is a plain comment, and so is `///` above a statement, an import, a setting or the `daemon` block: it describes nothing.
+- `///` lines at the very top of a file, before its first import or declaration and with a blank line after them, are the file's description. It is read as a declaration's is, and takes no tags: an `@param` line is text. A run of `///` lines opens the comments that lead the file's first import or declaration, with no blank line inside it, and the blank line comes before the next comment or before that import or declaration. Without that blank line the lines read as they do otherwise: above a declaration they are its description, above an import a plain comment. A `//` line right after them, or a `////` line, means no description. `afkd fmt` keeps the block at the top with one blank line after it.
+- A `////` line is a plain comment, and so is `///` above a statement, an import, a setting or the `daemon` block: it describes nothing, except the file's description above.
 
 <!-- validate: decl -->
 ```afk
 /// How many builds run at once — 同時実行数.
 /// @param is text here, not a tag.
 MAX_BUILDS :: 4
+```
+
+```afk
+/// The nightly jobs of this config — 夜間ジョブ.
+/// @param is text here, not a tag.
+
+import "svc:daily"
+
+nightly :: service(daily) {
+  at "02:30"
+
+  on_run proc(run) {
+    $ make nightly
+  }
+}
 ```
 
 ```afk

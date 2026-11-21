@@ -1056,6 +1056,7 @@ impl<'s> Parser<'s> {
             items,
             span: Span::new(0, self.src.len()),
             end: Trivia::NONE,
+            description: None,
         }
     }
 

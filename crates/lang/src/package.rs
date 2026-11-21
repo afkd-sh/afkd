@@ -204,6 +204,22 @@ pub struct LoadedPackage {
     pub files: Vec<LoadedFile>,
 }
 
+impl LoadedPackage {
+    /// Each file of the package that has a description (reference §1.2), with its path and
+    /// the description, in file-name order; a file without one is left out. `main` lists its
+    /// entry file first in [`files`](Self::files), so this sorts again by name.
+    #[must_use]
+    pub fn file_descriptions(&self) -> Vec<(&Path, &str)> {
+        let mut described: Vec<(&Path, &str)> = self
+            .files
+            .iter()
+            .filter_map(|file| Some((file.path.as_path(), file.ast.description.as_deref()?)))
+            .collect();
+        described.sort_by_key(|(path, _)| path.file_name());
+        described
+    }
+}
+
 /// Where a package's files live.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageOrigin {

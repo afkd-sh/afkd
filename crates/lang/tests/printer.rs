@@ -466,6 +466,45 @@ develop :: service(kanban) {
     assert_format_keeps_values(spread_out, after);
 }
 
+/// Asserts `before` formats to `after`, keeping its values, and `after` reads as the file
+/// described by `description`, as `before` did.
+#[track_caller]
+fn assert_format_keeps_description(before: &str, after: &str, description: &str) {
+    assert_format_keeps_values(before, after);
+    for src in [before, after] {
+        let parsed = afkd_lang::parse(src, support::agents());
+        assert_eq!(
+            parsed.file.description.as_deref(),
+            Some(description),
+            "the description of {src:?}"
+        );
+    }
+}
+
+#[test]
+fn a_files_description_stays_at_the_top_with_one_blank_line_after_it() {
+    let description = "Daily jobs, 日本 ✓.\n@param is text here.";
+    let block = "/// Daily jobs, 日本 ✓.\n/// @param is text here.\n";
+
+    // Two blank lines after the block, and imports out of order.
+    let before = format!("{block}\n\nimport \"std:fs\"\nimport \"apps\"\n\nA :: 1\n");
+    let after = format!("{block}\nimport \"std:fs\"\nimport \"apps\"\n\nA :: 1\n");
+    assert_format_keeps_description(&before, &after, description);
+
+    // A `//` header comment after the blank line stays below it.
+    let before = format!("{block}\n\n\n// the imports\nimport \"std:fs\"\n\nA :: 1\n");
+    let after = format!("{block}\n// the imports\nimport \"std:fs\"\n\nA :: 1\n");
+    assert_format_keeps_description(&before, &after, description);
+
+    // No imports.
+    let before = format!("{block}\n\n\nA :: 1\n");
+    let after = format!("{block}\nA :: 1\n");
+    assert_format_keeps_description(&before, &after, description);
+    let before = format!("{block}\n\n/// A is one.\nA :: 1\n");
+    let after = format!("{block}\n/// A is one.\nA :: 1\n");
+    assert_format_keeps_description(&before, &after, description);
+}
+
 #[test]
 fn a_block_or_body_value_keeps_the_authors_spacing() {
     let before = r#"svc :: service(interval) {

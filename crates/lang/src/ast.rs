@@ -40,6 +40,9 @@ pub struct File {
     pub span: Span,
     /// The comments and blank lines before the end of the file.
     pub end: Trivia,
+    /// The text of the `///` lines at the very top of the file (reference §1.2), before its
+    /// first import or declaration and with a blank line after them; it takes no tags.
+    pub description: Option<String>,
 }
 
 /// `import "name"`, `import "std:fs" [as alias]` or `import "@scope/name" [as alias]`.
@@ -1736,6 +1739,16 @@ pub(crate) fn doc_text(comment: &Comment) -> &str {
     line.trim_end_matches([' ', '\t'])
 }
 
+/// The text of the `///` line comments `run`, each written as [`doc_text`] writes it and
+/// joined with `\n`; `None` for an empty run.
+pub(crate) fn join_doc(run: &[Comment]) -> Option<String> {
+    if run.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = run.iter().map(doc_text).collect();
+    Some(lines.join("\n"))
+}
+
 /// The comments and blank lines the parser keeps on a node, for `afkd fmt`. A node
 /// without any holds nothing, so an ordinary tree allocates none of it.
 ///
@@ -1755,6 +1768,9 @@ pub(crate) fn doc_text(comment: &Comment) -> &str {
 /// The last run of `///` lines leading a declaration of any kind, a struct field, a
 /// schema field or slot, or an enum member, with no blank line inside it or after it, is
 /// also that node's description ([`Trivia::description`]; a proc's stops at its first tag).
+/// The run of `///` lines opening the leading comments of the file's first import or
+/// declaration, with no blank line inside it and one after it, is the file's description
+/// instead ([`Trivia::header_lines`]; it takes no tags).
 ///
 /// Blank lines are counted per gap, uncapped: before each comment, before each line's
 /// outermost node and before each `end`. A blank line anywhere else, inside an
@@ -1802,12 +1818,32 @@ impl Trivia {
     /// [`doc_lines`](Self::doc_lines), each written as [`doc_text`] writes it and joined
     /// with `\n`. `None` where no such run leads it.
     pub(crate) fn description(&self) -> Option<String> {
-        let run = self.doc_lines();
-        if run.is_empty() {
-            return None;
+        join_doc(self.doc_lines())
+    }
+
+    /// The run of `///` line comments opening the leading comments of the file's first
+    /// import or declaration, with no blank line inside it and a blank line after it
+    /// (reference §1.2); empty where no such run opens them. The blank line comes before
+    /// the next leading comment, or before the node where the run is all of them.
+    pub(crate) fn header_lines(&self) -> &[Comment] {
+        let leading = self.leading();
+        let len = leading
+            .iter()
+            .enumerate()
+            .take_while(|&(at, comment)| {
+                let doc = comment.text.starts_with("///") && !comment.text.starts_with("////");
+                doc && (at == 0 || comment.blank_lines == 0)
+            })
+            .count();
+        let closed = match leading.get(len) {
+            Some(next) => next.blank_lines > 0,
+            None => self.blank_lines() > 0,
+        };
+        if closed {
+            &leading[..len]
+        } else {
+            &[]
         }
-        let lines: Vec<&str> = run.iter().map(doc_text).collect();
-        Some(lines.join("\n"))
     }
 
     /// The last run of `///` line comments leading the node, with no blank line inside it

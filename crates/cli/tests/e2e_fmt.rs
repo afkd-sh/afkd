@@ -268,6 +268,20 @@ fn stdin_formats_to_stdout() {
 }
 
 #[test]
+fn stdin_keeps_a_files_description_at_the_top_with_one_blank_line_after_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let messy =
+        "/// Daily jobs, 日本 ✓.\n/// @param is text here.\n\n\n\nimport \"svc:daily\"\n\nA :: 1\n";
+    let canonical =
+        "/// Daily jobs, 日本 ✓.\n/// @param is text here.\n\nimport \"svc:daily\"\n\nA :: 1\n";
+    let (code, out, err) = afkd_stdin(root, &["-"], messy);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), canonical, ""));
+    let (code, out, err) = afkd_stdin(root, &["-"], canonical);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), canonical, ""));
+}
+
+#[test]
 fn stdin_keeps_a_short_pipe_chain_on_one_line_and_breaks_a_long_one() {
     // Written by hand, so the printer is not the judge of its own output: one space each side
     // of `|>`, a short chain joined onto one line, and a long one broken before each `|>`, a

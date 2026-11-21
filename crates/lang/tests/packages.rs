@@ -790,6 +790,65 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
 }
 
 #[test]
+fn a_package_lists_its_files_descriptions_in_file_name_order() {
+    let held = std::collections::BTreeMap::from([
+        (
+            "daemon.afk".to_owned(),
+            "/// The daemon.\n\nimport \"tools\"\n".to_owned(),
+        ),
+        (
+            "a.afk".to_owned(),
+            "/// Shared 日本 values.\n\nA :: 1\n".to_owned(),
+        ),
+        (
+            "tools/zeta.afk".to_owned(),
+            "/// The last one.\n\nZ :: 1\n".to_owned(),
+        ),
+        (
+            "tools/alpha.afk".to_owned(),
+            "/// The first one,\n/// over two lines.\n\nimport \"std:fs\"\n".to_owned(),
+        ),
+        (
+            "tools/mid.afk".to_owned(),
+            "// not described\nM :: 1\n".to_owned(),
+        ),
+    ]);
+    let program = load_from(
+        Tree::Memory(&held),
+        Path::new("daemon.afk"),
+        &LoadOptions {
+            installed: &[],
+            by_hand: false,
+            agents: support::agents(),
+        },
+    );
+    assert!(!program.has_errors(), "{}", program.render_diagnostics());
+
+    assert_eq!(
+        program.packages["tools"].file_descriptions(),
+        [
+            (
+                Path::new("./tools/alpha.afk"),
+                "The first one,\nover two lines."
+            ),
+            (Path::new("./tools/zeta.afk"), "The last one."),
+        ]
+    );
+    // `main` lists its entry file first, and this lists by name.
+    assert_eq!(
+        program.packages["main"].files[0].path,
+        Path::new("daemon.afk")
+    );
+    assert_eq!(
+        program.packages["main"].file_descriptions(),
+        [
+            (Path::new("./a.afk"), "Shared 日本 values."),
+            (Path::new("daemon.afk"), "The daemon."),
+        ]
+    );
+}
+
+#[test]
 fn a_memory_tree_reads_a_conf_pack_installed_on_disk() {
     // A joined machine's config is held in memory, and the conf pack it imports is installed
     // under the machine's plugins directory: the pack's files are read from there.

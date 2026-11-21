@@ -7,12 +7,13 @@
 //! sits before. Attachment is total: every comment lands on exactly one node or `end`,
 //! the file's own if nothing else fits, so a broken file loses none either. Last, each
 //! declaration of any kind, struct field, schema field or slot, and enum member takes its
-//! description from the comments leading it.
+//! description from the comments leading it, and the file takes its own from the `///`
+//! lines that open the comments leading its first import or declaration.
 
 use crate::ast::{
-    Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    IfStmt, Item, MatchStmt, ParallelBody, PatternKind, Setting, SettingValue, Stmt, StmtKind,
-    Trivia,
+    join_doc, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
+    ForStmt, IfStmt, Item, MatchStmt, ParallelBody, PatternKind, Setting, SettingValue, Stmt,
+    StmtKind, Trivia,
 };
 use crate::diag::Span;
 use crate::doc::proc_description;
@@ -29,6 +30,22 @@ pub(crate) fn attach_file(file: &mut File, src: &str, tokens: &[Token], comments
         tree.item(item);
     }
     tree.attach(src, tokens, comments, &mut file.end);
+    let first_import = file
+        .imports
+        .first()
+        .map(|import| (import.span.start, &import.trivia));
+    let first_item = file.items.first().map(|item| {
+        let trivia = match item {
+            Item::Decl(decl) => &decl.trivia,
+            Item::Daemon(daemon) => &daemon.trivia,
+        };
+        (item.span().start, trivia)
+    });
+    let first = match (first_import, first_item) {
+        (Some(import), Some(item)) => Some(if item.0 < import.0 { item } else { import }),
+        (import, item) => import.or(item),
+    };
+    file.description = first.and_then(|(_, trivia)| join_doc(trivia.header_lines()));
 }
 
 /// Attaches the comments and blank lines of a settings file to its body, whose `end`
