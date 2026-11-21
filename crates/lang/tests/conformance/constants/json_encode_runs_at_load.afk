@@ -1,0 +1,47 @@
+// case: run
+// spec: 5.2, 14.10
+// json.encode runs at load, in a constant, in a proc a constant calls and in a local constant,
+// and writes the text a run writes: a struct's fields in declaration order, a nil as null, a
+// map's keys byte-wise, a member that carries values as its one key, a float with a fraction
+// or an exponent, a string escaped with its unicode kept, and with indent two spaces per
+// level. The run prints each constant, then compares it with the same call computed in the
+// run, so the last line is all true. It prints through io.println, as a shell's echo may
+// rewrite the escapes in the text.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:json"
+
+Level :: enum { low, high }
+Build :: enum { queued, running(int), failed(str, int) }
+Row :: struct { name: str, level: Level, seats: int? }
+
+KIA :: Row{ name: "Kia — 日本", level: .high, seats: nil }
+
+FLAT    :: json.encode(KIA)
+PRETTY  :: json.encode([ KIA ], indent=true)
+FAILED  :: json.encode(Build.failed("red", 101))
+KEYS    :: json.encode({ b: 1, B: 2, "日本": 3 })
+FLOATS  :: json.encode([ 690.0, 0.1 + 0.2 ])
+QUOTED  :: json.encode("say \"hi\"\ttab / ✓")
+
+/// The text of `r`, indented when `indent` is set.
+written :: proc(r: Row, indent: bool) -> str {
+  json.encode(r, indent=indent)
+}
+
+CALLED :: written(KIA, true)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    Seat :: struct { row: int, mark: str? }
+    SEAT_TEXT :: json.encode(Seat{ row: 2, mark: nil })
+
+    io.println(FLAT)
+    io.println(PRETTY)
+    io.println(FAILED)
+    io.println(KEYS)
+    io.println(FLOATS)
+    io.println(QUOTED)
+    io.println(CALLED)
+    io.println(SEAT_TEXT)
+    io.println("#{FLAT == json.encode(KIA)} #{PRETTY == json.encode([ KIA ], indent=true)} #{FAILED == json.encode(Build.failed("red", 101))} #{KEYS == json.encode({ b: 1, B: 2, "日本": 3 })} #{FLOATS == json.encode([ 690.0, 0.1 + 0.2 ])} #{QUOTED == json.encode("say \"hi\"\ttab / ✓")} #{CALLED == written(KIA, true)} #{SEAT_TEXT == json.encode(Seat{ row: 2, mark: nil })}")
+  }
+}

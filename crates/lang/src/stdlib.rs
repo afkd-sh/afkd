@@ -1301,7 +1301,7 @@ static FUNCTIONS: &[StdFn] = &[
              of `T`",
         )
     },
-    fun(
+    loads(fun(
         Some("json"),
         "encode",
         &[
@@ -1311,7 +1311,7 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Str),
         "the JSON text of `value`, with no whitespace, or with `indent` two spaces per level \
          and one member or item per line",
-    ),
+    )),
     // §14.11
     fun(
         Some("io"),
@@ -3266,6 +3266,7 @@ mod tests {
                 "bool.from_str",
                 "bool.to_str",
                 "bool.parse_str",
+                "json.encode",
                 "os.platform",
                 "os.hostname",
                 "re.match",

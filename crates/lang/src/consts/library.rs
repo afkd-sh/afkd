@@ -1,10 +1,10 @@
 //! The std functions that run at load (reference §5.2, §14): each one's twin over the load-time
 //! [`Value`], computed from the same arguments as the engine computes it, over the cores in
-//! [`crate::stdcore`], [`crate::csv`] and [`crate::re`]. A twin binds its arguments as the
-//! engine does, gives the value or the std error a run's call gives, and fails with the
-//! fault's reason a run's call fails with, word for word. What the checker rules out, a
-//! wrong count, name or type of argument, gives no value. The `fn` functions' twins run
-//! the procs of the program they call through the caller's [`CallProc`].
+//! [`crate::stdcore`], [`crate::csv`], [`crate::json`] and [`crate::re`]. A twin binds its
+//! arguments as the engine does, gives the value or the std error a run's call gives, and
+//! fails with the fault's reason a run's call fails with, word for word. What the checker
+//! rules out, a wrong count, name or type of argument, gives no value. The `fn` functions'
+//! twins run the procs of the program they call through the caller's [`CallProc`].
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -13,6 +13,7 @@ use std::fmt;
 use crate::ast::BinaryOp;
 use crate::csv;
 use crate::float::Float;
+use crate::json;
 use crate::parser::{ERR_MEMBER, OK_MEMBER};
 use crate::stdcore::{self, num, path};
 use crate::stdlib::{self, os_platform};
@@ -90,6 +91,8 @@ pub fn call_at_load(ns: Option<&str>, name: &str, args: Args<'_>, host: &LoadHos
 
 /// What [`call_at_load`] gives, an `fn` function running the procs of the program it is
 /// passed through `call` (§14.21), and a std value or an `fn.compose` of them itself.
+/// `json.encode`, which reads a struct's declared fields, is [`json_encode_at_load`]'s, so
+/// this gives `None` for it.
 pub fn call_with_procs_at_load(
     ns: Option<&str>,
     name: &str,
@@ -127,6 +130,24 @@ pub fn call_with_procs_at_load(
         (Some("fn"), _) => higher::higher(name, args, host, call),
         _ => None,
     }
+}
+
+/// What `json.encode(value, ~indent)` gives for `args` (§14.10): the text a run writes, a
+/// `Value::Str`, or `None` for a value that is not JSON data and for arguments the checker
+/// rules out. `fields` gives the declared field names, in order, of the struct whose
+/// qualified identity (§3.6) it is given, since a load-time struct keeps its fields
+/// byte-wise and has no type to read them from.
+#[must_use]
+pub fn json_encode_at_load(args: Args<'_>, fields: &dyn Fn(&str) -> Option<Vec<String>>) -> Given {
+    let [Some(value), indent] = bind(args, ["value", "indent"])? else {
+        return None;
+    };
+    let indent = match indent {
+        None => false,
+        Some(Value::Bool(indent)) => indent,
+        Some(_) => return None,
+    };
+    Some(Ok(Value::Str(json::encode_value(&value, indent, fields)?)))
 }
 
 /// `args` bound to the parameters `names` as the engine binds them: a positional argument to
@@ -1237,6 +1258,61 @@ mod tests {
             ),
             Some(Ok(Value::List(vec![at(60), at(61)]))),
             "the first of a second is kept"
+        );
+    }
+
+    #[test]
+    fn json_encode_writes_a_struct_in_the_lookups_order() {
+        let fields = |identity: &str| {
+            (identity == "Row").then(|| vec!["name".to_owned(), "level".to_owned()])
+        };
+        let row = Value::Struct {
+            name: "Row".to_owned(),
+            fields: [
+                ("level".to_owned(), Value::Str("high".to_owned())),
+                ("name".to_owned(), Value::Str("Kia".to_owned())),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let given = |args: Args<'_>| json_encode_at_load(args, &fields);
+        let text = |text: &str| Some(Ok(Value::Str(text.to_owned())));
+        let flat = r#"{"name":"Kia","level":"high"}"#;
+        assert_eq!(given(vec![(None, row.clone())]), text(flat));
+        assert_eq!(given(vec![(Some("value"), row.clone())]), text(flat));
+        assert_eq!(
+            given(vec![
+                (None, row.clone()),
+                (Some("indent"), Value::Bool(false))
+            ]),
+            text(flat)
+        );
+        assert_eq!(
+            given(vec![
+                (None, row.clone()),
+                (Some("indent"), Value::Bool(true))
+            ]),
+            text("{\n  \"name\": \"Kia\",\n  \"level\": \"high\"\n}")
+        );
+        assert_eq!(
+            given(vec![(None, row.clone()), (Some("indent"), Value::Int(1))]),
+            None,
+            "a non-bool indent"
+        );
+        assert_eq!(
+            given(vec![
+                (None, row.clone()),
+                (None, Value::Bool(true)),
+                (None, Value::Nil)
+            ]),
+            None,
+            "an argument past the parameters"
+        );
+        assert_eq!(given(vec![(Some("indent"), Value::Bool(true))]), None);
+        assert_eq!(
+            given(vec![(None, Value::Duration(1000))]),
+            None,
+            "a duration"
         );
     }
 }

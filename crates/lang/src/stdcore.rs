@@ -1,6 +1,7 @@
 //! The cores of the std functions that compute from their arguments alone (reference §14), shared
 //! by a call at load ([`crate::consts::call_at_load`]) and the engine's run, so the two give one
-//! answer. The csv codec is [`crate::csv`]'s and the `re` calls are [`crate::re`]'s.
+//! answer. The csv codec is [`crate::csv`]'s, the json writing is [`crate::json`]'s and the
+//! `re` calls are [`crate::re`]'s.
 
 use std::ops::Range;
 

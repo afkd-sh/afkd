@@ -129,6 +129,7 @@ pub mod fmt;
 mod frames;
 pub mod highlight;
 pub mod ir;
+pub mod json;
 pub mod lexer;
 pub mod lint;
 pub mod manifest;

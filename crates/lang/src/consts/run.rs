@@ -25,9 +25,10 @@ use crate::resolve::{flatten, identity, member_key, member_span, Resolver, Targe
 use crate::stdlib::{self, StdFn};
 
 use super::{
-    apply_binary, apply_unary, call_at_load, enum_member, fail_outside_a_fallback, measure,
-    nests_deeper, std_enum_member, value_too_deep, value_too_large, Bound, Calls, Cx, Entries,
-    Given, LoadHost, Node, OpFault, ProcRef, Size, State, Value, ALIAS_DEPTH,
+    apply_binary, apply_unary, call_at_load, enum_member, fail_outside_a_fallback,
+    json_encode_at_load, measure, nests_deeper, std_enum_member, value_too_deep, value_too_large,
+    Bound, Calls, Cx, Entries, Given, LoadHost, Node, OpFault, ProcRef, Size, State, Value,
+    ALIAS_DEPTH,
 };
 
 mod higher;
@@ -433,6 +434,24 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// What std function `name` of `ns` gives for `passed` at load, through its twin:
+    /// `json.encode` is [`json_encode_at_load`]'s, which asks this resolver for the declared
+    /// fields of each struct it writes, and every other function is [`call_at_load`]'s. The
+    /// answer is the twin's: `Some(Ok(value))`, `Some(Err(reason))` for a fault, or `None`.
+    fn twin(
+        &self,
+        ns: Option<&str>,
+        name: &str,
+        passed: Vec<(Option<&str>, Value)>,
+    ) -> Option<Result<Value, String>> {
+        match (ns, name) {
+            (Some("json"), "encode") => {
+                json_encode_at_load(passed, &|identity| self.struct_field_names(identity))
+            }
+            _ => call_at_load(ns, name, passed, &self.load_host()),
+        }
+    }
+
     /// Runs each call `expr`, a setting's value or a parameter's default written in `file`, makes
     /// at load (§5.3, §6.2), and records what it gives by the call's span: a top-level proc's or a
     /// std function's that runs at load, `fn.partial`'s too. `site` says which of the two `expr`
@@ -618,7 +637,7 @@ impl<'p> Resolver<'p, '_> {
                         }
                     };
                 }
-                return match call_at_load(f.ns, f.name, passed, &self.load_host()) {
+                return match self.twin(f.ns, f.name, passed) {
                     Some(Ok(value)) => Some(value),
                     Some(Err(reason)) => {
                         self.push(cx.file, failed_at_load(span, call, &reason));
@@ -1973,7 +1992,7 @@ impl<'p> Resolver<'p, '_> {
         name: &str,
         passed: Vec<(Option<&str>, Value)>,
     ) -> Flow<Value> {
-        match call_at_load(ns, name, passed, &self.load_host()) {
+        match self.twin(ns, name, passed) {
             Some(Ok(value)) => Ok(value),
             Some(Err(reason)) => Err(Stop::Fail(reason)),
             None => Err(Stop::Stuck),

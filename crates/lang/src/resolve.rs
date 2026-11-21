@@ -1384,6 +1384,30 @@ impl<'p, 'o> Resolver<'p, 'o> {
         None
     }
 
+    /// The names of the fields of the struct whose qualified identity (§3.6) is `identity`,
+    /// in declaration order: the local definition in scope, innermost first, when it is that
+    /// package's struct, and otherwise the package's top-level one. `None` for an identity
+    /// that names no struct.
+    pub(crate) fn struct_field_names(&self, identity: &str) -> Option<Vec<String>> {
+        let (pkg, name) = identity.rsplit_once('.').unwrap_or((MAIN, identity));
+        let local = self
+            .local_def(name)
+            .map(|id| &self.locals[id])
+            .filter(|site| site.pkg == pkg)
+            .map(|site| site.decl);
+        let decl = local.or_else(|| Some(self.tables.get(pkg)?.get(name)?.decl))?;
+        let DeclValue::Struct(declared) = &decl.value else {
+            return None;
+        };
+        Some(
+            declared
+                .fields
+                .iter()
+                .map(|field| field.name.name.clone())
+                .collect(),
+        )
+    }
+
     /// Records `name`, written at `span` of `file`, as a use of the local definition it
     /// names, if it names one.
     fn record_use(&mut self, file: FileId, name: &str, span: Span) {

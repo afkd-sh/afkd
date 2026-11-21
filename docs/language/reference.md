@@ -6488,7 +6488,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 | Signature | Does | At load |
 | --- | --- | --- |
 | `json.decode[T](text: str) -> result[T, json.Error]` | the whole of `text` as a value of type `T`; or the error of where it falls short of `T` | no |
-| `json.encode(value, ~indent := false) -> str` | the JSON text of `value`, with no whitespace, or with `indent` two spaces per level and one member or item per line | no |
+| `json.encode(value, ~indent := false) -> str` | the JSON text of `value`, with no whitespace, or with `indent` two spaces per level and one member or item per line | yes |
 
 - **Parsed on every call.** `text` is one JSON value (RFC 8259) with only whitespace around it. Each call parses it again, and nothing is kept between calls. Where an object repeats a key, the last one wins.
 - **Limits.** Text over 16 MiB (16 777 216 bytes), or nested deeper than 128 arrays and objects, is an error, never a crash.
@@ -6515,6 +6515,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - **A string** is escaped as RFC 8259 asks and no further: `"` as `\"`, `\` as `\\`, the control characters as `\n`, `\t`, `\r`, `\b`, `\f` or `\u001f`. `/` and every character past ASCII, emoji included, stay as UTF-8.
 - **`indent`** is a `bool`. Left out or `false`, the text holds no whitespace at all. `indent=true` writes two spaces per level, one member or item per line, and `": "` after a key; an empty list or object stays `[]` or `{}`. Neither ends the text with a newline.
 - **It round-trips.** For every JSON data type `T` and value `v` of it, `json.decode[T](json.encode(v))` gives `v` back, floats included, bit for bit.
+- **At load.** `json.encode` runs at load (§5.2), in a constant, a setting, a parameter's default and a proc one of them calls, and writes the text a run writes; `json.decode` does not.
 - A call opens no node in the run tree.
 
 With `Level :: enum { low, high }` and `Row :: struct { name: str, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"high","seats":5},{"name":"VW","level":"low","seats":null}]`, each `.err` written as its error's `path`, then its `message`:

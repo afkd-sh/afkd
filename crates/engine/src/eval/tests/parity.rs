@@ -7,9 +7,12 @@
 use std::collections::BTreeSet;
 
 use afkd_lang::consts::{
-    call_with_procs_at_load, std_proc_identity, Composed, LoadHost, ProcRef, UNIX_SECONDS,
+    call_with_procs_at_load, json_encode_at_load, std_proc_identity, Composed, LoadHost, ProcRef,
+    UNIX_SECONDS,
 };
-use afkd_lang::{std_at_load, Entries, Float};
+use afkd_lang::{
+    std_at_load, Entries, Float, ReplyEnum, ReplyShape, ReplyStruct, Shape, ShapeField, ShapeMember,
+};
 
 use super::*;
 use crate::wallclock::ClockZone;
@@ -369,6 +372,176 @@ fn cases() -> Vec<(&'static str, Row)> {
     ]
 }
 
+/// `json.encode`'s rows, each a value with the shape of its type and the `indent` it is
+/// passed, `None` when left out: the §14.10 table, over `Row :: struct { name: str, level:
+/// Level, seats: int? }`, whose declaration order is not byte-wise, and `Build :: enum {
+/// queued, running(int), failed(str, int) }`. Kept apart from [`cases`]: the twin takes a
+/// lookup of the struct's fields, and the engine a shape.
+fn json_cases() -> Vec<(&'static str, Value, ReplyShape, Option<bool>)> {
+    let level = Shape::Enum {
+        members: vec!["low".to_owned(), "high".to_owned()],
+        description: None,
+    };
+    let field = |name: &str, shape: Shape| ShapeField {
+        name: name.to_owned(),
+        shape,
+        description: None,
+    };
+    let member = |name: &str, values: Vec<Shape>| ShapeMember {
+        name: name.to_owned(),
+        values,
+        description: None,
+    };
+    let shaped = |shown: &str, root: Shape| ReplyShape {
+        shown: shown.to_owned(),
+        root,
+        structs: vec![ReplyStruct {
+            name: "Row".to_owned(),
+            def: "Row".to_owned(),
+            fields: vec![
+                field("name", Shape::String),
+                field("level", level.clone()),
+                field("seats", Shape::Optional(Box::new(Shape::Int))),
+            ],
+            description: None,
+        }],
+        enums: vec![ReplyEnum {
+            name: "Build".to_owned(),
+            def: "Build".to_owned(),
+            members: vec![
+                member("queued", vec![]),
+                member("running", vec![Shape::Int]),
+                member("failed", vec![Shape::String, Shape::Int]),
+            ],
+            description: None,
+        }],
+    };
+    let row = Value::Struct {
+        name: "Row".to_owned(),
+        fields: Entries::from([
+            ("level".to_owned(), text("high")),
+            ("name".to_owned(), text("Kia — 日本")),
+            ("seats".to_owned(), Value::Nil),
+        ]),
+    };
+    let build = |name: &str, values: Vec<Value>| Value::Member {
+        name: name.to_owned(),
+        values,
+    };
+    let row_shape = || shaped("Row", Shape::Struct(0));
+    let rows = || shaped("list[Row]", Shape::List(Box::new(Shape::Struct(0))));
+    vec![
+        ("row", row.clone(), row_shape(), None),
+        (
+            "row.seats",
+            Value::Nil,
+            shaped("int?", Shape::Optional(Box::new(Shape::Int))),
+            None,
+        ),
+        (
+            "Build.failed",
+            build("failed", vec![text("red"), Value::Int(101)]),
+            shaped("Build", Shape::Tagged(0)),
+            None,
+        ),
+        (
+            "Build.running",
+            build("running", vec![Value::Int(2)]),
+            shaped("Build", Shape::Tagged(0)),
+            None,
+        ),
+        (
+            "Level.low",
+            text("low"),
+            shaped("Level", level.clone()),
+            None,
+        ),
+        (
+            "keys",
+            map(&[
+                ("b", Value::Int(1)),
+                ("B", Value::Int(2)),
+                ("日本", Value::Int(3)),
+            ]),
+            shaped(
+                "map[str, int]",
+                Shape::Map(Box::new(Shape::String), Box::new(Shape::Int)),
+            ),
+            None,
+        ),
+        (
+            "ints",
+            ints(&[690, -1]),
+            shaped("list[int]", Shape::List(Box::new(Shape::Int))),
+            None,
+        ),
+        ("690.0", float(690.0), shaped("float", Shape::Float), None),
+        (
+            "0.1 + 0.2",
+            float(0.1 + 0.2),
+            shaped("float", Shape::Float),
+            None,
+        ),
+        (
+            "escaped",
+            text("say \"hi\"\ttab / ✓"),
+            shaped("str", Shape::String),
+            None,
+        ),
+        (
+            "[ row ] indent=true",
+            Value::List(vec![row.clone()]),
+            rows(),
+            Some(true),
+        ),
+        ("row indent=false", row, row_shape(), Some(false)),
+    ]
+}
+
+/// `json.encode`, whose twin reads a struct's fields off a lookup, writes what the engine's
+/// encoder writes for each of [`json_cases`].
+#[test]
+fn json_encode_twin_writes_what_the_engine_writes() {
+    let h = Harness::new("$ echo ready", PARITY_PROCS);
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    for (key, value, shape, indent) in json_cases() {
+        let mut passed = vec![(None, value.clone())];
+        passed.extend(indent.map(|indent| (Some("indent"), Value::Bool(indent))));
+        let fields = |identity: &str| {
+            shape
+                .structs
+                .iter()
+                .find(|declared| declared.name == identity)
+                .map(|declared| declared.fields.iter().map(|f| f.name.clone()).collect())
+        };
+        let twin = json_encode_at_load(passed, &fields)
+            .unwrap_or_else(|| panic!("{key}: the twin gave nothing"));
+        let expr = ir::Expr::JsonEncode {
+            value: Box::new(ir::Expr::Value(value)),
+            indent: indent.map(|indent| Box::new(ir::Expr::Value(Value::Bool(indent)))),
+            shape: Box::new(shape.clone()),
+        };
+        let mut frame = Frame::new(PathBuf::from("daemon.afk"), 3);
+        let engine = evaluator.eval(&mut frame, &expr, &ctx);
+        match (twin, engine) {
+            (Ok(twin), Ok(engine)) => assert_eq!(
+                format!("{:?}", Val::from_value(&twin)),
+                format!("{engine:?}"),
+                "{key}"
+            ),
+            (twin, engine) => panic!("{key}: the twin gave {twin:?}, the engine {engine:?}"),
+        }
+    }
+}
+
 /// The qualified name of std function `name` of `ns`, `None` for the prelude.
 fn qualified(ns: Option<&str>, name: &str) -> String {
     ns.map_or_else(|| name.to_owned(), |ns| format!("{ns}.{name}"))
@@ -380,10 +553,13 @@ fn every_function_that_runs_at_load_has_a_case() {
         .into_iter()
         .map(|(ns, name)| qualified(ns, name))
         .collect();
-    let cased: BTreeSet<String> = cases()
+    let mut cased: BTreeSet<String> = cases()
         .into_iter()
         .map(|(name, _)| name.to_owned())
         .collect();
+    if !json_cases().is_empty() {
+        cased.insert("json.encode".to_owned());
+    }
     assert_eq!(
         marked.difference(&cased).collect::<Vec<_>>(),
         Vec::<&String>::new(),
