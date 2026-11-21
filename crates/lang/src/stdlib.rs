@@ -401,6 +401,12 @@ impl StdFn {
         matches!(self.ret, Some(StdTy::Bound))
     }
 
+    /// Whether it gives a proc value that runs two procs one after the other: `fn.compose`
+    /// (§14.21).
+    pub(crate) fn composes_procs(&self) -> bool {
+        matches!(self.ret, Some(StdTy::Composed))
+    }
+
     /// Whether it returns the int or float its number argument is, or its list of numbers
     /// holds: `math.abs`, `math.min`, `math.max` and `math.sum` (§14.15).
     pub(crate) fn returns_its_number(&self) -> bool {

@@ -12,15 +12,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use afkd_lang::{Tool, ToolDef};
+use afkd_lang::consts;
+use afkd_lang::{by_name_fault, std_function_fault, ProcTool, Tool, ToolDef};
 use serde_json::Value as Json;
 
 use super::agent::Tools;
 use super::frame::Frame;
 use super::json;
 use super::parallel::CANCEL_GRACE;
-use super::value::Val;
-use super::{Evaluator, Interpreter, RUN_STACK};
+use super::value::{BoundVal, Val};
+use super::{Evaluator, Fault, Interpreter, RUN_STACK};
 use crate::clock::WaitOutcome;
 use crate::context::{RunContext, RunToken};
 use crate::mcp::{self, Answer};
@@ -54,20 +55,107 @@ pub(crate) struct LiveTool {
 }
 
 impl LiveTool {
-    /// The tool `def` that calls `proc`, a proc or a bound one; `None` for any other value,
-    /// which the checker keeps out of a `~tools`.
-    pub(super) fn new(def: ToolDef, proc: Val) -> Option<Self> {
-        let (proc, bound) = match proc {
+    /// The tool `tool` of an agent declared with `::`, its proc known at load; `None` for a
+    /// value that is no proc, which the load keeps out of a `~tools`.
+    pub(super) fn declared(tool: &Tool) -> Option<Self> {
+        let (proc, bound) = match Val::from_value(&tool.proc) {
             Val::Proc(identity) => (identity, BTreeMap::new()),
             Val::Bound(bound) => (bound.proc, bound.values),
             _ => return None,
         };
-        Some(Self { def, proc, bound })
+        Some(Self {
+            def: tool.def.clone(),
+            proc,
+            bound,
+        })
     }
+}
 
-    /// The tool `tool` of an agent declared with `::`, its proc known at load.
-    pub(super) fn declared(tool: &Tool) -> Option<Self> {
-        Self::new(tool.def.clone(), Val::from_value(&tool.proc))
+impl Evaluator<'_, '_> {
+    /// The tool `val`, an item of type `ty` of a `~tools`, is (§9.8): a proc value is found
+    /// by its identity and the parameters it has bound among the cards of the proc's own
+    /// declaration, which hold the tool the load built for it, or the load's words for why it
+    /// is none. A std function, a composed value, one no card is found for and anything that
+    /// is no proc fault the call.
+    pub(super) fn live_tool(
+        &self,
+        frame: &Frame,
+        val: Val,
+        ty: &str,
+        ctx: &RunContext,
+    ) -> Result<LiveTool, Fault> {
+        let (proc, bound) = match val {
+            Val::Proc(identity) => (identity, BTreeMap::new()),
+            Val::Bound(bound) => (bound.proc, bound.values),
+            composed @ Val::Composed(_) => {
+                return Err(frame.fault(by_name_fault(&shown_proc(&composed), ty)));
+            }
+            other => {
+                let shown = other
+                    .to_data()
+                    .map_or_else(|| other.describe().to_owned(), |data| data.to_string());
+                return Err(frame.fault(format!("tools takes procs, and {shown} is no proc")));
+            }
+        };
+        if let Some((ns, name)) = consts::std_proc(&proc) {
+            return Err(frame.fault(std_function_fault(&format!("{ns}.{name}"))));
+        }
+        let declared = ctx.qualified(&proc);
+        let names: Vec<String> = bound.keys().cloned().collect();
+        let card = self
+            .seams
+            .procs
+            .iter()
+            .find(|workflow| workflow.name == declared)
+            .and_then(|workflow| ProcTool::find(&workflow.tools, &names));
+        match card {
+            Some(ProcTool { tool: Ok(def), .. }) => Ok(LiveTool {
+                def: def.clone(),
+                proc,
+                bound,
+            }),
+            Some(ProcTool {
+                tool: Err(text), ..
+            }) => Err(frame.fault(text.clone())),
+            None => {
+                let val = if bound.is_empty() {
+                    Val::Proc(proc)
+                } else {
+                    Val::Bound(Box::new(BoundVal {
+                        proc,
+                        values: bound,
+                    }))
+                };
+                Err(frame.fault(by_name_fault(&shown_proc(&val), ty)))
+            }
+        }
+    }
+}
+
+/// A proc value as a message writes it: a proc by its identity, an `fn.partial` with what it
+/// sets, an `fn.compose` of two.
+fn shown_proc(val: &Val) -> String {
+    match val {
+        Val::Proc(identity) => identity.clone(),
+        Val::Bound(bound) => {
+            let set: Vec<String> = bound
+                .values
+                .iter()
+                .map(|(name, value)| {
+                    let value = value
+                        .to_data()
+                        .map_or_else(|| "…".to_owned(), |v| v.to_string());
+                    format!(", {name}={value}")
+                })
+                .collect();
+            format!("fn.partial({}{})", bound.proc, set.concat())
+        }
+        Val::Composed(composed) => format!(
+            "fn.compose({}, {})",
+            shown_proc(&composed.first),
+            shown_proc(&composed.then)
+        ),
+        other => other.describe().to_owned(),
     }
 }
 

@@ -12,7 +12,7 @@ use crate::ast::{AssignOp, BinaryOp, DefKind, UnaryOp};
 use crate::consts::Value;
 use crate::reply::ReplyShape;
 use crate::schema::Secrets;
-use crate::tool::{Tool, ToolDef};
+use crate::tool::{ProcTool, Tool};
 
 pub use crate::dollar::Quote;
 pub use build::build;
@@ -172,26 +172,61 @@ impl MadeArg {
     }
 }
 
-/// A `~tools` written in a local's call that makes an agent, or in a call to one (§9.8):
-/// its items, and its place among the call's other arguments evaluated as it runs.
+/// A `~tools` given in a local's call that makes an agent, or in a call to one (§9.8): its
+/// items, and its place among the call's other arguments evaluated as it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolList {
     /// How many of those arguments stand before it in the source, so that it is evaluated
     /// in its place among them.
     pub at: usize,
-    /// Its items, in source order.
-    pub items: Vec<ToolItem>,
+    /// Its items.
+    pub items: ToolItems,
 }
 
-/// An item of a `~tools` written in a local's call that makes an agent, or in a call to one
-/// (§9.8): the tool, and the proc it calls, evaluated as the call runs, a proc or an
-/// `fn.partial`.
+/// What a `~tools` of a call gives: a list written in place, or any other expression of a
+/// list of procs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolItems {
+    /// A list written in place: each item, in source order.
+    Written(Vec<ToolItem>),
+    /// A list given as a value: a local, a parameter, a field or a call's result.
+    Listed {
+        /// The list, evaluated as the call runs.
+        list: Box<Expr>,
+        /// The type of its items, as a message writes it.
+        ty: String,
+    },
+}
+
+impl ToolItems {
+    /// The expressions the items are evaluated from: each written item's proc, or the list.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let (written, listed) = match self {
+            Self::Written(items) => (items.as_slice(), None),
+            Self::Listed { list, .. } => (&[][..], Some(&**list)),
+        };
+        written.iter().map(|item| &item.proc).chain(listed)
+    }
+
+    /// [`exprs`](Self::exprs), to change.
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let (written, listed) = match self {
+            Self::Written(items) => (items.as_mut_slice(), None),
+            Self::Listed { list, .. } => (&mut [][..], Some(&mut **list)),
+        };
+        written.iter_mut().map(|item| &mut item.proc).chain(listed)
+    }
+}
+
+/// An item of a `~tools` written in place in a local's call that makes an agent, or in a call
+/// to one (§9.8): the proc it calls, evaluated as the call runs, a proc or an `fn.partial`,
+/// and its type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolItem {
-    /// The tool.
-    pub def: ToolDef,
     /// The proc it calls.
     pub proc: Expr,
+    /// Its type, as a message writes it.
+    pub ty: String,
 }
 
 /// `name :: service(kind) { … }` (§12).
@@ -213,6 +248,9 @@ pub struct Proc {
     pub origin: Origin,
     /// Its parameters and body.
     pub code: Code,
+    /// What it is as an agent's tool (§9.8), for each set of parameters an `fn.partial` of it
+    /// sets, the empty set for the whole proc: the cards the run finds a proc value's tool by.
+    pub tools: Vec<ProcTool>,
 }
 
 /// A worker or trigger kind (§9.2, §13, §16.3).
@@ -770,8 +808,12 @@ impl Expr {
                 for arg in &mut made.args {
                     arg.value.strip_lines();
                 }
-                for item in made.tools.iter_mut().flat_map(|tools| &mut tools.items) {
-                    item.proc.strip_lines();
+                for item in made
+                    .tools
+                    .iter_mut()
+                    .flat_map(|tools| tools.items.exprs_mut())
+                {
+                    item.strip_lines();
                 }
             }
             Self::EnvGet(inner) | Self::Ok(inner) | Self::Err(inner) => inner.strip_lines(),
@@ -834,8 +876,8 @@ impl Expr {
                 for setting in settings {
                     setting.value.strip_lines();
                 }
-                for item in tools.iter_mut().flat_map(|tools| &mut tools.items) {
-                    item.proc.strip_lines();
+                for item in tools.iter_mut().flat_map(|tools| tools.items.exprs_mut()) {
+                    item.strip_lines();
                 }
             }
             Self::Fail(reason) => {

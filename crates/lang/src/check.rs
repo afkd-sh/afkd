@@ -49,7 +49,7 @@ use crate::schema::{
 };
 use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
-use crate::tool::{ToolDef, TOOLS};
+use crate::tool::{ProcTool, TOOLS};
 use crate::types::{
     agent_field, agent_fields, article, builtin_field, failure_field, kind_text, show_types,
     type_vars, with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence,
@@ -63,6 +63,7 @@ use members::bare_member;
 use settings::call_sig;
 pub(crate) use settings::{find_kind, FoundKind, LOCAL_AGENT_BLOCK, TOP_LEVEL_AGENT_CALL};
 use shown::ShownTypes;
+pub(crate) use tools::ToolsGiven;
 use value::{Gives, Joined, Want};
 
 mod bound;
@@ -113,13 +114,14 @@ pub struct Checked {
     /// the member's name: what tells the IR builder, which has no types, `Build.failed(…)`
     /// from a call of a package's proc.
     pub(crate) member_calls: HashMap<(FileId, Span), String>,
-    /// The tool each item of an agent's `~tools` is (§9.8), by the item's file and span:
-    /// what the IR builder hands the engine to serve it by.
-    pub(crate) tools: HashMap<(FileId, Span), ToolDef>,
-    /// Each `~tools` argument taken as an agent's procs (§9.8), by its file and name's span:
-    /// what tells the IR builder, which has no kinds, `~tools` from a plugin kind's own
-    /// setting `tools`.
-    pub(crate) tool_lists: HashSet<(FileId, Span)>,
+    /// What each proc is as an agent's tool (§9.8), once for each set of parameters an
+    /// `fn.partial` of it sets, by the proc's file and name's span: the cards the IR builder
+    /// hands the engine to find a proc value's tool by.
+    pub(crate) proc_tools: HashMap<(FileId, Span), Vec<ProcTool>>,
+    /// Each `~tools` argument taken as an agent's procs (§9.8), by its file and name's span,
+    /// with the types of its items: what tells the IR builder, which has no kinds, `~tools`
+    /// from a plugin kind's own setting `tools`.
+    pub(crate) tool_lists: HashMap<(FileId, Span), ToolsGiven>,
     /// Each proc that takes type parameters as the IR builder builds it, once per list of
     /// types its uses give it (§8.7), with what names each instance.
     pub(crate) proc_instances: ProcInstances,
@@ -390,10 +392,13 @@ struct Checker<'a> {
     member_calls: HashMap<(FileId, Span), String>,
     /// Each assignment target that ends in a plugin struct's `secret` field, by file and span.
     secret_places: HashSet<(FileId, Span)>,
-    /// The tool each item of an agent's `~tools` is, by the item's file and span.
-    tools: HashMap<(FileId, Span), ToolDef>,
-    /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
-    tool_lists: HashSet<(FileId, Span)>,
+    /// Each proc used as a value or an item of `~tools`, with the names of the parameters
+    /// its value leaves unset, in walk order: the uses [`ProcTool`] cards are built for.
+    tool_uses: Vec<(&'a ast::Decl, Vec<String>)>,
+    /// The cards of each proc's tools, by the proc's file and name's span.
+    proc_tools: HashMap<(FileId, Span), Vec<ProcTool>>,
+    /// What each `~tools` argument takes as an agent's procs, by its file and name's span.
+    tool_lists: HashMap<(FileId, Span), ToolsGiven>,
     /// What each `fn.partial` typed as a value sets (§8.6), by the call's file and span: what
     /// a name that holds it in an agent's `tools` hands the agent (§9.8).
     partials: HashMap<(FileId, Span), bound::PartialOf<'a>>,
@@ -927,8 +932,9 @@ impl<'a> Checker<'a> {
             encode_shapes: HashMap::new(),
             member_calls: HashMap::new(),
             secret_places: HashSet::new(),
-            tools: HashMap::new(),
-            tool_lists: HashSet::new(),
+            tool_uses: Vec::new(),
+            proc_tools: HashMap::new(),
+            tool_lists: HashMap::new(),
             partials: HashMap::new(),
             slots: Vec::new(),
             calls: Vec::new(),
@@ -1969,6 +1975,8 @@ impl<'a> Checker<'a> {
     /// value of that type reaches (§8.2). A proc is used as a value of its own type, and as
     /// one of each type `fn.partial` gives of it (§8.6).
     fn used_as_value(&mut self, decl: &'a ast::Decl, sig: &Arc<ProcSig>) {
+        let unset = sig.params.iter().map(|param| param.name.clone()).collect();
+        self.tool_used(decl, unset);
         if !self
             .proc_values
             .iter()
@@ -8529,6 +8537,7 @@ impl<'a> Checker<'a> {
     }
 
     fn finish(mut self) -> Checked {
+        self.proc_cards();
         settle(&mut self.diags);
         Checked {
             diagnostics: self.diags,
@@ -8541,7 +8550,7 @@ impl<'a> Checker<'a> {
             decode_shapes: self.decode_shapes,
             encode_shapes: self.encode_shapes,
             member_calls: self.member_calls,
-            tools: self.tools,
+            proc_tools: self.proc_tools,
             tool_lists: self.tool_lists,
             proc_instances: self.proc_instances,
             secret_places: self.secret_places,

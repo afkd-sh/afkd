@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg, ToolList};
-use afkd_lang::{Agent, ReplyShape, Value};
+use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg, ToolItems, ToolList};
+use afkd_lang::{two_tools_fault, Agent, ReplyShape, Value};
 
 use super::frame::Frame;
 use super::json;
@@ -174,12 +174,25 @@ impl Evaluator<'_, '_> {
         tools: &ToolList,
         ctx: &RunContext,
     ) -> Result<Vec<LiveTool>, Fault> {
-        let mut live = Vec::with_capacity(tools.items.len());
-        for item in &tools.items {
-            let proc = self.eval(frame, &item.proc, ctx)?;
-            let what = format!("tool {}", item.def.name);
-            let fault = frame.fault(expected(&what, "a proc", &proc));
-            live.push(LiveTool::new(item.def.clone(), proc).ok_or(fault)?);
+        let mut vals: Vec<(Val, &str)> = Vec::new();
+        match &tools.items {
+            ToolItems::Written(items) => {
+                for item in items {
+                    vals.push((self.eval(frame, &item.proc, ctx)?, item.ty.as_str()));
+                }
+            }
+            ToolItems::Listed { list, ty } => match self.eval(frame, list, ctx)? {
+                Val::List(items) => vals.extend(items.into_iter().map(|val| (val, ty.as_str()))),
+                other => return Err(frame.fault(expected("tools", "a list of procs", &other))),
+            },
+        }
+        let mut live: Vec<LiveTool> = Vec::with_capacity(vals.len());
+        for (val, ty) in vals {
+            let tool = self.live_tool(frame, val, ty, ctx)?;
+            if live.iter().any(|held| held.def.name == tool.def.name) {
+                return Err(frame.fault(two_tools_fault(&tool.def.name)));
+            }
+            live.push(tool);
         }
         Ok(live)
     }

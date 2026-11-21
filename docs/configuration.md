@@ -98,7 +98,7 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | `permission_mode` | claude         | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual`, `.plan` | none emitted |
 | `allow`           | claude         | `list[str]`: built-in tools and rules it has and may use | every tool           |
 | `deny`            | claude         | `list[str]`: tool names and rules it may never use    | none emitted            |
-| `tools`           | claude, codex  | a list of procs, written in place: the agent's tools  | none                    |
+| `tools`           | claude, codex  | any expression of a list of procs: the agent's tools  | none                    |
 
 Every setting is passed by name. A word is written as an enum's member, `effort=.high`, and
 a list as a list. `tools` hands the agent procs it may call, each a described proc of JSON

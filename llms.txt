@@ -379,7 +379,7 @@ enum's member, `.high`, and a list as a list, `allow=[ "Bash", "Read" ]`; a loca
 | `permission_mode` | claude        | one of six modes (below)                  | none         |
 | `allow`           | claude        | `list[str]`: built-ins it has and may use | every tool   |
 | `deny`            | claude        | `list[str]`: tools it may never use; wins | none         |
-| `tools`           | claude, codex | procs it may call, listed in place        | none         |
+| `tools`           | claude, codex | any expression of a list of procs         | none         |
 
 `claude.Effort` is `.low`, `.medium`, `.high`, `.xhigh` or `.max`, and `codex.Effort`
 `.minimal`, `.low`, `.medium`, `.high` or `.xhigh`: enums a local, a field or a parameter can
@@ -387,12 +387,13 @@ hold, `effort: claude.Effort = .high`. `permission_mode` is `.accept_edits`, `.a
 `.bypass_permissions`, `.dont_ask`, `.manual` or `.plan`, written in snake case; afkd passes
 claude its own spelling.
 
-`tools=[ run_check, fn.partial(comment, card=card) ]` hands the agent procs it may call: each proc's
-`///` lines are its description, `@param <name> <text>` describes a parameter and `@return
-<text>` what it gives, and its parameters and return are JSON data. The process that runs
-the agent serves them, script or daemon, one server per call, as `mcp__afkd__<name>`: a call
-runs as the caller's code, in its work dir, env and sandbox, and a failing one answers the
-agent with its message.
+`tools=[ run_check, fn.partial(comment, card=card) ]` hands the agent procs it may call, and so
+does any other list of procs, a local, a parameter, a field as `tools=project.tools` or a call's
+result: each proc's `///` lines are its description, `@param <name> <text>` describes a
+parameter and `@return <text>` what it gives, and its parameters and return are JSON data. The
+process that runs the agent serves them, script or daemon, one server per call, as
+`mcp__afkd__<name>`: a call runs as the caller's code, in its work dir, env and sandbox, and a
+failing one answers the agent with its message.
 
 An argument not valid for the kind is an error with a did-you-mean, and every argument is
 passed by name. The old `name :: agent(claude) { … }` form is a load error whose hint

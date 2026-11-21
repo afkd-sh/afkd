@@ -3420,7 +3420,7 @@ The call's arguments are the agent's settings, each named-only:
 | `permission_mode` | `claude` | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual` or `.plan` | none passed | |
 | `allow` | `claude` | `list[str]` | every tool | tool names and permission rules: the built-in tools the agent has, and what it may use |
 | `deny` | `claude` | `list[str]` | none passed | tool names and rules it may never use; wins over `allow` in every mode, `.bypass_permissions` included |
-| `tools` | `claude`, `codex` | a list of procs, written in place | none | the procs the agent may call as tools (§7.6) |
+| `tools` | `claude`, `codex` | any expression of a list of procs | none | the procs the agent may call as tools (§7.6) |
 
 - **An argument is the kind's.** An argument the agent's kind does not take is an error. A plugin kind takes the settings its manifest declares, beside the three every kind has, and one the manifest marks `required` must be passed; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
 - **By name.** Every argument is named-only, so a positional one is §3.7's argument error.
@@ -3751,9 +3751,11 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 ### 7.6 Procs as tools
 
 ```text
-tools_arg = 'tools' '=' '[' [ tool { ',' tool } [ ',' ] ] ']'
+tools_arg = 'tools' '=' expr
 tool      = proc_name | 'fn' '.' 'partial' '(' proc_name { ',' named_arg } ')'   (§6.6)
 ```
+
+`expr` is any expression of a list of procs: a list written in place, `'[' [ tool { ',' tool } [ ',' ] ] ']'`, a local, a parameter, a field, a constant or a call's result.
 
 An agent calls the procs it is given: `tools` hands a claude or codex agent a list of procs, and the agent decides when to call one, with the arguments it picks, and reads what it returns. The config's own code does the work, typed as every other call is.
 
@@ -3790,14 +3792,15 @@ fix_ci :: service(manual) {
 }
 ```
 
-- **What it takes.** `tools` is a list written in place, each item a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), an `fn.partial` of one (§6.6), or a name that holds one: a constant, top-level, a local definition or a package's (§5.2), or a local nothing assigns again after it is declared (§4.3, §4.4), whose value is such a proc, `fn.partial` or name. With `add_one := fn.partial(add, x=1)`, `tools=[ add_one ]` is the tool `tools=[ fn.partial(add, x=1) ]` is. A parameter, a loop variable, a name a `match` arm binds, a local assigned again, and a field or a list or map item read off one of them hold a proc known only as the run goes, so none of them is a tool. A proc with a named-only parameter is taken as any proc value is (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `tools` is that setting, of the manifest's type, as any other it declares (§7.2).
+- **What it takes.** `tools` is any expression of a list of procs, in a call and in an agent's definition: a list written in place, a local, a parameter, a field such as `project.tools`, a constant or a call's result. So a config lets each project name its own tools, as `tools=project.tools` below does. A proc value carries its tool wherever it goes, through locals, parameters, fields, lists, maps and returns, so a tool's name, description and parameters are its proc's declaration's, however the list was made. In a list written in place each item is a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), an `fn.partial` of one (§6.6), or a name that holds one: a constant, top-level, a local definition or a package's (§5.2), or a local nothing assigns again after it is declared (§4.3, §4.4), whose value is such a proc, `fn.partial` or name. With `add_one := fn.partial(add, x=1)`, `tools=[ add_one ]` is the tool `tools=[ fn.partial(add, x=1) ]` is. Any other item of a proc type in a list written in place, a parameter, a loop variable, a name a `match` arm binds, a local assigned again, a field or a list or map item read off one of them, or a call's result, holds a proc the load does not know, and so does a list given as a value. A proc with a named-only parameter is taken as any proc value is (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `tools` is that setting, of the manifest's type, as any other it declares (§7.2).
 - **A tool's name** is its proc's, as declared: `run_check`, and `ship` for `deploy.ship`. Two tools of one name in one list are an error.
 - **Its description** is the proc's description (§1.2), then a blank line and `Returns: ` with its `@return` text, for a proc that returns a value.
 - **Its input** is a JSON object of the proc's parameters, in order, but those an `fn.partial` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its `@param` text, joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
 - **Its result** is the proc's value, written as `json.encode` writes it (§14.10). A proc that returns nothing answers with nothing.
 - **A tool is described.** A proc in `tools` has a description, an `@param` for each parameter the agent sets and an `@return` when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. A proc that returns several values has no JSON form. A parameter an `fn.partial` sets needs neither an `@param` nor a JSON form, so `fn.partial(comment, card=card)` hands the agent a tool of `text` alone, whatever type `card` has.
 - **Naming a proc there is no call.** The agent decides whether to call it, so naming it in `tools` is neither a call of the proc nor a use of it as a value in the call graph (§6.3). A tool may make an agent with itself among its tools, and a tool's call counts toward §6.3's depth limit on from the calls open where the agent was called.
-- **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6). A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. An `fn.partial` a name holds bound its values when its constant or local was set, so they are the values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
+- **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6), a list given as a value among them, `tools KIT`, once every proc is built. A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. An `fn.partial` a name holds bound its values when its constant or local was set, so they are the values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
+- **What the load checks.** Each item of a list written in place whose proc the load knows gets every check below, and a list written in place keeps each of them, so nothing checked now is checked later. Any other item of a proc type, and every list given as a value, is checked by its type alone: a list of procs whose parameters and returns are JSON data. Which proc it holds, and whether it is a tool, is found as the run goes.
 
 ```afk
 import "ai:claude"
@@ -3833,8 +3836,56 @@ groom :: service(kanban) {
 }
 ```
 
+A project's own tools go in a struct the config passes on, and `tools=project.tools` hands the agent each of them as a tool of its own name, description and parameters:
+
+```afk
+import "ai:claude"
+import "std:fn"
+import "std:io"
+import "svc:manual"
+
+Build_Run :: struct { target: str, ok: bool }
+
+Project :: struct { name: str, tools: list[proc(worktree_dir: str) -> Build_Run] }
+
+/// Builds the project in a worktree.
+/// @param worktree_dir The worktree to build in.
+/// @return How the build went.
+build :: proc(worktree_dir: str) -> Build_Run {
+  Build_Run{ target: worktree_dir, ok: true }
+}
+
+/// Lints the project in a worktree.
+/// @param target What to lint.
+/// @param worktree_dir The worktree to lint in.
+/// @return How the lint went.
+lint :: proc(target: str, worktree_dir: str) -> Build_Run {
+  Build_Run{ target, ok: true }
+}
+
+WEB :: Project{ name: "web — ウェブ", tools: [ build, fn.partial(lint, target="style") ] }
+
+coder :: agent(claude) {
+  model "opus"
+}
+
+implement :: proc(chat: claude.Session, p: str, project: Project) {
+  match chat(p, tools=project.tools) {
+    .ok(changes) => io.println(changes)
+    .err(e) => fail("no change: #{e.message}")
+  }
+}
+
+fix :: service(manual) {
+  on_run proc(run) {
+    implement(claude.session(coder), "Fix the failing build.", WEB)
+  }
+}
+```
+
 At run time:
 
+- **A proc that is no tool fails the call.** A proc the load did not look into is looked up as the call is made, by the proc value and the parameters it has bound, and one that falls short fails the call with the words the load has for it: `tool undescribed has no /// description`, `a tool's proc takes no type parameters, and id has T`, `tools takes procs, and int.to_str is a std function`, `tools takes procs by name, and fn.compose(title, size) is a proc(x: int) -> int value`, or `tools holds two tools named scale`. A declared agent's list that falls short is a load error with the same words.
 - **The process that runs the agent serves its tools.** The daemon serves a service's, and a script run with `afkd FILE` serves its own, with no daemon. Each call to an agent with tools opens a tool server of its own, which lives as long as the call, so two scripts, two services or two agents running at once never reach each other's procs. The agent's CLI reaches it as an MCP server named `afkd`, through `afkd tool-proxy` (see [the CLI](../cli.md)), so `run_check` is `mcp__afkd__run_check` to the agent.
 - **It reaches the agent in its sandbox.** The server is a socket in a private directory, not a port, and a confined agent is given that directory and the afkd binary, so an agent in a `network []` sandbox (§8) still calls its tools.
 - **Without a prompt.** The agent may call every tool without asking, whatever its `allow` and `permission_mode` say. `deny` still wins, in every mode (§7.2).
@@ -3846,11 +3897,11 @@ At run time:
 
 **Errors**
 
-- `tools is a list of procs written in place`, for any other value, a constant or local holding a list included. Hint: `write tools=[ run_check, … ]`.
+- `tools is a list of procs, and 5 is an int`, for a value that is no list of procs. Hint: `write tools=[ run_check, … ]`; for one proc, `tools is a list of procs, and check is a proc(name: str) -> bool`, with the hint `write tools=[ check ]`.
 - `an agent's own tools go in allow`, for a list of strings on a claude agent, reported once at `tools`, or at each string among procs. Hint: `write allow=[ "Read", "Grep" ]` (§7.2).
 - `tools takes procs, and 7 is an int`, for an item that is no proc, a string on codex or at a call among them, `tools takes procs, and int.to_str is a std function`, and `tools takes procs, and to_text holds int.to_str, a std function` for a name that holds one. Hint: `name a proc, as in tools=[ run_check ], or fn.partial(…) one`.
-- `tools takes procs known at load, and which proc step holds is known only as the run goes`, for a parameter, a loop variable, a name a `match` arm binds, a local assigned again, a field or a list or map item read in code off one of them, off another local or off a call, a map read `named["double"]` included, and a name that holds one of these, with a note at the parameter, the variable, the field's declaration or the assignment. Hint: `name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration`.
-- `tools takes procs by name, and check is a proc(name: str) -> bool value`, for any other value of a proc type, in the list or held by a name, which no one declaration gives: a call's result itself, `check := pick()` or `a, b := pick_two()`, an `fn.compose(…)`, an `if` value, or a field or item of a constant, `JOB.step`. Same hint.
+- `tools takes procs by name, and check is a proc(x: int) -> int value`, for an item of a list written in place whose chain ends at an `fn.compose(…)`, which no one declaration gives: `fn.compose(title, size)` itself, or a name that holds it. Hint: `name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration`.
+- `a tool of project.tools takes pause, a duration, which has no JSON form`, and `a tool of step returns Row, and Row.when is a duration, which has no JSON form`, for an item of a proc type the load does not know, or a list given as a value, whose proc type takes or returns what is no JSON data. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`, and for a return `a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `tools holds two tools named run_check`. Hint: `a tool is known by its proc's name: keep one`.
 - `tool run_check has no /// description`. Hint: `describe it in /// lines directly above run_check :: proc(…)`.
 - `tool run_check has no @param for name`. Hint: `add /// @param name <what it is> above run_check`.

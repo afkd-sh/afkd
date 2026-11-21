@@ -107,7 +107,7 @@ pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use size::{format_size, parse_size};
 pub use stdlib::{os_platform, std_at_load, std_lexicon};
 pub use suggest::nearest as nearest_keyword;
-pub use tool::{Tool, ToolDef};
+pub use tool::{by_name_fault, std_function_fault, two_tools_fault, ProcTool, Tool, ToolDef};
 pub use triggers::{
     daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, DailyConfig,
     DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,

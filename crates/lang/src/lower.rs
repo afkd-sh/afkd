@@ -336,6 +336,7 @@ fn lower_proc(proc: &ir::Proc) -> Workflow {
         namespace: namespace(&proc.origin),
         line: proc.origin.line,
         code: Arc::new(proc.code.clone()),
+        tools: proc.tools.clone(),
     }
 }
 

@@ -569,7 +569,8 @@ fn agent_tool_refs(
     }
 }
 
-/// Walks the procs of `tools`, a `~tools` written in code (§9.8).
+/// Walks the procs of `tools`, a `~tools` given in code (§9.8): each item of a list written in
+/// place, or the expression of a list given as a value.
 fn tool_item_refs(
     tools: Option<&ir::ToolList>,
     config: Within<'_>,
@@ -577,8 +578,8 @@ fn tool_item_refs(
     seen_workflows: &mut Vec<String>,
 ) {
     // A tool's definition names nothing: only its proc reaches code.
-    for item in tools.into_iter().flat_map(|tools| &tools.items) {
-        expr_refs(&item.proc, config, refs, seen_workflows);
+    for item in tools.into_iter().flat_map(|tools| tools.items.exprs()) {
+        expr_refs(item, config, refs, seen_workflows);
     }
 }
 

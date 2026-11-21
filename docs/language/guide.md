@@ -1091,7 +1091,33 @@ repair :: service(manual) {
 - **`tools` hands the agent procs.** `fixer` may call `run_check` whenever it likes, with the arguments it picks, and reads what it returns. The agent decides, and your own code does the work: `fixer` has no `Bash`, yet it runs the checks.
 - **A tool says what it takes and gives.** The `///` lines above the proc are the tool's description, `@param name …` says what a parameter is, and `@return …` what the proc returns. The agent reads them, so a proc in `tools` must have all three, and its parameters and return must be JSON data: strings, numbers, booleans, enums, structs, and lists, maps or optionals of them.
 - **A tool call runs as your code.** `run_check` runs in `repair`'s `work_dir`, with its environment and sandbox, as if `on_run` had called it. A call that fails hands the agent its message, and the agent goes on.
-- **An `fn.partial` hides a parameter.** `tools=[ fn.partial(comment, card=card) ]` hands the agent a tool of `comment`'s other parameters, and the card it comments on is yours to set. Kept in a local first, `note := fn.partial(comment, card=card)`, it is the same tool, `tools=[ note ]`, as long as nothing assigns `note` again; a parameter or a field holds a proc known only as the run goes, so it is refused.
+- **An `fn.partial` hides a parameter.** `tools=[ fn.partial(comment, card=card) ]` hands the agent a tool of `comment`'s other parameters, and the card it comments on is yours to set. Kept in a local, a parameter or a field first, it is the same tool: `note := fn.partial(comment, card=card)` and `tools=[ note ]` hand the agent what `tools=[ fn.partial(comment, card=card) ]` does, and so does a whole list, `tools=project.tools`.
+- **`tools` takes any list of procs.** A list written in place, a local, a parameter, a field or a call's result: each proc in it is a tool of its own name, description and parameters. A proc that is no tool, one with no description, fails the call and tells you which.
+
+A project's own tools can be passed from its config, in a struct, so each project names its own:
+
+<!-- validate: decl -->
+```afk
+Build_Run :: struct { target: str, ok: bool }
+
+Project :: struct { name: str, tools: list[proc(worktree_dir: str) -> Build_Run] }
+
+/// Builds the project in a worktree.
+/// @param worktree_dir The worktree to build in.
+/// @return How the build went.
+build :: proc(worktree_dir: str) -> Build_Run {
+  Build_Run{ target: worktree_dir, ok: true }
+}
+
+DEMO :: Project{ name: "demo — デモ", tools: [ build ] }
+
+implement :: proc(chat: claude.Session, p: str, project: Project) {
+  match chat(p, tools=project.tools) {
+    .ok(_) => { }
+    .err(e) => fail("no change: #{e.message}")
+  }
+}
+```
 
 afkd serves the tools from the process that runs the agent, the daemon or a script, for as long as the call lasts, so two agents never reach each other's.
 

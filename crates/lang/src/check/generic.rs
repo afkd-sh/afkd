@@ -38,6 +38,13 @@ fn unread(span: Span, shown: &str, vars: &[&str]) -> Diagnostic {
     Diagnostic::error(span, message)
 }
 
+/// What an error says of proc `decl`, which takes type parameters, where `what` takes none:
+/// `a tool's proc takes no type parameters, and id has T`.
+pub(super) fn takes_types_message(what: &str, decl: &ast::Decl) -> String {
+    let names: Vec<&str> = decl.type_params().iter().map(|p| p.name.as_str()).collect();
+    format!("{what}, and {} has {}", decl.name.name, and_list(&names))
+}
+
 /// The hint on an error that does with a value of a type parameter (§8.7) what not every
 /// type allows: what a body may do with one. `None` for any other type.
 pub(super) fn type_param_hint(ty: &Type) -> Option<String> {
@@ -400,15 +407,8 @@ impl<'a> Checker<'a> {
         what: &str,
         hint: String,
     ) {
-        let names: Vec<&str> = decl.type_params().iter().map(|p| p.name.as_str()).collect();
-        self.push(
-            sc.file,
-            Diagnostic::error(
-                span,
-                format!("{what}, and {} has {}", decl.name.name, and_list(&names)),
-            )
-            .hint(hint),
-        );
+        let message = takes_types_message(what, decl);
+        self.push(sc.file, Diagnostic::error(span, message).hint(hint));
     }
 
     /// The type of proc `decl`, which takes type parameters, named at `expr` of `file` as the

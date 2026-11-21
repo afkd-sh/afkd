@@ -14,7 +14,7 @@ use crate::parser::reply_not_a_type;
 use crate::reply::{
     member_lines, ReplyEnum, ReplyShape, ReplyStruct, Shape, ShapeField, ShapeMember,
 };
-use crate::types::{article, show_types, with_article as a, AgentKind, EnumType, Type};
+use crate::types::{article, show_types, with_article as a, AgentKind, EnumType, ProcSig, Type};
 
 /// How a reply's error names what must be JSON data.
 const REPLY_LEAD: &str = "a reply is";
@@ -361,6 +361,41 @@ impl<'a> Checker<'a> {
             Ok((input, returns))
         } else {
             Err(faults)
+        }
+    }
+
+    /// Checks the proc type `sig` of `shown`, at `at` of `file`, which `~tools` takes procs of
+    /// (§9.8) without knowing which proc each is: each parameter and the value it returns are
+    /// JSON data, as a tool's are. Each part that is not is an error; a part already
+    /// reported is none.
+    pub(super) fn tool_type(&mut self, file: FileId, at: Span, shown: &str, sig: &ProcSig) {
+        let mut faults = Vec::new();
+        for param in &sig.params {
+            let mut defs = Defs::default();
+            if let Err(Misfit::Data(misfit)) = self.shape(&param.ty, &mut defs) {
+                let what = no_json_form(misfit, &param.ty, false);
+                faults.push(
+                    Diagnostic::error(at, format!("a tool of {shown} takes {}{what}", param.name))
+                        .hint(format!("a tool's parameters are {JSON_DATA}")),
+                );
+            }
+        }
+        let what = match sig.rets.as_slice() {
+            [] => None,
+            [ty] => match self.shape(ty, &mut Defs::default()) {
+                Err(Misfit::Data(misfit)) => Some(no_json_form(misfit, ty, true)),
+                _ => None,
+            },
+            several => Some(format!(" {}, which has no JSON form", show_types(several))),
+        };
+        if let Some(what) = what {
+            faults.push(
+                Diagnostic::error(at, format!("a tool of {shown} returns{what}"))
+                    .hint(format!("a tool returns {JSON_DATA}")),
+            );
+        }
+        for fault in faults {
+            self.push(file, fault);
         }
     }
 

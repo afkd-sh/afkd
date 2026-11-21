@@ -1477,7 +1477,7 @@ pub(crate) enum ParamTy {
     ServiceName,
     /// A daemon call's queue lane, named by its identity as a string (§14.4).
     LaneName,
-    /// An agent's `~tools`, a list of procs written in place (§9.8).
+    /// An agent's `~tools`, any expression of a list of procs (§9.8).
     Tools,
     /// A proc an `fn` function takes (§14.21), which the call's rule checks against the
     /// shape its parameter writes once every argument is bound.

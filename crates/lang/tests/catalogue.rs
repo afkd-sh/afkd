@@ -17,7 +17,7 @@ use std::path::Path;
 
 use afkd_lang::package::{MAX_FILE_BYTES, MAX_IMPORT_DEPTH};
 use afkd_lang::{
-    check, load, resolve, CheckOptions, Diagnostic, Evaluation, InstalledPlugin, LabelKind,
+    check, ir, load, resolve, CheckOptions, Diagnostic, Evaluation, InstalledPlugin, LabelKind,
     LoadOptions, PluginShape, Severity,
 };
 
@@ -43,6 +43,8 @@ struct Case {
     bare: Option<&'static str>,
     /// The entry file is run by hand, `afkd daemon.afk` (§3.7).
     by_hand: bool,
+    /// The tree is built to IR once it checks clean, which raises the builder's own faults.
+    built: bool,
 }
 
 /// The case `name`, whose tree is `files`.
@@ -58,6 +60,7 @@ fn case(name: &'static str, expect: &'static str, files: &[(&str, &str)]) -> Cas
         installed: Vec::new(),
         bare: None,
         by_hand: false,
+        built: false,
     }
 }
 
@@ -98,6 +101,11 @@ impl Case {
 
     fn by_hand(mut self) -> Self {
         self.by_hand = true;
+        self
+    }
+
+    fn built(mut self) -> Self {
+        self.built = true;
         self
     }
 
@@ -143,17 +151,33 @@ impl Case {
             evaluation: Evaluation::Load,
         };
         let checked = check(&program, &resolved, &opts);
+        // The IR builder's own faults, for a case that checks clean and is built.
+        let built = if self.built
+            && program
+                .diagnostics
+                .iter()
+                .chain(&resolved.diagnostics)
+                .chain(&checked.diagnostics)
+                .all(|d| d.diagnostic.severity != Severity::Error)
+        {
+            ir::build(&program, &resolved, &checked, &opts).err()
+        } else {
+            None
+        }
+        .unwrap_or_default();
         let diagnostics = program
             .diagnostics
             .iter()
             .chain(&resolved.diagnostics)
             .chain(&checked.diagnostics)
+            .chain(&built)
             .map(|d| d.diagnostic.clone())
             .collect();
         Run {
             text: program.render_diagnostics()
                 + &rendered(&program, &resolved.diagnostics)
-                + &rendered(&program, &checked.diagnostics),
+                + &rendered(&program, &checked.diagnostics)
+                + &rendered(&program, &built),
             diagnostics,
         }
     }
@@ -2331,8 +2355,8 @@ fn cases() -> Vec<Case> {
             "import \"ai:claude\"\n\nREADS :: [ \"Read\", \"Grep\" ]\n\nfixer :: agent(claude) { tools READS }\n",
         ),
         main_case(
-            "check/tools_written_in_place",
-            "tools is a list of procs written in place",
+            "check/tools_is_a_list_of_procs",
+            "tools is a list of procs, and 5 is an int",
             "import \"ai:claude\"\n\ngo :: proc() -> str {\n  fixer :: claude.agent(tools=5)\n  return fixer(\"fix it — 直す\") ?? \"\"\n}\n",
         ),
         main_case(
@@ -2357,14 +2381,26 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/tools_take_procs_by_name",
-            "tools takes procs by name, and check is a proc(name: str) -> bool value",
-            "import \"ai:claude\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\npick :: proc() -> proc(name: str) -> bool { run_check }\n\ngo :: proc() {\n  check := pick()\n  fixer := claude.agent(tools=[ check ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
+            "tools takes procs by name, and check is a proc(x: int) -> int value",
+            "import \"ai:claude\"\nimport \"std:fn\"\n\ntitle :: proc(n: int) -> str { \"#{n}\" }\n\nsize :: proc(text: str) -> int { len(text) }\n\ngo :: proc() {\n  check := fn.compose(title, size)\n  fixer := claude.agent(tools=[ check ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
         ),
         main_case(
-            "check/tools_take_procs_known_at_load",
-            "tools takes procs known at load, and which proc check holds is known only as the run goes",
-            "import \"ai:claude\"\n\ngo :: proc(check: proc(name: str) -> bool) {\n  fixer := claude.agent(tools=[ check ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
+            "check/tool_of_a_type_takes_json_data",
+            "a tool of steps takes pause, a duration, which has no JSON form",
+            "import \"ai:claude\"\n\ngo :: proc(steps: list[proc(pause: duration)]) {\n  fixer := claude.agent(tools=steps)\n  _ = fixer(\"fix it — 直して\")\n}\n",
         ),
+        main_case(
+            "check/tool_of_a_type_returns_json_data",
+            "a tool of step returns Row, and Row.when is a duration, which has no JSON form",
+            "import \"ai:claude\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(step: proc(n: int) -> Row) {\n  fixer := claude.agent(tools=[ step ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
+        ),
+        main_case(
+            "build/a_declared_agents_tool_is_described",
+            "tool undescribed has no /// description",
+            "import \"ai:claude\"\n\nundescribed :: proc() { }\n\nKIT :: [ undescribed ]\n\nfixer :: agent(claude) { tools KIT }\n",
+        )
+        .built()
+        .bare("the IR builder gives the words the run's fault has"),
         main_case(
             "check/tools_share_no_name",
             "tools holds two tools named run_check",

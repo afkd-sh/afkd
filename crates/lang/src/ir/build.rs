@@ -16,7 +16,7 @@ use super::{
     Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, MadeAgent, MadeArg,
     MatchArm, Origin, ParallelBody, Param, Part, Pattern, PluginConfig, Proc, Program, Queue,
     Sandbox, Service, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
-    ToolItem, ToolList,
+    ToolItem, ToolItems, ToolList,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
@@ -24,7 +24,7 @@ use crate::ast::{
 };
 use crate::check::{
     built_result, find_kind, names_proc, strip_parens, CheckOptions, Checked, FoundKind,
-    ProcInstances,
+    ProcInstances, ToolsGiven,
 };
 use crate::consts::{
     self, apply_binary, apply_unary, coalesce_left, coalesced, BoundProc, Composed, Entries,
@@ -44,7 +44,7 @@ use crate::schema::{
     self, listed_scratch, InstancesForm, PluginSchema, Schema, StructSchema, Timing, ValueType,
 };
 use crate::stdlib;
-use crate::tool::{Tool, ToolDef};
+use crate::tool::{by_name_fault, std_function_fault, two_tools_fault, ProcTool, Tool};
 use crate::types::EFFORT;
 
 /// Builds the IR of `program`, which `resolved` resolved and `checked` checked with
@@ -98,7 +98,7 @@ pub fn build<'p>(
         encode_shapes: &checked.encode_shapes,
         member_calls: &checked.member_calls,
         secret_places: &checked.secret_places,
-        tools: &checked.tools,
+        proc_tools: &checked.proc_tools,
         tool_lists: &checked.tool_lists,
         instances,
         generic,
@@ -111,6 +111,7 @@ pub fn build<'p>(
         taken,
         hoisted: Hoisted::default(),
         named: Vec::new(),
+        declared: Vec::new(),
     };
     for (pkg, package) in &program.packages {
         for file in &package.files {
@@ -120,6 +121,7 @@ pub fn build<'p>(
         }
     }
     builder.named_slots();
+    builder.declared_tools();
     builder.plugin_configs();
     if builder.diags.is_empty() {
         Ok(builder.out)
@@ -155,10 +157,10 @@ struct Builder<'a> {
     member_calls: &'a HashMap<(FileId, Span), String>,
     /// Each assignment target that ends in a plugin struct's `secret` field, by file and span.
     secret_places: &'a HashSet<(FileId, Span)>,
-    /// The tool each item of an agent's `~tools` is, by the item's file and span.
-    tools: &'a HashMap<(FileId, Span), ToolDef>,
+    /// What each proc is as an agent's tool, by its file and name's span.
+    proc_tools: &'a HashMap<(FileId, Span), Vec<ProcTool>>,
     /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
-    tool_lists: &'a HashSet<(FileId, Span)>,
+    tool_lists: &'a HashMap<(FileId, Span), ToolsGiven>,
     /// The instances of each proc that takes type parameters, and what names each.
     instances: &'a ProcInstances,
     /// The instances of each proc that takes type parameters, by its file and the start of
@@ -177,6 +179,27 @@ struct Builder<'a> {
     /// Each service slot written as a proc's name, whose code is copied from the proc once
     /// every proc is built.
     named: Vec<NamedSlot>,
+    /// The `~tools` of each agent declared with `::`, whose items are resolved once every
+    /// proc is built.
+    declared: Vec<DeclaredTools>,
+}
+
+/// The `~tools` of an agent declared with `::` (§9.8), as folded at load.
+struct GivenTools {
+    /// Where the `tools` value is written.
+    span: Span,
+    /// Each proc value, with the type of its item as a message writes it.
+    items: Vec<(Value, String)>,
+}
+
+/// An agent declared with `::` whose tools wait for every proc to be built.
+struct DeclaredTools {
+    /// The agent's identity.
+    agent: String,
+    /// The file it is declared in.
+    file: FileId,
+    /// Its tools, as folded at load.
+    tools: GivenTools,
 }
 
 /// A service's slot written as a proc's name (§12.6): its code is the proc's, which may
@@ -517,7 +540,12 @@ impl<'a> Builder<'a> {
             }
             DeclValue::Proc(proc) => {
                 let code = self.proc_code(&mut cx, proc, origin.line);
-                self.out.procs.push(Proc { origin, code });
+                let tools = self.cards(file.id, decl);
+                self.out.procs.push(Proc {
+                    origin,
+                    code,
+                    tools,
+                });
             }
             DeclValue::Def(def) => self.definition(&mut cx, decl, def, origin),
             DeclValue::Instance(instance) => self.instance_slots(&cx, instance, &origin),
@@ -553,8 +581,22 @@ impl<'a> Builder<'a> {
                 identity: self.instances.built[index].identity.clone(),
                 ..origin.clone()
             };
-            self.out.procs.push(Proc { origin, code });
+            let tools = self.cards(file.id, decl);
+            self.out.procs.push(Proc {
+                origin,
+                code,
+                tools,
+            });
         }
+    }
+
+    /// What proc `decl` of `file` is as an agent's tool, once for each set of parameters an
+    /// `fn.partial` of it sets, as the checker found it (§9.8).
+    fn cards(&self, file: FileId, decl: &ast::Decl) -> Vec<ProcTool> {
+        self.proc_tools
+            .get(&(file, decl.name.span))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The procs the written slots of `instance`, declared as `origin`, are (§5.11): each
@@ -574,7 +616,11 @@ impl<'a> Builder<'a> {
                 line,
                 ..origin.clone()
             };
-            self.out.procs.push(Proc { origin, code });
+            self.out.procs.push(Proc {
+                origin,
+                code,
+                tools: Vec::new(),
+            });
         }
     }
 
@@ -635,12 +681,20 @@ impl<'a> Builder<'a> {
                     None => self.agent_body(cx, body, &schema.settings),
                 };
                 let reply = self.agent_replies.get(&(file, decl.name.span)).cloned();
+                // Its tools are resolved once every proc is built.
+                if let Some(tools) = tools {
+                    self.declared.push(DeclaredTools {
+                        agent: origin.identity.clone(),
+                        file,
+                        tools,
+                    });
+                }
                 self.out.agents.push(Agent {
                     origin,
                     kind,
                     settings,
                     reply,
-                    tools,
+                    tools: Vec::new(),
                 });
             }
             DefKind::Service => {
@@ -719,16 +773,16 @@ impl<'a> Builder<'a> {
         cx: &mut Cx<'_>,
         args: &[ast::Arg],
         schema: &Schema,
-    ) -> (Settings, Vec<Tool>) {
+    ) -> (Settings, Option<GivenTools>) {
         let mut entries = Vec::new();
-        let mut tools = Vec::new();
+        let mut tools = None;
         for arg in args {
             let Some(name) = &arg.name else {
                 self.fault(cx.file, arg.span, "an agent's settings are passed by name");
                 continue;
             };
-            if self.tool_lists.contains(&(cx.file, name.span)) {
-                tools = self.agent_tools(cx, &arg.value, false);
+            if let Some(given) = self.tool_lists.get(&(cx.file, name.span)) {
+                tools = Some(self.agent_tools(cx, &arg.value, given));
                 continue;
             }
             let line = self.line(cx.file, name.span);
@@ -755,15 +809,17 @@ impl<'a> Builder<'a> {
         cx: &mut Cx<'_>,
         body: Option<&ast::Body>,
         schema: &Schema,
-    ) -> (Settings, Vec<Tool>) {
+    ) -> (Settings, Option<GivenTools>) {
         let mut entries = Vec::new();
-        let mut tools = Vec::new();
+        let mut tools = None;
         for setting in body.iter().flat_map(|body| &body.settings) {
             match &setting.value {
-                ast::SettingValue::Expr(value)
-                    if self.tool_lists.contains(&(cx.file, setting.key.span)) =>
-                {
-                    tools = self.agent_tools(cx, value, true);
+                ast::SettingValue::Expr(value) => {
+                    if let Some(given) = self.tool_lists.get(&(cx.file, setting.key.span)) {
+                        tools = Some(self.agent_tools(cx, value, given));
+                    } else {
+                        entries.extend(self.setting(cx, setting, schema));
+                    }
                 }
                 _ => entries.extend(self.setting(cx, setting, schema)),
             }
@@ -772,65 +828,137 @@ impl<'a> Builder<'a> {
     }
 
     /// The tools of `value`, the `~tools` of an agent declared with `::` (§9.8), each proc
-    /// folded at load to the one it names; a block's lone item, when `lone`, is a list of one.
-    fn agent_tools(&mut self, cx: &mut Cx<'_>, value: &ast::Expr, lone: bool) -> Vec<Tool> {
-        self.tool_items(cx, value, lone)
-            .into_iter()
-            .filter_map(|(def, item)| {
-                let value = self.fold(cx, item);
-                let Some(proc) = name_local_procs(&self.hoisted, cx.file, value) else {
-                    self.not_known(cx.file, item.span);
-                    return None;
+    /// folded at load to the one it names, with the type of its item: a list written in
+    /// place, a block's lone item, or the items of a list given as a value. They are
+    /// resolved by [`declared_tools`](Self::declared_tools) once every proc is built.
+    fn agent_tools(
+        &mut self,
+        cx: &mut Cx<'_>,
+        value: &ast::Expr,
+        given: &ToolsGiven,
+    ) -> GivenTools {
+        let mut items = Vec::new();
+        match given {
+            ToolsGiven::Written(types) => {
+                let written = match &value.unparen().kind {
+                    ExprKind::List(written) => written.as_slice(),
+                    _ => std::slice::from_ref(value),
                 };
-                Some(Tool { def, proc })
-            })
-            .collect()
+                for (item, ty) in written.iter().zip(types) {
+                    let folded = self.fold(cx, item);
+                    match name_local_procs(&self.hoisted, cx.file, folded) {
+                        Some(proc) => items.push((proc, ty.clone())),
+                        None => self.not_known(cx.file, item.span),
+                    }
+                }
+            }
+            ToolsGiven::Listed(ty) => {
+                let folded = self.fold(cx, value);
+                match name_local_procs(&self.hoisted, cx.file, folded) {
+                    Some(Value::List(procs)) => {
+                        items.extend(procs.into_iter().map(|proc| (proc, ty.clone())));
+                    }
+                    _ => self.not_known(cx.file, value.span),
+                }
+            }
+        }
+        GivenTools {
+            span: value.span,
+            items,
+        }
     }
 
-    /// The items of `value`, an agent's `~tools` (§9.8), a list written in place, or a lone
-    /// item when `lone`, each with the tool the checker found it is.
-    fn tool_items<'e>(
-        &mut self,
-        cx: &Cx<'_>,
-        value: &'e ast::Expr,
-        lone: bool,
-    ) -> Vec<(ToolDef, &'e ast::Expr)> {
-        let items = match &value.unparen().kind {
-            ExprKind::List(items) => items.as_slice(),
-            _ if lone => std::slice::from_ref(value),
-            _ => {
-                self.fault(
-                    cx.file,
-                    value.span,
-                    "tools is a list of procs written in place",
-                );
-                return Vec::new();
-            }
-        };
-        items
-            .iter()
-            .filter_map(|item| {
-                let found = self.tools.get(&(cx.file, item.span));
-                if found.is_none() {
-                    self.fault(cx.file, item.span, "an item of tools that is no tool");
+    /// The tools of the agents declared with `::`, once every proc is built (§9.8): each
+    /// proc value is resolved against the cards of the proc it names, as the run resolves
+    /// the tools of a call. A proc that is no tool, a std function, a composed value or two
+    /// of one name is a load error with the words the run's fault has.
+    fn declared_tools(&mut self) {
+        for declared in std::mem::take(&mut self.declared) {
+            let mut tools: Vec<Tool> = Vec::with_capacity(declared.tools.items.len());
+            for (proc, ty) in &declared.tools.items {
+                match self.declared_tool(proc, ty) {
+                    Ok(tool) if tools.iter().any(|held| held.def.name == tool.def.name) => {
+                        let message = two_tools_fault(&tool.def.name);
+                        self.fault(declared.file, declared.tools.span, message);
+                    }
+                    Ok(tool) => tools.push(tool),
+                    Err(message) => self.fault(declared.file, declared.tools.span, message),
                 }
-                Some((found?.clone(), item))
-            })
-            .collect()
+            }
+            if let Some(agent) = self
+                .out
+                .agents
+                .iter_mut()
+                .find(|agent| agent.origin.identity == declared.agent)
+            {
+                agent.tools = tools;
+            }
+        }
+    }
+
+    /// The tool `proc`, an item of type `ty` of an agent's `~tools`, is; the text of what
+    /// it falls short of otherwise.
+    fn declared_tool(&self, proc: &Value, ty: &str) -> Result<Tool, String> {
+        let (identity, bound) = match proc {
+            Value::Proc(ProcRef::Named(identity)) => (identity, Vec::new()),
+            Value::Bound(bound) => match &bound.proc {
+                ProcRef::Named(identity) => {
+                    let names = bound.values.iter().map(|(name, _)| name.clone());
+                    (identity, names.collect())
+                }
+                ProcRef::Local(..) => return Err(by_name_fault(&proc.to_string(), ty)),
+            },
+            Value::Composed(_) => return Err(by_name_fault(&proc.to_string(), ty)),
+            other => return Err(format!("tools takes procs, and {other} is no proc")),
+        };
+        if let Some((ns, name)) = consts::std_proc(identity) {
+            return Err(std_function_fault(&format!("{ns}.{name}")));
+        }
+        let card = self
+            .out
+            .procs
+            .iter()
+            .find(|candidate| candidate.origin.identity == *identity)
+            .and_then(|found| ProcTool::find(&found.tools, &bound));
+        match card {
+            Some(ProcTool { tool: Ok(def), .. }) => Ok(Tool {
+                def: def.clone(),
+                proc: proc.clone(),
+            }),
+            Some(ProcTool {
+                tool: Err(text), ..
+            }) => Err(text.clone()),
+            None => Err(by_name_fault(&proc.to_string(), ty)),
+        }
     }
 
     /// The tools of `value`, the `~tools` of a local's call that makes an agent or of a
     /// call to one, each proc evaluated as the call runs (§9.8), after the `at` arguments
     /// before it that are evaluated then too.
-    fn made_tools(&mut self, cx: &mut Cx<'_>, value: &ast::Expr, at: usize) -> ToolList {
-        let items = self
-            .tool_items(cx, value, false)
-            .into_iter()
-            .map(|(def, item)| ToolItem {
-                def,
-                proc: self.expr(cx, item),
-            })
-            .collect();
+    fn made_tools(
+        &mut self,
+        cx: &mut Cx<'_>,
+        value: &ast::Expr,
+        at: usize,
+        given: &ToolsGiven,
+    ) -> ToolList {
+        let items = match given {
+            ToolsGiven::Written(types) => {
+                let written = match &value.unparen().kind {
+                    ExprKind::List(written) => written.as_slice(),
+                    _ => &[],
+                };
+                let items = written.iter().zip(types).map(|(item, ty)| ToolItem {
+                    proc: self.expr(cx, item),
+                    ty: ty.clone(),
+                });
+                ToolItems::Written(items.collect())
+            }
+            ToolsGiven::Listed(ty) => ToolItems::Listed {
+                list: Box::new(self.expr(cx, value)),
+                ty: ty.clone(),
+            },
+        };
         ToolList { at, items }
     }
 
@@ -1513,7 +1641,12 @@ impl<'a> Builder<'a> {
             match &decl.value {
                 DeclValue::Proc(proc) => {
                     let code = self.proc_code(&mut inner, proc, origin.line);
-                    self.out.procs.push(Proc { origin, code });
+                    let tools = self.cards(cx.file, decl);
+                    self.out.procs.push(Proc {
+                        origin,
+                        code,
+                        tools,
+                    });
                 }
                 DeclValue::Def(def) => self.definition(&mut inner, decl, def, origin),
                 // A schema and an instance are never local, which the resolver reports.
@@ -1571,8 +1704,8 @@ impl<'a> Builder<'a> {
                 self.fault(file, arg.span, "an agent's settings are passed by name");
                 continue;
             };
-            if self.tool_lists.contains(&(file, key_name.span)) {
-                tools = Some(self.made_tools(cx, &arg.value, args.len()));
+            if let Some(given) = self.tool_lists.get(&(file, key_name.span)) {
+                tools = Some(self.made_tools(cx, &arg.value, args.len(), given));
                 continue;
             }
             let line = self.line(file, key_name.span);
@@ -2414,8 +2547,8 @@ impl<'a> Builder<'a> {
                     let Some(name) = &arg.name else {
                         continue;
                     };
-                    if self.tool_lists.contains(&(cx.file, name.span)) {
-                        tools = Some(self.made_tools(cx, &arg.value, settings.len()));
+                    if let Some(given) = self.tool_lists.get(&(cx.file, name.span)) {
+                        tools = Some(self.made_tools(cx, &arg.value, settings.len(), given));
                         continue;
                     }
                     settings.push(MadeArg {

@@ -141,6 +141,11 @@ pub struct Workflow {
     /// The proc's code, behind an `Arc` because it is cloned with every model clone and
     /// never mutated after lowering.
     pub code: Arc<crate::ir::Code>,
+    /// What the proc is as an agent's tool (§9.8), for each set of parameters an `fn.partial`
+    /// of it sets: the cards a run finds a proc value's tool by. Kept, not a span: the text
+    /// of an error is what a run says.
+    #[strip_spans(keep)]
+    pub tools: Vec<crate::tool::ProcTool>,
 }
 
 /// Which per-service lifecycle verb an `afkd.*` service action sends.

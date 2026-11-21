@@ -43,6 +43,52 @@ impl ToolDef {
     }
 }
 
+/// What a proc's own declaration holds for the proc as an agent's tool (reference §7.6): the
+/// tool it is when an `fn.partial` sets the parameters `bound` names, or the text the load
+/// gives for why it is none. A proc value carries its declaration, so the run finds this
+/// `ProcTool` by the value's proc and the parameters it has bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcTool {
+    /// The names of the parameters the value has set, sorted; none for the whole proc.
+    pub bound: Vec<String>,
+    /// The tool, or the load's messages for the proc, in the load's order, joined by `; `.
+    pub tool: Result<ToolDef, String>,
+}
+
+impl ProcTool {
+    /// The card of `tools` for the parameters `bound` names, in any order.
+    #[must_use]
+    pub fn find<'a>(tools: &'a [Self], bound: &[String]) -> Option<&'a Self> {
+        let mut sorted: Vec<&str> = bound.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        tools.iter().find(|card| {
+            card.bound
+                .iter()
+                .map(String::as_str)
+                .eq(sorted.iter().copied())
+        })
+    }
+}
+
+/// The error for a std function `shown` in `tools`: its own declaration holds no tool.
+#[must_use]
+pub fn std_function_fault(shown: &str) -> String {
+    format!("tools takes procs, and {shown} is a std function")
+}
+
+/// The error for `shown` in `tools`, a proc value of type `ty` whose chain ends at a composed
+/// proc, which no one declaration gives.
+#[must_use]
+pub fn by_name_fault(shown: &str, ty: &str) -> String {
+    format!("tools takes procs by name, and {shown} is a {ty} value")
+}
+
+/// The error for two tools of one `name` in `tools`.
+#[must_use]
+pub fn two_tools_fault(name: &str) -> String {
+    format!("tools holds two tools named {name}")
+}
+
 /// A tool of an agent declared with `::`: what it is, and the proc it calls, known at load,
 /// a [`Value::Proc`] or the [`Value::Bound`] an `fn.partial` gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +111,27 @@ mod tests {
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let agent = config.agents.iter().find(|a| a.name == name);
         agent.expect("the agent").tools.clone()
+    }
+
+    #[test]
+    fn a_card_is_found_by_the_parameters_bound_in_any_order() {
+        let card = |bound: &[&str], text: &str| super::ProcTool {
+            bound: bound.iter().map(|name| (*name).to_owned()).collect(),
+            tool: Err(text.to_owned()),
+        };
+        let cards = [
+            card(&[], "whole"),
+            card(&["by"], "by"),
+            card(&["by", "n"], "by and n"),
+        ];
+        let find = |bound: &[&str]| {
+            let bound: Vec<String> = bound.iter().map(|name| (*name).to_owned()).collect();
+            super::ProcTool::find(&cards, &bound).map(|card| card.tool.clone())
+        };
+        assert_eq!(find(&[]), Some(Err("whole".into())));
+        assert_eq!(find(&["by"]), Some(Err("by".into())));
+        assert_eq!(find(&["n", "by"]), Some(Err("by and n".into())), "unsorted");
+        assert_eq!(find(&["other"]), None);
     }
 
     #[test]
@@ -239,6 +306,85 @@ greeter :: agent(codex) { tools fn.partial(say, text=GREETING) }
     }
 
     #[test]
+    fn a_list_given_as_a_value_is_the_tools_written_in_place() {
+        // A constant list in a block, a constant's field holding an `fn.partial`, and a
+        // constant list in the call that declares a local agent: each gives the agent the
+        // tools the same procs written in place give, the name, the description, the input
+        // without the parameter bound, and the values bound alike.
+        let src = r#"import "ai:codex"
+import "std:fn"
+
+GREETING :: "hello — こんにちは"
+
+/// Says a line to the log.
+/// @param text What to say.
+/// @param loud Whether to shout it.
+say :: proc(text: str, loud: bool) { }
+
+/// Warns about a line — 警告.
+/// @param text What to warn of.
+/// @param loud Whether to shout it.
+warn :: proc(text: str, loud: bool) { }
+
+Job :: struct { name: str, step: proc(loud: bool) }
+
+KIT :: [ fn.partial(warn, text=GREETING), fn.partial(say, text=GREETING) ]
+NIGHTLY :: Job{ name: "nightly — 夜", step: fn.partial(say, text=GREETING) }
+
+in_place :: agent(codex) { tools fn.partial(warn, text=GREETING), fn.partial(say, text=GREETING) }
+one_in_place :: agent(codex) { tools fn.partial(say, text=GREETING) }
+listed :: agent(codex) { tools KIT }
+stepped :: agent(codex) { tools NIGHTLY.step }
+
+go :: proc() {
+  local :: codex.agent(tools=KIT)
+  _ = local("Go.")
+}
+"#;
+        let written = tools(src, "in_place");
+        let [warner, sayer] = written.as_slice() else {
+            panic!("two tools: {written:?}");
+        };
+        assert_eq!(warner.def.name, "warn");
+        assert_eq!(warner.def.description, "Warns about a line — 警告.");
+        assert_eq!(sayer.def.name, "say");
+        assert_eq!(
+            sayer.def.input_schema(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "loud": {"type": "boolean", "description": "Whether to shout it."},
+                },
+                "required": ["loud"],
+                "additionalProperties": false,
+            }),
+            "the bound parameter is no part of the input"
+        );
+        let Value::Bound(bound) = &sayer.proc else {
+            panic!("a bound proc: {:?}", sayer.proc);
+        };
+        assert_eq!(
+            bound.values.get("text"),
+            Some(&Value::Str("hello — こんにちは".into()))
+        );
+        assert_eq!(
+            tools(src, "listed"),
+            written,
+            "a constant list in a block gives the tools its items give in a list in the block"
+        );
+        assert_eq!(
+            tools(src, "stepped"),
+            tools(src, "one_in_place"),
+            "a constant's field holding an fn.partial is the tool the fn.partial gives alone"
+        );
+        assert_eq!(
+            tools(src, "go::local"),
+            written,
+            "a constant list in the call that declares a local agent"
+        );
+    }
+
+    #[test]
     fn a_name_that_holds_a_partial_is_the_tool_written_in_place() {
         // A constant holding an `fn.partial`, another package's, and a constant holding that
         // constant: each is the tool the `fn.partial` written in place is, the description,
@@ -284,7 +430,7 @@ chained :: agent(codex) { tools KEPT }
         assert_eq!(
             tools("held"),
             in_place,
-            "a constant holding an fn.partial is the tool written in place"
+            "a constant holding an fn.partial is the tool the fn.partial itself gives"
         );
         assert_eq!(
             tools("chained"),

@@ -2003,6 +2003,217 @@ checker("three", tools=[ ])"#,
     );
 }
 
+/// A project's own tools: a described proc, and an `fn.partial` of another that sets the
+/// jobs, held in a struct's field; and the agent a proc sends to.
+const PROJECT_TOOLS: &str = r#"
+Project :: struct { name: str, tools: list[proc(target: str) -> str] }
+
+/// Lints a target — 目標.
+/// @param target What to lint — 目標.
+/// @return What it found.
+lint :: proc(target: str) -> str {
+  "linted #{target}"
+}
+
+/// Builds a target.
+/// @param target What to build.
+/// @param jobs How many jobs to run at once.
+/// @return What it built.
+build :: proc(target: str, jobs: int) -> str {
+  "built #{target} with #{jobs}"
+}
+
+kit :: agent(claude) { model "haiku" }
+
+picked :: proc() -> list[proc(target: str) -> str] {
+  [ fn.partial(build, jobs=3) ]
+}
+
+implement :: proc(project: Project, step: proc(target: str) -> str) {
+  _ = kit("From a field.", tools=project.tools)
+  xs := [ lint ]
+  xs = xs + [ fn.partial(build, jobs=2) ]
+  _ = kit("From a local.", tools=xs)
+  _ = kit("From a parameter.", tools=[ step ])
+  _ = kit("From a call.", tools=picked())
+}
+"#;
+
+#[test]
+fn an_agents_tools_are_any_list_of_procs() {
+    // A project's own tools, read off a field, then a local list grown as the run goes, a
+    // parameter and a call's result: each send hands the agent each proc as the tool its
+    // declaration describes, an `fn.partial`'s bound parameter hidden, and a call of the
+    // partial runs its proc with the value bound.
+    let h = Harness::new(
+        "implement(Project{ name: \"demo — デモ\", tools: [ lint, fn.partial(build, jobs=4) ] }, fn.partial(build, jobs=1))",
+        PROJECT_TOOLS,
+    );
+    let host = Arc::new(FakeToolHost::new([
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","id":"list","method":"tools/list"}"#.to_owned(),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "build", "arguments": {"target": "t — 目"}},
+        })
+        .to_string(),
+    ]));
+    let seen = Arc::clone(&host);
+    let worker = ToolCallingWorker::new(
+        move |served| {
+            seen.answers()
+                .iter()
+                .filter(|line| line.contains(r#""id":1"#))
+                .count()
+                >= served
+        },
+        "done",
+    );
+    assert_eq!(h.run_serving(&worker, &*host), Signal::Proceed);
+    assert_eq!(host.opens(), 4);
+
+    let answers: Vec<serde_json::Value> = host
+        .answers()
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect();
+    let listed: Vec<&serde_json::Value> = answers
+        .iter()
+        .filter(|answer| answer["id"] == "list")
+        .map(|answer| &answer["result"]["tools"])
+        .collect();
+    let lint = serde_json::json!({
+        "name": "lint",
+        "description": "Lints a target — 目標.\n\nReturns: What it found.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "What to lint — 目標."},
+            },
+            "required": ["target"],
+            "additionalProperties": false,
+        },
+    });
+    let build = serde_json::json!({
+        "name": "build",
+        "description": "Builds a target.\n\nReturns: What it built.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "What to build."},
+            },
+            "required": ["target"],
+            "additionalProperties": false,
+        },
+    });
+    assert_eq!(
+        listed,
+        [
+            &serde_json::json!([lint, build]),
+            &serde_json::json!([lint, build]),
+            &serde_json::json!([build]),
+            &serde_json::json!([build]),
+        ],
+        "a field, a local grown as the run goes, a parameter and a call's result"
+    );
+    let called: Vec<&str> = answers
+        .iter()
+        .filter(|answer| answer["id"] == 1)
+        .map(|answer| {
+            answer["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text")
+        })
+        .collect();
+    assert_eq!(
+        called,
+        [
+            r#""built t — 目 with 4""#,
+            r#""built t — 目 with 2""#,
+            r#""built t — 目 with 1""#,
+            r#""built t — 目 with 3""#,
+        ],
+        "each call of the partial runs build with the jobs it bound"
+    );
+}
+
+#[test]
+fn a_tool_the_run_finds_wanting_fails_the_call() {
+    // A proc in a list the load could not look into is looked into as the send is made, and
+    // one that is no tool fails the call with the words the load has for it: a proc with no
+    // description, a proc that takes type parameters, a std function, a composed proc, and
+    // two procs of one name.
+    let send = |prompt: &str, kind: &str| {
+        format!(
+            "\nkit :: agent(claude) {{ model \"haiku\" }}\n\ntry :: proc(tools: list[{kind}]) {{\n  _ = kit(\"{prompt}\", tools=tools)\n}}\n"
+        )
+    };
+    let procs = r#"
+undescribed :: proc() { }
+
+id[T] :: proc(x: T) -> T {
+  x
+}
+
+title :: proc(n: int) -> str {
+  "n=#{n}"
+}
+
+size :: proc(text: str) -> int {
+  len(text)
+}
+
+/// Scales a number.
+/// @param by The factor.
+/// @param n The number.
+/// @return The number, scaled.
+scale :: proc(by: int, n: int) -> int {
+  by * n
+}
+"#;
+    for (call, kind, prompt, message) in [
+        (
+            "try([ undescribed ])",
+            "proc()",
+            "Undescribed.",
+            "tool undescribed has no /// description",
+        ),
+        (
+            "try([ id ])",
+            "proc(x: str) -> str",
+            "Generic.",
+            "a tool's proc takes no type parameters, and id has T",
+        ),
+        (
+            "try([ int.to_str ])",
+            "proc(n: int) -> str",
+            "Std.",
+            "tools takes procs, and int.to_str is a std function",
+        ),
+        (
+            "try([ fn.compose(title, size) ])",
+            "proc(x: int) -> int",
+            "Composed.",
+            "tools takes procs by name, and fn.compose(title, size) is a proc(x: int) -> int value",
+        ),
+        (
+            "try([ fn.partial(scale, by=2), fn.partial(scale, by=3) ])",
+            "proc(n: int) -> int",
+            "Twice.",
+            "tools holds two tools named scale",
+        ),
+    ] {
+        let h = Harness::new(call, &(procs.to_owned() + &send(prompt, kind)));
+        assert_eq!(
+            h.run(),
+            h.fault(&format!("kit(\"{prompt}\""), message),
+            "{call}"
+        );
+    }
+}
+
 #[test]
 fn a_send_whose_tools_cannot_be_served_answers_why() {
     // A process that serves no tools runs no agent that has some: the send is `.err`.

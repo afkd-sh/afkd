@@ -1,0 +1,55 @@
+// case: check
+// spec: 9.8, 9.1
+// `tools` takes any expression of a list of procs, in a call and in an agent's definition: a
+// project's own tools read off a field, a list held in a local, a call's result, a constant
+// in a block, and a constant in the call that declares an agent. Each proc is a tool of its
+// own name and description, wherever the list came from.
+import "ai:claude"
+import "std:fn"
+
+/// How a build ended.
+Build_Run :: struct { target: str, ok: bool }
+
+Project :: struct {
+  tools: list[proc(worktree_dir: str) -> Build_Run],
+}
+
+/// Builds the project in a worktree.
+/// @param worktree_dir The worktree to build in.
+/// @return How the build ended.
+build :: proc(worktree_dir: str) -> Build_Run {
+  Build_Run{ target: worktree_dir, ok: true }
+}
+
+/// Lints the project in a worktree.
+/// @param target What to lint.
+/// @param worktree_dir The worktree to lint in.
+/// @return How the lint ended.
+lint :: proc(target: str, worktree_dir: str) -> Build_Run {
+  Build_Run{ target, ok: true }
+}
+
+KIT :: [ build, fn.partial(lint, target="style — 見た目") ]
+
+picked :: proc() -> list[proc(worktree_dir: str) -> Build_Run] {
+  KIT
+}
+
+reviewer :: agent(claude) { tools KIT }
+
+implement :: proc(chat: claude.Session, p: str, project: Project) {
+  r := chat(p, tools=project.tools)
+  _ = r
+}
+
+others :: proc(chat: claude.Session) {
+  xs := [ build, fn.partial(lint, target="docs") ]
+  _ = chat("From a local.", tools=xs)
+  _ = chat("From a call.", tools=picked())
+  _ = chat("From a constant.", tools=KIT)
+  local := claude.agent(tools=xs)
+  _ = local("A local agent's own.")
+  _ = local("A list from a call.", tools=picked())
+  builder :: claude.agent(tools=KIT)
+  _ = builder("A constant in a declared agent.")
+}
