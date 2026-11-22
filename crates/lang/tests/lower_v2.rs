@@ -16,7 +16,7 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types::Type;
 use afkd_lang::{
-    lower, semantically_eq, CheckOptions, Config, Evaluation, InstalledPlugin, LoadOptions,
+    lower, semantically_eq, CheckOptions, Config, Copies, Evaluation, InstalledPlugin, LoadOptions,
     PluginConfig, PluginShape, PoolSpec, QueuePriority, ReplyShape, ResolveOptions, SettingsEntry,
     SettingsTree, SettingsValue, Shape, StripSpans,
 };
@@ -1108,10 +1108,11 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
 
 #[test]
 fn each_instances_form_lowers_to_its_copies() {
-    // Every count is a pool's ceiling, so a service is its copy 0 alone (§12.5): a count of 1
-    // keeps the plain name, one above it is `.0` with its index and the pool, and no count
-    // is injected. An `on` keeps its patterns for placement, and is `.0` when any of its
-    // counts is above 1, the pool its largest.
+    // An `n` count is a pool's ceiling, so a service is its copy 0 alone (§12.5): a count of
+    // 1 keeps the plain name, one above it is `.0` with its index and the pool, and no count
+    // is injected. An `on` keeps its patterns for placement, and is `.0` when its largest
+    // entry is above one copy, the pool its largest `n`. An `each` is one service per
+    // string, named by its place in the list, with the string and no pool.
     let service = |name: &str, instances: &str| {
         format!(
             "{name} :: service(manual) {{\n{instances}  on_run proc(run: afkd.Run) {{\n    $ echo \"写し — {name}\"\n  }}\n}}\n"
@@ -1124,6 +1125,12 @@ fn each_instances_form_lowers_to_its_copies() {
         service("c", "  instances n(3)\n"),
         service("d", "  instances on({\"*\": n(1)})\n"),
         service("e", "  instances on({\"*\": n(2), \"delta-*\": n(1)})\n"),
+        service("f", "  instances each([\"a\", \"a\", \"b\"])\n"),
+        service("g", "  instances each([\"solo\"])\n"),
+        service(
+            "h",
+            "  instances on({\"alpha-*\": each([\"a\", \"b\"]), \"*\": n(1)})\n",
+        ),
     ]
     .join("\n");
     let config = v2(&src, &[]);
@@ -1140,7 +1147,7 @@ fn each_instances_form_lowers_to_its_copies() {
             let patterns: Vec<_> = svc
                 .on
                 .iter()
-                .map(|entry| (entry.pattern.as_str(), entry.count))
+                .map(|entry| (entry.pattern.as_str(), entry.copies.clone()))
                 .collect();
             (
                 svc.name.as_str(),
@@ -1157,13 +1164,30 @@ fn each_instances_form_lowers_to_its_copies() {
             ("a", None, None, None, vec![]),
             ("b", None, None, None, vec![]),
             ("c.0", Some("0"), None, Some(PoolSpec::PerConfig(3)), vec![]),
-            ("d", None, None, None, vec![("*", 1)]),
+            ("d", None, None, None, vec![("*", Copies::N(1))]),
             (
                 "e.0",
                 Some("0"),
                 None,
                 Some(PoolSpec::PerMachine(2)),
-                vec![("*", 2), ("delta-*", 1)]
+                vec![("*", Copies::N(2)), ("delta-*", Copies::N(1))]
+            ),
+            ("f.0", Some("a"), None, None, vec![]),
+            ("f.1", Some("a"), None, None, vec![]),
+            ("f.2", Some("b"), None, None, vec![]),
+            ("g", Some("solo"), None, None, vec![]),
+            (
+                "h.0",
+                Some("0"),
+                None,
+                None,
+                vec![
+                    (
+                        "alpha-*",
+                        Copies::Each(vec!["a".to_owned(), "b".to_owned()])
+                    ),
+                    ("*", Copies::N(1)),
+                ]
             ),
         ]
     );

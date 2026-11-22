@@ -32,7 +32,7 @@ use crate::consts::{
 };
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
-use crate::model::{Instances, MachinePattern};
+use crate::model::{Copies, Instances, MachinePattern};
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::parser::{self, result_member};
 use crate::reply::ReplyShape;
@@ -1245,28 +1245,55 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `expr`, a service's `instances` value, as the form it is written in, its count folded
-    /// at load (§12.5); nothing is built where the count does not fold, which is reported.
+    /// `expr`, a service's `instances` value, as the form it is written in, its count or
+    /// list folded at load (§12.5); nothing is built where one does not fold, which is
+    /// reported.
     fn instances(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> SettingValue {
         let instances = match schema::instances_form(expr) {
-            Some(InstancesForm::N(count)) => self.pool_count(cx, count).map(Instances::N),
             Some(InstancesForm::On(entries)) => entries
                 .iter()
                 .map(|entry| {
-                    let count = schema::pool_count(&entry.value)?;
+                    let copies = self.copies(cx, &schema::on_entry(&entry.value)?)?;
                     Some(MachinePattern {
                         pattern: entry.key.name.clone(),
-                        count: self.pool_count(cx, count)?,
+                        copies,
                     })
                 })
                 .collect::<Option<Vec<_>>>()
                 .map(Instances::On),
+            Some(form) => self.copies(cx, &form).map(Instances::Copies),
             None => {
                 self.not_known(cx.file, expr.span);
                 None
             }
         };
         instances.map_or_else(|| SettingValue::Value(poisoned()), SettingValue::Instances)
+    }
+
+    /// The copies `form`, `n(N)` or `each(LIST)`, asks for, folded at load; `None` for any
+    /// other form and where it does not fold, which is reported.
+    fn copies(&mut self, cx: &mut Cx<'_>, form: &InstancesForm<'_>) -> Option<Copies> {
+        match *form {
+            InstancesForm::N(count) => self.pool_count(cx, count).map(Copies::N),
+            InstancesForm::Each(list) => {
+                let Value::List(items) = self.fold_value(cx, list)? else {
+                    self.not_known(cx.file, list.span);
+                    return None;
+                };
+                let strings = items
+                    .into_iter()
+                    .map(|item| match item {
+                        Value::Str(text) => Some(text),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>();
+                if strings.is_none() {
+                    self.not_known(cx.file, list.span);
+                }
+                strings.map(Copies::Each)
+            }
+            InstancesForm::On(_) => None,
+        }
     }
 
     /// `count`, the count of a pool, folded at load; `None` where it does not fold, which is

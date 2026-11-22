@@ -1,0 +1,79 @@
+// case: fail
+// spec: 10.6
+// `each(LIST)` runs one fixed copy per string of a `list[str]` known at load, no pool: the
+// copies are named by their place in the list, a string standing twice is two copies, and
+// `run.instance` is the copy's string. It is a form of `instances` itself, bare or as code
+// writes it, and a value of `on({…})`. The list holds 1 to 10 strings.
+import "afkd"; import "svc:manual"
+
+M :: {"a": 1, "b": 2}
+
+accounts :: service(manual) {
+  instances each(["a", "a", "b"])
+  on_run proc(run: afkd.Run) {
+    $ echo "口座 #{run.instance} $AFKD_INSTANCE"
+  }
+}
+
+solo :: service(manual) {
+  instances .each(["solo"])
+  on_run proc(run: afkd.Run) {
+    $ echo "単独 #{run.instance}"
+  }
+}
+
+keyed :: service(manual) {
+  instances on({"*": each(keys(M))})
+  on_run proc(run: afkd.Run) {
+    $ echo "鍵 #{run.instance}"
+  }
+}
+
+mixed :: service(manual) {
+  instances on({"alpha-*": each(["a"]), "*": n(2)}) // warning: a pool of up to 2 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
+  on_run proc(run: afkd.Run) {
+    $ echo "混合 #{run.instance}"
+  }
+}
+
+over_a_map :: service(manual) {
+  instances each(M) // error: expected list[str], found map[str, int]
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+over_ints :: service(manual) {
+  instances each([1, 2]) // error: expected list[str], found list[int]
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+none :: service(manual) {
+  instances each([]) // error: each takes 1 to 10 copies, not 0
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+many :: service(manual) {
+  instances each(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]) // error: each takes 1 to 10 copies, not 11
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+two_lists :: service(manual) {
+  instances each(["a"], ["b"]) // error: each takes one list[str], a string per copy
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+on_a_count :: service(manual) {
+  instances on({"*": each(3)}) // error: expected list[str], found int
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}

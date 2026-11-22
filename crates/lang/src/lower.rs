@@ -16,9 +16,9 @@ use crate::agent::AgentDecl;
 use crate::ast::KindForm;
 use crate::ir::{self, Kind};
 use crate::model::{
-    instance_name, Agent, BindSetting, Config, EnvBinding, Instances, PluginConfig, PoolSpec,
-    Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Trigger, TriggerHook,
-    Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_QUEUE_WEIGHT,
+    each_copies, instance_name, Agent, BindSetting, Config, Copies, EnvBinding, Instances,
+    PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service,
+    Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_QUEUE_WEIGHT,
 };
 use crate::package::MAIN;
 use crate::schema;
@@ -226,42 +226,76 @@ pub fn agent_for_call(
 /// Materializes each lowered service into its `instances` copies, after all validation ran
 /// over the single authored block.
 ///
-/// Every count is an elastic pool's ceiling, so a service is its copy 0 alone, the app's
+/// An `n(N)` count is an elastic pool's ceiling, so a service is its copy 0 alone, the app's
 /// pool controller minting the rest. A count of 1, `n(1)` or an `on` whose counts are all 1,
 /// keeps the bare name and no pool. Above 1 the service is named by [`instance_name`] with
 /// `AFKD_INSTANCE` 0 on its baseline, and carries [`Service::pool`]: `n(N)` as
-/// [`PoolSpec::PerConfig`], `on` as [`PoolSpec::PerMachine`] of its largest count, which
+/// [`PoolSpec::PerConfig`], `on` as [`PoolSpec::PerMachine`] of its largest `n` count, which
 /// placement narrows to the count of the pattern the machine's name matches. No count is
 /// injected: a `hash % COUNT` shard cannot be sound over a pool whose size changes. The
-/// name is fixed here, by the largest count, rather than by the machine the service lands
-/// on. Every copy keeps the authored `line`, so all copies go stale on reload together.
+/// name is fixed here, by the largest entry (an N, or a list's length), rather than by the
+/// machine the service lands on. Every copy keeps the authored `line`, so all copies go
+/// stale on reload together.
+///
+/// An `each(LIST)` is one service per string, by [`each_copies`], no pool: a fixed copy
+/// each, which a joined machine places as it does a single service. Under `on`, the service
+/// stays one recipe, named `.0` above one copy and with `AFKD_INSTANCE` "0" on its baseline
+/// whenever it is `.0` or any entry is `each`, and placement expands the entry a machine
+/// matches into its copies.
 fn expand_instances(
     services: Vec<Service>,
     instances: &HashMap<String, Instances>,
 ) -> Vec<Service> {
     let mut out = Vec::with_capacity(services.len());
     for mut svc in services {
-        let sizing = instances.get(&svc.name).cloned().unwrap_or(Instances::N(1));
-        let pool = match sizing {
-            Instances::N(count) => (count > 1).then_some(PoolSpec::PerConfig(count)),
+        let sizing = instances
+            .get(&svc.name)
+            .cloned()
+            .unwrap_or(Instances::Copies(Copies::N(1)));
+        // Whether the service is named `.0`, whether it carries `AFKD_INSTANCE`, and its pool.
+        let (named, bound, pool) = match sizing {
+            Instances::Copies(Copies::Each(strings)) => {
+                out.extend(each_copies(&svc, &strings));
+                continue;
+            }
+            Instances::Copies(Copies::N(count)) => (
+                count > 1,
+                count > 1,
+                (count > 1).then_some(PoolSpec::PerConfig(count)),
+            ),
             Instances::On(patterns) => {
-                let largest = patterns.iter().map(|entry| entry.count).max().unwrap_or(1);
+                let largest = patterns.iter().map(|entry| entry.copies.count()).max();
+                let largest_pool = patterns
+                    .iter()
+                    .filter_map(|entry| match entry.copies {
+                        Copies::N(count) if count > 1 => Some(count),
+                        _ => None,
+                    })
+                    .max();
+                let any_each = patterns
+                    .iter()
+                    .any(|entry| matches!(entry.copies, Copies::Each(_)));
                 svc.on = patterns;
-                (largest > 1).then_some(PoolSpec::PerMachine(largest))
+                let named = largest > Some(1);
+                (
+                    named,
+                    named || any_each,
+                    largest_pool.map(PoolSpec::PerMachine),
+                )
             }
         };
-        // No suffix and no injected var.
-        let Some(pool) = pool else {
-            out.push(svc);
-            continue;
-        };
-        svc.env.push(EnvBinding {
-            name: ENV_INSTANCE.to_owned(),
-            value: "0".to_owned(),
-            line: svc.line,
-        });
-        svc.name = instance_name(&svc.name, 0);
-        svc.pool = Some(pool);
+        // No suffix and no injected var for a single plain copy.
+        if bound {
+            svc.env.push(EnvBinding {
+                name: ENV_INSTANCE.to_owned(),
+                value: "0".to_owned(),
+                line: svc.line,
+            });
+        }
+        if named {
+            svc.name = instance_name(&svc.name, 0);
+        }
+        svc.pool = pool;
         out.push(svc);
     }
     out
@@ -828,7 +862,7 @@ impl Lowering {
             pool: None,
             on: Vec::new(),
         };
-        let mut sizing = Instances::N(1);
+        let mut sizing = Instances::Copies(Copies::N(1));
         let mut trigger = Vec::new();
         for setting in &service.settings.entries {
             let at = At {

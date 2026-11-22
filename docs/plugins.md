@@ -1190,7 +1190,7 @@ answers it.
   `key` of its own, so act on the handles in `args` — a hook may pass another item than the
   one its run claimed.
 - **A run is the four facts that name it**, as
-  `{"machine":…,"service":…,"instance":…,"id":…}`, `instance` an integer; its `scratch_dir`,
+  `{"machine":…,"service":…,"instance":…,"id":…}`, `instance` a string; its `scratch_dir`,
   a path on afkd's machine, is not sent. `nil` is `null`, and a named-only one left out is not
   in `args` ([The run a call is made in](#the-run-a-call-is-made-in)).
 - **Your reply is the call's result**: `.ok(nil)` when `ok`, else `.err` of an error whose
@@ -2011,11 +2011,12 @@ name = "record"
 ```
 
 The run crosses as the four facts that name it: the `machine` it ran on, its `service`, the
-`instance` of that service, an integer, and its `id`:
+`instance` of that service, a string (the copy's index under `n(N)`, `"0"` for a service that is
+not copied), and its `id`:
 
 <!-- example: run-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"record","args":{"event":"deployed build 412 — デプロイ","run":{"machine":"build-01","service":"deploy","instance":0,"id":"260916-220000"}},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/audit"}
+→ {"call":"call","proto":2,"action":"record","args":{"event":"deployed build 412 — デプロイ","run":{"machine":"build-01","service":"deploy","instance":"0","id":"260916-220000"}},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/audit"}
 ← {"ok":true}
 ```
 

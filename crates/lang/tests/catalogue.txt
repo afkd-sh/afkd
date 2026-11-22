@@ -2779,11 +2779,11 @@ daemon.afk:3:13: error: n takes one int, the count of copies
   instances n(3, 4)
             ^^^^^^^
 == settings/instances_on_not_a_map ==
-daemon.afk:3:13: error: on takes a map from a machine pattern to n(N)
+daemon.afk:3:13: error: on takes a map from a machine pattern to n(N) or each(LIST)
   instances on(2)
             ^^^^^
 == settings/instances_on_entry_is_not_a_pool ==
-daemon.afk:3:28: error: on takes a map from a machine pattern to n(N)
+daemon.afk:3:28: error: on takes a map from a machine pattern to n(N) or each(LIST)
   instances on({"alpha-*": 2})
                            ^
 == settings/instances_on_without_a_pattern ==
@@ -2795,14 +2795,36 @@ daemon.afk:3:17: error: a machine pattern is not empty
   instances on({"": n(1)})
                 ^^
 == settings/instances_unknown_form ==
-daemon.afk:3:13: error: instances takes n(N) or on({"<pattern>": n(N), ...})
+daemon.afk:3:13: error: instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})
   instances per_host(2)
             ^^^^^^^^^^^
 == settings/instances_lone_count ==
-daemon.afk:3:13: error: instances takes n(N) or on({"<pattern>": n(N), ...})
+daemon.afk:3:13: error: instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})
   instances 3
             ^
   hint: write n(N) for a pool of up to N copies
+== settings/instances_each_a_map ==
+daemon.afk:3:18: error: expected list[str], found map[str, int]
+  instances each({"a": 1})
+                 ^^^^^^^^
+  note: setting "instances" takes a list[str]
+== settings/instances_each_ints ==
+daemon.afk:3:18: error: expected list[str], found list[int]
+  instances each([1, 2])
+                 ^^^^^^
+  note: setting "instances" takes a list[str]
+== settings/instances_each_empty ==
+daemon.afk:3:18: error: each takes 1 to 10 copies, not 0
+  instances each([])
+                 ^^
+== settings/instances_each_past_the_range ==
+daemon.afk:3:18: error: each takes 1 to 10 copies, not 11
+  instances each(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"])
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+== settings/instances_each_arguments ==
+daemon.afk:3:13: error: each takes one list[str], a string per copy
+  instances each(["a"], ["b"])
+            ^^^^^^^^^^^^^^^^^^
 == settings/env_name ==
 daemon.afk:4:5: error: "GH-TOKEN" is not an environment variable name
     "GH-TOKEN": "ghp_日本",

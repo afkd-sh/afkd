@@ -1434,7 +1434,7 @@ fn the_documented_run_reaches_the_plugin_as_the_run_it_is_made_in() {
         .to_owned();
     assert_eq!(run_sent["machine"], hostname.as_str(), "{run_sent}");
     assert_eq!(run_sent["service"], "deploy", "{run_sent}");
-    assert_eq!(run_sent["instance"], serde_json::json!(0), "{run_sent}");
+    assert_eq!(run_sent["instance"], "0", "{run_sent}");
     assert!(
         run_sent.get("scratch_dir").is_none(),
         "the run's scratch_dir crossed: {run_sent}"

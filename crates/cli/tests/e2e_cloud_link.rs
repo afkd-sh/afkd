@@ -3017,6 +3017,131 @@ fn machines_named_by_pattern_run_n_and_on_pools() {
     }
 }
 
+/// A configuration of two services of `each`: `team`, `each(["a", "b"])`, and `scout`, which
+/// runs one copy of its list on the machines named `alpha-…` and none elsewhere. Each run writes
+/// its copy's name to `started` and the copy's name, `run.instance` and `$AFKD_INSTANCE` to
+/// `read`, then waits for the file `gate-<copy>`, so every copy stays busy.
+const CLOUD_EACH: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 一覧の項目ごとの写し
+team :: service(interval) {
+  every     200ms
+  instances each(["a", "b"])
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c 'copy=$(basename $0); echo $copy >> started; echo $copy $1 $AFKD_INSTANCE >> read; while [ ! -f gate-$copy ]; do sleep 0.1; done' #{run.service} #{run.instance}
+  }
+}
+
+scout :: service(interval) {
+  every     200ms
+  instances on({ "alpha-*": each(["a"]) })
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c 'copy=$(basename $0); echo $copy >> started; echo $copy $1 $AFKD_INSTANCE >> read; while [ ! -f gate-$copy ]; do sleep 0.1; done' #{run.service} #{run.instance}
+  }
+}
+"#;
+
+#[test]
+fn each_copies_run_on_one_machine_each_and_an_on_each_only_where_it_matches() {
+    // alpha-0001 and beta-0002 are live in `develop`, each with a server of its own that sends it
+    // its own id, which is also its name in the organization.
+    let live = ["alpha-0001", "beta-0002"];
+    let machines: Vec<(&str, CloudLink, tempfile::TempDir)> = live
+        .iter()
+        .map(|&id| {
+            let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+            let home = joined_home_as(server.base_url(), id);
+            server.set(&placed_frame(
+                home.path(),
+                &[("develop", (id, &live, &[]), &[("daemon.afk", CLOUD_EACH)])],
+            ));
+            (id, server, home)
+        })
+        .collect();
+    let daemons: Vec<Daemon> = machines
+        .iter()
+        .map(|(_, _, home)| start_daemon(home.path()))
+        .collect();
+
+    // Each copy of `team` runs on the machine that wins it, and `scout`, on alpha alone.
+    let team = ["team.0", "team.1"];
+    let runs = |machine: &str| -> Vec<&'static str> {
+        let mut names = won(&team, machine, &live);
+        if machine == "alpha-0001" {
+            names.push("scout");
+        }
+        names.sort_unstable();
+        names
+    };
+    // What a copy writes to `read`: its name, its string as `run.instance` and as
+    // `$AFKD_INSTANCE`.
+    let read = |copies: &[&str]| -> Vec<String> {
+        copies
+            .iter()
+            .map(|copy| match *copy {
+                "team.0" => "team.0 a a",
+                "team.1" => "team.1 b b",
+                _ => "scout a a",
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let sorted_read = |home: &Path| {
+        let mut read = lines(home, "read");
+        read.sort();
+        read
+    };
+    for (id, server, home) in &machines {
+        let (home, copies) = (home.path(), runs(id));
+        eventually_logged(home, "the machine runs its copies", || {
+            started_since(home, 0) == copies
+                && sorted_read(home) == read(&copies)
+                && sorted_status(home) == in_develop(&copies)
+        });
+        eventually_sent(home, server, "the machine lists its copies", || {
+            let mut listed = lined(server).remove("develop").unwrap_or_default();
+            listed.sort();
+            listed == copies
+        });
+    }
+
+    // Nothing else starts: no copy on the machine that does not win it, no `scout` on beta, and no
+    // copy twice.
+    std::thread::sleep(QUIET);
+    for (id, server, home) in &machines {
+        let (home, copies) = (home.path(), runs(id));
+        assert_eq!(started_since(home, 0), copies, "{}", log(home));
+        assert_eq!(lines(home, "started").len(), copies.len(), "{}", log(home));
+        assert_eq!(sorted_read(home), read(&copies), "{}", log(home));
+        assert_eq!(sorted_status(home), in_develop(&copies), "{}", log(home));
+        let mut listed = lined(server).remove("develop").unwrap_or_default();
+        listed.sort();
+        assert_eq!(listed, copies);
+
+        // An `each` copy is no pool: its line carries no `pool` key.
+        let frame = server.lines().pop().expect("a lines frame");
+        for copy in &copies {
+            assert_eq!(line_of(&frame, copy).get("pool"), None, "{copy}: {frame}");
+        }
+    }
+    assert!(
+        !started_since(machines[1].2.path(), 0).contains(&"scout".to_owned()),
+        "beta started scout: {}",
+        log(machines[1].2.path())
+    );
+
+    for (id, _, home) in &machines {
+        open_gates(home.path(), &runs(id));
+    }
+    for daemon in daemons {
+        drain(daemon);
+    }
+}
+
 // --- a joined machine installs the plugins its configuration imports ---
 
 /// A conf pack's `jobs.afk`: its `packer` writes `@TICKS@`.

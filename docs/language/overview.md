@@ -2038,7 +2038,7 @@ Full rules: [lifecycle](reference.md#104-lifecycle), [slots](reference.md#103-sl
 
 ### The run parameter
 
-`on_run` and the hooks run after it receive the run first, as an `afkd.Run`: `run.id`, the run's directory name, and `run.scratch_dir`, a directory of its own; `run.machine`, the machine's name in its organization or its hostname; and `run.service` and `run.instance`, the service as `afkd trace` takes it and the copy's index. There is no ambient run, so a proc that needs run data takes it as an argument. `on_start`, `on_stop` and `on_claim`, which runs before the run exists, belong to no run, so they cannot call such a proc. Commands still find the scratch directory in `$AFKD_SCRATCH_DIR`.
+`on_run` and the hooks run after it receive the run first, as an `afkd.Run`: `run.id`, the run's directory name, and `run.scratch_dir`, a directory of its own; `run.machine`, the machine's name in its organization or its hostname; and `run.service` and `run.instance`, the service as `afkd trace` takes it and the copy's string, a `str`: its string under `each(LIST)`, its index under `n(N)`, `"0"` for a service that is not copied. There is no ambient run, so a proc that needs run data takes it as an argument. `on_start`, `on_stop` and `on_claim`, which runs before the run exists, belong to no run, so they cannot call such a proc. Commands still find the scratch directory in `$AFKD_SCRATCH_DIR`.
 
 ```afk
 import "afkd"

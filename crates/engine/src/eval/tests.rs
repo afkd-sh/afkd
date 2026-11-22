@@ -4747,23 +4747,38 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 
 #[test]
 fn machine_service_and_instance_reach_a_slot_and_a_proc_passed_run() {
-    // reference §17.2: a run names its machine, and its service and copy as `afkd trace` takes
-    // them.
+    // reference §17.2: a run names its machine, its service as `afkd trace` takes it, and its
+    // copy's `AFKD_INSTANCE`, "0" for a service that carries none.
     let src = service(
         "$ echo #{run.machine} #{run.service} #{run.instance}\nnote(run)",
-        "note :: proc(r: afkd.Run) {\n  copy: int = r.instance\n  \
+        "note :: proc(r: afkd.Run) {\n  copy: str = r.instance\n  \
          $ note #{r.service} copy #{copy} on #{r.machine}\n}\n",
     );
     let joined = Arc::new(RecordingReporter::new().joined_as("orbit ✓ 日本"));
-    for (configuration, service, segment, instance) in [
-        // A copy's name, as its run dir's segment: folded, and its index read off it.
-        (None, "Lunchbox.Develop.1", "lunchbox.develop.1", 1),
+    for (configuration, service, segment, env, instance) in [
+        // A pool's copy: its index, from its own `AFKD_INSTANCE`, under a name folded for the
+        // run dir's segment.
+        (
+            None,
+            "Lunchbox.Develop.1",
+            "lunchbox.develop.1",
+            Some("1"),
+            "1",
+        ),
+        // An `each` copy reads its string.
+        (None, "accounts.2", "accounts.2", Some("b"), "b"),
         // A joined configuration's copy, which `afkd trace` resolves before its last slash.
-        (Some("develop"), "develop/builder.0", "develop/builder.0", 0),
-        // A service that is not copied is copy 0.
-        (None, "afkd.review", "afkd.review", 0),
+        (
+            Some("develop"),
+            "develop/builder.0",
+            "develop/builder.0",
+            Some("0"),
+            "0",
+        ),
+        // A service that carries no `AFKD_INSTANCE` is not copied, and is copy 0.
+        (None, "afkd.review", "afkd.review", None, "0"),
         // A tail no mint makes is part of the name, not an index.
-        (None, "worker.10", "worker.10", 0),
+        (None, "worker.10", "worker.10", None, "0"),
     ] {
         let h = Harness::files(&[("daemon.afk", &src)]);
         let (h, site) = match configuration {
@@ -4777,14 +4792,18 @@ fn machine_service_and_instance_reach_a_slot_and_a_proc_passed_run() {
             (h.reporter.handle(service), "afkd-test-host"),
             (joined.handle(service), "orbit ✓ 日本"),
         ] {
-            let ctx = h.ctx().with_service(service).with_report(report);
+            let mut ctx = h.ctx().with_service(service).with_report(report);
+            if let Some(env) = env {
+                ctx.extra_env
+                    .insert(afkd_lang::ENV_INSTANCE.to_owned(), env.to_owned());
+            }
             assert_eq!(
                 h.run_body(&h.commands, &body, &ctx),
                 Signal::Proceed,
                 "{service}"
             );
             let (machine, segment) = (shell_quote(machine), shell_quote(segment));
-            let instance = shell_quote(&instance.to_string());
+            let instance = shell_quote(instance);
             expected.push(format!("echo {machine} {segment} {instance}"));
             expected.push(format!("note {segment} copy {instance} on {machine}"));
         }

@@ -829,7 +829,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `autostart`    | `bool`                                   | `true`                   |
 | `keep_runs`    | `always` or `on_fail`                    | `on_fail`                |
 | `stop_on_fail` | `bool`                                   | `false`                  |
-| `instances`    | `n(N)` or `on({…})`, N 1 to 10           | `n(1)`                   |
+| `instances`    | `n(N)`, `each(LIST)` or `on({…})`        | `n(1)`                   |
 | `description`  | `str`, 1 to 200 characters               | none                     |
 
 No trigger kind may declare one of these keys; every other key in the block is the
@@ -874,24 +874,30 @@ in flight from `$TMPDIR/afkd/runs/` as well as the kept runs; a remote `afkd run
 | after a success | kept                        | deleted                                  |
 | after a fault   | kept                        | **moved** to `runs/<identity>/<run id>/` |
 
-**`instances`.** It takes one of two forms, bare or with a dot, and every count in it is the
-ceiling of an elastic pool: `n(N)` is a pool of up to N copies in the whole configuration;
-`on({"<pattern>": n(N), …})` is a pool of up to N copies on each machine a pattern matches,
-and none on a machine no pattern matches. A pattern is a machine's name in which `*` stands
-for any run of characters, and the one with the most characters other than `*` wins, the
-first written on a tie. N is an `int` from 1 to 10 known at load, and a service with no
-`instances` is `n(1)`; any other value, a bare `instances 3` too, is a load error. A service
-whose N is 1 keeps its plain name; otherwise the copies are `develop.0` upwards, on disk
-`<pkg>.develop.0` and so on, each with `AFKD_INSTANCE` (its index) in its environment, and
-none with a count. On a machine of its own `n(N)` runs a pool of up to N copies, and an `on`
+**`instances`.** It takes one of three forms, bare or with a dot: `n(N)` is an elastic pool
+of up to N copies in the whole configuration; `each(LIST)` is one fixed copy per string of
+`LIST`, a `list[str]` known at load, where a string may stand twice and each time is a copy of
+its own, and `run.instance` is that string (`instances` gives the strings no meaning of its
+own: the config reads them, such as `ACCOUNTS[run.instance]` to pick the account a copy runs
+on); `on({"<pattern>": n(N) or each(LIST), …})` gives each machine a pattern matches a pool of
+up to N copies, or every copy of the list, and none on a machine no pattern matches. A
+pattern is a machine's name in which `*` stands for any run of characters, and the one with
+the most characters other than `*` wins, the first written on a tie. N is an `int` from 1 to
+10 known at load, and so is the length of a list; a service with no `instances` is `n(1)`; any
+other value, a bare `instances 3` too, is a load error. A service whose N is 1, or whose list
+holds one string, keeps its plain name; otherwise the copies are `develop.0` upwards, on disk
+`<pkg>.develop.0` and so on, each with `AFKD_INSTANCE` in its environment, its index under
+`n(N)` and its string under `each(LIST)`, and none with a count. On a machine of its own
+`n(N)` runs a pool of up to N copies, `each(LIST)` every copy of its list, and an `on`
 service runs none, which `afkd doctor` reports. On a machine joined to a configuration with
-others, `n(1)` is placed on the live machine whose id gives the highest first 8 bytes, read
-big-endian, of the SHA-256 of the service's name, a NUL byte and the id, and starts there
-only once no other machine runs it, so it runs on one machine only and a machine coming or
-going moves only the services it wins or held; a machine stays live for 10 minutes after its
-link closes. `n(N)` above 1 places its `develop.0` so, and every other copy starts and stops
-where the server asks, on whichever machine it asks, below N. An `on` service runs the
-machine's own pool where a pattern matches the machine's name.
+others, `n(1)`, and each copy of an `each(LIST)`, is placed on the live machine whose id gives
+the highest first 8 bytes, read big-endian, of the SHA-256 of the service's name, a NUL byte
+and the id, and starts there only once no other machine runs it, so it runs on one machine
+only and a machine coming or going moves only the services it wins or held; a machine stays
+live for 10 minutes after its link closes. `n(N)` above 1 places its `develop.0` so, and every
+other copy starts and stops where the server asks, on whichever machine it asks, below N. An
+`on` service runs the machine's own pool, or every copy of the list, where a pattern matches
+the machine's name.
 
 A pool starts with `develop.0`, which always exists, the next copy starts at the lowest free
 index the moment no copy is idle, and a copy idle for **10 minutes** while another is idle is
@@ -963,8 +969,9 @@ another type, is a load error whose hint writes the head. The run comes first, a
 `afkd.Run` (`on_claim` gets none): `run.id` is the run directory's name, what `afkd runs`
 lists, and `run.scratch_dir` its scratch directory. `run.machine` is the machine's name in
 the organization it joined on app.afkd.sh, or its hostname; `run.service` is the service as
-`afkd trace` takes it before the slash; and `run.instance` is the copy's index, an `int`, 0
-for a service that is not copied.
+`afkd trace` takes it before the slash; and `run.instance` is the copy's string, a `str`: its
+string under `each(LIST)`, its index under `n(N)`, `"0"` for a service that is not copied,
+as `$AFKD_INSTANCE` holds it.
 **There is no ambient run**: code reads run data from this parameter, and procs take it as
 an argument. Commands also find the scratch directory in `$AFKD_SCRATCH_DIR` — an
 environment variable the shell or the agent expands, never afkd — so write `run.scratch_dir`

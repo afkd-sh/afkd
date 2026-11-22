@@ -1729,9 +1729,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The ceiling of the pool `expr`, an `instances` value, asks for: the N of `n(N)` above
-    /// 1, or the largest count above 1 of an `on`. `None` for a value that is no pool, such
-    /// as `n(1)`, and for a count not known at load or out of range, which is an error of
-    /// its own (§12.5).
+    /// 1, or the largest `n` count above 1 of an `on`. `None` for a value that is no pool,
+    /// such as `n(1)` and an `each(LIST)`, which is a fixed copy per string, and for a count
+    /// not known at load or out of range, which is an error of its own (§12.5).
     fn pool_ceiling(&self, sc: &Scope<'a>, expr: &Expr) -> Option<usize> {
         let above_one = |count: &Expr| match self.load_value(sc, count)? {
             Value::Int(n) => usize::try_from(n)
@@ -1741,9 +1741,13 @@ impl<'a> Checker<'a> {
         };
         match schema::instances_form(expr)? {
             schema::InstancesForm::N(count) => above_one(count),
+            schema::InstancesForm::Each(_) => None,
             schema::InstancesForm::On(entries) => entries
                 .iter()
-                .filter_map(|entry| above_one(schema::pool_count(&entry.value)?))
+                .filter_map(|entry| match schema::on_entry(&entry.value)? {
+                    schema::InstancesForm::N(count) => above_one(count),
+                    _ => None,
+                })
                 .max(),
         }
     }

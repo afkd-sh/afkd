@@ -12,6 +12,7 @@ use crate::collection;
 use crate::diag::SourceFile;
 use crate::lexer::{self, lex, Segment, TokenKind};
 use crate::resolve::is_reserved_word;
+use crate::schema::INSTANCES_FORMS;
 use crate::stdlib;
 
 /// One code token of a fence, as the two scanners below read it: an identifier or a
@@ -236,9 +237,9 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
         if !token.is_ident() || text(index.wrapping_sub(1)) == "." {
             continue;
         }
-        // An `n` or `on` called on an `instances` line is a form, `n(3)` or
-        // `on({"*": n(1)})`, not an agent call.
-        let in_instances = matches!(token.text, "n" | "on")
+        // An `n`, `each` or `on` called on an `instances` line is a form, `n(3)`,
+        // `each(["a"])` or `on({"*": n(1)})`, not an agent call.
+        let in_instances = INSTANCES_FORMS.contains(&token.text)
             && text(index + 1) == "("
             && tokens[..index]
                 .iter()

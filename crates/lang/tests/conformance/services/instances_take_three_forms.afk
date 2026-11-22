@@ -1,8 +1,10 @@
 // case: fail
 // spec: 10.6
-// `instances` takes two forms, each bare or as code writes it, and every count is the ceiling
-// of an elastic pool: `n(N)` is a pool of up to N copies in the whole configuration, and
-// `on({"<pattern>": n(N), …})` is a pool of up to N copies on each machine a pattern matches.
+// `instances` takes three forms, each bare or as code writes it, and every `n` count is the
+// ceiling of an elastic pool: `n(N)` is a pool of up to N copies in the whole configuration,
+// `each(LIST)` is one fixed copy per string (`instances_each_runs_a_copy_per_string.afk`), and
+// `on({"<pattern>": n(N) or each(LIST), …})` gives each machine a pattern matches a pool of up
+// to N copies, or every copy of the list.
 // A count is an int of 1 to 10 known at load; any other value is an error.
 import "afkd"; import "svc:manual"
 
@@ -86,14 +88,14 @@ on_many :: service(manual) {
 }
 
 bare_count :: service(manual) {
-  instances on({"*": 2}) // error: on takes a map from a machine pattern to n(N)
+  instances on({"*": 2}) // error: on takes a map from a machine pattern to n(N) or each(LIST)
   on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 not_a_map :: service(manual) {
-  instances on(2) // error: on takes a map from a machine pattern to n(N)
+  instances on(2) // error: on takes a map from a machine pattern to n(N) or each(LIST)
   on_run proc(run: afkd.Run) {
     $ make
   }
@@ -121,21 +123,21 @@ two_counts :: service(manual) {
 }
 
 counted :: service(manual) {
-  instances 3 // error: instances takes n(N) or on({"<pattern>": n(N), ...}) // hint: write n(N) for a pool of up to N copies
+  instances 3 // error: instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...}) // hint: write n(N) for a pool of up to N copies
   on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 retired :: service(manual) {
-  instances per_config(3) // error: instances takes n(N) or on({"<pattern>": n(N), ...})
+  instances per_config(3) // error: instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})
   on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 retired_word :: service(manual) {
-  instances auto_per_machine // error: instances takes n(N) or on({"<pattern>": n(N), ...})
+  instances auto_per_machine // error: instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})
   on_run proc(run: afkd.Run) {
     $ make
   }

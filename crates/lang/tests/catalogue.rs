@@ -3021,13 +3021,13 @@ fn cases() -> Vec<Case> {
         .bare("the message names the argument to pass"),
         main_case(
             "settings/instances_on_not_a_map",
-            "on takes a map from a machine pattern to n(N)",
+            "on takes a map from a machine pattern to n(N) or each(LIST)",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances on(2)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message writes the shape to pass"),
         main_case(
             "settings/instances_on_entry_is_not_a_pool",
-            "on takes a map from a machine pattern to n(N)",
+            "on takes a map from a machine pattern to n(N) or each(LIST)",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances on({\"alpha-*\": 2})\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message writes the shape to pass"),
@@ -3045,15 +3045,45 @@ fn cases() -> Vec<Case> {
         .bare("the message says what a pattern is not"),
         main_case(
             "settings/instances_unknown_form",
-            "instances takes n(N) or on({\"<pattern>\": n(N), ...})",
+            "instances takes n(N), each(LIST) or on({\"<pattern>\": n(N), ...})",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances per_host(2)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
-        .bare("the message writes the two forms to choose from"),
+        .bare("the message writes the three forms to choose from"),
         main_case(
             "settings/instances_lone_count",
-            "instances takes n(N) or on({\"<pattern>\": n(N), ...})",
+            "instances takes n(N), each(LIST) or on({\"<pattern>\": n(N), ...})",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances 3\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
+        main_case(
+            "settings/instances_each_a_map",
+            "expected list[str], found map[str, int]",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances each({\"a\": 1})\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the note names the type the setting takes"),
+        main_case(
+            "settings/instances_each_ints",
+            "expected list[str], found list[int]",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances each([1, 2])\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the note names the type the setting takes"),
+        main_case(
+            "settings/instances_each_empty",
+            "each takes 1 to 10 copies, not 0",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances each([])\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message names the range"),
+        main_case(
+            "settings/instances_each_past_the_range",
+            "each takes 1 to 10 copies, not 11",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances each([\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\", \"j\", \"k\"])\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message names the range"),
+        main_case(
+            "settings/instances_each_arguments",
+            "each takes one list[str], a string per copy",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances each([\"a\"], [\"b\"])\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message names the argument to pass"),
         main_case(
             "settings/env_name",
             "is not an environment variable name",
@@ -3810,7 +3840,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 478;
+const SITES: usize = 480;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -33,8 +33,8 @@ pub(super) fn slot_args(ctx: &RunContext, passed_run: bool, host: &dyn Host) -> 
 /// An `afkd.Run`: its scratch dir, and its id, the dir's name — the same leaf
 /// `@{run:name}` renders and `afkd runs` lists; the machine it runs on, by its name in the
 /// organization it joined or else its hostname; and its service as its run dir's segment, the
-/// part `afkd trace` takes before the slash, with the copy's index, 0 for a service that is
-/// not copied.
+/// part `afkd trace` takes before the slash, with the copy's `AFKD_INSTANCE`, the copy's
+/// string under `each` and its index under `n(N)`, "0" for a service that is not copied.
 fn run(ctx: &RunContext, host: &dyn Host) -> Val {
     let scratch_dir = &ctx.scratch_dir;
     let id = scratch_dir
@@ -42,7 +42,11 @@ fn run(ctx: &RunContext, host: &dyn Host) -> Val {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let service = ctx.service.as_deref().unwrap_or_default();
-    let instance = afkd_lang::instance_split(service).map_or(0, |(_, index)| index);
+    let instance = ctx
+        .extra_env
+        .get(afkd_lang::ENV_INSTANCE)
+        .cloned()
+        .unwrap_or_else(|| "0".to_owned());
     record([
         ("id", Val::Str(id)),
         (
@@ -54,7 +58,7 @@ fn run(ctx: &RunContext, host: &dyn Host) -> Val {
             Val::Str(ctx.report.machine().unwrap_or_else(|| host.hostname())),
         ),
         ("service", Val::Str(afkd_lang::name_segment(service))),
-        ("instance", Val::Int(instance as i64)),
+        ("instance", Val::Str(instance)),
     ])
 }
 

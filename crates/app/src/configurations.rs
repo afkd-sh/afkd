@@ -8,8 +8,11 @@
 //! runs it. The base `.0` of an `n(N)` pool is placed so too, and its other copies run only where
 //! the server asked for them, on any machine of the configuration, below N. A service of
 //! `instances on({…})` runs on each machine whose name in its organization a pattern matches,
-//! growing a pool of its own there up to the count of the pattern that wins, and on no machine
-//! none matches. A machine coming or going so moves only the copies it wins or held.
+//! growing a pool of its own there up to the count of the pattern that wins when that is
+//! `n(N)`, or running every copy of its list when it is `each(LIST)`, and on no machine none
+//! matches. A service of `instances each(LIST)` is placed copy by copy: each copy is a service
+//! of its own, placed as a single copy is. A machine coming or going so moves only the copies
+//! it wins or held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -17,7 +20,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use afkd_lang::{
-    fold_name, instance_base, instance_split, machine_count, unqualified, Config, PoolSpec, Service,
+    each_copies, fold_name, instance_base, instance_split, machine_copies, unqualified, Config,
+    Copies, PoolSpec, Service,
 };
 use afkd_wire::cloud::Configuration;
 use afkd_wire::paths::RUNS_LEAF;
@@ -149,11 +153,12 @@ pub(crate) fn own(mut config: Config) -> Config {
 /// The config this machine, named `machine` in its organization, runs of `whole`, a
 /// configuration's config as [`prepare`] returns it: keeps of its services the ones that
 /// [`runs_here`] says this machine runs now, among the configuration's live machines and beside
-/// the copies the others run, drops each `on` service no pattern matches `machine` for and sets
-/// the pool of the ones it keeps, and adds the copies of each `n(N)` pool the server `asked` this
-/// machine for, by their declared names, whether or not it holds the pool's `.0`. Names are
-/// matched as the configuration declares them, the service's own name under its configuration's
-/// apart.
+/// the copies the others run, drops each `on` service no pattern matches `machine` for, sets the
+/// pool of the ones whose winning entry is `n(N)`, replaces the ones whose winning entry is
+/// `each(LIST)` with every copy of its list, and adds the copies of each `n(N)` pool the server
+/// `asked` this machine for, by their declared names, whether or not it holds the pool's `.0`.
+/// Names are matched as the configuration declares them, the service's own name under its
+/// configuration's apart.
 pub(crate) fn place(
     whole: &Config,
     configuration: &Configuration,
@@ -170,12 +175,18 @@ pub(crate) fn place(
         .services
         .into_iter()
         .filter(|service| runs_here(configuration, service))
-        .filter_map(|mut service| {
-            if !service.on.is_empty() {
-                let count = machine_count(&service.on, machine)?;
-                service.pool = (count > 1).then_some(PoolSpec::PerMachine(count));
+        .flat_map(|mut service| {
+            if service.on.is_empty() {
+                return vec![service];
             }
-            Some(service)
+            match machine_copies(&service.on, machine) {
+                None => Vec::new(),
+                Some(Copies::N(count)) => {
+                    service.pool = (*count > 1).then_some(PoolSpec::PerMachine(*count));
+                    vec![service]
+                }
+                Some(Copies::Each(strings)) => each_copies(&service, strings),
+            }
         })
         .collect();
     config.services.extend(asked);
@@ -723,8 +734,10 @@ kick :: service(manual) {
     /// A configuration of three one-copy builds `build_a` to `build_c` and the one-copy `triage`,
     /// placed over its machines, with its `jobs` package's `writer`; and the services placed by
     /// a machine's name: `twin`, a pool of two on every machine, `pacer`, one copy on every
-    /// machine, `pool`, a pool of ten on every machine but `nova`, where it is one copy, and
-    /// `solo`, on `orbit` alone.
+    /// machine, `pool`, a pool of ten on every machine but `nova`, where it is one copy, `solo`,
+    /// on `orbit` alone, and `scout`, both copies of its list on `orbit` and one copy on every
+    /// other machine; and `team`, an `each` of two copies, `team.0` and `team.1`, each placed as
+    /// a single copy is.
     fn spread() -> BTreeMap<String, String> {
         let daemon = r#"import "afkd"; import "svc:interval"
 import "jobs"
@@ -791,6 +804,22 @@ solo :: service(interval) {
     $ echo "単独"
   }
 }
+
+team :: service(interval) {
+  every     1h
+  instances each(["a", "b"])
+  on_run proc(run: afkd.Run) {
+    $ echo "班 #{run.instance}"
+  }
+}
+
+scout :: service(interval) {
+  every     1h
+  instances on({ "orbit": each(["a", "b"]), "*": n(1) })
+  on_run proc(run: afkd.Run) {
+    $ echo "斥候 #{run.instance}"
+  }
+}
 "#;
         let jobs = r#"import "afkd"; import "svc:interval"
 
@@ -826,29 +855,49 @@ writer :: service(interval) {
             names
         };
         let both = ["nova", "orbit"];
+        // The copies of `team`, an `each` of two, each placed as a single service is, on the
+        // live machine it wins.
+        let team = |machine: &str, live: &[&str]| -> Vec<String> {
+            ["team.0", "team.1"]
+                .into_iter()
+                .filter(|copy| winner(copy, &ids(live)) == Some(machine))
+                .map(|copy| format!("develop/{copy}"))
+                .collect()
+        };
+        let expected = |names: &[&str], team: Vec<String>| -> Vec<String> {
+            let mut all: Vec<String> = names
+                .iter()
+                .map(|name| format!("develop/{name}"))
+                .chain(team)
+                .collect();
+            all.sort();
+            all
+        };
         // Of two live machines, `orbit` wins `build_a` to `build_c` and `triage`, `nova` the
-        // `writer`; each runs every `on` service its name matches, `solo` on `orbit` alone.
+        // `writer`, and each copy of `team` goes to the machine that wins it alone; each runs
+        // every `on` service its name matches, `solo` on `orbit` alone, and `scout` on both,
+        // every copy of its list on `orbit`.
         assert_eq!(
             services(placed(&spread(), "orbit", &both, &[])),
-            [
-                "develop/build_a",
-                "develop/build_b",
-                "develop/build_c",
-                "develop/pacer",
-                "develop/pool.0",
-                "develop/solo",
-                "develop/triage",
-                "develop/twin.0"
-            ]
+            expected(
+                &[
+                    "build_a", "build_b", "build_c", "pacer", "pool.0", "scout.0", "scout.1",
+                    "solo", "triage", "twin.0"
+                ],
+                team("orbit", &both)
+            )
         );
         assert_eq!(
             services(placed(&spread(), "nova", &both, &[])),
-            [
-                "develop/jobs.writer",
-                "develop/pacer",
-                "develop/pool.0",
-                "develop/twin.0"
-            ]
+            expected(
+                &["jobs.writer", "pacer", "pool.0", "scout.0", "twin.0"],
+                team("nova", &both)
+            )
+        );
+        assert_eq!(
+            team("orbit", &both).len() + team("nova", &both).len(),
+            2,
+            "each copy of `team` runs on exactly one of the two"
         );
         // A service it wins that the other machine still runs waits; the other machine's own
         // `on` services are no bar to its.
@@ -859,41 +908,107 @@ writer :: service(interval) {
                 &both,
                 &["build_a", "pacer", "twin.0", "pool.0"]
             )),
-            [
-                "develop/build_b",
-                "develop/build_c",
-                "develop/pacer",
-                "develop/pool.0",
-                "develop/solo",
-                "develop/triage",
-                "develop/twin.0"
-            ]
+            expected(
+                &[
+                    "build_b", "build_c", "pacer", "pool.0", "scout.0", "scout.1", "solo",
+                    "triage", "twin.0"
+                ],
+                team("orbit", &both)
+            )
         );
         // A machine its frame does not name live wins nothing, and keeps the `on` services
         // alone.
         assert_eq!(
             services(placed(&spread(), "orbit", &["nova"], &[])),
-            [
-                "develop/pacer",
-                "develop/pool.0",
-                "develop/solo",
-                "develop/twin.0"
-            ]
+            expected(
+                &["pacer", "pool.0", "scout.0", "scout.1", "solo", "twin.0"],
+                Vec::new()
+            )
         );
         // A machine alone runs everything its name matches.
         assert_eq!(
             services(whole(&spread())),
-            [
-                "develop/build_a",
-                "develop/build_b",
-                "develop/build_c",
-                "develop/jobs.writer",
-                "develop/pacer",
-                "develop/pool.0",
-                "develop/solo",
-                "develop/triage",
-                "develop/twin.0"
-            ]
+            expected(
+                &[
+                    "build_a",
+                    "build_b",
+                    "build_c",
+                    "jobs.writer",
+                    "pacer",
+                    "pool.0",
+                    "scout.0",
+                    "scout.1",
+                    "solo",
+                    "team.0",
+                    "team.1",
+                    "triage",
+                    "twin.0"
+                ],
+                Vec::new()
+            )
+        );
+    }
+
+    #[test]
+    fn an_on_each_runs_every_copy_of_the_winning_list() {
+        let state = tempfile::tempdir().expect("a state dir");
+        let providers = ProviderRegistry::builtin();
+        let on = |machine: &str| {
+            let configuration = placed(&spread(), machine, &["nova", "orbit"], &[]);
+            placed_config(&providers, state.path(), &configuration, &BTreeSet::new())
+        };
+        let copies =
+            |config: &Config, base: &str| -> Vec<(String, Option<String>, Option<PoolSpec>)> {
+                let mut copies: Vec<_> = config
+                    .services
+                    .iter()
+                    .filter(|s| s.name.starts_with(base))
+                    .map(|s| {
+                        let instance = s
+                            .env
+                            .iter()
+                            .find(|binding| binding.name == "AFKD_INSTANCE")
+                            .map(|binding| binding.value.clone());
+                        (s.name.clone(), instance, s.pool)
+                    })
+                    .collect();
+                copies.sort_by(|a, b| a.0.cmp(&b.0));
+                copies
+            };
+        let owned = |name: &str, instance: &str| -> (String, Option<String>, Option<PoolSpec>) {
+            (name.to_owned(), Some(instance.to_owned()), None)
+        };
+
+        // `orbit` matches the entry of its own name, so it runs both copies of its list.
+        assert_eq!(
+            copies(&on("orbit"), "develop/scout"),
+            [owned("develop/scout.0", "a"), owned("develop/scout.1", "b")]
+        );
+        // `nova` matches only `*`, one copy of the service as `.0` with no instance string
+        // of its own and no pool.
+        assert_eq!(
+            copies(&on("nova"), "develop/scout"),
+            [owned("develop/scout.0", "0")]
+        );
+        // No copy of an `each` is a pool, whichever machine runs it.
+        for machine in ["orbit", "nova"] {
+            let config = on(machine);
+            for service in config.services.iter().filter(|s| {
+                s.name.starts_with("develop/scout") || s.name.starts_with("develop/team")
+            }) {
+                assert_eq!(service.pool, None, "{machine}: {}", service.name);
+            }
+        }
+        // Each copy of a top-level `each` has the string of its place in the list.
+        let whole = placed_config(
+            &providers,
+            state.path(),
+            &placed(&spread(), "orbit", &["orbit"], &[]),
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            copies(&whole, "develop/team"),
+            [owned("develop/team.0", "a"), owned("develop/team.1", "b")]
         );
     }
 
@@ -974,7 +1089,7 @@ writer :: service(interval) {
             names.sort();
             names
         };
-        assert_eq!(names(&config).len(), 9);
+        assert_eq!(names(&config).len(), 12);
         assert_eq!(
             names(&own(config)),
             [
@@ -982,6 +1097,8 @@ writer :: service(interval) {
                 "develop/build_b",
                 "develop/build_c",
                 "develop/jobs.writer",
+                "develop/team.0",
+                "develop/team.1",
                 "develop/triage"
             ]
         );

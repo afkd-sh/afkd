@@ -495,13 +495,10 @@ fn run_json(value: &Value) -> Option<serde_json::Value> {
         Some(Value::Str(text)) => Some(text.clone()),
         _ => None,
     };
-    let Some(Value::Int(instance)) = fields.get("instance") else {
-        return None;
-    };
     Some(serde_json::json!({
         "machine": text("machine")?,
         "service": text("service")?,
-        "instance": instance,
+        "instance": text("instance")?,
         "id": text("id")?,
     }))
 }
@@ -1067,7 +1064,7 @@ mod tests {
         }
     }
 
-    /// A run as its slot is passed it, `run.instance` 2 of service `deploy`.
+    /// A run as its slot is passed it, `run.instance` "2" of service `deploy`.
     fn deploy_run() -> Value {
         card(&[
             ("id", text("261118-094027")),
@@ -1077,7 +1074,7 @@ mod tests {
             ),
             ("machine", text("build-01")),
             ("service", text("deploy")),
-            ("instance", Value::Int(2)),
+            ("instance", text("2")),
         ])
     }
 
@@ -1089,7 +1086,7 @@ mod tests {
             serde_json::Value::Object(bound)
         };
         let words = "deployed build 412 — デプロイ ✓\n`$(id)`";
-        let sent = json!({"machine": "build-01", "service": "deploy", "instance": 2,
+        let sent = json!({"machine": "build-01", "service": "deploy", "instance": "2",
             "id": "261118-094027"});
         // Its `scratch_dir` is a path on this machine, so it stays here.
         assert_eq!(
@@ -1118,12 +1115,12 @@ mod tests {
             "a required run binds by place"
         );
         // What is not a run is a fault naming the type it takes: a string, `nil` where the
-        // run is required, and a map whose `instance` is no int.
+        // run is required, and a map whose `instance` is no str.
         let odd = card(&[
             ("id", text("261118-094027")),
             ("machine", text("build-01")),
             ("service", text("deploy")),
-            ("instance", text("2")),
+            ("instance", Value::Int(2)),
         ]);
         for (action, args, want) in [
             (
@@ -1140,7 +1137,7 @@ mod tests {
                 "stamp",
                 vec![(None, odd), (None, text(words))],
                 "@acme/kanban.stamp: parameter run takes afkd.Run, and was given { id: \
-                 \"261118-094027\", instance: \"2\", machine: \"build-01\", service: \"deploy\" }",
+                 \"261118-094027\", instance: 2, machine: \"build-01\", service: \"deploy\" }",
             ),
         ] {
             assert_eq!(

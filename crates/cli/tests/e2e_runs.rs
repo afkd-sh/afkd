@@ -738,3 +738,77 @@ fn a_runs_machine_service_instance_and_id_name_it_to_afkd_trace() {
 
     drain(daemon);
 }
+
+// --- a run's `instance` is its copy's string -------------------------------------------------
+
+/// `accounts`, an `each(["a", "a", "b"])`, and `pool`, an `n(2)`, on a machine of their own: each
+/// run appends what `run.service`, `run.instance` and `$AFKD_INSTANCE` read to `read`, then holds
+/// until the file `release` exists, so the pool grows to its two copies and every copy stays busy.
+#[test]
+fn each_copies_read_their_string_and_pool_copies_their_index() {
+    let dir = dir_with_config(
+        r#"import "afkd"; import "svc:interval"
+
+accounts :: service(interval) {
+  every     200ms
+  instances each(["a", "a", "b"])
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c 'echo $0 $1 $AFKD_INSTANCE >> read; while [ ! -f release ]; do sleep 0.05; done' #{run.service} #{run.instance}
+  }
+}
+
+pool :: service(interval) {
+  every     200ms
+  instances n(2)
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c 'echo $0 $1 $AFKD_INSTANCE >> read; while [ ! -f release ]; do sleep 0.05; done' #{run.service} #{run.instance}
+  }
+}
+"#,
+    );
+    let home = dir.path();
+    let daemon = spawn_headless(home, &[]);
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Three copies of `accounts` and the pool's two each write a line, and no copy writes a
+    // second while it holds.
+    let read = |home: &std::path::Path| -> Vec<String> {
+        std::fs::read_to_string(home.join("read"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let deadline = std::time::Instant::now() + BUDGET;
+    while read(home).len() < 5 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the copies never all ran; read=\n{:?}\nlog=\n{}",
+            read(home),
+            log(home)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut seen = read(home);
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "accounts.0 a a",
+            "accounts.1 a a",
+            "accounts.2 b b",
+            "pool.0 0 0",
+            "pool.1 1 1"
+        ],
+        "log=\n{}",
+        log(home)
+    );
+
+    std::fs::write(home.join("release"), "").expect("release the copies");
+    drain(daemon);
+}

@@ -253,14 +253,16 @@ pub struct Service {
     /// Cosmetic, not identity: a reload that changes it repaints the card without restaging.
     pub description: String,
     /// The elastic pool this service is copy 0 of (`instances n(N)` above 1, or the pool an
-    /// `on` pattern gives a machine), or `None`. One of the two leaks of `instances` past
-    /// validation, because the app's pool controller mints and retires copies at run time,
-    /// and a joined machine starts the copies of a [`PoolSpec::PerConfig`] pool when the
-    /// server asks. Semantic, so `n(3) → n(4)` marks the running copy stale.
+    /// `on` pattern gives a machine), or `None`; an `each(LIST)` copy is no pool and has
+    /// none. One of the two leaks of `instances` past validation, because the app's pool
+    /// controller mints and retires copies at run time, and a joined machine starts the
+    /// copies of a [`PoolSpec::PerConfig`] pool when the server asks. Semantic, so
+    /// `n(3) → n(4)` marks the running copy stale.
     pub pool: Option<PoolSpec>,
     /// The patterns of `instances on({…})`, or empty for any other form. A service with
-    /// patterns runs on the machines one of them matches, each with a pool of its count,
-    /// which [`machine_count`] resolves by the machine's name and the app places by.
+    /// patterns runs on the machines one of them matches, each with the copies of its
+    /// entry, which [`machine_copies`] resolves by the machine's name and the app places by:
+    /// a pool of its count for `n(N)`, every copy of its list for `each(LIST)`.
     pub on: Vec<MachinePattern>,
 }
 
@@ -313,45 +315,96 @@ impl PoolSpec {
     }
 }
 
-/// A service's `instances` setting, the form it is written in. Every count is an elastic
-/// pool's ceiling.
+/// How many copies a service runs and what tells them apart: an elastic pool's ceiling, or
+/// one fixed copy per string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Copies {
+    /// `n(N)`: a pool of up to N copies. The form of a service without `instances`, at a
+    /// count of 1.
+    N(usize),
+    /// `each(LIST)`: one fixed copy per string, no pool. A string that stands twice is two
+    /// copies, each reading it as `run.instance`.
+    Each(Vec<String>),
+}
+
+impl Copies {
+    /// How many copies it asks for: N, or the length of the list.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        match self {
+            Self::N(count) => *count,
+            Self::Each(strings) => strings.len(),
+        }
+    }
+}
+
+/// A service's `instances` setting, the form it is written in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Instances {
-    /// `n(N)`: a pool of up to N copies in the configuration. The form of a service without
-    /// `instances`, at a count of 1.
-    N(usize),
-    /// `on({"<pattern>": n(N), …})`: a pool of up to N copies on each machine a pattern
-    /// matches, none on a machine none matches.
+    /// `n(N)` or `each(LIST)`: the copies of the configuration.
+    Copies(Copies),
+    /// `on({"<pattern>": n(N) or each(LIST), …})`: the copies each machine a pattern
+    /// matches runs, none on a machine none matches.
     On(Vec<MachinePattern>),
 }
 
-/// One entry of `instances on({…})`: a machine-name pattern and the ceiling of the pool on
-/// each machine it matches.
+/// One entry of `instances on({…})`: a machine-name pattern and the copies of each machine
+/// it matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachinePattern {
     /// The machine's name, in which `*` stands for any run of characters.
     pub pattern: String,
-    /// The pool's ceiling on a machine the pattern matches.
-    pub count: usize,
+    /// The copies on a machine the pattern matches.
+    pub copies: Copies,
 }
 
-/// The ceiling of the pool a machine named `name` runs for `patterns`, or `None` when no
-/// pattern matches it and the service is not its. Of the patterns that match, the one with
-/// the most characters other than `*` wins, and the first written wins a tie. Matching is
+/// The copies a machine named `name` runs for `patterns`, or `None` when no pattern matches
+/// it and the service is not its. Of the patterns that match, the one with the most
+/// characters other than `*` wins, and the first written wins a tie. Matching is
 /// case-sensitive.
 #[must_use]
-pub fn machine_count(patterns: &[MachinePattern], name: &str) -> Option<usize> {
-    let mut best: Option<(usize, usize)> = None;
+pub fn machine_copies<'a>(patterns: &'a [MachinePattern], name: &str) -> Option<&'a Copies> {
+    let mut best: Option<(usize, &Copies)> = None;
     for entry in patterns {
         if !pattern_matches(&entry.pattern, name) {
             continue;
         }
         let specific = entry.pattern.chars().filter(|&c| c != '*').count();
         if best.is_none_or(|(most, _)| specific > most) {
-            best = Some((specific, entry.count));
+            best = Some((specific, &entry.copies));
         }
     }
-    best.map(|(_, count)| count)
+    best.map(|(_, copies)| copies)
+}
+
+/// The copies of `source` that `each(LIST)` runs, one per string of `strings`, in order. A
+/// list of one keeps the source's name; otherwise copy k is named by [`instance_name`] from
+/// the source's base, the name without a `.0` it already carries, so a service the app
+/// already named `.0` is not named twice. Each copy's [`ENV_INSTANCE`] holds its string, and
+/// none is pooled: `each` is a fixed copy, not a pool.
+#[must_use]
+pub fn each_copies(source: &Service, strings: &[String]) -> Vec<Service> {
+    let base = instance_base(&source.name).unwrap_or(&source.name);
+    strings
+        .iter()
+        .enumerate()
+        .map(|(index, string)| {
+            let mut copy = source.clone();
+            if strings.len() > 1 {
+                copy.name = instance_name(base, index);
+            }
+            copy.pool = None;
+            match copy.env.iter_mut().find(|b| b.name == ENV_INSTANCE) {
+                Some(binding) => binding.value.clone_from(string),
+                None => copy.env.push(EnvBinding {
+                    name: ENV_INSTANCE.to_owned(),
+                    value: string.clone(),
+                    line: source.line,
+                }),
+            }
+            copy
+        })
+        .collect()
 }
 
 /// Whether `pattern`, in which `*` stands for any run of characters, matches all of `name`.
@@ -379,13 +432,14 @@ fn pattern_matches(pattern: &str, name: &str) -> bool {
     pattern[at_pattern..].iter().all(|&c| c == '*')
 }
 
-/// The env var each instance copy carries, its own index. Public because the app's pool
-/// controller rewrites it when it mints a copy. There is no count beside it for a pool,
-/// whose size changes.
+/// The env var each instance copy carries, what `run.instance` reads: its own index under
+/// `n(N)`, its own string under `each(LIST)`. Public because the app's pool controller
+/// rewrites it when it mints a copy. There is no count beside it for a pool, whose size
+/// changes.
 pub const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 
-/// The inclusive upper bound on the count of `n(N)` and of each `on` entry's `n(N)`: a
-/// pool's ceiling.
+/// The inclusive upper bound on the count of `n(N)` and of each `on` entry's `n(N)`, a
+/// pool's ceiling, and on the length of an `each(LIST)`'s list.
 pub const MAX_INSTANCES: usize = 10;
 
 /// The name of a service's instance copy, `<base>.<index>` from index 0: the one naming
@@ -885,67 +939,157 @@ nightly :: service(interval) {
             .iter()
             .map(|&(pattern, count)| MachinePattern {
                 pattern: pattern.to_owned(),
-                count,
+                copies: Copies::N(count),
             })
             .collect()
     }
 
+    /// The count of copies the pattern a machine named `name` takes gives, for patterns of
+    /// `n(N)` entries.
+    fn copies_of(patterns: &[MachinePattern], name: &str) -> Option<usize> {
+        machine_copies(patterns, name).map(Copies::count)
+    }
+
     #[test]
-    fn machine_count_matches_a_name_by_its_most_specific_pattern() {
+    fn machine_copies_matches_a_name_by_its_most_specific_pattern() {
         // An exact name, a prefix and the catch-all each match what they spell.
         let on = patterns(&[("alpha-7941", 1), ("delta-*", 2), ("*", 3)]);
-        assert_eq!(machine_count(&on, "alpha-7941"), Some(1));
-        assert_eq!(machine_count(&on, "delta-12"), Some(2));
-        assert_eq!(machine_count(&on, "delta-"), Some(2));
-        assert_eq!(machine_count(&on, "orbit"), Some(3));
-        assert_eq!(machine_count(&patterns(&[("*", 4)]), ""), Some(4));
+        assert_eq!(copies_of(&on, "alpha-7941"), Some(1));
+        assert_eq!(copies_of(&on, "delta-12"), Some(2));
+        assert_eq!(copies_of(&on, "delta-"), Some(2));
+        assert_eq!(copies_of(&on, "orbit"), Some(3));
+        assert_eq!(copies_of(&patterns(&[("*", 4)]), ""), Some(4));
 
         // The most characters other than `*` win, wherever they were written.
         let on = patterns(&[("*", 1), ("delta-*", 2), ("delta-1*", 3), ("*-12", 4)]);
-        assert_eq!(machine_count(&on, "delta-12"), Some(3));
-        assert_eq!(machine_count(&on, "delta-2"), Some(2));
-        assert_eq!(machine_count(&on, "alpha-12"), Some(4));
-        assert_eq!(machine_count(&on, "alpha"), Some(1));
+        assert_eq!(copies_of(&on, "delta-12"), Some(3));
+        assert_eq!(copies_of(&on, "delta-2"), Some(2));
+        assert_eq!(copies_of(&on, "alpha-12"), Some(4));
+        assert_eq!(copies_of(&on, "alpha"), Some(1));
 
         // A `*` in the middle backtracks.
         let on = patterns(&[("a*b*c", 1)]);
-        assert_eq!(machine_count(&on, "abbbc"), Some(1));
-        assert_eq!(machine_count(&on, "a-b-b-c"), Some(1));
-        assert_eq!(machine_count(&on, "a-b-b"), None);
+        assert_eq!(copies_of(&on, "abbbc"), Some(1));
+        assert_eq!(copies_of(&on, "a-b-b-c"), Some(1));
+        assert_eq!(copies_of(&on, "a-b-b"), None);
     }
 
     #[test]
-    fn machine_count_gives_a_tie_to_the_first_written() {
+    fn machine_copies_gives_a_tie_to_the_first_written() {
         // `del*` and `*-12` hold three characters of their own beside the `*`, and `delta*`
         // and `*ta-12` five.
         let on = patterns(&[("del*", 2), ("*-12", 5), ("del*", 7)]);
-        assert_eq!(machine_count(&on, "delta-12"), Some(2));
+        assert_eq!(copies_of(&on, "delta-12"), Some(2));
         let on = patterns(&[("*ta-12", 5), ("delta*", 2)]);
-        assert_eq!(machine_count(&on, "delta-12"), Some(5));
+        assert_eq!(copies_of(&on, "delta-12"), Some(5));
         let on = patterns(&[("delta*", 2), ("*ta-12", 5)]);
-        assert_eq!(machine_count(&on, "delta-12"), Some(2));
+        assert_eq!(copies_of(&on, "delta-12"), Some(2));
     }
 
     #[test]
-    fn machine_count_is_none_where_no_pattern_matches() {
+    fn machine_copies_is_none_where_no_pattern_matches() {
         let on = patterns(&[("alpha-7941", 1), ("delta-*", 2)]);
-        assert_eq!(machine_count(&on, "orbit"), None);
+        assert_eq!(copies_of(&on, "orbit"), None);
         // A pattern matches the whole name, and case counts.
-        assert_eq!(machine_count(&on, "alpha-79410"), None);
-        assert_eq!(machine_count(&on, "Alpha-7941"), None);
-        assert_eq!(machine_count(&on, "DELTA-1"), None);
-        assert_eq!(machine_count(&on, ""), None);
-        assert_eq!(machine_count(&[], "orbit"), None);
+        assert_eq!(copies_of(&on, "alpha-79410"), None);
+        assert_eq!(copies_of(&on, "Alpha-7941"), None);
+        assert_eq!(copies_of(&on, "DELTA-1"), None);
+        assert_eq!(copies_of(&on, ""), None);
+        assert_eq!(copies_of(&[], "orbit"), None);
     }
 
     #[test]
-    fn machine_count_reads_a_name_in_characters() {
+    fn machine_copies_reads_a_name_in_characters() {
         let on = patterns(&[("münchen-*", 2), ("*", 1)]);
-        assert_eq!(machine_count(&on, "münchen-ä"), Some(2));
-        assert_eq!(machine_count(&on, "munchen-ä"), Some(1));
+        assert_eq!(copies_of(&on, "münchen-ä"), Some(2));
+        assert_eq!(copies_of(&on, "munchen-ä"), Some(1));
         let on = patterns(&[("日本-?", 2), ("日本-*", 3)]);
-        assert_eq!(machine_count(&on, "日本-語"), Some(3));
-        assert_eq!(machine_count(&on, "日本-?"), Some(2));
+        assert_eq!(copies_of(&on, "日本-語"), Some(3));
+        assert_eq!(copies_of(&on, "日本-?"), Some(2));
+    }
+
+    fn service_named(name: &str) -> Service {
+        Service {
+            name: name.to_owned(),
+            line: 7,
+            file: PathBuf::from("main.afk"),
+            root: PathBuf::from("."),
+            trigger: Trigger {
+                kind: "manual".to_owned(),
+                line: 7,
+                settings: SettingsTree::default(),
+            },
+            autostart: true,
+            persist_runs: false,
+            stop_on_error: false,
+            env: Vec::new(),
+            sandbox: None,
+            queue: None,
+            init: None,
+            on_trigger: None,
+            cleanup: None,
+            hooks: Vec::new(),
+            group: String::new(),
+            description: String::new(),
+            pool: Some(PoolSpec::PerMachine(3)),
+            on: Vec::new(),
+        }
+    }
+
+    fn strings(each: &[&str]) -> Vec<String> {
+        each.iter().map(ToString::to_string).collect()
+    }
+
+    fn instance_of(service: &Service) -> Vec<&str> {
+        service
+            .env
+            .iter()
+            .filter(|binding| binding.name == ENV_INSTANCE)
+            .map(|binding| binding.value.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn each_copies_names_a_copy_by_its_place_and_gives_it_its_string() {
+        // A string that stands twice is a copy of its own, named by its place.
+        let copies = each_copies(&service_named("f"), &strings(&["a", "a", "b"]));
+        let seen: Vec<_> = copies
+            .iter()
+            .map(|copy| (copy.name.as_str(), instance_of(copy), copy.pool))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("f.0", vec!["a"], None),
+                ("f.1", vec!["a"], None),
+                ("f.2", vec!["b"], None),
+            ]
+        );
+        assert!(copies.iter().all(|copy| copy.env[0].line == 7));
+
+        // A list of one keeps the plain name.
+        let copies = each_copies(&service_named("g"), &strings(&["solo"]));
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].name, "g");
+        assert_eq!(instance_of(&copies[0]), ["solo"]);
+        assert_eq!(copies[0].pool, None);
+
+        // A qualified name already carrying `.0` is not named twice.
+        let copies = each_copies(&service_named("develop/h.0"), &strings(&["a", "b"]));
+        let names: Vec<_> = copies.iter().map(|copy| copy.name.as_str()).collect();
+        assert_eq!(names, ["develop/h.0", "develop/h.1"]);
+
+        // A binding already there is rewritten, not repeated.
+        let mut source = service_named("h.0");
+        source.env.push(EnvBinding {
+            name: ENV_INSTANCE.to_owned(),
+            value: "0".to_owned(),
+            line: 3,
+        });
+        let copies = each_copies(&source, &strings(&["x", "y"]));
+        assert_eq!(instance_of(&copies[0]), ["x"]);
+        assert_eq!(instance_of(&copies[1]), ["y"]);
+        assert_eq!(copies[1].env[0].line, 3);
     }
 
     #[test]

@@ -20,7 +20,7 @@ many :: service(manual) {
 }
 
 quoted :: service(manual) {
-  instances "n(2)" // error: instances takes n(N) or on({"<pattern>": n(N), ...})
+  instances "n(2)" // error: instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})
   on_run proc(run: afkd.Run) {
     $ make
   }

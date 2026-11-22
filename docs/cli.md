@@ -1632,9 +1632,12 @@ out rather than each run them all, and its copies follow the machines that are u
 configuration the server sends a machine the configuration's live machines and the copies its
 other machines run now. A machine is live while its link is open and for 10 minutes after it
 closes, so a restart or a short drop moves nothing. A service's `instances` is `n(N)`, a pool of
-up to N copies in the whole configuration, or `on({"<pattern>": n(N), …})`, a pool of up to N
-copies on each machine a pattern matches ([configuration.md](configuration.md#instances)).
-Each service with `instances n(1)` or no `instances` at all, under its name as the
+up to N copies in the whole configuration, `each(LIST)`, one copy per string of a list in the
+whole configuration, or `on({"<pattern>": n(N) or each(LIST), …})`, a pool of up to N copies or
+every copy of a list on each machine a pattern matches
+([configuration.md](configuration.md#instances)).
+Each service with `instances n(1)` or no `instances` at all, and each copy of an `each(LIST)`
+(`team.0`, `team.1`, … by its place in the list, each placed by its own name), under its name as the
 configuration writes it, is placed on one live machine: the one whose id gives the highest first 8
 bytes, read big-endian, of the SHA-256 of the service's name, a NUL byte and the machine's id. So
 every machine agrees without asking the others, and a machine coming or going moves only the
@@ -1644,7 +1647,9 @@ and then goes. The `.0` of an `n(N)` pool above 1 is placed as such a service is
 copies run only where the server asks for them, at indices below N: no machine grows or shrinks
 that pool itself. A service of `on` runs on each machine whose name in the organization a pattern
 matches, as a pool of its own that the machine grows, whatever the server sends, up to the N of
-the pattern that wins; a machine no pattern matches runs none of it. A pattern is a machine's
+the pattern that wins, or, when the pattern that wins is an `each(LIST)`, as every copy of its
+list: every machine the pattern matches runs every copy. A machine no pattern matches runs none
+of it. A pattern is a machine's
 name in which `*` stands for any run of characters; of those that match, the one with the most
 characters other than `*` wins, and the first written wins a tie. A service of which the machine
 runs no copy is not loaded there and is not in its `afkd status`, while the queues, agents
@@ -1687,7 +1692,8 @@ build :: service(manual) {
 }
 ```
 
-A machine cut off from the server stops its `n(N)` services before the server hands them on. Ten
+A machine cut off from the server stops its `n(N)` services before the server hands them on, and
+so the copies of its `each(LIST)` services, each placed as a single copy is. Ten
 minutes after a machine's link closes the server hands its services to another machine, so a
 machine that is up but cut off must not still run them. Once its link has been down for 8
 minutes, the machine stops its services of `n(N)`, the `.0` of an `n(N)` pool included, each run

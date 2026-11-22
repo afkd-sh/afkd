@@ -884,8 +884,8 @@ fn a_called_name_nothing_declares_is_framed_as_an_agent() {
 
 #[test]
 fn an_instances_form_is_framed_as_nothing() {
-    // An `n` or `on` called on an `instances` line is its form, so `on({"*": n(1)})` and
-    // `n(3)` frame no agent, while an agent called beside them still does.
+    // An `n`, `each` or `on` called on an `instances` line is its form, so `on({"*": n(1)})`,
+    // `each(["a"])` and `n(3)` frame no agent, while an agent called beside them still does.
     let decl = "pacer :: service(interval) {\n  every 1m\n  instances on({\"*\": n(1)})\n  \
                 on_run proc(run: afkd.Run) {\n    _ = critic(\"歩調 — check it\")\n  }\n}\n\
                 build :: service(manual) {\n  instances n(3)\n  \
@@ -894,7 +894,7 @@ fn an_instances_form_is_framed_as_nothing() {
         frame_definitions(decl, support::agents()),
         "critic :: agent(claude)\n"
     );
-    let settings = "instances on({\"*\": n(1)})\ninstances n(3)\n";
+    let settings = "instances on({\"*\": n(1)})\ninstances n(3)\ninstances each([\"a\"])\n";
     assert_eq!(frame_definitions(settings, support::agents()), "");
 }
 
