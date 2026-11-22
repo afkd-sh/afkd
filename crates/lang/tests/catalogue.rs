@@ -3004,30 +3004,54 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "settings/quoted_word_of_a_value",
-            "auto_per_machine is a bare word here",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances \"auto_per_machine\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "last is a bare word here",
+            "import \"afkd\"; import \"svc:monthly\"\nreport :: service(monthly) {\n  day \"last\"\n  at  \"09:00\"\n  on_run proc(run: afkd.Run) {\n    $ make report\n  }\n}\n",
         ),
         main_case(
             "settings/instances_count_out_of_range",
-            "per_machine takes 1 to 10 copies, not 0",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances per_machine(0)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "n takes 1 to 10 copies, not 0",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances n(0)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names the range"),
         main_case(
             "settings/instances_count_arguments",
-            "per_config takes one int, the count of copies",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances per_config(3, 4)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "n takes one int, the count of copies",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances n(3, 4)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names the argument to pass"),
         main_case(
+            "settings/instances_on_not_a_map",
+            "on takes a map from a machine pattern to n(N)",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances on(2)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message writes the shape to pass"),
+        main_case(
+            "settings/instances_on_entry_is_not_a_pool",
+            "on takes a map from a machine pattern to n(N)",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances on({\"alpha-*\": 2})\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message writes the shape to pass"),
+        main_case(
+            "settings/instances_on_without_a_pattern",
+            "on names at least one machine pattern",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances on({})\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message says what to name"),
+        main_case(
+            "settings/instances_on_empty_pattern",
+            "a machine pattern is not empty",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances on({\"\": n(1)})\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message says what a pattern is not"),
+        main_case(
             "settings/instances_unknown_form",
-            "instances takes per_config(N), per_machine(N), auto_per_machine or auto_per_config",
+            "instances takes n(N) or on({\"<pattern>\": n(N), ...})",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances per_host(2)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
-        .bare("the message writes the four forms to choose from"),
+        .bare("the message writes the two forms to choose from"),
         main_case(
             "settings/instances_lone_count",
-            "instances takes per_config(N), per_machine(N), auto_per_machine or auto_per_config",
+            "instances takes n(N) or on({\"<pattern>\": n(N), ...})",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances 3\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
@@ -3341,14 +3365,14 @@ fn cases() -> Vec<Case> {
             "import \"afkd\"; import \"svc:webhook\"\nhook :: service(webhook) {\n  secret \"短い\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "warn/auto_instances_without_claims",
+            "warn/pool_instances_without_claims",
             "adds runs, not capacity",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances auto_per_machine\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances n(3)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "warn/auto_instances_on_a_lane_of_capacity_one",
+            "warn/pool_instances_on_a_lane_of_capacity_one",
             "on a lane of capacity 1 never grows",
-            "import \"@test/kanban\"; import \"afkd\"\n\nlane :: queue { capacity 1 }\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  queue     lane\n  instances auto_per_machine\n  on_run proc(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+            "import \"@test/kanban\"; import \"afkd\"\n\nlane :: queue { capacity 1 }\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  queue     lane\n  instances n(3)\n  on_run proc(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -3786,7 +3810,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 474;
+const SITES: usize = 478;
 
 #[test]
 fn the_catalogue_covers_every_site() {

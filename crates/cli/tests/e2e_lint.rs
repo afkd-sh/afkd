@@ -5,7 +5,7 @@
 //! two-byte `å`; a config `validate` refuses gets `validate`'s output byte for byte and no rule
 //! runs; a stray `// fmt: on` and a marker inside a call are each a `fmt-marker` finding at
 //! the marker; a package file the entry imports is linted too; the `monthly` day,
-//! `instances auto_per_machine` and webhook secret findings hold their words and their
+//! `instances n(N)` pool and webhook secret findings hold their words and their
 //! boundaries; and a claude agent's model is found unknown at its own file, hinted with no
 //! older generation, while the newest models pass.
 //!
@@ -254,14 +254,14 @@ fn cases() -> Vec<Case> {
                        capacity 0",
         },
         Case {
-            rule: "instances-auto",
+            rule: "instances-pool",
             tree: entry(main(&service(
                 "bosse",
                 "interval",
-                "  every     1m\n  instances auto_per_machine\n",
+                "  every     1m\n  instances n(3)\n",
                 "    $ true\n",
             ))),
-            headline: "daemon.afk:5:13: warning: instances-auto: instances auto_per_machine \
+            headline: "daemon.afk:5:13: warning: instances-pool: a pool of up to 3 copies \
                        behind service(interval) adds runs, not capacity",
         },
         Case {
@@ -620,27 +620,25 @@ fn monthly_fifth_ordinal_is_a_finding_and_stays_valid() {
 }
 
 #[test]
-fn instances_auto_without_claims_is_a_finding_and_stays_valid() {
+fn instances_pool_without_claims_is_a_finding_and_stays_valid() {
     // ADR-0047's `auto` amendment: an elastic pool behind a trigger that claims no work is a
     // nudge, not a fault. The pool still loads and runs; the copies add runs, not capacity.
     let block = lone_finding(&main(&service(
         "bosse",
         "interval",
-        "  every     1m\n  instances auto_per_machine\n",
+        "  every     1m\n  instances n(3)\n",
         "    $ true\n",
     )));
     assert!(
         block.starts_with(
-            "daemon.afk:5:13: warning: instances-auto: instances auto_per_machine behind \
+            "daemon.afk:5:13: warning: instances-pool: a pool of up to 3 copies behind \
              service(interval) adds runs, not capacity\n"
         ),
         "{block}"
     );
     assert!(
-        block.contains(
-            "note: an auto_per_machine pool grows with claimed work, and service(interval) \
-             claims nothing"
-        ),
+        block
+            .contains("note: a pool grows with claimed work, and service(interval) claims nothing"),
         "{block}"
     );
 }

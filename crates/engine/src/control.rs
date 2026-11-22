@@ -61,7 +61,7 @@ pub enum ServiceControl {
     /// Parks a reload-added service `Stopped` with its recipe. A parked entry of that name takes
     /// the recipe; a no-op on a live one.
     Insert(Box<SupervisedService>),
-    /// Drops a stopped service's entry, the second half of an `auto_per_machine` retire. A no-op
+    /// Drops a stopped service's entry, the second half of a pool's retire. A no-op
     /// unless the entry is `Stopped`, so it can never race a live thread or strand an
     /// abandoned one still holding a board claim.
     Remove(String),

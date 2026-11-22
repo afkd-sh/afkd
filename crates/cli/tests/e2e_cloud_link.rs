@@ -293,15 +293,20 @@ fn own_home() -> tempfile::TempDir {
     home
 }
 
-/// A home holding the machine's own files, joined to `server`.
+/// A home holding the machine's own files, joined to `server` as `orbit`.
 fn joined_home(server: &str) -> tempfile::TempDir {
+    joined_home_as(server, "orbit")
+}
+
+/// A home holding the machine's own files, joined to `server` as the machine named `machine`.
+fn joined_home_as(server: &str, machine: &str) -> tempfile::TempDir {
     let home = own_home();
     let file = state_dir(home.path()).join("cloud.json");
     fs::create_dir_all(file.parent().expect("the state dir")).expect("mk the state dir");
     let body = serde_json::json!({
         "server": server,
         "organization": "acme",
-        "machine": "orbit",
+        "machine": machine,
         "credential": CREDENTIAL,
     });
     fs::write(&file, body.to_string()).expect("plant the credential file");
@@ -1908,18 +1913,28 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
 
 // --- a configuration's copies follow its live machines ---
 
-/// A configuration of two `builder` copies: each run writes `builder.<copy>` to `started`, then
-/// waits for the file `gate-<copy>`.
+/// A configuration of two services, `build_a` and `build_b`: each run writes its service's name to
+/// `started`, then waits for the file `gate-<service>`.
 const CLOUD_COPIES: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 二つの写し
-builder :: service(interval) {
+build_a :: service(interval) {
   every     200ms
-  instances per_config(2)
+  instances n(1)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
-    $ sh -c "echo builder.$AFKD_INSTANCE >> started; while [ ! -f gate-$AFKD_INSTANCE ]; do sleep 0.1; done"
+    $ sh -c "echo build_a >> started; while [ ! -f gate-build_a ]; do sleep 0.1; done"
+  }
+}
+
+build_b :: service(interval) {
+  every     200ms
+  instances n(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo build_b >> started; while [ ! -f gate-build_b ]; do sleep 0.1; done"
   }
 }
 "#;
@@ -1940,12 +1955,12 @@ ticker :: service(interval) {
 
 #[test]
 fn a_machine_coming_up_lets_the_copy_it_wins_finish_here_and_keeps_the_rest_running() {
-    // `vega` coming up beside `orbit` wins `builder.1` alone.
+    // `vega` coming up beside `orbit` wins `build_a` alone.
     let both = ["orbit", "vega"];
     assert_eq!(
-        won(&["builder.0", "builder.1"], "vega", &both),
-        ["builder.1"],
-        "the fixture wants vega to win builder.1 alone"
+        won(&["build_a", "build_b"], "vega", &both),
+        ["build_a"],
+        "the fixture wants vega to win build_a alone"
     );
     let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
@@ -1967,22 +1982,22 @@ fn a_machine_coming_up_lets_the_copy_it_wins_finish_here_and_keeps_the_rest_runn
     // leaving copy's row is read before its stop has landed.
     let daemon = start_daemon_with_env(home.path(), &[("AFKD_TEST_STOP_DELAY_MS", "1000")]);
 
-    // The machine is `develop`'s only live one: both copies run, each held at its gate.
-    eventually_logged(home.path(), "both copies run", || {
+    // The machine is `develop`'s only live one: both services run, each held at its gate.
+    eventually_logged(home.path(), "both services run", || {
         let mut started = lines(home.path(), "started");
         started.sort();
-        started == ["builder.0", "builder.1"]
+        started == ["build_a", "build_b"]
     });
     eventually_logged(home.path(), "ops ticks", || {
         !lines(home.path(), "ops-ticks").is_empty()
     });
 
-    // `vega` comes up in `develop` and wins `builder.1`: the copy placed there stops once its run
+    // `vega` comes up in `develop` and wins `build_a`: the service placed there stops once its run
     // finished, and nothing else is read or restarted.
     let from = log(home.path()).len();
     server.set(&sent(&both));
     eventually_logged(home.path(), "vega coming up reloads develop", || {
-        log_since(home.path(), from).contains("service `develop/builder.1` removed from config")
+        log_since(home.path(), from).contains("service `develop/build_a` removed from config")
     });
     let said = log_since(home.path(), from);
     assert_eq!(
@@ -1991,50 +2006,46 @@ fn a_machine_coming_up_lets_the_copy_it_wins_finish_here_and_keeps_the_rest_runn
         "{said}"
     );
     assert!(!said.contains("configuration ops: config from"), "{said}");
-    assert!(!said.contains("Service `develop/builder.0`"), "{said}");
+    assert!(!said.contains("Service `develop/build_b`"), "{said}");
     assert!(!said.contains("Service `ops/"), "{said}");
-    // The reload logs the copy that left before the stop that follows it reaches the copy, so
-    // its row says `stopping` only once that stop has landed.
-    eventually_logged(home.path(), "the leaving copy stops", || {
-        status_row(home.path(), "develop/builder.1").contains(" stopping ")
+    // The reload logs the service that left before the stop that follows it reaches it, so its row
+    // says `stopping` only once that stop has landed.
+    eventually_logged(home.path(), "the leaving service stops", || {
+        status_row(home.path(), "develop/build_a").contains(" stopping ")
     });
-    let staying = status_row(home.path(), "develop/builder.0");
+    let staying = status_row(home.path(), "develop/build_b");
     assert!(staying.contains(" busy "), "{staying}");
-    assert_eq!(runs_of(home.path(), "builder.0"), 1, "builder.0 restarted");
-    assert_eq!(
-        runs_of(home.path(), "builder.1"),
-        1,
-        "builder.1's run was cut"
-    );
+    assert_eq!(runs_of(home.path(), "build_b"), 1, "build_b restarted");
+    assert_eq!(runs_of(home.path(), "build_a"), 1, "build_a's run was cut");
     eventually_logged(home.path(), "afkd cloud counts vega", || {
         cloud_rows(home.path())
             .contains("\nDaemon        runs develop  2 machines live, ops  1 machine live\n")
     });
 
-    // Its run finished, the copy placed on vega goes, and never runs here again.
-    fs::write(home.path().join("gate-1"), "").expect("open builder.1's gate");
-    eventually_logged(home.path(), "builder.1 goes", || {
-        !status_names(home.path()).contains(&"develop/builder.1".to_owned())
+    // Its run finished, the service placed on vega goes, and never runs here again.
+    fs::write(home.path().join("gate-build_a"), "").expect("open build_a's gate");
+    eventually_logged(home.path(), "build_a goes", || {
+        !status_names(home.path()).contains(&"develop/build_a".to_owned())
     });
     let mut names = status_names(home.path());
     names.sort();
-    assert_eq!(names, ["develop/builder.0", "ops/ticker"], "{names:?}");
+    assert_eq!(names, ["develop/build_b", "ops/ticker"], "{names:?}");
     assert!(
-        status_row(home.path(), "develop/builder.0").contains(" busy "),
+        status_row(home.path(), "develop/build_b").contains(" busy "),
         "{}",
-        status_row(home.path(), "develop/builder.0")
+        status_row(home.path(), "develop/build_b")
     );
 
-    // The copy that stayed runs on: once its build is let go, it runs again.
-    fs::write(home.path().join("gate-0"), "").expect("open builder.0's gate");
-    eventually_logged(home.path(), "builder.0 runs again", || {
-        runs_of(home.path(), "builder.0") >= 2
+    // The service that stayed runs on: once its build is let go, it runs again.
+    fs::write(home.path().join("gate-build_b"), "").expect("open build_b's gate");
+    eventually_logged(home.path(), "build_b runs again", || {
+        runs_of(home.path(), "build_b") >= 2
     });
     std::thread::sleep(QUIET);
     assert_eq!(
-        runs_of(home.path(), "builder.1"),
+        runs_of(home.path(), "build_a"),
         1,
-        "builder.1 ran here after it was placed on vega"
+        "build_a ran here after it was placed on vega"
     );
     let ticks = lines(home.path(), "ops-ticks").len();
     eventually_logged(home.path(), "ops ticks on", || {
@@ -2044,18 +2055,36 @@ fn a_machine_coming_up_lets_the_copy_it_wins_finish_here_and_keeps_the_rest_runn
     drain(daemon);
 }
 
-/// A configuration of three `builder` copies, each run writing `builder.<copy>` to `copies`,
-/// and a one-instance `triage` writing `triage-ticks`.
+/// A configuration of three builds, `build_a`, `build_b` and `lint`, each run writing its
+/// service's name to `copies`, and a one-instance `triage` writing `triage-ticks`.
 const CLOUD_SPREAD: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 二台に分ける
-builder :: service(interval) {
+build_a :: service(interval) {
   every     200ms
-  instances per_config(3)
+  instances n(1)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
-    $ sh -c "echo builder.$AFKD_INSTANCE >> copies"
+    $ sh -c "echo build_a >> copies"
+  }
+}
+
+build_b :: service(interval) {
+  every     200ms
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo build_b >> copies"
+  }
+}
+
+lint :: service(interval) {
+  every     200ms
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo lint >> copies"
   }
 }
 
@@ -2069,16 +2098,16 @@ triage :: service(interval) {
 }
 "#;
 
-/// A configuration of each form of `instances`: a `per_machine(1)` `pacer` writing `pacer` to
-/// `pacer-ticks`, three `per_config(3)` `builder` copies each writing `builder.<copy>` to
-/// `copies`, a `per_config(1)` `triage` writing `triage-ticks`, and an `auto_per_machine`
-/// `pool` behind `service(manual)`, which claims nothing and so never grows past its copy 0.
+/// A configuration of each form of `instances`: a `pacer` on every machine, `on({"*": n(1)})`,
+/// writing `pacer` to `pacer-ticks`, three `n(1)` services, `build_a`, `build_b` and `lint`, each
+/// writing its name to `copies`, an `n(1)` `triage` writing `triage-ticks`, and a `pool` on every
+/// machine behind `service(manual)`, which claims nothing.
 const CLOUD_FORMS: &str = r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
 // @MARKER@ — 機械ごとと構成ごと
 pacer :: service(interval) {
   every     200ms
-  instances per_machine(1)
+  instances on({ "*": n(1) })
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -2086,19 +2115,39 @@ pacer :: service(interval) {
   }
 }
 
-builder :: service(interval) {
+build_a :: service(interval) {
   every     200ms
-  instances per_config(3)
+  instances n(1)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
-    $ sh -c "echo builder.$AFKD_INSTANCE >> copies"
+    $ sh -c "echo build_a >> copies"
+  }
+}
+
+build_b :: service(interval) {
+  every     200ms
+  instances n(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo build_b >> copies"
+  }
+}
+
+lint :: service(interval) {
+  every     200ms
+  instances n(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo lint >> copies"
   }
 }
 
 triage :: service(interval) {
   every     200ms
-  instances per_config(1)
+  instances n(1)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -2107,7 +2156,7 @@ triage :: service(interval) {
 }
 
 pool :: service(manual) {
-  instances auto_per_machine
+  instances on({ "*": n(1) })
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -2116,9 +2165,9 @@ pool :: service(manual) {
 }
 "#;
 
-/// The copies of [`CLOUD_SPREAD`], [`CLOUD_FORMS`] and [`CLOUD_FOLLOW`] each placed on one live
+/// The services of [`CLOUD_SPREAD`], [`CLOUD_FORMS`] and [`CLOUD_FOLLOW`] each placed on one live
 /// machine, sorted.
-const PLACED: [&str; 4] = ["builder.0", "builder.1", "builder.2", "triage"];
+const PLACED: [&str; 4] = ["build_a", "build_b", "lint", "triage"];
 
 /// Each of `copies` as `afkd status` names it in `develop`.
 fn in_develop(copies: &[&str]) -> Vec<String> {
@@ -2156,8 +2205,7 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
         .map(|(_, _, home)| start_daemon(home.path()))
         .collect();
 
-    // Each runs its own `pacer` and its own pool, and of the `per_config` copies the ones it
-    // wins.
+    // Each runs its own `pacer` and its own `pool`, and of the `n(1)` services the ones it wins.
     for (id, _, home) in &machines {
         let wins = won(&PLACED, id, &live);
         let triage = wins.contains(&"triage");
@@ -2169,7 +2217,7 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
                 !lines(home.path(), "pacer-ticks").is_empty()
                     && wins
                         .iter()
-                        .filter(|copy| copy.starts_with("builder."))
+                        .filter(|copy| **copy != "triage")
                         .all(|copy| copies.contains(&(*copy).to_owned()))
                     && (!triage || !lines(home.path(), "triage-ticks").is_empty())
             },
@@ -2179,7 +2227,7 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
     for (id, _, home) in &machines {
         let wins = won(&PLACED, id, &live);
         let mut want = in_develop(&wins);
-        want.extend(in_develop(&["pacer", "pool.0"]));
+        want.extend(in_develop(&["pacer", "pool"]));
         want.sort();
         let mut names = status_names(home.path());
         names.sort();
@@ -2214,24 +2262,44 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
     }
 }
 
-/// A configuration of a `per_config(3)` `builder` and a `per_config(1)` `triage`: each run
-/// writes its copy's name to `started`, then waits for the file `gate-<copy>`.
+/// A configuration of the `n(1)` services of [`PLACED`]: each run writes its service's name to
+/// `started`, then waits for the file `gate-<service>`.
 const CLOUD_FOLLOW: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 生きている機械に付いていく
-builder :: service(interval) {
+build_a :: service(interval) {
   every     200ms
-  instances per_config(3)
+  instances n(1)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
-    $ sh -c "echo builder.$AFKD_INSTANCE >> started; while [ ! -f gate-builder.$AFKD_INSTANCE ]; do sleep 0.1; done"
+    $ sh -c "echo build_a >> started; while [ ! -f gate-build_a ]; do sleep 0.1; done"
+  }
+}
+
+build_b :: service(interval) {
+  every     200ms
+  instances n(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo build_b >> started; while [ ! -f gate-build_b ]; do sleep 0.1; done"
+  }
+}
+
+lint :: service(interval) {
+  every     200ms
+  instances n(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo lint >> started; while [ ! -f gate-lint ]; do sleep 0.1; done"
   }
 }
 
 triage :: service(interval) {
   every     200ms
-  instances per_config(1)
+  instances n(1)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -2381,26 +2449,47 @@ fn a_copy_follows_the_live_machines_and_never_runs_on_two() {
     drain(orbit_daemon);
 }
 
-/// A configuration of a `per_config(3)` `builder` and a `per_machine(1)` `pacer`: each `builder`
-/// run writes its copy's name to `started`, then writes `beat` to `beats-<copy>` every tenth of a
-/// second until the file `gate-<copy>` exists, so a run still in flight is one whose file grows;
-/// the `pacer` writes `pacer` to `pacer-ticks`.
+/// A configuration of three `n(1)` services, `build_a`, `build_b` and `lint`, and a `pacer` on
+/// every machine, `on({"*": n(1)})`: each build's run writes its service's name to `started`, then
+/// writes `beat` to `beats-<service>` every tenth of a second until the file `gate-<service>`
+/// exists, so a run still in flight is one whose file grows; the `pacer` writes `pacer` to
+/// `pacer-ticks`.
 const CLOUD_CUT: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 切れたリンクの機械は持ち場を手放す
-builder :: service(interval) {
+build_a :: service(interval) {
   every     200ms
-  instances per_config(3)
+  instances n(1)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
-    $ sh -c "echo builder.$AFKD_INSTANCE >> started; while [ ! -f gate-builder.$AFKD_INSTANCE ]; do echo beat >> beats-builder.$AFKD_INSTANCE; sleep 0.1; done"
+    $ sh -c "echo build_a >> started; while [ ! -f gate-build_a ]; do echo beat >> beats-build_a; sleep 0.1; done"
+  }
+}
+
+build_b :: service(interval) {
+  every     200ms
+  instances n(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo build_b >> started; while [ ! -f gate-build_b ]; do echo beat >> beats-build_b; sleep 0.1; done"
+  }
+}
+
+lint :: service(interval) {
+  every     200ms
+  instances n(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo lint >> started; while [ ! -f gate-lint ]; do echo beat >> beats-lint; sleep 0.1; done"
   }
 }
 
 pacer :: service(interval) {
   every     200ms
-  instances per_machine(1)
+  instances on({ "*": n(1) })
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -2409,8 +2498,8 @@ pacer :: service(interval) {
 }
 "#;
 
-/// The `per_config` copies of [`CLOUD_CUT`].
-const CUT_COPIES: [&str; 3] = ["builder.0", "builder.1", "builder.2"];
+/// The `n(1)` services of [`CLOUD_CUT`].
+const CUT_COPIES: [&str; 3] = ["build_a", "build_b", "lint"];
 
 /// The frame sending `machine` the configuration `develop` of [`CLOUD_CUT`], its live `machines`
 /// and no copy run elsewhere.
@@ -2475,7 +2564,7 @@ fn pacer_ticks(home: &Path) {
 }
 
 #[test]
-fn a_machine_cut_off_stops_its_per_config_copies_before_they_move() {
+fn a_machine_cut_off_stops_its_placed_services_before_they_move() {
     let both = ["orbit", "nova"];
     let (orbit_wins, nova_wins) = (
         won(&CUT_COPIES, "orbit", &both),
@@ -2596,14 +2685,14 @@ fn a_machine_alone_in_its_configuration_keeps_every_copy_through_a_cut_link() {
     drain(daemon);
 }
 
-/// A configuration of an `auto_per_config` `pool` whose every copy stays busy: each copy's run
-/// writes `pool.<copy>` to `started`, then waits for the file `gate-pool.<copy>`.
+/// A configuration of an `n(2)` `pool` whose every copy stays busy: each copy's run writes
+/// `pool.<copy>` to `started`, then waits for the file `gate-pool.<copy>`.
 const CLOUD_POOL: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 構成に一つの池
 pool :: service(interval) {
   every     200ms
-  instances auto_per_config
+  instances n(2)
   work_dir  "@HOME@"
 
   on_run proc(run: afkd.Run) {
@@ -2613,7 +2702,7 @@ pool :: service(interval) {
 "#;
 
 #[test]
-fn an_auto_per_config_pool_grows_only_where_the_server_asks() {
+fn an_n_pool_grows_only_where_the_server_asks_and_never_past_its_n() {
     // orbit and nova are live in `develop`, each with a server of its own that sends it its own
     // id and nothing run elsewhere.
     let members = ["orbit", "nova"];
@@ -2667,8 +2756,8 @@ fn an_auto_per_config_pool_grows_only_where_the_server_asks() {
         names
     };
 
-    // Only the machine that holds `pool.0` starts it, which its lines list running and marked a
-    // pool copy; the other starts and lists nothing.
+    // Only the machine that holds `pool.0` starts it, which its lines list running and marked with
+    // the pool's N; the other starts and lists nothing.
     eventually_logged(held, "the machine that holds pool.0 runs it", || {
         started_since(held, 0) == ["pool.0"] && sorted_status(held) == in_develop(&["pool.0"])
     });
@@ -2678,7 +2767,7 @@ fn an_auto_per_config_pool_grows_only_where_the_server_asks() {
         "pool.0 is listed running, marked",
         || {
             let line = line(held_server, "pool.0");
-            line["state"] == "running" && line["pool"] == "auto_per_config"
+            line["state"] == "running" && line["pool"] == 2
         },
     );
     assert_eq!(listed(held_server), ["pool.0"]);
@@ -2711,7 +2800,7 @@ fn an_auto_per_config_pool_grows_only_where_the_server_asks() {
         "pool.1 is listed running, marked",
         || {
             let line = line(other_server, "pool.1");
-            line["state"] == "running" && line["pool"] == "auto_per_config"
+            line["state"] == "running" && line["pool"] == 2
         },
     );
     assert_eq!(listed(other_server), ["pool.1"]);
@@ -2721,6 +2810,21 @@ fn an_auto_per_config_pool_grows_only_where_the_server_asks() {
     assert_eq!(started_since(held, 0), ["pool.0"], "{}", log(held));
     assert_eq!(started_since(free, 0), ["pool.1"], "{}", log(free));
     assert_eq!(listed(held_server), ["pool.0"]);
+    assert_eq!(listed(other_server), ["pool.1"]);
+
+    // An ask for `pool.2`, past the pool's N of 2, starts nothing on either machine.
+    other_server.push(&service_frame(3, "develop", "pool.2", "start"));
+    assert_eq!(
+        answer_to(free, other_server, 3),
+        answered(
+            3,
+            "refused",
+            "this machine runs no copy of develop's pool.2"
+        )
+    );
+    std::thread::sleep(QUIET);
+    assert_eq!(started_since(held, 0), ["pool.0"], "{}", log(held));
+    assert_eq!(started_since(free, 0), ["pool.1"], "{}", log(free));
     assert_eq!(listed(other_server), ["pool.1"]);
 
     // The server asks the other machine to stop it: the run finishes first, the copy leaves the
@@ -2757,6 +2861,157 @@ fn an_auto_per_config_pool_grows_only_where_the_server_asks() {
     }
 
     open_gates(held, &["pool.0"]);
+    for daemon in daemons {
+        drain(daemon);
+    }
+}
+
+/// A configuration of one service of each kind of `instances`: `single`, an `n(1)`, `pacer` on
+/// every machine, `on({"*": n(1)})`, and `crew`, a pool of up to two on the machines named
+/// `alpha-…`. Each run writes its copy's name to `started`, then waits for the file
+/// `gate-<copy>`, so every copy stays busy.
+const CLOUD_NAMED: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 機械の名前で決まる
+single :: service(interval) {
+  every     200ms
+  instances n(1)
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo single >> started; while [ ! -f gate-single ]; do sleep 0.1; done"
+  }
+}
+
+pacer :: service(interval) {
+  every     200ms
+  instances on({ "*": n(1) })
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo pacer >> started; while [ ! -f gate-pacer ]; do sleep 0.1; done"
+  }
+}
+
+crew :: service(interval) {
+  every     200ms
+  instances on({ "alpha-*": n(2) })
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo crew.$AFKD_INSTANCE >> started; while [ ! -f gate-crew.$AFKD_INSTANCE ]; do sleep 0.1; done"
+  }
+}
+"#;
+
+#[test]
+fn machines_named_by_pattern_run_n_and_on_pools() {
+    // alpha-0001 and beta-0002 are live in `develop`, each with a server of its own that sends it
+    // its own id, which is also its name in the organization.
+    let live = ["alpha-0001", "beta-0002"];
+    let machines: Vec<(&str, CloudLink, tempfile::TempDir)> = live
+        .iter()
+        .map(|&id| {
+            let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+            let home = joined_home_as(server.base_url(), id);
+            server.set(&placed_frame(
+                home.path(),
+                &[("develop", (id, &live, &[]), &[("daemon.afk", CLOUD_NAMED)])],
+            ));
+            (id, server, home)
+        })
+        .collect();
+    let holder = winner("single", &live);
+    let at = |machine: &str| {
+        let (_, server, home) = machines
+            .iter()
+            .find(|(id, _, _)| *id == machine)
+            .expect("a machine");
+        (server, home.path())
+    };
+    let (alpha_server, alpha) = at("alpha-0001");
+    let (beta_server, beta) = at("beta-0002");
+    let daemons: Vec<Daemon> = machines
+        .iter()
+        .map(|(_, _, home)| start_daemon(home.path()))
+        .collect();
+
+    // `single` runs on its hash winner alone; `pacer` runs on both machines.
+    let (held, free) = if holder == "alpha-0001" {
+        (alpha, beta)
+    } else {
+        (beta, alpha)
+    };
+    eventually_logged(held, "the winner of single runs it", || {
+        started_since(held, 0).contains(&"single".to_owned())
+    });
+    for home in [alpha, beta] {
+        eventually_logged(home, "the machine runs pacer", || {
+            started_since(home, 0).contains(&"pacer".to_owned())
+        });
+    }
+
+    // On alpha, `crew.0` starts and, while it is busy, `crew.1`: the pool grows to its N of 2 and
+    // no further.
+    eventually_logged(alpha, "alpha runs crew.0 then crew.1", || {
+        let crew: Vec<String> = lines(alpha, "started")
+            .into_iter()
+            .filter(|line| line.starts_with("crew."))
+            .collect();
+        crew == ["crew.0", "crew.1"]
+    });
+    std::thread::sleep(QUIET);
+    let crew: Vec<String> = lines(alpha, "started")
+        .into_iter()
+        .filter(|line| line.starts_with("crew."))
+        .collect();
+    assert_eq!(
+        crew,
+        ["crew.0", "crew.1"],
+        "crew grew past its N: {}",
+        log(alpha)
+    );
+
+    // What each machine lists is what it runs: beta has no `crew`, nor starts one, and `single`
+    // is the winner's alone.
+    let running = |id: &str, mut names: Vec<&'static str>| -> Vec<&'static str> {
+        if holder == id {
+            names.push("single");
+        }
+        names.sort_unstable();
+        names
+    };
+    let alpha_runs = running("alpha-0001", vec!["crew.0", "crew.1", "pacer"]);
+    let beta_runs = running("beta-0002", vec!["pacer"]);
+    assert_eq!(
+        sorted_status(alpha),
+        in_develop(&alpha_runs),
+        "{}",
+        log(alpha)
+    );
+    assert_eq!(sorted_status(beta), in_develop(&beta_runs), "{}", log(beta));
+    assert!(
+        !started_since(beta, 0)
+            .iter()
+            .any(|copy| copy.starts_with("crew")),
+        "beta started a crew copy: {}",
+        log(beta)
+    );
+    assert!(
+        !started_since(free, 0).contains(&"single".to_owned()),
+        "single ran on both machines: {}",
+        log(free)
+    );
+    let listed = |server: &CloudLink| {
+        let mut names = lined(server).remove("develop").unwrap_or_default();
+        names.sort();
+        names
+    };
+    assert_eq!(listed(alpha_server), alpha_runs);
+    assert_eq!(listed(beta_server), beta_runs);
+
+    open_gates(alpha, &["pacer", "crew.0", "crew.1", "single"]);
+    open_gates(beta, &["pacer", "single"]);
     for daemon in daemons {
         drain(daemon);
     }
@@ -3426,7 +3681,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     let orbit_files = snapshot(&config_dir(orbit.path()));
     // ops's builder alone first, so it holds ops's lane of one before its tester asks for it.
     let ops = laned("ops", "");
-    // Both are live in `develop`, which places each copy on one of them.
+    // Both are live in `develop`, which places each service on one of them.
     let live = ["orbit", "nova"];
     let (orbit_at, nova_at): (Placing<'_>, Placing<'_>) =
         (("orbit", &live, &[]), ("nova", &live, &[]));
@@ -3445,11 +3700,11 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
             &[("develop", nova_at, &[("daemon.afk", develop)])],
         )
     };
-    // Each runs of develop the copies it wins.
+    // Each runs of develop the services it wins.
     let (orbit_wins, nova_wins) = (won(&PLACED, "orbit", &live), won(&PLACED, "nova", &live));
     assert!(
-        orbit_wins.iter().any(|copy| copy.starts_with("builder.")) && !nova_wins.is_empty(),
-        "the fixture wants orbit to win a builder copy and nova a copy: {orbit_wins:?}, \
+        orbit_wins.iter().any(|copy| *copy != "triage") && !nova_wins.is_empty(),
+        "the fixture wants orbit to win a build and nova a service: {orbit_wins:?}, \
          {nova_wins:?}"
     );
     let (orbit_develop, nova_develop) = (in_develop(&orbit_wins), in_develop(&nova_wins));
@@ -3511,7 +3766,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
             let copies = lines(home.path(), "copies");
             wins.iter().all(|copy| match *copy {
                 "triage" => !lines(home.path(), "triage-ticks").is_empty(),
-                builder => copies.iter().any(|line| line == builder),
+                build => copies.iter().any(|line| line == build),
             })
         });
     }

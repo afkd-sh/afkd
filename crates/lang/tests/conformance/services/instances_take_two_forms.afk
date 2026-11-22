@@ -1,0 +1,142 @@
+// case: fail
+// spec: 10.6
+// `instances` takes two forms, each bare or as code writes it, and every count is the ceiling
+// of an elastic pool: `n(N)` is a pool of up to N copies in the whole configuration, and
+// `on({"<pattern>": n(N), …})` is a pool of up to N copies on each machine a pattern matches.
+// A count is an int of 1 to 10 known at load; any other value is an error.
+import "afkd"; import "svc:manual"
+
+N :: 2
+
+single :: service(manual) {
+  instances n(1)
+  on_run proc(run: afkd.Run) {
+    $ echo "一つ"
+  }
+}
+
+shared :: service(manual) {
+  instances n(3) // warning: a pool of up to 3 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
+  on_run proc(run: afkd.Run) {
+    $ echo "共有 $AFKD_INSTANCE"
+  }
+}
+
+dotted :: service(manual) {
+  instances .n(2) // warning: a pool of up to 2 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
+  on_run proc(run: afkd.Run) {
+    $ echo "点 $AFKD_INSTANCE"
+  }
+}
+
+twin :: service(manual) {
+  instances n(N) // warning: a pool of up to 2 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
+  on_run proc(run: afkd.Run) {
+    $ echo "双子 $AFKD_INSTANCE"
+  }
+}
+
+pacer :: service(manual) {
+  instances on({"*": n(1)})
+  on_run proc(run: afkd.Run) {
+    $ echo "歩調"
+  }
+}
+
+by_name :: service(manual) {
+  instances on({"*": n(2), "delta-*": n(1)}) // warning: a pool of up to 2 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
+  on_run proc(run: afkd.Run) {
+    $ echo "名前 $AFKD_INSTANCE"
+  }
+}
+
+dotted_by_name :: service(manual) {
+  instances .on({"alpha-*": .n(1)})
+  on_run proc(run: afkd.Run) {
+    $ echo "点名"
+  }
+}
+
+none :: service(manual) {
+  instances n(0) // error: n takes 1 to 10 copies, not 0
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+many :: service(manual) {
+  instances n(11) // error: n takes 1 to 10 copies, not 11
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+on_none :: service(manual) {
+  instances on({"*": n(0)}) // error: n takes 1 to 10 copies, not 0
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+on_many :: service(manual) {
+  instances on({"*": n(11)}) // error: n takes 1 to 10 copies, not 11
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+bare_count :: service(manual) {
+  instances on({"*": 2}) // error: on takes a map from a machine pattern to n(N)
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+not_a_map :: service(manual) {
+  instances on(2) // error: on takes a map from a machine pattern to n(N)
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+no_pattern :: service(manual) {
+  instances on({}) // error: on names at least one machine pattern
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+empty_pattern :: service(manual) {
+  instances on({"": n(1)}) // error: a machine pattern is not empty
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+two_counts :: service(manual) {
+  instances n(2, 3) // error: n takes one int, the count of copies
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+counted :: service(manual) {
+  instances 3 // error: instances takes n(N) or on({"<pattern>": n(N), ...}) // hint: write n(N) for a pool of up to N copies
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+retired :: service(manual) {
+  instances per_config(3) // error: instances takes n(N) or on({"<pattern>": n(N), ...})
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+retired_word :: service(manual) {
+  instances auto_per_machine // error: instances takes n(N) or on({"<pattern>": n(N), ...})
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}

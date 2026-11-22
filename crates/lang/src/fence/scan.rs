@@ -214,8 +214,8 @@ pub fn frame_imports(block: &str, agents: &'static [AgentDecl]) -> String {
 /// synthesized, since its signature cannot be guessed: a fence that calls one declares it,
 /// so a plain name called that is neither a reserved word nor a prelude function is an
 /// agent, of the first kind `agents` declares, and is left undefined when it declares none.
-/// The name after an `instances` key on its line is a form, `per_machine(1)` or
-/// `per_config(3)`, and frames nothing.
+/// An `n` or `on` called on an `instances` line is a form, `n(3)` or `on({"*": n(1)})`, and
+/// frames nothing.
 ///
 /// Names come from `code_tokens`, so a prompt, a comment or a `$` line that mentions
 /// `sandbox(x)` frames nothing.
@@ -236,11 +236,16 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
         if !token.is_ident() || text(index.wrapping_sub(1)) == "." {
             continue;
         }
-        // The word after an `instances` key is its form, `per_machine(1)`, not an agent call.
-        let after_instances = index
-            .checked_sub(1)
-            .is_some_and(|i| tokens[i].text == "instances" && tokens[i].line == token.line);
-        if after_instances {
+        // An `n` or `on` called on an `instances` line is a form, `n(3)` or
+        // `on({"*": n(1)})`, not an agent call.
+        let in_instances = matches!(token.text, "n" | "on")
+            && text(index + 1) == "("
+            && tokens[..index]
+                .iter()
+                .rev()
+                .take_while(|t| t.line == token.line)
+                .any(|t| t.text == "instances");
+        if in_instances {
             continue;
         }
         // A setting line is its key and one name, alone on the line.

@@ -636,19 +636,15 @@ develop :: service(interval) {
 /// The file each run of [`named_runs_daemon`] adds its line to, in the daemon's work dir.
 const WRITTEN: &str = "written";
 
-/// Two copies of `develop` in the `lunchbox` package on [`one_run_daemon`]'s hour-long interval,
-/// every run kept, each run adding to [`WRITTEN`] the line its `run` names it by: its machine,
-/// service, copy and id.
+/// Two services, `develop` and `staging`, of one copy each in the `lunchbox` package on
+/// [`one_run_daemon`]'s hour-long interval, every run kept, each run adding to [`WRITTEN`] the line
+/// its `run` names it by: its machine, service, copy and id.
 fn named_runs_daemon() -> (tempfile::TempDir, Daemon) {
-    daemon_with(
-        "",
-        &[(
-            "lunchbox",
-            &format!(
-                r##"import "afkd"; import "std:fs"; import "svc:interval"
-develop :: service(interval) {{
+    let service = |name: &str| {
+        format!(
+            r##"{name} :: service(interval) {{
   every     1h
-  instances per_config(2)
+  instances n(1)
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
@@ -661,19 +657,28 @@ develop :: service(interval) {{
   }}
 }}
 "##
+        )
+    };
+    daemon_with(
+        "",
+        &[(
+            "lunchbox",
+            &format!(
+                "import \"afkd\"; import \"std:fs\"; import \"svc:interval\"\n{}\n{}",
+                service("develop"),
+                service("staging")
             ),
         )],
     )
 }
 
-/// Each copy of a service of two instances writes `run.machine`, `run.service`, `run.instance`
-/// and `run.id` from `on_run`, and the service and id it wrote are the `afkd trace` argument
-/// that finds the run.
+/// Each of two services writes `run.machine`, `run.service`, `run.instance` and `run.id` from
+/// `on_run`, and the service and id it wrote are the `afkd trace` argument that finds the run.
 #[test]
 fn a_runs_machine_service_instance_and_id_name_it_to_afkd_trace() {
     let (dir, daemon) = named_runs_daemon();
     let home = dir.path();
-    let copies = [format!("{SVC}.0"), format!("{SVC}.1")];
+    let copies = ["lunchbox.develop", "lunchbox.staging"].map(str::to_owned);
     for copy in &copies {
         assert!(
             wait_for_log(home, &format!("service {copy}: armed")),
@@ -707,7 +712,7 @@ fn a_runs_machine_service_instance_and_id_name_it_to_afkd_trace() {
         .to_owned();
     let lines: Vec<&str> = written.lines().collect();
     assert_eq!(lines.len(), 2, "one line per run; written=\n{written}");
-    for (index, (line, copy)) in lines.iter().zip(&copies).enumerate() {
+    for (line, copy) in lines.iter().zip(&copies) {
         let fields: Vec<&str> = line.split(' ').collect();
         let [machine, service, instance, id] = fields[..] else {
             panic!("a line is four words: {line:?}");
@@ -715,7 +720,7 @@ fn a_runs_machine_service_instance_and_id_name_it_to_afkd_trace() {
         // A machine that has joined no organization is its hostname.
         assert_eq!(machine, hostname, "{line:?}");
         assert_eq!(service, copy, "{line:?}");
-        assert_eq!(instance, index.to_string(), "{line:?}");
+        assert_eq!(instance, "0", "{line:?}");
 
         // The written words, handed to a real `afkd trace`.
         let pair = format!("{service}/{id}");

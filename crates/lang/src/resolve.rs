@@ -2294,8 +2294,8 @@ impl<'p> Resolver<'p, '_> {
             // scratch dir.
             let paths = def == Some(DefKind::Sandbox)
                 && matches!(setting.key.name.as_str(), "read_write" | "read_only");
-            // A service's `instances` form, `per_config(3)`, whose word is the schema's as a
-            // bare word is (§12.5): only its count is a value.
+            // A service's `instances` form, `n(3)` or `on({"delta-*": n(1)})`, whose words
+            // are the schema's as a bare word is (§12.5): only its counts are values.
             let form = def == Some(DefKind::Service)
                 && setting.key.name == "instances"
                 && matches!(
@@ -2303,7 +2303,7 @@ impl<'p> Resolver<'p, '_> {
                     SettingValue::Expr(Expr {
                         kind: ExprKind::Call { callee, .. },
                         ..
-                    }) if matches!(callee.kind, ExprKind::Name(_))
+                    }) if matches!(callee.kind, ExprKind::Name(_) | ExprKind::EnumValue(_))
                 );
             match &setting.value {
                 SettingValue::Expr(value) => match &value.kind {
@@ -2311,7 +2311,27 @@ impl<'p> Resolver<'p, '_> {
                     ExprKind::Call { callee, args } if form => {
                         self.walk_expr(w, callee, SETTING);
                         for arg in args {
-                            self.walk_expr(w, &arg.value, VALUE);
+                            // `on`'s map: each entry is a form of its own, `n(count)`.
+                            let ExprKind::Map(entries) = &arg.value.kind else {
+                                self.walk_expr(w, &arg.value, VALUE);
+                                continue;
+                            };
+                            for entry in entries {
+                                match &entry.value.kind {
+                                    ExprKind::Call { callee, args }
+                                        if matches!(
+                                            callee.kind,
+                                            ExprKind::Name(_) | ExprKind::EnumValue(_)
+                                        ) =>
+                                    {
+                                        self.walk_expr(w, callee, SETTING);
+                                        for arg in args {
+                                            self.walk_expr(w, &arg.value, VALUE);
+                                        }
+                                    }
+                                    _ => self.walk_expr(w, &entry.value, VALUE),
+                                }
+                            }
                         }
                     }
                     ExprKind::List(items) => {

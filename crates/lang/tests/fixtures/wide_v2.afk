@@ -76,7 +76,7 @@ watch :: service(fswatch) {
   debounce 2s
 
   queue     light
-  instances per_config(3)
+  instances n(3)
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ cargo check
@@ -87,7 +87,7 @@ hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef-hook"
   listen "127.0.0.1:9100"
 
-  instances auto_per_machine
+  instances on({ "*": n(3) })
 
   on_run proc(run: afkd.Run, request: webhook.Request) {
     $ ./deploy.sh

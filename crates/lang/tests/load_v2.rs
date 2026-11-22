@@ -423,9 +423,9 @@ fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
     (errors, warnings)
 }
 
-/// A file with `main` and services: `tick` before `main`, a three-copy `pool` after it,
-/// and daemon calls in both kinds of code.
-const MIXED: &str = "import \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances per_config(3)\n  description \"工作 — a pool of three, each its own copy\"\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n";
+/// A file with `main` and services: `tick` before `main`, a `pool` placed by machine name
+/// after it, and daemon calls in both kinds of code.
+const MIXED: &str = "import \"afkd\"; import \"svc:manual\"\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances on({\"*\": n(1)})\n  description \"工作 — one copy on every machine\"\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n";
 
 /// The service names a config lowered.
 fn service_names(outcome: &LoadOutcome) -> Vec<String> {
@@ -434,8 +434,8 @@ fn service_names(outcome: &LoadOutcome) -> Vec<String> {
 }
 
 /// By hand, a file with `main` and services is a script (§3.7): each service is skipped
-/// with one warning, once for a pool of copies, `main` is lowered, and nothing beside the
-/// file is read, not even a sibling that would not parse.
+/// with one warning, `main` is lowered, and nothing beside the file is read, not even a
+/// sibling that would not parse.
 #[test]
 fn a_file_with_main_and_services_runs_by_hand_as_a_script() {
     let (dir, outcome) = load_entry_as(
@@ -468,11 +468,7 @@ fn a_file_with_main_and_services_loads_as_a_daemon_config() {
         assert!(errors.is_empty(), "{entry}: {errors:?}");
         assert!(warnings.is_empty(), "{entry}: {warnings:?}");
         assert!(outcome.files.contains(&dir.path().join("x.afk")), "{entry}");
-        assert_eq!(
-            service_names(&outcome),
-            ["tick", "pool.0", "pool.1", "pool.2"],
-            "{entry}"
-        );
+        assert_eq!(service_names(&outcome), ["tick", "pool"], "{entry}");
         assert!(outcome.config.expect("lowered").main.is_none(), "{entry}");
     }
 }

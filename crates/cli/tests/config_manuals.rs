@@ -311,7 +311,7 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("README.md", README, 2),
     ("docs/concepts.md", CONCEPTS_MD, 4),
     // The companion's settings file, where the page explains how a companion is armed, and
-    // the `per_machine(1)` pacer and build of several machines in one configuration.
+    // the `on({"*": n(1)})` pacer and build of several machines in one configuration.
     ("docs/cli.md", CLI_MD, 3),
     // A floor of 0: the page carries no `conf` fence today, and any it grows is validated.
     ("docs/getting-started.md", GETTING_STARTED_MD, 0),
@@ -516,7 +516,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
 /// The words a manual may name without an allowlist entry, and need not: every bare enum
 /// word the live schemas accept as a value (`effort high`, `network []`, a monthly `day`
 /// token — sixty-odd of those in prose would be noise, not a reference), the forms
-/// `instances` takes (`per_config`, `per_machine`, `auto_per_machine`, `auto_per_config`), the
+/// `instances` takes (`n`, `on`), the
 /// fields every handle carries, the parameters the compiled-in kinds pass their slots (`run`,
 /// `changes`, `request`, `outcome`), the std collections (`std`, `svc`, `ai`), and the case
 /// everything but a type or a constant is written in. All read live, so a renamed word

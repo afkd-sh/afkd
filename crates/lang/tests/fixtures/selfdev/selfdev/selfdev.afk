@@ -274,7 +274,7 @@ discuss :: service(kanban) {
   work_dir    REPO
   sandbox     repo_jail
   queue       shared.discuss
-  instances   auto_per_machine
+  instances   on({ "*": n(3) })
   description "Refines a card on Discussion together with a person and files it into Ready in dependency order"
 
   env { GH_TOKEN: GH_TOKEN }

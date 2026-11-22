@@ -346,7 +346,7 @@ fn code_resolves_words_absence_and_instance_copies() {
 import "@test/kanban"
 
 develop :: service(manual) {
-  instances per_config(2)
+  instances n(2)
   on_run proc(run: afkd.Run) {
     $ true
   }
@@ -2733,20 +2733,23 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
         (
             "an instances form",
             manual,
-            "instances auto_per_machine",
-            &["instances .auto_per_machine"],
+            "instances n(1)",
+            &["instances .n(1)"],
         ),
         (
-            "an instances form of the whole configuration",
+            "an instances form of each machine",
             manual,
-            "instances auto_per_config",
-            &["instances .auto_per_config"],
+            "instances on({\"*\": n(2), \"delta-*\": n(1)})",
+            &[
+                "instances .on({\"*\": .n(2), \"delta-*\": .n(1)})",
+                "instances on({\"*\": n(CAP), \"delta-*\": n(1)})",
+            ],
         ),
         (
             "an instances form of a count",
             manual,
-            "instances per_config(2)",
-            &["instances .per_config(2)", "instances per_config(CAP)"],
+            "instances n(2)",
+            &["instances .n(2)", "instances n(CAP)"],
         ),
         (
             "a list of afkd's words",

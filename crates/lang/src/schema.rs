@@ -35,15 +35,9 @@ pub mod wire;
 pub const MAX_DESCRIPTION_LEN: usize = 200;
 /// A webhook `secret` shorter than this warns (§13.6).
 pub const MIN_SECRET_LEN: usize = 32;
-/// The words a service's `instances` takes (§12.5), `per_config(N)`, `per_machine(N)`,
-/// `auto_per_machine` and `auto_per_config`: the one list every reader of a form, and every
-/// message naming one, takes them from.
-pub const INSTANCES_FORMS: [&str; 4] = [
-    "per_config",
-    "per_machine",
-    "auto_per_machine",
-    "auto_per_config",
-];
+/// The words a service's `instances` takes (§12.5), `n(N)` and `on({"<pattern>": n(N)})`:
+/// the one list every reader of a form, and every message naming one, takes them from.
+pub const INSTANCES_FORMS: [&str; 2] = ["n", "on"];
 
 /// The keys one settings body may hold.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -172,9 +166,9 @@ pub enum ValueType {
     Sandbox,
     /// A queue's name.
     Queue,
-    /// A service's `instances` (§12.5): one of the [`INSTANCES_FORMS`], `per_config(N)`,
-    /// `per_machine(N)` with a count known at load, `auto_per_machine` or `auto_per_config`,
-    /// each bare or as code writes it, `.per_config(N)`.
+    /// A service's `instances` (§12.5): one of the [`INSTANCES_FORMS`], `n(N)` or
+    /// `on({"<pattern>": n(N), …})`, each count known at load, bare or as code writes it,
+    /// `.n(N)`.
     Instances,
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
@@ -1402,19 +1396,34 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
 /// A service's `instances` value (§12.5): one of the [`INSTANCES_FORMS`], each count an int
 /// of 1 to [`MAX_INSTANCES`].
 fn instances<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
-    let [per_config, per_machine, auto_machine, auto_config] = INSTANCES_FORMS;
-    if quoted_word(cx, expr, &[auto_machine.to_owned(), auto_config.to_owned()]) {
-        return;
-    }
-    let (form, count) = match instances_form(expr) {
-        Some(InstancesForm::AutoPerMachine | InstancesForm::AutoPerConfig) => return,
-        Some(InstancesForm::PerConfig(count)) => (per_config, count),
-        Some(InstancesForm::PerMachine(count)) => (per_machine, count),
-        None => {
-            not_instances(cx, expr);
-            return;
+    match instances_form(expr) {
+        Some(InstancesForm::N(count)) => instances_count(cx, key, count),
+        Some(InstancesForm::On(entries)) => {
+            if entries.is_empty() {
+                cx.push(Diagnostic::error(
+                    expr.span,
+                    "on names at least one machine pattern",
+                ));
+            }
+            for entry in entries {
+                if entry.key.name.is_empty() {
+                    cx.push(Diagnostic::error(
+                        entry.key.span,
+                        "a machine pattern is not empty",
+                    ));
+                }
+                match pool_count(&entry.value) {
+                    Some(count) => instances_count(cx, key, count),
+                    None => not_an_entry(cx, &entry.value),
+                }
+            }
         }
-    };
+        None => not_instances(cx, expr),
+    }
+}
+
+/// The count of an `n(N)` pool, `count`, an int of 1 to [`MAX_INSTANCES`] known at load.
+fn instances_count<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, count: &'a Expr) {
     let found = cx.ty(count, Some(&Type::Int));
     if !found.fits(&Type::Int) {
         cx.mismatch(count, key, &Type::Int, &found);
@@ -1425,17 +1434,41 @@ fn instances<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
         Some(Value::Int(n)) if !(1..=MAX_INSTANCES as i64).contains(&n) => {
             cx.push(Diagnostic::error(
                 count.span,
-                format!("{form} takes 1 to {MAX_INSTANCES} copies, not {n}"),
+                format!(
+                    "{} takes 1 to {MAX_INSTANCES} copies, not {n}",
+                    INSTANCES_FORMS[0]
+                ),
             ));
         }
         _ => {}
     }
 }
 
-/// An `instances` value that [`instances_form`] does not read: a form of a count written
-/// with other arguments than its one count, or a value written in none of the forms.
+/// The value of an `on` entry that is not `n(N)`: an `n` written with other arguments than
+/// its one count, or any other value.
+fn not_an_entry<'a, C: SettingsCx<'a>>(cx: &mut C, value: &'a Expr) {
+    let [n, on] = INSTANCES_FORMS;
+    let message = match &value.kind {
+        ExprKind::Call { callee, args } if written_word(callee) == Some(n) => {
+            for arg in args {
+                cx.ty(&arg.value, None);
+            }
+            format!("{n} takes one int, the count of copies")
+        }
+        _ => {
+            if written_word(value).is_none() {
+                cx.ty(value, None);
+            }
+            format!("{on} takes a map from a machine pattern to {n}(N)")
+        }
+    };
+    cx.push(Diagnostic::error(value.span, message));
+}
+
+/// An `instances` value that [`instances_form`] does not read: a form written with other
+/// arguments than the ones it takes, or a value written in none of the forms.
 fn not_instances<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
-    let [per_config, per_machine, ..] = INSTANCES_FORMS;
+    let [n, on] = INSTANCES_FORMS;
     let ExprKind::Call { callee, args } = &expr.kind else {
         if written_word(expr).is_none() {
             cx.ty(expr, None);
@@ -1447,10 +1480,16 @@ fn not_instances<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
         cx.ty(&arg.value, None);
     }
     match written_word(callee) {
-        Some(form) if form == per_config || form == per_machine => {
+        Some(form) if form == n => {
             cx.push(Diagnostic::error(
                 expr.span,
                 format!("{form} takes one int, the count of copies"),
+            ));
+        }
+        Some(form) if form == on => {
+            cx.push(Diagnostic::error(
+                expr.span,
+                format!("{form} takes a map from a machine pattern to {n}(N)"),
             ));
         }
         _ => not_a_form(cx, expr),
@@ -1458,20 +1497,15 @@ fn not_instances<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
 }
 
 /// An `instances` value written in none of the [`INSTANCES_FORMS`]; a lone count is pointed at
-/// the two forms that take one.
+/// the form that takes one.
 fn not_a_form<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
-    let [per_config, per_machine, auto_machine, auto_config] = INSTANCES_FORMS;
+    let [n, on] = INSTANCES_FORMS;
     let diag = Diagnostic::error(
         expr.span,
-        format!(
-            "instances takes {per_config}(N), {per_machine}(N), {auto_machine} or {auto_config}"
-        ),
+        format!("instances takes {n}(N) or {on}({{\"<pattern>\": {n}(N), ...}})"),
     );
     cx.push(if matches!(expr.kind, ExprKind::Int(_)) {
-        diag.hint(format!(
-            "write {per_config}(N) to share N copies over the machines, or {per_machine}(N) \
-             for N on each"
-        ))
+        diag.hint(format!("write {n}(N) for a pool of up to N copies"))
     } else {
         diag
     });
@@ -1989,29 +2023,20 @@ pub(crate) fn written_word(expr: &Expr) -> Option<&str> {
     }
 }
 
-/// The form a service's `instances` value is written in (§12.5), with the count it is
-/// written with.
+/// The form a service's `instances` value is written in (§12.5), with what it is written
+/// with.
 pub(crate) enum InstancesForm<'e> {
-    /// `per_config(count)`.
-    PerConfig(&'e Expr),
-    /// `per_machine(count)`.
-    PerMachine(&'e Expr),
-    /// `auto_per_machine`.
-    AutoPerMachine,
-    /// `auto_per_config`.
-    AutoPerConfig,
+    /// `n(count)`.
+    N(&'e Expr),
+    /// `on({"<pattern>": n(count), …})`: its entries, in the order written.
+    On(&'e [ast::MapEntry]),
 }
 
 /// The form `expr`, an `instances` value, is written in: one of the [`INSTANCES_FORMS`], bare
-/// or as code writes it, `.auto_per_machine` and `.per_config(3)`, a count's form called with
-/// one positional argument. Any other value is `None`.
+/// or as code writes it, `n(3)` and `.on({…})`, called with one positional argument, an int
+/// or a map literal. Any other value is `None`.
 pub(crate) fn instances_form(expr: &Expr) -> Option<InstancesForm<'_>> {
-    let [per_config, per_machine, auto_machine, auto_config] = INSTANCES_FORMS;
-    match written_word(expr) {
-        Some(word) if word == auto_machine => return Some(InstancesForm::AutoPerMachine),
-        Some(word) if word == auto_config => return Some(InstancesForm::AutoPerConfig),
-        _ => {}
-    }
+    let [n, on] = INSTANCES_FORMS;
     let ExprKind::Call { callee, args } = &expr.kind else {
         return None;
     };
@@ -2021,10 +2046,19 @@ pub(crate) fn instances_form(expr: &Expr) -> Option<InstancesForm<'_>> {
     else {
         return None;
     };
-    match written_word(callee)? {
-        word if word == per_config => Some(InstancesForm::PerConfig(value)),
-        word if word == per_machine => Some(InstancesForm::PerMachine(value)),
+    match (written_word(callee)?, &value.kind) {
+        (word, _) if word == n => Some(InstancesForm::N(value)),
+        (word, ExprKind::Map(entries)) if word == on => Some(InstancesForm::On(entries)),
         _ => None,
+    }
+}
+
+/// The count of `expr`, a pool written `n(count)` as code writes it, or `None` for any other
+/// value: what each entry of an `on` map holds.
+pub(crate) fn pool_count(expr: &Expr) -> Option<&Expr> {
+    match instances_form(expr)? {
+        InstancesForm::N(count) => Some(count),
+        InstancesForm::On(_) => None,
     }
 }
 

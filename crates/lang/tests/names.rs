@@ -22,7 +22,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 
 #[test]
 fn the_selfdev_fixture_resolves_clean() {
-    // §24's tree: enum words (`effort high`, `network host`, `instances auto_per_machine`,
+    // §24's tree: enum words (`effort high`, `network host`, `instances on({"*": n(1)})`,
     // `at=.top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.get(…)` reads
     // in constants, settings and interpolations.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");

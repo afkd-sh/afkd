@@ -152,8 +152,8 @@ pub const LINT_RULES: &[LintRule] = &[
         "No queue is declared at capacity 0, which pauses it.",
     ),
     load_rule(
-        Lint::InstancesAuto,
-        "`instances auto_per_machine` or `auto_per_config` is on a service that claims work, on a lane that admits more than one run.",
+        Lint::InstancesPool,
+        "An `instances` pool of more than one copy is on a service that claims work, on a lane that admits more than one run.",
     ),
     load_rule(
         Lint::MonthlyDay,

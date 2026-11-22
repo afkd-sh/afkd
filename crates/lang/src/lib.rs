@@ -67,10 +67,11 @@ pub use lexer::{
 pub use loader::{load_v2, load_v2_from, V2Options};
 pub use lower::{agent_for_call, lower, lower_agent, v2_trigger_key, LowerError};
 pub use model::{
-    instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
-    EnvBinding, Instances, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
-    RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
-    MAX_INSTANCES, MAX_QUEUE_CAPACITY, MAX_QUEUE_WEIGHT,
+    instance_base, instance_family, instance_name, instance_split, machine_count, Agent,
+    BindSetting, Config, EnvBinding, Instances, LifecycleAction, MachinePattern, PluginConfig,
+    PoolSpec, Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Trigger,
+    TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_CAPACITY,
+    MAX_QUEUE_WEIGHT,
 };
 pub use namespace::{
     configuration_of, fold_name, name_segment, qualified, unqualified, CONFIGURATION_SEPARATOR,

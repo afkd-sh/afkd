@@ -1,13 +1,13 @@
 // case: fail
 // spec: 10.2, 11.5, 16.4
-// A word a setting takes is linted the same written as code writes it: `instances
-// .auto_per_machine` on a kind that claims nothing adds runs as `instances auto_per_machine`
-// does, and a `monthly` day `.fifth_mon` skips a month as `fifth_mon` does.
+// A word a setting takes is linted the same written as code writes it: `instances .n(3)` on a
+// kind that claims nothing adds runs as `instances n(3)` does, and a `monthly` day
+// `.fifth_mon` skips a month as `fifth_mon` does.
 import "afkd"; import "svc:interval"; import "svc:monthly"
 
 ticker :: service(interval) {
   every     5m
-  instances .auto_per_machine // warning: instances auto_per_machine behind service(interval) adds runs, not capacity // note: an auto_per_machine pool grows with claimed work, and service(interval) claims nothing
+  instances .n(3) // warning: a pool of up to 3 copies behind service(interval) adds runs, not capacity // note: a pool grows with claimed work, and service(interval) claims nothing
   on_run proc(run: afkd.Run) {
     $ echo "tick — 日本"
   }

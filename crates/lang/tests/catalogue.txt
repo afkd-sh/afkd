@@ -2766,27 +2766,43 @@ daemon.afk:3:13: error: always is a bare word here
             ^^^^^^^^
   hint: write always, without quotes
 == settings/quoted_word_of_a_value ==
-daemon.afk:3:13: error: auto_per_machine is a bare word here
-  instances "auto_per_machine"
-            ^^^^^^^^^^^^^^^^^^
-  hint: write auto_per_machine, without quotes
+daemon.afk:3:7: error: last is a bare word here
+  day "last"
+      ^^^^^^
+  hint: write last, without quotes
 == settings/instances_count_out_of_range ==
-daemon.afk:3:25: error: per_machine takes 1 to 10 copies, not 0
-  instances per_machine(0)
-                        ^
+daemon.afk:3:15: error: n takes 1 to 10 copies, not 0
+  instances n(0)
+              ^
 == settings/instances_count_arguments ==
-daemon.afk:3:13: error: per_config takes one int, the count of copies
-  instances per_config(3, 4)
-            ^^^^^^^^^^^^^^^^
+daemon.afk:3:13: error: n takes one int, the count of copies
+  instances n(3, 4)
+            ^^^^^^^
+== settings/instances_on_not_a_map ==
+daemon.afk:3:13: error: on takes a map from a machine pattern to n(N)
+  instances on(2)
+            ^^^^^
+== settings/instances_on_entry_is_not_a_pool ==
+daemon.afk:3:28: error: on takes a map from a machine pattern to n(N)
+  instances on({"alpha-*": 2})
+                           ^
+== settings/instances_on_without_a_pattern ==
+daemon.afk:3:13: error: on names at least one machine pattern
+  instances on({})
+            ^^^^^^
+== settings/instances_on_empty_pattern ==
+daemon.afk:3:17: error: a machine pattern is not empty
+  instances on({"": n(1)})
+                ^^
 == settings/instances_unknown_form ==
-daemon.afk:3:13: error: instances takes per_config(N), per_machine(N), auto_per_machine or auto_per_config
+daemon.afk:3:13: error: instances takes n(N) or on({"<pattern>": n(N), ...})
   instances per_host(2)
             ^^^^^^^^^^^
 == settings/instances_lone_count ==
-daemon.afk:3:13: error: instances takes per_config(N), per_machine(N), auto_per_machine or auto_per_config
+daemon.afk:3:13: error: instances takes n(N) or on({"<pattern>": n(N), ...})
   instances 3
             ^
-  hint: write per_config(N) to share N copies over the machines, or per_machine(N) for N on each
+  hint: write n(N) for a pool of up to N copies
 == settings/env_name ==
 daemon.afk:4:5: error: "GH-TOKEN" is not an environment variable name
     "GH-TOKEN": "ghp_日本",
@@ -3083,17 +3099,17 @@ daemon.afk:3:10: warning: webhook secret is shorter than 32 characters
   secret "短い"
          ^^^^^^
   note: the secret is the only credential the trigger has
-== warn/auto_instances_without_claims ==
-daemon.afk:3:13: warning: instances auto_per_machine behind service(manual) adds runs, not capacity
-  instances auto_per_machine
-            ^^^^^^^^^^^^^^^^
-  note: an auto_per_machine pool grows with claimed work, and service(manual) claims nothing
-== warn/auto_instances_on_a_lane_of_capacity_one ==
-daemon.afk:11:13: warning: instances auto_per_machine on a lane of capacity 1 never grows
-  instances auto_per_machine
-            ^^^^^^^^^^^^^^^^
+== warn/pool_instances_without_claims ==
+daemon.afk:3:13: warning: a pool of up to 3 copies behind service(manual) adds runs, not capacity
+  instances n(3)
+            ^^^^
+  note: a pool grows with claimed work, and service(manual) claims nothing
+== warn/pool_instances_on_a_lane_of_capacity_one ==
+daemon.afk:11:13: warning: a pool of up to 3 copies on a lane of capacity 1 never grows
+  instances n(3)
+            ^^^^
   note: queue "lane" (daemon.afk:3) admits one run at a time
-  hint: give the lane more capacity, or drop instances auto_per_machine
+  hint: give the lane more capacity, or write instances n(1)
 == warn/monthly_day ==
 daemon.afk:3:7: warning: day 31 never runs in a month shorter than 31 days
   day 31

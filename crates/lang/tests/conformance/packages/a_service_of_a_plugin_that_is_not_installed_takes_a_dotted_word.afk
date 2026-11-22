@@ -1,19 +1,19 @@
 // case: fail
 // spec: 2.4, 13.1
 // A service whose plugin is not installed has no schema to type its settings, which the import
-// already reports: a word written as code writes it, `.auto_per_machine`, is taken as the bare
-// `auto_per_machine` is, not reported again as a member of no enum.
+// already reports: a form written as code writes it, `.n(2)`, is taken as the bare `n(2)` is,
+// not reported again as a member of no enum.
 import "afkd"
 import "@zz/board" // error: plugin "@zz/board" is not installed // hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
 
 dotted :: service(board) {
   team      "チーム"
   every     1m~3m
-  instances .auto_per_machine
+  instances .n(2)
 }
 
 bare :: service(board) {
   team      "チーム"
   every     1m~3m
-  instances auto_per_machine
+  instances n(2)
 }

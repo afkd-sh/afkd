@@ -134,6 +134,9 @@ pub fn run_headless(
     // Testing this needs a live supervisor thread and real signals, so the `cli` e2e suite covers
     // it.
 
+    // A daemon of its own files runs none of the services placed by a machine's name.
+    let config = configurations::own(config);
+
     // afkd's own transcript, rotated each start, so a daemon that dies overnight leaves
     // evidence. Best-effort: a fault degrades to a no-op log.
     let daemon: Arc<DaemonLog> = Arc::new(
@@ -864,7 +867,9 @@ fn headless_reload(
         }
         ConfigSource::Files(path) => {
             let providers = discover()?;
-            let build = build(&providers, crate::load(path, &providers));
+            // A daemon of its own files runs none of the services placed by a machine's name.
+            let loaded = crate::load(path, &providers).map(configurations::own);
+            let build = build(&providers, loaded);
             (providers, build)
         }
         // Each configuration read loads from memory against this machine's plugins, apart from
@@ -877,6 +882,7 @@ fn headless_reload(
             unchanged,
             refused,
             asked,
+            machine,
         } => {
             let providers = discover()?;
             let Some(state_dir) = state_dir else {
@@ -913,7 +919,7 @@ fn headless_reload(
                         state_dir,
                     )
                     .map(|whole| {
-                        let placed = configurations::place(&whole, configuration, asked);
+                        let placed = configurations::place(&whole, configuration, machine, asked);
                         fresh.insert(name.clone(), whole);
                         placed
                     }),
@@ -923,7 +929,7 @@ fn headless_reload(
                 let last_good = cor
                     .wholes
                     .get(name)
-                    .map(|whole| configurations::place(whole, configuration, asked));
+                    .map(|whole| configurations::place(whole, configuration, machine, asked));
                 read.push(Candidate {
                     name: name.clone(),
                     new,
@@ -964,12 +970,6 @@ fn headless_reload(
             autoscale.serve(!matches!(source, ConfigSource::Files(_)));
             let mut applied = Applied {
                 services: new.services.iter().map(|svc| svc.name.clone()).collect(),
-                pools: new
-                    .services
-                    .iter()
-                    .filter(|svc| svc.pool == Some(PoolSpec::AutoPerConfig))
-                    .map(|svc| svc.name.clone())
-                    .collect(),
                 autostart: new
                     .services
                     .iter()
@@ -994,6 +994,17 @@ fn headless_reload(
                 })
                 .collect();
             cor.configurations = admitted.configurations;
+            // Each `n(N)` pool of the configurations it runs, read from their whole configs, so
+            // a machine that does not hold a pool's `.0` still knows its N.
+            applied.pools = cor
+                .wholes
+                .values()
+                .flat_map(|whole| &whole.services)
+                .filter_map(|svc| match svc.pool {
+                    Some(PoolSpec::PerConfig(n)) => Some((svc.name.clone(), n)),
+                    _ => None,
+                })
+                .collect();
             // Put every lane back to its declared capacity, above the no-op fast path: an
             // operator's runtime `+` leaves the file untouched, so the reload meant to undo
             // it is exactly one that behaves and renders the same. Only the two failure arms
@@ -3336,7 +3347,7 @@ mod tests {
     }
 
     /// A pool controller for a reload call site, over an empty config: with no
-    /// `auto_per_machine` service it holds no pool, so `live_order` is plain config order
+    /// pool service it holds no pool, so `live_order` is plain config order
     /// and the hand-off is inert — exactly the shape every pre-existing reload test wants.
     fn test_autoscale(
         reporter: &Arc<HeadlessReporter>,
@@ -3762,6 +3773,7 @@ mod tests {
                 unchanged,
                 refused,
                 asked: &BTreeMap::new(),
+                machine: "orbit",
             },
             &PluginsRoot::default(),
             Some(state),
@@ -3905,10 +3917,15 @@ mod tests {
     fn a_kept_last_good_config_is_placed_by_each_frame_from_its_whole_config() {
         let state = tempfile::tempdir().expect("a state dir");
         let daemon = Arc::new(DaemonLog::disabled());
+        // Among `nova` and `orbit`, `orbit` wins `deploy` and `docs`, and `nova` wins `lint`.
         let src = "import \"afkd\"; import \"svc:interval\"\n\n\
-                   builder :: service(interval) {\n  every 1h\n  instances per_config(3)\n  \
-                   on_run proc(run: afkd.Run) {\n    $ echo \"ビルド\"\n  }\n}\n\n\
-                   pacer :: service(interval) {\n  every 1h\n  instances per_machine(1)\n  \
+                   deploy :: service(interval) {\n  every 1h\n  \
+                   on_run proc(run: afkd.Run) {\n    $ echo \"配備\"\n  }\n}\n\n\
+                   docs :: service(interval) {\n  every 1h\n  \
+                   on_run proc(run: afkd.Run) {\n    $ echo \"文書\"\n  }\n}\n\n\
+                   lint :: service(interval) {\n  every 1h\n  instances n(1)\n  \
+                   on_run proc(run: afkd.Run) {\n    $ echo \"検査\"\n  }\n}\n\n\
+                   pacer :: service(interval) {\n  every 1h\n  instances on({ \"*\": n(1) })\n  \
                    on_run proc(run: afkd.Run) {\n    $ echo \"ペース\"\n  }\n}\n";
         let sent = |machines: &[&str]| {
             let configuration = Configuration {
@@ -3946,32 +3963,32 @@ mod tests {
             names
         };
 
-        // It loads on orbit alone, which runs every copy.
+        // It loads on orbit alone, which runs every service.
         reload(&mut cor, &["orbit"], &BTreeMap::new());
         assert_eq!(
             held(&cor),
             [
-                "develop/builder.0",
-                "develop/builder.1",
-                "develop/builder.2",
+                "develop/deploy",
+                "develop/docs",
+                "develop/lint",
                 "develop/pacer"
             ]
         );
-        // Refused among [orbit, nova], it holds `pacer` and the builder copies orbit wins.
+        // Refused among [orbit, nova], it holds `pacer` and the services orbit wins.
         let applied = reload(&mut cor, &["nova", "orbit"], &refused);
         assert!(applied.faults["develop"].kept);
         assert_eq!(
             held(&cor),
-            ["develop/builder.0", "develop/builder.1", "develop/pacer"]
+            ["develop/deploy", "develop/docs", "develop/pacer"]
         );
-        // Refused again on orbit alone, it holds all three copies again.
+        // Refused again on orbit alone, it holds all of them again.
         reload(&mut cor, &["orbit"], &refused);
         assert_eq!(
             held(&cor),
             [
-                "develop/builder.0",
-                "develop/builder.1",
-                "develop/builder.2",
+                "develop/deploy",
+                "develop/docs",
+                "develop/lint",
                 "develop/pacer"
             ]
         );
@@ -4608,7 +4625,7 @@ mod tests {
         drop(host);
     }
 
-    /// A reload over a **live `auto_per_machine` pool**, through the real `headless_reload`
+    /// A reload over a **live pool**, through the real `headless_reload`
     /// with a real `SocketHost` attached, returning the order the broadcast left in the
     /// host's seed registry — the very list a late attach snapshots, and the same one the
     /// `Meta::Reloaded` frame carries to every attached client.
@@ -4704,7 +4721,7 @@ mod tests {
         host.registry_order()
     }
 
-    /// The config a live pool reloads from and onto: an `auto_per_machine` base with an
+    /// The config a live pool reloads from and onto: an `n(10)` pool's base with an
     /// alphabetically-later sibling, so "spliced after its base" and "appended at the end"
     /// are different answers.
     fn pooled_pair(every: &str) -> String {
@@ -4713,7 +4730,7 @@ mod tests {
 
             bosse :: service(interval) {{
               every     {every}
-              instances auto_per_machine
+              instances n(10)
               on_run proc(run: afkd.Run) {{
                 $ true
               }}

@@ -32,8 +32,7 @@ use afkd_engine::sync::StopToken;
 use afkd_engine::trace::{TraceEvent as EngineTraceEvent, TraceSink};
 use afkd_lang::Value;
 use afkd_wire::cloud::{
-    AnswerFrame, InstanceTrace, Instances, Issue, Line, LineState, PluginsFrame, PoolForm,
-    TraceFrame,
+    AnswerFrame, InstanceTrace, Instances, Issue, Line, LineState, PluginsFrame, TraceFrame,
 };
 use afkd_wire::convert::trace_event_to_wire;
 use afkd_wire::proto::TraceEvent;
@@ -194,7 +193,7 @@ struct Entry {
     /// The run in flight, its start and its issue, while there is one: what a wait inside it
     /// comes back to.
     run: Option<(u64, Option<Issue>)>,
-    /// Whether the service is armed: one the last reload did not load, an `auto_per_machine`
+    /// Whether the service is armed: one the last reload did not load, a pool's
     /// copy, is listed only while it is.
     armed: bool,
     /// How many runs in a row ended failed: one more at each failed end, back to 0 when a run
@@ -233,9 +232,9 @@ struct State {
     configurations: BTreeSet<String>,
     /// The services the machine's last reload loaded, and those still finishing a run after it.
     roster: BTreeSet<String>,
-    /// The services among them that are copies of an `auto_per_config` pool, whose lines carry
-    /// the pool's form.
-    pooled: BTreeSet<String>,
+    /// The services among them that are copies of an `n(N)` pool, each with the pool's N, which
+    /// their lines carry.
+    pooled: BTreeMap<String, usize>,
     /// Each service heard of since the machine joined, by its name on the machine.
     entries: BTreeMap<String, Entry>,
     /// The frames the link has still to send, oldest first.
@@ -262,7 +261,7 @@ impl State {
 
     /// The lines frame of the services the machine runs: each one the last reload loaded or
     /// still finishing a run, and each armed one beside them, under its configuration. The line
-    /// of a pool copy carries the pool's form.
+    /// of a pool copy carries the pool's N.
     fn frame(&self) -> String {
         let mut instances: BTreeMap<String, BTreeMap<String, Line>> = BTreeMap::new();
         for (service, entry) in &self.entries {
@@ -273,9 +272,10 @@ impl State {
                 continue;
             };
             let mut line = entry.line();
-            if self.pooled.contains(service) {
-                line.pool = Some(PoolForm::AutoPerConfig);
-            }
+            line.pool = self
+                .pooled
+                .get(service)
+                .and_then(|n| NonZeroU32::new(u32::try_from(*n).ok()?));
             instances
                 .entry(configuration.to_owned())
                 .or_default()
@@ -450,13 +450,13 @@ impl Feed {
 
     /// Takes the machine's word on what it runs: `configurations`, and `services`, the ones its
     /// last reload loaded and those still finishing a run after it, `pooled` of them the copies
-    /// of an `auto_per_config` pool. Each new one is listed idle from now, one neither listed
-    /// nor armed is forgotten, and the lines frame is queued when it changed.
+    /// of an `n(N)` pool, each with the pool's N. Each new one is listed idle from now, one
+    /// neither listed nor armed is forgotten, and the lines frame is queued when it changed.
     pub(crate) fn place<'a>(
         &self,
         configurations: &[String],
         services: impl IntoIterator<Item = &'a String>,
-        pooled: &BTreeSet<String>,
+        pooled: &BTreeMap<String, usize>,
     ) {
         let now = (self.now)();
         let mut state = self.state();
@@ -1103,7 +1103,7 @@ mod tests {
         feed.place(
             &names(&["develop"]),
             &names(&["develop/builder.0", "develop/triage"]),
-            &BTreeSet::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(
             taken(&feed),
@@ -1381,7 +1381,7 @@ mod tests {
         reporter.step_entered("develop/triage", "claim");
         assert_eq!(taken(&feed), Vec::<Json>::new());
 
-        // An `auto_per_machine` copy armed is listed until it stops.
+        // A pool's minted copy armed is listed until it stops.
         reporter.service_armed("develop/bosse.1");
         assert_eq!(
             taken(&feed)[0]["instances"]["develop"]["bosse.1"],
@@ -1403,7 +1403,7 @@ mod tests {
         feed.place(
             &names(&["develop", "ops"]),
             &names(&["develop/builder.0", "ops/builder"]),
-            &BTreeSet::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(
             taken(&feed),
@@ -1417,17 +1417,18 @@ mod tests {
         feed.place(
             &names(&["develop", "ops"]),
             &names(&["develop/builder.0", "ops/builder"]),
-            &BTreeSet::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(taken(&feed), Vec::<Json>::new());
     }
 
     #[test]
-    fn a_pool_copys_line_carries_the_pool_form_while_it_is_listed_and_no_other_line_does() {
+    fn a_pool_copys_line_carries_the_pool_n_while_it_is_listed_and_no_other_line_does() {
         let (feed, reporter) = develop(noop());
-        let services = names(&["develop/builder.0", "develop/pool.0", "develop/pool.3"]);
-        let pooled: BTreeSet<String> = names(&["develop/pool.0", "develop/pool.3"])
+        let services = names(&["develop/builder.0", "develop/pool.0", "develop/pool.2"]);
+        let pooled: BTreeMap<String, usize> = names(&["develop/pool.0", "develop/pool.2"])
             .into_iter()
+            .map(|service| (service, 3))
             .collect();
         feed.place(&names(&["develop"]), &services, &pooled);
         // The `pool` of each line of `develop` in the newest frame queued, `None` for a line
@@ -1441,26 +1442,26 @@ mod tests {
                 .map(|(name, line)| (name.clone(), line.get("pool").cloned()))
                 .collect()
         };
-        let mark = Some(json!("auto_per_config"));
+        let mark = Some(json!(3));
         assert_eq!(
             marks(&feed),
             BTreeMap::from([
                 ("builder.0".to_owned(), None),
                 ("pool.0".to_owned(), mark.clone()),
-                ("pool.3".to_owned(), mark.clone()),
+                ("pool.2".to_owned(), mark.clone()),
             ]),
-            "idle copies carry the mark"
+            "idle copies carry the pool's N"
         );
 
         reporter.queue_waiting("develop/pool.0", "develop/heavy");
-        reporter.run_started("develop/pool.3");
+        reporter.run_started("develop/pool.2");
         reporter.run_started("develop/builder.0");
         let frames = taken(&feed);
         let lines = &frames.last().expect("frames were queued")["instances"]["develop"];
         assert_eq!(lines["pool.0"]["state"], "waiting");
-        assert_eq!(lines["pool.0"]["pool"], "auto_per_config");
-        assert_eq!(lines["pool.3"]["state"], "running");
-        assert_eq!(lines["pool.3"]["pool"], "auto_per_config");
+        assert_eq!(lines["pool.0"]["pool"], 3);
+        assert_eq!(lines["pool.2"]["state"], "running");
+        assert_eq!(lines["pool.2"]["pool"], 3);
         assert_eq!(lines["builder.0"]["state"], "running");
         assert!(lines["builder.0"].get("pool").is_none(), "{lines}");
 
@@ -1469,14 +1470,14 @@ mod tests {
         feed.place(
             &names(&["develop"]),
             &left,
-            &names(&["develop/pool.0"]).into_iter().collect(),
+            &BTreeMap::from([("develop/pool.0".to_owned(), 3)]),
         );
         assert_eq!(
             marks(&feed),
             BTreeMap::from([("builder.0".to_owned(), None), ("pool.0".to_owned(), mark),]),
         );
         // A copy no longer pooled has no mark.
-        feed.place(&names(&["develop"]), &left, &BTreeSet::new());
+        feed.place(&names(&["develop"]), &left, &BTreeMap::new());
         assert_eq!(
             marks(&feed),
             BTreeMap::from([("builder.0".to_owned(), None), ("pool.0".to_owned(), None)]),
@@ -1601,7 +1602,7 @@ mod tests {
         fresh.place(
             &names(&["develop"]),
             &names(&["develop/triage"]),
-            &BTreeSet::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(
             fresh.opened(),
@@ -1860,7 +1861,7 @@ mod tests {
         // The feed stamps lines by the system clock, as `afkd status` does.
         let feed = Arc::new(Feed::new());
         feed.start("orbit");
-        feed.place(&names(&["develop"]), &services, &BTreeSet::new());
+        feed.place(&names(&["develop"]), &services, &BTreeMap::new());
         let reporter = FeedReporter::new(
             Arc::clone(&headless) as Arc<dyn Reporter>,
             Arc::clone(&feed),
@@ -1932,7 +1933,7 @@ mod tests {
         reporter.check_finished("develop/triage");
         agree("the poll's end");
 
-        // An `auto_per_machine` copy armed is an instance of both, until it crashes: the line
+        // A pool's copy armed is an instance of both, until it crashes: the line
         // leaves the lines at the crash, the row stays `crashed` until the pool drops it.
         headless.seed_status("develop/bosse.1");
         reporter.service_armed("develop/bosse.1");
@@ -2376,7 +2377,7 @@ mod tests {
         feed.place(
             &names(&["develop"]),
             &names(&["develop/builder.0"]),
-            &BTreeSet::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(problems(&feed), Vec::<Shown>::new());
     }
@@ -2412,7 +2413,7 @@ mod tests {
         feed.place(
             &names(&["develop"]),
             &names(&["develop/builder.0"]),
-            &BTreeSet::new(),
+            &BTreeMap::new(),
         );
         reporter.run_started("develop/builder.0");
         reporter.run_failed("develop/builder.0", "exit 1", Duration::ZERO);

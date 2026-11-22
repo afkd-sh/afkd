@@ -93,11 +93,11 @@ impl StripSpans for Service {
             // Cosmetic, not identity, so zeroed: a re-wording is never stale, and the reload's
             // wire-metadata diff carries the new sentence to the card.
             description,
-            // Not a span: `per_config(3) → auto_per_machine` or `auto_per_config` changes when
-            // copies exist.
+            // Not a span: `n(3) → n(4)` changes when copies exist.
             pool: _,
-            // Not a span: flipping it changes which machines of a configuration hold the copy.
-            per_machine: _,
+            // Not a span: changing a pattern changes which machines of a configuration hold
+            // the copy, and how many it may have there.
+            on: _,
         } = self;
         *line = 0;
         *file = PathBuf::new();
@@ -221,7 +221,7 @@ svc :: service(interval) {
   work_dir  "/repo"
   sandbox   strict
   queue     heavy(priority=.high)
-  instances per_config(3)
+  instances n(3)
   env       { TOKEN: "t", LOG: "1" }
 
   on_start proc() {
@@ -316,10 +316,10 @@ watch :: service(fswatch) {
             "a source path survived stripping: {debug}"
         );
         // Semantic content is untouched: the sink still holds everything it loaded, the
-        // three copies of `svc` included.
-        assert_eq!(stripped.services.len(), 6);
+        // pool `svc.0` included.
+        assert_eq!(stripped.services.len(), 4);
         assert_eq!(stripped.agents[0].settings.scalar("model").unwrap(), "opus");
-        let svc = service(&stripped, "svc.1");
+        let svc = service(&stripped, "svc.0");
         assert_eq!(svc.root, PathBuf::from("/repo"));
         assert_eq!(svc.sandbox.as_deref(), Some("strict"));
         // The lane is kept too, not zeroed: re-queueing a service (or dropping its lane)

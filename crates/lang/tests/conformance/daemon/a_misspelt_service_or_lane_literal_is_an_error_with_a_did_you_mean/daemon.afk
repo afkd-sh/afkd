@@ -10,7 +10,7 @@ import "lunchbox"
 heavy :: queue { capacity 2 }
 
 develop :: service(manual) {
-  instances per_config(3)
+  instances n(3) // warning: a pool of up to 3 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
   queue heavy
   on_run proc(run: afkd.Run) {
     $ echo 開発

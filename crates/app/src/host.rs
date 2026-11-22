@@ -683,7 +683,7 @@ impl SocketHost {
         inner.broadcast(&line);
     }
 
-    /// Broadcasts a minted `auto_per_machine` copy as [`Meta::Spawned`], and upserts and
+    /// Broadcasts a minted pool copy as [`Meta::Spawned`], and upserts and
     /// re-sorts it in the registry under one lock, so a late attach snapshots the same card
     /// at the same position.
     pub(crate) fn broadcast_spawned(&self, mut service: ServiceState, order: &[String]) {
@@ -1977,8 +1977,12 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
                 // Discovery runs on this thread, so a remote and a local `doctor` see the
                 // same registry; a broken manifest is the answer.
                 || {
+                    // Whether this machine is joined to afkd.sh, as the daemon reads it: the
+                    // services of `on` run only where it is.
+                    let joined =
+                        afkd_wire::cloud::read().is_ok_and(|membership| membership.is_some());
                     crate::ProviderRegistry::from_root_strict(&plugins)
-                        .and_then(|providers| crate::doctor(&path, &providers, &ceilings))
+                        .and_then(|providers| crate::doctor(&path, &providers, &ceilings, joined))
                 },
                 // The receiver may already have given up on the deadline, so the send is
                 // best-effort.
@@ -3048,7 +3052,7 @@ mod tests {
     #[test]
     fn a_reload_readd_and_a_pool_spawn_keep_the_run_history_on_the_entry() {
         // The other half, at the two upserts that replace a registry entry wholesale: a reload
-        // that re-adds a service, and an `auto_per_machine` mint. Both are right to overwrite
+        // that re-adds a service, and a pool's mint. Both are right to overwrite
         // *metadata* — the new recipe wins — but the run history is history, not config, and
         // zeroing it would reset the totals a reconnecting client seeds from (the next boot's seed
         // is the only thing that would ever bring it back).
@@ -3549,7 +3553,7 @@ mod tests {
 
     #[test]
     fn a_pool_mint_pushes_a_full_card_beside_its_base_and_a_late_attach_agrees() {
-        // ADR-0047: an `auto_per_machine` copy is a real service the config never named, so
+        // ADR-0047: a pool's copy is a real service the config never named, so
         // its card needs the same full seed a reload-added one gets — and it must land
         // **beside its base**, not appended past every configured service. Both halves are
         // asserted over the one registry: the frame an attached client reads, and the
@@ -5838,6 +5842,7 @@ mod tests {
                 &gone,
                 &crate::ProviderRegistry::builtin(),
                 &MemoryCeilings::unmanaged(),
+                false,
             )
             .unwrap_err()
         };

@@ -32,7 +32,7 @@ use crate::consts::{
 };
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
-use crate::model::Instances;
+use crate::model::{Instances, MachinePattern};
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::parser::{self, result_member};
 use crate::reply::ReplyShape;
@@ -1179,9 +1179,9 @@ impl<'a> Builder<'a> {
             return SettingValue::Word(word.to_owned());
         }
         match (ty, &expr.kind) {
-            // Read only as written, as a word is: a quoted "auto_per_machine" or
-            // "auto_per_config", a constant holding one or an `env.get(…)` reading one is no
-            // form (§12.5).
+            // Read only as written, as a word is: a quoted "n(3)", a constant holding one or
+            // an `env.get(…)` reading one is no form, though each count in a form may be a
+            // constant (§12.5).
             (ValueType::Instances, _) => self.instances(cx, expr),
             (ValueType::Optional(inner, _), _) => self.typed(cx, inner, expr),
             (ValueType::List(item), ExprKind::List(items)) if takes_words(item) => {
@@ -1248,33 +1248,39 @@ impl<'a> Builder<'a> {
     /// `expr`, a service's `instances` value, as the form it is written in, its count folded
     /// at load (§12.5); nothing is built where the count does not fold, which is reported.
     fn instances(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> SettingValue {
-        let (form, count): (fn(usize) -> Instances, _) = match schema::instances_form(expr) {
-            Some(InstancesForm::AutoPerMachine) => {
-                return SettingValue::Instances(Instances::AutoPerMachine);
-            }
-            Some(InstancesForm::AutoPerConfig) => {
-                return SettingValue::Instances(Instances::AutoPerConfig);
-            }
-            Some(InstancesForm::PerConfig(count)) => (Instances::PerConfig, count),
-            Some(InstancesForm::PerMachine(count)) => (Instances::PerMachine, count),
+        let instances = match schema::instances_form(expr) {
+            Some(InstancesForm::N(count)) => self.pool_count(cx, count).map(Instances::N),
+            Some(InstancesForm::On(entries)) => entries
+                .iter()
+                .map(|entry| {
+                    let count = schema::pool_count(&entry.value)?;
+                    Some(MachinePattern {
+                        pattern: entry.key.name.clone(),
+                        count: self.pool_count(cx, count)?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(Instances::On),
             None => {
                 self.not_known(cx.file, expr.span);
-                return SettingValue::Value(poisoned());
+                None
             }
         };
-        // A count that does not fold is reported there.
-        let Some(value) = self.fold_value(cx, count) else {
-            return SettingValue::Value(poisoned());
-        };
+        instances.map_or_else(|| SettingValue::Value(poisoned()), SettingValue::Instances)
+    }
+
+    /// `count`, the count of a pool, folded at load; `None` where it does not fold, which is
+    /// reported.
+    fn pool_count(&mut self, cx: &mut Cx<'_>, count: &ast::Expr) -> Option<usize> {
+        let value = self.fold_value(cx, count)?;
         let copies = match value {
             Value::Int(n) => usize::try_from(n).ok(),
             _ => None,
         };
-        let Some(copies) = copies else {
+        if copies.is_none() {
             self.not_known(cx.file, count.span);
-            return SettingValue::Value(poisoned());
-        };
-        SettingValue::Instances(form(copies))
+        }
+        copies
     }
 
     /// `expr`'s value at load, a fault reported.

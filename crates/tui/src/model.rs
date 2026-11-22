@@ -3388,11 +3388,11 @@ pub(crate) mod testkit {
     /// assert over and the rows they render are one board. Config order:
     ///
     /// - `selfdev.discuss`, idle;
-    /// - `selfdev.develop.0`/`.1`/`.2` — a `per_config(3)` pool. Copies 0 and 1 are busy, copy 0
+    /// - `selfdev.develop.0`/`.1`/`.2` — an `n(3)` pool. Copies 0 and 1 are busy, copy 0
     ///   the longer-running (since the seed instant, copy 1 since 70s later), copy 2 idle; all
     ///   three are on the `selfdev.gpu` lane, two holding it, as the daemon's table reads it;
     /// - `selfdev.review`, idle;
-    /// - `harbour.夜間_backup.0` — an `auto_per_machine` pool down to its copy 0, busy since 2m
+    /// - `harbour.夜間_backup.0` — a pool down to its copy 0, busy since 2m
     ///   after the seed: a wide-unicode family of one, the shape a pool takes before it mints.
     ///
     /// Groups are stamped before the seed, so it boots flat with its families formed.
@@ -10012,7 +10012,7 @@ mod tests {
 
     #[test]
     fn a_fixed_family_is_one_row_named_by_its_base() {
-        // A `per_config(3)` pool is one row, named by its base, in flat and grouped view alike —
+        // An `n(3)` pool is one row, named by its base, in flat and grouped view alike —
         // never `develop.0` — and it sits where the service's own row would.
         let mut m = family_board();
         let rows = [
@@ -10038,7 +10038,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(members, Some(3));
-        // A service with `instances per_config(1)` is no family: its own card is its row.
+        // A service with `instances n(1)` is no family: its own card is its row.
         let single = DashboardModel::seed(
             "daemon.afk",
             Instant::now(),

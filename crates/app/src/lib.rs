@@ -495,9 +495,8 @@ fn collect_claim_refs(
     }
 }
 
-/// The front half [`validate`] and [`doctor`] share, so there is one construction path
-/// and `doctor` builds once: load without emitting and build the services. Hermetic, as
-/// [`validate`] says.
+/// The front half of [`validate`], and of [`doctor`], which also keeps the config it loads: load
+/// without emitting and build the services. Hermetic, as [`validate`] says.
 fn load_and_build(
     providers: &ProviderRegistry,
     path: impl AsRef<Path>,
@@ -537,7 +536,9 @@ pub(crate) fn build_hermetic(
 /// `ceilings` is what the process answering caps runs with: the daemon's own for `afkd
 /// @host doctor`, [`MemoryCeilings::unmanaged`] for a local pass, which cannot tell what
 /// the host's daemon can do. Each sandbox's ceiling is judged against it, and the report
-/// ends with its `memory` row.
+/// ends with its `memory` row. `joined` says whether the machine is joined to afkd.sh, which
+/// decides whether the services of `instances on({…})` run on it: each does not on a daemon of
+/// its own files, which the report says in an `instances` row.
 ///
 /// # Errors
 ///
@@ -547,16 +548,46 @@ pub fn doctor(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
     ceilings: &Arc<MemoryCeilings>,
+    joined: bool,
 ) -> Result<ReadinessReport, ConfigError> {
-    let services = load_and_build(providers, path)?;
+    let config = configload::strict(path.as_ref(), &providers.plugins, agents())?;
+    let services = build_hermetic(providers, &config)?;
     let requirements = gather_host_requirements(&services);
     let confiner = probe_confiner();
     // The sandbox rows are judged against the chokepoint's verdict, and an executable
     // probe is capped like any other child.
     let process_groups = ChildProcessGroups::build(None, Arc::clone(ceilings));
     let mut report = probe_host(&requirements, confiner.as_deref(), &process_groups);
+    report.findings.extend(instances_findings(&config, joined));
     report.findings.push(memory_finding(ceilings));
     Ok(report)
+}
+
+/// One not-ready row for each service of `config` with `instances on({…})`, when the daemon is
+/// not `joined`: `on` places copies by the machine's name in its organization, which a daemon of
+/// its own files has none of, so it runs none of them. Each row is labelled `instances` and
+/// targeted at the service as it is written. No row on a joined daemon, nor for any other form.
+fn instances_findings(config: &Config, joined: bool) -> Vec<ProbeFinding> {
+    if joined {
+        return Vec::new();
+    }
+    config
+        .services
+        .iter()
+        .filter(|service| !service.on.is_empty())
+        .map(|service| ProbeFinding {
+            label: "instances".to_owned(),
+            target: Some(
+                instance_base(&service.name)
+                    .unwrap_or(&service.name)
+                    .to_owned(),
+            ),
+            outcome: ProbeOutcome::NotReady,
+            reason: "on places copies by the machine's name on afkd.sh, and this daemon is not \
+                     joined, so it runs none of them"
+                .to_owned(),
+        })
+        .collect()
 }
 
 /// Collects every built node's stored host requirements, de-duplicated so a probe runs
@@ -868,7 +899,7 @@ fn build_services(
     )
 }
 
-/// [`build_services`] narrowed to the one service `only` names (an `auto_per_machine` mint),
+/// [`build_services`] narrowed to the one service `only` names (a pool's mint),
 /// so a mint does not re-run every other trigger factory. `config` stays the config of
 /// record, so the roster and the console column width still see the whole daemon.
 #[expect(
@@ -1832,9 +1863,8 @@ mod tests {
             kinds: &["interval"],
         },
         ExpectedConfig {
-            // Three `interval` copies from the fixed `per_config(3)` block: the count is
-            // pinned here, and the `.<i>` names and instance variables by the lowering
-            // (`the_run_corpus_lands_under_each_anchor_per_service` holds them).
+            // Three `interval` services: one `n(1)` and two `on` services whose counts are all
+            // 1, so each keeps its plain name.
             entry: "gallery/25-service-instances/daemon.afk",
             kinds: &["interval", "interval", "interval"],
         },
@@ -2096,22 +2126,22 @@ mod tests {
             Path::new("/central/deploy.nightly")
         );
 
-        // A package's service with `per_config(3)` runs copies `.0 … .2`, copy 0 included, each
-        // under the one `pkg.name` segment (reference §12.7) under either anchor, carrying its own
-        // index and the copy count — the `hash % COUNT == INSTANCE` sharding those exist for.
+        // A package's service with `n(3)` is the pool's copy 0, `.0`, under the one `pkg.name`
+        // segment (reference §12.7) under either anchor, carrying its own index and no count: the
+        // pool's size changes, so no `hash % COUNT` sharding is sound over it.
         let tree = |daemon: &str| {
             load_tree(&[
                 ("daemon.afk", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
                     "selfdev/selfdev.afk",
-                    "import \"afkd\"; import \"svc:manual\"\n\ndevelop :: service(manual) {\n  instances per_config(3)\n  \
+                    "import \"afkd\"; import \"svc:manual\"\n\ndevelop :: service(manual) {\n  instances n(3)\n  \
                      on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n".to_owned(),
                 ),
             ])
         };
         let copies = tree("");
         let relocated = tree("\ndaemon {\n  runs_dir \"/central\"\n}\n");
-        assert_eq!(copies.services.len(), 3);
+        assert_eq!(copies.services.len(), 1);
         for (i, (svc, moved)) in copies.services.iter().zip(&relocated.services).enumerate() {
             assert_eq!(svc.name, format!("selfdev.develop.{i}"));
             assert_eq!(
@@ -2134,12 +2164,7 @@ mod tests {
                 "{}",
                 svc.name
             );
-            assert_eq!(
-                env("AFKD_INSTANCE_COUNT"),
-                Some("3".to_owned()),
-                "{}",
-                svc.name
-            );
+            assert_eq!(env("AFKD_INSTANCE_COUNT"), None, "{}", svc.name);
         }
     }
 
@@ -2174,7 +2199,7 @@ mod tests {
                 r#"import "afkd"; import "svc:manual"
 
                 develop :: service(manual) {
-                  instances per_config(3)
+                  instances n(3)
                   on_run proc(run: afkd.Run) {
                     $ true
                   }
@@ -2980,6 +3005,74 @@ mod tests {
             )),
             "the forge skill declares git: {reqs:?}"
         );
+    }
+
+    #[test]
+    fn a_service_of_on_is_a_not_ready_row_on_a_daemon_that_is_not_joined() {
+        let config = load_src(
+            r#"import "afkd"; import "svc:interval"
+
+            pacer :: service(interval) {
+              every     1h
+              instances on({ "*": n(1) })
+              on_run proc(run: afkd.Run) {
+                $ true
+              }
+            }
+
+            crew :: service(interval) {
+              every     1h
+              instances on({ "alpha-*": n(2) })
+              on_run proc(run: afkd.Run) {
+                $ true
+              }
+            }
+
+            plain :: service(interval) {
+              every     1h
+              instances n(2)
+              on_run proc(run: afkd.Run) {
+                $ true
+              }
+            }
+
+            single :: service(interval) {
+              every 1h
+              on_run proc(run: afkd.Run) {
+                $ true
+              }
+            }
+            "#,
+        );
+        // Not joined, one row for each `on` service, named as it is written.
+        let rows = instances_findings(&config, false);
+        let seen: Vec<(&str, Option<&str>, ProbeOutcome)> = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.target.as_deref(), row.outcome))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("instances", Some("pacer"), ProbeOutcome::NotReady),
+                ("instances", Some("crew"), ProbeOutcome::NotReady),
+            ]
+        );
+        assert_eq!(
+            rows[0].reason,
+            "on places copies by the machine's name on afkd.sh, and this daemon is not joined, \
+             so it runs none of them"
+        );
+        // Joined, it runs them by the machine's name.
+        assert_eq!(
+            instances_findings(&config, true),
+            Vec::<ProbeFinding>::new()
+        );
+        // No `on` service, no row, joined or not.
+        let none = load_src(
+            "import \"afkd\"; import \"svc:interval\"\n\nplain :: service(interval) {\n  every 1h\n  \
+             instances n(2)\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+        );
+        assert_eq!(instances_findings(&none, false), Vec::<ProbeFinding>::new());
     }
 
     // --- ADR-0017 §5: an unresolvable `skills` name (validate warns / doctor fails) ---

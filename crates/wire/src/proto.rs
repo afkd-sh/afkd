@@ -438,7 +438,7 @@ pub enum Meta {
         /// The service whose card is pulled.
         service: String,
     },
-    /// A card is new, the out-of-band twin of a reload's `added`: an `auto_per_machine` mint,
+    /// A card is new, the out-of-band twin of a reload's `added`: a pool's mint,
     /// with the full seed rather than the husk a first event would append.
     Spawned {
         /// The minted copy. Boxed so every `Frame` does not pay for the rarest variant;

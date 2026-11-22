@@ -24,12 +24,12 @@ use crate::diag::{Diagnostic, Lint, Span};
 use crate::error::ConfigError;
 use crate::ir;
 use crate::lower::atoms_value;
-use crate::model::QueuePriority;
+use crate::model::{QueuePriority, MAX_INSTANCES};
 use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
     self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, MapKeys, Schema,
-    Schemas, SettingsCx, SlotParam, SlotSig, Timing, UnknownSetting, ValueType, INSTANCES_FORMS,
+    Schemas, SettingsCx, SlotParam, SlotSig, Timing, UnknownSetting, ValueType,
     MAX_DESCRIPTION_LEN, MIN_SECRET_LEN,
 };
 use crate::settings::{SettingsEntry, SettingsTree};
@@ -661,16 +661,6 @@ fn strings_written(value: &SettingValue) -> bool {
 /// Whether `expr` is word `word` as a setting writes it, bare or `.word` (§5.2).
 fn is_word(expr: &Expr, word: &str) -> bool {
     schema::written_word(expr) == Some(word)
-}
-
-/// The pool word `expr`, an `instances` value, is written in, `auto_per_machine` or
-/// `auto_per_config`; `None` for any other value (§12.5).
-fn is_pool(expr: &Expr) -> Option<&'static str> {
-    match schema::instances_form(expr)? {
-        schema::InstancesForm::AutoPerMachine => Some(INSTANCES_FORMS[2]),
-        schema::InstancesForm::AutoPerConfig => Some(INSTANCES_FORMS[3]),
-        schema::InstancesForm::PerConfig(_) | schema::InstancesForm::PerMachine(_) => None,
-    }
 }
 
 /// Whether `expr` is the enum member `.member` (§5.2), parentheses stripped.
@@ -1626,13 +1616,13 @@ impl<'a> Checker<'a> {
                 self.description(sc, description.span, &text);
             }
         }
-        if let Some((instances, pool)) =
-            expr_of(&set, "instances").and_then(|e| Some((e, is_pool(e)?)))
+        if let Some((instances, ceiling)) =
+            expr_of(&set, "instances").and_then(|e| Some((e, self.pool_ceiling(sc, e)?)))
         {
-            self.auto_instances(
+            self.pool_instances(
                 sc,
                 instances,
-                pool,
+                ceiling,
                 &written,
                 found.claims,
                 expr_of(&set, "queue").map(lane_of),
@@ -1738,13 +1728,33 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
-    /// §12.5, §18.3: `instances auto_per_machine` and `auto_per_config`, the pool word `auto`,
-    /// grow with claimed work, one copy per free slot.
-    fn auto_instances(
+    /// The ceiling of the pool `expr`, an `instances` value, asks for: the N of `n(N)` above
+    /// 1, or the largest count above 1 of an `on`. `None` for a value that is no pool, such
+    /// as `n(1)`, and for a count not known at load or out of range, which is an error of
+    /// its own (§12.5).
+    fn pool_ceiling(&self, sc: &Scope<'a>, expr: &Expr) -> Option<usize> {
+        let above_one = |count: &Expr| match self.load_value(sc, count)? {
+            Value::Int(n) => usize::try_from(n)
+                .ok()
+                .filter(|n| (2..=MAX_INSTANCES).contains(n)),
+            _ => None,
+        };
+        match schema::instances_form(expr)? {
+            schema::InstancesForm::N(count) => above_one(count),
+            schema::InstancesForm::On(entries) => entries
+                .iter()
+                .filter_map(|entry| above_one(schema::pool_count(&entry.value)?))
+                .max(),
+        }
+    }
+
+    /// §12.5, §18.3: a pool of up to `ceiling` copies grows with claimed work, one copy per
+    /// free slot.
+    fn pool_instances(
         &mut self,
         sc: &Scope<'a>,
         instances: &'a Expr,
-        auto: &str,
+        ceiling: usize,
         kind: &str,
         claims: bool,
         queue: Option<&'a Expr>,
@@ -1753,12 +1763,15 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::warning(
-                    Lint::InstancesAuto,
+                    Lint::InstancesPool,
                     instances.span,
-                    format!("instances {auto} behind service({kind}) adds runs, not capacity"),
+                    format!(
+                        "a pool of up to {ceiling} copies behind service({kind}) adds runs, \
+                         not capacity"
+                    ),
                 )
                 .note(format!(
-                    "an {auto} pool grows with claimed work, and service({kind}) claims nothing"
+                    "a pool grows with claimed work, and service({kind}) claims nothing"
                 )),
             );
             return;
@@ -1776,14 +1789,12 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::warning(
-                    Lint::InstancesAuto,
+                    Lint::InstancesPool,
                     instances.span,
-                    format!("instances {auto} on a lane of capacity 1 never grows"),
+                    format!("a pool of up to {ceiling} copies on a lane of capacity 1 never grows"),
                 )
                 .note(note)
-                .hint(format!(
-                    "give the lane more capacity, or drop instances {auto}"
-                )),
+                .hint("give the lane more capacity, or write instances n(1)"),
             );
         }
     }

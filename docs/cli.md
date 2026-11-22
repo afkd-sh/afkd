@@ -310,6 +310,14 @@ that needs nothing gets just the memory row: `1 of 1`.
 ✗ not ready — 1 of 3 checks passed (2 failed: claude, sandbox/repo_only)
 ```
 
+A service of `instances on({…})` gets an `instances` row too, not ready, on a daemon that is
+not joined to afkd.sh: `on` places copies by the machine's name in its organization, so a
+daemon of its own files runs none of them.
+
+```text
+✗ instances  pacer  → on places copies by the machine's name on afkd.sh, and this daemon is not joined, so it runs none of them
+```
+
 A sandbox that sets a `memory` or `swap` ceiling also needs afkd to make
 cgroups, so its row fails where afkd cannot. A local `afkd doctor` is never the
 daemon its unit starts, so it cannot tell whether that daemon can. It marks
@@ -376,7 +384,7 @@ by hand, and `unknown-model` reads each agent of the loaded config.
 | `scratch-dir-bound` | No sandbox lists the run's scratch dir, which every sandbox binds. |
 | `work-dir-unbound` | A sandboxed service's `work_dir` is under a path its sandbox binds. |
 | `paused-queue` | No queue is declared at capacity 0, which pauses it. |
-| `instances-auto` | `instances auto_per_machine` or `auto_per_config` is on a service that claims work, on a lane that admits more than one run. |
+| `instances-pool` | An `instances` pool of more than one copy is on a service that claims work, on a lane that admits more than one run. |
 | `monthly-day` | No `monthly` day is one some months lack: a day past 28 or a fifth weekday. |
 | `short-webhook-secret` | Every webhook `secret` is at least 32 characters long. |
 | `password-nil` | No `daemon` block binds its TCP endpoint unauthenticated with `password nil`. |
@@ -521,7 +529,7 @@ afkd trace lunchbox.develop/260905-101831-card-DW0mkCWQ-1
 Bare, it lists every service that has runs. Given a service it narrows to that one,
 named by its identity, `lunchbox.develop` — the one spelling the config, the
 dashboard, the `SERVICE` column and the run directory all use. It is also the only
-way to name a copy from an `auto_per_machine` or `auto_per_config` pool, which no config lists.
+way to name a copy of a pool, such as `develop.2`, which no config lists.
 
 Each service lists its newest **20** runs. A run directory that recorded no run —
 a service that armed and never ran, or the lifecycle pass a reload of a sandboxed
@@ -1623,24 +1631,27 @@ configuration again.
 out rather than each run them all, and its copies follow the machines that are up. With each
 configuration the server sends a machine the configuration's live machines and the copies its
 other machines run now. A machine is live while its link is open and for 10 minutes after it
-closes, so a restart or a short drop moves nothing. A service's `instances` says whether its count
-is for the whole configuration or for each machine ([configuration.md](configuration.md#instances)).
-Each copy of a service with `instances per_config(N)`, `builder.0` to `builder.<N-1>`, and each
-service of one instance, `per_config(1)` or no `instances` at all, under its name as the
+closes, so a restart or a short drop moves nothing. A service's `instances` is `n(N)`, a pool of
+up to N copies in the whole configuration, or `on({"<pattern>": n(N), …})`, a pool of up to N
+copies on each machine a pattern matches ([configuration.md](configuration.md#instances)).
+Each service with `instances n(1)` or no `instances` at all, under its name as the
 configuration writes it, is placed on one live machine: the one whose id gives the highest first 8
-bytes, read big-endian, of the SHA-256 of the copy's name, a NUL byte and the machine's id. So
+bytes, read big-endian, of the SHA-256 of the service's name, a NUL byte and the machine's id. So
 every machine agrees without asking the others, and a machine coming or going moves only the
-copies it wins or held. A copy placed on this machine starts only once no other machine runs it:
-it rather waits than runs twice. A copy placed on another machine lets its run finish here and then
-goes. A `per_machine(N)` service runs its N copies on every machine, and an `auto_per_machine` pool
-runs on every machine, each growing its own, whatever the server sends. The base `.0` of an
-`auto_per_config` pool is placed as a `per_config(1)` copy is, and its other copies run only where
-the server asks for them: no machine grows or shrinks that pool itself. A service of which the
-machine runs no copy is not loaded there and is not in its `afkd status`, while the queues, agents
-and sandboxes it names still are. A configuration of one live machine runs everything on it. When
-its live machines or the copies run elsewhere change, the machine reloads that configuration
-alone: a copy that moves away finishes its run and goes, a copy that moves here starts once no
-other machine runs it, and the copies that stay run on without a restart.
+services it wins or held. A service placed on this machine starts only once no other machine runs
+it: it rather waits than runs twice. A service placed on another machine lets its run finish here
+and then goes. The `.0` of an `n(N)` pool above 1 is placed as such a service is, and its other
+copies run only where the server asks for them, at indices below N: no machine grows or shrinks
+that pool itself. A service of `on` runs on each machine whose name in the organization a pattern
+matches, as a pool of its own that the machine grows, whatever the server sends, up to the N of
+the pattern that wins; a machine no pattern matches runs none of it. A pattern is a machine's
+name in which `*` stands for any run of characters; of those that match, the one with the most
+characters other than `*` wins, and the first written wins a tie. A service of which the machine
+runs no copy is not loaded there and is not in its `afkd status`, while the queues, agents
+and sandboxes it names still are. A configuration of one live machine runs everything on it that
+its name matches. When its live machines or the copies run elsewhere change, the machine reloads
+that configuration alone: a service that moves away finishes its run and goes, one that moves
+here starts once no other machine runs it, and the ones that stay run on without a restart.
 
 A `pacer` that every machine runs, each on its own load:
 
@@ -1650,7 +1661,7 @@ import "svc:interval"
 
 pacer :: service(interval) {
   every     5m
-  instances per_machine(1)
+  instances on({ "*": n(1) })
 
   on_run proc(run) {
     $ uptime >> pacer.log
@@ -1658,16 +1669,16 @@ pacer :: service(interval) {
 }
 ```
 
-A `build` that runs on one machine you name: every machine loads it stopped, and it starts only
-where you start it, with `afkd start develop/build` on that machine, or
-`afkd @orion start develop/build` from another.
+A `build` that runs on the machines you name, here those whose name starts `alpha-`, and on no
+other: they load it stopped, and it starts only where you start it, with
+`afkd start develop/build` on that machine, or `afkd @orion start develop/build` from another.
 
 ```conf
 import "afkd"
 import "svc:manual"
 
 build :: service(manual) {
-  instances per_machine(1)
+  instances on({ "alpha-*": n(1) })
   autostart false
 
   on_run proc(run) {
@@ -1676,17 +1687,17 @@ build :: service(manual) {
 }
 ```
 
-A machine cut off from the server stops its copies before the server hands them on. Ten minutes
-after a machine's link closes the server hands its copies to another machine, so a machine that
-is up but cut off must not still run them. Once its link has been down for 8 minutes, the
-machine stops its `per_config` copies and the `.0` of each `auto_per_config` pool, each run
-finishing first, and at 9 minutes it kills a run still in flight. So it never runs a copy beside
-the machine the server hands it to at 10. A configuration whose last frame named the machine its
-only live machine keeps every copy, since no other machine takes them over. `per_machine` copies
-and `auto_per_machine` pools run on, whatever the link does. A configuration refused for a plugin,
-or waiting for one to install, keeps the config it ran, and that config is placed as each frame
-says, so a cut removes its copies the same way. When the link is back, the next frame places the
-copies again: the machine starts the ones it wins, as it does for any frame.
+A machine cut off from the server stops its `n(N)` services before the server hands them on. Ten
+minutes after a machine's link closes the server hands its services to another machine, so a
+machine that is up but cut off must not still run them. Once its link has been down for 8
+minutes, the machine stops its services of `n(N)`, the `.0` of an `n(N)` pool included, each run
+finishing first, and at 9 minutes it kills a run still in flight. So it never runs a service
+beside the machine the server hands it to at 10. A configuration whose last frame named the
+machine its only live machine keeps every service, since no other machine takes them over.
+Services of `on` run on, whatever the link does. A configuration refused for a plugin, or
+waiting for one to install, keeps the config it ran, and that config is placed as each frame
+says, so a cut removes its services the same way. When the link is back, the next frame places
+them again: the machine starts the ones it wins, as it does for any frame.
 
 **An organization not paid for.** Each organization on app.afkd.sh is paid for on its own, and
 while one is not, the server sends its machines no configuration and says why. A machine does
@@ -1714,7 +1725,8 @@ another's.
 **What it tells the server.** Over the same link the machine says what each instance it runs is
 doing, its line: `idle`, `running` with the issue its trigger claimed, its id and its title when
 the trigger claimed one, or `waiting` for a queue, and since when. A line of a copy of an
-`auto_per_config` pool is marked `pool` `auto_per_config`. It sends every line again
+`n(N)` pool is marked `pool`, with the pool's N, so the server never asks for a copy past it.
+It sends every line again
 whenever one changes and each time the link opens, so a configuration's page on app.afkd.sh lists
 each instance with the machine it runs on. It also sends each run's trace as `afkd top` gets it,
 every step as it opens and closes, with its label, the command of a `$` line as it ran included.
@@ -1767,9 +1779,10 @@ configuration's service of the same name runs on. It answers over the link what 
 was so already, or why not: it does not run that configuration, it holds no copy of the service,
 another command overtook it, the service was still stopping or had been force-abandoned, or its
 daemon is shutting down. A stop or a restart lets a run in flight finish first, and one
-still finishing after 10 seconds is answered as under way. A start naming `pool.3` of an
-`auto_per_config` pool starts that copy here, even on a machine that does not hold the pool's
-`.0`, and a stop of such a copy removes it once its run has finished. The machine forgets what
+still finishing after 10 seconds is answered as under way. A start naming `pool.2` of an
+`n(N)` pool starts that copy here, even on a machine that does not hold the pool's `.0`, and a
+stop of such a copy removes it once its run has finished; a start of a copy at an index of N or
+more, or of the `.0`, is refused, as is one of any name that is no copy of a pool. The machine forgets what
 it was asked when it restarts or leaves the configuration, and the server asks again. The daemon
 log names each ask:
 
@@ -1963,8 +1976,8 @@ dim.
 page reads `Queued for 2m (waiting on <lane>)`, and the `b` lens keeps it, since its run is
 in flight. The block's wait and its place show in the run view's tree as `⏳` and `🚦`.
 
-A service that runs as copies (`instances per_config(3)`, or an `auto_per_machine` or
-`auto_per_config` pool) is **one row**, named by its base and followed by its live copy count:
+A service that runs as copies (a pool of `instances n(3)`, or one of `on`) is **one row**, named
+by its base and followed by its live copy count:
 `develop ×3`, never `develop.0`.
 The row wears its copies' most urgent state — `Crashed`, then `Busy`, `Queued`,
 `Checking`, `Starting`, `Stopping`, `Idle`, `Stopped` — so a crash is never hidden behind

@@ -1,5 +1,6 @@
-//! The `instances auto_per_machine` pool controller: one copy is always idle and ready. The
-//! moment none is, and none waits at a lane's door, afkd mints another; a copy idle for
+//! The `instances` pool controller: one copy is always idle and ready. The
+//! moment none is, and none waits at a lane's door, afkd mints another, up to the pool's
+//! ceiling, the N of its `n(N)`; a copy idle for
 //! [`IDLE_COOL_DOWN`] while another spare exists is stopped and dropped. A copy waiting at a
 //! door before its poll has claimed nothing, so it is a spare like an idle one. A copy queued
 //! at a door proves the lane is the bottleneck, so a narrowed lane throttles the pool. The base
@@ -10,10 +11,12 @@
 //! seams, building each copy through [`crate::build_selected`], so a minted copy is
 //! indistinguishable from a configured one. The policy is the one pure [`decide`].
 //!
-//! An `instances auto_per_config` pool is grown the same way on a daemon of its own files. On a
-//! daemon that runs a server's configurations ([`Autoscale::serve`]) it is no pool here: the
-//! server grows and shrinks it over the machines by asking each for a copy, so the controller
-//! forgets it, and mints and retires nothing of it ([`grown_here`]).
+//! An `instances n(N)` pool, one of the whole configuration, is grown the same way on a
+//! daemon of its own files. On a daemon that runs a server's configurations
+//! ([`Autoscale::serve`]) it is no pool here: the server grows and shrinks it over the
+//! machines by asking each for a copy, so the controller forgets it, and mints and retires
+//! nothing of it ([`grown_here`]). The pool an `on` pattern gives a machine is that
+//! machine's own, grown here either way.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +33,6 @@ use afkd_engine::report::Reporter;
 use afkd_engine::sync::{lock, StopToken};
 use afkd_lang::{
     instance_base, instance_name, instance_split, Config, PoolSpec, Service, ENV_INSTANCE,
-    MAX_INSTANCES,
 };
 use afkd_system::ChildProcessGroups;
 
@@ -120,10 +122,13 @@ struct Pool {
     /// drains with the rest.
     members: BTreeMap<usize, Member>,
     /// Every index not to mint onto: the members', plus a live name the pool does not own (a
-    /// leaked force-abandoned ex-member, a copy a `per_config(N) → auto_per_machine` reload left
+    /// leaked force-abandoned ex-member, a copy a reload that made the base a pool left
     /// running).
     /// `Insert` is a no-op on a live name, so minting there would wedge the pool.
     taken: BTreeSet<usize>,
+    /// The most copies the pool may hold, the base's [`PoolSpec::ceiling`], refreshed by a
+    /// reload.
+    ceiling: usize,
     /// The copy being minted, until it arms, faults or crashes: two overlapping mints would
     /// take capacity nobody asked for.
     minting: Option<usize>,
@@ -139,12 +144,13 @@ struct Pool {
 }
 
 impl Pool {
-    /// A fresh pool for `base`, empty until members arm.
-    fn new(base: String) -> Self {
+    /// A fresh pool for `base` of up to `ceiling` copies, empty until members arm.
+    fn new(base: String, ceiling: usize) -> Self {
         Self {
             base,
             members: BTreeMap::new(),
             taken: BTreeSet::new(),
+            ceiling,
             minting: None,
             retiring: None,
             retire_all: false,
@@ -201,7 +207,7 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 ///    in service. The controller never arms, stops or retires the base itself.
 /// 4. Too many crashed mints: no mint, for good until a reload re-creates the pool. A live
 ///    pool freezes whole; a parked one still drains through rule 6.
-/// 5. No spare, none at a door, and room under the ceiling: mint at the lowest free index.
+/// 5. No spare, none at a door, and room under the pool's ceiling: mint at the lowest free index.
 ///    So on a lane of N a pool settles at N running plus one waiting.
 /// 6. More than one spare and the longest-idle ephemeral spare cooled past `cool_down`:
 ///    retire it, which keeps the last spare warm. A parked pool drops "more than one" and
@@ -257,11 +263,11 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
         if pool.minting.is_some() {
             return None;
         }
-        if pool.members.len() >= MAX_INSTANCES {
+        if pool.members.len() >= pool.ceiling {
             return None;
         }
         // Not `members.len()`: a retired copy frees its index, an abandoned one does not.
-        return (1..MAX_INSTANCES)
+        return (1..pool.ceiling)
             .find(|k| !pool.taken.contains(k))
             .map(Action::Spawn);
     }
@@ -334,15 +340,15 @@ pub(crate) struct Autoscale {
     /// Whether the daemon is draining: no decisions, and no drops, so a quit leaves every
     /// card and sends no `Remove` into a supervisor already joining threads.
     draining: AtomicBool,
-    /// Whether the daemon runs a server's configurations: it grows no `auto_per_config` pool
-    /// then, the server does.
+    /// Whether the daemon runs a server's configurations: it grows no `n(N)` pool then, the
+    /// server does.
     served: AtomicBool,
 }
 
 impl Autoscale {
     /// Wraps `inner` in a controller seeded from `config`'s pools, `served` saying whether the
     /// daemon runs a server's configurations. Installed with or without pools, since a reload
-    /// may add an `auto_per_machine` or `auto_per_config` service.
+    /// may add a pool.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per collaborator the controller holds"
@@ -377,7 +383,7 @@ impl Autoscale {
     }
 
     /// Records whether the daemon runs a server's configurations, which the next reload reads:
-    /// an `auto_per_config` pool is grown here only while it does not.
+    /// an `n(N)` pool is grown here only while it does not.
     pub(crate) fn serve(&self, served: bool) {
         self.served.store(served, Ordering::SeqCst);
     }
@@ -615,6 +621,7 @@ impl Autoscale {
             |base, pool| match new.services.iter().find(|s| s.name == *base) {
                 Some(svc) if grown_here(svc, served) => {
                     pool.retire_all |= result.changed.contains(base);
+                    pool.ceiling = ceiling_of(svc);
                     true
                 }
                 // No longer a pool grown here: its copies become ordinary services.
@@ -732,15 +739,20 @@ fn take_expired_retire(pool: &mut Pool, now: Instant) -> Option<usize> {
     Some(index)
 }
 
-/// Whether this daemon grows the pool `svc` is the base of: an `auto_per_machine` pool always,
-/// an `auto_per_config` pool only on a daemon of its own files, since a `served` daemon starts
-/// its copies when the server asks.
+/// Whether this daemon grows the pool `svc` is the base of: the pool of an `on` pattern
+/// always, an `n(N)` pool only on a daemon of its own files, since a `served` daemon starts its
+/// copies when the server asks.
 fn grown_here(svc: &Service, served: bool) -> bool {
     match svc.pool {
-        Some(PoolSpec::Auto) => true,
-        Some(PoolSpec::AutoPerConfig) => !served,
+        Some(PoolSpec::PerMachine(_)) => true,
+        Some(PoolSpec::PerConfig(_)) => !served,
         None => false,
     }
+}
+
+/// The most copies the pool `svc` is the base of may hold; 1 for a service that is no pool.
+fn ceiling_of(svc: &Service) -> usize {
+    svc.pool.map_or(1, PoolSpec::ceiling)
 }
 
 /// Seeds a pool per service this daemon grows, `taken` pre-loaded with the indices `live`
@@ -755,7 +767,7 @@ fn pools_of(
         .iter()
         .filter(|s| grown_here(s, served))
         .map(|s| {
-            let mut pool = Pool::new(s.name.clone());
+            let mut pool = Pool::new(s.name.clone(), ceiling_of(s));
             if let Some(indices) = live.get(&s.name) {
                 pool.taken.extend(indices.iter().copied());
             }
@@ -765,7 +777,7 @@ fn pools_of(
 }
 
 /// The copy indices of each pool base this daemon grows already spoken for by a live or
-/// configured service: the `per_config(N) → auto_per_machine` case.
+/// configured service: the case of a reload that made a base a pool.
 fn live_by_base(
     config: &Config,
     running: &HashSet<String>,
@@ -804,8 +816,8 @@ pub(crate) fn instance_copy(source: &Service, index: usize) -> Service {
 }
 
 /// The config a mint builds against: the config of record with this copy in it, replacing a
-/// service already carrying its name, since a `per_config(N) → auto_per_machine` expansion may
-/// have authored it.
+/// service already carrying its name, since a config of the same copy's name may have
+/// authored it.
 fn mint_config(config: &Config, copy: &Service) -> Config {
     let mut cfg = config.clone();
     match cfg.services.iter_mut().find(|s| s.name == copy.name) {
@@ -1057,6 +1069,7 @@ mod tests {
     use afkd_engine::interrupt::Interrupt;
     use afkd_engine::report::NoopReporter;
     use afkd_engine::testutil::RecordingReporter;
+    use afkd_lang::MAX_INSTANCES;
     use afkd_system::SignalListener;
 
     use super::*;
@@ -1222,27 +1235,27 @@ mod tests {
             .expect("the daemon log exists")
     }
 
-    /// A single-service `instances auto_per_machine` config whose trigger claims work.
+    /// A single-service `instances on({"*": n(10)})` config whose trigger claims work.
     const POOLED: &str = r#"import "afkd"; import "svc:interval"
 
         bosse :: service(interval) {
           every     50ms
-          instances auto_per_machine
+          instances on({ "*": n(10) })
           on_run proc(run: afkd.Run) {
             $ true
           }
         }
         "#;
 
-    /// The config at fault: the same `auto_per_machine` pool, on a **paused** lane. The
-    /// lane admits nothing, so every run parks at its door.
+    /// The config at fault: the same `on` pool, on a **paused** lane. The lane admits
+    /// nothing, so every run parks at its door.
     const HELD: &str = r#"import "afkd"; import "svc:interval"
 
         hold :: queue { capacity 0 }
 
         bosse :: service(interval) {
           every     1h
-          instances auto_per_machine
+          instances on({ "*": n(10) })
           queue     hold
           on_run proc(run: afkd.Run) {
             $ true
@@ -1250,9 +1263,10 @@ mod tests {
         }
         "#;
 
-    /// A pool with `members`, no in-flight action, `taken` derived from the members.
+    /// A pool of up to [`MAX_INSTANCES`] copies with `members`, no in-flight action, `taken`
+    /// derived from the members.
     fn pool_with(members: &[(usize, Member)]) -> Pool {
-        let mut pool = Pool::new("bosse.0".to_owned());
+        let mut pool = Pool::new("bosse.0".to_owned(), MAX_INSTANCES);
         for (index, member) in members {
             pool.members.insert(*index, *member);
             pool.taken.insert(*index);
@@ -1352,6 +1366,29 @@ mod tests {
                 None,
             ),
             ("the ceiling counts the base", pool_with(&all_busy), None),
+            // The ceiling is the pool's own, the N of its `n(N)`, not the language's bound.
+            (
+                "a pool of ceiling 2 with both members busy mints nothing",
+                edited(pool_with(&[(0, Member::Busy), (1, Member::Busy)]), |p| {
+                    p.ceiling = 2;
+                }),
+                None,
+            ),
+            (
+                "a pool of ceiling 3 with two busy members mints index 2",
+                edited(pool_with(&[(0, Member::Busy), (1, Member::Busy)]), |p| {
+                    p.ceiling = 3;
+                }),
+                Some(Action::Spawn(2)),
+            ),
+            (
+                "a pool of ceiling 3 never mints past index 2, whatever is taken",
+                edited(pool_with(&[(0, Member::Busy)]), |p| {
+                    p.ceiling = 3;
+                    p.taken.extend([1, 2]);
+                }),
+                None,
+            ),
             // A draining member keeps its slot and its index until it drops, so a pool full
             // *because* one copy is on its way out does not overshoot the cap by it.
             (
@@ -1639,7 +1676,7 @@ mod tests {
             ),
             (
                 "a pool that never armed mints nothing",
-                Pool::new("bosse.0".into()),
+                Pool::new("bosse.0".into(), MAX_INSTANCES),
                 None,
             ),
         ] {
@@ -2131,7 +2168,7 @@ mod tests {
 
             bosse :: service(interval) {
               every     5m
-              instances auto_per_machine
+              instances on({ "*": n(10) })
               on_run proc(run: afkd.Run) {
                 $ true
               }
@@ -2499,7 +2536,7 @@ mod tests {
             }
 
             bosse :: service(interval) {
-              every 1h; instances auto_per_machine
+              every 1h; instances on({ "*": n(10) })
               on_run proc(run: afkd.Run) {
                 $ x
               }
@@ -2555,7 +2592,7 @@ mod tests {
         let copy = instance_copy(base, 3);
         assert_eq!(copy.name, "bosse.3");
         assert_eq!(copy.pool, None);
-        assert_eq!(base.pool, Some(PoolSpec::Auto));
+        assert_eq!(base.pool, Some(PoolSpec::PerMachine(10)));
         let env = |svc: &Service, key: &str| {
             svc.env
                 .iter()
@@ -2588,7 +2625,7 @@ mod tests {
             r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
             discuss :: service(manual) {
-              instances auto_per_machine
+              instances on({ "*": n(10) })
               on_run proc(run: afkd.Run) {
                 $ true
               }
@@ -2657,8 +2694,8 @@ mod tests {
 
     #[test]
     fn mint_config_replaces_a_service_already_under_the_copys_name() {
-        // The `per_config(N) → auto_per_machine` collision: an expansion can already occupy
-        // the `.N` name the pool is about to mint. Splicing must **replace** that entry in
+        // The collision: the config can already hold a service under the `.N` name the pool
+        // is about to mint. Splicing must **replace** that entry in
         // place, not append a second one — a duplicate name would build twice and show up on
         // the roster twice.
         let config = load_tree(&BOARD);
@@ -2827,7 +2864,7 @@ mod tests {
 
             bosse :: service(interval) {
               every     5m
-              instances auto_per_machine
+              instances on({ "*": n(10) })
               on_run proc(run: afkd.Run) {
                 $ true
               }
@@ -2879,7 +2916,7 @@ mod tests {
 
             bosse :: service(interval) {
               every     50ms
-              instances auto_per_machine
+              instances on({ "*": n(10) })
               on_run proc(run: afkd.Run) {
                 $ true
               }
@@ -2900,19 +2937,20 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_that_drops_auto_forgets_the_pool_and_touches_nothing_running() {
-        // The service stopped being a pool: whatever runs under a copy name is now
-        // ordinary reconcile's business (it is in the new config, so it is `adopted` +
-        // `stale`, restaged and marked 🕸️ — not the controller's to stop). The controller
-        // forgets the pool and sends nothing, ever again.
+    fn a_reload_that_hands_the_pool_to_a_server_forgets_it_and_touches_nothing_running() {
+        // The service stopped being a pool grown here: the daemon now runs a server's
+        // configurations, which asks for the copies of an `n(N)` pool itself. Whatever
+        // runs under a copy name is the server's business, not the controller's to stop.
+        // The controller forgets the pool and sends nothing, ever again.
         let h = grown();
+        h.autoscale.serve(true);
         let new = reload_onto(
             &h,
             r#"import "afkd"; import "svc:interval"
 
             bosse :: service(interval) {
               every     50ms
-              instances per_config(2)
+              instances n(2)
               on_run proc(run: afkd.Run) {
                 $ true
               }
@@ -2923,11 +2961,29 @@ mod tests {
         h.clock.advance(TEST_COOL_DOWN * 10);
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new());
-        // …and `bosse.1` is a configured service now, so its card is no longer spliced —
-        // named once, by the config that declares it. This is why `headless_reload` reads
-        // `live_order` *after* the hand-off: read before it, the forgotten pool would still
-        // splice the copy and the broadcast order would carry the name twice.
-        assert_eq!(h.autoscale.live_order(&new), ["bosse.0", "bosse.1"]);
+        // …and its copy is no longer spliced into the order, which names only the config's
+        // own services.
+        assert_eq!(h.autoscale.live_order(&new), ["bosse.0"]);
+    }
+
+    #[test]
+    fn a_reload_refreshes_a_pools_ceiling() {
+        let h = grown();
+        assert_eq!(h.autoscale.pools()["bosse.0"].ceiling, 10);
+        reload_onto(
+            &h,
+            r#"import "afkd"; import "svc:interval"
+
+            bosse :: service(interval) {
+              every     50ms
+              instances on({ "*": n(2) })
+              on_run proc(run: afkd.Run) {
+                $ true
+              }
+            }
+            "#,
+        );
+        assert_eq!(h.autoscale.pools()["bosse.0"].ceiling, 2);
     }
 
     #[test]
@@ -2942,7 +2998,7 @@ mod tests {
 
             bosse :: service(interval) {
               every     5m
-              instances auto_per_machine
+              instances on({ "*": n(10) })
               on_run proc(run: afkd.Run) {
                 $ true
               }
@@ -3001,13 +3057,13 @@ mod tests {
         assert_eq!(h.drain(), Vec::<String>::new());
     }
 
-    /// An `auto_per_config` pool, `bosse`, beside an `auto_per_machine` one, `kerl`, both on
-    /// triggers that claim work.
+    /// An `n(10)` pool of the whole configuration, `bosse`, beside an `on` pool of each
+    /// machine, `kerl`, both on triggers that claim work.
     const BOTH_POOLS: &str = r#"import "afkd"; import "svc:interval"
 
         bosse :: service(interval) {
           every     50ms
-          instances auto_per_config
+          instances n(10)
           on_run proc(run: afkd.Run) {
             $ true
           }
@@ -3015,7 +3071,7 @@ mod tests {
 
         kerl :: service(interval) {
           every     50ms
-          instances auto_per_machine
+          instances on({ "*": n(10) })
           on_run proc(run: afkd.Run) {
             $ true
           }
@@ -3023,20 +3079,20 @@ mod tests {
         "#;
 
     #[test]
-    fn an_auto_per_config_pool_grows_on_a_machine_of_its_own() {
-        let h = Harness::new(&BOTH_POOLS.replace("instances auto_per_machine", ""));
+    fn an_n_pool_grows_on_a_machine_of_its_own() {
+        let h = Harness::new(&BOTH_POOLS.replace("instances on({ \"*\": n(10) })", ""));
         h.autoscale.service_armed("bosse.0");
         h.autoscale.run_started("bosse.0");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
             vec!["Insert:bosse.1".to_owned(), "Start:bosse.1".to_owned()],
-            "a busy base mints copy 1, as an auto_per_machine pool does"
+            "a busy base mints copy 1, as an `on` pool does"
         );
     }
 
     #[test]
-    fn a_served_daemon_forgets_an_auto_per_config_pool_and_keeps_an_auto_per_machine_one() {
+    fn a_served_daemon_forgets_an_n_pool_and_keeps_an_on_one() {
         let h = Harness::new(BOTH_POOLS);
         for name in ["bosse.0", "kerl.0"] {
             h.autoscale.service_armed(name);
@@ -3054,34 +3110,39 @@ mod tests {
         assert_eq!(
             h.autoscale.pools().keys().cloned().collect::<Vec<_>>(),
             ["kerl.0"],
-            "only the auto_per_machine pool is still grown here"
+            "only the `on` pool is still grown here"
         );
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
             vec!["Insert:kerl.1".to_owned(), "Start:kerl.1".to_owned()],
-            "a busy auto_per_config base mints nothing, a busy auto_per_machine one does"
+            "a busy `n(N)` base mints nothing, a busy `on` one does"
         );
     }
 
     #[test]
-    fn a_newly_auto_service_gets_a_pool_that_cannot_collide_with_its_live_copies() {
-        // The `per_config(N) → auto_per_machine` edit: the previous config's copies are still
-        // running under the very names the fresh pool would mint, and `Insert` is a documented
-        // no-op on a live name — so a mint onto one would silently wedge the pool.
-        // The fresh pool's `taken` is pre-loaded from the running set and the new config.
-        let h = Harness::new(
-            "import \"afkd\"; import \"svc:interval\"\n\nbosse :: service(interval) {\n  every 50ms\n  instances per_config(2)\n  \
-             on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
-        );
-        assert!(h.autoscale.pools().is_empty(), "a fixed count is no pool");
-        let new = load_src(POOLED);
+    fn a_newly_grown_pool_cannot_collide_with_its_live_copies() {
+        // A daemon that stops running a server's configurations grows the `n(N)` pool itself:
+        // the copies the server asked for are still running under the very names the fresh
+        // pool would mint, and `Insert` is a documented no-op on a live name — so a mint onto
+        // one would silently wedge the pool. The fresh pool's `taken` is pre-loaded from the
+        // running set and the new config.
+        let h = Harness::new(POOLED);
+        h.autoscale.serve(true);
         let running: HashSet<String> = ["bosse.0", "bosse.1"]
             .iter()
             .map(ToString::to_string)
             .collect();
-        let result = reconcile_of(&h.autoscale.config(), &new, &running);
-        h.autoscale.on_reload(&new, &result, &running);
+        let served = load_src(&POOLED.replace("on({ \"*\": n(10) })", "n(10)"));
+        let result = reconcile_of(&h.autoscale.config(), &served, &running);
+        h.autoscale.on_reload(&served, &result, &running);
+        assert!(
+            h.autoscale.pools().is_empty(),
+            "a served daemon grows no n(N)"
+        );
+        h.autoscale.serve(false);
+        let result = reconcile_of(&h.autoscale.config(), &served, &running);
+        h.autoscale.on_reload(&served, &result, &running);
 
         // `bosse.1` is live but is not the pool's member — the pool steps over it.
         h.autoscale.service_armed("bosse.0");
@@ -3102,7 +3163,7 @@ mod tests {
         member == Some(Member::Queued)
     }
 
-    /// A real supervisor over an `auto_per_machine` config, with the pool controller wired
+    /// A real supervisor over an `on` pool config, with the pool controller wired
     /// in exactly as `run_headless` wires it: the controller decorates the observer, is
     /// the reporter every built service reports through, and holds the run's retained
     /// build handles. What the test drives is production wiring, not a stand-in.
@@ -3284,8 +3345,10 @@ mod tests {
         }
     }
 
-    /// Each held run took the last idle copy, the tick folded that copy `Busy`, minted another,
-    /// and the new copy's first beat parked at the same door.
+    /// On the real supervisor: a pool whose services wait on a lane declared `capacity 0`
+    /// stays one copy wide. Were a waiting copy folded `Busy`, the tick would mint
+    /// another, whose first beat parks at the same door, until the pool stood at ten
+    /// copies with nothing running.
     ///
     /// The lane here is genuinely shut: [`PoolRun`] builds through [`crate::build_first`],
     /// so the `hold` lane is a real [`QueueRegistry`] slot of capacity 0 and the run below
@@ -3311,7 +3374,7 @@ mod tests {
 
                 bosse :: service(interval) {{
                   every     1h
-                  instances auto_per_machine
+                  instances on({{ "*": n(10) }})
                   queue     hold
                   work_dir  "{work}"
                   on_run proc(run: afkd.Run) {{
@@ -3402,7 +3465,7 @@ mod tests {
         ProviderRegistry::with_plugins(plugins)
     }
 
-    /// On the real supervisor: an `auto_per_machine` pool on a plugin tracker behind a lane held
+    /// On the real supervisor: an `on` pool on a plugin tracker behind a lane held
     /// shut, as brownout holds `shared.develop`. Every beat takes the lane before it polls, so
     /// every copy parks at the door having claimed nothing — and the plugin's binary is never
     /// spawned, which is what lets a test drive a plugin kind.
@@ -3433,7 +3496,7 @@ mod tests {
                     bosse :: service(linear) {{
                       board     "https://linear.example/acme/板-backlog"
                       every     1h
-                      instances auto_per_machine
+                      instances on({{ "*": n(10) }})
                       queue     hold
                       work_dir  "{work}"
                       on_run proc(run: afkd.Run) {{

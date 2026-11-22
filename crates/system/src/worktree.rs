@@ -763,21 +763,22 @@ mod tests {
 
     #[test]
     fn an_instance_copys_name_cuts_a_real_branch() {
-        // The branch side (reference §12.7/§10.6): an `instances per_config(N)` copy's
-        // name becomes the worktree namespace (`afkd-app`'s `with_worktree_namespace`), and
-        // `name_segment` folds it to the `pkg.name` segment — so `develop` × 3 in package
-        // `selfdev` cuts `afkd/run/selfdev.develop.1/<token>` for copy 1. Real repo, real
-        // git: a mock would happily accept an invalid string.
+        // The branch side (reference §12.7/§10.6): a pool copy's name becomes the worktree
+        // namespace (`afkd-app`'s `with_worktree_namespace`), and `name_segment` folds it to the
+        // `pkg.name` segment — so `develop` of `n(3)` in package `selfdev` cuts
+        // `afkd/run/selfdev.develop.1/<token>` for copy 1. Real repo, real git: a mock would
+        // happily accept an invalid string.
         //
-        // The names come from the config crate's own load of a real tree rather than a
-        // hardcoded list, so the test tracks the naming rule instead of re-encoding it; only
-        // the expected branch is spelled out, so the encoding cannot pass tautologically.
+        // The base comes from the config crate's own load of a real tree, which names a pool
+        // `.0`, and the other copies from the one naming rule the pool controller mints them
+        // by, so the test tracks the naming rule instead of re-encoding it; only the expected
+        // branch is spelled out, so the encoding cannot pass tautologically.
         let services = load_v2_names(
             r#"import "afkd"; import "svc:interval"
 
 develop :: service(interval) {
   every     1h
-  instances per_config(3)
+  instances n(3)
 
   on_run proc(run: afkd.Run) {
     $ true
@@ -786,7 +787,7 @@ develop :: service(interval) {
 
 bosse :: service(interval) {
   every     1h
-  instances per_config(10)
+  instances n(10)
 
   on_run proc(run: afkd.Run) {
     $ true
@@ -794,11 +795,16 @@ bosse :: service(interval) {
 }
 "#,
         );
-        let develop: Vec<String> = services
-            .iter()
-            .filter(|name| name.starts_with("selfdev.develop."))
-            .cloned()
-            .collect();
+        let pool = |base: &str, copies: usize| -> Vec<String> {
+            assert!(
+                services.contains(&afkd_lang::instance_name(base, 0)),
+                "a pool loads as its copy 0: {services:?}"
+            );
+            (0..copies)
+                .map(|index| afkd_lang::instance_name(base, index))
+                .collect()
+        };
+        let develop = pool("selfdev.develop", 3);
         assert_eq!(
             develop,
             [
@@ -807,16 +813,13 @@ bosse :: service(interval) {
                 "selfdev.develop.2"
             ]
         );
-        let bosse: Vec<&String> = services
-            .iter()
-            .filter(|name| name.starts_with("selfdev.bosse."))
-            .collect();
+        let bosse = pool("selfdev.bosse", 10);
         assert_eq!(bosse.len(), 10, "ten copies: {bosse:?}");
 
         let token = RunToken::new("260814-073028-card-c1h2LTPp-1");
         let raw = token.as_str().to_owned();
         // Every branch any of these copies would cut is one `check-ref-format` accepts.
-        for name in develop.iter().chain(bosse) {
+        for name in develop.iter().chain(&bosse) {
             assert_check_ref_format(&format!("afkd/run/{}/{raw}", afkd_lang::name_segment(name)));
         }
 

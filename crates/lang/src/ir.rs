@@ -316,7 +316,7 @@ pub enum SettingValue {
     /// A queue and the place taken on it, `queue heavy(priority=.high)` (§9.2): the lane by
     /// identity, then each named argument's value at load, a level as its word.
     Place(DefRef, Vec<(String, Value)>),
-    /// A service's `instances` form, its count folded at load (§12.5): `per_machine(2)`.
+    /// A service's `instances` form, its counts folded at load (§12.5): `n(2)`.
     Instances(crate::model::Instances),
     /// A code slot (§12.3).
     Code(Code),

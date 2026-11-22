@@ -695,15 +695,21 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
     }
     // The collecting pass can recover from a fault the strict load raises; render that one
     // through the same card too. A local pass is never the daemon, so it cannot tell what
-    // the host's daemon caps runs with; `afkd @host doctor` asks the daemon.
-    let readiness =
-        match afkd_app::doctor(&path, &providers, &afkd_app::MemoryCeilings::unmanaged()) {
-            Ok(readiness) => readiness,
-            Err(err) => {
-                render::config_fault(&path, err, json, VerdictTo::Stdout);
-                return Ok(Outcome::Failure);
-            }
-        };
+    // the host's daemon caps runs with; `afkd @host doctor` asks the daemon. Whether this
+    // machine is joined to afkd.sh says whether the services of `on` run here.
+    let joined = afkd_wire::cloud::read().is_ok_and(|membership| membership.is_some());
+    let readiness = match afkd_app::doctor(
+        &path,
+        &providers,
+        &afkd_app::MemoryCeilings::unmanaged(),
+        joined,
+    ) {
+        Ok(readiness) => readiness,
+        Err(err) => {
+            render::config_fault(&path, err, json, VerdictTo::Stdout);
+            return Ok(Outcome::Failure);
+        }
+    };
     render::report(&readiness);
     Ok(readiness_outcome(&readiness))
 }

@@ -263,9 +263,10 @@ pub struct Assignment {
 
 /// One configuration as a machine's frame carries it: its files, this machine's id, the ids of
 /// the configuration's live machines, and the copies its other machines run now. A machine
-/// stays live for 10 minutes after its link closes, as the server counts it. Each
-/// `per_config` copy is placed on the live machine its name scores highest with, and starts
-/// there only once no other machine runs it.
+/// stays live for 10 minutes after its link closes, as the server counts it. Each service of
+/// `instances n(N)` is placed on the live machine its name scores highest with, and starts
+/// there only once no other machine runs it; a service of `instances on({…})` is placed by the
+/// machine's name instead, which the machine knows from its membership.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Configuration {
@@ -373,7 +374,7 @@ pub struct Instances {
 
 /// One instance's line: whether it runs, waits or idles, the issue its run works on, since when,
 /// and, while it idles after a failed run, how many failed in a row and when its trigger tries
-/// next, and the form of the pool it is a copy of, when it is one.
+/// next, and the N of the pool it is a copy of, when it is one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
@@ -395,18 +396,11 @@ pub struct Line {
     /// once the trigger has said; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_ms: Option<u64>,
-    /// The pool form of the pool this instance is a copy of; absent for every other instance.
+    /// The N of the `instances n(N)` pool this instance is a copy of, a pool over the whole
+    /// configuration whose copies the server starts and stops on the machines, never past N;
+    /// absent for every other instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pool: Option<PoolForm>,
-}
-
-/// The form of a pool an instance is a copy of, on its [`Line`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PoolForm {
-    /// `instances auto_per_config`: one pool over the whole configuration, whose copies the
-    /// server starts and stops on the machines.
-    AutoPerConfig,
+    pub pool: Option<NonZeroU32>,
 }
 
 /// What an instance is doing.
@@ -1204,12 +1198,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pool_copys_line_carries_its_pool_form_and_any_other_has_no_key() {
-        const POOLED: &str = r#"{"instances":{"develop":{"pool.3":{"state":"running","since_ms":1762899000000,"pool":"auto_per_config"}}}}"#;
+    fn a_pool_copys_line_carries_its_pool_n_and_any_other_has_no_key() {
+        const POOLED: &str = r#"{"instances":{"develop":{"pool.2":{"state":"running","since_ms":1762899000000,"pool":3}}}}"#;
         let lines: Instances = serde_json::from_str(POOLED).unwrap();
         assert_eq!(
-            lines.instances["develop"]["pool.3"].pool,
-            Some(PoolForm::AutoPerConfig)
+            lines.instances["develop"]["pool.2"].pool,
+            NonZeroU32::new(3)
         );
         assert_eq!(
             serde_json::to_string(&lines).unwrap(),
@@ -1227,10 +1221,13 @@ mod tests {
         })
         .unwrap();
         assert!(!plain.contains("pool"), "{plain}");
-        assert!(
-            serde_json::from_str::<Line>(r#"{"state":"idle","since_ms":1,"pool":"auto"}"#).is_err(),
-            "a pool form the line does not have"
-        );
+        for pool in [r#""auto_per_config""#, "0", "-1", "2.5"] {
+            let line = format!(r#"{{"state":"idle","since_ms":1,"pool":{pool}}}"#);
+            assert!(
+                serde_json::from_str::<Line>(&line).is_err(),
+                "a pool that is no N of 1 or more: {pool}"
+            );
+        }
     }
 
     /// A service frame as afkd.sh knows it, a stop; a start and a restart differ only in

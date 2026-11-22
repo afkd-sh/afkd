@@ -17,15 +17,15 @@
 //! update` does, refused when the new version adds a load error to a configuration importing it,
 //! then reads each of those configurations again and restarts their live services, each run
 //! finishing first, and answers with the version it holds now. A start the server asks of a copy
-//! `pool.3` of an `auto_per_config` pool builds that copy here, whether or not the machine holds
-//! the pool's `.0`, and a stop of one removes it once its run has finished: the server grows and
-//! shrinks such a pool over its machines, and the machine never does. A machine whose link has
-//! been down for 8 minutes places each configuration as though it were not among its live
-//! machines, so its `per_config` copies stop before the server hands them on at 10, each run
-//! finishing first, and a run still in flight is killed at 9; one alone in its configuration
-//! keeps every copy, and the first frame after the link returns places them again. An
-//! organization not paid for runs nothing: its machine drains, then removes the plugins it
-//! installed for the configurations.
+//! `pool.2` of an `n(N)` pool builds that copy here, whether or not the machine holds the
+//! pool's `.0`, and a stop of one removes it once its run has finished: the server grows and
+//! shrinks such a pool over its machines, below the N its lines tell it, and the machine never
+//! does. A machine whose link has been down for 8 minutes places each configuration as though
+//! it were not among its live machines, so its `n(N)` services stop before the server hands
+//! them on at 10, each run finishing first, and a run still in flight is killed at 9; one alone
+//! in its configuration keeps every copy, and the first frame after the link returns places
+//! them again. An organization not paid for runs nothing: its machine drains, then removes the
+//! plugins it installed for the configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -73,10 +73,13 @@ pub(crate) enum ConfigSource<'a> {
         /// per plugin they import that is not installed: each keeps its last good config, if it
         /// has one.
         refused: &'a BTreeMap<String, Vec<String>>,
-        /// The copies of an `auto_per_config` pool the server asked this machine for in each
+        /// The copies of an `n(N)` pool the server asked this machine for in each
         /// configuration, by the configuration's name and then the copy's declared name
-        /// (`pool.3`): each is built beside the services the machine runs of it.
+        /// (`pool.2`): each is built beside the services the machine runs of it.
         asked: &'a BTreeMap<String, BTreeSet<String>>,
+        /// This machine's name in its organization, which the services of `on` match their
+        /// patterns against.
+        machine: &'a str,
     },
     /// No config: a joined machine in no configuration, which runs nothing.
     Nothing(&'a Membership),
@@ -89,9 +92,10 @@ pub(crate) struct Applied {
     pub services: Vec<String>,
     /// The new config's services that arm at start.
     pub autostart: Vec<String>,
-    /// The new config's services that are the base `.0` of an `auto_per_config` pool, each
-    /// named under its configuration.
-    pub pools: Vec<String>,
+    /// Each `n(N)` pool of the configurations the machine runs, by its base `.0` named under its
+    /// configuration, with its N: read from each configuration's whole config, so a machine that
+    /// does not hold the `.0` still knows the pool's N.
+    pub pools: BTreeMap<String, usize>,
     /// The services the reload added, each started by the reload when it `autostart`s.
     pub added: Vec<String>,
     /// The services the reload removed while they ran, left running.
@@ -318,11 +322,22 @@ fn lane_of(configuration: &str, queue: &str, lanes: &[String]) -> Option<String>
         .cloned()
 }
 
-/// Whether the live `name` is `service` or one of its pool's copies, `service.2`: grown by an
-/// `auto_per_machine` pool, or asked for by the server in an `auto_per_config` one.
+/// Whether the live `name` is `service` or one of its pool's copies, `service.2`: grown by the
+/// machine's own pool, or asked for by the server in an `n(N)` one.
 fn of_family(name: &str, service: &str) -> bool {
     name.strip_prefix(service)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The N of the pool `service`, a base `.0` or a copy of it, belongs to, among `pools`, each
+/// pool's base with its N: the pool whose family is `service`'s, matched as names fold. `None`
+/// for a service of no pool of them.
+fn pool_size(pools: &BTreeMap<String, usize>, service: &str) -> Option<usize> {
+    let family = fold_name(instance_base(service)?);
+    pools
+        .iter()
+        .find(|(base, _)| instance_base(base).is_some_and(|of| fold_name(of) == family))
+        .map(|(_, n)| *n)
 }
 
 /// The install in flight, one at a time: its ticket, and the configurations that wait for it.
@@ -445,15 +460,15 @@ pub(crate) struct Machine {
     /// The services a reload removed while they ran, stopped: each goes once nothing of it is
     /// live, or starts again if a later reload put it back meanwhile.
     leaving: BTreeSet<String>,
-    /// The copies of an `auto_per_config` pool the server asked this machine to start, by their
-    /// configuration, then their declared names (`pool.3`): each is built on every reload of
+    /// The copies of an `n(N)` pool the server asked this machine to start, by their
+    /// configuration, then their declared names (`pool.2`): each is built on every reload of
     /// the configuration until the server asks to stop it. Memory alone, so a restart forgets
     /// them and the server asks again.
     asked: BTreeMap<String, BTreeSet<String>>,
-    /// The pool copies the machine runs or that are still finishing a run, by their names here:
-    /// the `.0` of each `auto_per_config` pool it holds and each copy it was asked for. Their
-    /// lines are marked with the pool's form.
-    pooled: BTreeSet<String>,
+    /// The pool copies the machine runs or that are still finishing a run, by their names here,
+    /// each with its pool's N: the `.0` of each `n(N)` pool it holds and each copy it was asked
+    /// for. Their lines are marked with that N.
+    pooled: BTreeMap<String, usize>,
     /// Whether the next take reloads though no configuration's files changed: a reapply asks
     /// for one, and after a refused reload what runs may still hold a configuration that left.
     reload_due: bool,
@@ -526,7 +541,7 @@ impl Machine {
             draining: BTreeMap::new(),
             leaving: BTreeSet::new(),
             asked: BTreeMap::new(),
-            pooled: BTreeSet::new(),
+            pooled: BTreeMap::new(),
             reload_due: false,
             attempted: BTreeMap::new(),
             install: None,
@@ -617,8 +632,8 @@ impl Machine {
     /// Cuts the machine's copies as the link's downtime asks, so none runs beside the machine the
     /// server hands it to. Down for [`CUT_AFTER`], and nothing cut yet, it takes the held frame
     /// again as a view that places each configuration without this machine among its live
-    /// machines, which stops its `per_config` copies and the `.0` of its `auto_per_config` pools,
-    /// each run finishing first. Down for [`KILL_AFTER`], it tries that again if the reload was
+    /// machines, which stops its `n(N)` services and the `.0` of its pools, each run finishing
+    /// first. Down for [`KILL_AFTER`], it tries that again if the reload was
     /// refused, then forces each copy it cut that still finishes a run. A configuration of which
     /// the frame names this machine the only live one is not read again, so it keeps every copy.
     pub(crate) fn watch_link(&mut self, daemon: &mut dyn Daemon) {
@@ -755,7 +770,7 @@ impl Machine {
     /// anything is sent.
     ///
     /// The one name with no copy yet that a start still works on is a copy `<base>.<k>`, of
-    /// index 1 or more, of an `auto_per_config` pool: the machine records the ask, reads the
+    /// index 1 or more, of an `n(N)` pool: the machine records the ask, reads the
     /// configuration again so the copy is built from the pool's base, and arms it as it arms
     /// any copy. A stop of such a copy forgets the ask and reads the configuration again, so the
     /// copy leaves once its run has finished.
@@ -1089,8 +1104,8 @@ impl Machine {
     }
 
     /// The copies of `configuration`'s service `name` this machine runs, by their names here and
-    /// sorted: each one the last reload loaded or `live` holds, so an `auto_per_machine` pool's
-    /// minted copies too, and the copies of an `auto_per_config` pool the server asked for, whose
+    /// sorted: each one the last reload loaded or `live` holds, so the minted copies of the
+    /// machine's own pool too, and the copies of an `n(N)` pool the server asked for, whose
     /// name under the configuration folds to `name` or is a copy of it, and none a reload removed
     /// that is still stopping.
     fn copies(&self, configuration: &str, name: &str, live: &HashSet<String>) -> Vec<String> {
@@ -1219,7 +1234,7 @@ impl Machine {
             }
         }
         // A pool copy that finished leaving is no pool copy of the machine's any more.
-        self.pooled.retain(|service| {
+        self.pooled.retain(|service, _| {
             self.applied_services.contains(service) || self.leaving.contains(service)
         });
         self.place();
@@ -1404,7 +1419,7 @@ impl Machine {
 
     /// `frame` as this machine plans it: as sent, unless the link's cut is in force, when each
     /// configuration whose live machines are not this machine alone is placed as though this
-    /// machine were not one of them, so it wins none of its `per_config` copies. A configuration
+    /// machine were not one of them, so it wins none of its `n(N)` services. A configuration
     /// that names this machine its only live machine is left as sent, since no other machine takes
     /// its copies over.
     fn cut_view(&self, mut frame: Assignment) -> Assignment {
@@ -1512,6 +1527,7 @@ impl Machine {
                 unchanged: &unchanged,
                 refused,
                 asked: &self.asked,
+                machine: &self.membership.machine,
             }
         };
         // The word on a configuration waiting for an install is not this reload's to change.
@@ -1649,8 +1665,10 @@ impl Machine {
             }
         }
         self.asked.retain(|_, asks| !asks.is_empty());
-        // The pool copies the machine runs: each pool's base, each copy built for an ask, and
-        // each of those that left while it ran, until its run ends.
+        // The pool copies the machine runs, each with its pool's N: each pool's base it holds,
+        // each copy built for an ask, and each of those that left while it ran, until its run
+        // ends. The N is the pool's wherever the machine holds its base, so it is looked up by
+        // family among every pool the configurations declare.
         let asked_copy = |service: &String| {
             self.asked.iter().any(|(configuration, asks)| {
                 of_configuration(service, configuration)
@@ -1660,15 +1678,15 @@ impl Machine {
             })
         };
         self.pooled = applied
-            .pools
+            .services
             .iter()
-            .cloned()
-            .chain(applied.services.iter().filter(|s| asked_copy(s)).cloned())
+            .filter(|service| applied.pools.contains_key(*service) || asked_copy(service))
+            .filter_map(|service| Some((service.clone(), pool_size(&applied.pools, service)?)))
             .chain(
                 self.pooled
                     .iter()
-                    .filter(|s| self.leaving.contains(*s))
-                    .cloned(),
+                    .filter(|(service, _)| self.leaving.contains(*service))
+                    .map(|(service, n)| (service.clone(), *n)),
             )
             .collect();
         self.applied_services = applied.services;
@@ -2144,7 +2162,7 @@ mod tests {
     fn of_those(mut applied: Applied, runs: &[String]) -> Applied {
         let runs_it = |name: &String| runs.iter().any(|run| of_configuration(name, run));
         applied.services.retain(runs_it);
-        applied.pools.retain(runs_it);
+        applied.pools.retain(|name, _| runs_it(name));
         applied.autostart.retain(runs_it);
         applied.added.retain(runs_it);
         applied.stale.retain(runs_it);
@@ -4293,9 +4311,9 @@ mod tests {
     }
 
     /// A machine, `orbit`, running `develop` beside `nova`, which wins `builder.2`: `orbit` runs
-    /// `builder.0` and `builder.1` of its three copies, its `writer`, and its `auto_per_machine`
-    /// pool's base `pool.0`, beside `ops`, which runs a `builder.0` of its own; all live, the pool
-    /// with a copy it minted, `pool.3`.
+    /// `builder.0` and `builder.1`, its `writer`, and the base `pool.0` of the pool of its own
+    /// machine, beside `ops`, which runs a `builder.0` of its own; all live, the pool with a copy
+    /// it minted, `pool.3`.
     fn building_copies() -> (Machine, Recorder) {
         let services = names(&[
             "develop/builder.0",
@@ -4430,9 +4448,8 @@ mod tests {
         assert_eq!(answers(&machine), [answered(1, "done", "stopped")]);
     }
 
-    /// A machine, `orbit`, running `develop` beside `nova`, which holds the `auto_per_config`
-    /// pool's base `pool.0`: `orbit` runs only its `writer`. Its reload line is
-    /// [`pool_reload`].
+    /// A machine, `orbit`, running `develop` beside `nova`, which holds the `n(4)` pool's base
+    /// `pool.0`: `orbit` runs only its `writer`. Its reload line is [`pool_reload`].
     fn asked_for_copies() -> (Machine, Recorder) {
         let mut daemon = Recorder {
             applies: Some(applied_building(&[])),
@@ -4455,13 +4472,15 @@ mod tests {
     }
 
     /// What a reload of `asked_for_copies`'s `develop` applies when it builds the pool `copies`
-    /// beside the `writer`: each one added, none armed at start.
+    /// beside the `writer`: each one added, none armed at start, the pool of `pool.0` an `n(4)`
+    /// that this machine does not hold the base of.
     fn applied_building(copies: &[&str]) -> Applied {
         let mut services = names(&["develop/writer"]);
         services.extend(names(copies));
         Applied {
             services,
             autostart: names(&["develop/writer"]),
+            pools: BTreeMap::from([("develop/pool.0".to_owned(), 4)]),
             added: names(copies),
             ..Applied::default()
         }
@@ -4504,7 +4523,33 @@ mod tests {
         );
         assert_eq!(
             machine.pooled,
-            BTreeSet::from(["develop/pool.3".to_owned()])
+            BTreeMap::from([("develop/pool.3".to_owned(), 4)]),
+            "the copy knows the N of a pool whose base this machine does not hold"
+        );
+    }
+
+    #[test]
+    fn a_pool_base_the_machine_holds_is_a_pool_copy_of_its_n_and_a_service_that_is_none_is_not() {
+        let mut daemon = Recorder {
+            applies: Some(Applied {
+                pools: BTreeMap::from([("develop/pool.0".to_owned(), 4)]),
+                ..applied_building(&["develop/pool.0"])
+            }),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        let sent = placing(
+            frame(&[("develop", "// 監視\n")]),
+            "develop",
+            "orbit",
+            &["orbit"],
+            &[],
+        );
+        machine.on_event(3, LinkEvent::Assignment(sent), &mut daemon);
+        assert_eq!(
+            machine.pooled,
+            BTreeMap::from([("develop/pool.0".to_owned(), 4)]),
+            "the base is marked, and the `writer` is no pool"
         );
     }
 
@@ -4548,7 +4593,7 @@ mod tests {
         );
         assert_eq!(
             machine.pooled,
-            BTreeSet::from(["develop/pool.3".to_owned()]),
+            BTreeMap::from([("develop/pool.3".to_owned(), 4)]),
             "the copy is a pool copy until its run has finished"
         );
 

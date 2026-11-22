@@ -90,8 +90,8 @@ pub enum Lint {
     WorkDirUnbound,
     /// A queue declared at capacity 0.
     PausedQueue,
-    /// `instances auto_per_machine` or `auto_per_config` where the pool cannot grow.
-    InstancesAuto,
+    /// An `instances` pool of more than one copy where it cannot grow.
+    InstancesPool,
     /// A `monthly` day some months lack.
     MonthlyDay,
     /// A webhook `secret` shorter than the minimum.
@@ -125,7 +125,7 @@ impl Lint {
         Self::ScratchDirBound,
         Self::WorkDirUnbound,
         Self::PausedQueue,
-        Self::InstancesAuto,
+        Self::InstancesPool,
         Self::MonthlyDay,
         Self::ShortWebhookSecret,
         Self::PasswordNil,
@@ -153,7 +153,7 @@ impl Lint {
             Self::ScratchDirBound => "scratch-dir-bound",
             Self::WorkDirUnbound => "work-dir-unbound",
             Self::PausedQueue => "paused-queue",
-            Self::InstancesAuto => "instances-auto",
+            Self::InstancesPool => "instances-pool",
             Self::MonthlyDay => "monthly-day",
             Self::ShortWebhookSecret => "short-webhook-secret",
             Self::PasswordNil => "password-nil",

@@ -677,10 +677,7 @@ fn a_wide_program_lowers() {
         ]))
     );
     let names: Vec<&str> = after.services.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(
-        names,
-        ["nightly", "watch.0", "watch.1", "watch.2", "hook.0", "poll", "by_hand"]
-    );
+    assert_eq!(names, ["nightly", "watch.0", "hook.0", "poll", "by_hand"]);
     let bind = after.bind.as_ref().expect("a bind");
     assert!(bind.password_none);
     assert_eq!(bind.settings.opt_scalar("password"), None);
@@ -1111,10 +1108,10 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
 
 #[test]
 fn each_instances_form_lowers_to_its_copies() {
-    // A count of 1 keeps the plain name, a count above it names copies `.0` to `.<N-1>` with
-    // both vars, and a pool is copy 0 alone with only its index (§12.5). Every copy of
-    // `per_machine` and of `auto_per_machine` runs on every machine of a configuration; the
-    // `.0` of `auto_per_config` is placed on one, as a `per_config(1)` copy is.
+    // Every count is a pool's ceiling, so a service is its copy 0 alone (§12.5): a count of 1
+    // keeps the plain name, one above it is `.0` with its index and the pool, and no count
+    // is injected. An `on` keeps its patterns for placement, and is `.0` when any of its
+    // counts is above 1, the pool its largest.
     let service = |name: &str, instances: &str| {
         format!(
             "{name} :: service(manual) {{\n{instances}  on_run proc(run: afkd.Run) {{\n    $ echo \"写し — {name}\"\n  }}\n}}\n"
@@ -1123,11 +1120,10 @@ fn each_instances_form_lowers_to_its_copies() {
     let src = [
         "import \"afkd\"; import \"svc:manual\"\n".to_owned(),
         service("a", ""),
-        service("b", "  instances per_config(3)\n"),
-        service("c", "  instances per_machine(1)\n"),
-        service("d", "  instances per_machine(2)\n"),
-        service("e", "  instances auto_per_machine\n"),
-        service("f", "  instances auto_per_config\n"),
+        service("b", "  instances n(1)\n"),
+        service("c", "  instances n(3)\n"),
+        service("d", "  instances on({\"*\": n(1)})\n"),
+        service("e", "  instances on({\"*\": n(2), \"delta-*\": n(1)})\n"),
     ]
     .join("\n");
     let config = v2(&src, &[]);
@@ -1141,27 +1137,34 @@ fn each_instances_form_lowers_to_its_copies() {
                     .find(|binding| binding.name == name)
                     .map(|binding| binding.value.as_str())
             };
+            let patterns: Vec<_> = svc
+                .on
+                .iter()
+                .map(|entry| (entry.pattern.as_str(), entry.count))
+                .collect();
             (
                 svc.name.as_str(),
                 var("AFKD_INSTANCE"),
                 var("AFKD_INSTANCE_COUNT"),
                 svc.pool,
-                svc.per_machine,
+                patterns,
             )
         })
         .collect();
     assert_eq!(
         copies,
         [
-            ("a", None, None, None, false),
-            ("b.0", Some("0"), Some("3"), None, false),
-            ("b.1", Some("1"), Some("3"), None, false),
-            ("b.2", Some("2"), Some("3"), None, false),
-            ("c", None, None, None, true),
-            ("d.0", Some("0"), Some("2"), None, true),
-            ("d.1", Some("1"), Some("2"), None, true),
-            ("e.0", Some("0"), None, Some(PoolSpec::Auto), true),
-            ("f.0", Some("0"), None, Some(PoolSpec::AutoPerConfig), false),
+            ("a", None, None, None, vec![]),
+            ("b", None, None, None, vec![]),
+            ("c.0", Some("0"), None, Some(PoolSpec::PerConfig(3)), vec![]),
+            ("d", None, None, None, vec![("*", 1)]),
+            (
+                "e.0",
+                Some("0"),
+                None,
+                Some(PoolSpec::PerMachine(2)),
+                vec![("*", 2), ("delta-*", 1)]
+            ),
         ]
     );
 }

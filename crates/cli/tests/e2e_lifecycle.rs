@@ -272,9 +272,11 @@ driver :: service(interval) {
 
 /// ADR-0047 #8, end to end: a base name addresses the whole family (reference §10.6), so an
 /// `afkd.stop("bosse", wait=true)` in another service parks **all four** copies of
-/// `bosse :: service(interval) { instances per_config(4) … }`, not one copy while the other three
-/// run on, silently, under a satisfied narration.
+/// `bosse :: service(interval) { instances n(4) … }`, a pool driven to its ceiling, not one copy
+/// while the other three run on, silently, under a satisfied narration.
 ///
+/// Each copy's run holds until the file `release` exists, so the pool grows one copy a tick while
+/// every copy is busy; the driver releases them and stops the family once all four have started.
 /// The wait covers the whole family too, and that is what the ordering proves:
 /// each copy's `on_stop` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5), the
 /// driver appends `after` on its very next statement, and a fan-in that answered on the
@@ -287,10 +289,10 @@ fn daemon_stop_of_a_base_parks_every_instance_copy() {
 bosse :: service(interval) {
   every 100ms
 
-  instances per_config(4)
+  instances n(4)
 
   on_run proc(run: afkd.Run) {
-    $ true
+    $ sh -c "echo up-$AFKD_INSTANCE >> up.log; while [ ! -f release ]; do sleep 0.1; done"
   }
 
   on_stop proc() {
@@ -302,9 +304,10 @@ deploy :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    match sh("test ! -f driven.marker") {
+    match sh("test ! -f driven.marker && [ \"$(wc -l < up.log 2>/dev/null)\" -ge 4 ]") {
       .ok(_) => {
         $ touch driven.marker
+        $ touch release
         afkd.stop("bosse", wait=true)
         $ echo after >> parked.log
       }
@@ -318,7 +321,7 @@ deploy :: service(interval) {
     let child = spawn_headless(dir.path(), &[]);
     let parked = dir.path().join("parked.log");
     let settled = {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             let body = std::fs::read_to_string(&parked).unwrap_or_default();
             if body.lines().count() >= 5 {

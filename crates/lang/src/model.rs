@@ -201,11 +201,6 @@ impl std::fmt::Debug for EnvBinding {
 /// A service: a working location, a [`Trigger`], and its code slots: `init` once at
 /// start, the run body each run, `cleanup` once at stop, and the trigger's hooks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "autostart, persist_runs, stop_on_error and per_machine are facts of their own a \
-              service's settings set apart, not states of one enum"
-)]
 pub struct Service {
     /// The service's unique top-level name.
     pub name: String,
@@ -257,18 +252,16 @@ pub struct Service {
     /// The service's own sentence, the `About` band of its info page; empty for none.
     /// Cosmetic, not identity: a reload that changes it repaints the card without restaging.
     pub description: String,
-    /// The elastic pool this service is copy 0 of (`instances auto_per_machine` or
-    /// `auto_per_config`), or `None`; a fixed count expands at load and leaves nothing here.
-    /// One of the two leaks of `instances` past validation, because the app's pool
-    /// controller mints and retires copies at run time, and a joined machine starts the
-    /// copies of an `auto_per_config` pool when the server asks. Semantic, so
-    /// `per_config(3) → auto_per_machine` marks the running copy stale.
+    /// The elastic pool this service is copy 0 of (`instances n(N)` above 1, or the pool an
+    /// `on` pattern gives a machine), or `None`. One of the two leaks of `instances` past
+    /// validation, because the app's pool controller mints and retires copies at run time,
+    /// and a joined machine starts the copies of a [`PoolSpec::PerConfig`] pool when the
+    /// server asks. Semantic, so `n(3) → n(4)` marks the running copy stale.
     pub pool: Option<PoolSpec>,
-    /// Whether every machine of a configuration runs this copy, set on every copy of
-    /// `instances per_machine(N)` and of `instances auto_per_machine`; `false` for a
-    /// `per_config(N)` copy, which is placed on one live machine of the configuration, and
-    /// for the `.0` of an `auto_per_config` pool, placed the same way.
-    pub per_machine: bool,
+    /// The patterns of `instances on({…})`, or empty for any other form. A service with
+    /// patterns runs on the machines one of them matches, each with a pool of its count,
+    /// which [`machine_count`] resolves by the machine's name and the app places by.
+    pub on: Vec<MachinePattern>,
 }
 
 impl Service {
@@ -296,36 +289,94 @@ pub struct TriggerHook {
     pub body: Option<Arc<crate::ir::Code>>,
 }
 
-/// How a service's copies are sized, on [`Service::pool`]. An enum rather than a bool so
-/// a later spelling is an added variant.
+/// How a service's copies are sized, on [`Service::pool`]: an elastic pool, which starts
+/// with one copy, starts the next whenever none is idle, and stops an idle copy past the
+/// cool-down while another is idle, never past its ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolSpec {
-    /// `instances auto_per_machine`: keep one copy idle and warm, growing to
-    /// `MAX_INSTANCES` while every copy is busy and retiring one idle past the cool-down
-    /// while another is idle. Each machine grows its own.
-    Auto,
-    /// `instances auto_per_config`: one pool of up to `MAX_INSTANCES` copies in the whole
-    /// configuration, one of them always idle somewhere in it. A machine of its own grows
-    /// it as it grows [`PoolSpec::Auto`]; on a joined machine its `.0` is placed as a
-    /// `per_config(1)` copy is, and every other copy runs only where the server asks.
-    AutoPerConfig,
+    /// `instances n(N)`: one pool of up to N copies in the whole configuration. A machine of
+    /// its own grows it; on a joined machine its `.0` is placed as a single copy is, and
+    /// every other copy runs only where the server asks.
+    PerConfig(usize),
+    /// A pool of up to N copies on one machine, the N of the `on` pattern that matches the
+    /// machine. Each machine grows its own.
+    PerMachine(usize),
 }
 
-/// A service's `instances` setting, the form it is written in: whether its count is for the
-/// whole configuration or for each machine in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl PoolSpec {
+    /// The most copies the pool may hold.
+    #[must_use]
+    pub fn ceiling(self) -> usize {
+        match self {
+            Self::PerConfig(n) | Self::PerMachine(n) => n,
+        }
+    }
+}
+
+/// A service's `instances` setting, the form it is written in. Every count is an elastic
+/// pool's ceiling.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Instances {
-    /// `per_config(N)`: N copies in the configuration, each placed on one of its live
-    /// machines. The form of a service without `instances`, at a count of 1.
-    PerConfig(usize),
-    /// `per_machine(N)`: N copies on every machine of the configuration.
-    PerMachine(usize),
-    /// `auto_per_machine`: an elastic [`PoolSpec::Auto`] pool on every machine, each machine
-    /// growing its own.
-    AutoPerMachine,
-    /// `auto_per_config`: one elastic [`PoolSpec::AutoPerConfig`] pool in the whole
-    /// configuration, grown over its machines by the server.
-    AutoPerConfig,
+    /// `n(N)`: a pool of up to N copies in the configuration. The form of a service without
+    /// `instances`, at a count of 1.
+    N(usize),
+    /// `on({"<pattern>": n(N), …})`: a pool of up to N copies on each machine a pattern
+    /// matches, none on a machine none matches.
+    On(Vec<MachinePattern>),
+}
+
+/// One entry of `instances on({…})`: a machine-name pattern and the ceiling of the pool on
+/// each machine it matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachinePattern {
+    /// The machine's name, in which `*` stands for any run of characters.
+    pub pattern: String,
+    /// The pool's ceiling on a machine the pattern matches.
+    pub count: usize,
+}
+
+/// The ceiling of the pool a machine named `name` runs for `patterns`, or `None` when no
+/// pattern matches it and the service is not its. Of the patterns that match, the one with
+/// the most characters other than `*` wins, and the first written wins a tie. Matching is
+/// case-sensitive.
+#[must_use]
+pub fn machine_count(patterns: &[MachinePattern], name: &str) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for entry in patterns {
+        if !pattern_matches(&entry.pattern, name) {
+            continue;
+        }
+        let specific = entry.pattern.chars().filter(|&c| c != '*').count();
+        if best.is_none_or(|(most, _)| specific > most) {
+            best = Some((specific, entry.count));
+        }
+    }
+    best.map(|(_, count)| count)
+}
+
+/// Whether `pattern`, in which `*` stands for any run of characters, matches all of `name`.
+fn pattern_matches(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let (mut at_pattern, mut at_name) = (0, 0);
+    // Where the last `*` stood and how much of the name it has taken, to retry with more.
+    let mut star: Option<(usize, usize)> = None;
+    while at_name < name.len() {
+        if pattern.get(at_pattern) == Some(&'*') {
+            star = Some((at_pattern, at_name));
+            at_pattern += 1;
+        } else if pattern.get(at_pattern) == Some(&name[at_name]) {
+            at_pattern += 1;
+            at_name += 1;
+        } else if let Some((star_at, taken)) = star {
+            at_pattern = star_at + 1;
+            at_name = taken + 1;
+            star = Some((star_at, taken + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[at_pattern..].iter().all(|&c| c == '*')
 }
 
 /// The env var each instance copy carries, its own index. Public because the app's pool
@@ -333,14 +384,14 @@ pub enum Instances {
 /// whose size changes.
 pub const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 
-/// The inclusive upper bound on the count of `per_config(N)` and `per_machine(N)`, the
-/// ceiling of an `auto_per_machine` and of an `auto_per_config` pool too.
+/// The inclusive upper bound on the count of `n(N)` and of each `on` entry's `n(N)`: a
+/// pool's ceiling.
 pub const MAX_INSTANCES: usize = 10;
 
 /// The name of a service's instance copy, `<base>.<index>` from index 0: the one naming
-/// rule, shared by a fixed count's load-time expansion and an elastic pool's runtime mint
-/// (or a joined machine's start of a copy the server asked for) so they cannot drift.
-/// A service with a count of 1 keeps its bare name.
+/// rule, shared by the load-time name of a pool's `.0` and its runtime mint (or a joined
+/// machine's start of a copy the server asked for) so they cannot drift. A service with a
+/// count of 1 keeps its bare name.
 #[must_use]
 pub fn instance_name(base: &str, index: usize) -> String {
     format!("{base}.{index}")
@@ -366,8 +417,8 @@ pub fn instance_base(name: &str) -> Option<&str> {
 }
 
 /// Every live member of `base`'s instance family, in index order: `base` itself when
-/// live, and each `base.<index>` in `names`. Defined lexically, so a fixed count and an
-/// elastic pool of either form read alike.
+/// live, and each `base.<index>` in `names`. Defined lexically, so a pool of either form
+/// reads alike.
 ///
 /// A family is anchored on its copy 0, the bare `base` or `base.0`; with neither the
 /// answer is empty even if other copies are present. `base` matches folded, while members
@@ -827,5 +878,79 @@ nightly :: service(interval) {
             family("afkd.develop", &["Afkd.Develop.1"]),
             Vec::<String>::new()
         );
+    }
+
+    fn patterns(entries: &[(&str, usize)]) -> Vec<MachinePattern> {
+        entries
+            .iter()
+            .map(|&(pattern, count)| MachinePattern {
+                pattern: pattern.to_owned(),
+                count,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn machine_count_matches_a_name_by_its_most_specific_pattern() {
+        // An exact name, a prefix and the catch-all each match what they spell.
+        let on = patterns(&[("alpha-7941", 1), ("delta-*", 2), ("*", 3)]);
+        assert_eq!(machine_count(&on, "alpha-7941"), Some(1));
+        assert_eq!(machine_count(&on, "delta-12"), Some(2));
+        assert_eq!(machine_count(&on, "delta-"), Some(2));
+        assert_eq!(machine_count(&on, "orbit"), Some(3));
+        assert_eq!(machine_count(&patterns(&[("*", 4)]), ""), Some(4));
+
+        // The most characters other than `*` win, wherever they were written.
+        let on = patterns(&[("*", 1), ("delta-*", 2), ("delta-1*", 3), ("*-12", 4)]);
+        assert_eq!(machine_count(&on, "delta-12"), Some(3));
+        assert_eq!(machine_count(&on, "delta-2"), Some(2));
+        assert_eq!(machine_count(&on, "alpha-12"), Some(4));
+        assert_eq!(machine_count(&on, "alpha"), Some(1));
+
+        // A `*` in the middle backtracks.
+        let on = patterns(&[("a*b*c", 1)]);
+        assert_eq!(machine_count(&on, "abbbc"), Some(1));
+        assert_eq!(machine_count(&on, "a-b-b-c"), Some(1));
+        assert_eq!(machine_count(&on, "a-b-b"), None);
+    }
+
+    #[test]
+    fn machine_count_gives_a_tie_to_the_first_written() {
+        // `del*` and `*-12` hold three characters of their own beside the `*`, and `delta*`
+        // and `*ta-12` five.
+        let on = patterns(&[("del*", 2), ("*-12", 5), ("del*", 7)]);
+        assert_eq!(machine_count(&on, "delta-12"), Some(2));
+        let on = patterns(&[("*ta-12", 5), ("delta*", 2)]);
+        assert_eq!(machine_count(&on, "delta-12"), Some(5));
+        let on = patterns(&[("delta*", 2), ("*ta-12", 5)]);
+        assert_eq!(machine_count(&on, "delta-12"), Some(2));
+    }
+
+    #[test]
+    fn machine_count_is_none_where_no_pattern_matches() {
+        let on = patterns(&[("alpha-7941", 1), ("delta-*", 2)]);
+        assert_eq!(machine_count(&on, "orbit"), None);
+        // A pattern matches the whole name, and case counts.
+        assert_eq!(machine_count(&on, "alpha-79410"), None);
+        assert_eq!(machine_count(&on, "Alpha-7941"), None);
+        assert_eq!(machine_count(&on, "DELTA-1"), None);
+        assert_eq!(machine_count(&on, ""), None);
+        assert_eq!(machine_count(&[], "orbit"), None);
+    }
+
+    #[test]
+    fn machine_count_reads_a_name_in_characters() {
+        let on = patterns(&[("münchen-*", 2), ("*", 1)]);
+        assert_eq!(machine_count(&on, "münchen-ä"), Some(2));
+        assert_eq!(machine_count(&on, "munchen-ä"), Some(1));
+        let on = patterns(&[("日本-?", 2), ("日本-*", 3)]);
+        assert_eq!(machine_count(&on, "日本-語"), Some(3));
+        assert_eq!(machine_count(&on, "日本-?"), Some(2));
+    }
+
+    #[test]
+    fn a_pools_ceiling_is_its_count() {
+        assert_eq!(PoolSpec::PerConfig(3).ceiling(), 3);
+        assert_eq!(PoolSpec::PerMachine(2).ceiling(), 2);
     }
 }

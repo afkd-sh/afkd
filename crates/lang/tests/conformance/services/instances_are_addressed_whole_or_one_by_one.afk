@@ -1,13 +1,20 @@
 // case: check
 // spec: 10.6
 // A service of several instances is addressed whole by its name, one copy as
-// `develop.1`, and a computed copy as `develop[i]`.
+// `develop.1`, and a computed copy as `develop[i]`. A pool grows with claimed work, so the
+// service is of a kind that claims.
 import "afkd"; import "svc:manual"
 
-develop :: service(manual) {
-  instances per_config(3)
-  on_run proc(run: afkd.Run) {
-    $ echo "開発 $AFKD_INSTANCE of $AFKD_INSTANCE_COUNT"
+import "@test/kanban"
+
+develop :: service(kanban) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  instances n(3)
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ echo "開発 $AFKD_INSTANCE"
   }
 }
 

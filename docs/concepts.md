@@ -43,9 +43,10 @@ written `lower_snake`, and two names in one package that differ only in case are
 load error, so an identity is shown and stored exactly as written: in `afkd top`, in
 the run directory and in the worktree branch a run cuts. Two service settings
 change how many run at once, in opposite directions:
-`instances per_config(N)` materializes several independent copies of one service
-(`docs.build.0`, `docs.build.1`, …), shared out over a configuration's machines, so
-it can work several items in parallel, and `per_machine(N)` runs N on each machine, while
+`instances n(N)` makes a pool of up to N independent copies of one service
+(`docs.build.0`, `docs.build.1`, …), which starts the next whenever none is idle and is
+shared out over a configuration's machines, so it can work several items in parallel, and
+`on({"<pattern>": n(N)})` gives each machine a pattern matches a pool of its own, while
 a `queue` is a named lane *shared between* services, so at most the lane's
 `capacity` — one, unless the declaration says otherwise — run on it at a time, and
 none at all at `capacity 0`, which pauses the lane.

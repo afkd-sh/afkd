@@ -314,6 +314,43 @@ hog :: service(manual) {
     );
 }
 
+/// A service placed by a machine's name, `on({"*": n(1)})`, is one the daemon of a machine not
+/// joined to afkd.sh runs none of, since it has no name in an organization: `afkd doctor` says so
+/// in a not-ready row of its own, naming the service, and exits 3 on a host that is otherwise
+/// provisioned. The home holds no `cloud.json`.
+#[test]
+fn doctor_reports_a_service_of_on_on_a_daemon_that_is_not_joined() {
+    let bin = stub_bin_dir();
+    let main = r#"import "afkd"; import "svc:manual"
+
+pacer :: service(manual) {
+  instances on({ "*": n(1) })
+  on_run proc(run: afkd.Run) {
+    $ echo "歩調 — pace"
+  }
+}
+"#;
+    let dir = lunchbox_home(main);
+    let (code, out, err) = afkd(dir.path(), bin.path(), &["doctor"]);
+    assert_eq!(code, Some(3), "stdout=\n{out}\nstderr=\n{err}");
+    let row = out
+        .lines()
+        .find(|line| line.split_whitespace().nth(1) == Some("instances"))
+        .unwrap_or_else(|| panic!("no `instances` row; stdout=\n{out}"));
+    assert!(row.starts_with('✗'), "{row}");
+    for fragment in [
+        "pacer",
+        "on places copies by the machine's name on afkd.sh, and this daemon is not joined, \
+         so it runs none of them",
+    ] {
+        assert!(row.contains(fragment), "{fragment}: {row}");
+    }
+    assert!(
+        out.contains("✗ not ready") && out.contains("instances/pacer"),
+        "the summary names the failing row; stdout=\n{out}"
+    );
+}
+
 /// A config nested to the parser's bound passes the same over the wire: the daemon's doctor
 /// pass runs on a thread that gets the stack a load needs, so the tree a local `doctor`
 /// loads on its main thread does not overflow it.

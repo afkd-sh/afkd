@@ -2,7 +2,7 @@
 // spec: 17.2
 // Run data is the run slot's `run` parameter, passed on to procs as an argument: its id and
 // scratch dir, the machine it runs on, and its service and copy as `afkd trace` names them; the
-// commands' environment carries `$AFKD_SCRATCH_DIR` and the instance variables.
+// commands' environment carries `$AFKD_SCRATCH_DIR`.
 import "afkd"; import "std:fs"; import "svc:manual"
 
 note :: proc(run: afkd.Run, text: str) {
@@ -15,10 +15,9 @@ note :: proc(run: afkd.Run, text: str) {
 }
 
 develop :: service(manual) {
-  instances per_config(2)
+  instances n(1)
   on_run proc(run: afkd.Run) {
     note(run, "日本 ✓ run #{run.id}")
     $ ls "$AFKD_SCRATCH_DIR" "#{run.scratch_dir}"
-    $ echo "$AFKD_INSTANCE/$AFKD_INSTANCE_COUNT"
   }
 }

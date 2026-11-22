@@ -499,23 +499,14 @@ mod tests {
         // `dropped` — the two are the mutually-exclusive split of "removed". A returning id
         // still running as an orphan is `adopted`, never `added`, so no duplicate is
         // inserted. An edit to a service's body is `changed` whatever its run state, and
-        // `stale` only while it runs. ADR-0047: a changed `instances` count is plain
-        // add/remove of the suffixed copies — no reconcile code knows `instances` — and the
-        // copies it keeps are `changed`, since each one's instance count is part of its
-        // definition; `1→2` is the one count change that renames (reference §10.6). ADR-0043:
-        // `autostart` is initial-state-only, so flipping it on a running service is a
+        // `stale` only while it runs. ADR-0047: a changed `instances` count is a change to the
+        // one service it is on, `bosse.0` — no reconcile code knows `instances`, and the pool's
+        // copies are the controller's — and since the count is part of its definition the
+        // service is `changed`; `1→2` is the one count change that renames (reference §10.6).
+        // ADR-0043: `autostart` is initial-state-only, so flipping it on a running service is a
         // `changed` replace that is not stale and issues no stop.
-        let count = |n: usize| {
-            program(&[service(
-                "bosse",
-                &format!("  instances per_config({n})\n"),
-                "x",
-            )])
-        };
+        let count = |n: usize| program(&[service("bosse", &format!("  instances n({n})\n"), "x")]);
         let autostart = |on: bool| program(&[service("web", &format!("  autostart {on}\n"), "x")]);
-        let copies = |range: std::ops::Range<usize>| -> Vec<String> {
-            range.map(|k| format!("bosse.{k}")).collect()
-        };
         let names =
             |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
         // Every bucket, sorted, so a row states the whole verdict and an id that strays into
@@ -633,35 +624,43 @@ mod tests {
                 ]),
             ),
             (
-                "instances per_config(4) → per_config(6)",
+                "instances n(4) → n(6)",
                 count(4),
                 count(6),
                 &[],
                 want(vec![
-                    ("added", copies(4..6)),
-                    ("replaced", copies(0..4)),
-                    ("changed", copies(0..4)),
+                    ("replaced", names(&["bosse.0"])),
+                    ("changed", names(&["bosse.0"])),
                 ]),
             ),
             (
-                "instances per_config(6) → per_config(3)",
+                "instances n(6) → n(3)",
                 count(6),
                 count(3),
                 &[],
                 want(vec![
-                    ("replaced", copies(0..3)),
-                    ("dropped", copies(3..6)),
-                    ("changed", copies(0..3)),
+                    ("replaced", names(&["bosse.0"])),
+                    ("changed", names(&["bosse.0"])),
                 ]),
             ),
             (
-                "instances per_config(1) → per_config(2)",
+                "instances n(1) → n(2)",
                 count(1),
                 count(2),
                 &[],
                 want(vec![
-                    ("added", copies(0..2)),
+                    ("added", names(&["bosse.0"])),
                     ("dropped", names(&["bosse"])),
+                ]),
+            ),
+            (
+                "instances n(2) → n(1)",
+                count(2),
+                count(1),
+                &[],
+                want(vec![
+                    ("added", names(&["bosse"])),
+                    ("dropped", names(&["bosse.0"])),
                 ]),
             ),
             (
@@ -688,12 +687,12 @@ mod tests {
         // the reload needs no running-set subtraction: there is nothing to subtract.
         //
         // The companion fact, in the same test, is what makes that non-vacuous: put the
-        // same name **in** the new config (the `auto_per_machine → per_config(2)` edit) and it
-        // does land — as `adopted` + `changed` + `stale`, restarted on its new recipe once its
-        // run ends, never as `added`. A subtraction would convert that honest verdict into a
-        // bogus `added`, which then narrates "added service `bosse.1` (started)" about a
-        // running one.
-        let auto = service("bosse", "  instances auto_per_machine\n", "x");
+        // same name **in** the new config (a copy the server asked a joined machine for, which
+        // its placement adds) and it does land — as `adopted` + `changed` + `stale`, restarted
+        // on its new recipe once its run ends, never as `added`. A subtraction would convert
+        // that honest verdict into a bogus `added`, which then narrates "added service
+        // `bosse.1` (started)" about a running one.
+        let auto = service("bosse", "  instances n(10)\n", "x");
         let old = cor(&program(std::slice::from_ref(&auto)));
         let live = running(&["bosse.0", "bosse.1"]);
 
@@ -715,12 +714,13 @@ mod tests {
         }
 
         // The companion: the same running name, now configured.
-        let fixed = cor(&program(&[auto]));
-        let two = load_src(&program(&[service(
-            "bosse",
-            "  instances per_config(2)\n",
-            "x",
-        )]));
+        let fixed = cor(&program(std::slice::from_ref(&auto)));
+        let mut two = load_src(&program(&[auto]));
+        let mut asked = two.services[0].clone();
+        asked.name = "bosse.1".to_owned();
+        asked.pool = None;
+        asked.autostart = false;
+        two.services.push(asked);
         let r = reconcile(&fixed, &two, &live);
         assert!(r.adopted.contains(&"bosse.1".to_owned()), "{:?}", r.adopted);
         assert!(r.stale.contains(&"bosse.1".to_owned()), "{:?}", r.stale);

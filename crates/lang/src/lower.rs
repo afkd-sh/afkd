@@ -83,9 +83,6 @@ const AGENT_TYPED: [&str; 2] = ["timeout", "skills"];
 /// An agent's deadline when it names none (§9.1).
 const DEFAULT_TIMEOUT: Duration = Duration::from_hours(1);
 
-/// The count each fixed-count copy carries beside its `AFKD_INSTANCE` index.
-const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
-
 /// Lowers `program`, which `crate::build` built, onto the runtime model.
 ///
 /// # Errors
@@ -229,64 +226,43 @@ pub fn agent_for_call(
 /// Materializes each lowered service into its `instances` copies, after all validation ran
 /// over the single authored block.
 ///
-/// A count of 1, `per_config(1)` or `per_machine(1)`, keeps the bare name; a count of N
-/// pushes N copies named by [`instance_name`], each with `AFKD_INSTANCE` and
-/// `AFKD_INSTANCE_COUNT` on its baseline. `auto_per_machine` and `auto_per_config` push copy
-/// 0 alone, stamped with [`Service::pool`], and no count: a `hash % COUNT` shard cannot be
-/// sound over a pool whose size changes. Every copy of `per_machine(N)` and
-/// `auto_per_machine` carries [`Service::per_machine`], the `.0` of `auto_per_config` does
-/// not: it is placed on one machine as a `per_config(1)` copy is. Every copy keeps the
-/// authored `line`, so all copies go stale on reload together.
+/// Every count is an elastic pool's ceiling, so a service is its copy 0 alone, the app's
+/// pool controller minting the rest. A count of 1, `n(1)` or an `on` whose counts are all 1,
+/// keeps the bare name and no pool. Above 1 the service is named by [`instance_name`] with
+/// `AFKD_INSTANCE` 0 on its baseline, and carries [`Service::pool`]: `n(N)` as
+/// [`PoolSpec::PerConfig`], `on` as [`PoolSpec::PerMachine`] of its largest count, which
+/// placement narrows to the count of the pattern the machine's name matches. No count is
+/// injected: a `hash % COUNT` shard cannot be sound over a pool whose size changes. The
+/// name is fixed here, by the largest count, rather than by the machine the service lands
+/// on. Every copy keeps the authored `line`, so all copies go stale on reload together.
 fn expand_instances(
     services: Vec<Service>,
     instances: &HashMap<String, Instances>,
 ) -> Vec<Service> {
     let mut out = Vec::with_capacity(services.len());
     for mut svc in services {
-        let sizing = instances
-            .get(&svc.name)
-            .copied()
-            .unwrap_or(Instances::PerConfig(1));
-        svc.per_machine = matches!(sizing, Instances::PerMachine(_) | Instances::AutoPerMachine);
-        // `AFKD_INSTANCE_COUNT` is fixed-only, so it is pushed per branch.
-        let instance_var = |index: usize| EnvBinding {
-            name: ENV_INSTANCE.to_owned(),
-            value: index.to_string(),
-            line: svc.line,
+        let sizing = instances.get(&svc.name).cloned().unwrap_or(Instances::N(1));
+        let pool = match sizing {
+            Instances::N(count) => (count > 1).then_some(PoolSpec::PerConfig(count)),
+            Instances::On(patterns) => {
+                let largest = patterns.iter().map(|entry| entry.count).max().unwrap_or(1);
+                svc.on = patterns;
+                (largest > 1).then_some(PoolSpec::PerMachine(largest))
+            }
         };
-        match sizing {
-            // No suffix and no injected vars.
-            Instances::PerConfig(count) | Instances::PerMachine(count) if count <= 1 => {
-                out.push(svc);
-            }
-            Instances::PerConfig(count) | Instances::PerMachine(count) => {
-                for i in 0..count {
-                    let mut copy = svc.clone();
-                    copy.name = instance_name(&svc.name, i);
-                    copy.env.push(instance_var(i));
-                    copy.env.push(EnvBinding {
-                        name: ENV_INSTANCE_COUNT.to_owned(),
-                        value: count.to_string(),
-                        line: svc.line,
-                    });
-                    out.push(copy);
-                }
-            }
-            Instances::AutoPerMachine => {
-                let mut copy0 = svc.clone();
-                copy0.name = instance_name(&svc.name, 0);
-                copy0.env.push(instance_var(0));
-                copy0.pool = Some(PoolSpec::Auto);
-                out.push(copy0);
-            }
-            Instances::AutoPerConfig => {
-                let mut copy0 = svc.clone();
-                copy0.name = instance_name(&svc.name, 0);
-                copy0.env.push(instance_var(0));
-                copy0.pool = Some(PoolSpec::AutoPerConfig);
-                out.push(copy0);
-            }
-        }
+        // No suffix and no injected var.
+        let Some(pool) = pool else {
+            out.push(svc);
+            continue;
+        };
+        svc.env.push(EnvBinding {
+            name: ENV_INSTANCE.to_owned(),
+            value: "0".to_owned(),
+            line: svc.line,
+        });
+        svc.name = instance_name(&svc.name, 0);
+        svc.pool = Some(pool);
+        out.push(svc);
     }
     out
 }
@@ -850,9 +826,9 @@ impl Lowering {
             group: namespace(origin),
             description: String::new(),
             pool: None,
-            per_machine: false,
+            on: Vec::new(),
         };
-        let mut sizing = Instances::PerConfig(1);
+        let mut sizing = Instances::N(1);
         let mut trigger = Vec::new();
         for setting in &service.settings.entries {
             let at = At {
@@ -909,7 +885,7 @@ impl Lowering {
                     lowered.persist_runs = self.word(at, key, value) == Some("always");
                 }
                 "instances" => match value {
-                    ir::SettingValue::Instances(form) => sizing = *form,
+                    ir::SettingValue::Instances(form) => sizing = form.clone(),
                     _ => self.error(at, "instances: expected a form"),
                 },
                 "description" => {

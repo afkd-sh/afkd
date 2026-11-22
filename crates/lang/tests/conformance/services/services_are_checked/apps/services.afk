@@ -6,21 +6,21 @@ import "@test/plain"
 bare :: service(manual) // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run) { … }
 
 none :: service(manual) {
-  instances per_config(0) // error: per_config takes 1 to 10 copies, not 0
+  instances n(0) // error: n takes 1 to 10 copies, not 0
   on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 many :: service(manual) {
-  instances per_config(11) // error: per_config takes 1 to 10 copies, not 11
+  instances n(11) // error: n takes 1 to 10 copies, not 11
   on_run proc(run: afkd.Run) {
     $ make
   }
 }
 
 quoted :: service(manual) {
-  instances "auto_per_machine" // error: auto_per_machine is a bare word here // hint: write auto_per_machine, without quotes
+  instances "n(2)" // error: instances takes n(N) or on({"<pattern>": n(N), ...})
   on_run proc(run: afkd.Run) {
     $ make
   }

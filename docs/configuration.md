@@ -748,7 +748,7 @@ plugin's, may declare one:
 | `autostart`    | `bool`                                   | `true`                   | `false` keeps the service stopped at boot |
 | `keep_runs`    | `always` or `on_fail`                    | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                   | `false`                  | stop the service after its first faulted run |
-| `instances`    | `per_config(N)`, `per_machine(N)`, `auto_per_machine` or `auto_per_config`, N 1 to 10 | `per_config(1)` | copies of the service, for the configuration or each machine ([below](#instances)) |
+| `instances`    | `n(N)` or `on({"<pattern>": n(N), …})`, N 1 to 10 | `n(1)` | a pool of up to N copies, in the configuration or on each machine a pattern matches ([below](#instances)) |
 | `description`  | `str`                                    | none                     | 1 to 200 characters, no control characters |
 
 Every other key belongs to the trigger kind in the header ([Triggers](#triggers)), and an
@@ -857,39 +857,45 @@ service's `Last activity`.
 
 ### `instances`
 
-`instances` says how many copies of the service run, and whether that count is for the
-whole configuration or for each of its machines. It takes one of four forms, each written
-bare or with a dot, as `.per_machine(2)`:
+`instances` says how many copies of the service may run, and where. Every count is the
+ceiling of an **elastic pool**: the service starts with one copy, starts the next whenever no
+copy is idle, and stops an idle copy after **10 minutes** while another is idle, never going
+past its N. It takes one of two forms, each written bare or with a dot, as `.n(2)`:
 
-| Form               | Runs |
-|--------------------|------|
-| `per_config(N)`    | N copies in the configuration, each on one of its live machines |
-| `per_machine(N)`   | N copies on every machine of the configuration |
-| `auto_per_machine` | an elastic pool on every machine, each machine growing its own |
-| `auto_per_config`  | an elastic pool of up to 10 copies in the whole configuration, with one always idle somewhere in it |
+| Form                           | Runs |
+|--------------------------------|------|
+| `n(N)`                         | a pool of up to N copies in the whole configuration |
+| `on({"<pattern>": n(N), …})`   | a pool of up to N copies on each machine a pattern matches, and none on a machine no pattern matches |
 
 N runs from 1 to 10 and is any `int` known at load, a constant included. A service with no
-`instances` is `per_config(1)`. Any other value is an error, a bare count too: `instances 3`
-is pointed at `per_config(3)` and `per_machine(3)`.
+`instances` is `n(1)`. Any other value is an error, a bare count too: `instances 3` is pointed
+at `n(3)`, and an entry of `on` that is not `n(N)` is refused.
 
-With a count of 1 the service keeps its plain name. Above 1, `per_config(N)` and
-`per_machine(N)` alike create `N` independent copies named `develop.0` to `develop.<N-1>` —
-on disk `selfdev.develop.0` and so on — each with `AFKD_INSTANCE` (its index) and
-`AFKD_INSTANCE_COUNT` in its environment, so raising a count from 1 to 2 renames the service
-to `develop.0`.
+A pool's copies are named `develop.0` upwards, on disk `selfdev.develop.0` and so on, each with
+`AFKD_INSTANCE`, its index, in its environment. A service whose N is 1 keeps its plain name, so
+raising a count from 1 to 2 renames the service to `develop.0`; an `on` service is named
+`develop.0` when any of its counts is above 1, whichever machine it lands on. There is no count
+beside `AFKD_INSTANCE`: a pool resizes, so a shard by a count cannot be sound over it.
 
-On a machine of its own, `per_config(N)` and `per_machine(N)` both run their N copies there.
-On a machine joined to a configuration with others ([Several machines in one
-configuration](cli.md#afkd-cloud--join-this-machine-to-an-organization)), each
-`per_config(N)` copy, `develop.1` or a service of one instance, is placed on the live machine
-whose id gives the highest first 8 bytes, read big-endian, of the SHA-256 of the copy's name, a
-NUL byte and the id, and starts there only once no other machine runs it, so each copy runs on
-one machine only and a machine coming or going moves only the copies it wins or held.
-`per_machine(N)` runs all N copies on every machine, and `auto_per_machine` runs a pool on
-every machine. With `auto_per_config`, its `develop.0` is placed as a `per_config(1)` copy is,
-and every other copy starts and stops where the server asks, on whichever machine it asks: a
-machine never grows or shrinks that pool itself. A pacer that every machine runs, each on its
-own load:
+On a machine of its own, `n(N)` runs a pool of up to N copies there, and a service of `on` runs
+nowhere: it places copies by a machine's name in its organization, which a machine of its own
+has none of, and `afkd doctor` reports each such service as not ready. On a machine joined to
+a configuration with others ([Several machines in one
+configuration](cli.md#afkd-cloud--join-this-machine-to-an-organization)), `n(1)` is one copy on
+one live machine, placed on the machine whose id gives the highest first 8 bytes, read
+big-endian, of the SHA-256 of the service's name, a NUL byte and the id, and started there only
+once no other machine runs it, so it runs on one machine only and a machine coming or going
+moves only the services it wins or held. `n(N)` above 1 is one pool over the configuration's
+machines: its `develop.0` is placed so, and every other copy starts and stops where the server
+asks, on whichever machine it asks, at an index below N. A machine never grows or shrinks that
+pool itself.
+
+A service of `on` runs the machine's own pool there, up to the N of the pattern that matches
+the machine's name as the server knows it, and nothing of the service where no pattern
+matches. A pattern is a machine's name in which `*` stands for any run of characters, and case
+counts: `"alpha-7941"`, `"delta-*"`, `"*"`. Where several match, the one with the most
+characters other than `*` wins, and the first written wins a tie. A pacer that every machine
+runs, each on its own load:
 
 ```conf
 import "afkd"
@@ -897,7 +903,7 @@ import "svc:interval"
 
 pacer :: service(interval) {
   every     5m
-  instances per_machine(1)
+  instances on({ "*": n(1) })
 
   on_run proc(run) {
     $ uptime >> pacer.log
@@ -905,16 +911,17 @@ pacer :: service(interval) {
 }
 ```
 
-A build that runs on one machine you name is a `per_machine(1)` service with
-`autostart false`: every machine loads it stopped, and it runs only where it is started, with
-`afkd start develop/build` on that machine or `afkd @orion start develop/build` from another.
+A build that runs on the machines you name is an `on` service with `autostart false`: those
+machines load it stopped, and it runs only where it is started, with `afkd start develop/build`
+on that machine or `afkd @orion start develop/build` from another. A machine no pattern matches
+loads none of it.
 
 ```conf
 import "afkd"
 import "svc:manual"
 
 build :: service(manual) {
-  instances per_machine(1)
+  instances on({ "alpha-*": n(1) })
   autostart false
 
   on_run proc(run) {
@@ -923,28 +930,24 @@ build :: service(manual) {
 }
 ```
 
-`instances auto_per_machine` runs an **elastic pool** of up to 10 copies, named `.N` from the
-start. `develop.0` always exists and is never retired; afkd starts the next copy at the lowest
-free index the moment no copy is idle, and stops and drops a copy that has been idle for **10
-minutes** while another copy is idle or waiting at its lane's door before it checks for
-work, so a retired copy's index is reused and its history spans several lifetimes. Stopping
-the base stops the pool: it starts nothing more, and every copy retires on its own 10-minute
-clock. `auto_per_machine` injects `AFKD_INSTANCE` only — a shard by `AFKD_INSTANCE_COUNT`
-cannot be sound over a pool that resizes.
+A pool's copies are named `.N` from the start. `develop.0` always exists and is never retired;
+afkd starts the next copy at the lowest free index the moment no copy is idle, and stops and
+drops a copy that has been idle for **10 minutes** while another copy is idle or waiting at its
+lane's door before it checks for work, so a retired copy's index is reused and its history
+spans several lifetimes. Stopping the base stops the pool: it starts nothing more, and every
+copy retires on its own 10-minute clock.
 
-`instances auto_per_config` is the same pool for the whole configuration: up to 10 copies in
-all, one always idle somewhere in it. On a machine of its own it grows and shrinks exactly as
-`auto_per_machine` does. On a machine joined to a configuration with others, the machine grows
-nothing: the server asks for each copy `develop.N` where it wants it, and asks again to stop
-it, and the copy's run finishes first. A machine that does not hold `develop.0` runs a copy it
-is asked for all the same, and a machine forgets what it was asked when it restarts or leaves
-the configuration, which the server asks again. Its instance rows tell the copies of the pool
-apart from other instances, by marking each with the pool form `auto_per_config`.
+On a machine joined to a configuration with others, the server asks for each copy `develop.N`
+of an `n(N)` pool where it wants it, and asks again to stop it, and the copy's run finishes
+first. A machine that does not hold `develop.0` runs a copy it is asked for all the same, and a
+machine forgets what it was asked when it restarts or leaves the configuration, which the
+server asks again. Its instance rows tell the copies of the pool apart from other instances,
+by marking each with the pool's N, so the server never asks past it.
 
 A pool only adds **capacity** behind a claim-bearing trigger, where an extra copy claims the
 next item; on a clock, watch or webhook trigger each copy runs its own schedule, which is an
-`afkd lint` finding, as is `auto_per_machine` or `auto_per_config` on a lane of capacity 1
-(the lane serializes the copies). A copy waiting at a lane's door is never counted as capacity,
+`afkd lint` finding, as is a pool on a lane of capacity 1 (the lane serializes the copies). A
+copy waiting at a lane's door is never counted as capacity,
 so on a lane of capacity `N` a pool settles at `N` running copies plus one waiting, and on a
 paused lane it grows nothing at all.
 A copy waiting there before it has claimed anything — every tracker trigger takes its lane
@@ -955,9 +958,9 @@ with a run already due is never retired for age, since stopping it would lose th
 
 The plain name addresses every copy — `afkd.stop("develop", wait=true)` stops them all, and
 `afkd restart develop` restarts them all — while `develop.1` addresses one, and
-`"develop.#{i}"` a computed one in code. The names `develop.0` to `develop.9` are reserved whenever
-`instances` is `auto_per_machine`, `auto_per_config` or a count above 1. `afkd top` shows the
-copies as one row, `develop ×3`, whose keys reach every copy.
+`"develop.#{i}"` a computed one in code. The names `develop.0` to `develop.9` are reserved
+whenever a count is above 1. `afkd top` shows the copies as one row, `develop ×3`, whose keys
+reach every copy.
 
 ### Slots and payloads
 
@@ -993,8 +996,8 @@ its hooks) and what each is passed.
   data takes it from this parameter, and a proc that needs it is passed it.
 - Slots return no value, are never called directly, and no proc is assigned to one.
 
-Commands also find the scratch directory in `$AFKD_SCRATCH_DIR`, and a copy its index in
-`$AFKD_INSTANCE` and `$AFKD_INSTANCE_COUNT`. Those are **environment** variables, expanded by
+Commands also find the scratch directory in `$AFKD_SCRATCH_DIR`, and a copy of a pool its index in
+`$AFKD_INSTANCE`. Those are **environment** variables, expanded by
 the shell or read by the agent, never by afkd: write `run.scratch_dir` in code and
 `$AFKD_SCRATCH_DIR` in a command or a prompt.
 
@@ -1021,7 +1024,7 @@ design :: service(manual) {
 A service's `env` map reaches the commands and agents of every one of its slots, hooks
 included. The environment a child sees is built in layers, later ones winning: the daemon's
 own environment, the service's `env`, every enclosing `env.vars(…)` overlay innermost last,
-then afkd's own `AFKD_SCRATCH_DIR`, `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT`. `env.get(…)` in
+then afkd's own `AFKD_SCRATCH_DIR` and `AFKD_INSTANCE`. `env.get(…)` in
 the language only ever reads the first layer.
 
 <!-- validate: decl -->
@@ -1081,7 +1084,7 @@ agent's `timeout`).
 
 The two waits differ in when the first one happens. A tracker's `every` is the gap
 **between** checks: a poller checks the moment it starts — at boot, after a reload, on a
-hand start, or when an `auto_per_machine` pool starts a copy — and only then falls into its
+hand start, or when a pool starts a copy — and only then falls into its
 cadence. `interval`'s `every` is the gap **before** every run, the first included: an
 `interval` service waits out its period before it runs at all. The one exception is
 [`catch_up`](#catch-up).
@@ -1387,7 +1390,7 @@ A made-up run is an ordinary run, and several overdue services all run at startu
 nothing spreading them out. Only afkd *not running* — or *not awake* — earns a make-up: an
 instant missed while afkd was awake (a lane wait, a run overrunning it) is not made up. A
 service you stopped, one afkd stopped itself (`stop_on_fail`, a faulted `on_start`), one
-booted stopped by `autostart false` and a retired `auto_per_machine` copy each forget their
+booted stopped by `autostart false` and a retired pool copy each forget their
 record; a restart with `r` and a reload keep it, and a faulted run still counts as "it ran".
 The record lives in `~/.local/state/afkd/due.json`, per home.
 
@@ -1791,7 +1794,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 `afkd validate` reports errors only. What loads and runs but may be a mistake is an
 `afkd lint` finding, `file:line:col: warning: <rule>: message`, and the
 [rule list](cli.md#afkd-lint-path--hold-a-config-to-its-lint-rules) names each: a paused lane,
-a short webhook `secret`, `instances auto_per_machine` or `auto_per_config` behind a trigger
+a short webhook `secret`, an `instances` pool above one copy behind a trigger
 that claims nothing or on a lane of capacity 1, a `monthly` day above 28 or a
 `fifth_<weekday>`, an unresolved skill, an unknown
 claude model, `password nil`, a sandboxed service whose `work_dir` is not bound, a sandbox that
