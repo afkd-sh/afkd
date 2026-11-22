@@ -115,19 +115,19 @@ afkd run hello
 hello: run started
 ```
 
-The daemon narrates each `$` line as a `run_cmd:` step, abridged here to the run's two lines:
+The daemon narrates the run as a tree, its own line first and each `$` line indented beneath it, abridged here to the run's two lines:
 
 ```text
-261017 08:10:29.434 [hello] [RUN] run_cmd: echo hello from afkd
-261017 08:10:29.434 [hello] [OK] run_cmd: echo hello from afkd (exit 0, 0ms)
+261017 08:10:29.434 [hello] on_run
+261017 08:10:29.434 [hello]   $ echo hello from afkd
 ```
 
-What the command printed goes to the run's log, `run.log`, in a directory of its own under `~/.local/state/afkd/runs/hello/`:
+What the command printed goes to the run's log, `run.log`, in a directory of its own under `~/.local/state/afkd/runs/hello/`, beside the tree:
 
 ```text
-261017 08:10:29.434 [hello] [RUN] run_cmd: echo hello from afkd
+261017 08:10:29.434 [hello] on_run
+261017 08:10:29.434 [hello]   $ echo hello from afkd
 261017 08:10:29.434 [hello] [echo] hello from afkd
-261017 08:10:29.434 [hello] [OK] run_cmd: echo hello from afkd (exit 0, 0ms)
 ```
 
 `afkd top` opens the live dashboard on the same daemon: it lists `hello`, and `t` runs the selected service. Ctrl-C in the daemon's terminal stops it gracefully, letting a run in flight finish first.
@@ -164,7 +164,7 @@ $ date > #{run.scratch_dir}/when.txt
 `#{…}` puts a value into the line. On a `$` line the value is shell-quoted as one argument, so write it bare. Inside quotes of your own, as in `"hello from run #{run.id}"`, it is part of that word, still only data:
 
 ```text
-261017 08:16:33.906 [hello] [RUN] run_cmd: echo "hello from run 261017-081633-m"
+261017 08:16:33.906 [hello]   $ echo "hello from run 261017-081633-m"
 261017 08:16:33.907 [hello] [echo] hello from run 261017-081633-m
 ```
 
@@ -189,7 +189,7 @@ hello :: service(manual) {
 }
 ```
 
-Run `afkd validate`, restart the daemon, and `afkd run hello` again. The startup narration now shows `on_start proc()` running, and the run's directory holds `when.txt`.
+Run `afkd validate`, restart the daemon, and `afkd run hello` again. The startup log now shows `on_start` running, and the run's directory holds `when.txt`.
 
 ## 2. Triggers
 
@@ -437,9 +437,10 @@ $ ls target/release
 Here `git pull` failed, because `work_dir` was not a repository yet. The run's log holds what the command wrote to stderr:
 
 ```text
-261017 08:14:46.644 [nightly] [RUN] run_cmd: git pull --ff-only
+261017 08:14:46.644 [nightly] on_run
+261017 08:14:46.644 [nightly]   $ git pull --ff-only
 261017 08:14:46.646 [nightly] [git:err] fatal: not a git repository (or any of the parent directories): .git
-261017 08:14:46.646 [nightly] [ERR] run_cmd: git pull --ff-only (exit 128, 1ms)
+261017 08:14:46.646 [nightly]     ✗ git pull --ff-only failed: exit status 128
 ```
 
 `afkd runs` lists a service's runs in flight and the ones it kept, by default its failed ones, and how each ended:
@@ -1524,23 +1525,19 @@ $ ls /home/you/.ssh
 The run's log, from a `manual` service named `peek` whose `work_dir` is `REPO`:
 
 ```text
-261017 10:14:08.806 [peek] [sbox] enter build_jail
-261017 10:14:08.806 [peek] [RUN] sh: ls /home/you/.ssh
+261017 10:14:08.806 [peek] on_run
+261017 10:14:08.806 [peek]   $ ls /home/you/.ssh
 261017 10:14:08.815 [peek] [ls:err] ls: cannot access '/home/you/.ssh': No such file or directory
-261017 10:14:08.816 [peek] [ERR] sh: ls /home/you/.ssh (exit 2, 9ms)
-261017 10:14:08.816 [peek] [RUN] sh: curl -sS https://example.com
+261017 10:14:08.816 [peek]     ✗ ls /home/you/.ssh failed: exit status 2
+261017 10:14:08.816 [peek]   $ curl -sS https://example.com
 261017 10:14:08.829 [peek] [curl:err] curl: (6) Could not resolve host: example.com
-261017 10:14:08.830 [peek] [ERR] sh: curl -sS https://example.com (exit 6, 14ms)
-261017 10:14:08.831 [peek] [RUN] run_cmd: echo ls exit '2'
+261017 10:14:08.830 [peek]     ✗ curl -sS https://example.com failed: exit status 6
+261017 10:14:08.831 [peek]   $ echo ls exit '2'
 261017 10:14:08.833 [peek] [echo] ls exit 2
-261017 10:14:08.834 [peek] [OK] run_cmd: echo ls exit '2' (exit 0, 3ms)
-261017 10:14:08.834 [peek] [RUN] run_cmd: echo curl exit '6'
+261017 10:14:08.834 [peek]   $ echo curl exit '6'
 261017 10:14:08.836 [peek] [echo] curl exit 6
-261017 10:14:08.836 [peek] [OK] run_cmd: echo curl exit '6' (exit 0, 2ms)
-261017 10:14:08.837 [peek] [sbox] leave build_jail
-261017 10:14:08.837 [peek] [RUN] run_cmd: ls /home/you/.ssh
+261017 10:14:08.837 [peek]   $ ls /home/you/.ssh
 261017 10:14:08.838 [peek] [ls] id_ed25519.pub
-261017 10:14:08.840 [peek] [OK] run_cmd: ls /home/you/.ssh (exit 0, 2ms)
 ```
 
 - **Files.** A path outside the binds is not there at all, not merely read-only, so `ls` finds no `.ssh`. Nothing a confined command writes outside the binds reaches the host.
@@ -1548,7 +1545,7 @@ The run's log, from a `manual` service named `peek` whose `work_dir` is `REPO`:
 - **Processes.** Each confined command runs in a process namespace of its own, so nothing it starts outlives it.
 - **The environment.** A confined command gets only the `HOME` and `PATH` `build_jail` passes of the daemon's variables, so a token in the daemon's environment, such as `GH_TOKEN`, never reaches the repository's build scripts.
 
-`[sbox] enter` and `[sbox] leave` mark the block's edges. A command whose result is kept in a local is logged as `sh:` rather than `run_cmd:`, and its failure does not fail the run, which is why the `echo` runs.
+The `with sandbox` block has no line of its own: its commands sit at the depth of the block around it. A command whose result is kept in a local has its failure told under it, with a `✗` line, and the failure does not fail the run, which is why the `echo` runs.
 
 Full rules: [declaring a sandbox](reference.md#81-declaring-a-sandbox), [applying a sandbox](reference.md#82-applying-a-sandbox).
 
@@ -2028,14 +2025,17 @@ $ echo every check passed
 The licence check fails while the build is still compiling. The run's log, from a `manual` service named `ci`:
 
 ```text
-261017 10:14:13.900 [ci] [RUN] run_cmd: cargo build --release
-261017 10:14:13.900 [ci] [RUN] run_cmd: ./scripts/check-licenses.sh
+261017 10:14:13.900 [ci] on_run
+261017 10:14:13.900 [ci]   $ cargo build --release
+261017 10:14:13.900 [ci]   $ ./scripts/check-licenses.sh
 261017 10:14:13.902 [ci] [cargo:err]    Compiling app v0.4.1 (/home/you/src/app)
 261017 10:14:13.902 [ci] [./scripts/check-licenses.sh:err] deny.toml: crate left-pad 1.3.0 has no allowed licence
-261017 10:14:13.904 [ci] [ERR] run_cmd: ./scripts/check-licenses.sh (exit 1, 3ms)
-261017 10:14:13.907 [ci] [SIG] run_cmd: cargo build --release (killed by SIGTERM)
+261017 10:14:13.904 [ci]     ✗ ./scripts/check-licenses.sh failed: exit status 1
+261017 10:14:13.907 [ci]   $ cargo build --release
+261017 10:14:13.907 [ci]     ✗ cargo build --release failed: killed by SIGTERM
 ```
 
+- `parallel` and its branches have no lines of their own: the two commands sit under `on_run`, side by side. When a line follows a step other than the last one written, the step is written again first, as the build's line is before its failure, so a line is never left under the wrong step.
 - The first branch to fail cancels the others. Their running commands get SIGTERM, then SIGKILL 10 seconds later, their agents are stopped, and no further branch starts.
 - The `parallel` statement then fails, and the run with it, so the `echo` never runs.
 - A branch fails only on what fails a run: a `$` line on its own, a `fail(…)`, a failed proc. A branch that keeps a failed result in a local, as section 9.2's `r`, goes on.
@@ -3533,7 +3533,7 @@ afkd do_something.afk feature/x
 Or make it executable, `chmod +x do_something.afk`, and run `./do_something.afk feature/x`: the `#!` line does the same.
 
 - The commands' output goes to the terminal as from a shell, so stdout holds only what the script prints. afkd writes on stderr only what went wrong: a command or a call that failed, and the error a failed run ends with.
-- `afkd -v do_something.afk feature/x` adds afkd's narration on stderr: each step the run takes, and the agent's live output as it works. `--log-format json` before the path writes each of afkd's lines as a JSON record instead.
+- `afkd -v do_something.afk feature/x` adds afkd's narration on stderr: each step the run takes as a line, indented under the proc it ran in, an agent's words beneath its line, and its end line, `reviewer  done in 4m12s, 31 turns, 1.2M tokens, $3.40`. Without `-v` only a failed step is written, with the lines above it. `--log-format json` before the path writes each of afkd's lines as a JSON record instead.
 - The current directory is where you ran it, so `git.worktree` checks the branch out of that repository.
 - Ctrl-C stops it: the running command is stopped, the worktree is removed, and it exits with 130.
 

@@ -568,10 +568,14 @@ develop :: service(interval) {
     );
     assert!(!trace.contains(r#""ev":"opened""#), "{trace}");
     let run_log = std::fs::read_to_string(run_dir.join("run.log")).expect("the run's run.log");
+    // The tree of the run: its root line, and the panic one level under it.
     assert!(
         run_log
             .lines()
-            .any(|line| line.contains(&format!("[fail] {reason}"))),
+            .any(|line| line.ends_with(&format!("[{SVC}] on_run")))
+            && run_log
+                .lines()
+                .any(|line| line.ends_with(&format!("[{SVC}]   ✗ on_run failed: {reason}"))),
         "run.log names the panic: {run_log}"
     );
     assert!(

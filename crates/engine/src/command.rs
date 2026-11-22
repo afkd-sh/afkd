@@ -85,7 +85,7 @@ impl CommandStatus {
 /// The full result of an awaited `$` line: its status, the adapter-measured wall span,
 /// and its output line count. A detached launch has none of these, so it goes through
 /// [`CommandRunner::run_shell`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutcome {
     /// The command's terminal status (exit code / signalled).
     pub status: CommandStatus,
@@ -93,6 +93,10 @@ pub struct CommandOutcome {
     pub elapsed: Duration,
     /// The stdout + stderr line count the drain threads already saw.
     pub out: OutSize,
+    /// Why it failed, when only the adapter knows: the signal that ended it, the memory limit
+    /// that killed it, or what kept it from starting. `None` leaves the status to say, as
+    /// `exit status 2` does.
+    pub error: Option<String>,
 }
 
 impl CommandOutcome {
@@ -104,6 +108,7 @@ impl CommandOutcome {
             status: CommandStatus::ok(),
             elapsed: Duration::ZERO,
             out: OutSize::Lines(0),
+            error: None,
         }
     }
 }
@@ -269,6 +274,10 @@ pub struct ShellOutcome {
     pub stdout: String,
     /// The child's standard error, decoded lossily; empty unless captured.
     pub stderr: String,
+    /// Why it ended as it did, when only the adapter knows and `end` alone would not say:
+    /// the memory limit that killed it, which `end` reads as a plain `SIGKILL`. `None` leaves
+    /// `end` to say, as `killed by SIGTERM` does.
+    pub error: Option<String>,
 }
 
 impl ShellOutcome {
@@ -281,6 +290,7 @@ impl ShellOutcome {
             out: OutSize::Lines(0),
             stdout: String::new(),
             stderr: String::new(),
+            error: None,
         }
     }
 }

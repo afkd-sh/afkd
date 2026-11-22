@@ -10,10 +10,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
-use std::time::Instant;
 
 use afkd_engine::context::RunToken;
-use afkd_engine::log::CapturedOutput;
 use afkd_engine::worktree::{BackingStore, Worktree, WorktreeError, Worktrees};
 
 use afkd_engine::sandbox::SandboxStack;
@@ -45,9 +43,6 @@ pub struct GitWorktrees {
     /// The repository a worktree is cut in when the run names none.
     repo: PathBuf,
     process_groups: Arc<ChildProcessGroups>,
-    /// The per-service narration channel the real git commands narrate through; `None`
-    /// narrates nothing.
-    narration: Option<CapturedOutput>,
     /// The owning service's name, a path segment in the branch `afkd/run/<ns>/<token>` and
     /// the dir `.afkd/worktrees/<ns>/<token>`: two services on one `work_dir` running in the
     /// same second mint the same run token and would otherwise reset or remove each other's
@@ -61,16 +56,8 @@ impl GitWorktrees {
         Self {
             repo: repo.into(),
             process_groups,
-            narration: None,
             namespace: None,
         }
-    }
-
-    /// Routes the real git commands' narration through `narration`.
-    #[must_use]
-    pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
-        self.narration = narration;
-        self
     }
 
     /// Qualifies this adapter's branch and dir with the owning service's name, in place; see
@@ -78,14 +65,6 @@ impl GitWorktrees {
     /// fold is idempotent and lowercases, so a case-only rename keeps its prefix.
     pub(crate) fn set_namespace(&mut self, namespace: Option<String>) {
         self.namespace = namespace.map(|ns| afkd_lang::name_segment(&ns));
-    }
-
-    /// Emits one tagged narration line for a real git command; a no-op without a channel, or
-    /// when the channel's level hides the tag.
-    fn narrate(&self, tag_label: &str, text: &str) {
-        if let Some(narration) = &self.narration {
-            narration.narrate(tag_label, text);
-        }
     }
 
     /// The per-run branch: `afkd/run/<service>/<token>`, or `afkd/run/<token>` without a
@@ -132,8 +111,7 @@ impl GitWorktrees {
     }
 
     /// Runs a `git` subcommand in `repo`, tracked, returning whether it succeeded, its exit
-    /// code and its stderr. Silent: the narrated callers wrap it, and the leftover-clear and
-    /// rev-parse queries are not workflow commands worth logging.
+    /// code and its stderr. Silent: the worktree's own node in the run's trace tells the step.
     fn git(&self, token: &str, repo: &Path, args: &[&str]) -> (bool, Option<i32>, String) {
         match self.git_output(token, repo, args) {
             Ok(out) => (
@@ -156,26 +134,6 @@ impl GitWorktrees {
         // confined.
         self.process_groups
             .output_tracked(token, &spec, &SandboxStack::default())
-    }
-
-    /// Runs a real worktree git command in `repo` with narration, `[RUN] git <args>` then the
-    /// result, without the `-C <repo>` noise. Returns `(ok, stderr)`.
-    fn git_narrated(&self, token: &str, repo: &Path, args: &[&str]) -> (bool, String) {
-        let rendered = format!("git {}", args.join(" "));
-        self.narrate("RUN", &rendered);
-        let started = Instant::now();
-        let (ok, code, stderr) = self.git(token, repo, args);
-        let dur = started.elapsed();
-        let tag = if ok { "OK" } else { "ERR" };
-        self.narrate(
-            tag,
-            &format!(
-                "{rendered} (exit {}, {})",
-                code.unwrap_or(127),
-                afkd_engine::narrate::format_duration(dur)
-            ),
-        );
-        (ok, stderr)
     }
 
     /// A `git` subcommand's trimmed stdout lines, run inside `cwd`, or `None` on failure; the
@@ -284,13 +242,13 @@ impl Worktrees for GitWorktrees {
         let dir_arg = path_str(&dir);
         let key = token.as_str();
 
-        // Clear a leftover copy from a crashed run, one no enclosing block holds; not
-        // narrated, since it exits non-zero on every clean run and would look alarming.
+        // Clear a leftover copy from a crashed run, one no enclosing block holds; it exits
+        // non-zero on every clean run, so its result is not read.
         let _ = self.git(key, repo, &["worktree", "remove", "--force", &dir_arg]);
 
         // `worktree add` makes the copy's leading dirs itself, and only once it has found the
         // repository, so a `repo` that is no checkout is left as it was.
-        let (ok, stderr) = self.git_narrated(
+        let (ok, _, stderr) = self.git(
             key,
             repo,
             &["worktree", "add", "--force", "-B", &branch, &dir_arg, from],
@@ -311,8 +269,8 @@ impl Worktrees for GitWorktrees {
         // short cleanups need no forced-shutdown chase.
         let repo = worktree.repo();
         let dir = path_str(worktree.path());
-        let _ = self.git_narrated("", repo, &["worktree", "remove", "--force", &dir]);
-        let _ = self.git_narrated("", repo, &["branch", "-D", worktree.branch()]);
+        let _ = self.git("", repo, &["worktree", "remove", "--force", &dir]);
+        let _ = self.git("", repo, &["branch", "-D", worktree.branch()]);
     }
 }
 
@@ -325,7 +283,6 @@ fn path_str(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_engine::testutil::RecordingSink;
     use std::process::Command;
     use std::slice;
     use tempfile::TempDir;
@@ -1008,51 +965,32 @@ bosse :: service(interval) {
     }
 
     #[test]
-    fn narrates_real_git_commands_and_suppresses_the_pre_add_clear() {
-        // The real worktree git commands (add on create, remove + branch -D on
-        // teardown) narrate `[RUN]`/result lines through the per-service channel,
-        // while the best-effort pre-`add` leftover-clear `worktree remove` is NOT
-        // logged — so exactly one narrated `worktree remove` appears (the teardown's).
+    fn the_copy_is_added_and_removed_and_no_narration_is_written() {
+        // The real worktree git commands (add on create, remove + branch -D on teardown) run
+        // silently: the adapter holds no channel to write to, and the step is the trace's to
+        // tell. The copy is still cut, on its branch, and gone with its branch after.
         let repo = init_repo();
-        let captured = RecordingSink::shared();
-        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new()).with_narration(Some(
-            CapturedOutput {
-                sink: Arc::clone(&captured) as _,
-                prefix: Arc::from(&b"[svc] "[..]),
-                node: None,
-                level: afkd_engine::narrate::NarrationLevel::Every,
-            },
-        ));
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
         let token = RunToken::new("narr");
+        let branches = || {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(["branch", "--list", "afkd/run/narr"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
 
         let wt = wts
             .create("main", None, &token, &[])
             .expect("create worktree");
-        wts.teardown(wt);
+        let path = wt.path().to_path_buf();
+        assert!(path.join("seed.txt").exists(), "the copy is cut: {path:?}");
+        assert!(branches().ends_with("afkd/run/narr"), "{}", branches());
 
-        let lines = captured.trimmed();
-        let joined = lines.join("\n");
-        assert!(
-            joined.contains("[RUN] git worktree add"),
-            "worktree add narrated: {lines:?}"
-        );
-        assert!(
-            joined.contains("git worktree remove"),
-            "worktree remove narrated: {lines:?}"
-        );
-        assert!(
-            joined.contains("git branch -D afkd/run/narr"),
-            "branch delete narrated as a real git command: {lines:?}"
-        );
-        // The pre-`add` leftover-clear remove is silent: only the teardown's remove
-        // start line appears.
-        let remove_starts = lines
-            .iter()
-            .filter(|l| l.contains("[RUN] git worktree remove"))
-            .count();
-        assert_eq!(
-            remove_starts, 1,
-            "the pre-add clear must not be logged: {lines:?}"
-        );
+        wts.teardown(wt);
+        assert!(!path.exists(), "the copy is removed: {path:?}");
+        assert_eq!(branches(), "", "its branch is deleted");
     }
 }

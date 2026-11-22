@@ -16,9 +16,9 @@ use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
 use afkd_engine::eval::Interpreter;
 use afkd_engine::filesystem::FileSystem;
-use afkd_engine::log::{JsonlTraceSink, RunFileLog, RunFileTee};
+use afkd_engine::log::{JsonlTraceSink, MaskedSink, RunFileLog, RunFileTee};
 use afkd_engine::logclock::LogClock;
-use afkd_engine::narrate::NarrationLevel;
+use afkd_engine::narrate::Narration;
 use afkd_engine::queue::{Lane, QueueRegistry};
 use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
@@ -125,10 +125,9 @@ pub struct ServiceRunner {
     /// reaches the service's scrollback; `None` headless. Held here because the
     /// `PerRunSubdir` arm rebuilds the context and would drop a base-stamped value.
     worker_capture: Option<afkd_engine::log::CapturedOutput>,
-    /// The narration channel stamped onto every run's context, in both modes, and handed to
-    /// the worktree adapter so its git commands narrate through the same channel. Held here
-    /// for the same reason as `worker_capture`.
-    narration: Option<afkd_engine::log::CapturedOutput>,
+    /// The channel every run's trace is narrated on, in both modes: each step prints as the
+    /// tree's lines as it happens. `None` narrates nothing.
+    narration: Option<Narration>,
     /// The civil-time clock keyless run ids are minted against, shared with the log stamps
     /// so a run's dir name and its stamps read one instant.
     naming_clock: Arc<dyn LogClock>,
@@ -330,16 +329,9 @@ impl ServiceRunner {
         self
     }
 
-    /// Sets the narration channel, stamped onto every run's context and handed to the
-    /// worktree adapter, and its level to the command runner, so the three narrators show the
-    /// same lines.
+    /// Sets the channel each run's trace is narrated on, as the tree of its steps.
     #[must_use]
-    pub fn with_narration(mut self, narration: Option<afkd_engine::log::CapturedOutput>) -> Self {
-        let level = narration
-            .as_ref()
-            .map_or_else(NarrationLevel::default, |channel| channel.level);
-        self.commands = self.commands.with_narration_level(level);
-        self.worktrees = self.worktrees.with_narration(narration.clone());
+    pub fn with_narration(mut self, narration: Option<Narration>) -> Self {
         self.narration = narration;
         self
     }
@@ -450,7 +442,6 @@ impl ServiceRunner {
         );
         // Stamped after the match so it survives the `PerRunSubdir` rebuild.
         ctx.captured_output.clone_from(&self.worker_capture);
-        ctx.narration.clone_from(&self.narration);
         // Late-bind the `@{run:KEY}` references the const pass left in the `env` baseline,
         // against a map built from `ctx.scratch_dir` alone, so a user's binding cannot
         // repoint them.
@@ -493,14 +484,29 @@ impl ServiceRunner {
     /// the trace sink, so `afkd runs` can tell a run between two top-level steps from one that
     /// has ended; `began` also names the run's root line, [`Body::root`]. Written here because
     /// this is inside the armed window for both scratch
-    /// policies; the outcome maps as the `ReportingRunner`'s does, so the two agree. A panic
-    /// inside the interpretation is the run's fault, `panicked: <message>`, recorded like any
-    /// other, so the run closes its trace, writes its `[fail]` line and is kept.
-    fn interpret(&self, body: &Body, ctx: &RunContext, on_lane: bool) -> RunFacts {
+    /// policies; the outcome maps as the `ReportingRunner`'s does, so the two agree. The run's
+    /// trace is narrated on the service's channel, the tree of its steps as they happen,
+    /// under that same root line, masked. A panic inside the interpretation is the run's
+    /// fault, `panicked: <message>`, recorded like any other on the same narrated trace, so the
+    /// run closes its trace, says why and is kept.
+    fn interpret(&self, body: &Body, base: &RunContext, on_lane: bool) -> RunFacts {
         let sink = self.trace_sink.as_deref();
+        let root = base
+            .mask
+            .mask(&body.root(base.claim.as_deref()))
+            .into_owned();
         if let Some(sink) = sink {
-            sink.run_began(&ctx.mask.mask(&body.root(ctx.claim.as_deref())));
+            sink.run_began(&root);
         }
+        let mut narrated = base.clone();
+        if let Some(narration) = &self.narration {
+            let narration = Narration {
+                sink: MaskedSink::over(&narration.sink, &base.mask),
+                ..narration.clone()
+            };
+            narrated.trace = base.trace.narrated(narration, root);
+        }
+        let ctx = &narrated;
         let started = self.clock.now();
         let declared = self.queues.declared();
         let facts = afkd_engine::recover::recovered(|| {
@@ -695,6 +701,21 @@ mod tests {
     use std::num::NonZeroU32;
     use std::time::Duration;
     use tempfile::TempDir;
+
+    /// A narration channel over `sink` writing `prefix` before each line and showing `level`,
+    /// cut at 120 columns.
+    fn narration(
+        sink: &Arc<dyn afkd_engine::log::LogSink>,
+        prefix: &str,
+        level: afkd_engine::narrate::Level,
+    ) -> Narration {
+        Narration {
+            sink: Arc::clone(sink),
+            prefix: Arc::from(prefix.as_bytes()),
+            level,
+            width: 120,
+        }
+    }
 
     fn base_in(dir: &TempDir) -> RunContext {
         RunContext::new(
@@ -1012,12 +1033,11 @@ mod tests {
         let trace_sink = Arc::new(JsonlTraceSink::new());
         let runner = ephemeral_runner(&dir, Body::default())
             .with_sink(Arc::clone(&sink))
-            .with_narration(Some(afkd_engine::log::CapturedOutput {
-                sink: Arc::clone(&sink),
-                prefix: Arc::from(&b"[probe] "[..]),
-                node: None,
-                level: NarrationLevel::Every,
-            }))
+            .with_narration(Some(narration(
+                &sink,
+                "[probe] ",
+                afkd_engine::narrate::Level::Every,
+            )))
             .with_run_log(Some(Arc::clone(&tee)))
             .with_trace_sink(Some(Arc::clone(&trace_sink)));
         let handle = afkd_engine::trace::TraceHandle::new(
@@ -1026,7 +1046,7 @@ mod tests {
             fixed_clock(),
         );
         let base = base_in(&dir).with_trace(handle);
-        // An `init` that narrates, then fails to start.
+        // An `init` that prints, then fails to start.
         let body = code_body(vec![
             shell_stmt(r"printf 'starting supervise.sh\n'"),
             shell_stmt("false"),
@@ -1081,12 +1101,11 @@ mod tests {
         ]);
         let runner = ephemeral_runner(&dir, body)
             .with_sink(Arc::clone(&sink))
-            .with_narration(Some(afkd_engine::log::CapturedOutput {
-                sink: Arc::clone(&sink),
-                prefix: Arc::from(&b"[probe] "[..]),
-                node: None,
-                level: NarrationLevel::Every,
-            }))
+            .with_narration(Some(narration(
+                &sink,
+                "[probe] ",
+                afkd_engine::narrate::Level::Every,
+            )))
             .with_run_log(Some(Arc::clone(&tee)))
             .with_trace_sink(Some(Arc::clone(&trace_sink)));
         let handle = afkd_engine::trace::TraceHandle::new(
@@ -1529,14 +1548,13 @@ mod tests {
 
     #[test]
     fn narration_reaches_the_sink_on_every_trigger() {
-        // A `run_cmd`'s start + exit narration rides the command runner's
-        // per-service sink — the field that streams child output — and the
-        // interpreter's tagged step narration the channel `with_narration` stamps, so
-        // both cover EVERY trigger, not just the caller-prepared one: the `PerRunSubdir`
-        // arm IS the interval/daily/hourly/fswatch path that rebuilds a fresh context,
-        // the one a `ctx.log` route would drop on. Headless wires the same `Arc` sink to
-        // the console, so the same lines flow there.
+        // The tree of a run's steps rides the channel `with_narration` sets, whichever
+        // trigger runs it, not just the caller-prepared one: the `PerRunSubdir` arm IS the
+        // interval/daily/hourly/fswatch path that rebuilds a fresh context, the one a
+        // `ctx.log` route would drop on. Headless wires the same `Arc` sink to the console,
+        // so the same lines flow there, and the command runner adds none of its own.
         use afkd_engine::log::LogSink;
+        use afkd_engine::narrate::Level;
         use afkd_engine::testutil::RecordingSink;
 
         let remove = remove_absent_file();
@@ -1561,35 +1579,27 @@ mod tests {
                 LinePrefix::plain("svc"),
             )
             .with_sink(Arc::clone(&sink))
-            .with_narration(Some(afkd_engine::log::CapturedOutput {
-                sink,
-                prefix: Arc::from(&b"[svc] "[..]),
-                node: None,
-                level: NarrationLevel::Every,
-            }));
+            .with_narration(Some(narration(&sink, "[svc] ", Level::Every)));
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-            let lines = captured.texts();
-            for text in [
-                "run_cmd: true",
-                "exit 0",
-                "[RUN] delete_file absent — 不在.lock",
-                "[OK] delete_file absent — 不在.lock (absent)",
-            ] {
-                assert!(
-                    lines.iter().any(|l| l.contains(text)),
-                    "{label}: {text}: {lines:?}"
-                );
-            }
+            assert_eq!(
+                captured.trimmed(),
+                [
+                    "[svc] main",
+                    "[svc]   $ true",
+                    "[svc]   fs.remove_file(\"absent — 不在.lock\", force=true)",
+                ],
+                "{label}"
+            );
         }
     }
 
     #[test]
-    fn a_failures_channel_quiets_the_interpreter_and_the_command_runner_alike() {
-        // A script without `-v`: the channel's level reaches the command runner too, so a
-        // command and a file call that went well narrate nothing, the command that fails
-        // narrates its `[ERR]` line, and the run's closing `[fail]` is left to the script's
-        // own last line.
+    fn a_failures_channel_prints_only_the_failed_step_and_the_lines_above_it() {
+        // A script without `-v`: a command and a file call that went well print nothing,
+        // the command that fails prints itself under the run's line with why, and the run's
+        // own reason is left to the script's last line.
         use afkd_engine::log::LogSink;
+        use afkd_engine::narrate::Level;
         use afkd_engine::testutil::RecordingSink;
 
         let remove = remove_absent_file();
@@ -1618,23 +1628,19 @@ mod tests {
                 LinePrefix::plain("svc"),
             )
             .with_sink(Arc::clone(&sink))
-            .with_narration(Some(afkd_engine::log::CapturedOutput {
-                sink,
-                prefix: Arc::from(&b"[svc] "[..]),
-                node: None,
-                level: NarrationLevel::Failures,
-            }));
+            .with_narration(Some(narration(&sink, "[svc] ", Level::Failures)));
             assert!(
                 matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
                 "{label}"
             );
-            let lines = captured.texts();
-            let [line] = &lines[..] else {
-                panic!("{label}: one line, the failed command's: {lines:?}");
-            };
-            assert!(
-                line.starts_with("[svc] [ERR] run_cmd: exit 4 (exit 4, "),
-                "{label}: {line:?}"
+            assert_eq!(
+                captured.trimmed(),
+                [
+                    "[svc] main",
+                    "[svc]   $ exit 4",
+                    "[svc]     ✗ exit 4 failed: exit status 4",
+                ],
+                "{label}"
             );
         }
     }
@@ -1735,12 +1741,11 @@ mod tests {
         .with_naming_clock(fixed_clock())
         .with_sink(Arc::clone(&sink))
         .with_output_sink(Arc::clone(&sink))
-        .with_narration(Some(afkd_engine::log::CapturedOutput {
-            sink: Arc::clone(&sink),
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-            level: NarrationLevel::Every,
-        }))
+        .with_narration(Some(narration(
+            &sink,
+            "[svc] ",
+            afkd_engine::narrate::Level::Every,
+        )))
         .with_worktree_namespace(name);
         // A refused ref would be `Signal::Fault`: the create error becomes a fault.
         assert_eq!(
@@ -1754,8 +1759,8 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains(&format!("git worktree add --force -B {branch}"))),
-            "{name}: the add narrates the service's branch: {lines:?}"
+                .any(|l| l == "[svc]   git.worktree(\"main\")\n"),
+            "{name}: the scope is a step of the run's tree: {lines:?}"
         );
         // The body ran, inside the copy, on that very branch.
         assert!(
@@ -1883,12 +1888,11 @@ mod tests {
         let runner = v2_runner(&work, &v2_site(body))
             .with_naming_clock(fixed_clock())
             .with_sink(Arc::clone(&sink))
-            .with_narration(Some(afkd_engine::log::CapturedOutput {
-                sink: Arc::clone(&sink),
-                prefix: Arc::from(&b"[site] "[..]),
-                node: None,
-                level: NarrationLevel::Every,
-            }))
+            .with_narration(Some(narration(
+                &sink,
+                "[site] ",
+                afkd_engine::narrate::Level::Every,
+            )))
             .with_run_log(Some(Arc::clone(&tee)))
             .with_trace_sink(Some(Arc::clone(&trace_sink)));
         let handle = afkd_engine::trace::TraceHandle::new(
@@ -1968,7 +1972,11 @@ mod tests {
                 "$ echo ok 日本",
                 None,
                 Some(("ok", "\"kind\":\"cmd\"", None)),
-                &["run_cmd: echo ok 日本", "260626 17:42:09"],
+                &[
+                    "[site] on_run",
+                    "[site]   $ echo ok 日本",
+                    "260626 17:42:09",
+                ],
             ),
         ];
         for (body, fault, traced, logged) in cases {
@@ -1984,7 +1992,8 @@ mod tests {
                     assert_eq!((failed.len(), lifecycle.len()), (1, 0), "{trace}");
                     let message = suffix.rsplit(": ").next().unwrap();
                     assert!(failed[0].contains(message), "{trace}");
-                    let line = format!("[site] [fail] {reason}");
+                    // The run's own line, the run's reason one level under it.
+                    let line = format!("[site]   ✗ on_run failed: {reason}");
                     assert!(
                         log.lines().any(|l| l.trim_end().ends_with(&line)),
                         "`run.log` names the reason: {log}"
@@ -2182,12 +2191,11 @@ mod tests {
         )
         .with_naming_clock(fixed_clock())
         .with_sink(Arc::clone(&sink))
-        .with_narration(Some(afkd_engine::log::CapturedOutput {
-            sink: Arc::clone(&sink),
-            prefix: Arc::from(&b"[site] "[..]),
-            node: None,
-            level: NarrationLevel::Every,
-        }))
+        .with_narration(Some(narration(
+            &sink,
+            "[site] ",
+            afkd_engine::narrate::Level::Every,
+        )))
         .with_run_log(Some(Arc::clone(&tee)))
         .with_trace_sink(Some(Arc::clone(&trace_sink)))
         .with_plugin_calls(Arc::new(PanickingCalls));
@@ -2241,17 +2249,26 @@ mod tests {
             format!("{{\"ev\":\"failed\",\"id\":null,\"error\":\"{reason}\"}}"),
             "{trace}"
         );
-        let fail_line = format!("[site] [fail] {reason}");
+        // The tree the run narrated, ending in the panic under the run's own line, on the
+        // console and in `run.log` alike, the log's lines after their stamp.
+        let told = [
+            "[site] main",
+            "[site]   $ echo before 日本",
+            &format!("[site]   ✗ main failed: {reason}"),
+        ];
         let log = std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap();
-        assert!(
-            log.lines().any(|l| l.ends_with(&fail_line)),
-            "run.log names the panic: {log}"
-        );
-        assert!(
-            console.trimmed().iter().any(|l| l.ends_with(&fail_line)),
-            "{:?}",
-            console.trimmed()
-        );
+        let in_log: Vec<&str> = log
+            .lines()
+            .filter_map(|l| l.find("[site] ").map(|at| &l[at..]))
+            .filter(|l| told.contains(l))
+            .collect();
+        assert_eq!(in_log, told, "run.log tells the run: {log}");
+        let on_console: Vec<String> = console
+            .trimmed()
+            .into_iter()
+            .filter(|l| told.contains(&l.as_str()))
+            .collect();
+        assert_eq!(on_console, told, "{:?}", console.trimmed());
         assert!(
             !afkd_engine::recover::recovering(),
             "the recovery scope ends with the run"
@@ -2282,16 +2299,16 @@ mod tests {
 
         let config = v2_config(&resetting_site(2));
         let queues = QueueRegistry::new();
-        let wired = |work: &TempDir, narration: &Arc<RecordingSink>, trace: &Arc<_>| {
+        let wired = |work: &TempDir, narrated: &Arc<RecordingSink>, trace: &Arc<_>| {
+            let sink = Arc::clone(narrated) as Arc<dyn afkd_engine::log::LogSink>;
             site_runner(work, &config)
                 .with_queues(Arc::clone(&queues))
                 .with_naming_clock(fixed_clock())
-                .with_narration(Some(afkd_engine::log::CapturedOutput {
-                    sink: Arc::clone(narration) as Arc<dyn afkd_engine::log::LogSink>,
-                    prefix: Arc::from(&b"[site] "[..]),
-                    node: None,
-                    level: NarrationLevel::Every,
-                }))
+                .with_narration(Some(narration(
+                    &sink,
+                    "[site] ",
+                    afkd_engine::narrate::Level::Every,
+                )))
                 .with_trace_sink(Some(Arc::clone(trace)))
         };
         let based = |work: &TempDir, trace: &Arc<JsonlTraceSink>, rec: &Arc<RecordingReporter>| {
@@ -2306,11 +2323,11 @@ mod tests {
                 .with_report(rec.handle("site"))
                 .with_control(ControlHandle::new(sender, Roster::default()))
         };
-        let lane_lines = |narration: &RecordingSink| -> Vec<String> {
-            narration
+        let lane_lines = |narrated: &RecordingSink| -> Vec<String> {
+            narrated
                 .trimmed()
                 .into_iter()
-                .filter(|l| l.contains("afkd_queue"))
+                .filter(|l| l.contains("afkd."))
                 .collect()
         };
         let requests = |rec: &RecordingReporter| -> Vec<String> {
@@ -2319,25 +2336,27 @@ mod tests {
                 .filter(|e| e.starts_with("queue_capacity_requested:"))
                 .collect()
         };
-        let widened_then_reset = |declared: usize| {
+        // The tree names each call; what it set the lane to is the node's detail, and the
+        // reporter's request.
+        let widened_then_reset = || {
             vec![
-                "[site] [OK] afkd_queue heavy (capacity 5)".to_owned(),
-                format!("[site] [OK] afkd_queue heavy (capacity {declared})"),
+                "[site]   afkd.set_capacity(\"heavy\", 5)".to_owned(),
+                "[site]   afkd.reset_capacity(\"heavy\")".to_owned(),
             ]
         };
 
         // The run entry. The boot apply lands after the build, as `build_first` orders it.
         let work = TempDir::new().unwrap();
-        let narration = RecordingSink::shared();
+        let narrated = RecordingSink::shared();
         let trace = Arc::new(JsonlTraceSink::new());
         let rec = RecordingReporter::shared();
-        let runner = wired(&work, &narration, &trace);
+        let runner = wired(&work, &narrated, &trace);
         queues.apply_capacity(&config.queues);
         assert_eq!(
             runner.run_once(&based(&work, &trace, &rec)),
             Signal::Proceed
         );
-        assert_eq!(lane_lines(&narration), widened_then_reset(2));
+        assert_eq!(lane_lines(&narrated), widened_then_reset());
         assert_eq!(
             requests(&rec),
             [
@@ -2370,14 +2389,14 @@ mod tests {
         let site = config.services.iter().find(|s| s.name == "site").unwrap();
         let body = Body::new(site.on_trigger.clone());
         let work = TempDir::new().unwrap();
-        let narration = RecordingSink::shared();
+        let narrated = RecordingSink::shared();
         let rec = RecordingReporter::shared();
-        let runner = wired(&work, &narration, &trace);
+        let runner = wired(&work, &narrated, &trace);
         assert_eq!(
             runner.run_body(&based(&work, &trace, &rec), &body),
             Signal::Proceed
         );
-        assert_eq!(lane_lines(&narration), widened_then_reset(2));
+        assert_eq!(lane_lines(&narrated), widened_then_reset());
         assert_eq!(
             requests(&rec).last().map(String::as_str),
             Some("queue_capacity_requested:site:heavy:2")
@@ -2386,14 +2405,17 @@ mod tests {
         // A reload that only edits the capacity keeps this runner; its next run restores the
         // reload's capacity, not the one it was built under.
         queues.apply_capacity(&v2_config(&resetting_site(3)).queues);
-        let narration_before = lane_lines(&narration).len();
+        let requested_before = requests(&rec).len();
         assert_eq!(
             runner.run_once(&based(&work, &trace, &rec)),
             Signal::Proceed
         );
         assert_eq!(
-            lane_lines(&narration)[narration_before..],
-            widened_then_reset(3)
+            requests(&rec)[requested_before..],
+            [
+                "queue_capacity_requested:site:heavy:5",
+                "queue_capacity_requested:site:heavy:3",
+            ]
         );
     }
 

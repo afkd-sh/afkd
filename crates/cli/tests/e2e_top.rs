@@ -2149,9 +2149,9 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
     );
 
     // Neither *tree node* is doubled across the backfill→live seam: each renders exactly once
-    // in the tree pane. Count the tree-node form (the `⚙︎` kind glyph prefix), which a
-    // `run_cmd: …` completion line lacks — so a leaf's own auto-expanded body can't be
-    // mistaken for a duplicate node.
+    // in the tree pane. Count the tree-node form (the `⚙︎` kind glyph prefix), which a log
+    // line of the narrated tree (`  $ echo PRE…`) lacks — so a leaf's own auto-expanded body
+    // can't be mistaken for a duplicate node.
     let screen = cold.screen();
     assert_eq!(
         screen.matches("⚙︎ echo PRE").count(),
@@ -2178,6 +2178,12 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
         screen.matches("PREMARK").count(),
         1,
         "the backfilled log line must appear once, not doubled across the seam; screen:\n{screen}",
+    );
+    // The log pane keeps the tree's indentation: the command's line is a step of the run, two
+    // spaces under its root, after the stamp and its one space.
+    assert!(
+        screen.contains("   $ echo PRE"),
+        "the narrated step keeps its indentation in the log pane; screen:\n{screen}",
     );
 
     detach_and_drain(cold, daemon);

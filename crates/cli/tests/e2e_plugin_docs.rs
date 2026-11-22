@@ -599,7 +599,7 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
     );
     let narration = String::from_utf8_lossy(&observed.stderr);
     assert!(
-        narration.contains("[OK] run_agent: reviewer"),
+        narration.contains("  reviewer  done in "),
         "the documented worker finished the step: {narration}"
     );
     // Its stderr reached the **service log** under the agent's tag, exactly as the page
@@ -717,7 +717,7 @@ fn the_documented_companion_client_attaches_and_runs() {
         "the daemon never recorded the client's command:\n{log}"
     );
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("[OK] run_cmd: cp -r $AFKD_SCRATCH_DIR/task"),
+        String::from_utf8_lossy(&out.stderr).contains("  $ cp -r $AFKD_SCRATCH_DIR/task"),
         "the run the client asked for ran the service's `on_run`"
     );
 }
@@ -1091,7 +1091,9 @@ fn the_documented_returning_action_edits_the_message_it_sent() {
     // The edit came after the build, and the run that made both calls finished clean.
     assert!(repo.join("built.marker").is_file(), "{narration}");
     assert!(
-        !narration.contains("telegram.edit:") && !narration.contains("telegram.send:"),
+        !narration.contains("✗ telegram.edit failed:")
+            && !narration.contains("✗ telegram.send failed:")
+            && !narration.contains("✗ on_run failed:"),
         "the run failed on a documented call: {narration}"
     );
     // The floor: the page shows a returning action and one taking back what it returned.
@@ -1176,7 +1178,9 @@ fn the_documented_listing_action_hands_each_issue_to_another_action() {
         "listing-transcript",
     );
     assert!(
-        !narration.contains("tracker.issues:") && !narration.contains("tracker.comment:"),
+        !narration.contains("✗ tracker.issues failed:")
+            && !narration.contains("✗ tracker.comment failed:")
+            && !narration.contains("✗ on_run failed:"),
         "the run failed on a documented call: {narration}"
     );
     // The floor: the page lists at least two issues, and comments on each of them in turn.
@@ -1210,9 +1214,14 @@ fn the_documented_handle_parameters_take_the_listed_issues() {
         "handles-transcript",
     );
     assert!(
-        !["tracker.issues:", "tracker.move_to:", "tracker.relate:"]
-            .iter()
-            .any(|failed| narration.contains(failed)),
+        ![
+            "tracker.issues",
+            "tracker.move_to",
+            "tracker.relate",
+            "on_run"
+        ]
+        .iter()
+        .any(|failed| narration.contains(&format!("✗ {failed} failed:"))),
         "the run failed on a documented call: {narration}"
     );
     // The floor: the page shows a request with two handles, and a named-only one both left

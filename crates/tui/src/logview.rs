@@ -386,6 +386,51 @@ mod tests {
         );
     }
 
+    /// The tree's indented lines keep their indentation in the run view's log pane: each row
+    /// is the time-only stamp, one space, then the line with its leading spaces intact, and a
+    /// deep line that wraps continues under the 13-column hang, so the indentation of the
+    /// first row is never mistaken for a continuation's.
+    #[test]
+    fn an_indented_line_keeps_its_indentation_in_the_log_pane() {
+        let mut m = model_with_small_ring("svc", 20);
+        m.set_log_content_width(40);
+        let deep = "        ✗ net.post failed: HTTP 401 — 接続が拒否されました";
+        for line in ["main", "  build(\"日本\")", "    ag  Fix it…", deep] {
+            push(&mut m, "svc", line);
+        }
+        open_log(&mut m, 20);
+        let view = log_view(&m, 20, 40).expect("the log view");
+        assert_eq!(
+            view.lines[..4],
+            [
+                MARK_26.to_owned(),
+                r("main"),
+                r("  build(\"日本\")"),
+                r("    ag  Fix it…"),
+            ]
+        );
+        let rows = &view.lines[4..];
+        assert!(
+            rows.len() > 1,
+            "the deep line wraps at 40 columns: {rows:?}"
+        );
+        assert!(
+            rows[0].starts_with(&r("        ✗ net.post")),
+            "the first row keeps its eight spaces after the stamp: {:?}",
+            rows[0]
+        );
+        let mut rejoined = rows[0]["17:42:09.123 ".len()..].to_owned();
+        for row in &rows[1..] {
+            let rest = row.strip_prefix(CONT_HANG).unwrap_or_else(|| {
+                panic!("a continuation keeps the 13-column hang: {row:?}");
+            });
+            assert!(!rest.starts_with(' '), "no hang beyond the 13: {row:?}");
+            rejoined.push_str(rest);
+        }
+        assert_eq!(rejoined, deep, "no glyph is lost to the wrap");
+        assert!(rows.iter().all(|row| row.width() <= 40), "{rows:?}");
+    }
+
     /// ADR-0042: a `-- YYYY-MM-DD --` marker heads the log and marks every civil-day rollover
     /// (a one-day ring gets exactly one); each line reads as the time-only 12-column stamp,
     /// one space, then its text. The marker is never a stored entry, so once the line that

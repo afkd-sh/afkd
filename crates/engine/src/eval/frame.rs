@@ -239,7 +239,6 @@ impl Frame {
 pub(crate) fn located(file: &std::path::Path, line: usize, message: impl fmt::Display) -> Fault {
     Fault {
         reason: format!("{}:{line}: {message}", file.display()),
-        recorded: false,
         traced: false,
         ends_quietly: false,
         unwinds: None,

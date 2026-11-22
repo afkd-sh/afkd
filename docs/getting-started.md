@@ -78,8 +78,9 @@ socket, the daemon log, and one directory per run under `runs/`. The
 ## Watch it work
 
 A bare `afkd` narrates itself to the console: a `yymmdd hh:mm:ss.sss` stamp, the
-service in `[brackets]`, then the event. Here is a first run, start to `Ctrl-C`
-(the `welcome` service echoes one long sentence, elided below with `…`):
+service in `[brackets]`, then the event; a run's steps are lines indented under the
+run's own. Here is a first run, start to `Ctrl-C` (the `welcome` service echoes one
+long sentence, elided below with `…`):
 
 ```text
 welcome - interval trigger, in /tmp
@@ -87,8 +88,8 @@ welcome - interval trigger, in /tmp
 afkd: supervising 1 service(s) - Ctrl-C to stop
 260822 16:55:27.740 started: version=0.2.0 pid=1019740 config=/home/you/.config/afkd/daemon.afk
 260822 16:55:27.740 loaded: armed=welcome parked=(none)
-260822 16:55:27.740 [welcome] [RUN] run_cmd: echo 'afkd is installed and running. …'
-260822 16:55:27.741 [welcome] [OK] run_cmd: echo 'afkd is installed and running. …' (exit 0, 0ms)
+260822 16:55:27.740 [welcome] on_run
+260822 16:55:27.740 [welcome]   $ echo 'afkd is installed and running. …'
 260822 16:55:27.741 service welcome: armed
 260822 16:55:35.392 signal: SIGINT
 Interrupt received: stopping after current work. Press interrupt again to force quit.
@@ -97,9 +98,10 @@ Interrupt received: stopping after current work. Press interrupt again to force 
 ```
 
 The first line is the plan — one per configured service, naming its trigger kind
-and where it works. Every `[RUN]`/`[OK]` pair after it is one step: what started,
-and what it cost. `armed` means the trigger is now watching; `graceful` means the
-interrupt drained the in-flight work rather than killing it.
+and where it works. A run is its own line, `on_run`, and every line indented under it
+is one step: what started, with its failure beneath it if it failed. `armed` means the
+trigger is now watching; `graceful` means the interrupt drained the in-flight work
+rather than killing it.
 
 ### The dashboard
 

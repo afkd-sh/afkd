@@ -1,8 +1,8 @@
 //! Pure `codex exec --json` event handling for the live service log and the run tree.
-//! [`decode_event`] renders one event line, housekeeping to nothing and an unparseable
-//! line raw; [`terminal_event`], [`thread_id`] and [`final_message`] read the stream's
-//! terminal turn event, conversation id and last message; [`StreamState`] pairs each
-//! `item.started` with its `item.completed` by `item.id` into trace events.
+//! [`StreamState`] pairs each `item.started` with its `item.completed` by `item.id` into
+//! trace events, and passes a line that is not JSON through raw, which is all the log keeps
+//! of the stream; [`terminal_event`], [`thread_id`] and [`final_message`] read the stream's
+//! terminal turn event, conversation id and last message.
 //!
 //! Only the documented `thread.started`, `item.started`, `item.completed` and
 //! `turn.completed` lines are confirmed; every other field is read only when present and
@@ -76,44 +76,6 @@ const AGENT_MESSAGE: &str = "agent_message";
 /// The item type carrying the model's private reasoning, rendered nowhere.
 const REASONING: &str = "reasoning";
 
-/// Renders one `--json` event `line` to zero, one or many readable lines, without trailing
-/// newlines. A started item narrates itself; a completed one adds `tool result: …` only
-/// when it carries output. The agent's message renders verbatim, reasoning and the
-/// housekeeping frames nothing; only a line that is not JSON survives raw.
-pub(crate) fn decode_event(line: &str) -> Vec<String> {
-    let trimmed = line.trim_end_matches(['\n', '\r']);
-    match serde_json::from_str::<Frame>(trimmed) {
-        Ok(frame) => render_frame(&frame),
-        Err(_) => vec![trimmed.to_owned()],
-    }
-}
-
-/// Renders one parsed [`Frame`] to its readable lines, shared by [`decode_event`] and
-/// [`StreamState::feed`].
-fn render_frame(frame: &Frame) -> Vec<String> {
-    match frame {
-        Frame::ItemStarted { item } => match item.kind.as_str() {
-            AGENT_MESSAGE | REASONING => Vec::new(),
-            kind => vec![format!("tool: {kind}({})", tool_arg(item))],
-        },
-        Frame::ItemCompleted { item } => match item.kind.as_str() {
-            AGENT_MESSAGE => item.text.clone().into_iter().collect(),
-            REASONING => Vec::new(),
-            _ => item
-                .aggregated_output
-                .as_deref()
-                .map(|out| format!("tool result: {out}"))
-                .into_iter()
-                .collect(),
-        },
-        Frame::ThreadStarted { .. }
-        | Frame::TurnCompleted {}
-        | Frame::TurnFailed {}
-        | Frame::Error {}
-        | Frame::Unknown => Vec::new(),
-    }
-}
-
 /// Projects an item's argument per item type, each reading its most informative key;
 /// anything else falls through to [`default_arg`], so the render is never a JSON dump.
 fn tool_arg(item: &Item) -> String {
@@ -173,13 +135,14 @@ impl StreamState {
         }
     }
 
-    /// Feeds one event `line`, stamped `now`, returning the same rendered lines
-    /// [`decode_event`] would and the trace events this line correlated.
-    pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
+    /// Feeds one event `line`, stamped `now`, returning the line itself, without its newline,
+    /// when it is not JSON, which the log keeps verbatim, and the trace events this line
+    /// correlated. A JSON event has no line of its own: what it says is the tree's to tell.
+    pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Option<String>, Vec<TraceEvent>) {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Frame>(trimmed) {
-            Ok(frame) => (render_frame(&frame), self.correlate(&frame, now)),
-            Err(_) => (vec![trimmed.to_owned()], Vec::new()),
+            Ok(frame) => (None, self.correlate(&frame, now)),
+            Err(_) => (Some(trimmed.to_owned()), Vec::new()),
         }
     }
 
@@ -308,84 +271,75 @@ mod tests {
     const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}"#;
 
     #[test]
-    fn each_event_renders_its_lines() {
-        // Parity: `decode_event` and the rendered half of `StreamState::feed` are the two
-        // surfaces that render one event line, so every row is asserted through both.
-        let cases: Vec<(&str, Vec<&str>)> = vec![
-            // The documented stream: the thread and turn frames are housekeeping, the
-            // started command narrates itself, the agent's message renders verbatim.
-            (THREAD_STARTED, vec![]),
-            (ITEM_STARTED, vec!["tool: command_execution(bash -lc ls)"]),
-            (ITEM_COMPLETED, vec!["…"]),
-            (TURN_COMPLETED, vec![]),
-            // serde un-escapes the `\n`s, so one decoded line spans several physical
-            // lines (the drain frames each), and a `{` is not a JSON dump.
-            (
-                r#"{"type":"item.completed","item":{"id":"item_9","type":"agent_message","text":"デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added"}}"#,
-                vec!["デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added"],
-            ),
-            // Reasoning is codex's `thinking`: a wall of private text if not suppressed,
-            // at both ends of its life.
-            (
-                r#"{"type":"item.started","item":{"id":"r1","type":"reasoning","status":"in_progress"}}"#,
-                vec![],
-            ),
-            (
-                r#"{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"long private chain of thought"}}"#,
-                vec![],
-            ),
-            (r#"{"type":"turn.started","turn_id":"t1"}"#, vec![]),
-            (
-                r#"{"type":"turn.failed","error":{"message":"boom"}}"#,
-                vec![],
-            ),
-            // Each item type projects its own argument, not the first string it holds.
-            (
-                r#"{"type":"item.started","item":{"id":"i","type":"file_change","kind":"update","path":"crates/codex/src/args.rs"}}"#,
-                vec!["tool: file_change(crates/codex/src/args.rs)"],
-            ),
-            (
-                r#"{"type":"item.started","item":{"id":"i","type":"web_search","action":"search","query":"codex exec --json"}}"#,
-                vec!["tool: web_search(codex exec --json)"],
-            ),
-            (
-                r#"{"type":"item.started","item":{"id":"i","type":"mcp_tool_call","server":"kanban","tool":"post_comment"}}"#,
-                vec!["tool: mcp_tool_call(kanban/post_comment)"],
-            ),
-            (
-                r#"{"type":"item.started","item":{"id":"i","type":"todo_list","items":[{"text":"a"},{"text":"b"}]}}"#,
-                vec!["tool: todo_list(2 items)"],
-            ),
-            // A type this provider has never heard of: its first string, else an
-            // ellipsis — never a dump.
-            (
-                r#"{"type":"item.started","item":{"id":"i","type":"some_future_item","detail":"whatever"}}"#,
-                vec!["tool: some_future_item(whatever)"],
-            ),
-            (
-                r#"{"type":"item.started","item":{"id":"i","type":"some_future_item","n":3}}"#,
-                vec!["tool: some_future_item(…)"],
-            ),
-            // `aggregated_output` is a defensive read: absent, the completion renders
-            // nothing (its start narrated the call), never an empty `tool result:`.
-            (
-                r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"completed","exit_code":0,"aggregated_output":"Cargo.toml\nsrc\n"}}"#,
-                vec!["tool result: Cargo.toml\nsrc\n"],
-            ),
-            (
-                r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"completed"}}"#,
-                vec![],
-            ),
-            // The one fallback: a line that is not JSON is never lost.
-            ("thinking...\n", vec!["thinking..."]),
+    fn a_json_event_has_no_line_of_its_own_and_one_that_is_not_json_passes_verbatim() {
+        // Every shape of event the CLI writes: the documented stream, the agent's message,
+        // reasoning at both ends of its life, the turn frames, each item type. None leaves a
+        // line for the log; what they say is the tree's.
+        let events = [
+            THREAD_STARTED,
+            ITEM_STARTED,
+            ITEM_COMPLETED,
+            TURN_COMPLETED,
+            r#"{"type":"item.completed","item":{"id":"item_9","type":"agent_message","text":"デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added"}}"#,
+            r#"{"type":"item.started","item":{"id":"r1","type":"reasoning","status":"in_progress"}}"#,
+            r#"{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"long private chain of thought"}}"#,
+            r#"{"type":"turn.started","turn_id":"t1"}"#,
+            r#"{"type":"turn.failed","error":{"message":"boom"}}"#,
+            r#"{"type":"item.started","item":{"id":"i","type":"file_change","kind":"update","path":"crates/codex/src/args.rs"}}"#,
+            r#"{"type":"item.started","item":{"id":"i","type":"some_future_item","n":3}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"completed","exit_code":0,"aggregated_output":"Cargo.toml\nsrc\n"}}"#,
         ];
-        for (line, expected) in cases {
-            assert_eq!(decode_event(line), expected, "{line}");
-            let (rendered, _) = StreamState::new(Some(7), ids()).feed(line, at(0, 0));
-            assert_eq!(rendered, expected, "{line}");
+        for line in events {
+            let (raw, _) = StreamState::new(Some(7), ids()).feed(line, at(0, 0));
+            assert_eq!(raw, None, "{line}");
         }
-        let (_, events) = StreamState::new(None, ids()).feed("not json at all\n", at(0, 0));
-        assert!(events.is_empty(), "junk correlates nothing: {events:?}");
+        // The one fallback: a line that is not JSON is never lost, its newline off, and it
+        // correlates nothing.
+        for (line, kept) in [
+            ("thinking...\n", "thinking..."),
+            ("not json at all\r\n", "not json at all"),
+            ("  ✗ 日本 retrying", "  ✗ 日本 retrying"),
+        ] {
+            let (raw, events) = StreamState::new(None, ids()).feed(line, at(0, 0));
+            assert_eq!(raw.as_deref(), Some(kept), "{line:?}");
+            assert!(events.is_empty(), "junk correlates nothing: {events:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_node_shows_its_most_informative_field_never_a_dump() {
+        // Each item type projects its own argument, not the first string it holds; a type
+        // this provider has never heard of shows its first string, else an ellipsis.
+        for (item, shown) in [
+            (
+                r#"{"id":"i","type":"command_execution","command":"bash -lc ls"}"#,
+                "bash -lc ls",
+            ),
+            (
+                r#"{"id":"i","type":"file_change","kind":"update","path":"crates/codex/src/args.rs"}"#,
+                "crates/codex/src/args.rs",
+            ),
+            (
+                r#"{"id":"i","type":"web_search","action":"search","query":"codex exec --json"}"#,
+                "codex exec --json",
+            ),
+            (
+                r#"{"id":"i","type":"mcp_tool_call","server":"kanban","tool":"post_comment"}"#,
+                "kanban/post_comment",
+            ),
+            (
+                r#"{"id":"i","type":"todo_list","items":[{"text":"a"},{"text":"b"}]}"#,
+                "2 items",
+            ),
+            (
+                r#"{"id":"i","type":"some_future_item","detail":"whatever"}"#,
+                "whatever",
+            ),
+            (r#"{"id":"i","type":"some_future_item","n":3}"#, "…"),
+        ] {
+            let item: Item = serde_json::from_str(item).unwrap();
+            assert_eq!(tool_arg(&item), shown, "{}", item.kind);
+        }
     }
 
     #[test]
@@ -592,9 +546,9 @@ mod tests {
         for line in [started, reasoning, bare, blank] {
             assert_eq!(state.feed(line, at(0, 1)).1, [], "{line}");
         }
-        // The rendered lines are what they were, and an agent with no node says it under none.
-        let (rendered, events) = StreamState::new(None, ids()).feed(message, at(0, 2));
-        assert_eq!(rendered.len(), 1);
+        // The message leaves no line for the log, and an agent with no node says it under none.
+        let (raw, events) = StreamState::new(None, ids()).feed(message, at(0, 2));
+        assert_eq!(raw, None);
         assert!(
             matches!(&events[..], [TraceEvent::Said { parent: None, .. }]),
             "{events:?}"

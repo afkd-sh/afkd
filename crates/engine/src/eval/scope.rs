@@ -272,7 +272,8 @@ impl Evaluator<'_, '_> {
     /// set up over the route its actions take (§16.3), the context's trigger child when
     /// it serves `install` and a child for the block otherwise, then torn down after
     /// `body` however it ended. A setup the plugin refuses is the fault returned, `body`
-    /// not run; a teardown it refuses is narrated, and `body`'s signal stands.
+    /// not run; a teardown it refuses is a `Failed` on the scope's node, and `body`'s signal
+    /// stands.
     ///
     /// The scope's `Call` node opens once the setup has returned, so the secrets it
     /// registered are masked in its label, holds the block, and closes after the teardown. A
@@ -308,7 +309,7 @@ impl Evaluator<'_, '_> {
         };
         let signal = body(&ctx.with_node(id));
         if let Err(reason) = scope.exit() {
-            Interpreter::narrate(ctx, "ERR", &reason);
+            ctx.trace.failed(Some(id), reason);
         }
         let status = match signal {
             Signal::Fault(_) => NodeStatus::Failed,
@@ -323,8 +324,8 @@ impl Evaluator<'_, '_> {
 
 impl Interpreter<'_> {
     /// Runs `body` inside a worktree cut from `rev` for `with git.worktree(rev, ~repo)`
-    /// (reference §4.12), of the checkout at `repo` when it names one: its narration, a
-    /// `Worktree` node and teardown. The node opens once the copy is cut, labelled with the
+    /// (reference §4.12), of the checkout at `repo` when it names one: a `Worktree` node and
+    /// teardown. The node opens once the copy is cut, labelled with the
     /// call as written, `git.worktree(args)`, the checkout's absolute path its detail; a cut
     /// that is refused still opens it, with no detail, and closes it failed, holding why.
     /// Otherwise the node closes by `body`'s signal; the signal returned is `body`'s, or the
@@ -340,7 +341,6 @@ impl Interpreter<'_> {
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
         ctx.report.step_entered("in_worktree");
-        Self::narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
         // A relative checkout starts at the current directory, as a command's path does.
         let repo = repo.map(|repo| ctx.working_dir.join(repo));
         // Cut the copy knowing the ones the run has open around it, so one of the same
@@ -366,7 +366,7 @@ impl Interpreter<'_> {
             detail,
         );
         self.traced(Some(node), ctx, |ctx| match created {
-            Ok(worktree) => self.worktree_scope(worktree, rev, ctx, |inner| Flow::of(body(inner))),
+            Ok(worktree) => self.worktree_scope(worktree, ctx, |inner| Flow::of(body(inner))),
             Err(err) => Flow::of(Signal::Fault(err.to_string())).failing(err.to_string()),
         })
         .0
@@ -374,7 +374,7 @@ impl Interpreter<'_> {
     }
 
     /// Runs `body` confined by the sandbox named `name` for `with sandbox(s)`
-    /// (reference §4.12): a `Sandbox` node and its narration, as [`Self::in_worktree`]'s.
+    /// (reference §4.12): a `Sandbox` node.
     pub(super) fn in_sandbox(
         &self,
         name: &str,
@@ -389,8 +389,8 @@ impl Interpreter<'_> {
     }
 
     /// Runs `body` on one place of the lane `lane` for `with queue(q, …)` (reference §4.12),
-    /// waiting at `place` as its service's member of the lane: a `Queue` node and its
-    /// narration around `body`, the place given back however `body` ends. A lane the run
+    /// waiting at `place` as its service's member of the lane: a `Queue` node around `body`,
+    /// the place given back however `body` ends. A lane the run
     /// already holds, through its service or an enclosing block, is gone straight through,
     /// taking no second place.
     ///
@@ -423,7 +423,6 @@ impl Interpreter<'_> {
                 lane.to_owned(),
                 String::new(),
             );
-            Self::narrate(&ctx.with_node(id), "queue", &format!("wait {lane}"));
             ctx.report.run_queue_waiting(lane);
             wait = Some((id, self.clock.now()));
         });
@@ -451,10 +450,7 @@ impl Interpreter<'_> {
         let node = (NodeKind::Queue, lane.to_owned(), String::new());
         self.traced(Some(node), ctx, |ctx| {
             ctx.report.step_entered(&format!("queue {lane}"));
-            Self::narrate(ctx, "queue", &format!("enter {lane}"));
-            let flow = Flow::of(body(&ctx.with_lane_held(lane)));
-            Self::narrate(ctx, "queue", &format!("leave {lane}"));
-            flow
+            Flow::of(body(&ctx.with_lane_held(lane)))
         })
         .0
         .signal
@@ -464,8 +460,8 @@ impl Interpreter<'_> {
     /// labelled `fs.temp_dir()`, and with the directory after it once it is made, `temp-<n>`
     /// under the run's scratch dir with the first free `n` from 1, as the current directory of
     /// `body`, removed after it however it ends. A directory that cannot be made fails at the
-    /// `with`, `body` not run; one that cannot be removed is narrated, and `body`'s signal
-    /// stands.
+    /// `with`, `body` not run; one that cannot be removed is a `Failed` on the node, and
+    /// `body`'s signal stands.
     pub(super) fn in_temp_dir(
         &self,
         ctx: &RunContext,
@@ -489,7 +485,7 @@ impl Interpreter<'_> {
             // Teardown always runs and never masks the body's outcome.
             if let Err(err) = self.fs.remove_dir_all(&dir) {
                 let reason = format!("fs.temp_dir: could not remove {}: {err}", dir.display());
-                Self::narrate(ctx, "ERR", &reason);
+                ctx.trace.failed(ctx.trace_node, reason);
             }
             flow
         })
@@ -524,9 +520,8 @@ impl Interpreter<'_> {
     /// holds the lock on, through an enclosing block, is gone straight through, taking no
     /// second lock.
     ///
-    /// A lock someone else holds is tried again every [`LOCK_POLL`], the first miss narrated.
-    /// A stop that cuts the wait, or a file that cannot be opened, fails at the `with`, `body`
-    /// not run.
+    /// A lock someone else holds is tried again every [`LOCK_POLL`]. A stop that cuts the wait,
+    /// or a file that cannot be opened, fails at the `with`, `body` not run.
     pub(super) fn in_lock(
         &self,
         path: &str,
@@ -540,7 +535,6 @@ impl Interpreter<'_> {
         }
         let node = (NodeKind::Fs, format!("fs.lock({written})"), String::new());
         self.traced(Some(node), ctx, |ctx| {
-            let mut waited = false;
             // Held to the end of this closure, so the lock is released however `body` ends.
             let _lock = loop {
                 match self.fs.try_lock(&resolved) {
@@ -551,10 +545,6 @@ impl Interpreter<'_> {
                         let fault = format!("fs.lock: could not open {path}: {reason}");
                         return Flow::of(Signal::Fault(fault.clone())).failing(fault);
                     }
-                }
-                if !waited {
-                    Self::narrate(ctx, "lock", &format!("wait {path}"));
-                    waited = true;
                 }
                 if self.clock.wait(LOCK_POLL, &ctx.stop) == WaitOutcome::Interrupted {
                     let fault = format!("stopped while waiting on lock {path}");
@@ -567,12 +557,11 @@ impl Interpreter<'_> {
         .signal
     }
 
-    /// The body of a worktree scope, inside the node that names the copy `worktree`, cut from
-    /// `rev`: `body` runs with the working dir switched to the copy, which is then torn down.
+    /// The body of a worktree scope, inside the node that names the copy `worktree`: `body`
+    /// runs with the working dir switched to the copy, which is then torn down.
     fn worktree_scope(
         &self,
         worktree: Worktree,
-        rev: &str,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Flow,
     ) -> Flow {
@@ -588,7 +577,6 @@ impl Interpreter<'_> {
         let flow = body(&inner);
         // Teardown always runs and never masks the body's outcome.
         self.worktrees.teardown(worktree);
-        Self::narrate(ctx, "wt", &format!("leave in_worktree {rev}"));
         // A failure the body's own node holds is not the scope's.
         Flow {
             failure: None,
@@ -613,10 +601,8 @@ impl Interpreter<'_> {
         let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| *n == declared) else {
             return Flow::of(Signal::Fault(format!("unknown sandbox '{name}'")));
         };
-        Self::narrate(ctx, "sbox", &format!("enter {name}"));
         let inner = ctx.with_pushed_sandbox(policy.clone().named(name));
         let flow = body(&inner);
-        Self::narrate(ctx, "sbox", &format!("leave {name}"));
         // A failure the body's own node holds is not the scope's.
         Flow {
             failure: None,
@@ -713,53 +699,19 @@ mod tests {
         );
     }
 
-    /// Each scope narrates its enter and leave around the body, the body's own lines
-    /// between them, around an empty body too.
-    #[test]
-    fn a_scope_narrates_its_enter_and_leave() {
-        let mut p = Parts::new();
-        p.sandboxes.push((
-            "repo-only".into(),
-            SandboxPolicy::new(SettingsTree::default()),
-        ));
-        let lines = p.narrated(|interp, c| {
-            interp.in_worktree(
-                "origin/日本-main",
-                None,
-                "\"origin/日本-main\"",
-                c,
-                |inner| {
-                    Interpreter::narrate(inner, "OK", "inside");
-                    Signal::Proceed
-                },
-            );
-            interp.in_sandbox("repo-only", c, |_| Signal::Proceed);
-        });
-        assert_eq!(
-            lines,
-            [
-                "[svc] [wt] enter in_worktree origin/日本-main",
-                "[svc] [OK] inside",
-                "[svc] [wt] leave in_worktree origin/日本-main",
-                "[svc] [sbox] enter repo-only",
-                "[svc] [sbox] leave repo-only",
-            ]
-        );
-    }
-
     // ---- with queue ----------------------------------------------------------
 
-    /// A block that waits narrates the wait, then enters and leaves the lane around its
-    /// body, as the other scopes narrate theirs.
+    /// A block that waits opens a `QueueWait` node, closed once its place is taken, then a
+    /// `Queue` node around the body, and gives the place back.
     #[test]
-    fn a_queue_scope_narrates_its_wait_enter_and_leave() {
+    fn a_queue_scope_that_waits_opens_a_wait_node_then_its_queue_node() {
         let mut p = Parts::new();
         let lanes = QueueRegistry::new();
         let lane = lanes.slot("ops.重い-lane");
         // Paused, so the block waits until the capacity lets it in.
         lane.set_capacity(0);
         p.lanes = Some(lanes);
-        let narrated = p.narrated(|interp, c| {
+        let events = p.traced(|interp, c| {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -768,19 +720,24 @@ mod tests {
                     }
                     lane.set_capacity(1);
                 });
-                interp.in_queue("ops.重い-lane", Place::default(), c, |inner| {
-                    Interpreter::narrate(inner, "OK", "inside");
-                    Signal::Proceed
-                });
+                interp.in_queue("ops.重い-lane", Place::default(), c, |_| Signal::Proceed);
             });
         });
+        let shape: Vec<String> = events
+            .iter()
+            .map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => format!("open {:?} {}", node.kind, node.label),
+                TraceEvent::Closed { id, status, .. } => format!("close {id} {status:?}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
         assert_eq!(
-            narrated,
+            shape,
             [
-                "[svc] [queue] wait ops.重い-lane",
-                "[svc] [queue] enter ops.重い-lane",
-                "[svc] [OK] inside",
-                "[svc] [queue] leave ops.重い-lane",
+                "open QueueWait ops.重い-lane",
+                "close 1 Ok",
+                "open Queue ops.重い-lane",
+                "close 2 Ok",
             ]
         );
         assert_eq!(lane.held(), 0);
@@ -1014,15 +971,15 @@ mod tests {
         assert!(p.commands.seen().is_empty(), "the body did not run");
     }
 
-    /// A directory that cannot be removed after the body is narrated as an `[ERR]` line, and
-    /// the body's signal stands, whether it proceeded or faulted.
+    /// A directory that cannot be removed after the body is a `Failed` on the scope's node,
+    /// and the body's signal stands, whether it proceeded or faulted.
     #[test]
     fn a_temp_dir_that_cannot_be_removed_keeps_the_bodys_signal() {
         for outcome in [Signal::Proceed, Signal::Fault("make failed".into())] {
             let p = Parts::new();
             p.fs.mkdir("/scratch/run1");
             let mut signal = None;
-            let narrated = p.narrated(|interp, c| {
+            let events = p.traced(|interp, c| {
                 signal = Some(interp.in_temp_dir(c, |inner| {
                     // Take the directory away, so the teardown finds nothing to remove.
                     p.fs.remove_dir_all(&inner.working_dir).unwrap();
@@ -1031,30 +988,30 @@ mod tests {
             });
             assert_eq!(signal, Some(outcome), "the body's signal stands");
             assert_eq!(
-                narrated,
-                ["[svc] [ERR] fs.temp_dir: could not remove /scratch/run1/temp-1: no such directory"]
+                failures(&events),
+                [(
+                    Some(1),
+                    "fs.temp_dir: could not remove /scratch/run1/temp-1: no such directory"
+                        .to_owned()
+                )]
             );
         }
     }
 
-    /// A lock someone holds is tried again every 25ms, the wait narrated once; the body then
-    /// runs holding it, and it is released after.
+    /// A lock someone holds is tried again every 25ms; the body then runs holding it, and it
+    /// is released after.
     #[test]
     fn a_lock_scope_waits_for_a_held_lock_then_runs_its_body() {
         let p = Parts::with_ticks([Tick::Elapsed, Tick::Elapsed]);
         p.fs.mkdir("/work");
         p.fs.contend("/work/ビルド.lock", 2);
-        let narrated = p.narrated(|interp, c| {
-            let signal = interp.in_lock("ビルド.lock", "\"ビルド.lock\"", c, |inner| {
-                Interpreter::narrate(inner, "OK", "inside");
-                Signal::Proceed
+        let signal = p
+            .interp()
+            .in_lock("ビルド.lock", "\"ビルド.lock\"", &ctx(), |inner| {
+                run(&p, "inside", inner)
             });
-            assert_eq!(signal, Signal::Proceed);
-        });
-        assert_eq!(
-            narrated,
-            ["[svc] [lock] wait ビルド.lock", "[svc] [OK] inside"]
-        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["inside"]);
         assert_eq!(p.clock.waits(), [LOCK_POLL, LOCK_POLL]);
         assert_eq!(p.fs.lock_calls().len(), 3);
         assert!(

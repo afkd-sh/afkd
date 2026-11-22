@@ -397,8 +397,8 @@ fn a_dollar_line_passes_a_hostile_value_inside_quotes_as_data() {
         .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
         .collect();
     for line in [
-        r#"[RUN] run_cmd: printf '[%s]\n' "tests failed: it's \$(touch pwned) \`echo INJECTED\` \"q\" \\ 日本""#,
-        r"[RUN] run_cmd: printf '[%s]\n' '日本 a b; touch pwned; echo INJECTED '\''c'\'''",
+        r#"[hostile]   $ printf '[%s]\n' "tests failed: it's \$(touch pwned) \`echo INJECTED\` \"q\" \\ 日本""#,
+        r"[hostile]   $ printf '[%s]\n' '日本 a b; touch pwned; echo INJECTED '\''c'\'''",
         r#"[printf] [tests failed: it's $(touch pwned) `echo INJECTED` "q" \ 日本]"#,
         "[printf] [日本 a b; touch pwned; echo INJECTED 'c']",
     ] {

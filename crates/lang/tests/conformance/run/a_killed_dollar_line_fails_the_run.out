@@ -1,2 +1,2 @@
 before
-fail: daemon.afk:9: command failed: kill -9 $$ (killed by a signal)
+fail: daemon.afk:9: command failed: kill -9 $$ (killed by SIGKILL)

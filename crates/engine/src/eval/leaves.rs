@@ -1,7 +1,7 @@
 //! The interpreter's leaves the std namespaces run (reference §14.3, §14.6, §14.7, §14.8): the
-//! `fs` writes, `time.sleep` and the `afkd.*` controls, each as its own trace node
-//! with its `[RUN]`/`[OK]`/`[ERR]` narration, its fault the caller's error `message`. A
-//! script's `afkd.*` controls leave the process for its daemon through the run's reporter.
+//! `fs` writes, `time.sleep` and the `afkd.*` controls, each as its own trace node, its
+//! fault the caller's error `message`. A script's `afkd.*` controls leave the process for its
+//! daemon through the run's reporter.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use afkd_lang::{instance_base, LifecycleAction};
 use super::node::{Flow, Node};
 use super::Interpreter;
 use crate::context::RunContext;
-use crate::control::{LifecycleOutcome, ServiceControl, QUIT_REFUSAL};
+use crate::control::{LifecycleOutcome, ServiceControl};
 use crate::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use crate::narrate;
 use crate::signal::Signal;
@@ -58,7 +58,6 @@ impl Interpreter<'_> {
     ) -> Option<String> {
         let (flow, _) = self.traced(Some(fs_node("make_dir", written)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
-            Self::narrate(ctx, "RUN", &format!("create_dir {path}"));
             let start = self.clock.now();
             let outcome = if create_parents {
                 self.fs.create_dir_all(&resolved)
@@ -67,21 +66,8 @@ impl Interpreter<'_> {
             };
             let dur = self.clock.now().saturating_duration_since(start);
             match outcome {
-                Ok(()) => {
-                    Self::narrate(
-                        ctx,
-                        "OK",
-                        &format!(
-                            "create_dir {path} (created, {})",
-                            narrate::format_duration(dur)
-                        ),
-                    );
-                    Flow::proceed().timed(dur)
-                }
-                Err(e) => {
-                    Self::narrate(ctx, "ERR", &format!("create_dir {path} ({e})"));
-                    faulted(format!("could not create {path}: {e}")).timed(dur)
-                }
+                Ok(()) => Flow::proceed().timed(dur),
+                Err(e) => faulted(format!("could not create {path}: {e}")).timed(dur),
             }
         });
         flow.fault()
@@ -98,40 +84,23 @@ impl Interpreter<'_> {
     ) -> Option<String> {
         let (flow, _) = self.traced(Some(fs_node("remove_file", written)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
-            Self::narrate(ctx, "RUN", &format!("delete_file {path}"));
             let start = self.clock.now();
             if self.fs.is_dir(&resolved) {
-                Self::narrate(ctx, "ERR", &format!("delete_file {path} (not a file)"));
                 return faulted(format!("not a file: {path}"));
             }
             // Always attempt the delete, so the attempt is recorded, then read the outcome.
             let outcome = self.fs.delete(&resolved);
             let dur = self.clock.now().saturating_duration_since(start);
             match outcome {
-                Ok(()) => {
-                    Self::narrate(
-                        ctx,
-                        "OK",
-                        &format!(
-                            "delete_file {path} (deleted, {})",
-                            narrate::format_duration(dur)
-                        ),
-                    );
-                    Flow::proceed().timed(dur)
-                }
+                Ok(()) => Flow::proceed().timed(dur),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     if force {
-                        Self::narrate(ctx, "OK", &format!("delete_file {path} (absent)"));
                         Flow::proceed().timed(dur)
                     } else {
-                        Self::narrate(ctx, "ERR", &format!("delete_file {path} (absent)"));
                         faulted(format!("file not found: {path}")).timed(dur)
                     }
                 }
-                Err(e) => {
-                    Self::narrate(ctx, "ERR", &format!("delete_file {path} ({e})"));
-                    faulted(format!("could not delete {path}: {e}")).timed(dur)
-                }
+                Err(e) => faulted(format!("could not delete {path}: {e}")).timed(dur),
             }
         });
         flow.fault()
@@ -149,19 +118,15 @@ impl Interpreter<'_> {
     ) -> Option<String> {
         let (flow, _) = self.traced(Some(fs_node("remove_dir", written)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
-            Self::narrate(ctx, "RUN", &format!("delete_dir {path}"));
             let start = self.clock.now();
             if !self.fs.exists(&resolved) {
                 return if force {
-                    Self::narrate(ctx, "OK", &format!("delete_dir {path} (absent)"));
                     Flow::proceed()
                 } else {
-                    Self::narrate(ctx, "ERR", &format!("delete_dir {path} (absent)"));
                     faulted(format!("directory not found: {path}"))
                 };
             }
             if !self.fs.is_dir(&resolved) {
-                Self::narrate(ctx, "ERR", &format!("delete_dir {path} (not a directory)"));
                 return faulted(format!("not a directory: {path}"));
             }
             let outcome = if recurse {
@@ -171,21 +136,8 @@ impl Interpreter<'_> {
             };
             let dur = self.clock.now().saturating_duration_since(start);
             match outcome {
-                Ok(()) => {
-                    Self::narrate(
-                        ctx,
-                        "OK",
-                        &format!(
-                            "delete_dir {path} (deleted, {})",
-                            narrate::format_duration(dur)
-                        ),
-                    );
-                    Flow::proceed().timed(dur)
-                }
-                Err(e) => {
-                    Self::narrate(ctx, "ERR", &format!("delete_dir {path} ({e})"));
-                    faulted(format!("could not delete {path}: {e}")).timed(dur)
-                }
+                Ok(()) => Flow::proceed().timed(dur),
+                Err(e) => faulted(format!("could not delete {path}: {e}")).timed(dur),
             }
         });
         flow.fault()
@@ -196,17 +148,11 @@ impl Interpreter<'_> {
     /// shutdown is not a run failure.
     pub(super) fn sleep_for(&self, dur: Duration, ctx: &RunContext) {
         let label = format!("sleep {}", narrate::format_duration(dur));
-        let node = Some((NodeKind::Sleep, label.clone(), String::new()));
+        let node = Some((NodeKind::Sleep, label, String::new()));
         self.traced(node, ctx, |ctx| {
-            Self::narrate(ctx, "RUN", &label);
             let start = self.clock.now();
             let _ = self.clock.wait(dur, &ctx.stop);
             let measured = self.clock.now().saturating_duration_since(start);
-            Self::narrate(
-                ctx,
-                "OK",
-                &format!("{label} ({})", narrate::format_duration(measured)),
-            );
             Flow::proceed().timed(measured)
         });
     }
@@ -228,7 +174,7 @@ impl Interpreter<'_> {
     }
 
     /// The daemon-wide request `request` (`quit` or `reload`), as the `Lifecycle` node `label`:
-    /// the fault of the refusal `ask` gives, narrated, and the node's failure, or `None`.
+    /// the fault of the refusal `ask` gives, and the node's failure, or `None`.
     fn requested(
         &self,
         request: &str,
@@ -238,10 +184,9 @@ impl Interpreter<'_> {
     ) -> Option<String> {
         let node = Some((NodeKind::Lifecycle, label.to_owned(), String::new()));
         let mut fault = None;
-        self.traced(node, ctx, |ctx| match ask() {
+        self.traced(node, ctx, |_| match ask() {
             Ok(()) => Flow::proceed(),
             Err(reason) => {
-                Self::narrate(ctx, "ERR", &format!("afkd_{request} (refused: {reason})"));
                 let refused = format!("afkd.{request}: {reason}");
                 fault = Some(refused.clone());
                 Flow::proceed().status(NodeStatus::Failed).failing(refused)
@@ -263,21 +208,14 @@ impl Interpreter<'_> {
     ) {
         let node = Some(node);
         self.traced(node, ctx, |ctx| {
-            // One `OK` line: there is no wait to bracket.
-            Self::narrate(
-                ctx,
-                "OK",
-                &format!("afkd_queue {queue} (capacity {capacity})"),
-            );
             ctx.report.queue_capacity_requested(queue, capacity);
             Flow::proceed()
         });
     }
 
     /// Asks the daemon `target` names for `request` through the run's reporter, as the
-    /// `Lifecycle` node `node`: a script's daemon call, whose process has no supervisor. It
-    /// narrates once, when the daemon has answered: `OK` with the node's label, or `ERR` with
-    /// why the call failed, which fails the node.
+    /// `Lifecycle` node `node`: a script's daemon call, whose process has no supervisor. A
+    /// call that failed fails the node, with why.
     pub(super) fn daemon_call(
         &self,
         node: Node,
@@ -285,19 +223,14 @@ impl Interpreter<'_> {
         request: &DaemonRequest,
         ctx: &RunContext,
     ) -> DaemonReply {
-        let label = node.1.clone();
         let mut reply = Ok(None);
         self.traced(Some(node), ctx, |ctx| {
             reply = ctx.report.daemon_call(target, request, &ctx.stop);
             match &reply {
-                Ok(_) => {
-                    Self::narrate(ctx, "OK", &label);
-                    Flow::proceed()
-                }
+                Ok(_) => Flow::proceed(),
                 Err(message) => {
                     let prefix = format!("{}: ", request.call_name());
                     let why = message.strip_prefix(&prefix).unwrap_or(message);
-                    Self::narrate(ctx, "ERR", &format!("{label} ({why})"));
                     Flow::proceed()
                         .status(NodeStatus::Failed)
                         .failing(why.to_owned())
@@ -320,68 +253,30 @@ impl Interpreter<'_> {
         timeout: Duration,
         ctx: &RunContext,
     ) -> Option<LifecycleOutcome> {
-        let keyword = action.keyword();
         // A name the daemon has no service by is a no-op: nothing reaches the supervisor, so
         // it reports no state for a service it does not run.
         if ctx.control.lacks_service(name) {
-            Self::narrate_outcome(keyword, name, LifecycleOutcome::NoOp, timeout, ctx);
             return Some(LifecycleOutcome::NoOp);
         }
         let command = control_of(action, name.to_owned());
         if !wait {
-            // One `OK` line: the action hands the command off and returns.
-            Self::narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
             ctx.control.send_family(command);
             return None;
         }
-        // A waiting action narrates once, when it resolves. A detached handle makes it
-        // `Undelivered`, and the action proceeds.
+        // A detached handle makes a waiting action `Undelivered`, and the action proceeds.
         let outcome = match ctx.control.send_family_awaiting(command, &ctx.stop) {
             Some(waiter) => waiter.wait(self.clock, &ctx.stop, Some(timeout)),
             None => LifecycleOutcome::Undelivered,
         };
-        Self::narrate_outcome(keyword, name, outcome, timeout, ctx);
         Some(outcome)
-    }
-
-    /// The one line a waited lifecycle send narrates once it resolves: `ERR` for the two
-    /// outcomes that fail the action, `OK` with the verdict for the rest.
-    fn narrate_outcome(
-        keyword: &str,
-        name: &str,
-        outcome: LifecycleOutcome,
-        timeout: Duration,
-        ctx: &RunContext,
-    ) {
-        let verdict = match outcome {
-            LifecycleOutcome::Completed => "completed",
-            LifecycleOutcome::NoOp => "no-op",
-            LifecycleOutcome::Superseded => "superseded",
-            LifecycleOutcome::Interrupted => "stopping",
-            LifecycleOutcome::Undelivered => "not delivered",
-            LifecycleOutcome::TimedOut => {
-                let bound = narrate::format_duration(timeout);
-                let line = format!("{keyword} {name} (timed out after {bound})");
-                return Self::narrate(ctx, "ERR", &line);
-            }
-            LifecycleOutcome::Refused => {
-                let line = format!("{keyword} {name} (refused: {QUIT_REFUSAL})");
-                return Self::narrate(ctx, "ERR", &line);
-            }
-        };
-        Self::narrate(ctx, "OK", &format!("{keyword} {name} ({verdict})"));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::control::{control_channel, ControlHandle, ControlScope, Roster};
     use crate::eval::fixture::{ctx, Parts};
-    use crate::log::{CapturedOutput, LogSink};
-    use crate::testutil::RecordingSink;
     use crate::trace::TraceEvent;
 
     // ---- the per-service lifecycle verbs (ADR-0052 §5/§5a/§6) ---------------
@@ -391,7 +286,7 @@ mod tests {
     const TIMEOUT: Duration = Duration::from_mins(10);
 
     /// What one lifecycle send did: how its wait ended, the commands the supervisor
-    /// would have received, how each was addressed, and the narration it emitted.
+    /// would have received, and how each was addressed.
     struct Dispatched {
         outcome: Option<LifecycleOutcome>,
         sent: Vec<ServiceControl>,
@@ -402,7 +297,6 @@ mod tests {
         /// send waited. The tell for whether the send waited, read off the request rather
         /// than off the wall clock.
         awaited: Vec<bool>,
-        lines: Vec<String>,
     }
 
     /// Sends `action` on `name` (as a family, waiting per `wait`) against an attached
@@ -439,15 +333,7 @@ mod tests {
         for service in ["db", "bosse.0", "bosse.1"] {
             roster.insert(service.into());
         }
-        let captured = RecordingSink::shared();
-        let c = ctx()
-            .with_control(ControlHandle::new(tx, roster))
-            .with_narration(Some(CapturedOutput {
-                sink: Arc::clone(&captured) as Arc<dyn LogSink>,
-                prefix: Arc::from(&b"[svc] "[..]),
-                node: None,
-                level: narrate::NarrationLevel::Every,
-            }));
+        let c = ctx().with_control(ControlHandle::new(tx, roster));
         let outcome = p.interp().lifecycle(action, name, wait, TIMEOUT, &c);
         drop(c);
         let (sent, scopes, awaited) = drainer.join().unwrap();
@@ -456,7 +342,6 @@ mod tests {
             sent,
             scopes,
             awaited,
-            lines: captured.trimmed(),
         }
     }
 
@@ -506,7 +391,7 @@ mod tests {
 
     /// A name the daemon has no service by never reaches the supervisor, so it reports no
     /// state for a service it does not run: each verb, waiting or not, sends nothing and
-    /// narrates the supervisor's own `no-op` verdict.
+    /// answers the supervisor's own `no-op` verdict.
     #[test]
     fn a_name_the_daemon_has_no_service_by_is_sent_nowhere() {
         use LifecycleAction::{Restart, Start, Stop, Trigger};
@@ -516,71 +401,35 @@ mod tests {
                 let label = format!("{} wait={wait}", action.keyword());
                 assert!(d.sent.is_empty(), "{label}: sent {:?}", d.sent);
                 assert_eq!(d.outcome, Some(LifecycleOutcome::NoOp), "{label}");
-                assert_eq!(
-                    d.lines,
-                    [format!("[svc] [OK] {} ghost (no-op)", action.keyword())],
-                    "{label}"
-                );
             }
         }
     }
 
-    /// A control leaf narrates exactly one line per outcome, never a `RUN`/`OK` pair (there
-    /// is no duration to bracket). A fire-and-forget send says it queued; a waiting send
-    /// prints nothing until the supervisor answers, then the §5a verdict it heard; a
-    /// detached one says it was not delivered and proceeds; and a quitting daemon's
-    /// refusal (ADR-0026, 2026-10-07) narrates `ERR` with the reason, so the caller sees
-    /// why nothing started. `afkd_queue` names the lane it moved and the capacity, and
+    /// A control leaf answers with its outcome: a fire-and-forget send has none, a waiting
+    /// send the §5a verdict the supervisor answered, a detached one `Undelivered`, and a
+    /// quitting daemon's refusal (ADR-0026, 2026-10-07) is `Refused`. `afkd.set_capacity`
     /// opens one `Lifecycle` node for `afkd trace`.
     #[test]
-    fn a_control_leaf_narrates_once_per_outcome() {
+    fn a_control_leaf_answers_with_its_outcome() {
         use LifecycleAction::{Restart, Start, Stop};
         use LifecycleOutcome::{Completed, NoOp, Refused, Superseded, Undelivered};
         let rows = [
-            (
-                Restart,
-                false,
-                Completed,
-                None,
-                "[OK] afkd_restart db (queued)",
-            ),
-            (
-                Stop,
-                true,
-                Completed,
-                Some(Completed),
-                "[OK] afkd_stop db (completed)",
-            ),
-            (Stop, true, NoOp, Some(NoOp), "[OK] afkd_stop db (no-op)"),
-            (
-                Stop,
-                true,
-                Superseded,
-                Some(Superseded),
-                "[OK] afkd_stop db (superseded)",
-            ),
-            (
-                Start,
-                true,
-                Refused,
-                Some(Refused),
-                "[ERR] afkd_start db (refused: the daemon is shutting down)",
-            ),
+            (Restart, false, Completed, None),
+            (Stop, true, Completed, Some(Completed)),
+            (Stop, true, NoOp, Some(NoOp)),
+            (Stop, true, Superseded, Some(Superseded)),
+            (Start, true, Refused, Some(Refused)),
         ];
-        for (action, wait, resolved, outcome, line) in rows {
+        for (action, wait, resolved, outcome) in rows {
             let d = dispatched_resolving(action, "db", wait, resolved);
-            assert_eq!(
-                (d.outcome, d.lines),
-                (outcome, vec![format!("[svc] {line}")])
-            );
+            assert_eq!(d.outcome, outcome, "{} wait={wait}", action.keyword());
         }
 
         let p = Parts::new();
-        let lines = p.narrated(|interp, c| {
-            let outcome = interp.lifecycle(Stop, "db", true, TIMEOUT, c);
-            assert_eq!(outcome, Some(Undelivered));
-        });
-        assert_eq!(lines, ["[svc] [OK] afkd_stop db (not delivered)"]);
+        assert_eq!(
+            p.interp().lifecycle(Stop, "db", true, TIMEOUT, &ctx()),
+            Some(Undelivered)
+        );
 
         let capacity_node = || {
             (
@@ -589,15 +438,6 @@ mod tests {
                 "capacity 12".to_owned(),
             )
         };
-        assert_eq!(
-            p.narrated(|interp, c| interp.set_queue_capacity(
-                "ops.媒体-lane",
-                12,
-                capacity_node(),
-                c
-            )),
-            vec!["[svc] [OK] afkd_queue ops.媒体-lane (capacity 12)"],
-        );
         let opened: Vec<(NodeKind, String, String)> = p
             .traced(|interp, c| interp.set_queue_capacity("ops.媒体-lane", 12, capacity_node(), c))
             .into_iter()

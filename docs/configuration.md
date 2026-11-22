@@ -788,7 +788,7 @@ card with no restart asked for.
 (10m unless its `$` line or `sh` call writes another), since afkd waits for the current step
 before stopping. A long-running process starts in `on_start proc()` with
 `$(detached=true) …`, which returns once the process is spawned, and is killed in
-`on_stop proc()`. A detached command narrates one `[ BG ]` line and no completion — you read "did
+`on_stop proc()`. A detached command is one step line and no completion — you read "did
 it launch?", never "did it finish?" — has no timeout, and `detached=true` beside a `timeout`
 is an error.
 

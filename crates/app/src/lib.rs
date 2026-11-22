@@ -164,6 +164,10 @@ const SKILL_PROBE_ARG: &str = "--version";
 /// core stores no vendor token.
 pub const DEFAULT_WORKER_KIND: &str = afkd_claude::WORKER_KIND;
 
+/// The display width the daemon cuts each line of a run's tree at: its console and its logs
+/// have no terminal to ask.
+const DAEMON_NARRATION_WIDTH: usize = 120;
+
 /// The project-local skills directory afkd searches if present (search root 1); afkd
 /// only reads it.
 const PROJECT_SKILLS_SUBDIR: &str = ".afkd/skills";
@@ -1266,27 +1270,26 @@ fn build_service(
         }
     }
 
-    // The `[source]` and narration tags are appended after this prefix either way.
+    // The `[source]` tag of an output line is appended after this prefix either way.
     let prefix = service_prefix(drop_service_label, &service.name, *name_width);
 
-    // The agent's decoded output on the child-output sink, byte-aligned with the
-    // `run_cmd` drains, so a headless `run_agent` narrates live rather than sitting
-    // silent from `[RUN]` to `[OK]`.
+    // The agent's raw lines, the ones it wrote that are not events, on the child-output sink,
+    // byte-aligned with the `run_cmd` drains.
     let captured_output = Some(afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&child_sink),
         prefix: Arc::from(prefix.as_bytes()),
         // The interpreter stamps each `run_agent`'s own node onto the clone it hands over.
         node: None,
-        level: afkd_engine::narrate::NarrationLevel::Every,
     });
 
-    // The narration channel, built unconditionally like `captured_output`, so the tagged
-    // step lines reach the console, `run.log` and every client alike.
-    let narration = afkd_engine::log::CapturedOutput {
+    // The narration channel, built unconditionally like `captured_output`, so the tree of
+    // each run's steps, indented under its stamp and service label, reaches the console,
+    // `run.log` and every client alike.
+    let narration = afkd_engine::narrate::Narration {
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
-        node: None,
-        level: afkd_engine::narrate::NarrationLevel::Every,
+        level: afkd_engine::narrate::Level::Every,
+        width: DAEMON_NARRATION_WIDTH,
     };
 
     // The service's program: its bodies and the registries its code resolves against.
@@ -1350,13 +1353,12 @@ fn build_service(
     // One sink per service, shared with the supervisor fault path and the trigger.
     let runner = runner
         .with_sink(Arc::clone(&sink))
-        // The verbatim drains, off the journal under a daemon; the `[RUN]`/`[OK]`
-        // narration keeps riding `sink`.
+        // The verbatim drains, off the journal under a daemon; the tree of steps keeps
+        // riding `sink`.
         .with_output_sink(Arc::clone(&child_sink))
-        // So a headless agent run is not silent.
+        // So an agent's raw lines are not lost.
         .with_worker_capture(captured_output)
-        // Shared with the worktree adapter, so step lines and git-command lines ride one
-        // stamped sink.
+        // One stamped sink for every step line of every run.
         .with_narration(Some(narration))
         // Two services sharing a `work_dir` in the same second mint the same run token
         // (Interval/Manual are not service-qualified), so the worktree branch and dir are
@@ -2018,6 +2020,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_built_services_run_is_narrated_as_a_tree_on_its_sink() {
+        // The daemon's wiring hands the runner the narration channel over the service's own
+        // sink: a run of the built service writes the tree of its steps there, the root line
+        // first and each step indented beneath it, with the label the sink's lines wear
+        // (none here, as the TUI's and the JSON stream's carry none), and the command
+        // runner writes none of its own.
+        use afkd_engine::context::{RunContext, RunToken};
+        use afkd_engine::signal::Signal;
+        use afkd_engine::testutil::RecordingSink;
+
+        let config = load_src(&service_src("manual", ""));
+        let recording = RecordingSink::shared();
+        let for_service = {
+            let recording = Arc::clone(&recording);
+            move |_: &str| Arc::clone(&recording) as Arc<dyn afkd_engine::log::LogSink>
+        };
+        let services = build_services(
+            &ProviderRegistry::builtin(),
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
+            Some(&for_service),
+            None,
+            LogFormat::Console,
+        )
+        .expect("the service constructs");
+        let dir = tempfile::tempdir().unwrap();
+        let base = RunContext::new(
+            dir.path(),
+            dir.path().join("scratch"),
+            RunToken::new("base"),
+        );
+        assert_eq!(services[0].runner.run_once(&base), Signal::Proceed);
+        assert_eq!(recording.trimmed(), ["on_run", "  $ true"]);
+    }
+
     /// The one-service program whose `s :: service(<kind>)` carries `settings`, with a
     /// `work_dir` and an `on_run` of one command.
     fn service_src(kind: &str, settings: &str) -> String {
@@ -2318,8 +2359,8 @@ mod tests {
         // sites take — `init`, `cleanup`, and the trigger body, the last of which the
         // built `SupervisedService` does not expose (it moves into `ServiceDef`). An
         // empty `run { }` under the property therefore produces no sandbox for the
-        // interpreter to enter, so no `[sbox] enter`/`leave` pair is narrated into a
-        // `run.log` and no `sandbox` node is opened into a `trace.jsonl`.
+        // interpreter to enter, so no sandbox node is opened into a `trace.jsonl`, and no
+        // step of it reaches a `run.log`'s tree.
         let code = afkd_engine::testutil::shell_body("echo 'r — 実行'")
             .code()
             .cloned()

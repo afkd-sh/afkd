@@ -572,8 +572,8 @@ role = "worker"
 
     #[test]
     fn each_envelope_maps_to_its_outcome() {
-        // The metadata the `[OK]` narration line and the dashboard's usage counter both
-        // read comes off the envelope intact. An absent field decodes as "the provider
+        // The metadata the agent's end line in the run's tree and the dashboard's usage
+        // counter both read comes off the envelope intact. An absent field decodes as "the provider
         // did not report it", not as a zero — the partial row separates the three one by
         // one, so "absent" cannot be an all-or-nothing accident. The wire carries all four
         // of `RunOutcome`'s variants (ADR-0082 §5); accepting `cut_short` does not move the
@@ -952,7 +952,6 @@ role = "worker"
                 sink: Arc::clone(&sink) as Arc<dyn afkd_engine::log::LogSink>,
                 prefix: Arc::from(b"[cards] ".as_slice()),
                 node: None,
-                level: afkd_engine::narrate::NarrationLevel::Every,
             }),
             ..adversarial_task(tmp.path())
         };

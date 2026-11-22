@@ -21,8 +21,8 @@ pub(super) struct Flow {
     /// The node status to close with when the signal cannot express it, as `Killed` for a
     /// send cut short; `None` derives it from the signal.
     pub(super) node_status: Option<NodeStatus>,
-    /// The span a self-timing leaf already measured for its narration line, so the node
-    /// closes with the same value; `None` measures it in the bracket.
+    /// The span a self-timing leaf already measured, so the node closes with the same value
+    /// the leaf's own result reports; `None` measures it in the bracket.
     pub(super) node_elapsed: Option<Duration>,
     /// Why the leaf failed, as its node's `Failed` event says it; `None` for a leaf that did
     /// not, or whose failure the trace already holds. A scope never passes its body's up:
@@ -141,14 +141,5 @@ impl Interpreter<'_> {
             flow.usage.tokens,
         );
         (flow, elapsed)
-    }
-
-    /// Emits one afkd-narrated line, the tag then `text`, on the run's narration channel; a
-    /// no-op without one, or when the channel's level hides the tag. Narration rides stderr
-    /// and is never indented.
-    pub(super) fn narrate(ctx: &RunContext, tag_label: &str, text: &str) {
-        if let Some(narration) = &ctx.narration {
-            narration.narrate(tag_label, text);
-        }
     }
 }

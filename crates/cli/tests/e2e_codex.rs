@@ -8,7 +8,7 @@
 //!
 //! One leg: an interval trigger sends to a `codex.agent(…)` that reaches a staged skill,
 //! whose message lands on the loopback bot — and the run's `run.log` / `trace.jsonl` carry
-//! the decoded agent message, the token-only `[OK]` line, and a tool node.
+//! the agent's message under its line in the tree, its token-only end line, and a tool node.
 //!
 //! Hermetic + gated like the other e2e suites: every bot interaction goes through
 //! `common::loopback`, the skill leg gates on `python3`, and the config uses the
@@ -29,8 +29,8 @@ const ITEM_STARTED: &str = r#"{"type":"item.started","item":{"id":"item_1","type
 const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}"#;
 
 /// The sample's `item.completed`, with its `"…"` body replaced by a realistic reply:
-/// multi-line and wide/unicode, so the log assertion proves the decoded prose reaches
-/// `run.log` framed per physical line rather than as one raw frame.
+/// multi-line and wide/unicode, so the log assertion proves the prose reaches `run.log`
+/// under the agent's line, one physical line each, rather than as one raw frame.
 const ITEM_COMPLETED: &str = r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"デプロイ done\n  - commented on the issue\n  - nothing else touched"}}"#;
 
 /// The message the stubbed agent's staged skill sends to the bot — the observable side
@@ -153,49 +153,60 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
         "the codex agent reached its staged skill, which POSTed the message"
     );
 
-    // The log surface: the decoded agent message reaches `run.log` (one physical line
-    // each, never a raw `{"type":` frame), and the `[OK]` line carries the token total
-    // and the exec's one turn, with NO `$` cost — codex reports none, and the line
-    // must still read cleanly.
+    // The log surface: the run's tree reaches `run.log` after its stamp and service label,
+    // the decoded agent message one physical line each under the agent, the item as a tool
+    // line, never a raw `{"type":` frame; and the agent's end line carries the token total
+    // and the exec's one turn, with NO `$` cost — codex reports none, and the line must
+    // still read cleanly.
     let logs: Vec<String> = run_logs(dir.path(), "worker")
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .collect();
     let log = logs.concat();
-    assert!(
-        log.contains("デプロイ done"),
-        "the decoded agent message reaches the service log:\n{log}"
+    let tree: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("[worker] ").map(|(_, rest)| rest))
+        .collect();
+    let at = |line: &str| {
+        tree.iter()
+            .position(|l| *l == line)
+            .unwrap_or_else(|| panic!("no `{line}` in the tree:\n{log}"))
+    };
+    let (send, tool, said, last_said) = (
+        at("  codexer  post the reply"),
+        at("    command_execution  bash -lc ls"),
+        at("    デプロイ done"),
+        at("      - nothing else touched"),
     );
     assert!(
-        log.contains("  - commented on the issue"),
-        "every physical line of a multi-line message is framed:\n{log}"
+        send < tool && tool < said && said < last_said,
+        "in the order it ran:\n{log}"
     );
-    assert!(
-        log.contains("tool: command_execution(bash -lc ls)"),
-        "the started item is narrated as a tool line:\n{log}"
+    assert_eq!(
+        tree[said + 1],
+        "      - commented on the issue",
+        "every physical line of a multi-line message is its own line:\n{log}"
+    );
+    assert_eq!(
+        tree[at("on_run")..=at("on_run") + 1],
+        ["on_run", "  $ test ! -f done.marker"]
     );
     assert!(
         !log.contains(r#"{"type":"turn.completed""#),
         "no raw event frame reaches the log:\n{log}"
     );
-    let ok_line = log
-        .lines()
-        .find(|l| l.contains("[OK]") && l.contains("run_agent: codexer"))
-        .unwrap_or_else(|| panic!("no [OK] run_agent line in:\n{log}"))
-        .to_owned();
+    let ok_line = tree
+        .iter()
+        .find(|l| l.starts_with("  codexer  done in "))
+        .unwrap_or_else(|| panic!("no end line for the agent in:\n{log}"));
+    // One `codex exec` is one turn; codex reports no cost, so none is shown.
     assert!(
-        ok_line.contains("24885 tok"),
-        "the [OK] line carries the token total: {ok_line}"
+        ok_line.ends_with("s, 1 turns, 24.9k tokens"),
+        "the end line carries the turn and the token total, and no cost: {ok_line}"
     );
-    // One `codex exec` is one turn; codex reports no cost, so none is narrated.
-    assert!(
-        ok_line.contains("(1 turns, "),
-        "the [OK] line counts the exec's one turn: {ok_line}"
-    );
-    assert!(
-        !ok_line.contains('$'),
-        "codex reports no cost, so none is narrated: {ok_line}"
-    );
+    for old in ["[OK]", "tool: ", "tool result", "run_agent", "tok "] {
+        assert!(!log.contains(old), "{old} in:\n{log}");
+    }
 
     // The tree surface: the started/completed item pair became a `Tool` node in the
     // run's trace, the same bytes an attached client folds.

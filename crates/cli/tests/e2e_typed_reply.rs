@@ -248,19 +248,35 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
     // claude takes the open form: a map is an object of its values.
     let lines = json!({"type": "object", "additionalProperties": {"type": "integer"}});
     assert_eq!(seen_schema(dir.path()), schema(&lines), "the open schema");
-    // The run's log: the send that fits is `[OK]`, each misfit `[ERR]`, with its usage.
+    // The run's log: each send is its agent's line with the prompt, and the line that ends it,
+    // beside it: `done in` with its usage for the send that fits, `failed after` with why for
+    // each misfit.
     let log: String = run_logs(dir.path(), "worker")
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .collect();
-    for (tag, prompt, detail) in [
-        ("[OK]", "right", "(2 turns, "),
-        ("[ERR]", "prose", "(reply does not fit, "),
-        ("[ERR]", "misshapen", "(reply does not fit, "),
-        ("[ERR]", "give_up", "(reply does not fit, "),
+    let tree: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("[worker] ").map(|(_, rest)| rest))
+        .collect();
+    for (prompt, end) in [
+        ("right", "  finder  done in "),
+        ("prose", "  finder  failed after "),
+        ("misshapen", "  finder  failed after "),
+        ("give_up", "  finder  failed after "),
     ] {
-        let line = format!("{tag} run_agent: finder  prompt={prompt}... {detail}");
-        assert!(log.contains(&line), "no {line:?} in:\n{log}");
+        let line = format!("  finder  {prompt}");
+        let at = tree
+            .iter()
+            .position(|l| *l == line)
+            .unwrap_or_else(|| panic!("no {line:?} in:\n{log}"));
+        let ended = tree[at + 1];
+        assert!(ended.starts_with(end), "{prompt}: {ended:?} in:\n{log}");
+        if prompt == "right" {
+            assert!(ended.ends_with("s, 2 turns, $0.04"), "{ended:?}");
+        } else {
+            assert!(ended.contains(": reply does not fit: "), "{ended:?}");
+        }
     }
 }
 

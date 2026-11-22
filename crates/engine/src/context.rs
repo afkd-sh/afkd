@@ -104,9 +104,6 @@ pub struct RunContext {
     /// Where a send's child stdout/stderr is streamed, with the service prefix; `None`
     /// headless, where the worker just drains its pipes.
     pub captured_output: Option<CapturedOutput>,
-    /// The per-service channel the interpreter's tagged narration lines go through, carried
-    /// in both modes; `None` emits no narration.
-    pub narration: Option<CapturedOutput>,
     /// The run's trace observer handle, a no-op unless the supervisor stamps the service's
     /// own.
     pub trace: TraceHandle,
@@ -176,7 +173,6 @@ impl std::fmt::Debug for RunContext {
             .field("service", &self.service)
             .field("log", &"<log-sink>")
             .field("captured_output", &"<captured-output>")
-            .field("narration", &"<narration>")
             .field("trace", &self.trace)
             .field("trace_node", &self.trace_node)
             .field("inbox", &self.inbox)
@@ -216,7 +212,6 @@ impl RunContext {
             service: None,
             log: stdio_sink(),
             captured_output: None,
-            narration: None,
             trace: TraceHandle::noop(),
             trace_node: None,
             inbox: Inbox::detached(),
@@ -257,24 +252,13 @@ impl RunContext {
         }
     }
 
-    /// A copy of this context carrying `narration` as the run's narration channel.
-    #[must_use]
-    pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
-        self.narration = narration;
-        self
-    }
-
-    /// A copy of this context whose log, captured output, narration and trace show every
-    /// secret its [`mask`](Self::mask) holds as `***`, those it learns later included
-    /// (reference §13.3).
+    /// A copy of this context whose log, captured output and trace show every secret its
+    /// [`mask`](Self::mask) holds as `***`, those it learns later included (reference §13.3).
     #[must_use]
     pub fn masked(&self) -> Self {
         let mut masked = self.clone();
         masked.log = MaskedSink::over(&self.log, &self.mask);
-        for capture in [&mut masked.captured_output, &mut masked.narration]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(capture) = &mut masked.captured_output {
             capture.sink = MaskedSink::over(&capture.sink, &self.mask);
         }
         masked.trace = self.trace.masked(&self.mask);

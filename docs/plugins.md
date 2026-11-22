@@ -2088,8 +2088,9 @@ The setup is an `enter` request and the teardown an `exit` request, each answere
   `@acme/kanban.lock: card 42 is locked by another run`, or
   `@acme/kanban.lock: the plugin refused to set the scope up` when you send none.
 - **A refused `exit` is logged, and the run's outcome stands**: the block has already
-  ended. The service log reads `[ERR] @acme/kanban.lock teardown: <your error>`, or
-  `… teardown: the plugin refused to tear the scope down` when you send none.
+  ended. The service log shows a line `✗ kanban.lock failed: @acme/kanban.lock teardown:
+  <your error>` under the scope's own line, or `… teardown: the plugin refused to tear the
+  scope down` when you send none.
 - **The 60-second call deadline applies to each request.** A missed reply to `enter` fails
   the run, and a missed reply to `exit` is logged as a failed teardown.
 
@@ -2349,8 +2350,9 @@ rather than refused.
 → {"type": "command", "command": "run", "service": "intake"}
 ← {"type":"meta","meta":"host_load","cpu_pct":1,"mem_used":1811746816,"mem_total":34359738368,"rx_bps":6634,"tx_bps":49652}
 ← {"type":"event","event":"run_started","service":"intake"}
+← {"type":"log","service":"intake","stream":"stderr","line":"[intake] on_run"}
+← {"type":"log","service":"intake","stream":"stderr","line":"[intake]   $ cp -r $AFKD_SCRATCH_DIR/task ./handled-$INBOX_ITEM"}
 ← {"type":"trace","service":"intake","event":{"op":"opened","node":{"id":1,"kind":"cmd","label":"cp -r $AFKD_SCRATCH_DIR/task ./handled-$INBOX_ITEM","detail":""},"at":{"year":2026,"month":9,"day":30,"hour":17,"minute":24,"second":16,"millis":698}}}
-← {"type":"log","service":"intake","stream":"stderr","line":"[intake] [OK] run_cmd: cp -r $AFKD_SCRATCH_DIR/task ./handled-$INBOX_ITEM (exit 0, 1ms)"}
 ← {"type":"trace","service":"intake","event":{"op":"closed","id":1,"status":"ok","elapsed_ms":1}}
 ← {"type":"event","event":"run_ok","service":"intake","elapsed_ms":2}
 ```

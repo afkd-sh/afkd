@@ -19,7 +19,6 @@ use super::tools::{LiveTool, ToolCalls};
 use super::value::{dollars, outcome, CallError, MadeVal, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, Usage};
 use crate::context::RunContext;
-use crate::narrate;
 use crate::signal::Signal;
 use crate::skills::prepare_skills;
 use crate::sync::lock;
@@ -342,7 +341,7 @@ fn gave_up(shape: Option<&ReplyShape>, said: Option<&str>) -> String {
     )
 }
 
-/// Why a run that did not finish did not, in the narration's words.
+/// Why a run that did not finish did not, as a send's `.err` message says it.
 fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
     match outcome {
         RunOutcome::Unfinished => "stopped at its turn limit".to_owned(),
@@ -374,19 +373,6 @@ fn prompt_summary(prompt: &str) -> String {
         Some(_) => format!("{first}…"),
         None => first.to_owned(),
     }
-}
-
-/// The prompt token shown after the agent name on a send's narration line, with a
-/// two-space separator: `  prompt=<leading-snippet>...`, newlines folded to spaces.
-fn prompt_token(prompt: &str) -> String {
-    /// Enough to identify the call without spilling the whole prompt into the log.
-    const SNIPPET: usize = 40;
-    let snippet: String = prompt
-        .chars()
-        .take(SNIPPET)
-        .map(|c| if c == '\n' { ' ' } else { c })
-        .collect();
-    format!("  prompt={snippet}...")
 }
 
 /// The procs a send's agent may call as tools (reference §7.6), and what runs a call of one.
@@ -504,8 +490,6 @@ impl Interpreter<'_> {
             },
         };
         let mount = server.as_ref().map(|(listener, _)| listener.mount());
-        // The start and result lines share one label, so the reader pairs them.
-        let label = format!("run_agent: {name}{}", prompt_token(&prompt));
         let skill_staging_dir = prepare_skills(
             self.skill_prep,
             &agent.worker_kind,
@@ -568,7 +552,6 @@ impl Interpreter<'_> {
             )
         };
         // The span is measured through the `Clock` seam, so a fake clock is deterministic.
-        Self::narrate(ctx, "RUN", &label);
         let start = self.clock.now();
         let outcome = match &server {
             None => self.run_within_deadline(&task, agent.timeout, ctx.run_token.as_str()),
@@ -585,11 +568,9 @@ impl Interpreter<'_> {
             }
             _ => None,
         };
-        // A send that did not finish: its `ERR` line names `detail` beside the span, its
-        // fault names the agent, then `why`, and its node says `failure`.
-        let failed = |detail: &str, why: &str, failure: String| {
-            let line = format!("{label} ({detail}, {})", narrate::format_duration(dur));
-            Self::narrate(ctx, "ERR", &line);
+        // A send that did not finish: its fault names the agent, then `why`, and its node says
+        // `failure`.
+        let failed = |why: &str, failure: String| {
             Flow::of(Signal::Fault(format!(
                 "agent '{name}' did not finish its run{why}"
             )))
@@ -606,20 +587,6 @@ impl Interpreter<'_> {
                 }),
                 Some(Ok(_)),
             ) => {
-                // `(<turns>, <dur>, <tokens>, <cost>)`, omitting whatever the envelope did not
-                // confirm; duration always shows.
-                let mut parts = Vec::new();
-                if let Some(t) = turns {
-                    parts.push(format!("{t} turns"));
-                }
-                parts.push(narrate::format_duration(dur));
-                if let Some(tk) = tokens {
-                    parts.push(format!("{tk} tok"));
-                }
-                if let Some(c) = cost {
-                    parts.push(format!("${c:.2}"));
-                }
-                Self::narrate(ctx, "OK", &format!("{label} ({})", parts.join(", ")));
                 // One event per send, so a multi-agent run accumulates naturally.
                 ctx.report.agent_finished(turns, tokens, cost);
                 Flow {
@@ -630,7 +597,7 @@ impl Interpreter<'_> {
                     },
                     ..Flow::proceed()
                 }
-                // The node closes with the span the narration reported.
+                // The node closes with the span measured here.
                 .timed(dur)
             }
             // The agent ran, and its reply does not fit the agent's type: a failed send
@@ -652,11 +619,6 @@ impl Interpreter<'_> {
                 ),
                 misfit,
             ) => {
-                let line = format!(
-                    "{label} (reply does not fit, {})",
-                    narrate::format_duration(dur)
-                );
-                Self::narrate(ctx, "ERR", &line);
                 ctx.report.agent_finished(turns, tokens, cost);
                 let why = match misfit {
                     Some(Err(why)) => why.clone(),
@@ -674,33 +636,21 @@ impl Interpreter<'_> {
                 .failing(format!("reply does not fit: {why}"))
             }
             (Ok(RunOutcome::Unfinished), _) => {
-                failed("turn limit", " (Unfinished)", "ran out of turns".to_owned())
+                failed(" (Unfinished)", "ran out of turns".to_owned())
             }
             (Ok(RunOutcome::Abandoned { pending }), _) => {
                 let noun = if *pending == 1 { "task" } else { "tasks" };
                 let detail = format!("ended with {pending} background {noun} running");
-                failed(&detail, " (Abandoned)", detail.clone())
+                failed(" (Abandoned)", detail)
             }
             (Ok(RunOutcome::NoReply { reason }), _) => {
                 let failure = match reason {
                     Some(reason) => format!("no reply: {reason}"),
                     None => "no reply".to_owned(),
                 };
-                failed("no reply", " (NoReply)", failure)
+                failed(" (NoReply)", failure)
             }
             (Ok(RunOutcome::CutShort), _) => {
-                // The deadline reason rides a separate earlier `[wf]` line. The engine cannot
-                // see which signal reaped the child, so it names SIGKILL, the guaranteed final
-                // signal of the kill sequence.
-                Self::narrate(
-                    ctx,
-                    "wf",
-                    &format!(
-                        "run_agent: {name} timed out after {} - sending SIGKILL",
-                        narrate::format_duration(agent.timeout)
-                    ),
-                );
-                Self::narrate(ctx, "SIG", &format!("{label} (killed by SIGKILL)"));
                 Flow::of(Signal::Fault(format!(
                     "agent '{name}' did not finish its run (CutShort)"
                 )))
@@ -709,7 +659,7 @@ impl Interpreter<'_> {
                 .status(NodeStatus::Killed)
                 .failing(format!("timed out after {}", spelled(agent.timeout)))
             }
-            (Err(err), _) => failed("no reply", &format!(": {err}"), format!("no reply: {err}")),
+            (Err(err), _) => failed(&format!(": {err}"), format!("no reply: {err}")),
         };
         (
             flow,
@@ -759,9 +709,9 @@ mod tests {
     use super::*;
     use crate::eval::fixture::{ctx, traced_ctx, Parts};
     use crate::filesystem::FileSystem;
-    use crate::log::{CapturedOutput, LogSink};
+    use crate::log::CapturedOutput;
     use crate::skills::SkillPrep;
-    use crate::testutil::{agent, RecordingSink};
+    use crate::testutil::agent;
     use crate::trace::TraceEvent;
     use crate::worker::Worker;
 
@@ -823,19 +773,11 @@ mod tests {
     #[test]
     fn run_agent_deadline_cuts_short_and_kills_the_group() {
         // A worker that blocks past the agent's deadline: the engine must cut it short,
-        // not wait it out, and kill the run's group, keyed by the run token. The cut-short
-        // narrates a SEPARATE `[wf]` reason line before the `[SIG]` exit line, which names
-        // only the signal it sent.
+        // not wait it out, and kill the run's group, keyed by the run token. The agent's node
+        // says why it was killed: its deadline, in the language's spelling.
         let mut p = Parts::new();
         p.agents.push(slow_agent());
-        let captured = RecordingSink::shared();
         let (c, rec) = traced_ctx();
-        let c = c.with_narration(Some(CapturedOutput {
-            sink: Arc::clone(&captured) as Arc<dyn LogSink>,
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-            level: narrate::NarrationLevel::Every,
-        }));
         let sent = p
             .interp_with(&SlowWorker)
             .send("slow", "fix it".into(), None, None, None, &c);
@@ -868,14 +810,8 @@ mod tests {
             .collect();
         assert_eq!(closed, [(NodeStatus::Killed, None, None, None)]);
         assert_eq!(
-            captured.trimmed(),
-            [
-                "[svc] [RUN] run_agent: slow  prompt=fix it...",
-                // The prior `[wf]` reason line names the bare agent (no prompt token)…
-                "[svc] [wf] run_agent: slow timed out after 20ms - sending SIGKILL",
-                // …while the `[SIG]` exit line carries the full label.
-                "[svc] [SIG] run_agent: slow  prompt=fix it... (killed by SIGKILL)",
-            ]
+            agent_nodes(&rec).1,
+            [(Some(1), "timed out after 20ms".to_owned())]
         );
     }
 
@@ -969,7 +905,6 @@ mod tests {
             sink: crate::log::stdio_sink(),
             prefix: Arc::from(&b"[svc] "[..]),
             node: None,
-            level: narrate::NarrationLevel::Every,
         });
         p.interp_with(&worker)
             .send("planner", "plan".into(), None, None, None, &c.with_node(7));
@@ -1176,82 +1111,47 @@ mod tests {
         );
     }
 
-    // ---- narration (the service-log overhaul) -------------------------------
-    //
-    // Durations render `0ms` (the `FakeClock` is a fixed instant).
-
-    /// A send narrates one `[RUN]` line and one result line, each carrying the prompt
-    /// token (two-space separator): a 40-character leading snippet, newlines folded to
-    /// spaces, so a long multi-line unicode prompt stays one identifiable line. The
-    /// result is `[OK]` for `Finished`, rendering `(<turns>, <dur>, <tokens>, <cost>)`
-    /// and omitting whichever of turns/tokens/cost the envelope did not confirm, and
-    /// `[ERR]` naming why for every other end. No raw envelope reaches the log.
+    /// A send closes its node with the usage the envelope confirmed, whichever of turns,
+    /// tokens and cost it carried, so the tree's end line shows no more; a send that does not
+    /// finish closes it failed, an unfit reply with the usage it spent.
     #[test]
-    fn run_agent_narrates_its_outcome() {
-        let long =
-            "レビュー the diff in crates/engine —\nthen file a follow-up change ✓ with the rest";
-        let snippet = "レビュー the diff in crates/engine — then fi";
-        assert_eq!(snippet.chars().count(), 40);
-        let rows = [
+    fn a_send_closes_its_node_with_the_usage_its_envelope_confirmed() {
+        type Spent = (Option<u32>, Option<u64>, Option<f64>);
+        let rows: [(RunOutcome, NodeStatus, Spent); 8] = [
             (
                 finished(Some(3), Some(0.05), Some(1234)),
-                "go",
-                "go",
-                "[OK]",
-                "(3 turns, 0ms, 1234 tok, $0.05)",
+                NodeStatus::Ok,
+                (Some(3), Some(1234), Some(0.05)),
             ),
             (
                 finished(Some(3), Some(0.05), None),
-                "go",
-                "go",
-                "[OK]",
-                "(3 turns, 0ms, $0.05)",
+                NodeStatus::Ok,
+                (Some(3), None, Some(0.05)),
             ),
             (
                 finished(Some(3), None, None),
-                "go",
-                "go",
-                "[OK]",
-                "(3 turns, 0ms)",
+                NodeStatus::Ok,
+                (Some(3), None, None),
             ),
-            (finished(None, None, None), long, snippet, "[OK]", "(0ms)"),
+            (
+                finished(None, None, None),
+                NodeStatus::Ok,
+                (None, None, None),
+            ),
             (
                 RunOutcome::Unfinished,
-                "go",
-                "go",
-                "[ERR]",
-                "(turn limit, 0ms)",
-            ),
-            (
-                RunOutcome::Abandoned { pending: 1 },
-                "go",
-                "go",
-                "[ERR]",
-                "(ended with 1 background task running, 0ms)",
+                NodeStatus::Failed,
+                (None, None, None),
             ),
             (
                 RunOutcome::Abandoned { pending: 2 },
-                "go",
-                "go",
-                "[ERR]",
-                "(ended with 2 background tasks running, 0ms)",
+                NodeStatus::Failed,
+                (None, None, None),
             ),
             (
                 RunOutcome::no_reply(),
-                "go",
-                "go",
-                "[ERR]",
-                "(no reply, 0ms)",
-            ),
-            // The provider's reason reaches the result's Err, not the narration line.
-            (
-                RunOutcome::NoReply {
-                    reason: Some("Failed to authenticate. API Error: 401".to_owned()),
-                },
-                "go",
-                "go",
-                "[ERR]",
-                "(no reply, 0ms)",
+                NodeStatus::Failed,
+                (None, None, None),
             ),
             (
                 RunOutcome::Unfit {
@@ -1261,28 +1161,32 @@ mod tests {
                     session: None,
                     text: None,
                 },
-                "go",
-                "go",
-                "[ERR]",
-                "(reply does not fit, 0ms)",
+                NodeStatus::Failed,
+                (Some(9), None, Some(0.21)),
             ),
         ];
-        for (outcome, prompt, token, tag, result) in rows {
+        for (outcome, status, usage) in rows {
             let label = format!("{outcome:?}");
             let mut p = Parts::new();
             p.agents.push(agent("coder"));
             p.worker.push(outcome);
-            let lines = p.narrated(|interp, c| {
-                interp.send("coder", prompt.into(), None, None, None, c);
+            let events = p.traced(|interp, c| {
+                interp.send("coder", "go".into(), None, None, None, c);
             });
-            assert_eq!(
-                lines,
-                [
-                    format!("[svc] [RUN] run_agent: coder  prompt={token}..."),
-                    format!("[svc] {tag} run_agent: coder  prompt={token}... {result}"),
-                ],
-                "{label}"
-            );
+            let closed: Vec<_> = events
+                .iter()
+                .filter_map(|ev| match ev {
+                    TraceEvent::Closed {
+                        status,
+                        turns,
+                        tokens,
+                        cost,
+                        ..
+                    } => Some((*status, (*turns, *tokens, *cost))),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(closed, [(status, usage)], "{label}");
         }
     }
 }

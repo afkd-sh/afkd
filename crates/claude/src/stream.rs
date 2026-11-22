@@ -1,8 +1,9 @@
 //! Pure `claude --output-format stream-json` event handling for the live service log
-//! (ADR-0035). [`decode_event`] renders one event line to readable lines, noise frames to
-//! none and an unparseable line raw; [`result_envelope`] locates the terminal `result`
-//! line for [`crate::worker::classify`]; [`StreamState`], the one stateful part, also
-//! pairs each `tool_use` with its `tool_result` into trace events. All sink-free.
+//! (ADR-0035). [`StreamState`], the one stateful part, pairs each `tool_use` with its
+//! `tool_result` and each text block with the node it was said under into trace events, and
+//! passes a line that is not JSON through raw, which is all the log keeps of the stream;
+//! [`result_envelope`] locates the terminal `result` line for [`crate::worker::classify`].
+//! All sink-free.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,42 +93,6 @@ enum ToolResultContent {
 struct ContentPiece {
     #[serde(default)]
     text: Option<String>,
-}
-
-/// Renders one `stream-json` event `line` to zero, one or many readable lines, without
-/// trailing newlines. Noise frames render nothing, since they only burn the TUI ring;
-/// only a line that is not JSON survives raw.
-pub(crate) fn decode_event(line: &str) -> Vec<String> {
-    let trimmed = line.trim_end_matches(['\n', '\r']);
-    match serde_json::from_str::<Frame>(trimmed) {
-        Ok(frame) => render_frame(&frame),
-        Err(_) => vec![trimmed.to_owned()],
-    }
-}
-
-/// Renders one parsed [`Frame`] to its readable lines, shared by [`decode_event`] and
-/// [`StreamState::feed`] so both walk a frame alike.
-fn render_frame(frame: &Frame) -> Vec<String> {
-    match frame {
-        Frame::Assistant { message, .. } | Frame::User { message, .. } => {
-            message.content.iter().filter_map(render_block).collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Renders one content block, or `None` for a block that should stay silent.
-fn render_block(block: &Block) -> Option<String> {
-    match block {
-        Block::Text { text } => Some(text.clone()),
-        Block::ToolUse { name, input, .. } => {
-            Some(format!("tool: {name}({})", tool_arg(name, input)))
-        }
-        Block::ToolResult { content, .. } => {
-            Some(format!("tool result: {}", flatten_result(content)))
-        }
-        Block::Thinking {} | Block::RedactedThinking {} | Block::Unknown => None,
-    }
 }
 
 /// Projects a `tool_use` argument per tool, each reading its most informative input key;
@@ -232,13 +197,14 @@ impl StreamState {
         }
     }
 
-    /// Feeds one `line`, stamped `now`, returning the same rendered lines [`decode_event`]
-    /// would and the trace events this line correlated.
-    pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
+    /// Feeds one `line`, stamped `now`, returning the line itself, without its newline, when
+    /// it is not JSON, which the log keeps verbatim, and the trace events this line
+    /// correlated. A JSON frame has no line of its own: what it says is the tree's to tell.
+    pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Option<String>, Vec<TraceEvent>) {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Frame>(trimmed) {
-            Ok(frame) => (render_frame(&frame), self.correlate(&frame, now)),
-            Err(_) => (vec![trimmed.to_owned()], Vec::new()),
+            Ok(frame) => (None, self.correlate(&frame, now)),
+            Err(_) => (Some(trimmed.to_owned()), Vec::new()),
         }
     }
 
@@ -482,103 +448,72 @@ mod tests {
     use std::fmt::Write as _;
 
     #[test]
-    fn each_frame_renders_its_lines() {
-        // Parity: `decode_event` and the rendered half of `StreamState::feed` are the two
-        // surfaces that render one stream line, so every row is asserted through both.
-        let cases: Vec<(&str, Vec<&str>)> = vec![
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"X"}]}}"#,
-                vec!["X"],
-            ),
-            // Each known tool renders its most informative input, not its first string.
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo check"}}]}}"#,
-                vec!["tool: Bash(cargo check)"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"p"}}]}}"#,
-                vec!["tool: Read(p)"],
-            ),
-            (
-                r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"exit 0"}]}}"#,
-                vec!["tool result: exit 0"],
-            ),
-            // An array-shaped `tool_result` (as `Read`/`Grep` return) renders its text.
-            (
-                r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"line one"}]}]}}"#,
-                vec!["tool result: line one"],
-            ),
-            // The noise frames render nothing, with real extra fields so the
-            // empty-struct-variant contract holds. The result envelope is summarised by
-            // the engine's `[OK] run_agent: …` line instead (reversing ADR-0035).
-            (
-                r#"{"type":"system","subtype":"thinking_tokens","tokens":42}"#,
-                vec![],
-            ),
-            (
-                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":3}"#,
-                vec![],
-            ),
-            (r#"{"type":"rate_limit_event","retry_after":30}"#, vec![]),
-            // The 23-per-run leak: an empty `thinking` plus a base64 `signature`.
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"AAAABBBB"}]}}"#,
-                vec![],
-            ),
-            // Multi-block turns render their text and tool lines, never JSON.
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"S"},{"type":"text","text":"hello"}]}}"#,
-                vec!["hello"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"running"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
-                vec!["running", "tool: Bash(ls)"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"x"}}]}}"#,
-                vec!["tool: Grep(x)"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"x","path":"src"}}]}}"#,
-                vec!["tool: Grep(x src)"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Glob","input":{"path":"crates","pattern":"**/*.rs"}}]}}"#,
-                vec!["tool: Glob(**/*.rs)"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Task","input":{"description":"do it"}}]}}"#,
-                vec!["tool: Task(do it)"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebFetch","input":{"prompt":"summarise it","url":"http://x"}}]}}"#,
-                vec!["tool: WebFetch(http://x)"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"a"},{"content":"b"}]}}]}}"#,
-                vec!["tool: TodoWrite(2 items)"],
-            ),
-            // An unknown tool: its first string input, else an ellipsis — never a dump.
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__foo__bar","input":{"query":"hi"}}]}}"#,
-                vec!["tool: mcp__foo__bar(hi)"],
-            ),
-            (
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Foo","input":{"n":1}}]}}"#,
-                vec!["tool: Foo(…)"],
-            ),
-            // The one fallback that stays: a line that is not JSON survives raw.
-            ("not json at all\n", vec!["not json at all"]),
-            // A future frame type is ignored, not dumped.
-            (r#"{"type":"some_new_frame","payload":{"a":1}}"#, vec![]),
+    fn a_json_frame_has_no_line_of_its_own_and_one_that_is_not_json_passes_verbatim() {
+        // Every shape of frame the CLI writes: text, each tool's call and result, the noise
+        // frames, thinking, a future type, a multi-block turn. None leaves a line for the log;
+        // what they say is the tree's.
+        let frames = [
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"X"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo check"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"p"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"exit 0"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"line one"}]}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"verdict":"pass"}}]}}"#,
+            r#"{"type":"system","subtype":"thinking_tokens","tokens":42}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"num_turns":3}"#,
+            r#"{"type":"rate_limit_event","retry_after":30}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"AAAABBBB"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"running"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"some_new_frame","payload":{"a":1}}"#,
         ];
-        for (line, expected) in cases {
-            assert_eq!(decode_event(line), expected, "{line}");
-            let (rendered, _) = StreamState::new(None, ids()).feed(line, at(0, 0));
-            assert_eq!(rendered, expected, "{line}");
+        for line in frames {
+            let (raw, _) = StreamState::new(None, ids()).feed(line, at(0, 0));
+            assert_eq!(raw, None, "{line}");
         }
-        let (_, events) = StreamState::new(None, ids()).feed("not json at all\n", at(0, 0));
-        assert!(events.is_empty(), "junk correlates nothing: {events:?}");
+        // The one fallback: a line that is not JSON survives, its newline off, and
+        // correlates nothing.
+        for (line, kept) in [
+            ("not json at all\n", "not json at all"),
+            ("  warning: ✗ 日本\r\n", "  warning: ✗ 日本"),
+            ("", ""),
+        ] {
+            let (raw, events) = StreamState::new(None, ids()).feed(line, at(0, 0));
+            assert_eq!(raw.as_deref(), Some(kept), "{line:?}");
+            assert!(events.is_empty(), "junk correlates nothing: {events:?}");
+        }
+    }
+
+    #[test]
+    fn a_tool_node_shows_its_most_informative_input_never_a_dump() {
+        // Each known tool shows its most informative input, not its first string; an
+        // unknown tool its first string input, else an ellipsis.
+        for (name, input, shown) in [
+            ("Bash", r#"{"command":"cargo check"}"#, "cargo check"),
+            ("Read", r#"{"file_path":"p"}"#, "p"),
+            ("Grep", r#"{"pattern":"x"}"#, "x"),
+            ("Grep", r#"{"pattern":"x","path":"src"}"#, "x src"),
+            (
+                "Glob",
+                r#"{"path":"crates","pattern":"**/*.rs"}"#,
+                "**/*.rs",
+            ),
+            ("Task", r#"{"description":"do it"}"#, "do it"),
+            (
+                "WebFetch",
+                r#"{"prompt":"summarise it","url":"http://x"}"#,
+                "http://x",
+            ),
+            (
+                "TodoWrite",
+                r#"{"todos":[{"content":"a"},{"content":"b"}]}"#,
+                "2 items",
+            ),
+            ("mcp__foo__bar", r#"{"query":"hi"}"#, "hi"),
+            ("Foo", r#"{"n":1}"#, "…"),
+        ] {
+            let input: Value = serde_json::from_str(input).unwrap();
+            assert_eq!(tool_arg(name, &input), shown, "{name}");
+        }
     }
 
     #[test]
@@ -799,14 +734,11 @@ mod tests {
                 .1,
             [said(Some(42), "orphan")]
         );
-        // Blank text says nothing, and the rendered lines are what they were.
-        let (rendered, events) = state.feed(&text_line(None, "  \n"), at(0, 0));
-        assert_eq!((rendered.len(), events), (1, vec![]));
-        let (rendered, events) = state.feed(&text_line(None, "hi"), at(0, 0));
-        assert_eq!(
-            (rendered, events),
-            (vec!["hi".to_owned()], vec![said(Some(42), "hi")])
-        );
+        // Blank text says nothing, and a frame leaves no line of its own for the log.
+        let (raw, events) = state.feed(&text_line(None, "  \n"), at(0, 0));
+        assert_eq!((raw, events), (None, vec![]));
+        let (raw, events) = state.feed(&text_line(None, "hi"), at(0, 0));
+        assert_eq!((raw, events), (None, vec![said(Some(42), "hi")]));
         // What a `user` frame carries is what the agent was told, not what it said.
         let told = r#"{"type":"user","message":{"content":[{"type":"text","text":"keep going"}]}}"#;
         assert_eq!(state.feed(told, at(0, 0)).1, []);
@@ -816,9 +748,9 @@ mod tests {
     fn a_structured_output_call_and_its_result_open_and_close_no_node() {
         let mut state = StreamState::new(Some(42), ids());
         let call = tool_use_line("so1", "StructuredOutput", r#"{"verdict":"pass — 合格"}"#);
-        let (rendered, events) = state.feed(&call, at(0, 0));
+        let (raw, events) = state.feed(&call, at(0, 0));
         assert_eq!(events, []);
-        assert_eq!(rendered.len(), 1, "the log line still reads as a tool call");
+        assert_eq!(raw, None, "the log keeps nothing of the call");
         assert_eq!(
             state
                 .feed(&tool_result_line("so1", false, "ok"), at(1, 0))

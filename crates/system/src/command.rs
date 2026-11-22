@@ -14,11 +14,11 @@ use afkd_engine::command::{
 };
 use afkd_engine::context::RunContext;
 use afkd_engine::log::{stdio_sink, LogSink, LogStream, MaskedSink};
-use afkd_engine::narrate::NarrationLevel;
+use afkd_engine::narrate::signal_name;
 use afkd_engine::trace::OutSize;
 
 use crate::cgroup::OomKill;
-use crate::prefix::{drain_capturing, emit_line, emit_text, source_prefix, LinePrefix};
+use crate::prefix::{drain_capturing, emit_text, source_prefix, LinePrefix};
 use crate::subprocess::{self, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 /// How long a timed-out `sh(...)` call's group has between SIGTERM and SIGKILL.
@@ -33,8 +33,8 @@ pub struct ShellCommandRunner {
     /// Where each prefixed output line goes: the console by default, a capturing sink for an
     /// interactive front-end. Shared across the stdout and stderr drains.
     sink: Arc<dyn LogSink>,
-    /// Where the child's verbatim output goes when it should diverge from the narration
-    /// `sink`; `None` follows `sink`. The daemon sends the child firehose to `run.log` only.
+    /// Where the child's verbatim output goes when it should diverge from `sink`; `None`
+    /// follows `sink`. The daemon sends the child firehose to `run.log` only.
     output_sink: Option<Arc<dyn LogSink>>,
     /// The grace a timed-out `sh(...)` call's group gets between SIGTERM and SIGKILL:
     /// [`SH_KILL_GRACE`], shortened only by tests.
@@ -42,9 +42,6 @@ pub struct ShellCommandRunner {
     /// Whether the child's lines go out bare, with no service or source tag: a script's
     /// commands write to its terminal as they would from a shell.
     untagged: bool,
-    /// Which of its narration lines this runner writes: the service's narration channel's
-    /// level, so the three narrators agree on what a quiet channel shows.
-    level: NarrationLevel,
 }
 
 impl std::fmt::Debug for ShellCommandRunner {
@@ -54,7 +51,6 @@ impl std::fmt::Debug for ShellCommandRunner {
             .field("prefix", &self.prefix)
             .field("kill_grace", &self.kill_grace)
             .field("untagged", &self.untagged)
-            .field("level", &self.level)
             .finish_non_exhaustive()
     }
 }
@@ -70,7 +66,6 @@ impl ShellCommandRunner {
             output_sink: None,
             kill_grace: SH_KILL_GRACE,
             untagged: false,
-            level: NarrationLevel::Every,
         }
     }
 
@@ -82,67 +77,35 @@ impl ShellCommandRunner {
         self
     }
 
-    /// Diverts the child's verbatim output to `sink`, leaving the runner's narration on its
-    /// own sink.
+    /// Diverts the child's verbatim output to `sink`, leaving the runner's own sink to
+    /// whatever else the service writes there.
     #[must_use]
     pub fn with_output_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.output_sink = Some(sink);
         self
     }
 
-    /// Writes the child's output lines bare, as a script's terminal shows them; the
-    /// narration keeps its prefix.
+    /// Writes the child's output lines bare, as a script's terminal shows them.
     #[must_use]
     pub fn with_untagged_output(mut self) -> Self {
         self.untagged = true;
         self
     }
-
-    /// Writes only the narration lines `level` shows; the child's output is written whatever
-    /// the level.
-    #[must_use]
-    pub fn with_narration_level(mut self, level: NarrationLevel) -> Self {
-        self.level = level;
-        self
-    }
-
-    /// Narrates one tagged line into this service's log, through the same prefix and sink as
-    /// the child's output, on `Stderr` so it stays distinct from the command's stdout. Two
-    /// bounded lines per step cannot flood the ring, and the tag format is shared with the
-    /// interpreter's and the worktree adapter's. Each secret `ctx`'s run holds shows as
-    /// `***`, though the command itself ran with it. A tag the runner's level hides writes
-    /// nothing.
-    fn narrate(&self, tag_label: &str, text: &str, ctx: &RunContext) {
-        if !self.level.shows(tag_label) {
-            return;
-        }
-        let line = format!(
-            "{} {}\n",
-            afkd_engine::narrate::tag(tag_label),
-            ctx.mask.mask(text)
-        );
-        emit_line(
-            self.sink.as_ref(),
-            self.prefix.as_bytes(),
-            LogStream::Stderr,
-            line.as_bytes(),
-        );
-    }
 }
 
-/// How a command ended, carried from the single exit site to the result narration.
+/// How a command ended, carried from the single exit site to the outcome.
 enum Exit {
     /// The process exited with this status code.
     Coded(i32),
     /// The process was terminated by this signal number.
     Signalled(i32),
     /// The call's timeout passed, and its group was stopped.
-    TimedOut(Duration),
+    TimedOut,
     /// The kernel killed it at its cgroup's memory ceiling. Told by the leaf's
     /// `memory.events`, since a confiner turns the inner kill into an exit code.
     OutOfMemory(OomKill),
     /// The host, not the command, failed: the shell could not be launched or reaped. Carries
-    /// the OS error's text, so the narration names the real fault rather than an exit code.
+    /// the OS error's text, so the failure names the real fault rather than an exit code.
     HostFailure { stage: HostStage, err: String },
 }
 
@@ -153,7 +116,7 @@ enum HostStage {
 }
 
 impl HostStage {
-    /// The narration phrase naming what the host could not do.
+    /// The phrase naming what the host could not do.
     fn describe(&self) -> &'static str {
         match self {
             Self::Spawn => "could not launch /bin/sh",
@@ -162,11 +125,11 @@ impl HostStage {
     }
 }
 
-/// The longest host-error text a result line carries, in chars.
+/// The longest host-error text an outcome carries, in chars.
 const HOST_ERROR_MAX: usize = 200;
 
-/// An `io::Error`'s message made one bounded narration line: newlines collapse to spaces
-/// and it is cut at `HOST_ERROR_MAX` chars, since a confinement error can be long.
+/// An `io::Error`'s message made one bounded line: newlines collapse to spaces and it is cut
+/// at `HOST_ERROR_MAX` chars, since a confinement error can be long.
 fn host_error_text(err: &io::Error) -> String {
     let flat: String = err
         .to_string()
@@ -179,41 +142,15 @@ fn host_error_text(err: &io::Error) -> String {
     }
 }
 
-/// The `(tag, text)` a finished command (its `verb`) narrates: `[OK]`/`[ERR]` with
-/// `(exit N, <dur>)`, `[SIG]` for a signal or a timeout, and `[ERR]` with the OS error
-/// for a host failure, so `exit 127` never appears where nothing exited.
-fn result_narration(verb: &str, cmd: &str, exit: &Exit, dur: Duration) -> (&'static str, String) {
+/// Why an awaited `$` line failed, when the exit code and the call's own timeout do not say:
+/// the signal that ended it, the memory ceiling that killed it, or the OS error that kept it
+/// from starting, so `exit status 127` never stands where nothing exited.
+fn failure_text(exit: &Exit) -> Option<String> {
     match exit {
-        Exit::Coded(code) => (
-            if *code == 0 { "OK" } else { "ERR" },
-            format!(
-                "{verb}: {cmd} (exit {code}, {})",
-                afkd_engine::narrate::format_duration(dur)
-            ),
-        ),
-        Exit::Signalled(sig) => (
-            "SIG",
-            format!(
-                "{verb}: {cmd} (killed by {})",
-                afkd_engine::narrate::signal_name(*sig)
-            ),
-        ),
-        Exit::TimedOut(limit) => (
-            "SIG",
-            format!(
-                "{verb}: {cmd} (timed out after {})",
-                afkd_engine::narrate::format_duration(*limit)
-            ),
-        ),
-        Exit::OutOfMemory(oom) => ("SIG", format!("{verb}: {cmd} ({})", oom.describe())),
-        Exit::HostFailure { stage, err } => (
-            "ERR",
-            format!(
-                "{verb}: {cmd} (host failure: {}: {err}, {})",
-                stage.describe(),
-                afkd_engine::narrate::format_duration(dur)
-            ),
-        ),
+        Exit::Coded(_) | Exit::TimedOut => None,
+        Exit::Signalled(sig) => Some(format!("killed by {}", signal_name(*sig))),
+        Exit::OutOfMemory(oom) => Some(oom.describe()),
+        Exit::HostFailure { stage, err } => Some(format!("{}: {err}", stage.describe())),
     }
 }
 
@@ -270,12 +207,11 @@ impl ShellCommandRunner {
 
     /// Runs `/bin/sh` over `args` in its own tracked group and drains it: the foreground path a
     /// `$` line and `sh(...)` share. Output streams line by line into the sink under the
-    /// service label and the command's first word. `[RUN]` is narrated before the spawn, so it
-    /// lands even when the spawn fails, and the result once at the single exit. With `capture`
-    /// the drains also keep the bytes; with a `timeout` a watchdog stops the group.
+    /// service label and the command's first word, and nothing else is written: the step is
+    /// the trace's to tell. With `capture` the drains also keep the bytes; with a `timeout` a
+    /// watchdog stops the group.
     fn spawn_and_drain(
         &self,
-        verb: &str,
         cmd: &str,
         args: Vec<OsString>,
         ctx: &RunContext,
@@ -283,20 +219,14 @@ impl ShellCommandRunner {
         timeout: Option<Duration>,
     ) -> Awaited {
         let spec = Self::shell_spec(args, ctx, SpawnStdio::PipedStreaming);
-        self.narrate("RUN", &format!("{verb}: {cmd}"), ctx);
         let started = std::time::Instant::now();
-        // Every ending narrates once, here.
-        let finish = |exit: Exit, lines: u64, stdout: Vec<u8>, stderr: Vec<u8>| {
-            let elapsed = started.elapsed();
-            let (tag, text) = result_narration(verb, cmd, &exit, elapsed);
-            self.narrate(tag, &text, ctx);
-            Awaited {
-                exit,
-                elapsed,
-                lines,
-                stdout,
-                stderr,
-            }
+        // Every ending is built here.
+        let finish = |exit: Exit, lines: u64, stdout: Vec<u8>, stderr: Vec<u8>| Awaited {
+            exit,
+            elapsed: started.elapsed(),
+            lines,
+            stdout,
+            stderr,
         };
         // The chokepoint composes the run's confinement stack and applies its plan.
         let (mut child, pgid) =
@@ -329,8 +259,8 @@ impl ShellCommandRunner {
             }
         };
         let (out_prefix, err_prefix) = (tag(LogStream::Stdout), tag(LogStream::Stderr));
-        // The daemon may have diverted child output away from the narration sink. A secret the
-        // run holds shows as `***` in what the child writes, as in the narration.
+        // The daemon may have diverted child output away from the main sink. A secret the run
+        // holds shows as `***` in what the child writes.
         let child_sink =
             MaskedSink::over(self.output_sink.as_ref().unwrap_or(&self.sink), &ctx.mask);
         let out_sink = Arc::clone(&child_sink);
@@ -386,11 +316,11 @@ impl ShellCommandRunner {
         let oom = self.process_groups.deregister(pgid);
 
         let exit = match (timeout, status, oom) {
-            (Some(limit), _, _) if timed_out.load(Ordering::SeqCst) => Exit::TimedOut(limit),
+            (Some(_), _, _) if timed_out.load(Ordering::SeqCst) => Exit::TimedOut,
             // The ceiling's kill wins over the status, which a confiner may have made an
             // exit code.
             (_, Ok(_), Some(oom)) => Exit::OutOfMemory(oom),
-            // The real signal number, so the narration never invents one.
+            // The real signal number, so a name is never invented.
             (_, Ok(status), None) => {
                 if let Some(code) = status.code() {
                     Exit::Coded(code)
@@ -400,7 +330,7 @@ impl ShellCommandRunner {
                 }
             }
             // coverage: the OS could not reap the child, which cannot be forced portably, so
-            // its wording is covered against `result_narration` directly.
+            // its wording is covered against `failure_text` directly.
             (_, Err(e), _) => Exit::HostFailure {
                 stage: HostStage::Reap,
                 err: host_error_text(&e),
@@ -411,13 +341,7 @@ impl ShellCommandRunner {
 
     /// Launches a detached background child through the same tracked chokepoint and returns
     /// without waiting, the `sh(…, detached=true)` path; `Err` carries the host's text.
-    fn launch(
-        &self,
-        verb: &str,
-        cmd: &str,
-        args: Vec<OsString>,
-        ctx: &RunContext,
-    ) -> Result<(), String> {
+    fn launch(&self, args: Vec<OsString>, ctx: &RunContext) -> Result<(), String> {
         // Inherited stdio: nobody drains a detached child's pipes, so a pipe would deadlock
         // it or kill a well-behaved server with EPIPE.
         let spec = Self::shell_spec(args, ctx, SpawnStdio::Inherit);
@@ -432,13 +356,9 @@ impl ShellCommandRunner {
                 // graceful quit can stop it last.
                 self.process_groups
                     .mark_detached(ctx.service.as_deref(), pgid);
-                self.narrate("BG", &format!("{verb}: {cmd}"), ctx);
                 Ok(())
             }
-            Err(e) => {
-                self.narrate("ERR", &format!("{verb}: {cmd}"), ctx);
-                Err(host_error_text(&e))
-            }
+            Err(e) => Err(host_error_text(&e)),
         }
     }
 }
@@ -446,26 +366,19 @@ impl ShellCommandRunner {
 impl CommandRunner for ShellCommandRunner {
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         // Run verbatim through a shell, so pipes, `&&` and globs work as written.
-        let awaited = self.spawn_and_drain(
-            "run_cmd",
-            cmd,
-            shell_args(cmd, &[], None),
-            ctx,
-            false,
-            timeout,
-        );
+        let awaited = self.spawn_and_drain(cmd, shell_args(cmd, &[], None), ctx, false, timeout);
         // On a host failure the code is inert; the `Exit` holds the truth.
         let status = match awaited.exit {
             Exit::Coded(code) => CommandStatus::code(code),
             Exit::Signalled(_) | Exit::OutOfMemory(_) => CommandStatus::signalled(),
-            Exit::TimedOut(_) => CommandStatus::timed_out(),
+            Exit::TimedOut => CommandStatus::timed_out(),
             Exit::HostFailure { .. } => CommandStatus::code(127),
         };
-        // The same span the narration reported.
         CommandOutcome {
             status,
             elapsed: awaited.elapsed,
             out: OutSize::Lines(awaited.lines),
+            error: failure_text(&awaited.exit),
         }
     }
 
@@ -475,7 +388,7 @@ impl CommandRunner for ShellCommandRunner {
         let label = req.cmd.label();
         if req.detached {
             let started = std::time::Instant::now();
-            let end = match self.launch("sh", &label, args, ctx) {
+            let end = match self.launch(args, ctx) {
                 Ok(()) => ShellEnd::Launched,
                 Err(err) => {
                     ShellEnd::HostFailure(format!("{}: {err}", HostStage::Spawn.describe()))
@@ -487,13 +400,18 @@ impl CommandRunner for ShellCommandRunner {
                 ..ShellOutcome::ok()
             };
         }
-        let awaited = self.spawn_and_drain("sh", &label, args, ctx, req.capture, req.timeout);
+        let awaited = self.spawn_and_drain(&label, args, ctx, req.capture, req.timeout);
+        // Only the memory kill is told apart: `end` reads it as the SIGKILL it is.
+        let error = match &awaited.exit {
+            Exit::OutOfMemory(oom) => Some(oom.describe()),
+            _ => None,
+        };
         let end = match awaited.exit {
             Exit::Coded(code) => ShellEnd::Exited(code),
             Exit::Signalled(sig) => ShellEnd::Signalled(sig),
             // The kernel's OOM kill is a SIGKILL.
             Exit::OutOfMemory(_) => ShellEnd::Signalled(nix::sys::signal::Signal::SIGKILL as i32),
-            Exit::TimedOut(_) => ShellEnd::TimedOut,
+            Exit::TimedOut => ShellEnd::TimedOut,
             Exit::HostFailure { stage, err } => {
                 ShellEnd::HostFailure(format!("{}: {err}", stage.describe()))
             }
@@ -504,6 +422,7 @@ impl CommandRunner for ShellCommandRunner {
             out: OutSize::Lines(awaited.lines),
             stdout: String::from_utf8_lossy(&awaited.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&awaited.stderr).into_owned(),
+            error,
         }
     }
 
@@ -566,48 +485,36 @@ mod tests {
     }
 
     #[test]
-    fn run_narrates_the_real_end_of_each_command() {
-        // (the command, how the result line reads after the `[svc] ` prefix, whether
-        // the status succeeds). Each end is narrated as it really happened: a non-zero
-        // exit by its code, a signal by its real name and no fabricated code, and the
-        // shell's own 127 for a missing inner command as a real exit — never smeared
-        // with the host-failure wording a launch failure gets.
+    fn run_tells_the_real_end_of_each_command_and_writes_only_its_output() {
+        // (the command, whether the status succeeds, what the outcome says of why). Each end
+        // is told as it really happened: a non-zero exit by its status alone, a signal by its
+        // real name and no fabricated code, and the shell's own 127 for a missing inner
+        // command as a real exit, never smeared with the host-failure wording a launch
+        // failure gets.
         let cases = [
-            ("true", "[OK] run_cmd: true (exit 0,", true),
-            ("exit 3", "[ERR] run_cmd: exit 3 (exit 3,", false),
-            (
-                "kill -TERM $$",
-                "[SIG] run_cmd: kill -TERM $$ (killed by SIGTERM)",
-                false,
-            ),
-            (
-                "this-command-does-not-exist-xyz",
-                "[ERR] run_cmd: this-command-does-not-exist-xyz (exit 127,",
-                false,
-            ),
+            ("true", true, None),
+            ("exit 3", false, None),
+            ("kill -TERM $$", false, Some("killed by SIGTERM")),
+            ("this-command-does-not-exist-xyz", false, None),
         ];
-        for (cmd, result, succeeds) in cases {
+        for (cmd, succeeds, error) in cases {
             let (lines, outcome) = capture_run_with(cmd, |_| {});
             assert_eq!(outcome.status.succeeded(), succeeds, "{cmd}");
-            // Every line, narration and child output alike, wears the service prefix.
+            assert_eq!(outcome.error.as_deref(), error, "{cmd}");
+            // The step is the trace's to tell: only what the child wrote reaches the sink,
+            // and the shell's own complaint about a missing command is that.
             assert!(
-                lines.iter().all(|(_, l)| l.starts_with("[svc] ")),
-                "{lines:?}"
-            );
-            assert_eq!(lines[0].1, format!("[svc] [RUN] run_cmd: {cmd}\n"));
-            let last = &lines.last().expect("a result line").1;
-            assert!(
-                last.starts_with(&format!("[svc] {result}")),
-                "{cmd}: {last}"
-            );
-            assert!(
-                !lines.iter().any(|(_, l)| l.contains("host failure")),
-                "{lines:?}"
+                lines
+                    .iter()
+                    .all(|(_, l)| l.starts_with("[svc] [") && !l.contains("run_cmd")),
+                "{cmd}: {lines:?}"
             );
         }
-        // With no child output the ring holds exactly the start and the result: that is
-        // what bounds narration to two lines per command regardless of verbosity.
-        assert_eq!(capture_run_with("true", |_| {}).0.len(), 2);
+        assert_eq!(capture_run_with("true", |_| {}).0, []);
+        assert_eq!(
+            capture_run_with("echo 日本", |_| {}).0,
+            [(LogStream::Stdout, "[svc] [echo] 日本\n".to_owned())]
+        );
     }
 
     /// A confiner recording the composed policy it saw **and** returning a
@@ -644,22 +551,22 @@ mod tests {
     }
 
     #[test]
-    fn child_drains_and_narration_split_across_two_sinks() {
+    fn child_drains_go_to_the_output_sink_and_not_the_main_one() {
         // ADR-0059: `with_output_sink` diverts the child's verbatim stdout/stderr to a
-        // separate sink while the `[RUN]`/`[OK]` narration stays on the narrate sink —
-        // the firehose lands in `run.log` only while narration keeps reaching the journal.
+        // separate sink, so the firehose lands in `run.log` only while the main sink keeps
+        // what else the service writes.
         let dir = TempDir::new().unwrap();
-        let narrate = RecordingSink::shared();
+        let main = RecordingSink::shared();
         let output = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::clone(&narrate) as Arc<dyn LogSink>)
+            .with_sink(Arc::clone(&main) as Arc<dyn LogSink>)
             .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>);
         assert!(runner
             .run("echo hello; echo boom 1>&2", None, &ctx_in(&dir))
             .status
             .succeeded());
 
-        let narrate = narrate.stream_texts();
+        let main = main.stream_texts();
         let output = output.stream_texts();
         // Child stdout AND stderr landed on the output sink...
         assert!(
@@ -674,61 +581,36 @@ mod tests {
                 .any(|(s, l)| *s == LogStream::Stderr && l.contains("boom")),
             "child stderr on the output sink: {output:?}",
         );
-        // ...and NOT on the narrate sink, which carried the narration instead. Child
-        // lines are source-tagged (`[echo] …`); narration is not — so the `[echo]` tag
-        // distinguishes them from the narration's echo of the `run_cmd: echo …` command.
+        // ...and NOT on the main sink, which the runner writes nothing else to.
         assert!(
-            !output.iter().any(|(_, l)| l.contains("[RUN]")),
-            "narration must not reach the output sink: {output:?}",
-        );
-        assert!(
-            !narrate.iter().any(|(_, l)| l.contains("[echo]")),
-            "child output must not reach the narrate sink: {narrate:?}",
-        );
-        assert!(
-            narrate
-                .iter()
-                .any(|(_, l)| l.contains("[RUN]") && l.contains("run_cmd:")),
-            "the `[RUN]` narration stayed on the narrate sink: {narrate:?}",
+            main.is_empty(),
+            "child output must not reach the main sink: {main:?}",
         );
     }
 
     #[test]
-    fn a_failures_level_narrates_only_a_command_that_went_wrong() {
-        // A script without `-v`: a command that passes narrates nothing, one that fails
-        // narrates its `[ERR]` record whole, a multi-line command's every line included,
-        // and each command's own output reaches the output sink either way.
+    fn a_command_that_goes_wrong_writes_nothing_but_its_own_output() {
+        // A script without `-v`: a command that passes and one that fails write only what
+        // the child wrote, a multi-line command's every line included; the failure is the
+        // outcome's and the trace's to tell.
         let dir = TempDir::new().unwrap();
-        let narrate = RecordingSink::shared();
+        let main = RecordingSink::shared();
         let output = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::clone(&narrate) as Arc<dyn LogSink>)
+            .with_sink(Arc::clone(&main) as Arc<dyn LogSink>)
             .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>)
-            .with_untagged_output()
-            .with_narration_level(NarrationLevel::Failures);
+            .with_untagged_output();
         let ctx = ctx_in(&dir);
         assert!(runner
             .run("printf '%s\\n' 日本", None, &ctx)
             .status
             .succeeded());
-        assert_eq!(
-            narrate.stream_texts(),
-            [],
-            "a command that passes narrates nothing"
-        );
 
         let failing = "printf '%s\\n' ✓\nexit 3";
-        assert!(!runner.run(failing, None, &ctx).status.succeeded());
-        let lines = narrate.stream_texts();
-        let [(stream, record)] = &lines[..] else {
-            panic!("one record for the failed command: {lines:?}");
-        };
-        assert_eq!(*stream, LogStream::Stderr, "{record}");
-        assert!(
-            record.starts_with("[svc] [ERR] run_cmd: printf '%s\\n' ✓\nexit 3 (exit 3, ")
-                && record.ends_with(")\n"),
-            "{record:?}"
-        );
+        let outcome = runner.run(failing, None, &ctx);
+        assert!(!outcome.status.succeeded());
+        assert_eq!(outcome.error, None, "an exit code is its own account");
+        assert_eq!(main.stream_texts(), [], "nothing else is written");
         assert_eq!(
             output.stream_texts(),
             [
@@ -740,14 +622,14 @@ mod tests {
 
     #[test]
     fn print_writes_where_a_command_s_output_goes() {
-        // §14.11: on the child-output sink, never the narration's, each line tagged
+        // §14.11: on the child-output sink, never the main one, each line tagged
         // `[io]` and with the step's node as a `$` line's; the multi-line text splits into
         // records, the unterminated last one ended so it never merges into the next.
         let dir = TempDir::new().unwrap();
-        let narrate = RecordingSink::shared();
+        let main = RecordingSink::shared();
         let output = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::clone(&narrate) as Arc<dyn LogSink>)
+            .with_sink(Arc::clone(&main) as Arc<dyn LogSink>)
             .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>);
         let ctx = ctx_in(&dir).with_node(7);
         assert!(runner
@@ -773,7 +655,7 @@ mod tests {
                 (LogStream::Stderr, "[svc] [io:err] warned\n".into(), Some(7)),
             ]
         );
-        assert!(narrate.records().is_empty(), "{:?}", narrate.texts());
+        assert!(main.records().is_empty(), "{:?}", main.texts());
 
         // A script's terminal takes the bytes as they are: a prompt stays unended.
         let (runner, captured) = recording_runner();
@@ -799,7 +681,7 @@ mod tests {
         (captured.stream_texts(), outcome)
     }
 
-    /// A step its cgroup ceiling killed fails as a killed command does, and its result line
+    /// A step its cgroup ceiling killed fails as a killed command does, and its outcome
     /// names the OOM and the ceiling, though the shell's own status, as a confiner reports
     /// it, is a plain exit code. The fake tree's `memory.events` is the kernel's word.
     #[test]
@@ -828,20 +710,24 @@ mod tests {
         let outcome = runner.run(&hog, None, &ctx);
         assert!(!outcome.status.succeeded());
         assert_eq!(outcome.status, CommandStatus::signalled());
-        let lines = captured.stream_texts();
-        assert!(
-            lines.iter().any(|(_, l)| l
-                == &format!(
-                    "[svc] [SIG] run_cmd: {hog} (out of memory: killed at its 3G memory ceiling)\n"
-                )),
-            "{lines:#?}"
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("out of memory: killed at its 3G memory ceiling")
         );
-        assert!(lines.iter().any(|(_, l)| l.contains("大きな入力 ✗")));
+        let lines = captured.stream_texts();
+        assert_eq!(
+            lines,
+            [(LogStream::Stdout, "[svc] [for] 大きな入力 ✗\n".to_owned())],
+            "only the child's own line is written"
+        );
 
         // `sh(...)` reads it as the kernel's SIGKILL, and a calm step beside it is untouched.
+        let shell = runner.run_shell(&sh(&hog), &ctx);
+        assert_eq!(shell.end, ShellEnd::Signalled(Signal::SIGKILL as i32));
         assert_eq!(
-            runner.run_shell(&sh(&hog), &ctx).end,
-            ShellEnd::Signalled(Signal::SIGKILL as i32)
+            shell.error.as_deref(),
+            Some("out of memory: killed at its 3G memory ceiling"),
+            "the ceiling is carried beside the SIGKILL"
         );
         assert!(runner.run("echo 穏やか", None, &ctx).status.succeeded());
         assert_eq!(
@@ -852,10 +738,10 @@ mod tests {
         assert_eq!(groups.tracked_groups(), 0);
     }
 
-    /// Each result line must name the launch stage AND its own OS error, and must
+    /// Each outcome's error must name the launch stage AND its own OS error, and must
     /// never fabricate an exit code.
     #[test]
-    fn spawn_failure_narrates_the_host_error_not_exit_127() {
+    fn spawn_failure_tells_the_host_error_not_exit_127() {
         let cmd = "docker start lunchbox-mongodb";
         for (label, fragment, mutate) in [
             (
@@ -875,27 +761,23 @@ mod tests {
                 !outcome.status.succeeded(),
                 "{label}: a host failure is still a failure",
             );
-            assert_eq!(
-                lines.len(),
-                2,
-                "{label}: the RUN line plus one result line: {lines:?}"
-            );
-            let stage = format!("[ERR] run_cmd: {cmd} (host failure: could not launch /bin/sh: ");
+            assert_eq!(lines, [], "{label}: nothing but child output is written");
+            let error = outcome.error.as_deref().unwrap_or_default();
             assert!(
-                lines[1].1.contains(&stage) && lines[1].1.contains(fragment),
-                "{label}: the result line names the stage and the OS error: {lines:?}",
+                error.starts_with("could not launch /bin/sh: ") && error.contains(fragment),
+                "{label}: the error names the stage and the OS error: {error}",
             );
             assert!(
-                !lines.iter().any(|(_, l)| l.contains("exit ")),
-                "{label}: a host failure never reports an exit code: {lines:?}",
+                !error.contains("exit "),
+                "{label}: a host failure never reports an exit code: {error}",
             );
         }
     }
 
     #[test]
     fn host_error_text_flattens_and_bounds_the_message() {
-        // The narration budget is one bounded line per event, but an `io::Error` from a
-        // confiner carries arbitrary text: multi-line, unicode, or very long.
+        // The budget is one bounded line per failure, but an `io::Error` from a confiner
+        // carries arbitrary text: multi-line, unicode, or very long.
         let multi = io::Error::other("seccomp: rule 3 rejected\nnote: `öppna` blocked\r\ndone");
         assert_eq!(
             host_error_text(&multi),
@@ -1023,36 +905,24 @@ mod tests {
         }
     }
 
-    /// A successful detached `sh` narrates **exactly one** line — the
-    /// `[BG]` spawn boundary with the verbatim command — and **none** of the
-    /// awaited-path tags (`[RUN]`/`[OK]`/`[ERR]`/`[SIG]`) ever appears.
+    /// A successful detached `sh` launches and writes nothing: the launch is the trace's to
+    /// tell.
     #[test]
-    fn detached_narrates_one_bg_line_and_no_awaited_tags() {
+    fn a_detached_launch_writes_nothing() {
         let dir = TempDir::new().unwrap();
         let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
             .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         let outcome = runner.run_shell(&detached("true"), &ctx_in(&dir));
         assert_eq!(outcome.end, ShellEnd::Launched);
-        let lines = captured.stream_texts();
-        assert_eq!(lines.len(), 1, "one BG line only: {lines:?}");
-        assert!(
-            lines[0].1.contains("[BG]") && lines[0].1.contains("sh: true"),
-            "the one line is the tagged BG boundary: {lines:?}",
-        );
-        for tag in ["[RUN]", "[OK]", "[ERR]", "[SIG]"] {
-            assert!(
-                !lines.iter().any(|(_, l)| l.contains(tag)),
-                "no awaited-path {tag} on the detached path: {lines:?}",
-            );
-        }
+        assert_eq!(captured.stream_texts(), []);
     }
 
     /// The adapter half: a spawn that fails closed (a confinement-requiring
     /// context on a runner with no backend installed) ends a detached `sh` as a host
-    /// failure, narrating **exactly one** `[ERR]` line and **no** `[BG]`.
+    /// failure, and writes nothing.
     #[test]
-    fn detached_spawn_failure_narrates_one_err_and_is_a_host_failure() {
+    fn a_detached_spawn_failure_is_a_host_failure_and_writes_nothing() {
         let dir = TempDir::new().unwrap();
         let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
@@ -1066,16 +936,7 @@ mod tests {
             "{:?}",
             outcome.end
         );
-        let lines = captured.stream_texts();
-        assert_eq!(lines.len(), 1, "one ERR line only: {lines:?}");
-        assert!(
-            lines[0].1.contains("[ERR]") && lines[0].1.contains("sh: true"),
-            "the one line is the tagged ERR boundary: {lines:?}",
-        );
-        assert!(
-            !lines.iter().any(|(_, l)| l.contains("[BG]")),
-            "a failed spawn narrates no BG line: {lines:?}",
-        );
+        assert_eq!(captured.stream_texts(), []);
     }
 
     /// A detached `sh` of a long-lived child **returns promptly** (well
@@ -1153,7 +1014,7 @@ mod tests {
         }
     }
 
-    /// A runner whose narration and child output both land in the returned sink.
+    /// A runner whose child output lands in the returned sink.
     fn recording_runner() -> (ShellCommandRunner, Arc<RecordingSink>) {
         let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
@@ -1173,7 +1034,7 @@ mod tests {
         assert_eq!(outcome.stdout, "a\n日本 ✓\n\u{FFFD}raw");
         assert_eq!(outcome.stderr, "err\n");
         assert_eq!(outcome.out, OutSize::Lines(4));
-        // Captured and streamed: the run log still has every line, and the result line.
+        // Captured and streamed: the run log still has every line, and nothing else.
         let lines = captured.stream_texts();
         for (stream, text) in [
             (LogStream::Stdout, "[printf] 日本 ✓"),
@@ -1185,7 +1046,7 @@ mod tests {
             );
         }
         assert!(
-            lines.iter().any(|(_, l)| l.contains("[ERR] sh: printf")),
+            lines.iter().all(|(_, l)| !l.contains("sh: printf")),
             "{lines:?}"
         );
     }
@@ -1336,11 +1197,11 @@ mod tests {
         }
     }
 
-    /// The daemon's own shape: narration rides a `RunFileTee` and child output its
+    /// The daemon's own shape: the run's lines ride a `RunFileTee` and child output its
     /// `file_sink`, both into one `run.log`. A child whose output ends without `\n`, in
     /// the value form (`sh(…)`) and the `$`-line form (`run`), still leaves its last line
-    /// and the `[OK]` record after it on lines of their own. The capture keeps the
-    /// child's bytes exactly, and the line count is unchanged.
+    /// on a line of its own, so whatever the run writes after it cannot join it. The
+    /// capture keeps the child's bytes exactly, and the line count is unchanged.
     #[test]
     fn an_unterminated_last_line_ends_its_run_log_record() {
         use afkd_engine::log::RunFileTee;
@@ -1378,21 +1239,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("every line opens with one stamp: {text}"));
             assert!(!body.contains("700101 "), "one record per line: {text}");
         }
-        let after = |tail: &str| {
-            let at = lines
-                .iter()
-                .position(|l| l.ends_with(tail))
-                .unwrap_or_else(|| panic!("a line ends `{tail}`: {text}"));
-            lines[at + 1]
-        };
+        // Each child's last line is a record of its own, and the runner adds none.
+        assert_eq!(lines.len(), 2, "{text}");
         assert!(
-            after(&format!("[svc] [printf] {json}")).contains("[OK] sh: printf"),
+            lines[0].ends_with(&format!("[svc] [printf] {json}")),
             "{text}"
         );
-        assert!(
-            after("[svc] [printf] tail").contains("[OK] run_cmd: printf"),
-            "{text}"
-        );
+        assert!(lines[1].ends_with("[svc] [printf] tail"), "{text}");
     }
 
     /// The pid a command wrote to `file` in `dir`, which leads its own group.
@@ -1425,7 +1278,7 @@ mod tests {
         // A group that ignores SIGTERM is killed once the grace has passed.
         let grace = Duration::from_millis(300);
         let limit = Duration::from_millis(100);
-        let (runner, captured) = recording_runner();
+        let (runner, _) = recording_runner();
         let runner = runner.with_kill_grace(grace);
         let started = Instant::now();
         let outcome = runner.run_shell(
@@ -1446,10 +1299,6 @@ mod tests {
             group_empties(group_of(&dir, "stubborn")),
             "the whole group is gone"
         );
-        assert!(captured
-            .stream_texts()
-            .iter()
-            .any(|(_, l)| l.contains("[SIG] sh: trap") && l.contains("(timed out after 100ms)")),);
 
         // A group that honours SIGTERM ends on it, long before the ten-second grace.
         let (runner, _) = recording_runner();
@@ -1486,7 +1335,7 @@ mod tests {
         // The run tree and the run log show a list as its quoted command line: given back
         // to `sh` as a string, that line does exactly what the list did.
         let dir = TempDir::new().unwrap();
-        let (runner, captured) = recording_runner();
+        let (runner, _) = recording_runner();
         for items in [
             &[
                 "printf",
@@ -1520,24 +1369,25 @@ mod tests {
             assert_eq!(by_line.end, by_list.end, "{items:?}");
             assert_eq!(by_line.stdout, by_list.stdout, "{items:?}");
         }
-        // Both of the list's narration lines carry that quoted line.
-        let lines = captured.stream_texts();
-        for text in [
-            format!("[RUN] sh: {FIRST_LABEL}"),
-            format!("[OK] sh: {FIRST_LABEL}"),
-        ] {
-            assert!(
-                lines.iter().any(|(_, l)| l.contains(&text)),
-                "{text}: {lines:?}"
-            );
-        }
+        // The first list's label is that quoted line.
+        let first = argv(&[
+            "printf",
+            "[%s]\n",
+            "a b",
+            "$HOME",
+            ";ls",
+            "it's",
+            "日本 ✓",
+            "",
+        ]);
+        assert_eq!(first.cmd.label(), FIRST_LABEL);
     }
 
     #[test]
     fn run_with_a_timeout_stops_the_group_and_reports_timed_out() {
         // A `$` statement's bound: the same watchdog `sh` has, its status saying so.
         let dir = TempDir::new().unwrap();
-        let (runner, captured) = recording_runner();
+        let (runner, _) = recording_runner();
         let runner = runner.with_kill_grace(Duration::from_millis(300));
         let started = Instant::now();
         let outcome = runner.run(
@@ -1552,10 +1402,10 @@ mod tests {
             group_empties(group_of(&dir, "slow")),
             "the whole group is gone"
         );
-        assert!(captured
-            .stream_texts()
-            .iter()
-            .any(|(_, l)| l.contains("[SIG] run_cmd: echo") && l.contains("timed out after")));
+        assert_eq!(
+            outcome.error, None,
+            "the call's own bound is the status's to say"
+        );
         // Within its bound, a run ends as it would with none.
         let outcome = runner.run("exit 3", Some(Duration::from_secs(30)), &ctx_in(&dir));
         assert!(!outcome.status.was_timed_out());

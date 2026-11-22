@@ -1,7 +1,6 @@
 //! The interpreter over test doubles, for the tests that drive one leaf directly — a
 //! send, a scope, an `fs` write, a sleep, an `afkd.*` control — rather than a loaded
-//! program (`eval/tests.rs`'s harness): what its narration and trace node are, and which
-//! seam it reached.
+//! program (`eval/tests.rs`'s harness): what its trace node is, and which seam it reached.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -9,14 +8,13 @@ use afkd_lang::{Agent, Workflow};
 
 use super::Interpreter;
 use crate::context::{RunContext, RunToken};
-use crate::log::{CapturedOutput, LogSink};
 use crate::logclock::EpochLogClock;
 use crate::queue::QueueRegistry;
 use crate::sandbox::SandboxPolicy;
 use crate::skills::SkillPrep;
 use crate::testutil::{
     FakeClock, FakeHost, FakeHttp, FakeRandom, FakeUnixClock, MockCommands, MockFs,
-    MockProcessGroups, MockWorktrees, RecordingSink, RecordingWorker, Tick,
+    MockProcessGroups, MockWorktrees, RecordingWorker, Tick,
 };
 use crate::trace::{TraceEvent, TraceHandle, TraceSink};
 use crate::worker::Worker;
@@ -105,21 +103,6 @@ impl Parts {
             Some(lanes) => interp.with_lanes(lanes),
             None => interp,
         }
-    }
-
-    /// Runs `f` against a context carrying a recording narration channel, returning
-    /// every captured narration line, each still wearing the `[svc] ` prefix
-    /// `CapturedOutput::emit` frames it with.
-    pub(super) fn narrated(&self, f: impl FnOnce(&Interpreter<'_>, &RunContext)) -> Vec<String> {
-        let captured = RecordingSink::shared();
-        let c = ctx().with_narration(Some(CapturedOutput {
-            sink: Arc::clone(&captured) as Arc<dyn LogSink>,
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-            level: crate::narrate::NarrationLevel::Every,
-        }));
-        f(&self.interp(), &c);
-        captured.trimmed()
     }
 
     /// Runs `f` against a context carrying a recording [`TraceSink`], returning every

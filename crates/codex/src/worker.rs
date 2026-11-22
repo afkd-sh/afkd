@@ -7,9 +7,11 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::BufRead;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use afkd_engine::log::LogSink;
+use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::readiness::{DeclaresHostNeeds, HostRequirement};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_lang::ReplyShape;
@@ -132,9 +134,10 @@ fn log_stderr(agent: &str, stderr: &str) {
 }
 
 /// Drains a `--json` stdout `reader` to EOF, returning the raw child bytes the locators
-/// read untouched. With `capture`, each event is decoded and streamed as it arrives; with
-/// `trace`, a [`StreamState`](crate::stream::StreamState) pairs each `item.started` with
-/// its `item.completed` as trace nodes. With neither, it is a plain drain.
+/// read untouched. With `capture`, each line that is not a JSON event streams as it arrives
+/// and an event writes nothing; with `trace`, a [`StreamState`](crate::stream::StreamState)
+/// pairs each `item.started` with its `item.completed` as trace nodes and emits what the
+/// agent said. With neither, it is a plain drain.
 fn drain_decoding(
     mut reader: impl BufRead,
     capture: Option<(&dyn LogSink, &[u8])>,
@@ -146,6 +149,10 @@ fn drain_decoding(
         let correlator = crate::stream::StreamState::new(parent, handle.id_source());
         (handle, handle.clock(), correlator)
     });
+    // Without a trace, the same classifier over ids of its own, whose events go nowhere, still
+    // tells an event from a line that is not one.
+    let mut classifier = crate::stream::StreamState::new(None, Arc::new(AtomicU64::new(1)));
+    let plain_clock = EpochLogClock;
     let mut acc = Vec::new();
     let mut chunk = Vec::new();
     loop {
@@ -153,26 +160,22 @@ fn drain_decoding(
         match reader.read_until(b'\n', &mut chunk) {
             Ok(0) | Err(_) => return acc,
             Ok(_) => {
-                // The correlator must run whenever tracing; the stateless decoder only when a
-                // sink wants rendered lines.
-                match &mut state {
+                // The correlator must run whenever tracing; the classifier only when a sink
+                // wants the lines that are not events.
+                let line = String::from_utf8_lossy(&chunk);
+                let raw = match &mut state {
                     Some((handle, clock, state)) => {
-                        let line = String::from_utf8_lossy(&chunk);
-                        let (rendered, events) = state.feed(&line, clock.now_local());
+                        let (raw, events) = state.feed(&line, clock.now_local());
                         for ev in events {
                             handle.emit(ev);
                         }
-                        if let Some((sink, prefix)) = capture {
-                            emit_rendered(sink, prefix, &rendered);
-                        }
+                        raw
                     }
-                    None => {
-                        if let Some((sink, prefix)) = capture {
-                            let rendered =
-                                crate::stream::decode_event(&String::from_utf8_lossy(&chunk));
-                            emit_rendered(sink, prefix, &rendered);
-                        }
-                    }
+                    None if capture.is_some() => classifier.feed(&line, plain_clock.now_local()).0,
+                    None => None,
+                };
+                if let (Some(raw), Some((sink, prefix))) = (raw, capture) {
+                    emit_rendered(sink, prefix, &[raw]);
                 }
                 acc.extend_from_slice(&chunk);
             }
@@ -392,8 +395,8 @@ impl CodexWorker {
             .sandbox_context(task.sandbox_context.clone())
             .stdio(SpawnStdio::PipedCapture);
 
-        // Stdout is decoded live into the log and, with a trace handle, projected into item
-        // nodes under this agent's node; stderr streams verbatim.
+        // With a trace handle, stdout is projected live into item nodes under this agent's
+        // node, and only a line that is not an event reaches the log; stderr streams verbatim.
         let (trace, trace_parent) = (task.trace.clone(), task.trace_parent);
         let drained = agent::launch(
             &self.process_groups,
@@ -521,8 +524,7 @@ mod tests {
     const TURN_FAILED_401: &str = r#"{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: {\"error\":{\"message\":\"Incorrect API key provided: sk-proj-****Qx7w. You can find your API key at https://platform.openai.com/account/api-keys.\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}"}}"#;
 
     /// A realistic agent message: several lines, wide/unicode text, and a `{` that a
-    /// naive "is this a raw frame?" filter would trip over. The prefix must land on
-    /// **every** physical line the decoded body spans.
+    /// naive "is this a raw frame?" filter would trip over. It is said as one text, whole.
     const ITEM_COMPLETED_PROSE: &str = r#"{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added"}}"#;
 
     /// The `item.completed` pairing with [`ITEM_STARTED`], carrying the optional
@@ -885,28 +887,48 @@ mod tests {
         ));
     }
 
+    /// A recording sink standing in for the frontend's `JsonlTraceSink`.
+    struct Recorder(Mutex<Vec<afkd_engine::trace::TraceEvent>>);
+    impl afkd_engine::trace::TraceSink for Recorder {
+        fn emit(&self, ev: afkd_engine::trace::TraceEvent) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(ev);
+        }
+    }
+
     #[test]
-    fn agent_events_are_decoded_and_streamed_when_capture_present() {
-        // With a capture installed, each `--json` stdout event is decoded and streamed,
-        // source-tagged, one line per event in order (proving per-line, not
-        // buffered-to-exit emission); stderr is streamed raw with the `:err` tag; and
-        // the terminal turn still classifies `Finished`. The agent message is the
-        // adversarial one — multi-line, wide/unicode, brace-bearing — so the prefix
-        // must land on EVERY physical line, and no raw `{"type":` frame may reach the
-        // log.
+    fn agent_events_write_nothing_and_a_non_json_line_passes_through_verbatim() {
+        // With a capture installed, a `--json` stdout event (the thread and turn frames, a
+        // started command, the agent's message) writes nothing to it: what the agent said
+        // and did is the trace's, and the events still reach it. A line the CLI wrote that
+        // is not JSON is streamed as it came, source-tagged, in order (per line, not
+        // buffered to exit); stderr is streamed raw with the `:err` tag; and the terminal
+        // turn still classifies `Finished`. The agent message is the adversarial one —
+        // multi-line, wide/unicode, brace-bearing — and none of it reaches the log.
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceHandle};
+
         let (dir, script) = shell_stub(&format!(
-            "printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED_PROSE}' '{TURN_COMPLETED}'\necho oops 1>&2"
+            "printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' 'warning: ✗ 日本 retrying' '{ITEM_COMPLETED_PROSE}' '{TURN_COMPLETED}'\necho oops 1>&2"
         ));
         let worker = worker_at(&script);
         let captured = RecordingSink::shared();
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let handle = TraceHandle::new(
+            Arc::clone(&rec) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "svc",
+            Arc::new(EpochLogClock),
+        );
         let task = WorkerTask {
             run_token: "run-cap".into(),
             log_capture: Some(afkd_engine::log::CapturedOutput {
                 sink: Arc::clone(&captured) as Arc<dyn LogSink>,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
-                level: afkd_engine::narrate::NarrationLevel::Every,
             }),
+            trace: Some(handle),
+            trace_parent: Some(7),
             ..WorkerTask::new("selfdev_critic", crate::WORKER_KIND, "go", dir.path())
         };
 
@@ -920,22 +942,25 @@ mod tests {
             .collect();
         assert_eq!(
             stdout,
-            vec![
-                // The thread/turn frames are housekeeping and stream nothing.
-                "[svc] [selfdev_critic] tool: command_execution(bash -lc ls)\n".to_owned(),
-                "[svc] [selfdev_critic] デプロイ done\n".to_owned(),
-                "[svc] [selfdev_critic]   - touched `src/{a,b}.rs`\n".to_owned(),
-                "[svc] [selfdev_critic]   - 2 tests added\n".to_owned(),
-            ],
-            "each event decoded+tagged, one line per event, in order: {seen:?}"
+            vec!["[svc] [selfdev_critic] warning: ✗ 日本 retrying\n".to_owned()],
+            "only the line that is not an event is written: {seen:?}"
         );
-        // Not one streamed stdout line is a raw frame — the housekeeping envelopes
-        // decoded to zero lines and never reached the sink.
+        // What the events said and did reached the trace instead.
+        let events = rec.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert!(
-            !stdout
-                .iter()
-                .any(|l| l.contains(r#"] {"type":"#) || l.trim_start().starts_with(r#"{"type":"#)),
-            "no raw JSON frame may stream to the log: {stdout:?}"
+            events.contains(&TraceEvent::Said {
+                parent: Some(7),
+                text: "デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added".to_owned(),
+            }),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                TraceEvent::Opened { node, .. }
+                    if node.kind == NodeKind::Tool && node.detail == "bash -lc ls"
+            )),
+            "{events:?}"
         );
         // The stderr line WAS streamed raw with the `:err` source tag.
         assert!(
@@ -957,17 +982,6 @@ mod tests {
         use afkd_engine::trace::{
             NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceNode, TraceSink,
         };
-
-        /// A recording sink standing in for the frontend's `JsonlTraceSink`.
-        struct Recorder(Mutex<Vec<TraceEvent>>);
-        impl TraceSink for Recorder {
-            fn emit(&self, ev: TraceEvent) {
-                self.0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(ev);
-            }
-        }
 
         let (dir, script) = shell_stub(&format!(
             "printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED_TOOL}' '{ITEM_COMPLETED}' '{TURN_COMPLETED}'"

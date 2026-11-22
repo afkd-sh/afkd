@@ -2,9 +2,10 @@
 //! foreground with no daemon. Its `main` runs through the daemon's own runner as one
 //! caller-prepared run, its arguments the run's payload, under a fresh scratch dir in the
 //! temp dir. Its commands write to the terminal as they would from a shell, so stdout holds
-//! only what the script prints. afkd narrates on stderr only what went wrong, a failed or
-//! refused call, unless the run is verbose (`-v`): then every step and an agent's live
-//! output are narrated there too, as the daemon's console or its JSON records write them.
+//! only what the script prints. afkd narrates on stderr as a tree of indented lines only what
+//! went wrong, a failed step with the lines above it, unless the run is verbose (`-v`): then
+//! every step and an agent's raw lines are narrated there too, unstamped on a terminal, or as
+//! the JSON records the daemon writes.
 //! `io.read_line` reads the terminal's stdin, and `io.print`, `io.println` and `io.eprintln`
 //! write to it.
 
@@ -23,9 +24,9 @@ use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::eval::RUN_STACK;
 use afkd_engine::interrupt::SignalSource;
-use afkd_engine::log::{stdio_sink, CapturedOutput, JsonSink, LogSink, LogStream, StampingSink};
+use afkd_engine::log::{stdio_sink, CapturedOutput, JsonSink, LogSink, LogStream};
 use afkd_engine::logclock::LogClock;
-use afkd_engine::narrate::NarrationLevel;
+use afkd_engine::narrate::{Level, Narration};
 use afkd_engine::payload::Payload;
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::report::{ReportHandle, Reporter};
@@ -70,12 +71,12 @@ pub enum ScriptEnd {
     },
 }
 
-/// What a script run writes on stderr beside the script's own output: which narration lines,
-/// and in which form.
+/// What a script run writes on stderr beside the script's own output: which steps, and in
+/// which form.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScriptOutput {
-    /// Whether every step and an agent's live output are narrated (`-v`), or only what went
-    /// wrong.
+    /// Whether every step and an agent's raw lines are narrated (`-v`), or only the steps
+    /// that went wrong.
     pub verbose: bool,
     /// The form of each narration line: the console's, or one JSON record per line.
     pub format: LogFormat,
@@ -121,37 +122,42 @@ pub fn run_script(
             .unwrap_or_default(),
     );
 
-    // Every narration line goes to stderr, since stdout is the script's own. A JSON record
-    // names the script in its `service` field, so its message carries no `[name]` label, as
-    // the daemon's records do; an agent's live text keeps its origin in the `stream` field.
-    let (prefix, narration, live): (LinePrefix, Arc<dyn LogSink>, Arc<dyn LogSink>) =
-        match output.format {
-            LogFormat::Console => {
-                let narration: Arc<dyn LogSink> = Arc::new(StampingSink::new(clock, stdio_sink()));
-                // The workers stream an agent's text on stdout.
-                let live = Arc::new(ToStderr(Arc::clone(&narration)));
-                (LinePrefix::plain(&stem), narration, live)
-            }
-            LogFormat::Json => {
-                let narration: Arc<dyn LogSink> = Arc::new(JsonSink::with_sink(
-                    &stem,
-                    clock,
-                    Arc::new(ToStderr(stdio_sink())),
-                ));
-                (LinePrefix::empty(), Arc::clone(&narration), narration)
-            }
-        };
-    let level = if output.verbose {
-        NarrationLevel::Every
-    } else {
-        NarrationLevel::Failures
+    // Everything afkd writes goes to stderr, since stdout is the script's own: the tree of the
+    // run's steps and an agent's raw lines. On a terminal they carry no stamp and no tag,
+    // as a shell's would not, and the tree is cut at the terminal's width. A JSON record names
+    // the script in its `service` field, so its message carries no `[name]` label, as the
+    // daemon's records do, and the tree line is its message; an agent's live text keeps its
+    // origin in the `stream` field.
+    let (prefix, sink, width): (LinePrefix, Arc<dyn LogSink>, usize) = match output.format {
+        LogFormat::Console => {
+            // The workers stream an agent's text on stdout.
+            let sink: Arc<dyn LogSink> = Arc::new(ToStderr(stdio_sink()));
+            (LinePrefix::plain(&stem), sink, stderr_width())
+        }
+        LogFormat::Json => {
+            let sink: Arc<dyn LogSink> = Arc::new(JsonSink::with_sink(
+                &stem,
+                clock,
+                Arc::new(ToStderr(stdio_sink())),
+            ));
+            (LinePrefix::empty(), sink, JSON_WIDTH)
+        }
     };
-    let channel = |sink: Arc<dyn LogSink>| CapturedOutput {
-        sink,
+    let narration = Narration {
+        sink: Arc::clone(&sink),
+        prefix: Arc::from(&b""[..]),
+        level: if output.verbose {
+            Level::Every
+        } else {
+            Level::Failures
+        },
+        width,
+    };
+    let live = CapturedOutput {
+        sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
         // The interpreter stamps each send's own node onto the clone it hands over.
         node: None,
-        level,
     };
     let provider_settings = ProviderSettings::new(factories::provider_settings(providers, config));
     let runner = ServiceRunner::new(
@@ -174,13 +180,13 @@ pub fn run_script(
         provider_settings,
         Arc::clone(&groups),
     )))
-    .with_sink(Arc::clone(&narration))
+    .with_sink(sink)
     .with_output_sink(Arc::new(TerminalSink))
     .with_untagged_output()
-    // An agent's live output is narration: streamed with `-v`, and drained unseen without,
-    // where an agent that does not finish still says why on stderr.
-    .with_worker_capture(output.verbose.then(|| channel(live)))
-    .with_narration(Some(channel(narration)))
+    // An agent's raw lines are streamed with `-v`, and drained unseen without, where an agent
+    // that does not finish still says why in the tree.
+    .with_worker_capture(output.verbose.then_some(live))
+    .with_narration(Some(narration))
     .with_worktree_namespace(&stem)
     .with_secrets(config.secrets.clone());
 
@@ -303,6 +309,30 @@ impl LogSink for TerminalSink {
     }
 }
 
+/// The width a line is cut at when stderr is no terminal, or one that will not say how wide it
+/// is, and in a JSON record.
+const JSON_WIDTH: usize = 120;
+
+/// The width of stderr's terminal in columns, or [`JSON_WIDTH`] when stderr is not a terminal
+/// or the terminal will not say.
+fn stderr_width() -> usize {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: `TIOCGWINSZ` only writes a `winsize` into the one handed to it, which lives for
+    // the whole call, and takes stderr's fd by value; on a descriptor that is no terminal it
+    // fails without touching memory.
+    let asked = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &raw mut size) };
+    if asked == 0 && size.ws_col > 0 {
+        usize::from(size.ws_col)
+    } else {
+        JSON_WIDTH
+    }
+}
+
 /// A sink that writes every record to its inner sink on stderr, bytes and node unchanged.
 struct ToStderr(Arc<dyn LogSink>);
 
@@ -419,26 +449,38 @@ fn read_line_from(mut reader: impl Read) -> Option<String> {
 mod tests {
     use super::*;
     use afkd_engine::testutil::RecordingSink;
+    use std::io::IsTerminal as _;
 
     #[test]
     fn to_stderr_rewrites_only_the_stream() {
-        // An agent's live text arrives on stdout, wide and tagged with its send's node;
-        // it must reach the narration on stderr with its bytes and node unchanged.
+        // An agent's raw live line arrives on stdout, wide and tagged with its send's node, and
+        // a tree line on stderr; both must reach stderr with their bytes and node unchanged.
         let inner = RecordingSink::shared();
         let sink = ToStderr(Arc::clone(&inner) as Arc<dyn LogSink>);
-        sink.write_line(LogStream::Stdout, "[s] ✓ 日本\n".as_bytes());
-        sink.write_line_tagged(LogStream::Stdout, b"[s] a\n", Some(7));
-        sink.write_line(LogStream::Stderr, b"[s] [RUN] $: true\n");
+        sink.write_line(LogStream::Stdout, "[s] [ag] ✓ 日本\n".as_bytes());
+        sink.write_line_tagged(LogStream::Stdout, b"[s] [ag] a\n", Some(7));
+        sink.write_line(LogStream::Stderr, b"  $ true\n");
         assert_eq!(
             inner.lines(),
             [
-                (LogStream::Stderr, "[s] ✓ 日本\n".as_bytes().to_vec()),
-                (LogStream::Stderr, b"[s] a\n".to_vec()),
-                (LogStream::Stderr, b"[s] [RUN] $: true\n".to_vec()),
+                (LogStream::Stderr, "[s] [ag] ✓ 日本\n".as_bytes().to_vec()),
+                (LogStream::Stderr, b"[s] [ag] a\n".to_vec()),
+                (LogStream::Stderr, b"  $ true\n".to_vec()),
             ]
         );
         let nodes: Vec<Option<u64>> = inner.tagged().into_iter().map(|(node, _)| node).collect();
         assert_eq!(nodes, [None, Some(7), None]);
+    }
+
+    #[test]
+    fn the_terminals_width_is_stderrs_or_120() {
+        // The test's stderr is a pipe under the gate and a terminal in a shell: either way
+        // the cut is a positive width, which is 120 unless a terminal said otherwise.
+        let width = stderr_width();
+        assert!(width > 0, "{width}");
+        if !io::stderr().is_terminal() {
+            assert_eq!(width, JSON_WIDTH);
+        }
     }
 
     #[test]

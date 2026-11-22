@@ -82,7 +82,7 @@ impl LogSink for Stdout {
     }
 }
 
-/// Where the runner's own `[RUN]`/`[OK]` narration goes: nowhere.
+/// Where the runner's own output lines go: nowhere.
 struct Discard;
 
 impl LogSink for Discard {

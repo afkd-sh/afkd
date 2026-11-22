@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::logclock::{EpochLogClock, LogClock, StampTime};
+use crate::narrate::{Narration, Narrator};
 use crate::secret::Mask;
 
 /// One node in a run tree: its identity, its place in the tree and the facts known when
@@ -280,6 +281,18 @@ impl TraceHandle {
         }))
     }
 
+    /// This handle narrating the run whose root line is `root` through `narration`: every
+    /// event it emits is rendered as the tree's lines first, then reaches the sink this handle
+    /// holds, on the same service, clock and id sequence.
+    #[must_use]
+    pub fn narrated(&self, narration: Narration, root: String) -> Self {
+        self.through(Arc::new(Narrator::new(
+            Arc::clone(&self.sink),
+            narration,
+            root,
+        )))
+    }
+
     /// Emits a pre-built [`TraceEvent`], as a provider's tool-call projection does.
     pub fn emit(&self, ev: TraceEvent) {
         self.sink.emit(ev);
@@ -431,6 +444,59 @@ mod tests {
         assert!(matches!(
             &events[1],
             TraceEvent::Opened { node, .. } if node.id == 2 && node.parent == Some(1)
+        ));
+    }
+
+    /// A narrated handle draws its ids from the sequence of the handle it came from, forwards
+    /// every event to that handle's sink, and writes the root line once a step beneath it
+    /// prints.
+    #[test]
+    fn a_narrated_handle_shares_the_ids_forwards_and_prints_the_root_with_its_first_line() {
+        use crate::log::LogSink;
+        use crate::narrate::Level;
+        use crate::testutil::RecordingSink;
+
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let handle = TraceHandle::new(
+            Arc::clone(&rec) as Arc<dyn TraceSink>,
+            "svc",
+            Arc::new(EpochLogClock),
+        );
+        let written = RecordingSink::shared();
+        let narrated = handle.narrated(
+            Narration {
+                sink: Arc::clone(&written) as Arc<dyn LogSink>,
+                prefix: Arc::from(b"".as_slice()),
+                level: Level::Every,
+                width: 120,
+            },
+            "main".to_owned(),
+        );
+        let a = narrated.opened(None, NodeKind::Workflow, "build()".into(), String::new());
+        assert!(
+            written.texts().is_empty(),
+            "a proc prints once something beneath it does"
+        );
+        let b = narrated.opened(Some(a), NodeKind::Cmd, "make".into(), String::new());
+        narrated.failed(Some(b), "exit status 2".into());
+        narrated.closed(b, NodeStatus::Failed, 5, None, None, None, None);
+        let c = handle.opened(None, NodeKind::Cmd, "plain".into(), String::new());
+        assert_eq!((a, b, c), (1, 2, 3), "one id sequence");
+        assert_eq!(
+            written.texts(),
+            [
+                "main\n",
+                "  build()\n",
+                "    $ make\n",
+                "      ✗ make failed: exit status 2\n"
+            ]
+        );
+        let events = rec.0.lock().unwrap();
+        assert_eq!(events.len(), 5, "every event reaches the handle's sink");
+        assert!(matches!(&events[3], TraceEvent::Closed { id: 2, .. }));
+        assert!(matches!(
+            &events[4],
+            TraceEvent::Opened { node, .. } if node.label == "plain"
         ));
     }
 

@@ -357,13 +357,14 @@ fn a_reload_restarts_each_changed_service_once_its_run_finishes_and_starts_what_
 }
 
 #[test]
-fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
+fn an_agents_raw_lines_go_to_run_log_not_the_daemon_console_and_its_words_to_the_tree() {
     // ADR-0059 (firehose split): under a daemon — stdout is a journald pipe, not a
-    // terminal — a `run_agent`'s decoded turn-by-turn output goes to that run's
-    // `run.log` ONLY and is kept off the journal, while afkd's own `[RUN]`/`[OK]`
-    // narration still tees to the console. A PATH stub stands in for `claude`, emitting
-    // one assistant line then the terminal result envelope; we assert the agent line
-    // lands complete in `run.log` and never reaches the piped (daemon) console.
+    // terminal — a line an agent's CLI writes that is no event goes to that run's `run.log`
+    // ONLY and is kept off the journal, while afkd's own tree of the run's steps, the
+    // agent's words under its line among them, tees to the console as well. A PATH stub
+    // stands in for `claude`, emitting one raw line, one assistant line then the terminal
+    // result envelope; we assert the raw line lands complete in `run.log` and never reaches
+    // the piped (daemon) console, and the assistant's words are a line of the tree.
     let dir = dir_with_config(&main_package(
         &[],
         r#"import "afkd"; import "svc:interval"
@@ -389,6 +390,7 @@ demo :: service(interval) {
         &claude,
         "#!/bin/sh\n\
          if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
+         printf '%s\\n' 'RAW-AGENT-LINE'\n\
          printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"STREAMED-AGENT-LINE\"}]}}'\n\
          printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"num_turns\":1}'\n",
     );
@@ -414,21 +416,31 @@ demo :: service(interval) {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // The verbatim agent output stays OFF the daemon console (the journal firehose)...
+    // The agent's raw output stays OFF the daemon console (the journal firehose)...
     assert!(
-        !stdout.contains("STREAMED-AGENT-LINE"),
+        !stdout.contains("RAW-AGENT-LINE"),
         "the agent's verbatim output must not reach the daemon console; stdout=\n{stdout}"
     );
     // ...and lands complete in this run's `run.log` — the forensic record stays whole,
-    // carrying both afkd's `[RUN]` narration and the agent's verbatim line. (That afkd's
-    // narration still tees to the journal is proven by the
+    // carrying both afkd's tree of the run, its stamp and service label then the
+    // indentation, with the agent's words under its line, and the agent's raw line. (That
+    // the tree tees to the journal is proven by the
     // `narration_reaches_the_sink_on_every_trigger` unit test, without this
     // rapid-fire scenario's stdout-flush race.)
     let logs = run_logs(dir.path(), "demo");
     assert!(
-        logs.iter().any(|p| std::fs::read_to_string(p)
-            .is_ok_and(|s| s.contains("[RUN] run_agent") && s.contains("STREAMED-AGENT-LINE"))),
-        "run.log carries both the narration and the verbatim agent line; logs={logs:?}"
+        logs.iter()
+            .any(|p| std::fs::read_to_string(p).is_ok_and(|s| {
+                let tree: Vec<&str> = s
+                    .lines()
+                    .filter_map(|line| line.split_once("[demo] ").map(|(_, rest)| rest))
+                    .collect();
+                tree.starts_with(&["on_run", "  fixer  fix the bug"])
+                    && tree.contains(&"    STREAMED-AGENT-LINE")
+                    && s.contains("RAW-AGENT-LINE")
+                    && !s.contains(r#"{"type":"#)
+            })),
+        "run.log carries both the tree and the raw agent line; logs={logs:?}"
     );
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
 }

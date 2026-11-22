@@ -8636,8 +8636,8 @@ mod tests {
         // **from a run**. So the `apply_log`/`apply_trace` folds stamp it only while a run is
         // in flight (`in_flight_since.is_some()`) — the client twin of the daemon's own
         // `run_started_at` gate on its broadcast sinks. Output outside a run is real (the boot
-        // lifecycle's sandbox narration, `init`/`cleanup`), and it still reaches the ring and
-        // the tree; it just is not a run, so it must not re-anchor the column.
+        // lifecycle's tree lines, `init`/`cleanup`), and it still reaches the ring and the
+        // tree; it just is not a run, so it must not re-anchor the column.
         use afkd_engine::trace::{NodeKind, NodeStatus};
         let mut m = five();
 
@@ -8653,12 +8653,12 @@ mod tests {
             "a bare seeded card is never active"
         );
 
-        // The exact shape a boot sandbox enter/leave takes: the `[sbox]` narration line, and
-        // the `Sandbox` node the lifecycle opens and closes under id 1.
-        m.apply_log(log_line("poll_inbox", "[sbox] enter lunchbox.sandbox"));
+        // The exact shape a boot lifecycle takes: the tree lines of its body, indented, and
+        // the `Sandbox` node it opens and closes under id 1.
+        m.apply_log(log_line("poll_inbox", "init"));
         topen_kind(&mut m, "poll_inbox", 1, None, NodeKind::Sandbox, "sbox");
         tclose(&mut m, "poll_inbox", 1, NodeStatus::Ok);
-        m.apply_log(log_line("poll_inbox", "[sbox] leave lunchbox.sandbox"));
+        m.apply_log(log_line("poll_inbox", "  $ ./supervise.sh 日本"));
         assert_eq!(
             card(&m, "poll_inbox").last_activity_at,
             Some(seeded),
@@ -8670,7 +8670,7 @@ mod tests {
         );
 
         // The same narration on a never-seeded card leaves it blank, not `0s`.
-        m.apply_log(log_line("deploy_stage", "[sbox] enter afkd.sandbox"));
+        m.apply_log(log_line("deploy_stage", "init"));
         topen_kind(&mut m, "deploy_stage", 1, None, NodeKind::Sandbox, "sbox");
         assert!(
             card(&m, "deploy_stage").last_activity_at.is_none(),

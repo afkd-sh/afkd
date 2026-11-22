@@ -2451,7 +2451,6 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
             evaluator.eval(&mut frame, &expr, &ctx),
             Err(Fault {
                 reason: format!("daemon.afk:3: {reason}"),
-                recorded: false,
                 traced: false,
                 ends_quietly: false,
                 unwinds: None,
@@ -2527,7 +2526,6 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
     ))));
     let fault = |reason: &str| Fault {
         reason: format!("daemon.afk:3: {reason}"),
-        recorded: false,
         traced: false,
         ends_quietly: false,
         unwinds: None,
@@ -2581,6 +2579,7 @@ fn a_failing_dollar_line_closes_its_node_failed_or_killed() {
         status: CommandStatus::code(2),
         elapsed: Duration::from_millis(40),
         out: OutSize::Lines(7),
+        error: None,
     });
     assert_eq!(
         h.run(),
@@ -2596,6 +2595,32 @@ fn a_failing_dollar_line_closes_its_node_failed_or_killed() {
     killed.commands.push(CommandStatus::signalled());
     assert!(matches!(killed.run(), Signal::Fault(_)));
     assert_eq!(killed.closed("kill -9 $$").0, NodeStatus::Killed);
+}
+
+#[test]
+fn a_dollar_line_failure_the_adapter_explains_says_it_as_the_adapter_does() {
+    // A spawn that failed, a signal and a memory kill have more to say than the status: the
+    // adapter's account is the `Failed` text and the fault's, not `exit status 127`.
+    for (status, why) in [
+        (
+            CommandStatus::code(127),
+            "could not start the shell: no such file",
+        ),
+        (CommandStatus::signalled(), "killed by SIGTERM"),
+    ] {
+        let h = Harness::new("$ build 日本\n$ echo never", "");
+        h.commands.push_outcome(CommandOutcome {
+            status,
+            error: Some(why.to_owned()),
+            ..CommandOutcome::ok()
+        });
+        assert_eq!(
+            h.run(),
+            h.fault("$ build", &format!("command failed: build 日本 ({why})"))
+        );
+        assert_eq!(failures_of(&h), [(Some(1), why.to_owned())], "{why}");
+        assert_eq!(h.commands.seen(), ["build 日本"]);
+    }
 }
 
 #[test]
@@ -3709,13 +3734,11 @@ fn a_failing_proc_closes_its_node_failed() {
 /// A node of a run's record: its id, parent, kind, label and the status it closed with.
 type RecordedNode = (u64, Option<u64>, NodeKind, String, Option<NodeStatus>);
 
-/// What a run left on its record: every node it opened, in order, every `Failed` event, and
-/// every line it narrated.
+/// What a run left on its record: every node it opened, in order, and every `Failed` event.
 struct Record {
     nodes: Vec<RecordedNode>,
     /// Each `Failed` event: the node it is on, or `None` for the run's root, and why.
     failed: Vec<(Option<u64>, String)>,
-    lines: Vec<String>,
 }
 
 impl Record {
@@ -3738,36 +3761,17 @@ impl Record {
     fn opened_kind(&self, kind: NodeKind) -> bool {
         self.nodes.iter().any(|(_, _, found, ..)| *found == kind)
     }
-
-    /// The narrated lines holding a `[fail]` tag.
-    fn fail_lines(&self) -> Vec<&str> {
-        self.lines
-            .iter()
-            .filter(|line| line.contains("[fail]"))
-            .map(String::as_str)
-            .collect()
-    }
 }
 
 impl Harness {
-    /// Runs `body` in a context traced and narrated afresh: how it ended, and the
-    /// record it left.
+    /// Runs `body` in a context traced afresh: how it ended, and the record it left.
     fn recorded(&self, body: &Body) -> (Signal, Record) {
         let trace = Arc::new(RecordingTrace::default());
-        let sink = crate::testutil::RecordingSink::shared();
-        let ctx = self
-            .ctx()
-            .with_trace(TraceHandle::new(
-                Arc::clone(&trace) as Arc<dyn TraceSink>,
-                "svc",
-                Arc::new(EpochLogClock),
-            ))
-            .with_narration(Some(crate::log::CapturedOutput {
-                sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
-                prefix: Arc::from(&b"[site] "[..]),
-                node: None,
-                level: crate::narrate::NarrationLevel::Every,
-            }));
+        let ctx = self.ctx().with_trace(TraceHandle::new(
+            Arc::clone(&trace) as Arc<dyn TraceSink>,
+            "svc",
+            Arc::new(EpochLogClock),
+        ));
         let signal = self.run_body(&self.commands, body, &ctx);
         let events = trace
             .0
@@ -3802,11 +3806,7 @@ impl Harness {
                 _ => None,
             })
             .collect();
-        let record = Record {
-            nodes,
-            failed,
-            lines: sink.trimmed(),
-        };
+        let record = Record { nodes, failed };
         (signal, record)
     }
 
@@ -3820,22 +3820,15 @@ impl Harness {
 
 #[test]
 fn an_empty_body_proceeds_and_records_nothing() {
-    // A slot not written, confined or not: no node, no line, no usage.
+    // A slot not written, confined or not: no node, no usage.
     let h = Harness::new("$ echo unused", "jail :: sandbox {\n  network []\n}\n");
-    let sink = crate::testutil::RecordingSink::shared();
-    let ctx = h.ctx().with_narration(Some(crate::log::CapturedOutput {
-        sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
-        prefix: Arc::from(&b"[site] "[..]),
-        node: None,
-        level: crate::narrate::NarrationLevel::Every,
-    }));
+    let ctx = h.ctx();
     for body in [Body::default(), Body::default().confined(Some("jail"))] {
         let facts = h.interp(&h.commands).run(&body, &ctx);
         assert_eq!(facts.outcome, Signal::Proceed);
         assert_eq!((facts.cost, facts.turns, facts.tokens), (0.0, None, None));
     }
     assert!(h.events().is_empty(), "{:?}", h.events());
-    assert!(sink.trimmed().is_empty(), "{:?}", sink.trimmed());
     assert_eq!(h.commands.seen(), [] as [String; 0]);
 }
 
@@ -3843,21 +3836,15 @@ fn an_empty_body_proceeds_and_records_nothing() {
 fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
     // A service's `sandbox` is the outermost scope of its slot's code: the `Sandbox`
     // node is the run's root, every node the code opens parents under it, the fault the
-    // record did not yet name is its `Failed`, the `[fail]` line lands before `[sbox]
-    // leave`, and the node closes failed with the send's usage.
+    // record did not yet name is its `Failed`, and the node closes failed with the send's
+    // usage.
     let h = Harness::new(
         "builder(\"fix the ünï 日本 test\")\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
         &format!("jail :: sandbox {{\n  network []\n}}\n{AGENTS}"),
     );
     h.worker.push(finished(Some(2), Some(0.25), "done ✓", None));
     let body = Harness::slot(h.service("site").on_trigger.as_ref()).confined(Some("jail"));
-    let sink = crate::testutil::RecordingSink::shared();
-    let ctx = h.ctx().with_narration(Some(crate::log::CapturedOutput {
-        sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
-        prefix: Arc::from(&b"[site] "[..]),
-        node: None,
-        level: crate::narrate::NarrationLevel::Every,
-    }));
+    let ctx = h.ctx();
     let facts = h.interp(&h.commands).run(&body, &ctx);
     let fault = h.fault("fail(", "boom — 失敗");
     assert_eq!(facts.outcome, fault);
@@ -3900,24 +3887,6 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
         "the sandbox closes last"
     );
 
-    let lines = sink.trimmed();
-    assert_eq!(
-        lines.first().map(String::as_str),
-        Some("[site] [sbox] enter jail")
-    );
-    assert_eq!(
-        lines.last().map(String::as_str),
-        Some("[site] [sbox] leave jail")
-    );
-    let fail = lines
-        .iter()
-        .position(|l| *l == format!("[site] [fail] {}", reason(&fault)))
-        .unwrap_or_else(|| panic!("no [fail] line: {lines:?}"));
-    assert_eq!(
-        fail,
-        lines.len() - 2,
-        "[fail] comes just before [sbox] leave"
-    );
     // Every spawn the code made ran confined.
     assert_eq!(h.commands.sandbox_stacks(), [vec![h.policy("jail")]]);
     assert_eq!(h.worker.tasks()[0].sandbox.0, [h.policy("jail")]);
@@ -3982,7 +3951,7 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
             ran: &[],
             on: None,
         },
-        // A reason over two lines is one event, narrated a line at a time.
+        // A reason over two lines is one event.
         Row {
             body: "fail(\"first line\\nsecond line\")",
             rest: "",
@@ -4043,23 +4012,13 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
                 assert_eq!(*status, Some(NodeStatus::Failed), "{label}");
             }
         }
-        let mut lines = located.lines();
-        let mut expected = vec![format!("[site] [fail] {}", lines.next().unwrap())];
-        expected.extend(lines.map(|line| format!("[site] {line}")));
-        let narrated: Vec<&str> = record
-            .lines
-            .iter()
-            .map(String::as_str)
-            .filter(|line| line.contains("[fail]") || line.ends_with("second line"))
-            .collect();
-        assert_eq!(narrated, expected, "{}", row.body);
     }
 }
 
 #[test]
 fn a_failed_dollar_line_is_not_recorded_twice() {
-    // Its `Cmd` node closed failed, holding why, is its record, as the command seam's `[ERR]`
-    // is: nothing more is said of the fault on the run.
+    // Its `Cmd` node closed failed, holding why, is its record: nothing more is said of the
+    // fault on the run.
     let h = Harness::new("$ false\n$ echo never", "");
     h.commands.push(CommandStatus::code(1));
     let (signal, record) = h.recorded_run();
@@ -4068,7 +4027,6 @@ fn a_failed_dollar_line_is_not_recorded_twice() {
         h.fault("$ false", "command failed: false (exit status 1)")
     );
     assert_eq!(record.failures(), [(Some("false"), "exit status 1")]);
-    assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
     assert_eq!(
         record
             .nodes
@@ -4082,7 +4040,6 @@ fn a_failed_dollar_line_is_not_recorded_twice() {
     h.commands.push(CommandStatus::code(1));
     let (_, record) = h.recorded_run();
     assert_eq!(record.failures(), [(Some("false"), "exit status 1")]);
-    assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
 }
 
 #[test]
@@ -4132,7 +4089,7 @@ fn a_command_that_does_not_succeed_fails_its_node_saying_why() {
     // Each way a command can end without success is a `Failed` on its own `Cmd` node, in the
     // words the run's fault would use, once.
     let h = Harness::new(
-        "_ = sh(\"a\")\n_ = sh(\"b\")\n_ = sh(\"c\", timeout=90s)\n_ = exec([ \"d\" ])\n_ = sh(\"e\")",
+        "_ = sh(\"a\")\n_ = sh(\"b\")\n_ = sh(\"c\", timeout=90s)\n_ = exec([ \"d\" ])\n_ = sh(\"e\")\n_ = sh(\"f\")",
         "",
     );
     h.commands.push_shell(exited(7));
@@ -4149,6 +4106,12 @@ fn a_command_that_does_not_succeed_fails_its_node_saying_why() {
         ..ShellOutcome::ok()
     });
     h.commands.push_shell(ShellOutcome::ok());
+    // A memory kill reads as a SIGKILL, and the adapter's word names the ceiling.
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::Signalled(9),
+        error: Some("out of memory: killed at its 3G memory ceiling".into()),
+        ..ShellOutcome::ok()
+    });
     assert_eq!(h.run(), Signal::Proceed);
     let id = |label: &str| Some(h.node(label).0);
     assert_eq!(
@@ -4161,8 +4124,13 @@ fn a_command_that_does_not_succeed_fails_its_node_saying_why() {
                 id("d"),
                 "could not launch d: No such file or directory".to_owned()
             ),
+            (
+                id("f"),
+                "out of memory: killed at its 3G memory ceiling".to_owned()
+            ),
         ]
     );
+    assert_eq!(h.closed("f").0, NodeStatus::Killed);
     assert_eq!(h.closed("a").0, NodeStatus::Failed);
     assert_eq!(h.closed("b").0, NodeStatus::Killed);
     assert_eq!(h.closed("c").0, NodeStatus::Killed);
@@ -5433,7 +5401,7 @@ fn a_local_typed_agent_replies_with_its_type() {
 /// A reply that is not JSON, does not fit the type, that the agent gave up fitting or
 /// answered in text instead is a failed send (§9.3): its result is an `.err` whose message
 /// says where it falls short, it keeps the usage the agent spent, on the agent too, its node
-/// closes failed with that usage, its line is `[ERR]`, and the run goes on.
+/// closes failed with that usage, holding why, and the run goes on.
 #[test]
 fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
     let unfit = |text: Option<&str>| RunOutcome::Unfit {
@@ -5519,13 +5487,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
         );
         h.worker.push(outcome);
         let body = Harness::slot(h.service("site").on_trigger.as_ref());
-        let sink = crate::testutil::RecordingSink::shared();
-        let ctx = h.ctx().with_narration(Some(crate::log::CapturedOutput {
-            sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
-            prefix: Arc::from(&b"[site] "[..]),
-            node: None,
-            level: crate::narrate::NarrationLevel::Every,
-        }));
+        let ctx = h.ctx();
         let facts = h.interp(&h.commands).run(&body, &ctx);
         assert_eq!(facts.outcome, Signal::Proceed, "{message}");
         assert_eq!((facts.cost, facts.turns), (0.5, Some(4)), "{message}");
@@ -5551,10 +5513,11 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
             Some((NodeStatus::Failed, Some(0.5), Some(4))),
             "{message}"
         );
-        let lines = sink.trimmed();
-        assert!(
-            lines.contains(&"[site] [ERR] run_agent: finder  prompt=find the invalid files... (reply does not fit, 0ms)".to_owned()),
-            "{message}: {lines:?}"
+        // The agent's node says why the reply does not fit, once.
+        assert_eq!(
+            failures_of(&h),
+            [(Some(1), format!("reply does not fit: {message}"))],
+            "{message}"
         );
     }
 }
@@ -6651,7 +6614,7 @@ fn fs_predicates_answer_without_opening_a_node() {
 }
 
 /// One `fs` write and how it ends: the call, `None` for a nil result or the error's
-/// message, the label its narration gives it, and what the disk holds after.
+/// message, its verb and path, and what the disk holds after.
 struct FsWrite {
     call: &'static str,
     error: Option<&'static str>,
@@ -6664,9 +6627,8 @@ struct FsWrite {
 /// (holding `index.html`), an empty `empty/` and `notes ünï.txt`, one row per call
 /// `r := <call>`: `r` reads `nil` or `<path> — <message>` (the path as given, the
 /// message the bare reason), the call opens one `Fs` node labelled as it is written, which
-/// closes ok or failed, holding why when it failed, and, but for a write, is narrated `[OK]` or
-/// `[ERR]` as `<verb> <path>`, and the disk
-/// is left as the row says. `force` restores the no-op-on-absent reading but not a wrong-kind
+/// closes ok or failed, holding why when it failed, and the disk is left as the row says.
+/// `force` restores the no-op-on-absent reading but not a wrong-kind
 /// target, `recursive` takes a non-empty tree, `parents` is idempotent and makes missing
 /// parents, and a write never makes its parent. A write's text reads back byte for
 /// byte, and a second write replaces the whole of the first. Alone, a failing call is
@@ -6798,12 +6760,11 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
         let (signal, record) = h.recorded_run();
         assert_eq!(signal, Signal::Proceed, "{}", row.call);
         let path = row.label.split_once(' ').unwrap().1;
-        let (read, status, tag) = match row.error {
-            None => ("echo nil".to_owned(), NodeStatus::Ok, "OK"),
+        let (read, status) = match row.error {
+            None => ("echo nil".to_owned(), NodeStatus::Ok),
             Some(message) => (
                 format!("echo {} — {}", shell_quote(path), shell_quote(message)),
                 NodeStatus::Failed,
-                "ERR",
             ),
         };
         assert_eq!(h.commands.seen(), [read], "{}", row.call);
@@ -6825,15 +6786,6 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
                 assert!(failed[0].1.ends_with(message), "{}: {failed:?}", row.call);
             }
         }
-        // The leaf verbs narrate their end; `write_file` is a node only.
-        let narrated = format!("[site] [{tag}] {}", row.label);
-        assert_eq!(
-            record.lines.iter().any(|line| line.starts_with(&narrated)),
-            !row.label.starts_with("write_file"),
-            "{}: {:?}",
-            row.call,
-            record.lines
-        );
         (row.disk)(&h.fs);
     }
 
@@ -6992,7 +6944,8 @@ fn fs_reads_give_their_value_or_an_error() {
 }
 
 /// One row of [`each_fs_copy_move_append_and_link_ends_as_it_says`]: the call, the error's
-/// `path` and `message` or `None`, its node's label, and what the disk holds after.
+/// `path` and `message` or `None`, its verb and paths, which a failing row names, and what
+/// the disk holds after.
 struct FsTransfer {
     call: &'static str,
     error: Option<(&'static str, &'static str)>,
@@ -7004,7 +6957,7 @@ struct FsTransfer {
 /// tree of `web/` (holding `index.html`), an empty `empty/`, `notes ünï.txt` and a link
 /// `current` to `web`: `r` reads `nil` or `<path> — <message>`, the path the one of the two
 /// that failed, as given; the call opens one `Fs` node labelled with its verb and its paths,
-/// closed ok or failed, and narrates nothing.
+/// closed ok or failed.
 #[test]
 fn each_fs_copy_move_append_and_link_ends_as_it_says() {
     let rows = [
@@ -7176,7 +7129,13 @@ fn each_fs_copy_move_append_and_link_ends_as_it_says() {
             .filter(|(_, _, kind, ..)| *kind == NodeKind::Fs)
             .map(|(_, _, _, label, status)| (label.as_str(), *status))
             .collect();
-        assert_eq!(fs_nodes, [(row.call, Some(status))], "{}", row.call);
+        assert_eq!(
+            fs_nodes,
+            [(row.call, Some(status))],
+            "{} ({})",
+            row.call,
+            row.label
+        );
         match row.error {
             None => assert_eq!(record.failures(), [], "{}", row.call),
             Some((_, message)) => assert_eq!(
@@ -7186,12 +7145,6 @@ fn each_fs_copy_move_append_and_link_ends_as_it_says() {
                 row.call
             ),
         }
-        assert!(
-            !record.lines.iter().any(|line| line.contains(row.label)),
-            "{}: {:?}",
-            row.call,
-            record.lines
-        );
         (row.disk)(&h.fs);
     }
 }
@@ -8237,9 +8190,9 @@ fn a_call_with_a_daemon_goes_to_that_daemon_even_from_a_daemons_run() {
 }
 
 #[test]
-fn a_daemons_password_shows_in_no_trace_narration_or_message() {
-    // The trace labels and the narrated lines name the endpoint, and an error the daemon's
-    // message; the password, written or in a computed endpoint's daemon, is in none of them.
+fn a_daemons_password_shows_in_no_trace_or_message() {
+    // The trace labels name the endpoint, and an error the daemon's message; the password,
+    // written or in a computed endpoint's daemon, is in none of them.
     let mut h = Harness::new(
         &format!(
             "d := afkd.connect(\"build-box.lan:9000\", password=\"{SECRET}\")\nr := afkd.restart(\"ウェブ\", wait=true, daemon=d)\nep := \"東京:http\"\nbad := afkd.connect(ep, password=\"{SECRET}\")\ns := afkd.stop(\"ウェブ\", wait=true, daemon=bad)\nmatch r {{\n  .ok(_) => {{ }}\n  .err(r_err) => match s {{\n    .ok(_) => {{ }}\n    .err(s_err) => {{\n      $ echo #{{r_err.message}} / [#{{s_err.service}}] #{{s_err.message}}\n    }}\n  }}\n}}"
@@ -8267,17 +8220,13 @@ fn a_daemons_password_shows_in_no_trace_narration_or_message() {
             "the daemon at build-box.lan:9000 refused the connection: wrong password"
         )]
     );
-    assert_eq!(
-        record.lines,
-        [format!("[site] [ERR] {restart} (the daemon at build-box.lan:9000 refused the connection: wrong password)")]
-    );
     // The endpoint that is no host[:port] never reached the reporter.
     let shown = h.reporter.snapshot().join("\n");
     assert_eq!(shown.matches("daemon_call").count(), 1, "{shown}");
     for seen in [
         shown,
-        record.lines.join("\n"),
         format!("{:?}", record.nodes),
+        format!("{:?}", record.failed),
     ] {
         assert!(!seen.contains(SECRET), "{seen}");
     }
@@ -8458,14 +8407,13 @@ fn io_prints_go_through_the_command_seam() {
 #[test]
 fn a_failed_stdout_print_ends_the_run_quietly() {
     // Stdout is gone, as a script piped into `head` finds: the run ends there as a
-    // success, with no fault recorded and no `[fail]` said, and nothing after it runs.
+    // success, with no fault recorded, and nothing after it runs.
     let mut h = Harness::new("io.println(\"x\")\n$ echo never", "");
     h.commands = MockCommands::new().failing_prints();
     let (signal, record) = h.recorded_run();
     assert_eq!(signal, Signal::Proceed);
     assert_eq!(h.commands.seen(), [] as [String; 0]);
     assert!(record.failures().is_empty(), "{:?}", record.failures());
-    assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
 
     // From inside a scope in a `parallel` branch: the scope tears down, no later branch
     // launches and nothing after the statement runs.
@@ -8482,7 +8430,6 @@ fn a_failed_stdout_print_ends_the_run_quietly() {
         (1, 1)
     );
     assert!(record.failures().is_empty(), "{:?}", record.failures());
-    assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
 }
 
 #[test]
@@ -11300,33 +11247,42 @@ fn a_withable_outside_its_triggers_service_goes_to_the_per_call_seam() {
     assert_eq!(h.commands.seen(), ["echo in", "echo after"]);
 }
 
-fn narrated(
-    h: &Harness,
-    plugin: &Arc<RecordingActions>,
-) -> (RunContext, Arc<crate::testutil::RecordingSink>) {
-    let sink = crate::testutil::RecordingSink::shared();
-    let ctx = h
-        .carded(plugin)
-        .with_narration(Some(crate::log::CapturedOutput {
-            sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
-            prefix: Arc::from(&b"[site] "[..]),
-            node: None,
-            level: crate::narrate::NarrationLevel::Every,
-        }));
-    (ctx, sink)
+fn traced_carded(h: &Harness, plugin: &Arc<RecordingActions>) -> (RunContext, Arc<RecordingTrace>) {
+    let trace = Arc::new(RecordingTrace::default());
+    let ctx = h.carded(plugin).with_trace(TraceHandle::new(
+        Arc::clone(&trace) as Arc<dyn TraceSink>,
+        "svc",
+        Arc::new(EpochLogClock),
+    ));
+    (ctx, trace)
+}
+
+/// The `Failed` events a recording trace holds: the node each is on, and its text.
+fn failed_in(trace: &RecordingTrace) -> Vec<(Option<u64>, String)> {
+    trace
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter_map(|ev| match ev {
+            TraceEvent::Failed { id, error } => Some((*id, error.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
-fn a_teardown_the_plugin_refuses_is_logged_and_the_outcome_stands() {
+fn a_teardown_the_plugin_refuses_is_a_failure_on_the_scope_and_the_outcome_stands() {
     let refused = "the lock had already expired — 期限切れ";
-    let logged = format!("[site] [ERR] @test/kanban.lock teardown: {refused}");
+    let said = format!("@test/kanban.lock teardown: {refused}");
 
     let h = Harness::files(&[("daemon.afk", &kanban_run(LOCKED, ""))]);
     let plugin = RecordingActions::refusing("exit lock", refused);
-    let (ctx, sink) = narrated(&h, &plugin);
+    let (ctx, trace) = traced_carded(&h, &plugin);
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo in", "echo after"]);
-    assert!(sink.trimmed().contains(&logged), "{:?}", sink.trimmed());
+    // The scope's own node, the first the run opened, holds it.
+    assert_eq!(failed_in(&trace), [(Some(1), said.clone())]);
 
     // A block that failed still fails with its own reason, not the teardown's.
     let h = Harness::files(&[(
@@ -11337,10 +11293,14 @@ fn a_teardown_the_plugin_refuses_is_logged_and_the_outcome_stands() {
         ),
     )]);
     let plugin = RecordingActions::refusing("exit lock", refused);
-    let (ctx, sink) = narrated(&h, &plugin);
+    let (ctx, trace) = traced_carded(&h, &plugin);
     assert_eq!(h.run_over(&h.commands, &ctx), h.fault("fail(", "boom"));
     assert_eq!(h.commands.seen(), [] as [String; 0]);
-    assert!(sink.trimmed().contains(&logged), "{:?}", sink.trimmed());
+    assert!(
+        failed_in(&trace).contains(&(Some(1), said)),
+        "{:?}",
+        failed_in(&trace)
+    );
     assert_eq!(plugin.names(), ["enter lock", "exit lock"]);
 }
 
@@ -11861,18 +11821,16 @@ impl PluginCalls for EchoingCalls {
     }
 }
 
-/// A run of `site`'s `on_run` over `calls`, narrated and its children's output captured into
-/// one sink: how it ended, every line it wrote, and every trace label and detail.
+/// A run of `site`'s `on_run` over `calls`, its children's output captured into one sink: how
+/// it ended, every line it wrote, and every trace label, detail and error.
 fn masked_run(h: &Harness, calls: &(dyn PluginCalls + Sync)) -> (Signal, String, Vec<String>) {
     let sink = crate::testutil::RecordingSink::shared();
-    let capture = Some(crate::log::CapturedOutput {
+    let mut ctx = h.ctx();
+    ctx.captured_output = Some(crate::log::CapturedOutput {
         sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
         prefix: Arc::from(&b"[site] "[..]),
         node: None,
-        level: crate::narrate::NarrationLevel::Every,
     });
-    let mut ctx = h.ctx().with_narration(capture.clone());
-    ctx.captured_output = capture;
     let signal = h
         .interp(&h.commands)
         .with_plugin_calls(calls)
@@ -11884,7 +11842,8 @@ fn masked_run(h: &Harness, calls: &(dyn PluginCalls + Sync)) -> (Signal, String,
         .filter_map(|ev| match ev {
             TraceEvent::Opened { node, .. } => Some(format!("{} {}", node.label, node.detail)),
             TraceEvent::Relabeled { label, .. } => Some(label),
-            TraceEvent::Closed { .. } | TraceEvent::Said { .. } | TraceEvent::Failed { .. } => None,
+            TraceEvent::Failed { error, .. } => Some(error),
+            TraceEvent::Closed { .. } | TraceEvent::Said { .. } => None,
         })
         .collect();
     (signal, sink.text(), labels)
@@ -11895,7 +11854,7 @@ fn a_value_assigned_to_a_secret_field_is_masked_from_then_on() {
     // A plugin struct's `secret` field (reference §13.3): its text is masked from the moment it
     // enters the field, whichever way it enters: a constant's literal, `=`, `+=` (the whole
     // text it stores), a nested place, and a destructuring's target. The command still gets
-    // the real value; only what afkd shows is masked: the trace's labels, the narration, the
+    // the real value; only what afkd shows is masked: the trace's labels and errors, the
     // plugin's own output and the fault the plugin's refusal ends the run with. A plain local
     // assigned a text is not a secret.
     let h = Harness::files(&[(
@@ -11960,7 +11919,12 @@ site :: service(manual) {
         lines.contains("[site] request: @test/tracker.me({ api_key: \"***\""),
         "the plugin's own output is masked: {lines}"
     );
-    assert!(lines.contains("[fail] "), "the fault is narrated: {lines}");
+    assert!(
+        labels
+            .iter()
+            .any(|text| text.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"urgent\" ] })")),
+        "the fault is on the trace, masked: {labels:?}"
+    );
     let echoes: Vec<&str> = labels
         .iter()
         .map(|label| label.trim_end())

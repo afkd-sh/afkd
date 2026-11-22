@@ -26,6 +26,8 @@ serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth
 # `fs.sha256`'s digest of a file (reference §14.13).
 sha2.workspace = true
 thiserror.workspace = true
+# The display width a narration line is cut at.
+unicode-width.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

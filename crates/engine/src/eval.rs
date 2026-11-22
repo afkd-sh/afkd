@@ -288,9 +288,6 @@ struct SelfAction {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Fault {
     pub(crate) reason: String,
-    /// The run's record already names this fault: a failed `$` line's `Cmd` node
-    /// closed failed and the command seam narrated its `[ERR]`.
-    pub(crate) recorded: bool,
     /// The trace already holds a `Failed` event for this fault, emitted where it arose, so
     /// nothing further up emits another.
     pub(crate) traced: bool,
@@ -304,14 +301,6 @@ pub(crate) struct Fault {
 }
 
 impl Fault {
-    /// This fault, marked as one the run's record already names.
-    fn recorded(self) -> Self {
-        Self {
-            recorded: true,
-            ..self
-        }
-    }
-
     /// This fault, marked as one the trace already holds a `Failed` event for.
     fn traced(self) -> Self {
         Self {
@@ -432,9 +421,6 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
         // Every scope it unwound through tore down on the way out; nothing is recorded.
         Err(fault) if fault.ends_quietly => Signal::Proceed,
         Err(fault) => {
-            if !fault.recorded {
-                Interpreter::narrate(ctx, "fail", &fault.reason);
-            }
             if !fault.traced {
                 ctx.trace.failed(ctx.trace_node, fault.reason.clone());
             }
@@ -455,11 +441,10 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
     }
 }
 
-/// Records a fault the run's record does not yet name: a `[fail]` line on the run's console
-/// and a `Failed` event on the current node (the run's root when none is open), so the run
-/// reads failed and leaves a trace even when it faulted before any step.
+/// Records a fault the run's record does not yet name: a `Failed` event on the current node
+/// (the run's root when none is open), so the run reads failed and leaves a trace even when
+/// it faulted before any step.
 pub fn record_fault(ctx: &RunContext, reason: &str) {
-    Interpreter::narrate(ctx, "fail", reason);
     ctx.trace.failed(ctx.trace_node, reason.to_owned());
 }
 
@@ -830,12 +815,19 @@ impl Evaluator<'_, '_> {
         } else {
             NodeStatus::Failed
         };
-        let error = (!outcome.status.succeeded()).then(|| match outcome.status.exit_code() {
-            Some(code) => format!("exit status {code}"),
-            None if outcome.status.was_timed_out() => {
-                format!("timed out after {}", spelled(SH_TIMEOUT))
-            }
-            None => "killed by a signal".to_owned(),
+        // What the adapter knows of why it failed, a signal's name or a host failure's text,
+        // is the better account of it than the status alone.
+        let error = (!outcome.status.succeeded()).then(|| {
+            outcome
+                .error
+                .clone()
+                .unwrap_or_else(|| match outcome.status.exit_code() {
+                    Some(code) => format!("exit status {code}"),
+                    None if outcome.status.was_timed_out() => {
+                        format!("timed out after {}", spelled(SH_TIMEOUT))
+                    }
+                    None => "killed by a signal".to_owned(),
+                })
         });
         if let Some(error) = &error {
             ctx.trace.failed(Some(id), error.clone());
@@ -853,7 +845,6 @@ impl Evaluator<'_, '_> {
             None => Ok(()),
             Some(error) => Err(frame
                 .fault(format!("command failed: {line} ({error})"))
-                .recorded()
                 .traced()),
         }
     }
@@ -876,7 +867,6 @@ impl Evaluator<'_, '_> {
             None => Ok(()),
             Some(error) => Err(frame
                 .fault(format!("command failed: {command} ({error})"))
-                .recorded()
                 .traced()),
         }
     }
@@ -1152,7 +1142,7 @@ impl Evaluator<'_, '_> {
             .trace
             .opened(ctx.trace_node, NodeKind::Cmd, req.cmd.label(), detail);
         let outcome = self.seams.commands.run_shell(req, &ctx.with_node(id));
-        let (status, code, error) = match &outcome.end {
+        let (status, code, mut error) = match &outcome.end {
             ShellEnd::Exited(0) | ShellEnd::Launched => (NodeStatus::Ok, 0, String::new()),
             ShellEnd::Exited(code) => (
                 NodeStatus::Failed,
@@ -1174,6 +1164,10 @@ impl Evaluator<'_, '_> {
             ),
             ShellEnd::HostFailure(text) => (NodeStatus::Failed, -1, text.clone()),
         };
+        // The adapter's own word, a memory ceiling's, tells more than the bare signal.
+        if let Some(why) = outcome.error.as_ref().filter(|_| status != NodeStatus::Ok) {
+            error.clone_from(why);
+        }
         let out = (!req.detached).then_some(outcome.out);
         if status != NodeStatus::Ok {
             ctx.trace.failed(Some(id), error.clone());

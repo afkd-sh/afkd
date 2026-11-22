@@ -1090,7 +1090,6 @@ mod tests {
             sink: Arc::clone(&sink) as Arc<dyn afkd_engine::log::LogSink>,
             prefix: Arc::from(b"[digest] ".as_slice()),
             node: None,
-            level: afkd_engine::narrate::NarrationLevel::Every,
         });
         let (end, _) = call_in(tmp.path(), body, "note", vec![(None, text("x"))], &ctx);
         assert!(end.expect("a result").ok, "stderr is not protocol");

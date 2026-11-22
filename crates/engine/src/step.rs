@@ -110,7 +110,7 @@ impl Body {
 
     /// This body confined to the sandbox named `sandbox`, the outermost scope its code runs
     /// in. An empty body stays unconfined: confining nothing would mint a whole run dir that
-    /// records only an `[sbox]` pair.
+    /// records only a `Sandbox` node.
     #[must_use]
     pub fn confined(mut self, sandbox: Option<&str>) -> Self {
         if self.code.is_some() {
@@ -219,7 +219,7 @@ mod tests {
     fn confining_an_empty_body_leaves_it_empty_and_a_body_with_code_names_its_sandbox() {
         let empty = Body::default().confined(Some("locked — 鍵"));
         assert!(empty.is_empty());
-        assert_eq!(empty.sandbox(), None, "an empty slot mints no [sbox] pair");
+        assert_eq!(empty.sandbox(), None, "an empty slot mints no sandbox node");
         assert_eq!(empty, Body::default());
 
         let code = crate::testutil::shell_body("echo 'grooming — 整理 ✓'");

@@ -163,15 +163,17 @@ fn a_script_runs_once_with_its_arguments_verbatim() {
     );
     // Nothing went wrong, so afkd says nothing.
     assert_eq!(stderr, "", "stdout=\n{stdout}");
-    // With `-v` afkd's narration is on stderr in the console format, under the script's
-    // name, and none of it on stdout, which is what the script printed and nothing else.
+    // With `-v` afkd's narration is on stderr, the tree of the run's steps with no stamp and
+    // no tag, and none of it on stdout, which is what the script printed and nothing else.
     argv.insert(0, "-v");
     let out = place.run(&argv);
     let (verbose_stdout, stderr) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    assert!(
-        stderr.contains("[do_something] [RUN] run_cmd: printf"),
-        "stderr=\n{stderr}"
+    assert_eq!(
+        stderr,
+        "main\n  $ printf '%s\\n' 'feature/x'\n  $ printf '%s\\n' '--log-format=json'\n  \
+         $ printf '%s\\n' '-h'\n  $ printf '%s\\n' ''\n  $ printf '%s\\n' '日本 語 ✓'\n  \
+         $ printf '%s\\n' '@orion'\n  $ echo \"$AFKD_SCRATCH_DIR\"\n"
     );
     assert_eq!(
         verbose_stdout.lines().take(ARGS.len()).collect::<Vec<_>>(),
@@ -495,15 +497,21 @@ fn a_script_that_calls_itself_past_the_depth_limit_fails_naming_the_proc() {
 #[test]
 fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
     let place = Place::new();
-    // One fails by `fail(…)`, one by a command that fails, which its `[ERR]` line says. The
-    // steps that went well are not narrated, and the reason is told once, as the last word.
+    // One fails by `fail(…)`, one by a command that fails, which its step in the tree says,
+    // under the run's line. The steps that went well are not narrated, and the reason is told
+    // once, as the last word.
     for (stem, last, reason, narrated) in [
-        ("failing", "fail(\"boom ✗\")", "failing.afk:5: boom ✗", None),
+        (
+            "failing",
+            "fail(\"boom ✗\")",
+            "failing.afk:5: boom ✗",
+            vec![],
+        ),
         (
             "falsy",
             "$ false",
             "falsy.afk:5:",
-            Some("[falsy] [ERR] run_cmd: false (exit 1, "),
+            vec!["main", "  $ false", "    ✗ false failed: exit status 1"],
         ),
     ] {
         let script = place.write(
@@ -523,14 +531,7 @@ fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
                 .any(|line| line.starts_with("afkd: ") && line.contains(reason)),
             "{stem}: stderr=\n{stderr}"
         );
-        let tags = tagged(&stderr);
-        match narrated {
-            None => assert_eq!(tags, Vec::<&str>::new(), "{stem}: stderr=\n{stderr}"),
-            Some(line) => assert!(
-                tags.len() == 1 && tags[0].contains(line),
-                "{stem}: stderr=\n{stderr}"
-            ),
-        }
+        assert_eq!(tree(&stderr), narrated, "{stem}: stderr=\n{stderr}");
         let kept = place.scratch_dirs(stem);
         assert_eq!(kept.len(), 1, "{stem}: {kept:?}");
         assert!(
@@ -1027,16 +1028,23 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
         stub.parent().unwrap().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    // An agent's live output is narration, which `-v` shows.
+    // What an agent says is narration, which `-v` shows, indented under its line.
     let out = place.run_with_env(&["-v", script.to_str().unwrap()], &[("PATH", &path)]);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "said done\n", "stderr=\n{stderr}");
-    let reply = stderr
-        .lines()
-        .find(|line| line.contains("risk: none ✓"))
-        .unwrap_or_else(|| panic!("the reply is not on stderr:\n{stderr}"));
-    assert!(reply.contains("[review] "), "{reply}");
+    let tree = tree(&stderr);
+    assert_eq!(
+        tree[..3],
+        ["main", "  reviewer  go", "    risk: none ✓"],
+        "stderr=\n{stderr}"
+    );
+    assert!(
+        tree[3].starts_with("  reviewer  done in ") && tree[3].ends_with(", 1 turns"),
+        "{tree:?}"
+    );
+    assert_eq!(tree[4], "  $ echo said 'done'", "{tree:?}");
+    assert_eq!(tree.len(), 5, "{tree:?}");
 }
 
 /// The reason claude 2.1.312 gives in its `result` envelope when it cannot authenticate.
@@ -1074,13 +1082,33 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     );
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
-    // The script handled the failed call, whose `[ERR]` line is still what went wrong.
-    let tags = tagged(&stderr);
-    assert!(
-        tags.len() == 1 && tags[0].contains("[ask] [ERR] run_agent: bot"),
+    // The script handled the failed call, whose end line in the tree is still what went
+    // wrong: the agent, its prompt and why it did not finish, the message the script read.
+    let stdout = text(&out.stdout);
+    let tree = tree(&stderr);
+    assert_eq!(
+        tree[..2],
+        ["main", "  bot  List the first three primes."],
         "stderr=\n{stderr}"
     );
-    (text(&out.stdout), stderr)
+    assert_eq!(tree.len(), 3, "stderr=\n{stderr}");
+    // Why it did not finish is the end of its line, cut at the 120 columns of a pipe when it
+    // is longer, with an `…`.
+    let Some((_, end)) = tree[2]
+        .strip_prefix("  bot  failed after ")
+        .and_then(|rest| rest.split_once("s: "))
+    else {
+        panic!("an end line naming why:\n{stderr}");
+    };
+    let why = stdout.trim_end();
+    assert!(
+        end == why
+            || end
+                .strip_suffix('…')
+                .is_some_and(|cut| !cut.is_empty() && why.starts_with(cut)),
+        "stderr=\n{stderr}"
+    );
+    (stdout, stderr)
 }
 
 #[test]
@@ -1181,18 +1209,31 @@ fn run_adds(place: &Place, options: &[&str], timeout: &str, answer: &str) -> Out
     place.run_with_env(&argv, &[("PATH", &path)])
 }
 
-/// The lines of `stderr` that carry a narration tag.
-fn tagged(stderr: &str) -> Vec<&str> {
-    stderr
+/// The tree afkd narrated on `stderr`: from its root line, `main`, to where afkd's own
+/// `afkd: ` lines begin. None of its lines is stamped or tagged, nor holds what the tagged
+/// narration put there.
+fn tree(stderr: &str) -> Vec<&str> {
+    let tree: Vec<&str> = stderr
         .lines()
-        .filter(|line| {
-            [
-                "[RUN]", "[OK]", "[ERR]", "[SIG]", "[wf]", "[fail]", "[BG]", "[lock]",
-            ]
-            .iter()
-            .any(|tag| line.contains(tag))
-        })
-        .collect()
+        .skip_while(|line| *line != "main")
+        .take_while(|line| !line.starts_with("afkd: "))
+        .collect();
+    for line in &tree {
+        assert!(
+            !line.starts_with(|c: char| c.is_ascii_digit() || c == '['),
+            "a stamp or a tag: {line:?}"
+        );
+        for banned in ["run_agent", "::", "prompt=", "StructuredOutput"] {
+            assert!(!line.contains(banned), "{banned} in {line:?}");
+        }
+        assert!(
+            !line
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == "tok"),
+            "{line:?}"
+        );
+    }
+    tree
 }
 
 #[test]
@@ -1206,29 +1247,98 @@ fn a_script_prints_only_what_it_prints_and_v_adds_the_narration() {
     assert_eq!(stderr, "", "a quiet run says nothing");
     assert_eq!(place.scratch_dirs("adds"), Vec::<PathBuf>::new());
 
-    // `-v` adds the narration on stderr, in the console's format under the script's name:
-    // the agent's start, what it says as it works, and its end with its turns, time and cost.
-    // Stdout is still the reply alone.
+    // `-v` adds the narration on stderr, the tree of the run's steps with no stamp and no tag:
+    // the agent's start, what it says as it works under it, and its end with its turns, time
+    // and cost, in the order it ran. Stdout is still the reply alone.
     let out = run_adds(&place, &["-v"], "5m", &adder_replies_11());
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "11\n", "stderr=\n{stderr}");
-    let lines: Vec<&str> = stderr.lines().collect();
-    let at = |needle: &str| {
-        lines
-            .iter()
-            .position(|line| line.contains(needle))
-            .unwrap_or_else(|| panic!("no `{needle}` on stderr:\n{stderr}"))
-    };
-    let (run, said, ok) = (
-        at("[adds] [RUN] run_agent: adder"),
-        at(ADDER_SAYS),
-        at("[adds] [OK] run_agent: adder"),
+    let tree = tree(&stderr);
+    assert_eq!(
+        tree[..3],
+        [
+            "main".to_owned(),
+            "  adder  What is 5 + 6? — 合計".to_owned(),
+            format!("    {ADDER_SAYS}"),
+        ],
+        "in the order it ran:\n{stderr}"
     );
-    assert!(run < said && said < ok, "in the order it ran:\n{stderr}");
-    assert!(lines[ok].contains("(1 turns, "), "{}", lines[ok]);
-    assert!(lines[ok].ends_with(", $0.01)"), "{}", lines[ok]);
-    assert!(!stderr.contains("[fail]"), "{stderr}");
+    assert!(
+        tree[3].starts_with("  adder  done in ") && tree[3].ends_with(", 1 turns, $0.01"),
+        "{}",
+        tree[3]
+    );
+    assert_eq!(tree.len(), 4, "{stderr}");
+    assert_eq!(stderr.lines().count(), 4, "nothing but the tree:\n{stderr}");
+}
+
+#[test]
+fn v_prints_a_procs_steps_and_its_agents_end_as_a_tree() {
+    // The tree the narration is: the run's line, a proc as it was called with its steps
+    // indented beneath, an agent's line with its prompt's first line and, when the prompt goes
+    // on, an ellipsis, and its end with the figures its reply confirmed, in the forms a reader
+    // takes in at a glance. No stamp, no tag, on stderr as it happens.
+    let place = Place::new();
+    let result = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": "Done.",
+        "structured_output": {"value": 11}, "num_turns": 2, "total_cost_usd": 0.126,
+        "usage": {"input_tokens": 16_000, "output_tokens": 499},
+    });
+    let stub = place.write_executable(
+        "bin/claude",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\nprintf '%s\\n' '{result}'\n"
+        ),
+    );
+    let script = place.write(
+        "test.afk",
+        r##"import "ai:claude"
+import "std:io"
+
+ag :: agent(claude) -> int
+
+add :: proc(a: int, b: int) -> int {
+  match ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
+    .ok(sum) => return sum
+    .err(e) => fail(e.message)
+  }
+}
+
+main :: proc() {
+  io.println("#{add(1, 10)}")
+}
+"##,
+    );
+    let path = format!(
+        "{}:{}",
+        stub.parent().expect("the stub has a dir").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = place.run_with_env(&["-v", script.to_str().unwrap()], &[("PATH", &path)]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(text(&out.stdout), "11\n", "stderr=\n{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "main",
+            "  add(1, 10)",
+            "    ag  Respond with the sum of 1 + 10…"
+        ],
+        "stderr=\n{stderr}"
+    );
+    assert!(
+        lines[3].starts_with("    ag  done in ")
+            && lines[3].ends_with("s, 2 turns, 16.5k tokens, $0.13"),
+        "{}",
+        lines[3]
+    );
+    assert_eq!(lines.len(), 4, "stderr=\n{stderr}");
+    // The same run without `-v` says nothing.
+    let out = place.run_with_env(&[script.to_str().unwrap()], &[("PATH", &path)]);
+    assert_eq!(text(&out.stderr), "");
 }
 
 #[test]
@@ -1242,14 +1352,17 @@ fn a_script_whose_agent_fails_prints_the_failure_without_v() {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "", "stderr=\n{stderr}");
-    let tags = tagged(&stderr);
+    // The failed call alone is narrated, under the run's line, with why.
+    let failed = tree(&stderr);
     assert_eq!(
-        tags.len(),
-        1,
-        "the failed call alone is narrated:\n{stderr}"
+        failed[..2],
+        ["main", "  adder  What is 5 + 6? — 合計"],
+        "{stderr}"
     );
     assert!(
-        tags[0].contains("[adds] [ERR] run_agent: adder"),
+        failed.len() == 3
+            && failed[2].starts_with("  adder  failed after ")
+            && failed[2].ends_with("s: no reply"),
         "{stderr}"
     );
     assert!(
@@ -1279,23 +1392,25 @@ fn a_script_whose_agent_fails_prints_the_failure_without_v() {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "", "stderr=\n{stderr}");
-    let tags = tagged(&stderr);
-    assert_eq!(tags.len(), 2, "{stderr}");
-    assert!(
-        tags[0].contains("[adds] [wf] run_agent: adder timed out after 1.00s - sending SIGKILL"),
+    let killed = tree(&stderr);
+    assert_eq!(
+        killed[..2],
+        ["main", "  adder  What is 5 + 6? — 合計"],
         "{stderr}"
     );
     assert!(
-        tags[1].contains("[adds] [SIG] run_agent: adder")
-            && tags[1].ends_with("(killed by SIGKILL)"),
-        "{stderr}"
+        killed.len() == 3
+            && killed[2].starts_with("  adder  failed after ")
+            && killed[2].ends_with("s: timed out after 1s"),
+        "the deadline is what ended it:\n{stderr}"
     );
 }
 
 #[test]
 fn a_failed_command_a_script_handles_prints_only_its_failure() {
-    // A command that fails, handled by the script: its own stderr and the `[ERR]` line are
-    // what went wrong, and the command that went well before it says nothing.
+    // A command that fails, handled by the script: its own stderr and its failed step in the
+    // tree, under the run's line, are what went wrong, and the command that went well before
+    // it says nothing.
     let place = Place::new();
     let script = place.write(
         "handles.afk",
@@ -1305,12 +1420,15 @@ fn a_failed_command_a_script_handles_prints_only_its_failure() {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "after\n", "stderr=\n{stderr}");
-    let lines: Vec<&str> = stderr.lines().collect();
-    assert_eq!(lines.len(), 2, "{stderr}");
-    assert_eq!(lines[0], "oops — 失敗 ✗", "{stderr}");
-    assert!(
-        lines[1]
-            .contains("[handles] [ERR] sh: printf '%s\\n' 'oops — 失敗 ✗' >&2; exit 3 (exit 3, "),
+    let command = "printf '%s\\n' 'oops — 失敗 ✗' >&2; exit 3";
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [
+            "oops — 失敗 ✗".to_owned(),
+            "main".to_owned(),
+            format!("  $ {command}"),
+            format!("    ✗ {command} failed: exit status 3"),
+        ],
         "{stderr}"
     );
 }
@@ -1359,18 +1477,21 @@ fn a_scripts_json_narration_is_one_record_per_line_on_stderr() {
     assert_eq!(text(&out.stdout), "11\n", "stderr=\n{stderr}");
     let messages_v = messages(&records(&stderr));
     assert_eq!(stderr.lines().count(), messages_v.len(), "{stderr}");
-    for start in ["[RUN] run_agent: adder", "[OK] run_agent: adder"] {
-        assert!(
-            messages_v.iter().any(|message| message.starts_with(start)),
-            "{start}: {messages_v:?}"
-        );
-    }
-    assert!(
-        messages_v
-            .iter()
-            .any(|message| message.contains(ADDER_SAYS)),
+    // The tree line is the record's message, indentation and all, with no label.
+    assert_eq!(
+        messages_v[..3],
+        [
+            "main".to_owned(),
+            "  adder  What is 5 + 6? — 合計".to_owned(),
+            format!("    {ADDER_SAYS}"),
+        ],
         "{messages_v:?}"
     );
+    assert!(
+        messages_v[3].starts_with("  adder  done in ") && messages_v[3].ends_with(", $0.01"),
+        "{messages_v:?}"
+    );
+    assert_eq!(messages_v.len(), 4, "{messages_v:?}");
 
     // A failure: its record is JSON too, while the agent's own stderr and the error the run
     // ends with stay plain lines, as every verb's own fault line does.
@@ -1380,10 +1501,12 @@ fn a_scripts_json_narration_is_one_record_per_line_on_stderr() {
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "", "stderr=\n{stderr}");
     let failed = messages(&records(&stderr));
-    let [only] = &failed[..] else {
-        panic!("one record, the failed call's: {failed:?}");
+    let [root, agent, end] = &failed[..] else {
+        panic!("three records, the failed call's tree: {failed:?}");
     };
-    assert!(only.starts_with("[ERR] run_agent: adder"), "{only}");
+    assert_eq!(root, "main");
+    assert_eq!(agent, "  adder  What is 5 + 6? — 合計");
+    assert!(end.starts_with("  adder  failed after "), "{end}");
     let plain: Vec<&str> = stderr
         .lines()
         .filter(|line| !line.starts_with('{'))
@@ -4477,7 +4600,8 @@ main :: proc(args: list[str]) {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(read(), "a in\n", "the first script took the lock");
-    // The second narrates every step, its wait for the lock among them.
+    // The second narrates every step, the lock it waits on among them: its line is printed
+    // as the block opens, before the wait.
     let second = spawn(&["-v", script, "b"]);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
@@ -4493,10 +4617,12 @@ main :: proc(args: list[str]) {
     assert_eq!(second.status.code(), Some(0), "b: {}", text(&second.stderr));
     assert_eq!(read(), "a in\na out\nb in\nb out\n");
     assert_eq!(text(&first.stderr), "", "a quiet run narrates nothing");
-    assert!(
-        text(&second.stderr).contains("[lock] wait shared — 日本.lock"),
-        "the wait is narrated: {}",
-        text(&second.stderr)
+    let narrated = text(&second.stderr);
+    let steps = tree(&narrated);
+    assert_eq!(
+        steps[..2],
+        ["main", "  fs.lock(\"shared — 日本.lock\")"],
+        "the lock is narrated: {narrated}"
     );
     assert!(
         place.files.path().join("shared — 日本.lock").is_file(),

@@ -4826,7 +4826,7 @@ mod tests {
     fn the_boot_lifecycle_narration_does_not_re_anchor_the_seed() {
         // The decided rule (ADR-0030 amendment): `Last Activity` is the age of a service's last
         // output **from a run**. At boot each service opens an init-lifecycle run, and a
-        // sandboxed one narrates into it — an emit, on the very sinks that stamp the map. If
+        // sandboxed one writes its tree into it — an emit, on the very sinks that stamp the map. If
         // that counted, the disk seed would be overwritten by the restart instant for every
         // sandboxed service and only the blank rows would be fixed, not the misreporting ones.
         // `init`/`cleanup` emit no run-boundary events, so `run_started_at` is the seam.
@@ -4839,11 +4839,11 @@ mod tests {
             .get("web")
             .expect("the boot seed ran");
 
-        // The boot lifecycle's own shape: the `[sbox]` narration line and the `Sandbox` node
-        // the init run opens and closes — with **no run in flight**.
+        // The boot lifecycle's own shape: the tree lines of the init run's body and the
+        // `Sandbox` node it opens and closes — with **no run in flight**.
         let log = log_sink("web", &host);
         let trace = trace_sink("web", &host);
-        log.write_line(EngineLogStream::Stdout, b"[sbox] enter afkd.sandbox\n");
+        log.write_line(EngineLogStream::Stderr, b"[web] init\n");
         trace.emit(EngineTraceEvent::Opened {
             node: EngineTraceNode {
                 id: 1,
@@ -4863,7 +4863,10 @@ mod tests {
             turns: None,
             tokens: None,
         });
-        log.write_line(EngineLogStream::Stdout, b"[sbox] leave afkd.sandbox\n");
+        log.write_line(
+            EngineLogStream::Stderr,
+            "[web]   $ ./supervise.sh 日本\n".as_bytes(),
+        );
         assert_eq!(
             lock(&host.shared).last_activity_at.get("web"),
             Some(&seeded),

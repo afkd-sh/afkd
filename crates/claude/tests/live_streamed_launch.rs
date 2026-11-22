@@ -15,13 +15,10 @@
 //! plumbing; this proves the protocol afkd's plumbing assumes.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_claude::ClaudeWorker;
 use afkd_engine::inbox::Inbox;
-use afkd_engine::log::{CapturedOutput, LogSink};
-use afkd_engine::testutil::RecordingSink;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerTask};
 use afkd_system::ChildProcessGroups;
 
@@ -34,18 +31,9 @@ use afkd_system::ChildProcessGroups;
 fn a_message_delivered_mid_run_changes_what_the_live_agent_does() {
     let dir = tempfile::TempDir::new().expect("a working dir");
     let queue = Inbox::attached();
-    let sink = Arc::new(RecordingSink::new());
     let task = WorkerTask {
         run_token: "live-stream".into(),
         inbox: queue.clone(),
-        // Capture the decoded stream so the assertion can read what the agent actually
-        // said, not merely that it finished.
-        log_capture: Some(CapturedOutput {
-            sink: Arc::clone(&sink) as Arc<dyn LogSink>,
-            prefix: Arc::from(b"[live] ".as_slice()),
-            node: None,
-            level: afkd_engine::narrate::NarrationLevel::Every,
-        }),
         ..WorkerTask::new(
             "planner",
             "claude",
@@ -78,10 +66,9 @@ fn a_message_delivered_mid_run_changes_what_the_live_agent_does() {
     producer.join().expect("the producer thread");
 
     // The run finished rather than hanging — the pipe was closed, so the CLI exited.
-    assert!(
-        matches!(outcome, RunOutcome::Finished { .. }),
-        "a streamed launch reaches a terminal envelope and exits: {outcome:?}"
-    );
+    let RunOutcome::Finished { text, .. } = &outcome else {
+        panic!("a streamed launch reaches a terminal envelope and exits: {outcome:?}");
+    };
     // The message was consumed, not left behind.
     assert!(
         queue.drain().is_empty(),
@@ -89,11 +76,10 @@ fn a_message_delivered_mid_run_changes_what_the_live_agent_does() {
     );
 
     // And the agent ACTED on it. The run was told to end on CHARLIE and then told,
-    // mid-turn, to end on DELTA instead: the transcript carrying DELTA is the proof
-    // that a message delivered after the launch reached a turn already in flight.
-    let transcript = sink.texts().join("\n");
+    // mid-turn, to end on DELTA instead: the reply carrying DELTA is the proof that a
+    // message delivered after the launch reached a turn already in flight.
     assert!(
-        transcript.contains("DELTA"),
-        "the mid-run message changed what the agent did; transcript:\n{transcript}"
+        text.contains("DELTA"),
+        "the mid-run message changed what the agent did; reply:\n{text}"
     );
 }

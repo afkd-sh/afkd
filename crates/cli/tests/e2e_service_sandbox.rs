@@ -12,7 +12,7 @@
 //!   suite carry the non-gated proof.
 //!
 //! - **Booted (lightly gated):** the property over **empty** lifecycle bodies mints no
-//!   run dir and narrates no sandbox scope. Nothing ever spawns inside the sandbox
+//!   run dir and writes no line of a tree. Nothing ever spawns inside the sandbox
 //!   there, so no namespace is created and the gate is only `bwrap` on `PATH` — what
 //!   the daemon itself fails closed on (`confinement::bwrap_available`) before it will
 //!   boot a config applying a policy.
@@ -351,16 +351,16 @@ fn bwrap_on_path() -> bool {
 /// The whole-service `sandbox NAME` property over **empty** lifecycle bodies leaves
 /// nothing on disk. Wrapping an empty `on_start`/`on_stop` in one sandbox scope would
 /// make the body non-empty at the minting seam, so every arm and every stop would write
-/// a run dir holding a two-line `[sbox] enter`/`leave` `run.log` and a one-node
-/// `trace.jsonl` — a record of nothing.
+/// a run dir holding a one-node `trace.jsonl` and a `run.log` of its tree — a record of
+/// nothing.
 ///
 /// Three services, driven together so one daemon covers both halves: `boxed_none` never
 /// runs, so *any* dir under it is lifecycle litter; `boxed_empty` runs an empty
 /// `on_run proc(run: afkd.Run) { }` on a fast interval, so its dirs exist (a run is still a run)
-/// but must be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves
+/// but must be free of any line of a tree; `driver` is the unsandboxed sentinel that proves
 /// the daemon actually booted and reached a run.
 #[test]
-fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
+fn service_sandbox_empty_bodies_mint_no_run_dir_and_write_no_tree_line() {
     if !bwrap_on_path() {
         return;
     }
@@ -431,7 +431,7 @@ driver :: service(interval) {
     );
 
     // The runs of an empty `on_run proc(run: afkd.Run) { }` still mint their dirs (`run_once` is
-    // untouched), but the body is empty all the way down: no `[sbox]` pair narrated into the
+    // untouched), but the body is empty all the way down: no line of the tree written into the
     // `run.log`, and no node opened — so the lazily-created `trace.jsonl` never appears.
     let logs = run_logs(dir.path(), "boxed_empty");
     assert!(
@@ -441,8 +441,8 @@ driver :: service(interval) {
     for log in &logs {
         let body = std::fs::read_to_string(log).expect("read a run's run.log");
         assert!(
-            !body.contains("[sbox]"),
-            "an empty `on_run proc(run: afkd.Run) {{ }}` under the property narrates no sandbox scope; {log:?} holds:\n{body}",
+            !body.contains("[boxed_empty]"),
+            "an empty `on_run proc(run: afkd.Run) {{ }}` under the property writes no line of its tree; {log:?} holds:\n{body}",
         );
     }
     assert!(
@@ -509,14 +509,37 @@ driver :: service(interval) {
     let refusal = "a sandbox here sets a memory ceiling, but afkd cannot make cgroups: afkd \
                    makes cgroups only when its service unit starts it with --managed; refusing \
                    to spawn uncapped";
+    // The log's tree says the step failed, under the step, and why as far as a line goes: it is
+    // cut at 120 columns, an `…` at the cut.
     let logs = run_logs(dir.path(), "hog");
+    let step = r#"$ echo "決して — never"; touch hog.ran"#;
     assert!(
         logs.iter().any(|log| {
             std::fs::read_to_string(log).is_ok_and(|body| {
-                body.lines()
-                    .any(|line| line.contains("[ERR] run_cmd: echo") && line.contains(refusal))
+                // The label is aligned to the longest service name, `driver`: padded, then
+                // one space before the line.
+                let pad = " ".repeat("driver".len() - "hog".len() + 1);
+                let tree: Vec<&str> = body
+                    .lines()
+                    .filter_map(|line| line.split_once("[hog]"))
+                    .filter_map(|(_, rest)| rest.strip_prefix(pad.as_str()))
+                    .collect();
+                tree.windows(3).any(|w| {
+                    w[0] == "on_run"
+                        && w[1] == format!("  {step}")
+                        && w[2].starts_with("    ✗ echo ")
+                        && w[2].contains(" failed: could not launch /bin/sh: a sandbox here")
+                })
             })
         }),
-        "a hog run's log names the refusal: {logs:?}"
+        "a hog run's log names the failed step: {logs:?}"
+    );
+    // ...and its trace holds the refusal whole.
+    let traces = run_traces(dir.path(), "hog");
+    assert!(
+        traces.iter().any(|trace| {
+            std::fs::read_to_string(trace).is_ok_and(|body| body.contains(refusal))
+        }),
+        "a hog run's trace names the refusal: {traces:?}"
     );
 }

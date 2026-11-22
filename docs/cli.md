@@ -97,23 +97,33 @@ service's one long echo elided at `…`:
 welcome - interval trigger, in /tmp
 260822 16:55:27.740 socket bound: path=/home/you/.local/state/afkd/sock
 afkd: supervising 1 service(s) - Ctrl-C to stop
-260822 16:55:27.741 [welcome] [OK] run_cmd: echo 'afkd is installed and running. …' (exit 0, 0ms)
+260822 16:55:27.741 [welcome] on_run
+260822 16:55:27.741 [welcome]   $ echo 'afkd is installed and running. …'
 260822 16:55:27.741 service welcome: armed
 ```
 
 A busier run, abridged: an agent works inside a sandbox and a command fails. `afkd top`
-renders these very events trimmed for a terminal.
+renders these very lines, indentation and all.
 
 ```text
-260701 14:32:01.007 [backlog] [sbox] enter backlog_sandbox
-260701 14:32:01.010 [backlog] [RUN] run_agent: fixer  prompt=Make cargo test pass...
-260701 14:34:50.220 [backlog] [OK] run_agent: fixer  prompt=Make cargo test pass... (14 turns, 2m49s, $0.83)
-260701 14:35:00.930 [backlog] [ERR] run_cmd: cargo test (exit 101, 10.71s)
-260701 14:35:00.932 [backlog] [sbox] leave backlog_sandbox
+260701 14:32:01.007 [backlog] on_run(ENG-12)
+260701 14:32:01.007 [backlog]   fix_tests()
+260701 14:32:01.010 [backlog]     fixer  Make cargo test pass…
+260701 14:32:09.380 [backlog]       Read  src/main.rs
+260701 14:32:31.742 [backlog]       Bash  cargo test
+260701 14:32:41.915 [backlog]       The test fails on the empty case, so I am fixing it.
+260701 14:34:50.220 [backlog]     fixer  done in 2m49s, 14 turns, 31.2k tokens, $0.83
+260701 14:34:50.221 [backlog]     $ cargo test
+260701 14:35:00.930 [backlog]       ✗ cargo test failed: exit status 101
 ```
 
-Each `$` line narrates as `run_cmd:` and each agent call as `run_agent:`, naming the
-agent and the prompt's first words.
+Each step of a run is one line, under the proc or scope it ran in, the time and
+`[service]` label of the log written once in front: a proc as it was called, a `$` line
+as `$ <command>`, an agent as its name and the prompt's first line (an `…` when the
+prompt goes on), what it said and the tools it called beneath it, then its end line
+with the figures its reply confirmed (`2m49s`, `14 turns`, `31.2k tokens`, `$0.83`). A
+step that failed has a `✗ <step> failed: <why>` line beneath it. A line wider than 120
+columns ends in `…`.
 
 An interrupt (`Ctrl-C`, or `SIGTERM` under a service manager) begins a graceful
 quit: the services stop in bands by their typical run time, slowest first, each band
@@ -170,14 +180,25 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - **The `#!` line.** Executing the file runs `afkd FILE ARGS...`, so a script with
   `#!/usr/bin/env afkd` as its first line and its execute bit set runs on its own.
 - **Output.** The commands write to the terminal as from a shell, so stdout holds only
-  what the script prints. On stderr afkd writes only what went wrong: a failed or refused
-  call's `[ERR]` or `[SIG]` line, and before an agent's `[SIG]` the `[wf]` line naming
-  the deadline it ran past; an agent's own stderr when it did not finish; and the error
-  a failed run ends with. `-v` (`--verbose`) adds afkd's narration, each step the run
-  takes and an agent's live output, in the supervising mode's format.
+  what the script prints. On stderr afkd writes only what went wrong: each failed step
+  with the lines above it, `main`, the procs it ran in and the step itself, then its
+  `✗ <step> failed: <why>` line, or for an agent that did not finish its end line,
+  `<agent>  failed after 12s: <why>`, which also names a deadline it ran past; an agent's
+  own stderr when it did not finish; and the error a failed run ends with. `-v`
+  (`--verbose`) adds afkd's narration, every step the run takes as the tree of lines the
+  supervising mode writes, with no time and no `[service]` label, cut at the terminal's
+  width, and an agent's own lines that are not events.
   `--log-format json` writes each of those lines as one JSON object,
-  `{"ts","service","stream","message"}`, with the script's name as its `service`; the
-  closing `afkd:` lines stay plain text.
+  `{"ts","service","stream","message"}`, with the script's name as its `service` and the
+  line, indentation and all, as its `message`; the closing `afkd:` lines stay plain text.
+
+  ```text
+  $ afkd -v test.afk
+  main
+    add(1, 10)
+      ag  Respond with the sum of 1 + 10…
+      ag  done in 3.9s, 2 turns, 16.5k tokens, $0.13
+  ```
 - **The scratch directory.** Each run gets a fresh one under the system's temp
   directory, `afkd/scripts/<script name>/<run id>`, which every command and agent sees
   as `$AFKD_SCRATCH_DIR`. It is removed when the script returns, and kept when it
@@ -481,21 +502,21 @@ reached: the same liveness gate, aimed at another host.
 
 A kept run — a failed one, or every run of a `keep_runs always` service — keeps its
 `trace.jsonl` and `run.log` under `~/.local/state/afkd/runs/<service>/<run>/`. The
-`run.log` is written as the run goes: one line as each step starts and one as it
-ends, with its exit status and time, or an agent's turns, time and cost. One failing
+`run.log` is written as the run goes: the tree of the run's steps, one line as each
+starts, indented under the proc it ran in, an agent's end line, with its time, turns and
+cost, and a `✗` line beneath each step that failed. One failing
 night of the overview's [`nightly` service](language/overview.md#a-first-program),
 abridged to its steps and the failing test:
 
 ```text
-261018 16:18:25.717 [nightly] [RUN] sh: cargo test
+261018 16:18:25.717 [nightly] on_run
+261018 16:18:25.717 [nightly]   $ cargo test
 261018 16:18:25.762 [nightly] [cargo] test tests::adds ... FAILED
-261018 16:18:25.763 [nightly] [ERR] sh: cargo test (exit 101, 45ms)
-261018 16:18:25.763 [nightly] [RUN] run_agent: fixer  prompt=Fix it:    Compiling app v0.1.0 (...
-261018 16:18:28.765 [nightly] [OK] run_agent: fixer  prompt=Fix it:    Compiling app v0.1.0 (... (14 turns, 3.00s, $0.83)
-261018 16:18:28.765 [nightly] [RUN] run_cmd: git commit -am "fix tests"
-261018 16:18:28.767 [nightly] [OK] run_cmd: git commit -am "fix tests" (exit 0, 2ms)
-261018 16:18:28.767 [nightly] [RUN] run_cmd: git push
-261018 16:18:28.773 [nightly] [OK] run_cmd: git push (exit 0, 5ms)
+261018 16:18:25.763 [nightly]     ✗ cargo test failed: exit status 101
+261018 16:18:25.763 [nightly]   fixer  Fix it:    Compiling app v0.1.0 (...
+261018 16:18:28.765 [nightly]   fixer  done in 3.0s, 14 turns, $0.83
+261018 16:18:28.765 [nightly]   $ git commit -am "fix tests"
+261018 16:18:28.767 [nightly]   $ git push
 ```
 
 The runs tree is the durable record of what a daemon has done. `afkd runs` reads it
@@ -2163,7 +2184,7 @@ Under a daemon, the live tail of afkd's own narration is the journal:
 journalctl -u afkd -f -o cat
 ```
 
-That is the `[RUN]`/`[OK]` step lines and faults — what each service is *doing*.
+That is the tree of each run's steps and its faults — what each service is *doing*.
 Each run's *verbatim* agent and command transcript is deliberately kept off the
 journal (it is a firehose) and lives complete in that run's `run.log`, under the
 service's run tree in `runs_dir`. Running `afkd` **by hand** on a terminal still

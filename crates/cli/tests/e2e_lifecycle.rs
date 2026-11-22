@@ -514,7 +514,7 @@ keeper :: service(interval) {
         .expect("read the kept run's run.log");
     assert!(
         log.contains("failing on purpose 日本")
-            && log.contains("[fail]")
+            && log.contains("✗ on_run failed: ")
             && !log.contains("clean again ✓"),
         "the kept dir is the failed run's, with its transcript:\n{log}"
     );
