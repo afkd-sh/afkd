@@ -74,7 +74,7 @@ pub use fileinstall::{install_file, InstallFileError, InstalledFile};
 pub use fmt::{format_paths, format_text, STDIN_NAME};
 pub use headless::run_headless;
 pub use lint::lint_files;
-pub use script::{run_script, ScriptEnd, ScriptOutput};
+pub use script::{run_script, terminal_columns, ScriptEnd, ScriptOutput};
 pub use selfuninstall::{
     remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,
     StopRefusal, Survey,

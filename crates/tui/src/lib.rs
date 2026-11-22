@@ -33,7 +33,7 @@ pub use palette::Palette;
 pub use scrollbar::Scrollbar;
 pub use shell::{quitting_refuses, Control, KeyContext, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
-pub use treeview::{render_offline, Connector, Guide, TreeRow};
+pub use treeview::{Connector, Guide, TreeRow};
 
 pub mod event;
 pub(crate) mod family;

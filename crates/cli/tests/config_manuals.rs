@@ -91,6 +91,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use afkd_engine::trace::{NodeKind, NodeStatus};
 use afkd_lang::fence::{
     self, define_before_use, frame_definitions, stand_ins, tree_path_fault, Frame, Shape,
     DOC_SECRETS, ENTRY_FILE, PLACEHOLDER,
@@ -5436,59 +5437,63 @@ fn fenced_block_containing(doc: &str, lang: &str, needle: &str) -> Option<String
     None
 }
 
-#[test]
-fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
-    // `docs/concepts.md` ("a run is a tree") and `docs/cli.md` (`afkd trace`'s output)
-    // illustrate the *same* artifact, so the two must be one capture rather than two hand
-    // copies that drift apart. Byte parity over the whole block, plus the property that
-    // makes it a real dump: `render_run_tree` lays out to a fixed width, so every rail
-    // lands on the same column and a retyped or re-flowed copy cannot survive.
-    let of = |name: &str, doc: &str| {
-        fenced_block_containing(doc, "text", "branch 1")
-            .unwrap_or_else(|| panic!("{name} shows no `text` run tree"))
-    };
-    let cli = of("docs/cli.md", CLI_MD);
-    let concepts = of("docs/concepts.md", CONCEPTS_MD);
-    assert_eq!(
-        cli, concepts,
-        "the run tree on docs/cli.md and docs/concepts.md have drifted — they are one \
-         `afkd trace` capture, not two transcriptions"
-    );
-    let width = afkd_wire::tracefile::TRACE_RENDER_WIDTH;
-    for line in cli.lines() {
-        // Terminal columns, not chars: the tree's glyphs (`⚙︎`, `∥︎`, `✓︎`) carry a
-        // zero-width VS15, so a `chars().count()` would call this ragged.
-        let columns = unicode_width::UnicodeWidthStr::width(line);
-        assert_eq!(
-            columns, width,
-            "a run-tree line lays out to {columns} columns, not the renderer's {width} — \
-             the block was re-flowed by hand:\n{line}"
-        );
+/// One step of a run [`afkd_trace_dump`] writes: a node, how it ended and why when it failed.
+struct TraceStep<'a> {
+    id: u64,
+    parent: Option<u64>,
+    kind: NodeKind,
+    label: &'a str,
+    status: NodeStatus,
+    /// The lines of output its closing record carries.
+    lines: Option<u64>,
+    elapsed_ms: u64,
+    /// The reason its `Failed` record gives, when it has one.
+    error: Option<&'a str>,
+}
+
+impl<'a> TraceStep<'a> {
+    /// A step that closed `Ok` with no output, instantly.
+    fn new(id: u64, parent: Option<u64>, kind: NodeKind, label: &'a str) -> Self {
+        Self {
+            id,
+            parent,
+            kind,
+            label,
+            status: NodeStatus::Ok,
+            lines: None,
+            elapsed_ms: 0,
+            error: None,
+        }
+    }
+
+    /// The step with `lines` lines of output.
+    fn lines(self, lines: u64) -> Self {
+        Self {
+            lines: Some(lines),
+            ..self
+        }
+    }
+
+    /// The step failed, with `error` as its reason, having run `elapsed_ms`.
+    fn failed(self, status: NodeStatus, error: &'a str, elapsed_ms: u64) -> Self {
+        Self {
+            status,
+            error: Some(error),
+            elapsed_ms,
+            ..self
+        }
     }
 }
 
-#[test]
-fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
-    // The reference's §17.7 tree is laid out as `afkd trace` lays out a run of one step of
-    // each kind the table names: the nodes, whose labels are typed here as the config writes
-    // them, are written through the real trace writer, read back and drawn by the renderer
-    // the dump is a capture of, at the width the block was captured at. This pins the block's
-    // layout and width, not the labels: those are pinned where the engine writes them, by
-    // the engine's own tests.
+/// What `afkd trace` prints for a run rooted at `root` whose `steps` are written, in order,
+/// through the real `JsonlTraceSink`, each as its `Opened`, its `Failed` when it has a reason
+/// and its `Closed`, and read back by the real reader at the width off a terminal, 120:
+/// the lines joined by newlines, as the docs' captures show them. The docs' trees are not
+/// typed but taken from here.
+fn afkd_trace_dump(root: &str, steps: &[TraceStep<'_>]) -> String {
     use afkd_engine::logclock::StampTime;
-    use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode, TraceSink};
+    use afkd_engine::trace::{OutSize, TraceEvent, TraceNode, TraceSink};
 
-    /// (id, parent, kind, label, status, output lines, elapsed ms)
-    type Step<'a> = (
-        u64,
-        Option<u64>,
-        NodeKind,
-        &'a str,
-        NodeStatus,
-        Option<u64>,
-        u64,
-    );
-    const WIDTH: usize = 82;
     let at = StampTime {
         year: 2026,
         month: 7,
@@ -5498,116 +5503,6 @@ fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
         second: 15,
         millis: 250,
     };
-    let steps: [Step<'_>; 12] = [
-        (
-            1,
-            None,
-            NodeKind::Cmd,
-            r#"echo "inner scratch=$AFKD_SCRATCH_DIR greeting=$GREETING""#,
-            NodeStatus::Ok,
-            Some(1),
-            0,
-        ),
-        (
-            2,
-            None,
-            NodeKind::Fs,
-            r#"fs.write_file("notes — メモ.md", "meeting notes\n")"#,
-            NodeStatus::Ok,
-            None,
-            0,
-        ),
-        (
-            3,
-            None,
-            NodeKind::Fs,
-            r#"fs.remove_file("missing.txt")"#,
-            NodeStatus::Failed,
-            None,
-            0,
-        ),
-        (
-            4,
-            None,
-            NodeKind::Sleep,
-            "sleep 10ms",
-            NodeStatus::Ok,
-            None,
-            0,
-        ),
-        (
-            5,
-            None,
-            NodeKind::Parallel,
-            "parallel",
-            NodeStatus::Ok,
-            None,
-            0,
-        ),
-        (
-            6,
-            Some(5),
-            NodeKind::Parallel,
-            "branch 1",
-            NodeStatus::Ok,
-            None,
-            0,
-        ),
-        (
-            7,
-            Some(6),
-            NodeKind::Cmd,
-            "echo one",
-            NodeStatus::Ok,
-            Some(1),
-            0,
-        ),
-        (
-            8,
-            Some(5),
-            NodeKind::Parallel,
-            "branch 2",
-            NodeStatus::Ok,
-            None,
-            0,
-        ),
-        (
-            9,
-            Some(8),
-            NodeKind::Cmd,
-            "echo two",
-            NodeStatus::Ok,
-            Some(1),
-            0,
-        ),
-        (
-            10,
-            None,
-            NodeKind::Cmd,
-            "sleep 5",
-            NodeStatus::Killed,
-            Some(0),
-            1100,
-        ),
-        (
-            11,
-            None,
-            NodeKind::Workflow,
-            "add(1, 2)",
-            NodeStatus::Ok,
-            None,
-            0,
-        ),
-        (
-            12,
-            Some(11),
-            NodeKind::Cmd,
-            "echo '3'",
-            NodeStatus::Ok,
-            Some(1),
-            0,
-        ),
-    ];
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("trace.jsonl");
     let sink = afkd_engine::log::JsonlTraceSink::new();
@@ -5617,32 +5512,121 @@ fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
             .ok()
             .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
     }));
-    for (id, parent, kind, label, status, lines, elapsed_ms) in steps {
+    sink.run_began(root);
+    for step in steps {
         sink.emit(TraceEvent::Opened {
             node: TraceNode {
-                id,
-                parent,
-                kind,
-                label: label.into(),
+                id: step.id,
+                parent: step.parent,
+                kind: step.kind,
+                label: step.label.into(),
                 detail: String::new(),
             },
             at,
         });
+        if let Some(error) = step.error {
+            sink.emit(TraceEvent::Failed {
+                id: Some(step.id),
+                error: error.into(),
+            });
+        }
         sink.emit(TraceEvent::Closed {
-            id,
-            status,
-            elapsed_ms,
-            out: lines.map(OutSize::Lines),
+            id: step.id,
+            status: step.status,
+            elapsed_ms: step.elapsed_ms,
+            out: step.lines.map(OutSize::Lines),
             cost: None,
             turns: None,
             tokens: None,
         });
     }
     sink.clear();
-    let dump = afkd_wire::tracefile::render_run_tree(&path.display().to_string(), WIDTH)
+    afkd_wire::tracefile::render_run_tree(&path.display().to_string(), 120)
         .expect("the real writer's output reads back")
-        .join("\n");
-    let shown = fenced_block_containing(REFERENCE_MD, "text", "branch 1")
+        .join("\n")
+}
+
+#[test]
+fn both_pages_show_the_same_run_tree_and_it_is_afkd_trace_s_own_dump() {
+    // `docs/concepts.md` ("a run is a tree") and `docs/cli.md` (`afkd trace`'s output)
+    // illustrate the *same* artifact, so the two must be one capture rather than two hand
+    // copies that drift apart. Byte parity over the whole block, and equality with what
+    // `afkd trace` prints for the run the page describes, so a retyped or re-flowed copy
+    // cannot survive.
+    let of = |name: &str, doc: &str| {
+        fenced_block_containing(doc, "text", "echo one > out/a.txt")
+            .unwrap_or_else(|| panic!("{name} shows no `text` run tree"))
+    };
+    let cli = of("docs/cli.md", CLI_MD);
+    let concepts = of("docs/concepts.md", CONCEPTS_MD);
+    assert_eq!(
+        cli, concepts,
+        "the run tree on docs/cli.md and docs/concepts.md have drifted — they are one \
+         `afkd trace` capture, not two transcriptions"
+    );
+    let dump = afkd_trace_dump(
+        "on_run",
+        &[
+            TraceStep::new(1, None, NodeKind::Cmd, "mkdir -p out").lines(0),
+            TraceStep::new(2, None, NodeKind::Workflow, "fan_out()"),
+            TraceStep::new(3, Some(2), NodeKind::Parallel, "parallel"),
+            TraceStep::new(4, Some(3), NodeKind::Parallel, "branch 1"),
+            TraceStep::new(5, Some(4), NodeKind::Cmd, "echo one > out/a.txt").lines(0),
+            TraceStep::new(6, Some(3), NodeKind::Parallel, "branch 2"),
+            TraceStep::new(7, Some(6), NodeKind::Cmd, "echo two > out/b.txt").lines(0),
+            TraceStep::new(8, None, NodeKind::Cmd, "echo tick '1'").lines(1),
+            TraceStep::new(9, None, NodeKind::Cmd, "echo tick '2'").lines(1),
+            TraceStep::new(10, None, NodeKind::Cmd, "touch out/done.marker").lines(0),
+        ],
+    );
+    assert_eq!(
+        cli, dump,
+        "the run tree on docs/cli.md and docs/concepts.md is not `afkd trace`'s own dump"
+    );
+}
+
+#[test]
+fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
+    // The reference's §17.7 tree is what `afkd trace` prints for a run of one step of each
+    // kind the table names: the nodes, whose labels are typed here as the config writes them,
+    // are written through the real trace writer, read back and drawn by the renderer the dump
+    // is a capture of. This pins the block's layout, not the labels: those are pinned where
+    // the engine writes them, by the engine's own tests.
+    let dump = afkd_trace_dump(
+        "on_run",
+        &[
+            TraceStep::new(
+                1,
+                None,
+                NodeKind::Cmd,
+                r#"echo "inner scratch=$AFKD_SCRATCH_DIR greeting=$GREETING""#,
+            )
+            .lines(1),
+            TraceStep::new(
+                2,
+                None,
+                NodeKind::Fs,
+                r#"fs.write_file("notes — メモ.md", "meeting notes\n")"#,
+            ),
+            TraceStep::new(3, None, NodeKind::Fs, r#"fs.remove_file("missing.txt")"#).failed(
+                NodeStatus::Failed,
+                "no such file",
+                0,
+            ),
+            TraceStep::new(4, None, NodeKind::Sleep, "sleep 10ms"),
+            TraceStep::new(5, None, NodeKind::Parallel, "parallel"),
+            TraceStep::new(6, Some(5), NodeKind::Parallel, "branch 1"),
+            TraceStep::new(7, Some(6), NodeKind::Cmd, "echo one").lines(1),
+            TraceStep::new(8, Some(5), NodeKind::Parallel, "branch 2"),
+            TraceStep::new(9, Some(8), NodeKind::Cmd, "echo two").lines(1),
+            TraceStep::new(10, None, NodeKind::Cmd, "sleep 5")
+                .lines(0)
+                .failed(NodeStatus::Killed, "timed out after 1s", 1100),
+            TraceStep::new(11, None, NodeKind::Workflow, "add(1, 2)"),
+            TraceStep::new(12, Some(11), NodeKind::Cmd, "echo '3'").lines(1),
+        ],
+    );
+    let shown = fenced_block_containing(REFERENCE_MD, "text", "echo one")
         .expect("the reference shows a `text` run tree");
     assert_eq!(
         shown, dump,

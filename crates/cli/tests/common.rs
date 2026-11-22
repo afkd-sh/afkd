@@ -1567,6 +1567,33 @@ pub(crate) fn run_traces(root: &Path, service: &str) -> Vec<PathBuf> {
     traces
 }
 
+/// The tree afkd narrated on `stderr`: from its root line, `root`, to where afkd's own
+/// `afkd: ` lines begin. None of its lines is stamped or tagged, nor holds what the tagged
+/// narration put there.
+pub(crate) fn narration_tree<'a>(stderr: &'a str, root: &str) -> Vec<&'a str> {
+    let tree: Vec<&str> = stderr
+        .lines()
+        .skip_while(|line| *line != root)
+        .take_while(|line| !line.starts_with("afkd: "))
+        .collect();
+    for line in &tree {
+        assert!(
+            !line.starts_with(|c: char| c.is_ascii_digit() || c == '['),
+            "a stamp or a tag: {line:?}"
+        );
+        for banned in ["run_agent", "::", "prompt=", "StructuredOutput"] {
+            assert!(!line.contains(banned), "{banned} in {line:?}");
+        }
+        assert!(
+            !line
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == "tok"),
+            "{line:?}"
+        );
+    }
+    tree
+}
+
 /// Reads a produced artifact (relative to `dir`), trimmed of trailing newline.
 pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name))

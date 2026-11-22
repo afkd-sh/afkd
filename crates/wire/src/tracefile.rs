@@ -1,7 +1,7 @@
 //! Offline read-back of a run's tree from its `trace.jsonl`: each line parsed into an engine
-//! [`TraceEvent`], folded through the same [`TraceTree`] and rendered through the same
-//! [`render_offline`] as the live client, so the offline tree equals the live one and a
-//! truncated file degrades by the fold's own loss rules. The reader lives here because the
+//! [`TraceEvent`] and replayed through [`afkd_engine::narrate::replay`] under the root the
+//! file's `began` record names, so the offline tree is the narration the run wrote and a
+//! truncated file degrades by the narration's own rules. The reader lives here because the
 //! engine is serializer-free; the engine's writer's JSON shape is the read contract.
 
 use std::fmt;
@@ -11,15 +11,10 @@ use std::path::{Path, PathBuf};
 use afkd_engine::log::TRACE_FILE;
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
-use afkd_tui::{render_offline, TraceTree};
 use serde::Deserialize;
 
 use crate::backfill::RunBases;
 use crate::paths::{anchor_unset, Family, RUNS_LEAF};
-
-/// The render width of the offline tree: fixed, so both rail columns show and the dump is
-/// deterministic.
-pub const TRACE_RENDER_WIDTH: usize = 100;
 
 /// Why an offline `trace.jsonl` read could not be turned into a tree.
 #[derive(Debug)]
@@ -51,30 +46,22 @@ impl fmt::Display for ReadTraceError {
 
 impl std::error::Error for ReadTraceError {}
 
-/// Resolves, reads, folds and renders a run's tree from its `trace.jsonl`, finished or still in
-/// flight. Malformed lines are dropped and the rest render.
+/// Resolves, reads and replays a run's `trace.jsonl`, finished or still in flight, into the
+/// narration lines the run printed: the root line its `began` record names, its steps, what an
+/// agent said and the failures, each cut at `width` display columns. Malformed lines are dropped
+/// and the rest render.
 ///
 /// # Errors
 ///
 /// Returns [`ReadTraceError::HomeUnset`] when `arg` names a run but no state directory can be
 /// named, [`ReadTraceError::NotFound`] when the resolved `trace.jsonl` does not exist, and
 /// [`ReadTraceError::Io`] when it cannot be read.
-pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, ReadTraceError> {
+pub fn render_run_tree(arg: &str, width: usize) -> Result<Vec<String>, ReadTraceError> {
     let path = resolve_target(arg, &RunBases::from_env())?;
     // Read here so a read fault surfaces as `Io`, where the backfill degrades silently.
     let body = std::fs::read_to_string(&path).map_err(ReadTraceError::Io)?;
-    let mut tree = TraceTree::default();
-    // The latest `at` seen: what a leftover open node's `TOOK` measures against.
-    let mut max_at = ZERO_STAMP;
-    for event in events_from_body(&body) {
-        if let TraceEvent::Opened { at, .. } = &event {
-            if epoch_key(at) > epoch_key(&max_at) {
-                max_at = *at;
-            }
-        }
-        tree.apply(event);
-    }
-    Ok(render_offline(&tree, pane_w, max_at))
+    let (events, _, root) = trace_and_span_from_body(&body);
+    Ok(afkd_engine::narrate::replay(&events, &root, width))
 }
 
 /// Reads a whole `trace.jsonl` into its events, dropping malformed lines. Best-effort: a
@@ -100,7 +87,12 @@ pub(crate) enum RunSpan {
 /// beginning record names, in one pass; empty when the trace has no beginning record. The last
 /// run record wins.
 pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan, String) {
-    let body = std::fs::read_to_string(path).unwrap_or_default();
+    trace_and_span_from_body(&std::fs::read_to_string(path).unwrap_or_default())
+}
+
+/// The events, the [`RunSpan`] and the root line of a `trace.jsonl` body: what
+/// [`read_trace_and_span`] reads off a file.
+fn trace_and_span_from_body(body: &str) -> (Vec<TraceEvent>, RunSpan, String) {
     let mut events = Vec::new();
     let mut span = RunSpan::Unrecorded;
     let mut root = String::new();
@@ -341,18 +333,6 @@ fn parse_at_opt(s: &str) -> Option<StampTime> {
     })
 }
 
-/// A monotone key ordering two civil stamps, zone-naive like the run's own.
-fn epoch_key(t: &StampTime) -> i64 {
-    ((((((i64::from(t.year) * 13 + i64::from(t.month)) * 32 + i64::from(t.day)) * 24
-        + i64::from(t.hour))
-        * 60
-        + i64::from(t.minute))
-        * 60
-        + i64::from(t.second))
-        * 1000)
-        + i64::from(t.millis)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,15 +358,22 @@ mod tests {
         format!("{{\"ev\":\"relabeled\",\"id\":{id},\"label\":\"{label}\"}}")
     }
 
+    /// A pinned `began` record naming the run's root line.
+    fn began_line(root: &str) -> String {
+        format!("{{\"ev\":\"began\",\"root\":\"{root}\"}}")
+    }
+
+    /// The width the render tests cut at, the one `afkd trace` uses off a terminal.
+    const WIDTH: usize = 120;
+
     #[test]
-    fn render_run_tree_shows_a_loops_final_pass_count() {
-        // An offline `afkd trace` of a past run shows the loop's settled pass count.
-        // The run is a `times 3` loop that `break`s after two passes, so the last relabel
-        // on disk is `times 2/3` — the row must read that, never the `times 3` it opened
-        // with (which would claim a pass that never ran).
+    fn a_loops_passes_render_as_their_steps_with_no_line_of_its_own() {
+        // An offline `afkd trace` of a past run draws the steps of every pass, and the loop
+        // itself, a `times 3` that `break`s after two passes, draws no line.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(TRACE_FILE);
         let body = [
+            began_line("main"),
             opened_line(1, "null", "workflow", "retry-until-green"),
             opened_line(2, "1", "repeat", "times 3"),
             relabeled_line(2, "times 1/3"),
@@ -401,30 +388,29 @@ mod tests {
         .join("\n");
         std::fs::write(&path, body).expect("write trace");
 
-        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+        let lines = render_run_tree(&path.display().to_string(), WIDTH)
             .expect("a well-formed trace renders");
-        let loop_row = lines
-            .iter()
-            .find(|l| l.contains("times"))
-            .unwrap_or_else(|| panic!("no loop row: {lines:?}"));
-        assert!(
-            loop_row.contains("times 2/3"),
-            "the loop row reads its settled pass count: {loop_row}"
+        assert_eq!(
+            lines,
+            [
+                "main",
+                "  retry-until-green",
+                "    $ cargo test --workspace",
+                "    $ cargo test --workspace"
+            ]
         );
-        assert!(
-            !lines.iter().any(|l| l.contains("times 3 ")),
-            "the as-opened `times 3` is not shown once relabelled: {lines:?}"
-        );
+        assert!(!lines.iter().any(|l| l.contains("times")), "{lines:?}");
     }
 
     #[test]
     fn a_blocks_lane_wait_and_place_render_as_their_own_kinds() {
         // `afkd trace` of a run whose `with queue` block waited: the wait and the place read
-        // back as their own kinds, not as commands, and draw their own glyphs, the place
-        // parenting the block's step.
+        // back as their own kinds, not as commands, and draw no line, the place parenting the
+        // block's step.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(TRACE_FILE);
         let body = [
+            began_line("main"),
             opened_line(1, "null", "cmd", "./fetch.sh"),
             closed_line(1, "ok", 3),
             opened_line(2, "null", "queue_wait", "ops.重い-heavy"),
@@ -453,32 +439,27 @@ mod tests {
                 NodeKind::Cmd
             ]
         );
-        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+        let lines = render_run_tree(&path.display().to_string(), WIDTH)
             .expect("a well-formed trace renders");
-        for glyph in ["⏳", "🚦"] {
-            assert!(
-                lines
-                    .iter()
-                    .any(|l| l.contains(glyph) && l.contains("ops.重い-heavy")),
-                "no {glyph} row: {lines:?}"
-            );
-        }
+        assert_eq!(lines, ["main", "  $ ./fetch.sh", "  $ ./build.sh"]);
     }
 
     #[test]
-    fn an_http_call_renders_as_a_globe_with_its_settled_status() {
-        // `afkd trace` of a run whose `net.http_get` was answered: the node reads back as an
-        // `http` one, not a command, its row the globe and the label the relabel settled on,
-        // and a call with no answer keeps its first label.
+    fn an_http_call_renders_as_its_label_with_its_failure_beneath() {
+        // `afkd trace` of a run whose `net.http_get` was answered and whose `net.http_post`
+        // was refused: the nodes read back as `http` ones, not commands, each line the label
+        // the node opened with, and the refusal a `✗` line beneath its call.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(TRACE_FILE);
         let body = [
+            began_line("main"),
             opened_line(1, "null", "http", "GET api.例え.jp:8443"),
             relabeled_line(1, "GET api.例え.jp:8443 404"),
             "{\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":41,\
              \"out\":{\"bytes\":18},\"cost\":null,\"turns\":null,\"tokens\":null}"
                 .to_owned(),
             opened_line(2, "null", "http", "POST 127.0.0.1:9"),
+            "{\"ev\":\"failed\",\"id\":2,\"error\":\"connection refused\"}".to_owned(),
             closed_line(2, "failed", 0),
         ]
         .join("\n");
@@ -492,21 +473,17 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, [NodeKind::Http, NodeKind::Http]);
-        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+        let lines = render_run_tree(&path.display().to_string(), WIDTH)
             .expect("a well-formed trace renders");
-        let row = |label: &str| {
-            lines
-                .iter()
-                .find(|l| l.contains(label))
-                .unwrap_or_else(|| panic!("no {label} row: {lines:?}"))
-                .clone()
-        };
-        let answered = row("GET api.例え.jp:8443 404");
-        assert!(
-            answered.contains("🌐") && answered.contains("18 B"),
-            "{answered}"
+        assert_eq!(
+            lines,
+            [
+                "main",
+                "  GET api.例え.jp:8443",
+                "  POST 127.0.0.1:9",
+                "    ✗ POST 127.0.0.1:9 failed: connection refused"
+            ]
         );
-        assert!(row("POST 127.0.0.1:9").contains("🌐"), "{lines:?}");
     }
 
     #[test]
@@ -552,15 +529,18 @@ mod tests {
             TraceEvent::Opened { node, at } if node.label == "garbled" && *at == ZERO_STAMP
         ));
 
-        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+        // No `began` record: no root line, and the steps at depth one. The unknown-kind node
+        // folds as a command, and the never-closed one still draws its line.
+        let lines = render_run_tree(&path.display().to_string(), WIDTH)
             .expect("a truncated trace still renders");
-        assert!(
-            lines.iter().any(|l| l.contains("mystery")),
-            "the unknown-kind node folds as a cmd leaf: {lines:?}"
-        );
-        assert!(
-            lines.iter().any(|l| l.contains("never-closes")),
-            "the never-closed node still renders: {lines:?}"
+        assert_eq!(
+            lines,
+            [
+                "  wf",
+                "    $ mystery",
+                "    $ garbled",
+                "    $ never-closes"
+            ]
         );
     }
 
@@ -571,7 +551,7 @@ mod tests {
         // every event, the stamp (its year rebuilt as 2000 + yy), each `OUT` variant and a
         // relabel whose label carries escapes and wide chars — and render them with
         // `render_run_tree`. Any future drift between `render_event` and this reader fails
-        // here — the offline tree must equal what the wire fold would have shown.
+        // here — the offline tree must be the narration of the events written.
         use afkd_engine::log::JsonlTraceSink;
         use afkd_engine::trace::TraceSink;
 
@@ -616,6 +596,7 @@ mod tests {
         }));
         // A workflow root with two run_cmd children, all closed Ok — the shape
         // `parity::remote_served_tree_equals_local_backfilled_tree` folds off the wire.
+        sink.run_began("main");
         let events = [
             opened(1, None, NodeKind::Workflow, "wf"),
             opened(2, Some(1), NodeKind::Cmd, "true"),
@@ -640,17 +621,11 @@ mod tests {
         sink.clear();
         assert_eq!(read_trace_and_span(&path).0, events);
 
-        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+        // The relabel settles after the line is drawn, so the line keeps the label it opened
+        // with.
+        let lines = render_run_tree(&path.display().to_string(), WIDTH)
             .expect("the real writer's output reads back");
-        assert_eq!(lines.len(), 3, "the nested wf/cmd/cmd tree: {lines:?}");
-        assert!(lines[0].contains("wf"), "{}", lines[0]);
-        assert!(
-            lines[1].contains("true") && lines[1].contains("0 ln"),
-            "{}",
-            lines[1]
-        );
-        assert!(lines[2].contains("部署"), "{}", lines[2]);
-        assert!(lines.iter().all(|l| l.contains("✓")), "all ok: {lines:?}");
+        assert_eq!(lines, ["main", "  wf", "    $ true", "    $ false"]);
     }
 
     /// Writes `events` through the real `JsonlTraceSink` to `path`, bracketed by the run's
@@ -679,11 +654,12 @@ mod tests {
     }
 
     #[test]
-    fn run_records_change_neither_the_events_nor_the_tree() {
-        // The run's own records settle its verdict and nothing else. One adversarial
-        // run — nested nodes, multi-line/unicode/quoted labels, a relabel, an agent close
-        // with usage, a failed leaf — written bare and bracketed reads back as the same
-        // events (what the dashboard backfill folds) and renders the same `afkd trace` tree.
+    fn run_records_add_only_the_root_line() {
+        // The run's own records settle its verdict and add the root line, nothing else. One
+        // adversarial run — nested nodes, multi-line/unicode/quoted labels, a relabel, an
+        // agent close with usage, a failed leaf — written bare and bracketed reads back as the
+        // same events (what the dashboard backfill folds) and renders the same `afkd trace`
+        // tree, the bracketed one under its root.
         let at = StampTime {
             year: 2026,
             month: 10,
@@ -756,12 +732,19 @@ mod tests {
 
         assert_eq!(read_trace_events(&bare), read_trace_events(&bracketed));
         let tree = |path: &Path| {
-            render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+            render_run_tree(&path.display().to_string(), WIDTH)
                 .expect("the real writer's output reads back")
         };
-        let bare_tree = tree(&bare);
-        assert_eq!(bare_tree.len(), 5, "{bare_tree:?}");
-        assert_eq!(bare_tree, tree(&bracketed));
+        let want = [
+            "  $ printf '部署 🚀 \"step\" 2'",
+            "  reviewer — 審查  claude",
+            "  reviewer — 審查  done in 1m1s, 9 turns, 48.2k tokens, $0.42",
+            "  $ false",
+        ];
+        assert_eq!(tree(&bare), want);
+        let mut rooted = vec!["main"];
+        rooted.extend(want);
+        assert_eq!(tree(&bracketed), rooted);
 
         let (bare_events, bare_span, bare_root) = read_trace_and_span(&bare);
         assert_eq!(bare_events, read_trace_events(&bare));
@@ -938,12 +921,211 @@ mod tests {
             }
         );
         assert_eq!(root, "on_run(ENG-2011 — \"日本\")");
-        // The folded tree ignores the text and the failures, and draws the call as a node.
-        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+        // The tree draws the root, the call over its command and the command's failure beneath
+        // it, the agent's two said texts and the run's own failure, each on one line.
+        let lines = render_run_tree(&path.display().to_string(), WIDTH)
             .expect("the real writer's output reads back");
-        assert_eq!(lines.len(), 3, "{lines:?}");
-        assert!(lines[0].contains("git.fetch("), "{}", lines[0]);
-        assert!(lines.iter().all(|l| !l.contains("fatal")), "{lines:?}");
+        assert_eq!(
+            lines,
+            [
+                "on_run(ENG-2011 — \"日本\")",
+                "  git.fetch(\"origin\", \"master\")",
+                "    $ git fetch 'origin' 'master'",
+                "      ✗ git fetch 'origin' 'master' failed: exit status 128: fatal — 失敗 \"quoted\"",
+                "  reviewer",
+                "    Looks fine — 問題なし ✓",
+                "    second \"line\"",
+                "  said with no node open",
+                "  ✗ on_run failed: daemon.afk:9: no key \"api\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_live_narrator_and_the_file_it_wrote_print_one_tree() {
+        // One adversarial run goes through a live `Narrator` whose inner sink is the real
+        // `JsonlTraceSink`; the lines the narrator printed must be the lines
+        // `render_run_tree` replays from the file, at a width that cuts little and at one that
+        // cuts much.
+        use afkd_engine::log::JsonlTraceSink;
+        use afkd_engine::narrate::{Level, Narration, Narrator};
+        use afkd_engine::testutil::RecordingSink;
+        use afkd_engine::trace::TraceSink;
+        use std::sync::Arc;
+
+        const ROOT: &str = "on_run(ENG-2013 — \"木\")";
+        let at = StampTime {
+            year: 2026,
+            month: 11,
+            day: 22,
+            hour: 8,
+            minute: 43,
+            second: 59,
+            millis: 1,
+        };
+        let opened = |id: u64, parent: Option<u64>, kind: NodeKind, label: &str, detail: &str| {
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent,
+                    kind,
+                    label: label.into(),
+                    detail: detail.into(),
+                },
+                at,
+            }
+        };
+        let closed = |id: u64, status: NodeStatus| TraceEvent::Closed {
+            id,
+            status,
+            elapsed_ms: 1_500,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+        let failed = |id: Option<u64>, error: &str| TraceEvent::Failed {
+            id,
+            error: error.into(),
+        };
+        let wide = format!("printf '{}'", "広い ".repeat(60));
+        let events = [
+            // Nested procs, their arguments wide, quoted and holding a newline.
+            opened(1, None, NodeKind::Workflow, "build(\"a\nb\", 'q', 1)", ""),
+            opened(
+                2,
+                Some(1),
+                NodeKind::Workflow,
+                "inner(\"日本\" , \"x\ty\")",
+                "",
+            ),
+            // A silent sandbox and sleep, a `$` line and an exec.
+            opened(3, Some(2), NodeKind::Sandbox, "sandbox", "net off"),
+            opened(4, Some(3), NodeKind::Sleep, "sleep 2s", ""),
+            closed(4, NodeStatus::Ok),
+            opened(5, Some(3), NodeKind::Cmd, "make 'all'", ""),
+            closed(5, NodeStatus::Ok),
+            opened(6, Some(3), NodeKind::Cmd, "git status", "exec"),
+            closed(6, NodeStatus::Ok),
+            closed(3, NodeStatus::Ok),
+            // A call over a failing command, the error on several lines.
+            opened(
+                7,
+                Some(2),
+                NodeKind::Call,
+                "git.fetch(\"origin\", \"master\")",
+                "",
+            ),
+            opened(8, Some(7), NodeKind::Cmd, "git fetch 'origin' 'master'", ""),
+            failed(
+                Some(8),
+                "exit status 128: fatal — 失敗\n\"quoted\"\nthird line",
+            ),
+            closed(8, NodeStatus::Failed),
+            closed(7, NodeStatus::Failed),
+            // An agent whose text spans lines, with blank ones and CJK, its tools nested, its
+            // close carrying usage.
+            opened(
+                9,
+                Some(2),
+                NodeKind::Agent,
+                "ag",
+                "Respond with 日本語\nplease",
+            ),
+            TraceEvent::Said {
+                parent: Some(9),
+                text: "Looks good — 日本語\n\n   \nsecond  \n".into(),
+            },
+            opened(10, Some(9), NodeKind::Tool, "Read", "src/main.rs"),
+            opened(11, Some(10), NodeKind::Tool, "Bash", "ls -la"),
+            closed(11, NodeStatus::Ok),
+            closed(10, NodeStatus::Ok),
+            TraceEvent::Closed {
+                id: 9,
+                status: NodeStatus::Ok,
+                elapsed_ms: 3_900,
+                out: None,
+                cost: Some(0.126),
+                turns: Some(2),
+                tokens: Some(16_499),
+            },
+            // An agent that failed, its error held for its end line.
+            opened(12, Some(2), NodeKind::Agent, "rv", "claude"),
+            failed(Some(12), "timed out\nafter 3s"),
+            closed(12, NodeStatus::Failed),
+            // Interleaved parallel branches, each a call over commands.
+            opened(13, Some(2), NodeKind::Parallel, "parallel", ""),
+            opened(14, Some(13), NodeKind::Call, "left(1)", ""),
+            opened(15, Some(13), NodeKind::Call, "right(2)", ""),
+            opened(16, Some(14), NodeKind::Cmd, "echo l1", ""),
+            opened(17, Some(15), NodeKind::Cmd, "echo r1", ""),
+            closed(16, NodeStatus::Ok),
+            opened(18, Some(14), NodeKind::Cmd, "echo l2", ""),
+            closed(17, NodeStatus::Ok),
+            closed(18, NodeStatus::Ok),
+            closed(14, NodeStatus::Ok),
+            closed(15, NodeStatus::Ok),
+            closed(13, NodeStatus::Ok),
+            // A relabel the failure beneath it names.
+            opened(19, Some(2), NodeKind::Http, "POST 127.0.0.1:9", ""),
+            TraceEvent::Relabeled {
+                id: 19,
+                label: "POST 127.0.0.1:9 refused".into(),
+            },
+            failed(Some(19), "connection refused"),
+            closed(19, NodeStatus::Failed),
+            closed(2, NodeStatus::Failed),
+            // A line wider than the cut, and the run's own fault.
+            opened(20, Some(1), NodeKind::Cmd, &wide, ""),
+            closed(20, NodeStatus::Ok),
+            closed(1, NodeStatus::Failed),
+            failed(None, "daemon.afk:9: no key \"api\""),
+        ];
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        for width in [120, 40] {
+            let path = dir.path().join(format!("trace-{width}.jsonl"));
+            let file = Arc::new(JsonlTraceSink::new());
+            let target = path.clone();
+            file.install(Box::new(move || {
+                std::fs::File::create(&target)
+                    .ok()
+                    .map(|f| Box::new(f) as Box<dyn io::Write + Send>)
+            }));
+            file.run_began(ROOT);
+            let recorded = RecordingSink::shared();
+            let narrator = Narrator::new(
+                Arc::clone(&file) as Arc<dyn TraceSink>,
+                Narration {
+                    sink: Arc::clone(&recorded) as Arc<dyn afkd_engine::log::LogSink>,
+                    prefix: Arc::from(&b""[..]),
+                    level: Level::Every,
+                    width,
+                },
+                ROOT,
+            );
+            for event in events.clone() {
+                narrator.emit(event);
+            }
+            file.run_ended(false, 4_000);
+            file.clear();
+
+            let live: Vec<String> = recorded
+                .texts()
+                .iter()
+                .map(|text| text.strip_suffix('\n').unwrap_or(text).to_owned())
+                .collect();
+            let offline = render_run_tree(&path.display().to_string(), width)
+                .expect("the real writer's output reads back");
+            assert_eq!(live, offline, "width {width}");
+            // Not vacuous: the run printed a cut line, a failure and what an agent said.
+            assert!(live.iter().any(|l| l.ends_with('…')), "{live:#?}");
+            assert!(
+                live.iter().any(|l| l.trim_start().starts_with('✗')),
+                "{live:#?}"
+            );
+            assert!(live.iter().any(|l| l.contains("Looks good")), "{live:#?}");
+        }
     }
 
     #[test]

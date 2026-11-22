@@ -108,20 +108,19 @@ setting's value, `on_run proc(run) { … }`, or named, `on_run build`, and run
 once when it starts, once per run, and once when it stops.
 
 Steps nest, and a run is therefore a tree rather than a list. That is exactly what
-`afkd trace` prints — here for an `on_run` of a `$` line, a `parallel` of two `$`
-lines, a `for` over two items and a last `$` line, where the loop's two passes are
-two lines in place:
+`afkd trace` prints — here for an `on_run` of a `$` line, a `fan_out()` proc that runs a
+`parallel` of two `$` lines, and three more `$` lines. The proc is a line of its own with
+its steps indented beneath it, and a scope such as `parallel` draws no line of its own:
 
 ```text
-⚙︎ mkdir -p out                                                                       0 ln    0.0s  ✓︎
-⊟ ∥︎ parallel                                                                                 0.0s  ✓︎
-├─ ⊟ ∥︎ branch 1                                                                              0.0s  ✓︎
-│  └─ ⚙︎ echo one > out/a.txt                                                         0 ln    0.0s  ✓︎
-└─ ⊟ ∥︎ branch 2                                                                              0.0s  ✓︎
-   └─ ⚙︎ echo two > out/b.txt                                                         0 ln    0.0s  ✓︎
-⚙︎ echo tick '1'                                                                      1 ln    0.0s  ✓︎
-⚙︎ echo tick '2'                                                                      1 ln    0.0s  ✓︎
-⚙︎ touch out/done.marker                                                              0 ln    0.0s  ✓︎
+on_run
+  $ mkdir -p out
+  fan_out()
+    $ echo one > out/a.txt
+    $ echo two > out/b.txt
+  $ echo tick '1'
+  $ echo tick '2'
+  $ touch out/done.marker
 ```
 
 → [Statements](language/reference.md#4-statements)

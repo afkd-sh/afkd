@@ -7629,24 +7629,23 @@ Each run records a tree of what it did, one node per the steps below, each label
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines, and a request's the size of the body it got back.
 - A step that fails says why in the trace, once, where it failed: a command's exit status, signal or timeout on its command's node, a `fail` on the node of the proc it was called in, a refused request, scope or `afkd.*` call, an agent's reason (`timed out after 5m`, `ran out of turns`, `no reply`, …) and a plugin's error each on their own. Any other fault holds its reason as the run's own, or its sandbox's. The proc nodes a fault unwound through close failed and say nothing more.
 - `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, the `fs` predicates, `env.get`, the `int` and `float` calls, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
-- The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live. Beside the nodes, `trace.jsonl` holds what the tree does not draw: the line the run is rooted at, `main` for a script and a slot's key for a service's, with the unit it claimed after it when it claimed one, `on_run(ENG-2011)`; what an agent said, each text as it came; and the failures above.
+- The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` prints it offline as the narration the run wrote: the root line, the steps, what an agent said and the failures, and the dashboard's run view renders it live. A sandbox, a queue and its wait, a `parallel` and its branches, a `times` loop, a guard and a sleep draw no line, and the steps in them stand where they would. Beside the nodes, `trace.jsonl` holds what the tree does not draw as nodes: the line the run is rooted at, `main` for a script and a slot's key for a service's, with the unit it claimed after it when it claimed one, `on_run(ENG-2011)`; what an agent said, each text as it came; and the failures above.
 
 ```text
-⚙︎ echo "inner scratch=$AFKD_SCRATCH_DIR greeting=$GREETING"        1 ln    0.0s  ✓︎
-✎︎ fs.write_file("notes — メモ.md", "meeting notes\n")                      0.0s  ✓︎
-✎︎ fs.remove_file("missing.txt")                                            0.0s  ✗︎
-⏱︎ sleep 10ms                                                               0.0s  ✓︎
-⊟ ∥︎ parallel                                                               0.0s  ✓︎
-├─ ⊟ ∥︎ branch 1                                                            0.0s  ✓︎
-│  └─ ⚙︎ echo one                                                   1 ln    0.0s  ✓︎
-└─ ⊟ ∥︎ branch 2                                                            0.0s  ✓︎
-   └─ ⚙︎ echo two                                                   1 ln    0.0s  ✓︎
-⚙︎ sleep 5                                                          0 ln    1.1s  ✗︎
-⊟ 🚀 add(1, 2)                                                             0.0s  ✓︎
-└─ ⚙︎ echo '3'                                                      1 ln    0.0s  ✓︎
+on_run
+  $ echo "inner scratch=$AFKD_SCRATCH_DIR greeting=$GREETING"
+  fs.write_file("notes — メモ.md", "meeting notes\n")
+  fs.remove_file("missing.txt")
+    ✗ fs.remove_file failed: no such file
+  $ echo one
+  $ echo two
+  $ sleep 5
+    ✗ sleep 5 failed: timed out after 1s
+  add(1, 2)
+    $ echo '3'
 ```
 
-The `fs.remove_file` node failed, and the run went on: its error is a value (§4.13). The `sleep 5` node is an `sh` call that timed out.
+The `fs.remove_file` step failed, and the run went on: its error is a value (§4.13), and its `✗` line says why. The `sleep 5` step is an `sh` call that timed out, and its `✗` line says so.
 
 ## 18. Scripts
 

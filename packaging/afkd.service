@@ -3,8 +3,10 @@
 # Reload config: systemctl reload afkd
 # Logs: journalctl -u afkd -f -o cat | jq .   — under a daemon this is afkd's own
 #   step-by-step narration (each run's tree of steps, and faults), the live tail of
-#   what each service is doing. Each run's *verbatim* agent/command transcript is not on the journal
-#   (ADR-0059); it lives complete in that run's run.log, under the service's run dir.
+#   what each service is doing. Each JSON record's `message` is one indented tree line,
+#   readable with jq -r '"[\(.service)] \(.message)"'. Each run's *verbatim* agent/command
+#   transcript is not on the journal (ADR-0059); it lives complete in that run's run.log,
+#   under the service's run dir.
 # Any already-installed copy of this unit needs this same header edit.
 
 [Unit]

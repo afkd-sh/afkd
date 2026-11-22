@@ -472,31 +472,9 @@ pub(crate) fn tree_view(
     })
 }
 
-/// Renders a finished run's tree offline to plain lines, for `afkd trace`: the default
-/// collapse policy, so it matches a fresh `afkd top` open, through the same helpers as the
-/// shell's styled rows. `now` anchors a leftover open node's `TOOK`; the reader passes the
-/// file's last `at`, so a killed file's open node reads ~`0.0s`. No body rows: `trace.jsonl`
-/// never persists a leaf's output.
-#[must_use]
-pub fn render_offline(tree: &TraceTree, pane_w: usize, now: StampTime) -> Vec<String> {
-    let rows = flatten(tree, &BTreeMap::new(), None);
-    rows.iter()
-        .map(|row| {
-            rail_line(
-                &gutter(row),
-                &row.label,
-                &row.rail(),
-                row.recovered,
-                pane_w,
-                now,
-            )
-        })
-        .collect()
-}
-
 /// The full-width line for a rail-bearing row: the gutter, the width-budgeted label, a pad,
-/// then the right-flushed rail cells. The one layout the offline dump, the tree view and the
-/// peek share, so `ST` lands on the same column in all three.
+/// then the right-flushed rail cells. The one layout the tree view and the peek share, so
+/// `ST` lands on the same column in both.
 fn rail_line(
     gutter: &str,
     label: &str,
@@ -1003,18 +981,6 @@ mod tests {
         }
     }
 
-    /// A folded three-level tree: root `1` → child `2` → grandchild `3`, all `Ok`.
-    fn chain() -> TraceTree {
-        let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "root"));
-        tree.apply(opened(2, Some(1), "child"));
-        tree.apply(opened(3, Some(2), "grandchild"));
-        tree.apply(closed(3, EngineNodeStatus::Ok));
-        tree.apply(closed(2, EngineNodeStatus::Ok));
-        tree.apply(closed(1, EngineNodeStatus::Ok));
-        tree
-    }
-
     fn none() -> BTreeMap<u64, bool> {
         BTreeMap::new()
     }
@@ -1405,53 +1371,11 @@ mod tests {
     }
 
     #[test]
-    fn render_offline_is_the_fresh_open_tree_as_text() {
-        // The offline read-back (ADR-0068 decision 5): one plain-text line per row a fresh
-        // `afkd top` open would draw — the default collapse policy included, so an agent's tool
-        // child stays folded — each right-flushed to the pane with its OUT/TOOK/ST rail.
-        let mut agent = TraceTree::default();
-        agent.apply(opened_kind(1, None, NodeKind::Workflow, "wf"));
-        agent.apply(opened_kind(2, Some(1), NodeKind::Agent, "builder"));
-        agent.apply(opened_kind(3, Some(2), NodeKind::Tool, "Bash"));
-        for (case, tree, want) in [
-            (
-                "a closed chain",
-                chain(),
-                [
-                    "⊟ ⚙\u{fe0e} root 0 B 0.0s ✓\u{fe0e}",
-                    "└─ ⊟ ⚙\u{fe0e} child 0 B 0.0s ✓\u{fe0e}",
-                    "└─ ⚙\u{fe0e} grandchild 0 B 0.0s ✓\u{fe0e}",
-                ]
-                .as_slice(),
-            ),
-            (
-                "an agent folds its tool",
-                agent,
-                &["⊟ 🚀 wf 0.0s ⋯\u{fe0e}", "└─ ⊞ 🤖 builder 0.0s ⋯\u{fe0e}"],
-            ),
-        ] {
-            let lines = render_offline(&tree, 100, stamp());
-            let words: Vec<String> = lines
-                .iter()
-                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-                .collect();
-            assert_eq!(words, want, "{case}");
-            for line in &lines {
-                assert_eq!(
-                    UnicodeWidthStr::width(line.as_str()),
-                    100,
-                    "{case}: {line:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn rail_line_reserves_a_gap_between_a_truncated_label_and_the_rail() {
         // A label that would reach the right-flushed rail keeps >= RAIL_GAP
         // whitespace before the rail's first cell — never the butting `…1393 ln`. Covers both
         // boundary cases (a label that *exactly meets* the gap-less budget, and one
-        // that *exceeds* it) on the shared `rail_line` surface (peek + offline dump).
+        // that *exceeds* it) on the shared `rail_line` surface (tree view + peek).
         let pane_w = 70; // wide enough that OUT + TOOK + ST all show (>= TREE_RAIL_SHOW_OUT)
         let mut r = row(NodeKind::Cmd, NodeStatus::Ok);
         r.out = Some(OutSize::Lines(1393)); // `1393 ln` — a full 7-wide OUT cell
@@ -2352,7 +2276,7 @@ mod tests {
     fn a_times_loop_reads_the_cyclone_on_every_surface() {
         // `Repeat`'s icon is a bare width-2 emoji, so a `times` row must read
         // `🌀 times 1/3` on all three surfaces that share [`kind_glyph`] — the run tree's
-        // [`gutter`], the service-view activity peek, and `afkd trace`'s [`render_offline`] dump —
+        // [`gutter`], the service-view activity peek, and the tree view's [`rail_line`] —
         // with the rail still flush beside its width-2 (`🚀`/`🤖`) and text-forced width-1 (`⚙︎`)
         // siblings. The loop is deliberately left **open** on its first pass, which is the state
         // that matters: the one row a service shows for the better part of an hour.
@@ -2426,7 +2350,21 @@ mod tests {
             );
         }
 
-        let block = render_offline(&tree, pane_w, stamp());
+        // 3. The tree view's own full-width lines, one per row, carrying the same glyph as the
+        //    run tree's gutter through the shared `kind_glyph`.
+        let block: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                rail_line(
+                    &gutter(row),
+                    &row.label,
+                    &row.rail(),
+                    row.recovered,
+                    pane_w,
+                    stamp(),
+                )
+            })
+            .collect();
         assert_eq!(
             block.len(),
             rows.len(),
@@ -2438,7 +2376,7 @@ mod tests {
                 .filter(|l| l.contains(&loop_peek.label))
                 .count(),
             1,
-            "the offline dump prints the loop's `🌀 times 1/3` once: {block:?}"
+            "the tree view's lines print the loop's `🌀 times 1/3` once: {block:?}"
         );
 
         // 4. The rail across mixed icon widths: every row of the block fills the pane exactly and

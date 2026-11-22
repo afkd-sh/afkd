@@ -583,15 +583,15 @@ develop :: service(interval) {
         "the run panicked before its body; trace=\n{trace}\nrun.log=\n{run_log}"
     );
 
-    // The listed pair is a `trace` argument. The tree is the steps the run took, and the run
-    // took none: its panic is the run's own failure, in `trace.jsonl` and `run.log`.
+    // The listed pair is a `trace` argument. The run took no step, so its tree is its root
+    // and its panic one level under it: the lines of `run.log`, without stamp and label.
     let (code, tree, err) = afkd(home, &["trace", &format!("{service}/{run}")]);
     assert_eq!(
         code,
         Some(0),
         "the failed run did not trace; stderr=\n{err}"
     );
-    assert!(tree.trim().is_empty(), "{tree}");
+    assert_eq!(tree, format!("on_run\n  ✗ on_run failed: {reason}"));
 
     // Counted under `fail`, with the panic as its last error.
     let entry = folded(1);

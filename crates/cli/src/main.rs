@@ -453,14 +453,18 @@ fn queue_mode(
     Ok(afkd_client::run_queue(queue, capacity, target)?)
 }
 
-/// The `afkd trace` mode: render a finished run's tree from its `trace.jsonl`, offline. A
-/// missing positional is a usage refusal (exit 2).
+/// The width `afkd trace` cuts its lines at when stdout is no terminal.
+const TRACE_WIDTH_OFF_A_TERMINAL: usize = 120;
+
+/// The `afkd trace` mode: print the narration tree of a run from its `trace.jsonl`, offline,
+/// cut at stdout's terminal width. A missing positional is a usage refusal (exit 2).
 fn trace_mode(arg: Option<String>) -> Outcome {
     let Some(arg) = arg else {
         render::trace_usage();
         return Outcome::Usage;
     };
-    match afkd_wire::tracefile::render_run_tree(&arg, afkd_wire::tracefile::TRACE_RENDER_WIDTH) {
+    let width = afkd_app::terminal_columns(&io::stdout()).unwrap_or(TRACE_WIDTH_OFF_A_TERMINAL);
+    match afkd_wire::tracefile::render_run_tree(&arg, width) {
         Ok(lines) => {
             for line in lines {
                 stdout::line(&line);

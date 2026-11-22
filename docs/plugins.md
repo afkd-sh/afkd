@@ -933,7 +933,7 @@ slots make.
 → {"call":"classify","key":"inbox:ENG-421.md","scratch":"/home/you/.local/state/afkd/runs/intake/260925-100400-unit-ENG-421-1","outcome":"clean"}
 ← {"outcome":"park"}
 
-→ {"call":"attempt_failed","key":"inbox:ENG-421.md","n":1,"max":2,"reason":"run_cmd `make test` failed: 2"}
+→ {"call":"attempt_failed","key":"inbox:ENG-421.md","n":1,"max":2,"reason":"daemon.afk:14: command failed: make test (exit status 2)"}
 ← {"ok":true}
 ```
 

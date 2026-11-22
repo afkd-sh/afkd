@@ -1193,8 +1193,9 @@ fn trace_renders_a_run_by_path_and_by_service_run() {
     // file path, which needs no anchor at all (`cmd_in` removes every one), and as
     // `<service>/<run>` under the **state** directory's `runs/`, planted beneath a
     // packaged, non-ASCII service name where the run writer would have minted it. The
-    // nested `nightly ▸ echo hi` structure prints, the failing leaf carries `✗`, and exit is
-    // 0 (a run's own failures are not the tool's).
+    // run prints as the narration tree it wrote — the root, the proc, its two commands and
+    // the failing one's `✗` line beneath it — and exit is 0 (a run's own failures are not
+    // the tool's).
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
@@ -1216,12 +1217,11 @@ fn trace_renders_a_run_by_path_and_by_service_run() {
     ] {
         let out = cmd.arg("trace").arg(&target).assert().code(0);
         let stdout = String::from_utf8_lossy(&out.get_output().stdout);
-        for needle in ["nightly", "echo hi", "✗"] {
-            assert!(
-                stdout.contains(needle),
-                "{leg}: no {needle:?} in:\n{stdout}"
-            );
-        }
+        assert_eq!(
+            stdout,
+            "on_run\n  nightly\n    $ echo hi\n    $ false\n      ✗ false failed: exit status 1\n",
+            "{leg}"
+        );
     }
 }
 

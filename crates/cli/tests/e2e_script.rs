@@ -531,7 +531,11 @@ fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
                 .any(|line| line.starts_with("afkd: ") && line.contains(reason)),
             "{stem}: stderr=\n{stderr}"
         );
-        assert_eq!(tree(&stderr), narrated, "{stem}: stderr=\n{stderr}");
+        assert_eq!(
+            narration_tree(&stderr, "main"),
+            narrated,
+            "{stem}: stderr=\n{stderr}"
+        );
         let kept = place.scratch_dirs(stem);
         assert_eq!(kept.len(), 1, "{stem}: {kept:?}");
         assert!(
@@ -1033,7 +1037,7 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "said done\n", "stderr=\n{stderr}");
-    let tree = tree(&stderr);
+    let tree = narration_tree(&stderr, "main");
     assert_eq!(
         tree[..3],
         ["main", "  reviewer  go", "    risk: none ✓"],
@@ -1085,7 +1089,7 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     // The script handled the failed call, whose end line in the tree is still what went
     // wrong: the agent, its prompt and why it did not finish, the message the script read.
     let stdout = text(&out.stdout);
-    let tree = tree(&stderr);
+    let tree = narration_tree(&stderr, "main");
     assert_eq!(
         tree[..2],
         ["main", "  bot  List the first three primes."],
@@ -1209,33 +1213,6 @@ fn run_adds(place: &Place, options: &[&str], timeout: &str, answer: &str) -> Out
     place.run_with_env(&argv, &[("PATH", &path)])
 }
 
-/// The tree afkd narrated on `stderr`: from its root line, `main`, to where afkd's own
-/// `afkd: ` lines begin. None of its lines is stamped or tagged, nor holds what the tagged
-/// narration put there.
-fn tree(stderr: &str) -> Vec<&str> {
-    let tree: Vec<&str> = stderr
-        .lines()
-        .skip_while(|line| *line != "main")
-        .take_while(|line| !line.starts_with("afkd: "))
-        .collect();
-    for line in &tree {
-        assert!(
-            !line.starts_with(|c: char| c.is_ascii_digit() || c == '['),
-            "a stamp or a tag: {line:?}"
-        );
-        for banned in ["run_agent", "::", "prompt=", "StructuredOutput"] {
-            assert!(!line.contains(banned), "{banned} in {line:?}");
-        }
-        assert!(
-            !line
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|w| w == "tok"),
-            "{line:?}"
-        );
-    }
-    tree
-}
-
 #[test]
 fn a_script_prints_only_what_it_prints_and_v_adds_the_narration() {
     let place = Place::new();
@@ -1254,7 +1231,7 @@ fn a_script_prints_only_what_it_prints_and_v_adds_the_narration() {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "11\n", "stderr=\n{stderr}");
-    let tree = tree(&stderr);
+    let tree = narration_tree(&stderr, "main");
     assert_eq!(
         tree[..3],
         [
@@ -1353,7 +1330,7 @@ fn a_script_whose_agent_fails_prints_the_failure_without_v() {
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "", "stderr=\n{stderr}");
     // The failed call alone is narrated, under the run's line, with why.
-    let failed = tree(&stderr);
+    let failed = narration_tree(&stderr, "main");
     assert_eq!(
         failed[..2],
         ["main", "  adder  What is 5 + 6? — 合計"],
@@ -1392,7 +1369,7 @@ fn a_script_whose_agent_fails_prints_the_failure_without_v() {
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(text(&out.stdout), "", "stderr=\n{stderr}");
-    let killed = tree(&stderr);
+    let killed = narration_tree(&stderr, "main");
     assert_eq!(
         killed[..2],
         ["main", "  adder  What is 5 + 6? — 合計"],
@@ -4618,7 +4595,7 @@ main :: proc(args: list[str]) {
     assert_eq!(read(), "a in\na out\nb in\nb out\n");
     assert_eq!(text(&first.stderr), "", "a quiet run narrates nothing");
     let narrated = text(&second.stderr);
-    let steps = tree(&narrated);
+    let steps = narration_tree(&narrated, "main");
     assert_eq!(
         steps[..2],
         ["main", "  fs.lock(\"shared — 日本.lock\")"],

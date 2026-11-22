@@ -11,7 +11,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,7 +132,11 @@ pub fn run_script(
         LogFormat::Console => {
             // The workers stream an agent's text on stdout.
             let sink: Arc<dyn LogSink> = Arc::new(ToStderr(stdio_sink()));
-            (LinePrefix::plain(&stem), sink, stderr_width())
+            (
+                LinePrefix::plain(&stem),
+                sink,
+                terminal_columns(&io::stderr()).unwrap_or(JSON_WIDTH),
+            )
         }
         LogFormat::Json => {
             let sink: Arc<dyn LogSink> = Arc::new(JsonSink::with_sink(
@@ -313,9 +317,10 @@ impl LogSink for TerminalSink {
 /// is, and in a JSON record.
 const JSON_WIDTH: usize = 120;
 
-/// The width of stderr's terminal in columns, or [`JSON_WIDTH`] when stderr is not a terminal
-/// or the terminal will not say.
-fn stderr_width() -> usize {
+/// The width of `stream`'s terminal in columns, or `None` when it is not a terminal or the
+/// terminal will not say.
+#[must_use]
+pub fn terminal_columns(stream: &impl AsFd) -> Option<usize> {
     let mut size = libc::winsize {
         ws_row: 0,
         ws_col: 0,
@@ -323,14 +328,10 @@ fn stderr_width() -> usize {
         ws_ypixel: 0,
     };
     // SAFETY: `TIOCGWINSZ` only writes a `winsize` into the one handed to it, which lives for
-    // the whole call, and takes stderr's fd by value; on a descriptor that is no terminal it
-    // fails without touching memory.
-    let asked = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &raw mut size) };
-    if asked == 0 && size.ws_col > 0 {
-        usize::from(size.ws_col)
-    } else {
-        JSON_WIDTH
-    }
+    // the whole call, and takes the fd of the stream passed in by value; on a descriptor that is
+    // no terminal it fails without touching memory.
+    let asked = unsafe { libc::ioctl(stream.as_fd().as_raw_fd(), libc::TIOCGWINSZ, &raw mut size) };
+    (asked == 0 && size.ws_col > 0).then(|| usize::from(size.ws_col))
 }
 
 /// A sink that writes every record to its inner sink on stderr, bytes and node unchanged.
@@ -473,13 +474,13 @@ mod tests {
     }
 
     #[test]
-    fn the_terminals_width_is_stderrs_or_120() {
-        // The test's stderr is a pipe under the gate and a terminal in a shell: either way
-        // the cut is a positive width, which is 120 unless a terminal said otherwise.
-        let width = stderr_width();
-        assert!(width > 0, "{width}");
-        if !io::stderr().is_terminal() {
-            assert_eq!(width, JSON_WIDTH);
+    fn a_streams_terminal_columns_are_none_off_a_terminal() {
+        // The test's stderr is a pipe under the gate and a terminal in a shell.
+        let columns = terminal_columns(&io::stderr());
+        if io::stderr().is_terminal() {
+            assert!(columns.is_some_and(|w| w > 0), "{columns:?}");
+        } else {
+            assert_eq!(columns, None);
         }
     }
 

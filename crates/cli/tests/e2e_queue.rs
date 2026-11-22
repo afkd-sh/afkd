@@ -549,12 +549,17 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
         Some(0),
         "`afkd trace` of the live run; stderr=\n{err}"
     );
-    for node in ["touch before.marker", LANE] {
+    // The run's root and the step that ran; the wait on the lane draws no line.
+    for node in ["on_run", "touch before.marker"] {
         assert!(
             tree.contains(node),
             "the traced tree lacks {node:?}:\n{tree}"
         );
     }
+    assert!(
+        !tree.contains(LANE),
+        "a queue wait draws no line in the traced tree:\n{tree}"
+    );
     let status: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(state_dir(dir.path()).join("status.json")).unwrap(),
     )

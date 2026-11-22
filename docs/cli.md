@@ -1383,9 +1383,8 @@ tool-proxy`, ends with its agent and is left alone.
 A kept run — a failed one, or every run of a `keep_runs always` service — has a
 `trace.jsonl` beside its `run.log`, and a run still in flight under `keep_runs
 on_fail`, the default, has one in `$TMPDIR/afkd/runs/<service>/<run>/`. This reads
-either back and prints the run tree, with no daemon and no socket involved — the same
-tree the dashboard's run view draws, for a run that finished days ago or one still
-running.
+either back and prints the run tree, with no daemon and no socket involved, for a run
+that finished days ago or one still running.
 
 ```sh
 afkd trace build_docs/260822-165218   # <service>/<run>
@@ -1394,21 +1393,20 @@ afkd trace path/to/run/trace.jsonl    # the file itself
 ```
 
 ```text
-⚙︎ mkdir -p out                                                                       0 ln    0.0s  ✓︎
-⊟ ∥︎ parallel                                                                                 0.0s  ✓︎
-├─ ⊟ ∥︎ branch 1                                                                              0.0s  ✓︎
-│  └─ ⚙︎ echo one > out/a.txt                                                         0 ln    0.0s  ✓︎
-└─ ⊟ ∥︎ branch 2                                                                              0.0s  ✓︎
-   └─ ⚙︎ echo two > out/b.txt                                                         0 ln    0.0s  ✓︎
-⚙︎ echo tick '1'                                                                      1 ln    0.0s  ✓︎
-⚙︎ echo tick '2'                                                                      1 ln    0.0s  ✓︎
-⚙︎ touch out/done.marker                                                              0 ln    0.0s  ✓︎
+on_run
+  $ mkdir -p out
+  fan_out()
+    $ echo one > out/a.txt
+    $ echo two > out/b.txt
+  $ echo tick '1'
+  $ echo tick '2'
+  $ touch out/done.marker
 ```
 
-The tree lays out to a **fixed 100 columns** rather than the terminal's width, so
-the `OUT` / `TOOK` rail on the right is always there and two dumps of the same run
-are byte-identical. It is an offline inspector, not a reflowing live view — for
-that, open the same run in `afkd top`.
+The output is the tree the run narrated: the lines of its `run.log` without the time and
+the label, what an agent said and each `✗ <step> failed: <why>` included. Each line is cut
+at the terminal's width, or at 120 columns when the output is not a terminal, so two dumps
+of the same run are byte-identical in a pipe.
 
 Given no argument at all it prints a usage line and exits `2` — it has to be told
 which run. A target that resolves to nothing exits `1`.

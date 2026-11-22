@@ -34,6 +34,7 @@ mod e2e_lifecycle;
 mod e2e_lint;
 mod e2e_local_agent;
 mod e2e_memory_ceiling;
+mod e2e_narration;
 mod e2e_pdeathsig;
 mod e2e_pipeline;
 mod e2e_plugin_actions;
