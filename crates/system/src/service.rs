@@ -1802,6 +1802,7 @@ mod tests {
             installed: &[],
             by_hand: false,
             agents: afkd_engine::testutil::agents(),
+            tests: afkd_lang::Tests::Skip,
         };
         let program = afkd_lang::load(&conf.path().join("daemon.afk"), &load);
         let resolve = afkd_lang::ResolveOptions {
@@ -1811,6 +1812,7 @@ mod tests {
             hostname: &|| "build-01".to_owned(),
             zone: None,
             evaluation: afkd_lang::Evaluation::Load,
+            tests: afkd_lang::Tests::Skip,
         };
         let resolved = afkd_lang::resolve(&program, &resolve);
         let opts = afkd_lang::CheckOptions {

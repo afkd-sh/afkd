@@ -82,6 +82,8 @@ pub(super) struct GenericUse<'a> {
     types: Vec<Type>,
     file: FileId,
     span: Span,
+    /// It is in a test body or a test file (§3.8), which add no instance to the program.
+    test: bool,
 }
 
 /// A `json.decode` whose type holds a type parameter: its file and whole callee, the type,
@@ -190,11 +192,15 @@ impl<'a> Checker<'a> {
         else {
             return;
         };
+        let in_test_body = self.test_span.is_some_and(|(at, test)| {
+            at == file && test.start <= span.start && span.end <= test.end
+        });
         let found = GenericUse {
             decl,
             types,
             file,
             span,
+            test: in_test_body || self.test_files.contains(&file),
         };
         let sites = &mut self.generic_sites;
         if let Some(&index) = sites.at.get(&(file, span)) {
@@ -241,6 +247,8 @@ impl<'a> Checker<'a> {
         for found in &sites.uses {
             match found.types.iter().find_map(Type::var_owner) {
                 Some(proc) => uses.entry(proc).or_default().push(found),
+                // A use in a test builds no instance of its own (§3.8).
+                None if found.test => {}
                 None => roots.push(found),
             }
         }

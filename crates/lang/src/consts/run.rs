@@ -21,13 +21,15 @@ use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::package::FileId;
 use crate::parser::{result_member, MAX_DEPTH, OK_MEMBER};
-use crate::resolve::{flatten, identity, member_key, member_span, Resolver, Target};
+use crate::resolve::{
+    flatten, identity, member_key, member_span, Resolver, Target, TestRan, TestStop,
+};
 use crate::stdlib::{self, StdFn};
 
 use super::{
     apply_binary, apply_unary, call_at_load, enum_member, fail_outside_a_fallback,
     json_encode_at_load, measure, nests_deeper, std_enum_member, value_too_deep, value_too_large,
-    Bound, Calls, Cx, Entries, Given, LoadHost, Node, OpFault, ProcRef, Size, State, Value,
+    Bound, Calls, Charge, Cx, Entries, Given, LoadHost, Node, OpFault, ProcRef, Size, State, Value,
     ALIAS_DEPTH,
 };
 
@@ -142,8 +144,8 @@ struct Visit<'p> {
 enum Event<'p> {
     /// A thing that does not only compute.
     Found(Rc<Found>),
-    /// A call of a top-level proc, whose own reach is this proc's.
-    Calls(ProcAt<'p>),
+    /// A call of a top-level proc, at the span of the call, whose own reach is this proc's.
+    Calls(ProcAt<'p>, Span),
 }
 
 /// Why a proc running at load stopped before it gave its values.
@@ -168,6 +170,31 @@ enum Stop {
     NoItemType,
     /// What the checker or the resolver reports: the proc gives no value, silently.
     Stuck,
+}
+
+impl Stop {
+    /// Whether it fails a test: any stop that has a [`reason`](Self::reason).
+    fn fails(&self) -> bool {
+        !matches!(
+            self,
+            Self::Return(_) | Self::Break | Self::Continue | Self::Stuck
+        )
+    }
+
+    /// Why a test that this stopped failed, in the words the load's diagnostics use; `None`
+    /// for a stop that is no failure, or that the checker or the resolver reports.
+    fn reason(&self) -> Option<String> {
+        let at = Span::default();
+        Some(match self {
+            Self::Fail(reason) => reason.clone(),
+            Self::Steps => steps_reason(),
+            Self::Nested => nesting_reason(),
+            Self::TooLarge(over) => value_too_large(at, *over, Bound::Value).message,
+            Self::TooDeep => value_too_deep(at).message,
+            Self::NoItemType => NO_ITEM_TYPE.to_owned(),
+            Self::Return(_) | Self::Break | Self::Continue | Self::Stuck => return None,
+        })
+    }
 }
 
 /// What running a part of a proc gives, or why it stopped.
@@ -354,11 +381,13 @@ impl<'p> Scan<'_, 'p, '_> {
                     Callee::Reaches(what) | Callee::NotAtLoad(what, _) => {
                         self.found(what, callee.span);
                     }
-                    Callee::Proc(proc) => self.events.push(Event::Calls(proc)),
+                    Callee::Proc(proc) => self.events.push(Event::Calls(proc, expr.span)),
                     // The procs an `fn` function calls are called here (§14.21).
                     Callee::Std(f) if f.calls_its_proc() => {
                         match self.resolver.higher_procs(self.file, &is_local, &f, args) {
-                            Ok(procs) => self.events.extend(procs.into_iter().map(Event::Calls)),
+                            Ok(procs) => self.events.extend(
+                                procs.into_iter().map(|proc| Event::Calls(proc, expr.span)),
+                            ),
                             Err(arg) => {
                                 let shown = self.resolver.text(self.file, arg.span);
                                 self.found(format!("the proc value {shown}"), arg.span);
@@ -407,7 +436,10 @@ impl<'p> Scan<'_, 'p, '_> {
         let (pkg, decl, span) = match (self.resolver.lookup(self.file, name), member) {
             (Some(Target::Decl { pkg, decl }), _) => (pkg, decl, span),
             (Some(Target::Package(pkg)), Some(member)) => {
-                match self.resolver.tables[pkg].get(member_key(member).as_str()) {
+                match self
+                    .resolver
+                    .member_top(self.file, pkg, &member_key(member))
+                {
                     Some(top) => (
                         pkg,
                         top.decl,
@@ -832,7 +864,7 @@ impl<'p> Resolver<'p, '_> {
                 _ => Callee::Open,
             },
             (Some(Target::Package(pkg)), [member, rest @ ..]) => {
-                let Some(top) = self.tables[pkg].get(member_key(member).as_str()) else {
+                let Some(top) = self.member_top(file, pkg, &member_key(member)) else {
                     return Callee::Open;
                 };
                 match (rest, &self.enum_of(file, pkg, top.decl).1.value) {
@@ -880,7 +912,7 @@ impl<'p> Resolver<'p, '_> {
         let decl = match (self.lookup_root(file, name), members.as_slice()) {
             (Some(Target::Decl { decl, .. }), []) => decl,
             (Some(Target::Package(pkg)), [(member, _)]) => {
-                match self.tables[pkg].get(member_key(member).as_str()) {
+                match self.member_top(file, pkg, &member_key(member)) {
                     Some(top) => top.decl,
                     None => return false,
                 }
@@ -981,7 +1013,7 @@ impl<'p> Resolver<'p, '_> {
         while let Some(&at) = walk.last() {
             let visit = visits.get_mut(&at).expect("a walked proc was entered");
             let event = visit.events.get(visit.next).map(|event| match event {
-                Event::Calls(proc) => Some(*proc),
+                Event::Calls(proc, _) => Some(*proc),
                 Event::Found(_) => None,
             });
             visit.next += 1;
@@ -1048,7 +1080,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 let first = visit.events.iter().find_map(|event| match event {
                     Event::Found(found) => Some((Rc::clone(found), None)),
-                    Event::Calls(callee) => {
+                    Event::Calls(callee, _) => {
                         let key = callee.key();
                         let found = match members.get(&key) {
                             Some(&j) if settled[j] => reaches[j].as_ref().map(|r| &r.0),
@@ -1082,7 +1114,7 @@ impl<'p> Resolver<'p, '_> {
                 .events
                 .into_iter()
                 .filter_map(|event| match event {
-                    Event::Calls(callee) => Some(callee),
+                    Event::Calls(callee, _) => Some(callee),
                     Event::Found(_) => None,
                 })
                 .collect();
@@ -1192,6 +1224,114 @@ impl<'p> Resolver<'p, '_> {
         }
         scan.block(&proc.proc.body);
         (scan.events, scan.reads)
+    }
+
+    /// Checks that every loaded test reaches nothing that does not only compute (§3.8): a
+    /// test runs as a proc a constant calls does, so `sh`, `exec`, a `$` line, an agent, a
+    /// `with` or any call that does not run at load is the load's error, at the first such
+    /// thing in the test's body or the call of the first proc that reaches one.
+    pub(crate) fn check_tests(&mut self) {
+        let program = self.program;
+        for file in program.loaded_files() {
+            for item in &file.ast.items {
+                if let ast::Item::Test(test) = item {
+                    self.check_test(file.id, test);
+                }
+            }
+        }
+    }
+
+    /// [`check_tests`](Self::check_tests) for `test`, written in `file`.
+    fn check_test(&mut self, file: FileId, test: &'p ast::Test) {
+        let outer = self.in_test.replace(self.file_pkg[&file]);
+        let mut walked = Scan {
+            resolver: self,
+            file,
+            locals: HashSet::new(),
+            events: Vec::new(),
+            reads: Vec::new(),
+        };
+        walked.block(&test.body);
+        let events = walked.events;
+        for event in events {
+            let (place, found, through) = match event {
+                Event::Found(found) => (found.span, found, None),
+                Event::Calls(proc, call) => {
+                    let Some(found) = self.at_top(|this| this.reach(proc)) else {
+                        continue;
+                    };
+                    (call, found, Some(proc))
+                }
+            };
+            let source = self.program.source(found.file);
+            let at = format!(
+                "{}:{}",
+                source.path(),
+                source.position(found.span.start).line
+            );
+            let chain: Vec<&str> = through.map_or_else(Vec::new, |proc| self.reach_chain(proc));
+            self.push(file, test_reaches(place, &test.name, &found, &at, &chain));
+            break;
+        }
+        self.in_test = outer;
+    }
+
+    /// Runs each loaded test selected by `names`, in load order, as a proc with no parameters
+    /// that a constant calls (§3.8): a test whose name holds any of `names`, or every test
+    /// when there are none. Each runs on a full step budget of its own and the reads the
+    /// constants left, and charges neither the load nor another test. The outcomes are
+    /// [`Resolved::tests`](crate::Resolved::tests).
+    pub(crate) fn run_tests(&mut self, names: &[String]) {
+        let program = self.program;
+        for file in program.loaded_files() {
+            for item in &file.ast.items {
+                let ast::Item::Test(test) = item else {
+                    continue;
+                };
+                let selected =
+                    names.is_empty() || names.iter().any(|name| test.name.contains(name.as_str()));
+                if selected {
+                    let outer = self.in_test.replace(self.file_pkg[&file.id]);
+                    self.run_test(file.id, test);
+                    self.in_test = outer;
+                }
+            }
+        }
+    }
+
+    /// Runs `test`, written in `file`, and records how it ended: it passes when its body ends
+    /// or returns, and fails at the first `fail(…)` or fault, at the innermost statement then
+    /// running. A body the checker or the resolver stops, which they report, is recorded as
+    /// nothing.
+    fn run_test(&mut self, file: FileId, test: &'p ast::Test) {
+        let package = self.file_pkg[&file];
+        let memo = &mut self.memo;
+        let saved = (memo.steps, memo.nesting, memo.reads, memo.charge);
+        memo.steps = 0;
+        memo.nesting = 0;
+        memo.charge = Charge::default();
+        memo.failed_at = None;
+        let out = self.at_top(|this| {
+            let mut frame = Frame::new(file, false);
+            this.run_block(&mut frame, &test.body, false)
+        });
+        let memo = &mut self.memo;
+        (memo.steps, memo.nesting, memo.reads, memo.charge) = saved;
+        let failure = match out {
+            Ok(_) | Err(Stop::Return(_)) => None,
+            Err(Stop::Stuck | Stop::Break | Stop::Continue) => return,
+            Err(stop) => {
+                let reason = stop.reason().unwrap_or_default();
+                let (file, span) = self.memo.failed_at.take().unwrap_or((file, test.span));
+                Some(TestStop { reason, file, span })
+            }
+        };
+        let (package, name) = (package.to_owned(), test.name.clone());
+        self.tests.push(TestRan {
+            package,
+            name,
+            failure,
+        });
     }
 
     /// Runs `proc` with `args`, each named or not, in a frame of its own: its values, one
@@ -1317,22 +1457,37 @@ impl<'p> Resolver<'p, '_> {
     /// Runs `stmt`, the last of a block whose value is used: the value of an expression, of
     /// an `if` that ends in `else`, or of a `match`, as the IR builder lowers it (§7.1).
     fn run_tail(&mut self, frame: &mut Frame<'p>, stmt: &'p Stmt) -> Flow<Option<Value>> {
-        self.nest()?;
-        let out = match &stmt.kind {
-            StmtKind::Expr(value) => self.run_expr(frame, value).map(Some),
-            StmtKind::If(stmt) if stmt.ends_in_else() => self.run_if(frame, stmt, true),
-            StmtKind::Match(stmt) => self.run_match(frame, stmt, true),
-            _ => self.run_stmt_kind(frame, stmt).map(|()| None),
-        };
-        self.memo.nesting -= 1;
+        let out = self.nest().and_then(|()| {
+            let out = match &stmt.kind {
+                StmtKind::Expr(value) => self.run_expr(frame, value).map(Some),
+                StmtKind::If(stmt) if stmt.ends_in_else() => self.run_if(frame, stmt, true),
+                StmtKind::Match(stmt) => self.run_match(frame, stmt, true),
+                _ => self.run_stmt_kind(frame, stmt).map(|()| None),
+            };
+            self.memo.nesting -= 1;
+            out
+        });
+        self.note_failure(frame.file, stmt, &out);
         out
     }
 
     fn run_stmt(&mut self, frame: &mut Frame<'p>, stmt: &'p Stmt) -> Flow<()> {
-        self.nest()?;
-        let out = self.run_stmt_kind(frame, stmt);
-        self.memo.nesting -= 1;
+        let out = self.nest().and_then(|()| {
+            let out = self.run_stmt_kind(frame, stmt);
+            self.memo.nesting -= 1;
+            out
+        });
+        self.note_failure(frame.file, stmt, &out);
         out
+    }
+
+    /// Records `stmt`, of `file`, as where a test failed when `out` is a stop that fails it
+    /// and no statement inside `stmt` was recorded first: the innermost one stands (§3.8).
+    fn note_failure<T>(&mut self, file: FileId, stmt: &Stmt, out: &Flow<T>) {
+        let failed = matches!(out, Err(stop) if stop.fails());
+        if failed && self.memo.failed_at.is_none() {
+            self.memo.failed_at = Some((file, stmt.span));
+        }
     }
 
     fn run_stmt_kind(&mut self, frame: &mut Frame<'p>, stmt: &'p Stmt) -> Flow<()> {
@@ -2075,7 +2230,7 @@ impl<'p> Resolver<'p, '_> {
         let (pkg, decl) = match (self.lookup(frame.file, name), members.as_slice()) {
             (Some(Target::Decl { pkg, decl }), []) => (pkg, decl),
             (Some(Target::Package(pkg)), [(member, _)]) => {
-                let top = self.tables[pkg].get(member_key(member).as_str());
+                let top = self.member_top(frame.file, pkg, &member_key(member));
                 (pkg, top.ok_or(Stop::Stuck)?.decl)
             }
             _ => return Err(Stop::Stuck),
@@ -2332,6 +2487,18 @@ fn passed(args: &[Arg], values: Vec<Value>) -> Vec<(Option<&str>, Value)> {
 /// "`call`() cannot run at load: it reaches …" at `span`, a call of a proc that reaches
 /// `found`, which is at `at`, `daemon.afk:12`, through the procs `chain`.
 fn reaches_at_load(span: Span, call: &str, found: &Found, at: &str, chain: &[&str]) -> Diagnostic {
+    reaches(span, &format!("{call}()"), found, at, chain)
+}
+
+/// `test "name" cannot run at load: it reaches …` at `span`, a test whose body, or a proc it
+/// calls, reaches `found`, which is at `at`, through the procs `chain` (§3.8): the words of a
+/// proc called at load.
+fn test_reaches(span: Span, name: &str, found: &Found, at: &str, chain: &[&str]) -> Diagnostic {
+    reaches(span, &format!("test \"{name}\""), found, at, chain)
+}
+
+/// "`head` cannot run at load: it reaches …" at `span`, with the hint every one carries.
+fn reaches(span: Span, head: &str, found: &Found, at: &str, chain: &[&str]) -> Diagnostic {
     let what = &found.what;
     let through = match chain {
         [] | [_] => String::new(),
@@ -2348,7 +2515,7 @@ fn reaches_at_load(span: Span, call: &str, found: &Found, at: &str, chain: &[&st
     };
     Diagnostic::error(
         span,
-        format!("{call}() cannot run at load: it reaches {what} at {at}{through}"),
+        format!("{head} cannot run at load: it reaches {what} at {at}{through}"),
     )
     .hint(hint)
 }
@@ -2385,17 +2552,24 @@ fn failed_at_load(span: Span, call: &str, reason: &str) -> Diagnostic {
 /// "`call`() cannot run at load: math.sum of an empty list …" at `span`, a call that sums an
 /// empty list whose item type no written type gives.
 fn no_item_type_at_load(span: Span, call: &str) -> Diagnostic {
-    Diagnostic::error(
-        span,
-        format!(
-            "{call}() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's \
-             item type, which is not known at load"
-        ),
-    )
-    .hint(
+    Diagnostic::error(span, format!("{call}() cannot run at load: {NO_ITEM_TYPE}")).hint(
         "write the list's type where it is bound, as in xs: list[float] = [ ], or call it in a \
          slot",
     )
+}
+
+/// Why `math.sum` of an empty list stops a proc at load.
+const NO_ITEM_TYPE: &str = "math.sum of an empty list is 0 or 0.0 by the list's item type, which \
+                            is not known at load";
+
+/// Why a proc running at load stopped after [`MAX_LOAD_STEPS`] steps.
+fn steps_reason() -> String {
+    format!("ran past the load's {MAX_LOAD_STEPS} steps")
+}
+
+/// Why a proc running at load stopped nesting past [`MAX_DEPTH`].
+fn nesting_reason() -> String {
+    format!("nests deeper than {MAX_DEPTH} at load")
 }
 
 /// "`name`() cannot run at load" at `span`: a std function that does not run at load,
@@ -2416,11 +2590,7 @@ fn std_not_at_load(span: Span, name: &str, random: bool) -> Diagnostic {
 /// "`call`() ran past the load's … steps" at `span`, the call that took the load past
 /// [`MAX_LOAD_STEPS`].
 fn past_the_steps(span: Span, call: &str) -> Diagnostic {
-    Diagnostic::error(
-        span,
-        format!("{call}() ran past the load's {MAX_LOAD_STEPS} steps"),
-    )
-    .hint(format!(
+    Diagnostic::error(span, format!("{call}() {}", steps_reason())).hint(format!(
         "the procs a load calls run at most {MAX_LOAD_STEPS} steps in all; compute less at \
          load, or call it in a slot"
     ))
@@ -2429,11 +2599,7 @@ fn past_the_steps(span: Span, call: &str) -> Diagnostic {
 /// "`call`() nests deeper than … at load" at `span`, a call whose procs nest past
 /// [`MAX_DEPTH`].
 fn nests_too_deep(span: Span, call: &str) -> Diagnostic {
-    Diagnostic::error(
-        span,
-        format!("{call}() nests deeper than {MAX_DEPTH} at load"),
-    )
-    .hint(format!(
+    Diagnostic::error(span, format!("{call}() {}", nesting_reason())).hint(format!(
         "a proc called at load, with the procs it calls, nests calls, statements and \
              expressions at most {MAX_DEPTH} deep"
     ))

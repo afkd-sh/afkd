@@ -557,6 +557,38 @@ fn a_package_file_is_linted_too() {
     assert_eq!(stdout, verdict(dir.path(), "1 finding", "2 files"));
 }
 
+#[test]
+fn a_test_file_is_linted_too_and_no_test_runs() {
+    // `_test.afk` files and test blocks are loaded and linted as any file is (reference §19.4),
+    // which runs none of them: a test that would fail changes nothing, and `validate` reads none.
+    let long = format!("// {}", "å".repeat(120));
+    let dir = dir_with_config(&format!(
+        "{NEUTRAL}\ntest \"would fail\" {{\n  fail(\"never run\")\n}}\n"
+    ));
+    write_sibling(
+        dir.path(),
+        "daemon_test.afk",
+        &format!("{long}\n\ntest \"also\" {{\n}}\n"),
+    );
+
+    let (stdout, stderr, code) = lint(dir.path(), &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        headlines(&stderr),
+        vec![concat!(
+            "daemon_test.afk:1:101: warning: line-length: ",
+            "line is 123 characters long, over the limit of 100"
+        )],
+        "the one finding is in the test file: {stderr}"
+    );
+    assert_eq!(stdout, verdict(dir.path(), "1 finding", "2 files"));
+
+    let (stdout, stderr, code) = validate(dir.path(), &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+}
+
 /// `afkd lint` and `afkd validate` over the config `config`: the lint's one finding as its
 /// whole §18.1 block, after asserting that validate passes it with no warning.
 #[track_caller]

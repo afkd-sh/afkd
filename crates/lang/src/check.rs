@@ -464,6 +464,10 @@ struct Checker<'a> {
     /// Each call, value and decode that gives a proc that takes type parameters its types,
     /// for [`Checker::instantiate`].
     generic_sites: GenericSites<'a>,
+    /// The files that are test files (§3.8): what they use makes no instance.
+    test_files: HashSet<FileId>,
+    /// The test block being walked, by its file and span: what it uses makes no instance.
+    test_span: Option<(FileId, Span)>,
     /// The instances [`Checker::instantiate`] made.
     proc_instances: ProcInstances,
     /// Each code body's assignments and `:=` locals, indexed once, by its file and span: what
@@ -514,6 +518,9 @@ enum Code<'a> {
         decl: &'a ast::Decl,
         rets: Vec<Type>,
     },
+    /// A test's body (§3.8): it returns nothing, and joins no call graph, since it adds
+    /// nothing to the program.
+    Test,
     /// A slot an instance writes (§5.11): the instance, the setting's index in its body,
     /// and the return types its schema gives the slot.
     Called {
@@ -992,6 +999,12 @@ impl<'a> Checker<'a> {
             shown: RefCell::default(),
             held_itself: RefCell::default(),
             generic_sites: GenericSites::default(),
+            test_files: program
+                .loaded_files()
+                .filter(|file| file.test)
+                .map(|file| file.id)
+                .collect(),
+            test_span: None,
             proc_instances: ProcInstances::default(),
             sh_bodies: HashMap::new(),
             sh_locals: HashMap::new(),
@@ -1363,7 +1376,7 @@ impl<'a> Checker<'a> {
                     );
                     continue;
                 }
-                Item::Decl(_) => continue,
+                Item::Decl(_) | Item::Test(_) => continue,
             };
             self.push(
                 entry.id,
@@ -1404,7 +1417,21 @@ impl<'a> Checker<'a> {
         match item {
             Item::Decl(decl) => self.decl(sc, decl),
             Item::Daemon(daemon) => self.daemon_settings(sc, daemon),
+            Item::Test(test) => self.test(sc, test),
         }
+    }
+
+    /// A test's body (§3.8), checked as a proc's body with no parameters and no return
+    /// type, in code of its own: its calls join no graph, and the generic procs it uses
+    /// make no instance.
+    fn test(&mut self, sc: &mut Scope<'a>, test: &'a ast::Test) {
+        self.test_span = Some((sc.file, test.span));
+        self.in_code(sc, Site::Code, Code::Test, |this, sc| {
+            sc.frames.push(Vec::new());
+            this.block_as(sc, &test.body, Want::Nothing);
+            sc.frames.pop();
+        });
+        self.test_span = None;
     }
 
     /// Declaration `decl`, top-level or local (§4.4), in `sc` at its site.
@@ -1838,7 +1865,7 @@ impl<'a> Checker<'a> {
         match sc.code.around() {
             Code::Proc { decl, .. } => Some(Node::Proc(key(decl))),
             Code::Called { instance, slot, .. } => Some(Node::Slot(key(instance), *slot)),
-            Code::None | Code::Slot { .. } | Code::Inline { .. } => None,
+            Code::None | Code::Test | Code::Slot { .. } | Code::Inline { .. } => None,
         }
     }
 
@@ -1959,7 +1986,7 @@ impl<'a> Checker<'a> {
             } => return true,
             Code::Proc { decl, .. } => *decl,
             Code::Called { instance, .. } => *instance,
-            Code::None | Code::Slot { .. } | Code::Inline { .. } => return false,
+            Code::None | Code::Test | Code::Slot { .. } | Code::Inline { .. } => return false,
         };
         let Some(entry) = self
             .program
@@ -4017,7 +4044,17 @@ impl<'a> Checker<'a> {
                 );
                 return;
             }
-            Code::None | Code::Slot { .. } => return,
+            Code::Test if !values.is_empty() => {
+                walk(self, sc);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(spanned(), "a test returns no value").hint(
+                        "a test passes when its body ends: write `return` alone, or `fail(reason)` to fail it",
+                    ),
+                );
+                return;
+            }
+            Code::None | Code::Test | Code::Slot { .. } => return,
         };
         if rets == [Type::Never] {
             walk(self, sc);
@@ -4475,6 +4512,9 @@ impl<'a> Checker<'a> {
         let note = match end.kind {
             EndKind::Return if matches!(sc.code, Code::Proc { .. } | Code::Inline { .. }) => {
                 "return ends the proc here".to_owned()
+            }
+            EndKind::Return if matches!(sc.code, Code::Test) => {
+                "return ends the test here".to_owned()
             }
             EndKind::Return => "return ends the slot here".to_owned(),
             EndKind::Break => "break leaves the loop here".to_owned(),

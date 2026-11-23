@@ -27,6 +27,7 @@ run; this page is the reference.
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
 | `afkd lint [PATH]` | an optional config path | `validate`, then the lint rules over the config and every file it loads. Local files only. |
+| `afkd test [PATH] [NAME…]` | an optional config path, then optional test names | Runs the tests of the config's packages, its `test "name" { … }` blocks and `_test.afk` files, or those whose name holds a `NAME`. Prints a line a test, then the totals. Local files only. |
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
 | `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
@@ -447,7 +448,43 @@ the keys `validate` writes. Exit `0` with no finding, `1` when the config does n
 load or any rule found something, and `2` for a usage error.
 
 Lint reads this host's files only, so an `@host` target is a usage refusal that
-tells you to run it on that host instead.
+tells you to run it on that host instead. It reads the `_test.afk` files and the test
+blocks of the config, which `validate` does not, holds them to the same rules, and
+runs none of them.
+
+### `afkd test [PATH] [NAME…]` — run a config's tests
+
+A configuration's procs are tested beside the code they test: a `test "rejects a full
+stop" { … }` block in any package file, or in a `_test.afk` file next to it, such as
+`commits_test.afk` beside `commits.afk`. Every other command skips both, so a test
+adds nothing to the configuration and a test file that does not load never breaks
+it. `afkd test` loads the config at `PATH`, `daemon.afk` by default, with the test
+files of every package it loads, and runs every test, or only those whose name holds
+one of the `NAME`s. The first word is the `PATH` only when it ends in `.afk`; every
+other word is a `NAME`.
+
+A test runs as a proc a constant calls runs at load, so it calls the config's procs,
+its constants and the std functions that run at load, and nothing that does more:
+a test that calls `sh` or `exec`, or holds a `$` line, an agent or a `with`, is a load
+error at the call, naming the test. A test passes when its body ends, and fails at
+its first `fail(…)` or fault.
+
+Each test prints a line, the package column as wide as the widest shown and `main`
+for the entry's package, and the totals follow, all on stdout:
+
+```text
+ok   main    passes in the daemon file
+ok   shared  accepts a multi-line message
+FAIL shared  rejects a full stop: a full stop ends the subject (commits_test.afk:12)
+2 passed, 1 failed
+```
+
+A failure names the file and line of the statement that stopped the test, relative to
+its package's directory when it is in it. Exit `0` when every selected test passes,
+none selected included, and `1` when a test fails or the config does not load: a
+config that does not load gets `validate`'s card and its verdict, and no test runs.
+`2` is a usage error. Tests read this host's files only, so an `@host` target and
+`--log-format` are usage refusals.
 
 ### `afkd status` — is a daemon running?
 

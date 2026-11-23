@@ -331,6 +331,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
             installed: &installed,
             by_hand: false,
             agents: agents(),
+            tests: afkd_lang::Tests::Skip,
         },
     );
     let schemas = Kanban::new();
@@ -343,6 +344,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
             hostname: &|| "build-01".to_owned(),
             zone: None,
             evaluation: afkd_lang::Evaluation::Load,
+            tests: afkd_lang::Tests::Skip,
         },
     );
     let opts = CheckOptions {
@@ -1699,7 +1701,7 @@ lint :: proc() {
 }
 
 /// Tests.
-test :: proc() {
+verify :: proc() {
   $ echo test
 }
 
@@ -2095,7 +2097,7 @@ fn a_calls_tools_replace_the_agents() {
     // A call's `~tools` stand in for the agent's in that call alone, and `tools=[ ]` takes
     // them away: no server is opened for it.
     let h = Harness::new(
-        r#"checker("one", tools=[ test ])
+        r#"checker("one", tools=[ verify ])
 checker("two")
 checker("three", tools=[ ])"#,
         SERVED,
@@ -2131,7 +2133,7 @@ checker("three", tools=[ ])"#,
                 .collect()
         })
         .collect();
-    assert_eq!(listed, [vec!["test".to_owned()], vec!["lint".to_owned()]]);
+    assert_eq!(listed, [vec!["verify".to_owned()], vec!["lint".to_owned()]]);
     let tasks = worker.tasks();
     assert_eq!(
         tasks

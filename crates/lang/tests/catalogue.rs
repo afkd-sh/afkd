@@ -45,6 +45,8 @@ struct Case {
     by_hand: bool,
     /// The tree is built to IR once it checks clean, which raises the builder's own faults.
     built: bool,
+    /// The load reads test files and checks test blocks (§3.8).
+    tests: bool,
 }
 
 /// The case `name`, whose tree is `files`.
@@ -61,6 +63,7 @@ fn case(name: &'static str, expect: &'static str, files: &[(&str, &str)]) -> Cas
         bare: None,
         by_hand: false,
         built: false,
+        tests: false,
     }
 }
 
@@ -109,6 +112,11 @@ impl Case {
         self
     }
 
+    fn tests(mut self) -> Self {
+        self.tests = true;
+        self
+    }
+
     /// Writes the tree, then loads, resolves and checks it: the plugins as installed,
     /// with [`TestSchemas`], and every diagnostic, the loader's, the resolver's then the
     /// checker's, each rendered.
@@ -134,15 +142,23 @@ impl Case {
                 shape: *shape,
             })
             .collect();
+        let tests = if self.tests {
+            afkd_lang::Tests::Check
+        } else {
+            afkd_lang::Tests::Skip
+        };
         let program = load(
             &dir.path().join(D),
             &LoadOptions {
                 installed: &installed,
                 by_hand: self.by_hand,
                 agents: support::agents(),
+                tests,
             },
         );
-        let resolved = resolve(&program, &with_env(&installed, &env));
+        let mut resolve_opts = with_env(&installed, &env);
+        resolve_opts.tests = tests;
+        let resolved = resolve(&program, &resolve_opts);
         let schemas = TestSchemas::new();
         let opts = CheckOptions {
             installed: &installed,
@@ -543,6 +559,12 @@ fn cases() -> Vec<Case> {
             "import path is a plain string",
             "import \"#{X}\"\n",
         ),
+        main_case(
+            "parser/interpolated_test_name",
+            "a test's name is a plain string",
+            "test \"rejects #{1}\" {\n}\n",
+        )
+        .tests(),
         main_case(
             "parser/parameter_without_type",
             "needs a type or a default",
@@ -1054,6 +1076,18 @@ fn cases() -> Vec<Case> {
             "daemon {\n}\ndaemon {\n}\n",
         ),
         case(
+            "package/test_file_declares_other_than_tests_procs_and_constants",
+            "a test file declares only tests, procs and constants",
+            &[
+                (D, "\n"),
+                (
+                    "daemon_test.afk",
+                    "Row :: struct { name: str }\n\nmain :: proc() {\n}\n",
+                ),
+            ],
+        )
+        .tests(),
+        case(
             "package/a_script_imports_no_local_package",
             "a script is a single file: it cannot import the package \"shared\"",
             &[
@@ -1264,6 +1298,12 @@ fn cases() -> Vec<Case> {
                 ("apps/b.afk", "\nREPO :: \"/srv/b\"\n"),
             ],
         ),
+        main_case(
+            "resolve/two_tests_of_one_name",
+            "two tests of package main are named",
+            "test \"same\" {\n}\n\ntest \"same\" {\n}\n",
+        )
+        .tests(),
         case(
             "resolve/main_of_another_file",
             "cannot name \"main\"",
@@ -2041,6 +2081,12 @@ fn cases() -> Vec<Case> {
             "a slot returns no value",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    return 1\n  }\n}\n",
         ),
+        main_case(
+            "check/test_returns_no_value",
+            "a test returns no value",
+            "test \"t\" {\n  return 1\n}\n",
+        )
+        .tests(),
         main_case(
             "check/condition_not_a_bool",
             "a condition is a bool, found str",
@@ -3970,7 +4016,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 501;
+const SITES: usize = 505;
 
 #[test]
 fn the_catalogue_covers_every_site() {

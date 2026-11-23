@@ -207,6 +207,7 @@ fn lower_on(
         installed,
         by_hand: false,
         agents: support::agents(),
+        tests: afkd_lang::Tests::Skip,
     };
     let program = afkd_lang::load(&dir.join("daemon.afk"), &load);
     let vars: BTreeMap<String, String> = vars
@@ -224,6 +225,7 @@ fn lower_on(
             hostname: &|| hostname.to_owned(),
             zone: None,
             evaluation: Evaluation::Load,
+            tests: afkd_lang::Tests::Skip,
         },
     );
     let opts = CheckOptions {

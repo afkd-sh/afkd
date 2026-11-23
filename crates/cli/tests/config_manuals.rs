@@ -452,6 +452,9 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
     for (source, reserved) in [
         // `match` is a keyword the lexer reads as a name, so it still keys a setting.
         ("reference §1.6: match", &["match"][..]),
+        // `test` is read by its spelling, like `service`: it starts a test only at the top level
+        // before a string.
+        ("reference §1.6: test", &["test"][..]),
         (
             "reference §1.6: definition kinds",
             &["sandbox", "queue", "service"][..],

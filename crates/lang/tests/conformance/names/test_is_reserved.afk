@@ -1,0 +1,10 @@
+// case: fail
+// spec: 1.6, 19.1
+// `test` starts a test block where a string follows it at the top level, and is reserved, so it
+// names no constant, proc, parameter or local.
+test :: proc() { // error: "test" is a reserved word and cannot be a name // hint: pick another name
+}
+
+route :: proc(lane: int) {
+  test := "検査" // error: "test" is a reserved word and cannot be a name // hint: pick another name
+}

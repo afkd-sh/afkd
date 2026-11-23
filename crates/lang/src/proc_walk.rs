@@ -32,6 +32,7 @@ pub(crate) fn walk(file: &File, visitor: &mut impl ProcVisitor) {
         match item {
             Item::Decl(decl) => decl_procs(visitor, decl),
             Item::Daemon(daemon) => body_procs(visitor, &daemon.body),
+            Item::Test(test) => block_procs(visitor, &test.body),
         }
     }
 }

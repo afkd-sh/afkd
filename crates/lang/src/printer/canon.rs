@@ -42,7 +42,7 @@ pub(super) fn apply(file: &mut File, markers: &Markers) -> Vec<Span> {
                 DeclValue::Const(value) => Some((decl.name.name.clone(), value.clone())),
                 _ => None,
             },
-            Item::Daemon(_) => None,
+            Item::Daemon(_) | Item::Test(_) => None,
         })
         .collect();
     let canon = Canon {
@@ -110,6 +110,11 @@ impl Canon<'_> {
         match item {
             Item::Decl(decl) => self.decl(decl),
             Item::Daemon(daemon) => self.body(&mut daemon.body),
+            Item::Test(test) => {
+                let outer = self.bind_sh(block_binds(&test.body, SH));
+                self.block(&mut test.body);
+                self.sh_bound.set(outer);
+            }
         }
     }
 
@@ -499,6 +504,7 @@ fn item_trivia(item: &Item) -> &Trivia {
     match item {
         Item::Decl(decl) => &decl.trivia,
         Item::Daemon(daemon) => &daemon.trivia,
+        Item::Test(test) => &test.trivia,
     }
 }
 

@@ -57,6 +57,7 @@ mod e2e_session_follows_item;
 mod e2e_status;
 mod e2e_stdout;
 mod e2e_steps;
+mod e2e_test;
 mod e2e_top;
 mod e2e_typed_reply;
 mod e2e_validate;

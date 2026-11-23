@@ -59,6 +59,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
 18. [Scripts](#18-scripts): [what a script is](#181-what-a-script-is), [`main`](#182-main), [the run](#183-the-run), [daemon calls](#184-daemon-calls)
+19. [Tests](#19-tests): [the test block](#191-the-test-block), [test files](#192-test-files), [what a test may do](#193-what-a-test-may-do), [running tests](#194-running-tests)
 
 ## 1. Lexical structure
 
@@ -308,11 +309,11 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 | Group | Words |
 | --- | --- |
-| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` |
+| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `test` |
 | Definition kinds | `agent` `sandbox` `queue` `service` |
 | Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
-`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
+`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -320,7 +321,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 **Errors**
 
-- `"<word>" is a reserved word and cannot be a name`. Hint: `pick another name`.
+- `"<word>" is a reserved word and cannot be a name`. Hint: `pick another name`. `test` is refused as every reserved word is, as a constant, a proc, a parameter, a local, an `import … as` name and a package directory's name, so `test :: proc() { … }` is `"test" is a reserved word and cannot be a name`.
 - `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` anywhere else: before a `::` declaration, a loop variable, a struct or schema field or `_`, or before an assignment or an expression statement (§4.3). Its hint says what to write without it, as ``drop the mut: what :: declares never changes``.
 - Where the grammar wants a name and finds a keyword, the error is the parser's, as in `` expected a parameter name, found `if` ``. Hint: `` `if` is a reserved word; pick another name ``.
 - `directory "<path>/" cannot be a package: "<dir>" is a reserved word`. Hint: `rename the directory`.
@@ -5217,6 +5218,7 @@ The services are `nightly` and `acme.deploy`, whatever name `daemon.afk` imports
 
 - **Only what is imported.** afkd reads the config root's own files and the directories that imports reach, and nothing else. It never walks the tree, so a directory nothing imports, broken files and all, never affects a load.
 - **Package files.** In a directory it reads, only the files ending in `.afk` are package files, and anything whose name starts with `.` is skipped. Symlinks are followed, to a file or to a directory. A file is at most 4 MiB, and one past that is refused before more of it is read (§1.1).
+- **Test files.** A file ending in `_test.afk`, `commits_test.afk` beside `commits.afk`, is a test file of its directory's package, and no package file: a directory holding only test files is no package. Every load but `afkd test`'s and `afkd lint`'s skips test files, a broken one included, and drops the test blocks of the files it reads, so a test adds nothing to a configuration (§19).
 - **Not packages.** `plugins/` holds installed plugins and is never a package directory (chapter 13).
 - **One name, one package.** Identities are `pkg.name` (§12.7), so no two loaded packages share a name: importing `a/tools` and `b/tools` is an error at the later import, naming both directories. A conf pack's package joins the same rule (§13.10).
 - **Depth first.** Imports are followed depth first, each package's files in name order and each file's imports in source order. The package loaded first keeps its name, so the same import takes the blame on every load.
@@ -7953,3 +7955,69 @@ main :: proc() {
 **Warnings**
 
 - `<name> is a service and is skipped when the file runs as a script`, at each service's name, once per declared service, when a file with `main` and services runs by hand. `afkd lint` reports it, as `skipped-service`, and the run prints nothing.
+
+## 19. Tests
+
+A configuration's procs, such as a commit-message check or a pacer's arithmetic, are tested in the language, beside the code they test. `afkd test` runs the tests.
+
+```afk
+import "std:str"
+
+check_conventional_commit :: proc(message: str) -> bool {
+  str.contains(message, ": ") && !str.ends_with(message, ".")
+}
+
+test "rejects a full stop" {
+  if check_conventional_commit("fix: tidy up.") {
+    fail("a full stop ends the subject")
+  }
+}
+```
+
+```text
+file       = { import_decl } { decl | daemon_block | test_block }
+test_block = 'test' string_lit block
+```
+
+### 19.1 The test block
+
+- `test "<name>" { … }` at the top level of a `.afk` file declares a test of the file's package. `test` is a keyword (§1.6), read by its spelling only at the top level and only before a string literal: `x.test`, a map's `test:` and a call's `test=` are still names.
+- The name is a plain string literal, with no interpolation. Two tests of one package may not share a name, in one file or across the package's files and test files.
+- The body is a block run as a proc's with no parameters. A test returns no value: a `return` with one is an error.
+- A test is no declaration: it has no name to call and adds nothing to the package's names.
+
+**Errors**
+
+- `a test's name is a plain string`, at the name written with an interpolation. Hint: `a test is named by its text; it cannot interpolate`.
+- `two tests of package <pkg> are named "<name>"`, at the second one's name, with the note `the first is here (<file>:<line>)`. Hint: `rename one of them`.
+- `a test returns no value`, at the value of a `return`. Hint: `` a test passes when its body ends: write `return` alone, or `fail(reason)` to fail it ``.
+
+### 19.2 Test files
+
+- A file whose name ends in `_test.afk`, `commits_test.afk` beside `commits.afk`, is a test file of its directory's package, whether that is package main, a package of the tree or a conf pack. It is no package file (§12.3): only `afkd test`'s and `afkd lint`'s loads read one, and a directory holding only test files is no package.
+- A test file sees every name of its package (§12.6) and the names its own imports bind. An import in it loads its package as any import does.
+- It may hold tests, procs other than `main`, and constants. What it declares is seen only by the test files of its package and by its tests, the test blocks of the package's files included: a package file that names one gets the usual unknown name, and so does another package, which gets `package <pkg> has no name "<name>"` through its import.
+- A test file's top-level names share the package's names: a name declared in both a package file and a test file is the `"<name>" is declared twice in package <pkg>` error, in any load that reads tests. Apart from that, the package's other files are unchanged by it, and no test file or test block adds a proc, a service or an instance to the configuration.
+
+**Errors**
+
+- `a test file declares only tests, procs and constants`, at the name of each other declaration of a test file, or at `daemon` for a `daemon` block: a service, an agent, a queue, a sandbox, a struct, an enum, a schema, a type alias, an instance or `main`. Hint: `move <name> into a file of the package`, or for `main`, `a test file's procs help its tests; rename main`; for `daemon`, `move it into a file of the package`.
+
+### 19.3 What a test may do
+
+- A test body runs as the proc a constant calls runs at load (§5.2): it may compute from constants, top-level procs and the std functions that run at load, and call `fail(…)`.
+- Any other thing it reaches is a load error, wherever tests are loaded: `sh`, `exec`, a `$` line, an agent or a session, a `with`, a `parallel`, a local definition, the proc value of a parameter and any std call that does not run at load.
+- The test is checked as a proc's body is (§4, §6), so a type error, an unused value and a call of an unknown name are reported as in a proc. A generic proc a test calls (§6.7) builds no instance of its own: the program's instances are the package files' alone.
+
+**Errors**
+
+- `test "<name>" cannot run at load: it reaches <what> at <file>:<line>`, at the first such thing in the test's body, or at the call of the first proc that reaches one, with `, through a -> b` when that proc reaches it through others, as `` `<call>()` cannot run at load: it reaches … `` says it of a proc called at load (§5.2). Hint: `a proc called at load computes from its arguments, constants and the std functions that run at load; run <what> in a slot`.
+
+### 19.4 Running tests
+
+- `afkd test [PATH] [NAME…]` loads the configuration at `PATH`, `daemon.afk` by default, with the test files of every loaded package, and runs each selected test in load order: package main's first, then the other packages by name, a package's files in name order and its test files after them, each file's tests in source order. The first word is the `PATH` only when it ends in `.afk`; every other word is a `NAME`. A test is selected when its name contains any `NAME`, and every test is when there are none.
+- A test passes when its body ends, or returns. It fails at its first `fail(…)` or fault, such as a division by zero, a value past a bound or running past the load's steps, with the reason and the file and line of the innermost statement running, which may be in a proc the test called.
+- Each test runs on a full step budget of its own, with the reads the constants left, and charges neither the load nor another test.
+- It prints a line a test: `ok   <package>  <name>` for a pass and `FAIL <package>  <name>: <reason> (<file>:<line>)` for a failure, the package column as wide as the widest shown, `main` for package main, the file relative to the test's package directory when it is in it, and the reason as written when it spans lines. Then it prints `<n> passed, <m> failed`.
+- It exits 0 when every selected test passes, none selected included, and 1 when a test fails, or the load does: a configuration that does not load prints `afkd validate`'s card and runs no test. It takes no target and no `--log-format`.
+- Every other load skips test files and drops test blocks (§12.3), so a test file that does not load never breaks a configuration, the daemon and `afkd validate` among them. `afkd lint` reads test files and test blocks and runs none, `afkd fmt` formats them as any `.afk` file, and the highlighter paints `test` as a keyword where a string follows it.

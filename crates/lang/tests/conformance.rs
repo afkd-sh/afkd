@@ -196,6 +196,18 @@ const EXEMPT: &[(&str, Need, &str)] = &[
         "a script's run, its scratch dir, output, exit codes and interrupts, is `afkd FILE`'s, \
          while a run case runs a service",
     ),
+    (
+        "19.3",
+        Need::Fail,
+        "a test's errors are raised only by a load that reads tests, `afkd test`'s and \
+         `afkd lint`'s, which a case's is not; tests/test_blocks.rs holds them",
+    ),
+    (
+        "19.4",
+        Need::Fail,
+        "what `afkd test` runs, prints and exits is the CLI's, which crates/cli/tests/e2e_test.rs \
+         holds, while a case loads as every other command does, with no test",
+    ),
 ];
 
 /// Whether the gate holds `section` to cases: a numbered heading of the reference with text

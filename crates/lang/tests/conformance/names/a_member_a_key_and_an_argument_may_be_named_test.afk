@@ -1,0 +1,17 @@
+// case: check
+// spec: 1.6, 19.1
+// `test` is a keyword only at the top level before a string, `test "rejects a full stop" { … }`
+// (reference §19.1): a struct field, a map key and a member after a dot may be named `test`.
+Row :: struct { test: int }
+
+SAMPLE :: Row{ test: 1 }
+
+KEYS :: { test: 2 }
+
+total :: proc(row: Row) -> int {
+  row.test + (KEYS["test"] ?? 0)
+}
+
+test "totals the sample" {
+  _ = total(SAMPLE)
+}

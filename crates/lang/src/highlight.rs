@@ -233,6 +233,9 @@ fn word_role(
 ) -> Role {
     match name {
         "match" if !after_dot && starts_match(rest) => Role::Structure,
+        // A test block's word, where a string follows it (§3.8): `x.test`, a map's `test:` and
+        // a call's `test=` are names.
+        "test" if !after_dot && starts_test(rest) => Role::Structure,
         // A type, or before a `(` the prelude's conversion, and before a `.` its package;
         // after a `.`, a package's own.
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
@@ -273,6 +276,12 @@ fn starts_match(rest: &str) -> bool {
                 b'\r' | b'\n' | b'"' | b'`' | b'=' | b':' | b',' | b'.' | b';' | b'+' | b'-' | b'/'
             )
         })
+}
+
+/// Whether a `test` followed by `rest` starts a test block, as the grammar's
+/// `keyword-control` reads it: blanks, if any, then the `"` that opens its name.
+fn starts_test(rest: &str) -> bool {
+    rest.trim_start_matches([' ', '\t']).starts_with('"')
 }
 
 /// `[A-Z][A-Z0-9]*(_[A-Z0-9]+)*`: a constant's case, the grammar's `constant-name`.

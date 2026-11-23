@@ -1,0 +1,5 @@
+LIMIT :: 72
+
+test "shells out" {
+  _ = sh("git log")
+}

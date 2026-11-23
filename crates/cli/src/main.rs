@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use afkd_app::afkd_lang::{Config, MAX_QUEUE_CAPACITY};
+use afkd_app::afkd_lang::{Config, Tests, MAX_QUEUE_CAPACITY};
 use afkd_app::{plan_run, Item, ItemKind, RunPlan};
 use afkd_client::{stdout, Dialer};
 use afkd_wire::paths::default_config_path;
@@ -165,6 +165,7 @@ fn run() -> Result<Outcome> {
         Route::Validate { path, target, json } => validate_mode(path, target, json),
         Route::Doctor { path, target, json } => doctor_mode(path, target, json),
         Route::Lint { path, json } => lint_mode(path, json),
+        Route::Test { path, names } => test_mode(path, &names),
         Route::Status { target } => Ok(status_mode(target)),
         // These verbs' one fallible pre-flight is resolving the socket path; its HOME-unset
         // `DefaultConfigPathError` propagates to `main`'s banner.
@@ -718,13 +719,15 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
     Ok(readiness_outcome(&readiness))
 }
 
-/// The `afkd lint` mode: `validate`, then every style rule over each file the config loads
-/// (0 no finding, 1 for an invalid config or any finding). No rule runs on a config that does
-/// not load: it gets `validate`'s card alone.
+/// The `afkd lint` mode: `validate`, then every style rule over each file the config loads,
+/// its `_test.afk` files and test blocks among them, none of which runs (0 no finding, 1 for an
+/// invalid config or any finding). No rule runs on a config that does not load: it gets
+/// `validate`'s card alone.
 fn lint_mode(path: Option<String>, json: bool) -> Result<Outcome> {
     let path = resolve_config_path(path)?;
     let display = path.display().to_string();
-    let (report, providers) = afkd_app::validate_report_installed(&path);
+    let (checked, providers) = afkd_app::test_report_installed(&path, Tests::Check);
+    let report = checked.report;
     if !report.errors.is_empty() {
         render::validate_report(&display, &report, json, VerdictTo::Stdout);
         return Ok(Outcome::Failure);
@@ -739,6 +742,26 @@ fn lint_mode(path: Option<String>, json: bool) -> Result<Outcome> {
             Ok(Outcome::Failure)
         }
     }
+}
+
+/// The `afkd test` mode: load the config at `path`, every loaded package's test files too, and
+/// run each test whose name holds one of `names`, or every test when there are none (exit 0
+/// when each selected test passes, none selected included; 1 when one fails or the config does
+/// not load). A config that does not load gets `validate`'s card alone, and no test runs.
+fn test_mode(path: Option<String>, names: &[String]) -> Result<Outcome> {
+    let path = resolve_config_path(path)?;
+    let (ran, _providers) = afkd_app::test_report_installed(&path, Tests::Run(names));
+    if !ran.report.errors.is_empty() {
+        render::validate_report(
+            &path.display().to_string(),
+            &ran.report,
+            false,
+            VerdictTo::Stdout,
+        );
+        return Ok(Outcome::Failure);
+    }
+    let failed = render::test_report(&ran.tests);
+    Ok(verdict(failed == 0))
 }
 
 /// The script mode, `afkd [-v] [--log-format FORMAT] FILE [ARGS...]`: load the script alone,

@@ -84,7 +84,7 @@ pub use network::{
 pub use package::{
     declares_main, is_script, load, load_from, load_settings, service_names, FileDiagnostic,
     FileId, FileImports, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport,
-    PackageOrigin, PluginImport, PluginShape, Program, SettingsFile, StdImport, Tree,
+    PackageOrigin, PluginImport, PluginShape, Program, SettingsFile, StdImport, Tests, Tree,
 };
 pub use parser::{
     parse, parse_settings, type_words, writes_a_slot_without_proc, Parsed, ParsedSettings,
@@ -94,10 +94,10 @@ pub use printer::{droppable_returns, fmt_markers, format, format_settings, Forma
 pub use reply::{
     ReplyEnum, ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, ShapeMember, REPLY_KEY,
 };
-pub use report::{Finding, ImportEdge, LintFinding, LoadOutcome};
+pub use report::{Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome};
 pub use resolve::{
     is_inline_proc, is_reserved_word, reserved_words, resolve, written_name, Declared, Evaluation,
-    FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved,
+    FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, TestRan, TestStop,
 };
 pub use schema::{
     CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,

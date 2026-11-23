@@ -70,6 +70,7 @@ enum ItemKind {
     Proc,
     Def(DefKind),
     Daemon,
+    Test,
 }
 
 fn item_kind(item: &Item) -> ItemKind {
@@ -85,6 +86,7 @@ fn item_kind(item: &Item) -> ItemKind {
             DeclValue::Def(def) => ItemKind::Def(def.kind),
         },
         Item::Daemon(_) => ItemKind::Daemon,
+        Item::Test(_) => ItemKind::Test,
     }
 }
 
@@ -493,6 +495,12 @@ impl<'s> Printer<'s> {
                 Code::new(Doc::Concat(vec![
                     Doc::text("daemon "),
                     p.body(&daemon.body),
+                ]))
+            }),
+            Item::Test(test) => self.entry(0, test.span, &test.trivia, blank, |p| {
+                Code::new(Doc::Concat(vec![
+                    Doc::text(format!("test {} ", p.slice(test.name_span))),
+                    p.block(&test.body),
                 ]))
             }),
         }
@@ -1830,6 +1838,7 @@ fn item_trivia(item: &Item) -> &Trivia {
     match item {
         Item::Decl(decl) => &decl.trivia,
         Item::Daemon(daemon) => &daemon.trivia,
+        Item::Test(test) => &test.trivia,
     }
 }
 

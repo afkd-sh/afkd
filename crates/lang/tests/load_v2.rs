@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use afkd_lang::{
     load_v2, load_v2_from, AgentDecl, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome,
-    PluginSchema, Schemas, Tree, V2Options,
+    PluginSchema, Schemas, Tests, Tree, V2Options,
 };
 
 use crate::support;
@@ -66,6 +66,7 @@ fn load_entry_as(
             hostname: &|| "build-01".to_owned(),
             zone: None,
             by_hand,
+            tests: Tests::Skip,
         },
     );
     (dir, outcome)
@@ -88,6 +89,7 @@ fn load_memory(files: &[(&str, &str)], entry: &str) -> LoadOutcome {
             hostname: &|| "build-01".to_owned(),
             zone: None,
             by_hand: false,
+            tests: Tests::Skip,
         },
     )
 }
@@ -902,6 +904,143 @@ fn an_8000_list_alias_cycle_is_one_error_at_its_first_alias() {
         ),
         "{rendered}"
     );
+}
+
+/// `files` written under a fresh directory.
+fn write_tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for (rel, text) in files {
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mk a package dir");
+        fs::write(path, text).expect("write a config file");
+    }
+    dir
+}
+
+/// `dir`'s `daemon.afk` loaded as `tests` says (§3.8).
+fn load_in(dir: &tempfile::TempDir, tests: Tests<'_>) -> LoadOutcome {
+    let env = |_: &str| None;
+    load_v2(
+        &dir.path().join("daemon.afk"),
+        &V2Options {
+            installed: &[],
+            schemas: &NoPlugins,
+            env: &env,
+            hostname: &|| "build-01".to_owned(),
+            zone: None,
+            by_hand: false,
+            tests,
+        },
+    )
+}
+
+/// `files` written under a fresh directory, loaded from `daemon.afk` as `tests` says (§3.8).
+fn load_tests(files: &[(&str, &str)], tests: Tests<'_>) -> (tempfile::TempDir, LoadOutcome) {
+    let dir = write_tree(files);
+    let outcome = load_in(&dir, tests);
+    (dir, outcome)
+}
+
+/// A test's package, its name, and where and why it failed.
+type Ended<'a> = (&'a str, &'a str, Option<(&'a str, usize, &'a str)>);
+
+/// A test block in a package file, a test file that imports `std:str`, and a test file of
+/// package main, over [`MAIN`] and [`TOOLS`].
+const TESTED: [(&str, &str); 5] = [
+    ("daemon.afk", "import \"afkd\"; import \"svc:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"main holds\" {\n  _ = len(\"日本\")\n}\n"),
+    ("tools/tools.afk", "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo beat\n  }\n}\n\nshout :: proc(word: str) -> str {\n  return word + \"!\"\n}\n"),
+    ("tools/tools_test.afk", "import \"std:str\"\n\ntest \"shouts\" {\n  if str.lower(shout(\"HEY 日本\")) != \"hey 日本!\" {\n    fail(\"the word is not shouted\")\n  }\n}\n\ntest \"fails\" {\n  fail(\"こう言った\\nsecond line\")\n}\n"),
+    ("tools/more_test.afk", "test \"also\" {\n  _ = shout(\"x\")\n}\n"),
+    ("daemon_test.afk", "test \"in main's test file\" {\n  _ = len(\"\")\n}\n"),
+];
+
+#[test]
+fn a_load_that_skips_tests_reads_none_and_lowers_the_same_config_as_one_that_checks_them() {
+    // Under `Skip` a broken `extra_test.afk` and a test block that calls `sh` add no finding and
+    // no file, and the config is the one a load that reads every test lowers once both are fixed.
+    let broken: Vec<(&str, &str)> = TESTED
+        .iter()
+        .copied()
+        .chain([
+            ("extra_test.afk", "this is not a package\nx :: (\n"),
+            (
+                "tools/shells.afk",
+                "test \"shells out\" {\n  _ = sh(\"git log\")\n}\n",
+            ),
+        ])
+        .collect();
+    let (_dir, skipped) = load_tests(&broken, Tests::Skip);
+    assert!(skipped.errors.is_empty(), "{:?}", skipped.errors);
+    assert!(skipped.lints.is_empty(), "{:?}", skipped.lints);
+    assert_eq!(
+        skipped.files.len(),
+        3,
+        "daemon.afk, tools/shells.afk, tools/tools.afk: {:?}",
+        skipped.files
+    );
+    assert_eq!(skipped.tests, Vec::new());
+    let (_dir, checked) = load_tests(&broken, Tests::Check);
+    let rendered = rendered_errors(&checked);
+    assert!(rendered.contains("extra_test.afk:1:"), "{rendered}");
+    assert!(
+        rendered.contains("test \"shells out\" cannot run at load: it reaches sh at"),
+        "{rendered}"
+    );
+    assert!(checked.config.is_none() && checked.tests.is_empty());
+
+    let dir = write_tree(&TESTED);
+    let clean_skipped = load_in(&dir, Tests::Skip);
+    let clean_checked = load_in(&dir, Tests::Check);
+    assert!(
+        clean_checked.errors.is_empty(),
+        "{:?}",
+        clean_checked.errors
+    );
+    assert_eq!(clean_skipped.files.len(), 2);
+    assert_eq!(clean_checked.files.len(), 5);
+    assert_eq!(clean_skipped.config, clean_checked.config);
+    assert!(clean_checked.config.is_some());
+    assert!(clean_checked.tests.is_empty(), "`Check` runs no test");
+}
+
+#[test]
+fn the_outcome_lists_each_test_with_its_failures_file_and_line_in_its_packages_terms() {
+    let (_dir, run) = load_tests(&TESTED, Tests::Run(&[]));
+    assert!(run.errors.is_empty(), "{:?}", run.errors);
+    let ended: Vec<Ended<'_>> = run
+        .tests
+        .iter()
+        .map(|test| {
+            let failure = test
+                .failure
+                .as_ref()
+                .map(|f| (f.file.as_str(), f.line, f.reason.as_str()));
+            (test.package.as_str(), test.name.as_str(), failure)
+        })
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            ("main", "main holds", None),
+            ("main", "in main's test file", None),
+            ("tools", "also", None),
+            ("tools", "shouts", None),
+            (
+                "tools",
+                "fails",
+                Some(("tools_test.afk", 10, "こう言った\nsecond line"))
+            ),
+        ]
+    );
+    // A name selects, as `afkd test shouts` does.
+    let (_dir, run) = load_tests(&TESTED, Tests::Run(&["shouts".to_owned()]));
+    assert_eq!(run.tests.len(), 1);
+    // A load with an error runs nothing.
+    let mut broken = TESTED.to_vec();
+    broken.push(("extra.afk", "x :: (\n"));
+    let (_dir, run) = load_tests(&broken, Tests::Run(&[]));
+    assert!(!run.errors.is_empty());
+    assert_eq!(run.tests, Vec::new());
 }
 
 #[test]

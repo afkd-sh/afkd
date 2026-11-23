@@ -37,11 +37,11 @@ site :: service(manual) {
       .ok(_) => { }
       .err(err) => build = err
     }
-    mut test: afkd.Process_Error? = nil
+    mut tests: afkd.Process_Error? = nil
     tested := $ cargo test
     match tested {
       .ok(_) => { }
-      .err(err) => test = err
+      .err(err) => tests = err
     }
     mut review: claude.Error? = nil
     match writer("summarise") {
@@ -54,7 +54,7 @@ site :: service(manual) {
       .err(err) => second = err
     }
     failures := Failures{ build, run: nil, review, second }
-    e := first([ build, test ])
+    e := first([ build, tests ])
     if e != nil { fail(why(e)) }
     if failures.review != nil || failures.second != nil { fail("an agent failed") }
   }

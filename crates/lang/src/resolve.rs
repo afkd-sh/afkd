@@ -23,8 +23,8 @@ use crate::diag::{Diagnostic, Lint, Severity, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::naming;
 use crate::package::{
-    is_main, leaf, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin,
-    PluginShape, Program, MAIN,
+    is_main, leaf, settle, test_file_holds, FileDiagnostic, FileId, InstalledPlugin, LoadedFile,
+    PackageOrigin, PluginShape, Program, Tests, MAIN,
 };
 use crate::parser::{self, LIST_TYPE, MAP_TYPE, PRIMITIVE_TYPES};
 use crate::positionals;
@@ -65,7 +65,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 40] = [
+const RESERVED: [&str; 41] = [
     "package",
     "import",
     "proc",
@@ -87,6 +87,7 @@ const RESERVED: [&str; 40] = [
     "nil",
     "self",
     "mut",
+    "test",
     "agent",
     "sandbox",
     "queue",
@@ -153,6 +154,10 @@ pub struct ResolveOptions<'a> {
     pub zone: Option<&'a dyn Zone>,
     /// Whether the constants are computed as a machine's load computes them, or only typed.
     pub evaluation: Evaluation,
+    /// What the load does with its tests (§3.8): `Run` runs the selected ones once the
+    /// constants are computed and nothing is reported, and every value but `Skip` checks
+    /// that each reaches nothing a constant's call may not.
+    pub tests: Tests<'a>,
 }
 
 /// How far a check goes into a config's values.
@@ -190,6 +195,7 @@ impl<'a> ResolveOptions<'a> {
             hostname,
             zone: None,
             evaluation: Evaluation::Load,
+            tests: Tests::Skip,
         }
     }
 }
@@ -199,6 +205,7 @@ impl fmt::Debug for ResolveOptions<'_> {
         f.debug_struct("ResolveOptions")
             .field("installed", &self.installed)
             .field("evaluation", &self.evaluation)
+            .field("tests", &self.tests)
             .finish_non_exhaustive()
     }
 }
@@ -244,6 +251,31 @@ pub struct Resolved<'p> {
     namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
     /// Each top-level type alias's end (§5.12), by file and its name's start.
     pub(crate) alias_ends: AliasEnds<'p>,
+    /// The tests [`Tests::Run`] ran, in load order: empty unless the options ran them, and the
+    /// load computed and reported no error.
+    pub tests: Vec<TestRan>,
+}
+
+/// One test [`resolve`] ran (§3.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestRan {
+    /// The package it is of, `main` for the entry file's.
+    pub package: String,
+    /// Its name.
+    pub name: String,
+    /// Why it failed and where it stopped; `None` when it passed.
+    pub failure: Option<TestStop>,
+}
+
+/// Where and why a test stopped before its body ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestStop {
+    /// The `fail(…)`'s reason, or the fault's, in the load's words.
+    pub reason: String,
+    /// The file of the innermost statement running when it stopped.
+    pub file: FileId,
+    /// That statement.
+    pub span: Span,
 }
 
 /// Every local definition (§4.4), and where each is used: what the checker and the IR
@@ -369,6 +401,13 @@ pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions<'_>) -> Resolved<
     resolver.index_aliases();
     resolver.evaluate_all();
     resolver.walk_all();
+    resolver.check_tests();
+    // Tests run on a load that computes its constants and found no error, the loader's included.
+    if let Tests::Run(names) = opts.tests {
+        if opts.evaluation.computes() && !program.has_errors() && resolver.errors() == 0 {
+            resolver.run_tests(names);
+        }
+    }
     resolver.finish()
 }
 
@@ -764,6 +803,14 @@ pub(crate) struct Resolver<'p, 'o> {
     /// The std namespaces whose `from_str` the calls each file reads off a `std:strconv`
     /// import mean.
     gone_uses: HashMap<FileId, BTreeSet<&'static str>>,
+    /// The test files (§3.8), whose declarations only their package's test files and its tests
+    /// see.
+    test_files: HashSet<FileId>,
+    /// The package of the test the walk or the run is in, which sees the names of that
+    /// package's test files and no other package's.
+    pub(crate) in_test: Option<&'p str>,
+    /// The tests run so far.
+    pub(crate) tests: Vec<TestRan>,
 }
 
 impl<'p, 'o> Resolver<'p, 'o> {
@@ -807,6 +854,13 @@ impl<'p, 'o> Resolver<'p, 'o> {
             alias_cycle_starts: HashSet::new(),
             gone_imports: Vec::new(),
             gone_uses: HashMap::new(),
+            test_files: program
+                .loaded_files()
+                .filter(|file| file.test)
+                .map(|file| file.id)
+                .collect(),
+            in_test: None,
+            tests: Vec::new(),
         }
     }
 
@@ -1226,7 +1280,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     }
                     _ => None,
                 },
-                Item::Daemon(_) => None,
+                Item::Daemon(_) | Item::Test(_) => None,
             });
             let imports = names.std.retired_imports(kinds);
             self.push(id, collection::schedule_split(span, &imports));
@@ -1238,6 +1292,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
         for (pkg, package) in &program.packages {
             let pkg = pkg.as_str();
             self.tables.insert(pkg, BTreeMap::new());
+            // The package's tests by name, with where each is named (§3.8).
+            let mut tests: HashMap<&str, (FileId, Span)> = HashMap::new();
             for file in &package.files {
                 for diagnostic in naming::check(&file.ast, program.source(file.id).text()) {
                     self.push(file.id, diagnostic);
@@ -1248,9 +1304,15 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 for diagnostic in proc_lines::check(&file.ast, program.source(file.id)) {
                     self.push(file.id, diagnostic);
                 }
+                let test_file = self.test_files.contains(&file.id);
                 for item in &file.ast.items {
-                    if let Item::Decl(decl) = item {
-                        self.declare_top(pkg, file.id, decl);
+                    match item {
+                        // What a test file may not declare is the loader's error, and
+                        // enters no table, a `main` among it (§3.8).
+                        Item::Decl(decl) if test_file && !test_file_holds(decl) => {}
+                        Item::Decl(decl) => self.declare_top(pkg, file.id, decl),
+                        Item::Test(test) => self.declare_test(&mut tests, pkg, file.id, test),
+                        Item::Daemon(_) => {}
                     }
                 }
             }
@@ -1311,6 +1373,31 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 }
             }
         }
+    }
+
+    /// Adds `test`, of `file` in package `pkg`, to the package's `tests`, or reports it when
+    /// an earlier test of the package has its name (§3.8).
+    fn declare_test(
+        &mut self,
+        tests: &mut HashMap<&'p str, (FileId, Span)>,
+        pkg: &str,
+        file: FileId,
+        test: &'p ast::Test,
+    ) {
+        let Some(&(first_file, first_span)) = tests.get(test.name.as_str()) else {
+            tests.insert(&test.name, (file, test.name_span));
+            return;
+        };
+        let note = format!("the first is here {}", self.at(first_file, first_span));
+        self.push(
+            file,
+            Diagnostic::error(
+                test.name_span,
+                format!("two tests of package {pkg} are named \"{}\"", test.name),
+            )
+            .note(note)
+            .hint("rename one of them"),
+        );
     }
 
     /// Adds `decl`'s name to `pkg`'s table.
@@ -1408,7 +1495,31 @@ impl<'p, 'o> Resolver<'p, 'o> {
     fn top(&self, file: FileId, name: &str) -> Option<&Top<'p>> {
         let pkg = self.file_pkg[&file];
         let main = (pkg == MAIN && name == MAIN).then(|| self.mains.get(&file));
-        main.flatten().or_else(|| self.tables[pkg].get(name))
+        main.flatten().or_else(|| {
+            self.tables[pkg]
+                .get(name)
+                .filter(|top| self.visible(file, top))
+        })
+    }
+
+    /// The name `name` of package `pkg`, which `file` reads through an import of it, when
+    /// `file` may see it.
+    pub(crate) fn member_top(&self, file: FileId, pkg: &str, name: &str) -> Option<&Top<'p>> {
+        self.tables[pkg]
+            .get(name)
+            .filter(|top| self.visible(file, top))
+    }
+
+    /// Whether `file` may see `top`, a top-level name of a package (§3.8): what a test file
+    /// declares is seen only by the test files of its package, and by the tests, which set
+    /// [`Self::in_test`] as they are walked and run.
+    fn visible(&self, file: FileId, top: &Top<'p>) -> bool {
+        if !self.test_files.contains(&top.file) {
+            return true;
+        }
+        let pkg = self.file_pkg.get(&top.file).copied();
+        self.file_pkg.get(&file).copied() == pkg
+            && (self.test_files.contains(&file) || self.in_test == pkg)
     }
 
     /// The identity of `decl` when it is one of package main's `main` procs: `main` for
@@ -1725,6 +1836,7 @@ impl<'p> Resolver<'p, '_> {
             candidates.extend(
                 self.tables[pkg]
                     .iter()
+                    .filter(|(_, t)| self.visible(file, t))
                     .map(|(top, t)| (*top, t))
                     .chain(self.mains.get(&file).map(|t| (MAIN, t)))
                     .map(|(top, t)| (top, Origin::At(self.at(t.file, t.span)))),
@@ -1762,7 +1874,11 @@ impl<'p> Resolver<'p, '_> {
     /// Reports `member` of package `pkg`, read at `span` of `file`, as unknown.
     pub(crate) fn unknown_member(&mut self, file: FileId, span: Span, pkg: &str, member: &str) {
         let table = &self.tables[pkg];
-        let spellings: Vec<&str> = table.keys().copied().collect();
+        let spellings: Vec<&str> = table
+            .iter()
+            .filter(|(_, top)| self.visible(file, top))
+            .map(|(&name, _)| name)
+            .collect();
         let mut diag = Diagnostic::error(span, format!("package {pkg} has no name \"{member}\""));
         if let Some(near) = nearest(member, &spellings) {
             let top = &table[near];
@@ -1810,9 +1926,26 @@ impl<'p> Resolver<'p, '_> {
                             let of = BodyOf::Daemon;
                             self.walk_body(&mut walk, &daemon.body, None, In::Slot, of);
                         }
+                        Item::Test(test) => self.walk_test(&mut walk, test),
                     }
                 }
             }
+        }
+    }
+
+    /// A test's body (§3.8): walked as a proc's body with no parameters, in a unit of its own,
+    /// seeing the names of its package's test files.
+    fn walk_test(&mut self, w: &mut Walk<'p>, test: &'p ast::Test) {
+        let unit = self.enter_unit("test");
+        let outer = self.in_test.replace(self.file_pkg[&w.file]);
+        let at = std::mem::replace(&mut w.at, In::Proc);
+        w.frames.push(Vec::new());
+        self.walk_block(w, &test.body);
+        w.frames.pop();
+        w.at = at;
+        self.in_test = outer;
+        if unit {
+            self.leave_unit(w.file);
         }
     }
 
@@ -3465,7 +3598,7 @@ impl<'p> Resolver<'p, '_> {
         self.outer_read(name, root.span, target);
         if let Target::Package(pkg) = target {
             let key = member_key(member);
-            if !self.tables[pkg].contains_key(key.as_str()) {
+            if self.member_top(w.file, pkg, &key).is_none() {
                 self.unknown_member(w.file, member_span(member), pkg, &key);
             }
         }
@@ -4165,6 +4298,7 @@ impl<'p> Resolver<'p, '_> {
             load_calls: self.load_calls,
             namespace_roots: self.namespace_roots,
             alias_ends: self.alias_ends,
+            tests: self.tests,
         }
     }
 }
@@ -4645,6 +4779,68 @@ pub(crate) fn structs(schema: &PluginSchema) -> &BTreeMap<String, Arc<StructSche
 /// A manifest's enums, for [`provider_type`].
 pub(crate) fn enums(schema: &PluginSchema) -> &BTreeMap<String, Arc<EnumType>> {
     &schema.enums
+}
+
+#[cfg(test)]
+mod test_file_tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use super::*;
+    use crate::package::{load_from, LoadOptions, Tree};
+
+    struct NoPlugins;
+
+    impl Schemas for NoPlugins {
+        fn plugin(&self, _: &str) -> Option<&PluginSchema> {
+            None
+        }
+
+        fn has_skill(&self, _: &str) -> bool {
+            true
+        }
+
+        fn agents(&self) -> &'static [AgentDecl] {
+            crate::agent::fixture()
+        }
+    }
+
+    #[test]
+    fn a_main_a_test_file_declares_enters_no_table() {
+        // The loader refuses it, and the resolver declares nowhere what a test file may not
+        // declare, so no `main` stands for a file that is no script's (§3.7, §3.8).
+        let files: BTreeMap<String, String> = [
+            ("daemon.afk", "\n"),
+            (
+                "main_test.afk",
+                "main :: proc() {\n}\n\nhelp :: proc() {\n}\n",
+            ),
+        ]
+        .into_iter()
+        .map(|(path, text)| (path.to_owned(), text.to_owned()))
+        .collect();
+        let program = load_from(
+            Tree::Memory(&files),
+            Path::new("daemon.afk"),
+            &LoadOptions {
+                installed: &[],
+                by_hand: false,
+                agents: crate::agent::fixture(),
+                tests: Tests::Check,
+            },
+        );
+        let hostname = || "build-01".to_owned();
+        let mut opts = ResolveOptions::new(&[], &NoPlugins, &hostname);
+        opts.tests = Tests::Check;
+        let resolved = resolve(&program, &opts);
+        assert!(resolved.mains.is_empty());
+        let names: Vec<&str> = resolved.packages[MAIN]
+            .names
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(names, ["help"]);
+    }
 }
 
 #[cfg(test)]

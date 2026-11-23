@@ -326,6 +326,11 @@ daemon.afk:1:8: error: an import path is a plain string
 import "#{X}"
        ^^^^^^
   hint: an import names a package or plugin; it cannot interpolate
+== parser/interpolated_test_name ==
+daemon.afk:1:6: error: a test's name is a plain string
+test "rejects #{1}" {
+     ^^^^^^^^^^^^^^
+  hint: a test is named by its text; it cannot interpolate
 == parser/parameter_without_type ==
 daemon.afk:1:12: error: parameter `path` needs a type or a default
 go :: proc(path) {
@@ -828,6 +833,15 @@ daemon {
 ^^^^^^
   note: the first is here (daemon.afk:1)
   hint: merge their settings into one block
+== package/test_file_declares_other_than_tests_procs_and_constants ==
+daemon_test.afk:1:1: error: a test file declares only tests, procs and constants
+Row :: struct { name: str }
+^^^
+  hint: move Row into a file of the package
+daemon_test.afk:3:1: error: a test file declares only tests, procs and constants
+main :: proc() {
+^^^^
+  hint: a test file's procs help its tests; rename main
 == package/a_script_imports_no_local_package ==
 daemon.afk:1:8: error: a script is a single file: it cannot import the package "shared"
 import "shared"
@@ -1023,6 +1037,12 @@ REPO :: "/srv/b"
 ^^^^
   note: first declared here (apps/a.afk:1)
   hint: rename one of them, or delete one
+== resolve/two_tests_of_one_name ==
+daemon.afk:4:6: error: two tests of package main are named "same"
+test "same" {
+     ^^^^^^
+  note: the first is here (daemon.afk:1)
+  hint: rename one of them
 == resolve/main_of_another_file ==
 daemon.afk:2:3: error: this file cannot name "main"
   main(["再実行"])
@@ -1801,6 +1821,11 @@ daemon.afk:4:12: error: a slot returns no value
     return 1
            ^
   hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
+== check/test_returns_no_value ==
+daemon.afk:2:10: error: a test returns no value
+  return 1
+         ^
+  hint: a test passes when its body ends: write `return` alone, or `fail(reason)` to fail it
 == check/condition_not_a_bool ==
 daemon.afk:2:6: error: a condition is a bool, found str
   if name {

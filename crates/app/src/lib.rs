@@ -40,9 +40,9 @@ use afkd_engine::worker::Worker;
 use afkd_lang::ir;
 use afkd_lang::{
     instance_base, name_segment, Agent, Config, ConfigError, Finding, LoadOutcome, Sandbox,
-    Service, SettingsTree, SettingsValue,
+    Service, SettingsTree, SettingsValue, TestOutcome, Tests,
 };
-use afkd_plugin_host::configload;
+use afkd_plugin_host::configload::{self, Reading};
 use afkd_plugin_host::plugins::PluginsRoot;
 use afkd_plugin_host::reach::{collect_reachable_refs, ReachableRefs, Within};
 use afkd_sandbox::Confiner;
@@ -282,38 +282,49 @@ pub fn validate(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<
 /// cleanly, run the wiring pass too, so a wiring fault on a broken structure is never
 /// noise. Unlike [`validate`], a missing main file is a finding.
 pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> ValidationReport {
-    validate_report_as(path.as_ref(), providers, false)
+    validate_report_as(path.as_ref(), providers, Reading::Daemon).0
 }
 
-/// [`validate_report`], the entry file run by hand when `by_hand` (reference §18).
+/// [`validate_report`], the entry file read as `reading` says (reference §18, §19), and the
+/// outcome of each test a [`Reading::Tests`] load ran, kept only when the report has no error.
 fn validate_report_as(
     path: &Path,
     providers: &ProviderRegistry,
-    by_hand: bool,
-) -> ValidationReport {
-    let outcome: LoadOutcome = if by_hand {
-        configload::collecting_script(path, &providers.plugins, agents())
-    } else {
-        configload::collecting(path, &providers.plugins, agents())
+    reading: Reading<'_>,
+) -> (ValidationReport, Vec<TestOutcome>) {
+    let outcome: LoadOutcome = match reading {
+        Reading::Daemon => configload::collecting(path, &providers.plugins, agents()),
+        Reading::ByHand => configload::collecting_script(path, &providers.plugins, agents()),
+        Reading::Tests(tests) => {
+            configload::collecting_tests(path, &providers.plugins, agents(), tests)
+        }
     };
 
     // The wiring pass is not attempted over an incomplete config.
     if !outcome.errors.is_empty() || outcome.stopped_early || outcome.config.is_none() {
-        return ValidationReport {
+        let report = ValidationReport {
             errors: outcome.errors,
             lints: outcome.lints,
             stopped_early: outcome.stopped_early,
             files: outcome.files,
         };
+        return (report, Vec::new());
     }
 
     let config = outcome.config.unwrap_or_default();
-    ValidationReport {
-        errors: collect_wiring_errors(providers, &config, path),
+    let errors = collect_wiring_errors(providers, &config, path);
+    let tests = if errors.is_empty() {
+        outcome.tests
+    } else {
+        Vec::new()
+    };
+    let report = ValidationReport {
+        errors,
         lints: outcome.lints,
         stopped_early: false,
         files: outcome.files,
-    }
+    };
+    (report, tests)
 }
 
 /// The whole local `validate` surface, discovery included: the four surfaces that ask
@@ -321,24 +332,65 @@ fn validate_report_as(
 /// so a local card and an `@host` card are byte-identical by construction. The registry
 /// comes back for the caller's next step.
 pub fn validate_report_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
-    validate_from_root(path.as_ref(), &PluginsRoot::installed(), false)
+    validate_from_root(path.as_ref(), &PluginsRoot::installed(), Reading::Daemon)
 }
 
 /// [`validate_report_installed`] for a file run by hand, `afkd FILE`: a `main` proc makes
 /// it a script even beside services (reference §18).
 pub fn validate_script_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
-    validate_from_root(path.as_ref(), &PluginsRoot::installed(), true)
+    validate_from_root(path.as_ref(), &PluginsRoot::installed(), Reading::ByHand)
 }
 
-/// [`validate_report_installed`] over the plugins under `root`, the entry file run by hand
-/// when `by_hand`.
+/// What [`test_report_installed`] returns: the load's report, and how each test it ran ended.
+#[derive(Debug)]
+pub struct TestReport {
+    /// The report of the load, whose errors include the tests': a test that reaches `sh`, and a
+    /// test file that does not load.
+    pub report: ValidationReport,
+    /// The tests the load ran, in load order: empty unless it ran some ([`Tests::Run`]) and the
+    /// report holds no error.
+    pub tests: Vec<TestOutcome>,
+}
+
+/// The `afkd test` and `afkd lint` surface (reference §19.4): [`validate_report_installed`]
+/// with the test files and test blocks loaded as `tests` says, and run when it is
+/// [`Tests::Run`]. The manifest faults are spliced and the wiring pass runs as `validate` does,
+/// so a configuration that does not validate has no test run. The registry comes back for the
+/// caller's next step.
+pub fn test_report_installed(
+    path: impl AsRef<Path>,
+    tests: Tests<'_>,
+) -> (TestReport, ProviderRegistry) {
+    test_report_from_root(path.as_ref(), &PluginsRoot::installed(), tests)
+}
+
+/// [`test_report_installed`] over the plugins under `root`.
+pub(crate) fn test_report_from_root(
+    path: &Path,
+    root: &PluginsRoot,
+    tests: Tests<'_>,
+) -> (TestReport, ProviderRegistry) {
+    let (providers, manifest_faults) = ProviderRegistry::from_root(root);
+    let (mut report, ran) = validate_report_as(path, &providers, Reading::Tests(tests));
+    splice_manifest_faults(&mut report, manifest_faults);
+    // A manifest fault is an error, which keeps no outcome.
+    let tests = if report.errors.is_empty() {
+        ran
+    } else {
+        Vec::new()
+    };
+    (TestReport { report, tests }, providers)
+}
+
+/// [`validate_report_installed`] over the plugins under `root`, the entry file read as
+/// `reading` says.
 pub(crate) fn validate_from_root(
     path: &Path,
     root: &PluginsRoot,
-    by_hand: bool,
+    reading: Reading<'_>,
 ) -> (ValidationReport, ProviderRegistry) {
     let (providers, manifest_faults) = ProviderRegistry::from_root(root);
-    let mut report = validate_report_as(path, &providers, by_hand);
+    let (mut report, _) = validate_report_as(path, &providers, reading);
     splice_manifest_faults(&mut report, manifest_faults);
     (report, providers)
 }
@@ -2018,6 +2070,90 @@ mod tests {
             !CONFIG_TEMPLATE.contains('\u{2014}'),
             "the scaffolded config template must use plain hyphens, not em dashes"
         );
+    }
+
+    /// A tree whose `daemon.afk` holds a service and a test block that calls `sh`, with a
+    /// `_test.afk` beside it that does not parse: nothing the daemon, `validate` or `load` reads.
+    fn tests_tree() -> (tempfile::TempDir, PathBuf) {
+        let main = format!(
+            "{}\n\nhello :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo 日本\n  }}\n}}\n\ntest \"shells out\" {{\n  _ = sh(\"git log\")\n}}\n",
+            testconfig::kind_imports("manual")
+        );
+        write_tree(&[
+            ("daemon.afk", main.as_str()),
+            ("daemon_test.afk", "this is not a package\nx :: (\n"),
+        ])
+    }
+
+    #[test]
+    fn load_and_validate_skip_the_tests_a_broken_test_file_and_a_test_that_shells_out() {
+        let (_dir, entry) = tests_tree();
+        let providers = ProviderRegistry::builtin();
+        let config = load(&entry, &providers).expect("the daemon's load skips tests");
+        assert_eq!(config.services.len(), 1);
+        validate(&entry, &providers).expect("validate skips tests");
+        let report = validate_report(&entry, &providers);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.files, std::slice::from_ref(&entry));
+    }
+
+    #[test]
+    fn a_test_report_runs_the_tests_of_a_clean_config_and_checks_those_of_a_broken_one() {
+        let main = format!(
+            "{}\n\nhello :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo 日本\n  }}\n}}\n\ntest \"holds\" {{\n  _ = len(\"日本\")\n}}\n",
+            testconfig::kind_imports("manual")
+        );
+        let (dir, entry) = write_tree(&[
+            ("daemon.afk", main.as_str()),
+            (
+                "daemon_test.afk",
+                "test \"fails\" {\n  fail(\"こう言った\")\n}\n",
+            ),
+        ]);
+        let plugins = tempfile::tempdir().unwrap();
+        let root = PluginsRoot::at(plugins.path());
+
+        let (ran, _) = test_report_from_root(&entry, &root, Tests::Run(&[]));
+        assert!(ran.report.errors.is_empty(), "{:?}", ran.report.errors);
+        let ended: Vec<(&str, bool)> = ran
+            .tests
+            .iter()
+            .map(|test| (test.name.as_str(), test.failure.is_none()))
+            .collect();
+        assert_eq!(ended, [("holds", true), ("fails", false)]);
+        let failure = ran.tests[1].failure.as_ref().expect("the second fails");
+        assert_eq!(
+            (failure.file.as_str(), failure.line, failure.reason.as_str()),
+            ("daemon_test.afk", 2, "こう言った")
+        );
+
+        // `Check` reads them and runs none.
+        let (checked, _) = test_report_from_root(&entry, &root, Tests::Check);
+        assert!(checked.report.errors.is_empty() && checked.tests.is_empty());
+        assert_eq!(checked.report.files.len(), 2);
+
+        // A test file that does not load is an error on the card, and keeps no outcome.
+        std::fs::write(
+            dir.path().join("daemon_test.afk"),
+            "this is not a package\n",
+        )
+        .unwrap();
+        for tests in [Tests::Check, Tests::Run(&[])] {
+            let (broken, _) = test_report_from_root(&entry, &root, tests);
+            assert!(!broken.report.errors.is_empty());
+            assert!(broken
+                .report
+                .errors
+                .iter()
+                .any(|finding| finding.error.to_string().contains("daemon_test.afk")));
+            assert_eq!(broken.tests, Vec::new());
+        }
+
+        // The daemon's own surface reads none of it.
+        let (tests, _) = tests_tree();
+        let (report, _) =
+            validate_from_root(&tests.path().join("daemon.afk"), &root, Reading::Daemon);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 
     #[test]

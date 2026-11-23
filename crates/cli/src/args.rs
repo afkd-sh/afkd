@@ -5,6 +5,7 @@
 //! before that rule so it is position-free; one holding a `/` is a scoped plugin name instead.
 
 use std::ffi::OsString;
+use std::path::Path;
 
 use afkd_client::CloudAction;
 use afkd_wire::verb::ControlVerb;
@@ -57,6 +58,15 @@ pub(crate) enum Route {
         path: Option<String>,
         /// Whether `--log-format=json` was given: one JSON object per diagnostic.
         json: bool,
+    },
+    /// Runs the tests of the configuration at `PATH` (reference §19.4), over a local file only:
+    /// it reads this host's files, so a target is refused.
+    Test {
+        /// The config path, the first value when it ends in `.afk`; `None` is the default
+        /// `daemon.afk`.
+        path: Option<String>,
+        /// Every other value, each a name a selected test's name holds; empty runs every test.
+        names: Vec<String>,
     },
     /// A daemon's status: the local snapshot, or the named daemon's.
     Status {
@@ -165,6 +175,8 @@ enum Command {
     Validate,
     Doctor,
     Lint,
+    /// Its later values gather as `fmt`'s do: a leading `.afk` one is the path, the rest names.
+    Test,
     Status,
     Top,
     Plugins,
@@ -194,6 +206,7 @@ fn command_word(word: &str) -> Option<Command> {
         "validate" => Command::Validate,
         "doctor" => Command::Doctor,
         "lint" => Command::Lint,
+        "test" => Command::Test,
         "status" => Command::Status,
         "top" => Command::Top,
         "plugins" => Command::Plugins,
@@ -292,8 +305,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // The second positional, which only `queue` has: filled only once `queue` is the
     // command word, so every other command's second value stays a surplus refusal.
     let mut second: Option<String> = None;
-    // Every value after `fmt`, which alone takes any number of them.
-    let mut fmt_paths: Vec<String> = Vec::new();
+    // Every value after `fmt` or `test`, which alone take any number of them.
+    let mut gathered: Vec<String> = Vec::new();
     // The target, sigil stripped, and the token as typed for a misuse refusal.
     let mut target: Option<String> = None;
     let mut target_token: Option<String> = None;
@@ -429,9 +442,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         Some(word) => command = Some(word),
                         None => positional = Some(word),
                     }
-                } else if matches!(command, Some(Command::Fmt)) {
-                    // `fmt` takes every later value as a path, so its surplus never arises.
-                    fmt_paths.push(word);
+                } else if matches!(command, Some(Command::Fmt | Command::Test)) {
+                    // `fmt` takes every later value as a path and `test` as a path or a name,
+                    // so their surplus never arises.
+                    gathered.push(word);
                 } else if positional.is_none() {
                     positional = Some(word);
                 } else if second.is_none() && matches!(command, Some(Command::Queue)) {
@@ -510,9 +524,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // `fmt -` writes the formatted text to stdout, so it formats stdin alone: beside a path
     // the text and the changed-path list would share one stream.
     let mut stdin_alone = None;
-    if fmt_paths.len() > 1 {
-        if let Some(at) = fmt_paths.iter().position(|path| path == "-") {
-            let mut others = fmt_paths.clone();
+    if command == Some(Command::Fmt) && gathered.len() > 1 {
+        if let Some(at) = gathered.iter().position(|path| path == "-") {
+            let mut others = gathered.clone();
             others.remove(at);
             unrecognized.extend(others);
             stdin_alone = Some("stdin is formatted alone: afkd fmt -");
@@ -660,6 +674,20 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             path: positional,
             json,
         }),
+        // Every value after `test` landed in `gathered` rather than `positional`: the first is
+        // the path when it names a `.afk` file, and every other is a name.
+        Some(Command::Test) => {
+            let names_a_file = gathered.first().is_some_and(|word| {
+                Path::new(word)
+                    .extension()
+                    .is_some_and(|extension| extension == "afk")
+            });
+            let path = names_a_file.then(|| gathered.remove(0));
+            Ok(Route::Test {
+                path,
+                names: gathered,
+            })
+        }
         Some(Command::Status) => Ok(Route::Status { target }),
         Some(Command::Top) => Ok(Route::Top { target }),
         Some(Command::Plugins) => Ok(Route::Plugins),
@@ -688,7 +716,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }),
         // Every value after `fmt` landed in `fmt_paths` rather than `positional`.
         Some(Command::Fmt) => Ok(Route::Fmt {
-            paths: fmt_paths,
+            paths: gathered,
             check,
         }),
         // Any other action word was refused above, so a positional here is `join` or `leave`.
@@ -736,8 +764,8 @@ fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
 }
 
 /// The `→` line for a target given to a host-local command: the verbs that act on this
-/// machine's plugins root, `lint`, which reads this machine's config files, `self-uninstall`
-/// and `self-update`, which act on this machine's own afkd, and `cloud`.
+/// machine's plugins root, `lint` and `test`, which read this machine's config files,
+/// `self-uninstall` and `self-update`, which act on this machine's own afkd, and `cloud`.
 fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
     match command {
         Some(Command::Install) => {
@@ -754,6 +782,9 @@ fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
         }
         Some(Command::Lint) => {
             Some("lint reads this host's own files: run it on that host instead")
+        }
+        Some(Command::Test) => {
+            Some("test reads this host's own files: run it on that host instead")
         }
         Some(Command::SelfUninstall) => {
             Some("self-uninstall removes this host's own afkd: run it on that host instead")
@@ -826,6 +857,7 @@ mod tests {
             "validate",
             "doctor",
             "lint",
+            "test",
             "status",
             "top",
             "plugins",
@@ -889,6 +921,13 @@ mod tests {
         Route::Lint {
             path: owned(path),
             json,
+        }
+    }
+
+    fn testing(path: Option<&str>, names: &[&str]) -> Route {
+        Route::Test {
+            path: owned(path),
+            names: names.iter().map(ToString::to_string).collect(),
         }
     }
 
@@ -1097,6 +1136,21 @@ mod tests {
                 &["--log-format", "json", "lint", "x.afk"],
                 lint(Some("x.afk"), true),
             ),
+            // `test`: the first value is the PATH only when it ends in `.afk`, every other
+            // value is a NAME, and there is no target and no `--log-format`.
+            (&["test"], testing(None, &[])),
+            (&["test", "x.afk"], testing(Some("x.afk"), &[])),
+            (
+                &["test", "x.afk", "a", "b"],
+                testing(Some("x.afk"), &["a", "b"]),
+            ),
+            (&["test", "rejects"], testing(None, &["rejects"])),
+            (
+                &["test", "rejects", "x.afk"],
+                testing(None, &["rejects", "x.afk"]),
+            ),
+            (&["test", "日本 語"], testing(None, &["日本 語"])),
+            (&["test", "-h"], Route::Help),
             // The target is position-free (ADR-0079) and its sigil is stripped before the app
             // sees it, over the spellings that break an address parser: a bracketed IPv6 with
             // a port, an IDN host, a non-ASCII name, and a tail that looks like a switch.
@@ -1315,6 +1369,7 @@ mod tests {
             "install writes this host's own plugins root: run it on that host instead";
         const STDIN: &str = "stdin is formatted alone: afkd fmt -";
         const LINT: &str = "lint reads this host's own files: run it on that host instead";
+        const TEST: &str = "test reads this host's own files: run it on that host instead";
         const ONE_CHANNEL: &str = "self-update moves to one channel: --nightly or --stable";
         const VERBOSE: &str = "-v belongs to a script: afkd -v FILE [ARGS...]";
         let rows: Vec<(&[&str], Route)> = vec![
@@ -1363,6 +1418,13 @@ mod tests {
             (&["validate", "--managed"], refused(&["--managed"])),
             (&["top", "--managed"], refused(&["--managed"])),
             (&["--managed", "lint"], refused(&["--managed"])),
+            // `test` reads this host's files and prints its own lines: no target, no format.
+            (&["test", "@orion"], hinted(&["@orion"], TEST)),
+            (&["@orion", "test", "x.afk", "a"], hinted(&["@orion"], TEST)),
+            (&["test", "--log-format=json"], refused(&["--log-format"])),
+            (&["--log-format", "json", "test"], refused(&["--log-format"])),
+            (&["test", "--managed"], refused(&["--managed"])),
+            (&["test", "--check"], refused(&["--check"])),
             (&["stop", "--log-format=json", "svc"], refused(&["--log-format"])),
             (&["restart", "--managed", "svc"], refused(&["--managed"])),
             (&["queue", "--log-format=json"], refused(&["--log-format"])),

@@ -13,7 +13,7 @@ use crate::ast::{
     MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param, Pattern,
     PatternKind, PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting,
     SettingValue, ShellLine, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl,
-    Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
+    Test, Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -1297,6 +1297,11 @@ impl<'s> Parser<'s> {
                 }))
             }
             TokenKind::Ident(word)
+                if word == "test" && matches!(self.nth(1), TokenKind::Str(_)) =>
+            {
+                self.test_block().map(Item::Test)
+            }
+            TokenKind::Ident(word)
                 if matches!(word.as_str(), "let" | "var" | "const") && self.foreign_binding() =>
             {
                 Err(self.foreign_constant())
@@ -1319,6 +1324,27 @@ impl<'s> Parser<'s> {
             }
             _ => Err(self.expected("a declaration")),
         }
+    }
+
+    /// `test "name" { … }`: a test of the package (§3.8). The name is a plain string.
+    fn test_block(&mut self) -> PResult<Test> {
+        let start = self.bump().start;
+        let lit = self.str_lit();
+        let name = lit.plain().unwrap_or_else(|| {
+            self.diags.push(
+                Diagnostic::error(lit.span, "a test's name is a plain string")
+                    .hint("a test is named by its text; it cannot interpolate"),
+            );
+            String::new()
+        });
+        let body = self.block()?;
+        Ok(Test {
+            name,
+            name_span: lit.span,
+            body,
+            span: self.since(start),
+            trivia: Trivia::NONE,
+        })
     }
 
     /// `name :: value`, or `name[A, B] :: proc(…) { … }`, a proc that takes type parameters

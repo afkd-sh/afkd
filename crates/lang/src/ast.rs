@@ -75,15 +75,13 @@ pub enum ImportKind {
 
 /// One top-level item.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "nearly every item is a declaration, so boxing it would only add an allocation each"
-)]
 pub enum Item {
     /// `name :: value`.
     Decl(Decl),
     /// The `daemon { … }` block (reference §15.1).
     Daemon(Daemon),
+    /// A test block, `test "name" { … }` (reference §19).
+    Test(Test),
 }
 
 impl Item {
@@ -93,8 +91,24 @@ impl Item {
         match self {
             Self::Decl(decl) => decl.span,
             Self::Daemon(daemon) => daemon.span,
+            Self::Test(test) => test.span,
         }
     }
+}
+
+/// `test "name" { … }`: a test of its package, which `afkd test` runs (reference §19).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Test {
+    /// The test's name, a plain string.
+    pub name: String,
+    /// The name's string literal, quotes included.
+    pub name_span: Span,
+    /// The body, run as a proc's with no parameters.
+    pub body: Block,
+    /// From `test` to the closing `}`.
+    pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `daemon { … }`.

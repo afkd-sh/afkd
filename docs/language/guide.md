@@ -3245,7 +3245,9 @@ Top-level names can come in any order, but a reader finds them faster in this on
 
 Within a package, give each concern a file of its own, as chapter 12 does with `agents.afk` and `develop.afk`, and as chapter 11 does with `checks.afk` and `services.afk`. Each file follows the same order.
 
-Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages).
+A package's tests sit beside the code they test: a `test` block, `test "rejects a full stop" { … }`, in a file of the package, or in a `_test.afk` file next to it, such as `checks_test.afk` beside `checks.afk`, which sees every name of the package and holds tests, procs and constants only. `afkd test` runs them and prints a line a test; every other command skips them, so a test file that does not load never breaks the config.
+
+Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages), [tests](reference.md#19-tests).
 
 ### 13.5 A struct, a map or a schema
 

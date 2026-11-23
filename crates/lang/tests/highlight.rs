@@ -196,6 +196,19 @@ fn every_construct_paints_in_the_grammar_s_role() {
 }
 
 #[test]
+fn test_paints_as_a_keyword_only_where_a_string_names_the_test() {
+    // The grammar's `keyword-control` reads `test` by what follows it (§3.8): a member after a
+    // dot, a map's key and a call's name keep the ink.
+    let src =
+        "test \"rejects a full stop\" {\n  r := { test: 1 }\n  x := r.test\n  y := f(test=1)\n}\n";
+    assert_eq!(role_of(src, "test", 0), Role::Structure);
+    for nth in 1..4 {
+        assert_eq!(role_of(src, "test", nth), Role::Plain, "test #{nth}");
+    }
+    assert_tiles(src);
+}
+
+#[test]
 fn an_instance_header_names_its_schema_as_a_kind() {
     // `name :: Schema {` and `name :: pkg.Schema {` paint the schema's whole name as a
     // name, as `service(kind)` does its kind; a constant or a dotted value does not, and its

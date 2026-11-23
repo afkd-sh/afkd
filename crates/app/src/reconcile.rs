@@ -423,7 +423,7 @@ mod tests {
              deep :: proc() -> bool {{\n  return true\n}}\n\n\
              /// Tests one target — 日本.\n/// @param name The target.\n\
              /// @return Whether it passed.\n\
-             test :: proc(name: str) -> bool {{\n  return name == \"all\"\n}}\n\n\
+             verify :: proc(name: str) -> bool {{\n  return name == \"all\"\n}}\n\n\
              /// Says a word.\n/// @param word The word.\n\
              say :: proc(card: str, word: str) {{\n  io.println(card + word)\n}}\n\n\
              unused :: proc() {{\n  io.println(\"never\")\n}}\n\n\
@@ -431,14 +431,14 @@ mod tests {
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
              _ = coder(\"one line\")\n    \
-             local := claude.agent(tools=[ test ])\n    \
+             local := claude.agent(tools=[ verify ])\n    \
              _ = local(\"another\", tools=[ fn.partial(say, card=\"c-1\") ])\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
         let service = &config.services[0];
         let def = effective_def(&config, service);
         let procs: Vec<&str> = def.workflows.iter().map(|w| w.name.as_str()).collect();
-        assert_eq!(procs, ["deep", "lint", "say", "test"]);
+        assert_eq!(procs, ["deep", "lint", "say", "verify"]);
     }
 
     /// §9.3: a proc called only for a setting a call to an agent sets for itself is

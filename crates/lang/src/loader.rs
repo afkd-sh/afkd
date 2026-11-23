@@ -12,10 +12,11 @@ use crate::consts::Zone;
 use crate::error::ConfigError;
 use crate::lower::{lower, LowerError};
 use crate::model::Config;
-use crate::report::{Finding, ImportEdge, LintFinding, LoadOutcome};
+use crate::report::{Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome};
 use crate::{
     CheckOptions, Diagnostic, Evaluation, FileDiagnostic, FileId, InstalledPlugin, LoadOptions,
-    LoadedFile, Program, ResolveOptions, Schemas, Severity, SourceFile, Span, Tree,
+    LoadedFile, Program, ResolveOptions, Resolved, Schemas, Severity, SourceFile, Span, Tests,
+    Tree,
 };
 
 /// The extension every config file ends in (reference §1.1).
@@ -38,6 +39,9 @@ pub struct V2Options<'a> {
     /// The entry file is run by hand (`afkd FILE`): a `main` proc makes it a script even
     /// beside services (§3.7). Every daemon-side load leaves it false.
     pub by_hand: bool,
+    /// What the load does with `_test.afk` files and test blocks (§3.8): every load but
+    /// `afkd lint`'s and `afkd test`'s skips them.
+    pub tests: Tests<'a>,
 }
 
 impl std::fmt::Debug for V2Options<'_> {
@@ -45,6 +49,7 @@ impl std::fmt::Debug for V2Options<'_> {
         f.debug_struct("V2Options")
             .field("installed", &self.installed)
             .field("by_hand", &self.by_hand)
+            .field("tests", &self.tests)
             .finish_non_exhaustive()
     }
 }
@@ -63,7 +68,7 @@ impl std::fmt::Debug for V2Options<'_> {
 /// It reads the disk; [`load_v2_from`] reads another [`Tree`].
 ///
 /// ```
-/// use afkd_lang::{load_v2, AgentDecl, PluginSchema, Schemas, V2Options};
+/// use afkd_lang::{load_v2, AgentDecl, PluginSchema, Schemas, Tests, V2Options};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// struct NoPlugins;
@@ -98,6 +103,7 @@ impl std::fmt::Debug for V2Options<'_> {
 ///     hostname: &hostname,
 ///     zone: None,
 ///     by_hand: false,
+///     tests: Tests::Skip,
 /// };
 /// let outcome = load_v2(&entry, &opts);
 /// assert!(outcome.errors.is_empty());
@@ -141,6 +147,7 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         installed: opts.installed,
         by_hand: opts.by_hand,
         agents: opts.schemas.agents(),
+        tests: opts.tests,
     };
     let program = crate::load_from(files, entry, &load);
     let resolve = ResolveOptions {
@@ -150,6 +157,7 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         hostname: opts.hostname,
         zone: opts.zone,
         evaluation: Evaluation::Load,
+        tests: opts.tests,
     };
     let resolved = crate::resolve(&program, &resolve);
     let check = CheckOptions {
@@ -197,6 +205,9 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         Err(errors) => {
             outcome.errors = errors.iter().map(|d| paths.error(d)).collect();
         }
+    }
+    if outcome.errors.is_empty() {
+        outcome.tests = paths.tests(&resolved);
     }
     outcome
 }
@@ -281,6 +292,39 @@ impl Paths<'_> {
             .values()
             .flat_map(|package| &package.files)
             .find(|file| file.path == path)
+    }
+
+    /// How each test the load ran ended (§3.8), in the order they ran. A failure's file is
+    /// named relative to the test's package directory when it is in it, as a test's own
+    /// `commits_test.afk:12` is, and otherwise as the load's findings print it.
+    fn tests(&self, resolved: &Resolved<'_>) -> Vec<TestOutcome> {
+        let relative = |package: &str, id: FileId| {
+            let own = self.program.packages.get(package)?;
+            let loaded = self.program.loaded_files().find(|file| file.id == id)?;
+            let inside = loaded.path.strip_prefix(&own.dir).ok()?;
+            let parts: Vec<_> = inside
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect();
+            Some(parts.join("/"))
+        };
+        resolved
+            .tests
+            .iter()
+            .map(|ran| TestOutcome {
+                package: ran.package.clone(),
+                name: ran.name.clone(),
+                failure: ran.failure.as_ref().map(|stop| {
+                    let source = self.program.source(stop.file);
+                    TestFailure {
+                        reason: stop.reason.clone(),
+                        file: relative(&ran.package, stop.file)
+                            .unwrap_or_else(|| source.path().to_owned()),
+                        line: source.position(stop.span.start).line,
+                    }
+                }),
+            })
+            .collect()
     }
 
     /// The loaded packages' files, in [`Program::loaded_files`]'s order.

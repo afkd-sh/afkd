@@ -13,7 +13,7 @@ use std::path::Path;
 use afkd_lang::package::MAX_FILE_BYTES;
 use afkd_lang::{
     load, load_from, resolve, Diagnostic, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage,
-    PackageOrigin, PluginShape, Program, Tree,
+    PackageOrigin, PluginShape, Program, Tests, Tree,
 };
 use tempfile::TempDir;
 
@@ -51,6 +51,7 @@ fn load_tree(dir: &TempDir, installed: &[InstalledPlugin]) -> Program {
         installed,
         by_hand: false,
         agents: support::agents(),
+        tests: Tests::Skip,
     };
     load(&dir.path().join("daemon.afk"), &opts)
 }
@@ -102,6 +103,7 @@ fn the_selfdev_fixture_loads_clean() {
         installed: &installed,
         by_hand: false,
         agents: support::agents(),
+        tests: Tests::Skip,
     };
     let program = load(&entry, &opts);
     assert_eq!(program.render_diagnostics(), "");
@@ -133,6 +135,7 @@ fn the_selfdev_fixture_loads_clean() {
             installed: &[],
             by_hand: false,
             agents: support::agents(),
+            tests: Tests::Skip,
         },
     );
     assert_eq!(
@@ -687,6 +690,7 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
             installed: &memory_installed,
             by_hand: false,
             agents: support::agents(),
+            tests: Tests::Skip,
         },
     );
 
@@ -770,6 +774,7 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
             installed: &[],
             by_hand: false,
             agents: support::agents(),
+            tests: Tests::Skip,
         },
     );
     assert!(program.has_errors(), "{}", program.render_diagnostics());
@@ -782,6 +787,7 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
             installed: &[],
             by_hand: false,
             agents: support::agents(),
+            tests: Tests::Skip,
         },
     );
     assert!(program
@@ -820,6 +826,7 @@ fn a_package_lists_its_files_descriptions_in_file_name_order() {
             installed: &[],
             by_hand: false,
             agents: support::agents(),
+            tests: Tests::Skip,
         },
     );
     assert!(!program.has_errors(), "{}", program.render_diagnostics());
@@ -872,6 +879,7 @@ fn a_memory_tree_reads_a_conf_pack_installed_on_disk() {
             installed: &installed,
             by_hand: false,
             agents: support::agents(),
+            tests: Tests::Skip,
         },
     );
     assert!(!program.has_errors(), "{}", program.render_diagnostics());
@@ -925,6 +933,7 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
             installed: &[],
             by_hand: false,
             agents: support::agents(),
+            tests: Tests::Skip,
         },
         );
         assert_eq!(memory.render_diagnostics(), expected, "{bytes} bytes in memory");
@@ -982,6 +991,7 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
             installed: &[],
             by_hand,
             agents: support::agents(),
+            tests: Tests::Skip,
         };
         assert_eq!(load(&at("both.afk"), &opts).script, by_hand);
     }
@@ -999,6 +1009,7 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
         installed: &[],
         by_hand: false,
         agents: support::agents(),
+        tests: Tests::Skip,
     };
     let program = load(&tree.path().join("s.afk"), &opts);
     assert!(program.script);
@@ -1028,6 +1039,7 @@ fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
         installed: &[],
         by_hand: false,
         agents: support::agents(),
+        tests: Tests::Skip,
     };
     let packaged = tree(&[
         ("daemon.afk", service),
@@ -1062,4 +1074,161 @@ fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
     let program = load(&script.path().join("s.afk"), &opts);
     assert!(program.script);
     assert_eq!(rendered(&program, &program.diagnostics), "");
+}
+
+/// Loads `dir`'s `daemon.afk`, with no plugin installed, as `tests` says (§3.8).
+fn load_tests(dir: &TempDir, tests: Tests<'_>) -> Program {
+    let opts = LoadOptions {
+        installed: &[],
+        by_hand: false,
+        agents: support::agents(),
+        tests,
+    };
+    load(&dir.path().join("daemon.afk"), &opts)
+}
+
+/// What package `shared` holds, and a test of it.
+const COMMITS: &str = "check_commit :: proc(message: str) -> bool {\n  return message != \"\"\n}\n";
+const COMMITS_TEST: &str = "test \"accepts 日本\" {\n  _ = check_commit(\"fix: 日本\")\n}\n";
+
+#[test]
+fn a_test_file_is_read_only_by_a_load_that_checks_or_runs_tests() {
+    // `_test.afk` files are no package files (§3.8): `Skip` reads none, a broken one included,
+    // and every other value reads each after every package file, flagged as a test file.
+    let dir = tree(&[
+        ("daemon.afk", "import \"shared\"\n"),
+        ("shared/commits.afk", COMMITS),
+        ("shared/commits_test.afk", COMMITS_TEST),
+        ("main_test.afk", BROKEN),
+    ]);
+    let skipped = load_tests(&dir, Tests::Skip);
+    assert_eq!(skipped.render_diagnostics(), "");
+    assert_eq!(packages(&skipped), ["main", "shared"]);
+    assert_eq!(files(&skipped, &skipped.packages["main"]), ["daemon.afk"]);
+    assert_eq!(
+        files(&skipped, &skipped.packages["shared"]),
+        ["shared/commits.afk"]
+    );
+    assert!(skipped.loaded_files().all(|file| !file.test));
+
+    for tests in [Tests::Check, Tests::Run(&[])] {
+        let checked = load_tests(&dir, tests);
+        let rendered = checked.render_diagnostics();
+        assert!(rendered.starts_with("main_test.afk:"), "{rendered}");
+        assert_eq!(
+            files(&checked, &checked.packages["main"]),
+            ["daemon.afk", "main_test.afk"]
+        );
+        assert_eq!(
+            files(&checked, &checked.packages["shared"]),
+            ["shared/commits.afk", "shared/commits_test.afk"]
+        );
+        let (test, package): (Vec<_>, Vec<_>) = checked.loaded_files().partition(|f| f.test);
+        let flagged: Vec<&str> = test
+            .iter()
+            .map(|file| checked.source(file.id).path())
+            .collect();
+        assert_eq!(flagged, ["main_test.afk", "shared/commits_test.afk"]);
+        let last_package = package.iter().map(|file| file.id).max();
+        let first_test = test.iter().map(|file| file.id).min();
+        assert!(
+            last_package < first_test,
+            "a test file is read after every package file"
+        );
+    }
+}
+
+#[test]
+fn the_imports_of_a_test_file_load_their_packages_and_those_packages_test_files() {
+    // Only a test imports `extra`, so a load that reads no test never loads it; one that does
+    // loads it as any import does, with its own test file.
+    let dir = tree(&[
+        ("daemon.afk", "\n"),
+        (
+            "daemon_test.afk",
+            "import \"extra\"\n\ntest \"reads extra\" {\n  _ = extra.TWO\n}\n",
+        ),
+        ("extra/extra.afk", "TWO :: 2\n"),
+        ("extra/extra_test.afk", "test \"two\" {\n  _ = TWO\n}\n"),
+    ]);
+    assert_eq!(packages(&load_tests(&dir, Tests::Skip)), ["main"]);
+    let checked = load_tests(&dir, Tests::Check);
+    assert_eq!(checked.render_diagnostics(), "");
+    assert_eq!(packages(&checked), ["extra", "main"]);
+    assert_eq!(
+        files(&checked, &checked.packages["extra"]),
+        ["extra/extra.afk", "extra/extra_test.afk"]
+    );
+}
+
+#[test]
+fn a_directory_holding_only_a_test_file_is_not_a_package() {
+    let dir = tree(&[
+        ("daemon.afk", "import \"only\"\n"),
+        ("only/x_test.afk", COMMITS_TEST),
+    ]);
+    for tests in [Tests::Skip, Tests::Check] {
+        let rendered = load_tests(&dir, tests).render_diagnostics();
+        assert!(
+            rendered.contains("\"only/\" holds no .afk file, so it is not a package"),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
+fn a_test_file_declares_only_tests_procs_and_constants() {
+    // Each refused declaration is reported at its name, `main` included, and the file's procs
+    // and constants are its own.
+    let src = "import \"afkd\"; import \"svc:manual\"; import \"ai:claude\"\n\n\
+        LIMIT :: 72\n\n\
+        helper :: proc() -> int {\n  return LIMIT\n}\n\n\
+        main :: proc() {\n}\n\n\
+        job :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\n\
+        coder :: agent(claude) {\n}\n\n\
+        Row :: struct { name: str }\n\n\
+        Mode :: enum { fast, slow }\n\n\
+        Shape :: schema { width: int }\n\n\
+        Words :: list[str]\n\n\
+        wide :: Shape {\n  width 3\n}\n\n\
+        daemon {\n}\n";
+    let dir = tree(&[("daemon.afk", "\n"), ("daemon_test.afk", src)]);
+    let program = load_tests(&dir, Tests::Check);
+    let rendered = program.render_diagnostics();
+    let heading = "error: a test file declares only tests, procs and constants\n";
+    let refused = [
+        ("main", "a test file's procs help its tests; rename main"),
+        ("job", "move job into a file of the package"),
+        ("coder", "move coder into a file of the package"),
+        ("Row", "move Row into a file of the package"),
+        ("Mode", "move Mode into a file of the package"),
+        ("Shape", "move Shape into a file of the package"),
+        ("Words", "move Words into a file of the package"),
+        ("wide", "move wide into a file of the package"),
+    ];
+    for (name, hint) in refused {
+        let line = src
+            .lines()
+            .position(|line| line.starts_with(&format!("{name} ::")))
+            .expect("the file declares it")
+            + 1;
+        let at = format!("daemon_test.afk:{line}:1: {heading}");
+        assert!(rendered.contains(&at), "{name}:\n{rendered}");
+        assert!(
+            rendered.contains(&format!("hint: {hint}\n")),
+            "{name}:\n{rendered}"
+        );
+    }
+    let line = src
+        .lines()
+        .position(|line| line.starts_with("daemon "))
+        .expect("the file holds a daemon block")
+        + 1;
+    let at = format!("daemon_test.afk:{line}:1: {heading}");
+    assert!(rendered.contains(&at), "daemon:\n{rendered}");
+    assert_eq!(
+        rendered.matches(": error: ").count(),
+        refused.len() + 1,
+        "{rendered}"
+    );
 }

@@ -150,6 +150,7 @@ pub fn check(file: &File, src: &str) -> Vec<Diagnostic> {
         match item {
             Item::Decl(decl) => decl_names(&mut names, decl),
             Item::Daemon(daemon) => body_names(&mut names, &daemon.body),
+            Item::Test(test) => block_names(&mut names, &test.body),
         }
     }
     names.diags

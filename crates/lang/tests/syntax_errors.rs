@@ -15,9 +15,26 @@ fn decl_names(src: &str) -> Vec<String> {
         .iter()
         .filter_map(|item| match item {
             Item::Decl(decl) => Some(decl.name.name.clone()),
-            Item::Daemon(_) => None,
+            Item::Daemon(_) | Item::Test(_) => None,
         })
         .collect()
+}
+
+#[test]
+fn an_interpolated_test_name_is_one_error_and_the_test_is_still_read() {
+    let src = "test \"rejects #{1}\" {\n  _ = 1\n}\nOK :: 3\n";
+    let rendered = support::parse_diagnostics(src);
+    assert!(
+        rendered.contains("error: a test's name is a plain string"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("hint: a test is named by its text; it cannot interpolate"),
+        "{rendered}"
+    );
+    assert_eq!(rendered.matches("error:").count(), 1, "{rendered}");
+    assert_eq!(decl_names(src), ["OK"]);
+    assert_eq!(support::tree(src), "test \"\"\n  _ = 1\nOK :: 3\n");
 }
 
 #[test]

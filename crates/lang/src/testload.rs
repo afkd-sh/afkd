@@ -44,6 +44,7 @@ pub(crate) fn v2(files: &[(&str, &str)]) -> Config {
             hostname: &|| "build-01".to_owned(),
             zone: None,
             by_hand: false,
+            tests: crate::Tests::Skip,
         },
     );
     let faults: Vec<String> = outcome

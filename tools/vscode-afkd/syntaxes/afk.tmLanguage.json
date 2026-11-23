@@ -311,6 +311,11 @@
         {
           "match": "(?<!\\.)\\b(match)\\b(?=[ \\t]+[^ \\t\\r\\n\"`=:,.;+\\-/])",
           "name": "keyword.control.afk"
+        },
+        {
+          "comment": "test opens a test block only before the string that names it: a map's test:, a call's test= and x.test keep the ink.",
+          "match": "(?<!\\.)\\b(test)\\b(?=[ \\t]*\")",
+          "name": "keyword.control.afk"
         }
       ]
     },

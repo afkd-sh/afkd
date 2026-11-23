@@ -752,6 +752,7 @@ fn lits_in_item(item: &Item, out: &mut Vec<StrLit>) {
     match item {
         Item::Decl(decl) => lits_in_decl(decl, out),
         Item::Daemon(daemon) => lits_in_body(&daemon.body, out),
+        Item::Test(test) => lits_in_block(&test.body, out),
     }
 }
 fn lits_in_decl(decl: &Decl, out: &mut Vec<StrLit>) {
@@ -853,7 +854,7 @@ fn declaration(src: &str, name: &str) -> Decl {
                 DeclValue::Proc(proc) => in_block(&proc.body),
                 _ => None,
             },
-            Item::Daemon(_) => None,
+            Item::Daemon(_) | Item::Test(_) => None,
         })
         .unwrap_or_else(|| panic!("no declaration {name} in {src:?}"))
 }

@@ -3,7 +3,9 @@
 //! lines. All styling lives here; `afkd-app` stays free of terminal concerns.
 
 use afkd_app::afkd_lang::diag::{rendered_parts, Role};
-use afkd_app::afkd_lang::{ConfigError, Finding, LabelKind, Severity, MAX_QUEUE_CAPACITY};
+use afkd_app::afkd_lang::{
+    ConfigError, Finding, LabelKind, Severity, TestOutcome, MAX_QUEUE_CAPACITY,
+};
 use afkd_app::{
     BootstrapError, Done, FmtFault, InstalledFile, LintFinding, ProbeFinding, ProbeOutcome,
     ReadinessReport, Removal, RunningCopy, ServiceDescription, Survey,
@@ -134,6 +136,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         (
             "lint [PATH]",
             "Check a config loads, then hold its files to the style rules (local only).",
+        ),
+        (
+            "test [PATH] [NAME…]",
+            "Run the tests of a config's packages, or those whose name holds a NAME (local only).",
         ),
         (
             "status",
@@ -783,6 +789,43 @@ pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
         }
         _ => vec![format!("afkd fmt: {path}: {fault}\n")],
     }
+}
+
+/// Prints what `afkd test` ran to stdout, a line a test and then the totals, and returns how
+/// many tests failed.
+pub(crate) fn test_report(tests: &[TestOutcome]) -> usize {
+    for line in test_lines(tests) {
+        stdout::line(line);
+    }
+    tests.iter().filter(|test| test.failure.is_some()).count()
+}
+
+/// The lines [`test_report`] prints: `ok   <package>  <name>` for a test that passed and
+/// `FAIL <package>  <name>: <reason> (<file>:<line>)` for one that failed, with the package
+/// column as wide as the widest package shown, each as its test's package directory names it;
+/// a reason of several lines is printed as it is. Then `<n> passed, <m> failed`.
+pub(crate) fn test_lines(tests: &[TestOutcome]) -> Vec<String> {
+    let width = tests
+        .iter()
+        .map(|test| test.package.width())
+        .max()
+        .unwrap_or(0);
+    let mut lines: Vec<String> = tests
+        .iter()
+        .map(|test| {
+            let package = pad_to(&test.package, width);
+            match &test.failure {
+                None => format!("ok   {package}  {}", test.name),
+                Some(failure) => format!(
+                    "FAIL {package}  {}: {} ({}:{})",
+                    test.name, failure.reason, failure.file, failure.line
+                ),
+            }
+        })
+        .collect();
+    let failed = tests.iter().filter(|test| test.failure.is_some()).count();
+    lines.push(format!("{} passed, {failed} failed", tests.len() - failed));
+    lines
 }
 
 /// Prints the `afkd status` report, composed in `afkd-app`, to stdout.
@@ -1506,6 +1549,40 @@ mod tests {
             row(&mut buf, label, "desc", 8).expect("write");
             assert_eq!(String::from_utf8(buf.into_inner()).expect("utf-8"), want);
         }
+    }
+
+    #[test]
+    fn the_test_lines_pad_the_package_column_and_print_a_reason_as_written() {
+        use afkd_app::afkd_lang::TestFailure;
+        let ran = |package: &str, name: &str, failure: Option<(&str, &str, usize)>| TestOutcome {
+            package: package.to_owned(),
+            name: name.to_owned(),
+            failure: failure.map(|(reason, file, line)| TestFailure {
+                reason: reason.to_owned(),
+                file: file.to_owned(),
+                line,
+            }),
+        };
+        let tests = [
+            ran("main", "accepts 日本語 ✓", None),
+            ran("共有", "x", None),
+            ran(
+                "shared",
+                "rejects a full stop",
+                Some(("no colon:\n  got \"fix. 日本\"", "commits_test.afk", 12)),
+            ),
+        ];
+        assert_eq!(
+            test_lines(&tests),
+            [
+                "ok   main    accepts 日本語 ✓",
+                "ok   共有    x",
+                "FAIL shared  rejects a full stop: no colon:\n  got \"fix. 日本\" (commits_test.afk:12)",
+                "2 passed, 1 failed",
+            ]
+        );
+        // Nothing selected is no failure, and says so.
+        assert_eq!(test_lines(&[]), ["0 passed, 0 failed"]);
     }
 
     #[test]

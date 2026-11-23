@@ -81,6 +81,12 @@ afkd lint [PATH]                          validate first, then run every style r
                                           characters); exit 1 on a finding or a config that
                                           does not load; reads local files only, so an @host
                                           target is refused
+afkd test [PATH] [NAME…]                  run the tests of a config's packages, its test "name"
+                                          blocks and _test.afk files, or only those whose name
+                                          holds a NAME (a first word ending in .afk is the PATH):
+                                          a line a test, then the totals; exit 1 on a failure or
+                                          a config that does not load; reads local files only, so
+                                          an @host target is refused
 afkd [@host[:port]] status                report whether a daemon is up and what each service is
                                           doing — this state dir's daemon, or the one the
                                           @target names

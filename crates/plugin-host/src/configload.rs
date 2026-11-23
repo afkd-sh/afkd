@@ -8,12 +8,42 @@ use std::path::Path;
 
 use afkd_engine::host::Host as _;
 use afkd_engine::wallclock::ClockZone;
-use afkd_lang::{AgentDecl, Config, ConfigError, Finding, LoadOutcome, Tree};
+use afkd_lang::{AgentDecl, Config, ConfigError, Finding, LoadOutcome, Tests, Tree};
 use afkd_system::host::SystemHost;
 use afkd_system::wallclock::SystemWallClock;
 use afkd_wire::paths::ENTRY_FILENAME;
 
 use crate::plugins::Plugins;
+
+/// How a load reads the config: what the entry file is run as, and whether it reads the tests
+/// (reference §18, §19). Every load but `afkd lint`'s and `afkd test`'s skips tests (§12.3).
+#[derive(Debug, Clone, Copy)]
+pub enum Reading<'a> {
+    /// The daemon's: a daemon config, whose tests are skipped.
+    Daemon,
+    /// The entry file run by hand, `afkd FILE`: a `main` proc makes it a script even beside
+    /// services. Its tests are skipped.
+    ByHand,
+    /// A daemon config whose test files and test blocks are read as `Tests` says.
+    Tests(Tests<'a>),
+}
+
+impl<'a> Reading<'a> {
+    /// Whether the entry file is run by hand.
+    #[must_use]
+    pub fn by_hand(self) -> bool {
+        matches!(self, Self::ByHand)
+    }
+
+    /// What the load does with the tests.
+    #[must_use]
+    pub fn tests(self) -> Tests<'a> {
+        match self {
+            Self::Daemon | Self::ByHand => Tests::Skip,
+            Self::Tests(tests) => tests,
+        }
+    }
+}
 
 /// The strict load of the config at `path`, which knows the agent kinds `agents`: the config,
 /// or the first fault. Its lint findings are dropped: only `afkd lint` prints them.
@@ -26,7 +56,7 @@ pub fn strict(
     plugins: &Plugins,
     agents: &'static [AgentDecl],
 ) -> Result<Config, ConfigError> {
-    strict_as(path, plugins, agents, false)
+    strict_as(path, plugins, agents, Reading::Daemon)
 }
 
 /// [`strict`] for a file run by hand, `afkd FILE` (reference §18).
@@ -39,7 +69,7 @@ pub fn strict_script(
     plugins: &Plugins,
     agents: &'static [AgentDecl],
 ) -> Result<Config, ConfigError> {
-    strict_as(path, plugins, agents, true)
+    strict_as(path, plugins, agents, Reading::ByHand)
 }
 
 /// [`strict`] reading the environment from `env` in place of the process's: what each
@@ -55,7 +85,14 @@ pub fn strict_with_env(
     agents: &'static [AgentDecl],
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Config, ConfigError> {
-    first_fault(collect(Tree::Disk, path, plugins, agents, false, env))
+    first_fault(collect(
+        Tree::Disk,
+        path,
+        plugins,
+        agents,
+        Reading::Daemon,
+        env,
+    ))
 }
 
 /// The strict load of a config held in memory, `files` keyed by their `/`-separated path from
@@ -76,7 +113,7 @@ pub fn strict_memory(
         Path::new(ENTRY_FILENAME),
         plugins,
         agents,
-        false,
+        Reading::Daemon,
         &process_env,
     ))
 }
@@ -111,7 +148,7 @@ pub fn imported_versions(
         Path::new(ENTRY_FILENAME),
         plugins,
         agents,
-        false,
+        Reading::Daemon,
         &process_env,
     );
     outcome
@@ -126,19 +163,19 @@ pub fn imported_versions(
         .collect()
 }
 
-/// [`strict`], the entry file run by hand when `by_hand`.
+/// [`strict`], the entry file read as `reading` says.
 fn strict_as(
     path: &Path,
     plugins: &Plugins,
     agents: &'static [AgentDecl],
-    by_hand: bool,
+    reading: Reading<'_>,
 ) -> Result<Config, ConfigError> {
     first_fault(collect(
         Tree::Disk,
         path,
         plugins,
         agents,
-        by_hand,
+        reading,
         &process_env,
     ))
 }
@@ -171,7 +208,34 @@ fn process_env(name: &str) -> Option<String> {
 /// fault rather than the first.
 #[must_use]
 pub fn collecting(path: &Path, plugins: &Plugins, agents: &'static [AgentDecl]) -> LoadOutcome {
-    collect(Tree::Disk, path, plugins, agents, false, &process_env)
+    collect(
+        Tree::Disk,
+        path,
+        plugins,
+        agents,
+        Reading::Daemon,
+        &process_env,
+    )
+}
+
+/// [`collecting`] with the test files and test blocks read as `tests` says (reference §19):
+/// `afkd lint` checks them with [`Tests::Check`], and `afkd test` runs them with
+/// [`Tests::Run`], whose outcomes are [`LoadOutcome::tests`]. Every other load skips them.
+#[must_use]
+pub fn collecting_tests(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+    tests: Tests<'_>,
+) -> LoadOutcome {
+    collect(
+        Tree::Disk,
+        path,
+        plugins,
+        agents,
+        Reading::Tests(tests),
+        &process_env,
+    )
 }
 
 /// [`collecting`] over a config held in memory, `files` as [`strict_memory`] takes them: every
@@ -187,7 +251,7 @@ pub fn collecting_memory(
         Path::new(ENTRY_FILENAME),
         plugins,
         agents,
-        false,
+        Reading::Daemon,
         &process_env,
     )
 }
@@ -200,17 +264,24 @@ pub fn collecting_script(
     plugins: &Plugins,
     agents: &'static [AgentDecl],
 ) -> LoadOutcome {
-    collect(Tree::Disk, path, plugins, agents, true, &process_env)
+    collect(
+        Tree::Disk,
+        path,
+        plugins,
+        agents,
+        Reading::ByHand,
+        &process_env,
+    )
 }
 
-/// [`collecting`] over `files`, the entry file run by hand when `by_hand`, each `env.get(…)` it
-/// evaluates at load answered by `env`.
+/// [`collecting`] over `files`, read as `reading` says, each `env.get(…)` it evaluates at load
+/// answered by `env`.
 fn collect(
     files: Tree<'_>,
     path: &Path,
     plugins: &Plugins,
     agents: &'static [AgentDecl],
-    by_hand: bool,
+    reading: Reading<'_>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> LoadOutcome {
     let installed = plugins.lang_installed();
@@ -231,7 +302,8 @@ fn collect(
             // The daemon's zone, which a run's calendar reads too, so a `time` call at load
             // gives what the same call in a run gives (§14.8).
             zone: Some(&ClockZone(&SystemWallClock)),
-            by_hand,
+            by_hand: reading.by_hand(),
+            tests: reading.tests(),
         },
     )
 }
@@ -741,5 +813,78 @@ reviews :: service(kanban.pr) {
             .filter(|l| l.contains(": error: "))
             .collect();
         assert_eq!(headlines, Vec::<&str>::new(), "{rendered}");
+    }
+
+    /// `V2_MAIN` with a test block that calls `sh`, and a `_test.afk` that does not parse.
+    fn tested_tree(test_block: &str, test_file: &str) -> (tempfile::TempDir, PathBuf) {
+        let main = format!("{V2_MAIN}\n{test_block}");
+        write_tree(&[
+            ("daemon.afk", main.as_str()),
+            ("daemon_test.afk", test_file),
+        ])
+    }
+
+    /// The daemon's loads, `strict` and `collecting`, skip tests (reference §12.3): a test that
+    /// reaches `sh` and a `_test.afk` that is broken are no part of the configuration.
+    /// `collecting_tests` reads them, as `afkd lint` and `afkd test` do.
+    #[test]
+    fn only_a_load_that_reads_tests_sees_them() {
+        let plugins = Plugins::default();
+        let (_dir, entry) = tested_tree(
+            "test \"shells out\" {\n  _ = sh(\"git log\")\n}\n",
+            "this is not a package\nx :: (\n",
+        );
+        let config = strict(&entry, &plugins, agents()).expect("a daemon load skips tests");
+        let outcome = collecting(&entry, &plugins, agents());
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(outcome.config.as_ref(), Some(&config));
+        assert_eq!(outcome.files.len(), 1, "{:?}", outcome.files);
+
+        let checked = collecting_tests(&entry, &plugins, agents(), Tests::Check);
+        let headlines: Vec<String> = checked.errors.iter().map(headline).collect();
+        // The reach error, and the broken file's three.
+        assert_eq!(headlines.len(), 4, "{headlines:#?}");
+        assert!(headlines[0].starts_with("daemon.afk:"), "{headlines:#?}");
+        assert!(
+            headlines[0].contains("test \"shells out\" cannot run at load: it reaches sh at"),
+            "{headlines:#?}"
+        );
+        assert!(
+            headlines[1].starts_with("daemon_test.afk:1:"),
+            "{headlines:#?}"
+        );
+        assert!(checked.config.is_none() && checked.tests.is_empty());
+    }
+
+    #[test]
+    fn a_run_returns_the_outcome_of_each_test() {
+        let plugins = Plugins::default();
+        let (_dir, entry) = tested_tree(
+            "test \"holds\" {\n  _ = len(\"日本\")\n}\n",
+            "test \"fails\" {\n  fail(\"こう言った\")\n}\n",
+        );
+        let checked = collecting_tests(&entry, &plugins, agents(), Tests::Check);
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        assert!(checked.tests.is_empty(), "`Check` runs nothing");
+
+        let ran = collecting_tests(&entry, &plugins, agents(), Tests::Run(&[]));
+        let ended: Vec<_> = ran
+            .tests
+            .iter()
+            .map(|test| {
+                let failure = test
+                    .failure
+                    .as_ref()
+                    .map(|f| (f.file.as_str(), f.line, f.reason.as_str()));
+                (test.package.as_str(), test.name.as_str(), failure)
+            })
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                ("main", "holds", None),
+                ("main", "fails", Some(("daemon_test.afk", 2, "こう言った"))),
+            ]
+        );
     }
 }

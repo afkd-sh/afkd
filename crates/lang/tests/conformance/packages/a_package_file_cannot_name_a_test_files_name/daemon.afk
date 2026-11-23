@@ -1,0 +1,8 @@
+// case: fail
+// spec: 19, 19.2
+// What a test file declares only the tests of its package see: a package file that names one
+// gets an unknown name, and so does another package through its import. Here the load reads no
+// test file at all, so `MESSAGE` of `shared/commits_test.afk` is not there to name.
+import "shared"
+
+GREETING :: shared.MESSAGE // error: package shared has no name "MESSAGE"

@@ -1,0 +1,5 @@
+MESSAGE :: "feat: 日本語を扱う"
+
+test "reads the message" {
+  _ = MESSAGE
+}

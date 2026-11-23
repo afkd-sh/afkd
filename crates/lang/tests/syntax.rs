@@ -19,6 +19,31 @@ fn assert_tree(src: &str, tree: &str) {
     assert_eq!(support::tree(src), tree, "for {src:?}");
 }
 
+#[test]
+fn a_test_block_is_an_item_with_its_name_and_its_span() {
+    // `test` starts a test only at the top level before a string (§3.8): a declaration of
+    // that name, which the resolver refuses, still parses as one.
+    let src = "test \"rejects a full stop 日本\" {\n  _ = len(\"x\")\n}\n\ntest :: proc() {\n}\n";
+    let parsed = parse(src, support::agents());
+    assert_eq!(support::parse_diagnostics(src), "");
+    let [Item::Test(test), Item::Decl(decl)] = parsed.file.items.as_slice() else {
+        panic!("a test and a declaration: {:?}", parsed.file.items);
+    };
+    assert_eq!(test.name, "rejects a full stop 日本");
+    let at = |span: Span| &src[span.start..span.end];
+    assert_eq!(at(test.name_span), "\"rejects a full stop 日本\"");
+    assert_eq!(
+        at(test.span),
+        "test \"rejects a full stop 日本\" {\n  _ = len(\"x\")\n}"
+    );
+    assert_eq!(test.body.stmts.len(), 1);
+    assert_eq!(decl.name.name, "test");
+    assert_eq!(
+        support::tree(src),
+        "test \"rejects a full stop 日本\"\n  _ = len(\"x\")\ntest :: proc()\n"
+    );
+}
+
 /// The tree of a proc whose body is `body`, indented under it.
 #[track_caller]
 fn assert_body(body: &str, tree: &str) {
@@ -588,7 +613,7 @@ fn several_return_values_and_destructurings() {
     // One type in parentheses is the one-value form, multi-line with its trailing `,`.
     let one = |src: &str| match &parse(src, support::agents()).file.items[0] {
         Item::Decl(decl) => decl.value.clone(),
-        Item::Daemon(_) => panic!("a declaration"),
+        Item::Daemon(_) | Item::Test(_) => panic!("a declaration"),
     };
     let (DeclValue::Proc(paren), DeclValue::Proc(bare)) = (
         one("f :: proc() -> (int) {\n  return 1\n}\n"),

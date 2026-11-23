@@ -67,6 +67,12 @@ fn item(it: &mut Item) {
             clear(&mut daemon.span);
             daemon.trivia = Trivia::NONE;
         }
+        Item::Test(test) => {
+            clear(&mut test.name_span);
+            block(&mut test.body);
+            clear(&mut test.span);
+            test.trivia = Trivia::NONE;
+        }
     }
 }
 

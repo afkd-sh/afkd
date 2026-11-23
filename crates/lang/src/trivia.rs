@@ -38,6 +38,7 @@ pub(crate) fn attach_file(file: &mut File, src: &str, tokens: &[Token], comments
         let trivia = match item {
             Item::Decl(decl) => &decl.trivia,
             Item::Daemon(daemon) => &daemon.trivia,
+            Item::Test(test) => &test.trivia,
         };
         (item.span().start, trivia)
     });
@@ -132,6 +133,10 @@ impl<'t> Tree<'t> {
             Item::Daemon(daemon) => {
                 self.node(daemon.span, &mut daemon.trivia);
                 self.body(&mut daemon.body);
+            }
+            Item::Test(test) => {
+                self.node(test.span, &mut test.trivia);
+                self.block(&mut test.body);
             }
         }
     }

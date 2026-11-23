@@ -2061,7 +2061,11 @@ fn validate_answer(shared: &Shared) -> Arc<str> {
     };
     // The same surface the CLI's local arm calls, so a remote card cannot carry
     // different rows.
-    let (report, _providers) = crate::validate_from_root(&path, &plugins, false);
+    let (report, _providers) = crate::validate_from_root(
+        &path,
+        &plugins,
+        afkd_plugin_host::configload::Reading::Daemon,
+    );
     card_answer(&afkd_wire::card::validate_card(
         &path.display().to_string(),
         &report,

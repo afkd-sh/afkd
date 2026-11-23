@@ -587,6 +587,16 @@ build :: service(interval) { every 1h }
 }
 
 #[test]
+fn a_test_block_prints_like_a_proc_and_keeps_its_comments_and_its_name() {
+    // The name prints as written, unicode and escapes included; the body's comments and blank
+    // lines are kept to one between statements and none at the edges; a test sits a blank
+    // line from a proc and a constant, as a proc does.
+    let before = "// 検査\nhelper :: proc() -> int {\n  1\n}\ntest   \"rejects a full stop — 日本 \\\"x\\\"\"   {\n\n  x := helper() // one\n  /* two */\n  _ = x\n\n\n  // last\n}\n\n\ntest \"b\" { }\nLIMIT :: 72\n";
+    let after = "// 検査\nhelper :: proc() -> int {\n  1\n}\n\ntest \"rejects a full stop — 日本 \\\"x\\\"\" {\n  x := helper() // one\n  /* two */\n  _ = x\n\n  // last\n}\n\ntest \"b\" { }\n\nLIMIT :: 72\n";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn imports_sort_packages_then_plugins_then_one_blank() {
     let before = r#"// release.afk - ships a tagged build.
 
@@ -3167,7 +3177,7 @@ check :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return sh("cargo test")
 }
 
-test :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
+workspace :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test --workspace
 }
 
@@ -3255,7 +3265,7 @@ check :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test
 }
 
-test :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
+workspace :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test --workspace
 }
 

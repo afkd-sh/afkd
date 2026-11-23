@@ -36,6 +36,7 @@ mod structs;
 mod support;
 mod syntax;
 mod syntax_errors;
+mod test_blocks;
 mod tokens;
 mod trivia;
 mod types_only;

@@ -92,6 +92,22 @@ pub struct LoadOptions<'a> {
     /// The agent kinds the load knows (§9.2), each with its `ai` package: what the
     /// host's [`Schemas::agents`](crate::schema::Schemas::agents) declares.
     pub agents: &'static [AgentDecl],
+    /// Whether `_test.afk` files and test blocks are read, checked or run (§3.8). Every load
+    /// but `afkd lint`'s and `afkd test`'s skips them.
+    pub tests: Tests<'a>,
+}
+
+/// What a load does with the tests of the configuration (§3.3, §3.8): the `test` blocks of
+/// its files and the `_test.afk` files beside its package files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tests<'a> {
+    /// Reads no `_test.afk` file and drops the test blocks after parsing, so the program, its
+    /// call graph and its bounds are what they are without tests. Every load but two.
+    Skip,
+    Check,
+    /// Loads them as `Check` does and runs every test whose name contains one of the names,
+    /// or every test for an empty list: `afkd test`.
+    Run(&'a [String]),
 }
 
 /// A file [`load`] read, as an index into [`Program::sources`].
@@ -200,7 +216,8 @@ pub struct LoadedPackage {
     pub path: Option<String>,
     /// Where it came from.
     pub origin: PackageOrigin,
-    /// Its files, in name order; for `main`, the entry file first.
+    /// Its files, in name order; for `main`, the entry file first. A load that reads test
+    /// files ([`Tests`]) lists them after the package files, in name order.
     pub files: Vec<LoadedFile>,
 }
 
@@ -243,6 +260,8 @@ pub struct LoadedFile {
     pub ast: ast::File,
     /// Its imports, split by kind.
     pub imports: FileImports,
+    /// It is a `_test.afk` file (§3.8): what it declares only tests of its package see.
+    pub test: bool,
 }
 
 /// One file's imports (§3.4): each import makes a package, std package or plugin
@@ -468,6 +487,9 @@ pub fn load_from(files: Tree<'_>, entry: &Path, opts: &LoadOptions<'_>) -> Progr
             loader.root_files(entry.file_name());
         }
         loader.visit(Node::Tree(MAIN.into()));
+        if !loader.script && opts.tests != Tests::Skip {
+            loader.test_files();
+        }
     }
     loader.finish()
 }
@@ -483,7 +505,7 @@ fn is_script_file(file: &ast::File, by_hand: bool) -> bool {
 fn top_decls(file: &ast::File) -> impl Iterator<Item = &ast::Decl> + Clone {
     file.items.iter().filter_map(|item| match item {
         Item::Decl(decl) => Some(decl),
-        Item::Daemon(_) => None,
+        Item::Daemon(_) | Item::Test(_) => None,
     })
 }
 
@@ -495,6 +517,16 @@ fn is_service(decl: &ast::Decl) -> bool {
 /// Whether `decl` is a `main` proc, which makes its file a script (§3.7).
 pub(crate) fn is_main(decl: &ast::Decl) -> bool {
     decl.name.name == MAIN && matches!(decl.value, ast::DeclValue::Proc(_))
+}
+
+/// Whether a `_test.afk` file may declare `decl` (§3.8): a constant, or a proc other than
+/// `main`. Every other declaration belongs in a file of the package.
+pub(crate) fn test_file_holds(decl: &ast::Decl) -> bool {
+    match &decl.value {
+        ast::DeclValue::Const(_) => true,
+        ast::DeclValue::Proc(_) => !is_main(decl),
+        _ => false,
+    }
 }
 
 /// Whether `path` is a script however it is loaded (§3.7): a readable `.afk` file that
@@ -545,6 +577,9 @@ pub(crate) const MAIN: &str = "main";
 /// The extension of every file in the language (§2.1).
 const EXT: &str = "afk";
 
+/// What a test file's name ends in (§3.8).
+const TEST_SUFFIX: &str = "_test.afk";
+
 /// The directory under the root that holds installed plugins, never a package (§3.4).
 const PLUGINS_DIR: &str = "plugins";
 
@@ -562,6 +597,8 @@ struct Candidate {
     id: FileId,
     path: PathBuf,
     parsed: Parsed,
+    /// A `_test.afk` file (§3.8).
+    test: bool,
 }
 
 /// The files found for one package.
@@ -592,9 +629,27 @@ impl Entry {
         self.name.as_encoded_bytes().starts_with(b".")
     }
 
-    /// Whether it is a file of a package: a visible `.afk` file.
-    fn is_package_file(&self) -> bool {
+    /// Whether it is a visible `.afk` file, a test file or not.
+    fn is_afk_file(&self) -> bool {
         self.kind == EntryKind::File && !self.hidden() && has_ext(&self.path, EXT)
+    }
+
+    /// Whether it is a file of a package: a visible `.afk` file that is no test file.
+    fn is_package_file(&self) -> bool {
+        self.is_afk_file() && !self.is_test_name()
+    }
+
+    /// Whether it is a test file of its directory's package (§3.8): a visible `.afk` file
+    /// whose name ends in `_test.afk`.
+    fn is_test_file(&self) -> bool {
+        self.is_afk_file() && self.is_test_name()
+    }
+
+    /// Whether its name ends in `_test.afk`.
+    fn is_test_name(&self) -> bool {
+        self.name
+            .as_encoded_bytes()
+            .ends_with(TEST_SUFFIX.as_bytes())
     }
 }
 
@@ -744,7 +799,12 @@ impl<'a> Loader<'a> {
             let Some((id, parsed)) = self.read(&path) else {
                 continue;
             };
-            files.push(Candidate { id, path, parsed });
+            files.push(Candidate {
+                id,
+                path,
+                parsed,
+                test: false,
+            });
         }
         files
     }
@@ -825,6 +885,25 @@ impl<'a> Loader<'a> {
         }
     }
 
+    fn found_mut(&mut self, node: &Node) -> &mut Found {
+        match node {
+            Node::Tree(name) => self
+                .tree
+                .get_mut(name)
+                .expect("a visited package is loaded"),
+            Node::Pack(index) => {
+                let name = self.pack_names[index]
+                    .as_ref()
+                    .expect("a visited pack is loaded");
+                &mut self
+                    .packs
+                    .get_mut(name)
+                    .expect("a visited pack is loaded")
+                    .1
+            }
+        }
+    }
+
     /// How a cycle's chain names `node`: a package by name, a pack by install name.
     fn node_name(&self, node: &Node) -> String {
         match node {
@@ -836,8 +915,16 @@ impl<'a> Loader<'a> {
     /// Follows the imports of every file of `node`, in file then source order.
     fn visit(&mut self, node: Node) {
         self.stack.push(node.clone());
-        for index in 0..self.found(&node).files.len() {
-            let file = &self.found(&node).files[index];
+        self.follow_imports(&node, 0);
+        self.stack.pop();
+        self.done.insert(node);
+    }
+
+    /// Follows the imports of the files of `node` from the `first`th on, in file then
+    /// source order.
+    fn follow_imports(&mut self, node: &Node, first: usize) {
+        for index in first..self.found(node).files.len() {
+            let file = &self.found(node).files[index];
             let (id, imports) = (file.id, file.parsed.file.imports.clone());
             for import in &imports {
                 match import.kind {
@@ -847,8 +934,66 @@ impl<'a> Loader<'a> {
                 }
             }
         }
-        self.stack.pop();
-        self.done.insert(node);
+    }
+
+    /// Reads the `_test.afk` files of every loaded package (§3.8): the tree's, `main`'s and
+    /// the conf packs', in package-name order and then file-name order, each into its
+    /// package's files after the package files. The imports of a test file are followed as
+    /// any import is, and a package they load has its own test files read in turn, until no
+    /// new package loads. A test file's imports are followed from outside the import path,
+    /// so a test of package `a` importing `b`, which imports `a`, is no cycle.
+    fn test_files(&mut self) {
+        let mut read: HashSet<Node> = HashSet::new();
+        loop {
+            let mut next: Vec<(String, Node)> = self
+                .tree
+                .keys()
+                .map(|name| (name.clone(), Node::Tree(name.clone())))
+                .chain(
+                    self.packs
+                        .iter()
+                        .map(|(name, (index, _))| (name.clone(), Node::Pack(*index))),
+                )
+                .filter(|(_, node)| !read.contains(node))
+                .collect();
+            if next.is_empty() {
+                return;
+            }
+            next.sort_by(|a, b| a.0.cmp(&b.0));
+            for (_, node) in next {
+                read.insert(node.clone());
+                let first = self.found(&node).files.len();
+                let files = self.read_test_files(&node);
+                if files.is_empty() {
+                    continue;
+                }
+                self.found_mut(&node).files.extend(files);
+                self.follow_imports(&node, first);
+            }
+        }
+    }
+
+    /// Reads the test files in `node`'s directory, in name order.
+    fn read_test_files(&mut self, node: &Node) -> Vec<Candidate> {
+        let dir = self.found(node).dir.clone();
+        // A pack installed on disk is read from there, as `load_pack` reads its files.
+        let config = self.files;
+        if matches!(node, Node::Pack(_)) {
+            self.files = config.holding(&dir);
+        }
+        let paths: Vec<PathBuf> = self
+            .list(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(Entry::is_test_file)
+            .map(|entry| entry.path)
+            .collect();
+        let mut files = self.read_package(paths);
+        self.files = config;
+        for file in &mut files {
+            file.test = true;
+        }
+        files
     }
 
     /// Loads and follows the package an import names by its path (§3.4), or reports
@@ -1217,21 +1362,37 @@ impl<'a> Loader<'a> {
             }))
             .collect::<Vec<_>>();
         let mut packages = BTreeMap::new();
-        for (name, origin, found) in loaded {
+        for (name, origin, mut found) in loaded {
             let mut files = Vec::new();
-            let tops = top_level_names(&found.files);
-            for Candidate { id, path, parsed } in found.files {
+            if self.opts.tests == Tests::Skip {
+                found
+                    .files
+                    .iter_mut()
+                    .for_each(|file| drop_tests(&mut file.parsed));
+            }
+            // What a package file sees leaves out what its test files declare (§3.8).
+            let tops = top_level_names(&found.files, false);
+            let test_tops = top_level_names(&found.files, true);
+            for Candidate {
+                id,
+                path,
+                parsed,
+                test,
+            } in found.files
+            {
                 for diagnostic in parsed.diagnostics {
                     self.push(id, diagnostic);
                 }
                 let imports = FileImports::of(id, &parsed.file, &self.refused, self.opts.agents);
                 let mut ast = parsed.file;
-                settle_agent_decls(&mut ast, &imports, &tops, self.opts);
+                let seen = if test { &test_tops } else { &tops };
+                settle_agent_decls(&mut ast, &imports, seen, self.opts);
                 files.push(LoadedFile {
                     id,
                     path,
                     ast,
                     imports,
+                    test,
                 });
             }
             let package = LoadedPackage {
@@ -1244,6 +1405,7 @@ impl<'a> Loader<'a> {
             packages.insert(name, package);
         }
         self.check_daemon_blocks(&packages);
+        self.check_test_files(&packages);
         let plugin_config_paths = self
             .opts
             .installed
@@ -1270,7 +1432,8 @@ impl<'a> Loader<'a> {
     fn check_daemon_blocks(&mut self, packages: &BTreeMap<String, LoadedPackage>) {
         let mut first: Option<(FileId, Span)> = None;
         for package in packages.values() {
-            for file in &package.files {
+            // A test file's `daemon` block is refused by `check_test_files`.
+            for file in package.files.iter().filter(|file| !file.test) {
                 for item in &file.ast.items {
                     let Item::Daemon(daemon) = item else {
                         continue;
@@ -1293,6 +1456,41 @@ impl<'a> Loader<'a> {
                     } else {
                         first = Some((file.id, span));
                     }
+                }
+            }
+        }
+    }
+
+    /// A test file declares only tests, procs other than `main`, and constants (§3.8): each
+    /// other declaration, and a `daemon` block, is refused at its name.
+    fn check_test_files(&mut self, packages: &BTreeMap<String, LoadedPackage>) {
+        for package in packages.values() {
+            for file in package.files.iter().filter(|file| file.test) {
+                for item in &file.ast.items {
+                    let (span, hint) = match item {
+                        Item::Decl(decl) if test_file_holds(decl) => continue,
+                        Item::Decl(decl) if is_main(decl) => (
+                            decl.name.span,
+                            "a test file's procs help its tests; rename main".to_owned(),
+                        ),
+                        Item::Decl(decl) => (
+                            decl.name.span,
+                            format!("move {} into a file of the package", decl.name.name),
+                        ),
+                        Item::Daemon(daemon) => (
+                            Span::new(daemon.span.start, daemon.span.start + "daemon".len()),
+                            "move it into a file of the package".to_owned(),
+                        ),
+                        Item::Test(_) => continue,
+                    };
+                    self.push(
+                        file.id,
+                        Diagnostic::error(
+                            span,
+                            "a test file declares only tests, procs and constants",
+                        )
+                        .hint(hint),
+                    );
                 }
             }
         }
@@ -1412,16 +1610,44 @@ pub(crate) fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The names a package's files declare at top level, which every file of it sees (§3.5).
-fn top_level_names(files: &[Candidate]) -> HashSet<String> {
+/// The names a package's files declare at top level, which every file of it sees (§3.5): the
+/// package files' alone, or, for a test file's view (§3.8), its test files' too.
+fn top_level_names(files: &[Candidate], with_tests: bool) -> HashSet<String> {
     files
         .iter()
+        .filter(|candidate| with_tests || !candidate.test)
         .flat_map(|candidate| &candidate.parsed.file.items)
         .filter_map(|item| match item {
             Item::Decl(decl) => Some(decl.name.name.clone()),
-            Item::Daemon(_) => None,
+            Item::Daemon(_) | Item::Test(_) => None,
         })
         .collect()
+}
+
+/// Drops the test blocks of a parsed file, and the diagnostics inside them: a load that
+/// skips tests (§3.3) reads none, so a block that does not parse breaks nothing.
+fn drop_tests(parsed: &mut Parsed) {
+    let spans: Vec<Span> = parsed
+        .file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Test(test) => Some(test.span),
+            _ => None,
+        })
+        .collect();
+    if spans.is_empty() {
+        return;
+    }
+    parsed
+        .file
+        .items
+        .retain(|item| !matches!(item, Item::Test(_)));
+    parsed.diagnostics.retain(|diagnostic| {
+        !spans
+            .iter()
+            .any(|span| span.start <= diagnostic.span.start && diagnostic.span.end <= span.end)
+    });
 }
 
 /// Settles each declaration of `file` the parser read as an agent by its call's shape
@@ -1445,6 +1671,7 @@ fn settle_agent_decls(
         match item {
             Item::Decl(decl) => walk.decl(decl),
             Item::Daemon(daemon) => walk.body(&mut daemon.body),
+            Item::Test(test) => walk.scoped(std::iter::empty(), &mut test.body),
         }
     }
 }

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::diag::{Diagnostic, Lint, SourceFile, Span};
 use crate::fence::{self, Found, Plugins};
 use crate::lexer::{self, Segment, Token, TokenKind};
+use crate::package::Tests;
 use crate::report::LintFinding;
 use crate::resolve::Evaluation;
 
@@ -285,10 +286,27 @@ pub fn lint_tree(
 ) -> Vec<Found> {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
     // No rule reads a value the zone gives, so the load reads none, as the docs' check.
-    let (program, diagnostics, _) = fence::run(&files, plugins, env, None, false, Evaluation::Load);
+    // The test files and test blocks are loaded and linted, and no test runs (§3.8).
+    let (program, diagnostics, _) = fence::run(
+        &files,
+        plugins,
+        env,
+        None,
+        false,
+        Evaluation::Load,
+        Tests::Check,
+    );
     // Run by hand, a file with `main` skips its services. The rest of that load is the
-    // script's, which `validate` does not ask about.
-    let (script, by_hand, _) = fence::run(&files, plugins, env, None, true, Evaluation::Load);
+    // script's, which `validate` does not ask about, and reads no test.
+    let (script, by_hand, _) = fence::run(
+        &files,
+        plugins,
+        env,
+        None,
+        true,
+        Evaluation::Load,
+        Tests::Skip,
+    );
     let mut shared: BTreeMap<String, Arc<SourceFile>> = BTreeMap::new();
     let mut source = |file: &SourceFile| {
         Arc::clone(

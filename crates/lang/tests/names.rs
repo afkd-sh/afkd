@@ -7,7 +7,9 @@ use std::path::Path;
 
 use afkd_lang::{resolve, ImportedPlugin, PluginShape, Severity};
 
-use crate::support::{assert_check, config_dir, env_of, load_dir, provider, typecheck, with_env};
+use crate::support::{
+    assert_check, assert_typecheck, config_dir, env_of, load_dir, provider, typecheck, with_env,
+};
 
 /// The main file of a tree whose package `apps` holds the files under test.
 const MAIN: (&str, &str) = ("daemon.afk", "\nimport \"apps\"\n");
@@ -252,6 +254,64 @@ fn two_plugins_of_one_leaf_bind_under_their_own_names() {
         plugins,
         [("acme_kanban", "@acme/kanban"), ("kanban", "@test/kanban")]
     );
+}
+
+#[test]
+fn test_is_reserved_as_a_name_and_free_as_a_member_or_a_key() {
+    // `test` starts a test block only at the top level before a string (§2.5), so it is a
+    // reserved word for every declared name, and still a member after a dot and a map key.
+    let reserved = "\"test\" is a reserved word and cannot be a name";
+    let declared: [(&str, &[(&str, &str)]); 5] = [
+        ("a constant", &[("daemon.afk", "test :: 1\n")]),
+        (
+            "a local",
+            &[(
+                "daemon.afk",
+                "check :: proc() -> int {\n  test := 2\n  return test\n}\n",
+            )],
+        ),
+        (
+            "a parameter",
+            &[(
+                "daemon.afk",
+                "check :: proc(test: int) -> int {\n  return test\n}\n",
+            )],
+        ),
+        (
+            "an import name",
+            &[(
+                "daemon.afk",
+                "import \"std:str\" as test\n\nSTR :: test.upper(\"日本\")\n",
+            )],
+        ),
+        (
+            "a package directory",
+            &[
+                ("daemon.afk", "import \"test\"\n"),
+                ("test/t.afk", "X :: 1\n"),
+            ],
+        ),
+    ];
+    for (what, files) in declared {
+        let dir = config_dir(files);
+        let report = typecheck(dir.path(), &[], &[]);
+        if what == "a package directory" {
+            assert!(
+                report.contains(
+                    "directory \"test/\" cannot be a package: \"test\" is a reserved word"
+                ),
+                "{what}:\n{report}"
+            );
+        } else {
+            assert!(report.contains(reserved), "{what}:\n{report}");
+        }
+    }
+
+    let dir = config_dir(&[(
+        "daemon.afk",
+        "KEYS :: { test: 1 }\n\nRow :: struct { test: int }\n\nPAIR :: Row{ test: 2 }\n\nSUM :: (KEYS[\"test\"] ?? 0) + PAIR.test\n",
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
 }
 
 #[test]

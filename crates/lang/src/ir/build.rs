@@ -71,11 +71,18 @@ pub fn build<'p>(
     if !errors.is_empty() {
         return Err(errors);
     }
+    // A test file's declarations (§3.8) are no part of the program, so they take no identity.
+    let test_files: HashSet<FileId> = program
+        .loaded_files()
+        .filter(|file| file.test)
+        .map(|file| file.id)
+        .collect();
     let mut taken: HashSet<String> = resolved
         .packages
         .values()
         .flat_map(|package| package.names.values())
         .chain(resolved.mains.values())
+        .filter(|declared| !test_files.contains(&declared.file))
         .map(|declared| declared.identity.clone())
         .collect();
     let instances = &checked.proc_instances;
@@ -115,7 +122,7 @@ pub fn build<'p>(
         declared: Vec::new(),
     };
     for (pkg, package) in &program.packages {
-        for file in &package.files {
+        for file in package.files.iter().filter(|file| !file.test) {
             for item in &file.ast.items {
                 builder.item(pkg, file, item);
             }
@@ -496,6 +503,8 @@ impl<'a> Builder<'a> {
                     settings,
                 });
             }
+            // A test is run by `afkd test`, and is no part of the program (§3.8).
+            Item::Test(_) => {}
         }
     }
 
@@ -2962,6 +2971,7 @@ mod tests {
                 installed: &[],
                 by_hand: false,
                 agents: crate::agent::fixture(),
+                tests: crate::Tests::Skip,
             },
         );
         let env = |_: &str| None;
@@ -2974,6 +2984,7 @@ mod tests {
                 hostname: &|| "build-01".to_owned(),
                 zone: None,
                 evaluation: crate::Evaluation::Load,
+                tests: crate::Tests::Skip,
             },
         );
         let opts = CheckOptions {

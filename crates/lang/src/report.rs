@@ -85,6 +85,32 @@ pub struct LoadOutcome {
     /// Every `import "@scope/name"` of a plugin in every file the load read. Recorded even
     /// when the load has errors, since a file that imports a plugin still imports it.
     pub imports: Vec<ImportEdge>,
+    /// The tests the load ran (§3.8), in load order. Empty unless the load ran them
+    /// ([`Tests::Run`](crate::Tests::Run)) and found no error.
+    pub tests: Vec<TestOutcome>,
+}
+
+/// How one test a load ran ended (§3.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestOutcome {
+    /// The package it is of, `main` for the entry file's.
+    pub package: String,
+    /// Its name.
+    pub name: String,
+    /// Why it failed and where; `None` when it passed.
+    pub failure: Option<TestFailure>,
+}
+
+/// Where and why a test failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestFailure {
+    /// The `fail(…)`'s reason, or the fault's, as the load's diagnostics word it.
+    pub reason: String,
+    /// The file of the statement that stopped it: relative to the test's package directory
+    /// when it is in it, and otherwise as the load's findings print it.
+    pub file: String,
+    /// That statement's line.
+    pub line: usize,
 }
 
 /// One plugin `import` a v2 load read, located at the file it is **written in** — the seam

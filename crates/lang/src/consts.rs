@@ -601,6 +601,8 @@ pub(crate) struct Memo<'p> {
     steps: usize,
     /// How deep the procs running at load nest their calls, statements and expressions.
     nesting: usize,
+    /// The file and span of the innermost statement a test's failure left, as it ran (§3.8).
+    failed_at: Option<(FileId, Span)>,
     /// What the scan of each top-level proc a constant calls, or a proc it calls, found,
     /// by the proc's file and where its name starts.
     procs: HashMap<(FileId, usize), run::Scanned<'p>>,
@@ -912,7 +914,7 @@ impl<'p> Resolver<'p, '_> {
                 Target::Decl { pkg, decl } => self.const_node(file, pkg, decl),
                 Target::Package(pkg) => {
                     let key = member_key(read.member?);
-                    let top = self.tables[pkg].get(key.as_str())?;
+                    let top = self.member_top(file, pkg, &key)?;
                     self.const_node(file, pkg, top.decl)
                 }
                 _ => None,
@@ -1086,7 +1088,7 @@ impl<'p> Resolver<'p, '_> {
         let (mut shape, used) = match &root.kind {
             ExprKind::Name(name) if name != "_" => match self.lookup(cx.file, name) {
                 Some(Target::Package(pkg)) => {
-                    let Some(top) = self.tables[pkg].get(member_key(member).as_str()) else {
+                    let Some(top) = self.member_top(cx.file, pkg, &member_key(member)) else {
                         return Shape::Other;
                     };
                     match top.decl {
@@ -2025,7 +2027,7 @@ impl<'p> Resolver<'p, '_> {
                 match self.enum_target(cx.file, target) {
                     Some(Target::Package(pkg)) => {
                         let key = member_key(member);
-                        let Some(top) = self.tables[pkg].get(key.as_str()) else {
+                        let Some(top) = self.member_top(cx.file, pkg, &key) else {
                             self.unknown_member(cx.file, member_span(member), pkg, &key);
                             return None;
                         };

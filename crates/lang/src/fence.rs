@@ -21,7 +21,7 @@ use crate::consts::Zone;
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
 use crate::highlight::highlight;
 use crate::ir::{self, build};
-use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Tree};
+use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Tests, Tree};
 use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, Evaluation, ResolveOptions};
 use crate::schema::Schemas;
@@ -400,8 +400,15 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
             (path, files, Frame::new(shape, source, plugins.agents()))
         }
     };
-    let (program, diagnostics, _) =
-        run(&files, plugins, &doc_env, NO_ZONE, false, Evaluation::Load);
+    let (program, diagnostics, _) = run(
+        &files,
+        plugins,
+        &doc_env,
+        NO_ZONE,
+        false,
+        Evaluation::Load,
+        Tests::Skip,
+    );
     let block = Arc::new(SourceFile::new(path.as_str(), source));
     let mut found: Vec<Found> = diagnostics
         .iter()
@@ -467,7 +474,15 @@ pub fn build_tree(
     zone: Option<&dyn Zone>,
 ) -> (Vec<Found>, Option<ir::Program>) {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, built) = run(&files, plugins, env, zone, false, Evaluation::Load);
+    let (program, diagnostics, built) = run(
+        &files,
+        plugins,
+        env,
+        zone,
+        false,
+        Evaluation::Load,
+        Tests::Skip,
+    );
     (tree_found(&program, diagnostics), built)
 }
 
@@ -488,6 +503,7 @@ pub fn check_types(files: &[(String, String)], plugins: &Plugins) -> Vec<Found> 
         NO_ZONE,
         false,
         Evaluation::TypesOnly,
+        Tests::Skip,
     );
     tree_found(&program, diagnostics)
 }
@@ -514,7 +530,7 @@ fn tree_found(program: &Program, diagnostics: Vec<FileDiagnostic>) -> Vec<Found>
 /// clean, as `afkd validate` does: the program, every diagnostic, ordered by file, then by
 /// where it starts, and the IR when it built. `by_hand` loads the entry file as `afkd FILE`
 /// runs it (reference §18). Under [`Evaluation::TypesOnly`] nothing is evaluated and nothing
-/// is built.
+/// is built. `tests` says what the load does with test files and test blocks (§3.8).
 pub(crate) fn run(
     files: &BTreeMap<String, String>,
     plugins: &Plugins,
@@ -522,6 +538,7 @@ pub(crate) fn run(
     zone: Option<&dyn Zone>,
     by_hand: bool,
     evaluation: Evaluation,
+    tests: Tests<'_>,
 ) -> (Program, Vec<FileDiagnostic>, Option<ir::Program>) {
     let installed = plugins.installed();
     let program = load_from(
@@ -531,6 +548,7 @@ pub(crate) fn run(
             installed,
             by_hand,
             agents: plugins.agents(),
+            tests,
         },
     );
     let resolved = resolve(
@@ -542,6 +560,7 @@ pub(crate) fn run(
             hostname: &doc_hostname,
             zone,
             evaluation,
+            tests,
         },
     );
     let opts = CheckOptions {

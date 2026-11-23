@@ -79,6 +79,7 @@ fn types_only(daemon: &str) -> Vec<(usize, String)> {
         installed: &[],
         by_hand: false,
         agents: support::agents(),
+        tests: afkd_lang::Tests::Skip,
     };
     let program = load_from(Tree::Memory(&files), Path::new(ENTRY_FILE), &load);
     let env = |name: &str| -> Option<String> { panic!("env.get({name:?}) is read") };
@@ -91,6 +92,7 @@ fn types_only(daemon: &str) -> Vec<(usize, String)> {
         hostname: &hostname,
         zone: Some(&PanicZone),
         evaluation: Evaluation::TypesOnly,
+        tests: afkd_lang::Tests::Skip,
     };
     let resolved = resolve(&program, &resolve_opts);
     let check_opts = CheckOptions {
@@ -176,6 +178,7 @@ fn a_machines_load_still_fails_at_the_fallback() {
             hostname: &|| "builder".to_owned(),
             zone: None,
             by_hand: false,
+            tests: afkd_lang::Tests::Skip,
         },
     );
     assert!(outcome.config.is_none(), "the load fails");

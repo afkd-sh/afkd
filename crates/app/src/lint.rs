@@ -149,15 +149,21 @@ mod tests {
     use std::fmt::Write as _;
     use std::path::PathBuf;
 
+    use afkd_lang::Tests;
+    use afkd_plugin_host::configload::Reading;
+
     use super::*;
     use crate::testconfig::write_tree;
 
     /// Every finding `lint_files` gives for the config at `root`, after the clean `validate`
-    /// `afkd lint` runs first.
+    /// `afkd lint` runs first, which reads the test files and test blocks and runs none
+    /// (reference §19.4).
     fn lint(root: &Path) -> Vec<LintFinding> {
         let providers = ProviderRegistry::builtin();
-        let report = crate::validate_report(root, &providers);
+        let (report, ran) =
+            crate::validate_report_as(root, &providers, Reading::Tests(Tests::Check));
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(ran.is_empty(), "lint runs no test: {ran:?}");
         lint_files(root, &report, &providers).unwrap()
     }
 
@@ -263,6 +269,65 @@ mod tests {
             "{:?}",
             headlines(&found)
         );
+    }
+
+    #[test]
+    fn a_test_file_and_a_test_block_are_linted_once_and_none_is_run() {
+        // A line past the margin and an unused value in `shared/commits_test.afk`, and an unused
+        // value in a test block of `daemon.afk`, each found once; the block's `fail(…)` is never
+        // run, so a test that would fail changes nothing (reference §19.4).
+        let long = format!("// {}", "å".repeat(98));
+        let (home, root) = write_tree(&[
+            (
+                "daemon.afk",
+                "import \"afkd\"; import \"svc:manual\"\nimport \"shared\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\ntest \"counts\" {\n  len(\"日本\")\n  fail(\"this test would fail\")\n}\n".to_owned(),
+            ),
+            (
+                "shared/commits.afk",
+                "check :: proc(message: str) -> bool {\n  return message != \"\"\n}\n".to_owned(),
+            ),
+            (
+                "shared/commits_test.afk",
+                format!("{long}\n\ntest \"counts too\" {{\n  len(\"x\")\n}}\n"),
+            ),
+        ]);
+        let found = lint(&root);
+        let at = |rel: &str| home.path().join(rel);
+        let placed: Vec<(&str, PathBuf)> = found
+            .iter()
+            .map(|f| (f.lint.name(), f.file.clone()))
+            .collect();
+        assert_eq!(
+            placed,
+            vec![
+                ("unused-value", at("daemon.afk")),
+                ("line-length", at("shared/commits_test.afk")),
+                ("unused-value", at("shared/commits_test.afk")),
+            ],
+            "{:#?}",
+            headlines(&found)
+        );
+        assert_eq!(
+            headlines(&found),
+            vec![
+                (
+                    "unused-value",
+                    "daemon.afk:11:3: warning: unused-value: the int that len returns is never used"
+                ),
+                (
+                    "line-length",
+                    "shared/commits_test.afk:1:101: warning: line-length: line is 101 characters long, over the limit of 100"
+                ),
+                (
+                    "unused-value",
+                    "shared/commits_test.afk:4:3: warning: unused-value: the int that len returns is never used"
+                ),
+            ]
+        );
+        // The same config without its tests loads as `validate` does and finds none of them.
+        let providers = ProviderRegistry::builtin();
+        let validated = crate::validate_report(&root, &providers);
+        assert!(validated.errors.is_empty() && validated.lints.is_empty());
     }
 
     #[test]
@@ -539,6 +604,10 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                      _ = fs.write_file(\"#{{target.path}}/ノート.md\", \"夜間 ✓\")\n}}\n\n{wide}\n"
                 ),
             ),
+            (
+                "jobs/jobs_test.afk",
+                format!("{wide}\n\ntest \"counts\" {{\n  len(\"日本\")\n}}\n"),
+            ),
             ("plugins/@nobody/ghost.afk", "token \"s3cret\"\n".to_owned()),
         ];
         let (_home, root) = write_tree(&tree);
@@ -579,6 +648,8 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                 "line-length",
                 "redundant-as",
                 "pascal-case",
+                "line-length",
+                "unused-value",
                 "unread-file",
             ],
             "{on_disk:#?}"

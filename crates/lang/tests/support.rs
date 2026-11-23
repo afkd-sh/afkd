@@ -246,6 +246,10 @@ fn dump_item(item: &Item, depth: usize, out: &mut String) {
             line(out, depth, "daemon");
             dump_settings(&daemon.body, depth + 1, out);
         }
+        Item::Test(test) => {
+            line(out, depth, &format!("test {:?}", test.name));
+            dump_stmts(&test.body, depth + 1, out);
+        }
     }
 }
 
@@ -965,6 +969,10 @@ fn hold_item<'a>(item: &'a Item, out: &mut Vec<Holder<'a>>) {
             hold(out, daemon.span, Held::Node, &daemon.trivia);
             hold_body(&daemon.body, out);
         }
+        Item::Test(test) => {
+            hold(out, test.span, Held::Node, &test.trivia);
+            hold_block(&test.body, out);
+        }
     }
 }
 
@@ -1233,6 +1241,7 @@ pub(crate) fn load_dir_as(dir: &Path, installed: &[InstalledPlugin], by_hand: bo
         installed,
         by_hand,
         agents: agents(),
+        tests: afkd_lang::Tests::Skip,
     };
     load(&dir.join("daemon.afk"), &opts)
 }
@@ -1251,6 +1260,7 @@ pub(crate) fn with_env<'a>(
         hostname: &test_hostname,
         zone: None,
         evaluation: Evaluation::Load,
+        tests: afkd_lang::Tests::Skip,
     }
 }
 
@@ -1580,6 +1590,85 @@ pub(crate) fn typecheck(
     program.render_diagnostics()
         + &rendered(&program, &resolved.diagnostics)
         + &rendered(&program, &checked.diagnostics)
+}
+
+/// Loads `dir`'s `daemon.afk` as `tests` says (§3.8), with no plugin installed.
+pub(crate) fn load_dir_tests(dir: &Path, tests: afkd_lang::Tests<'_>) -> Program {
+    let opts = LoadOptions {
+        installed: &[],
+        by_hand: false,
+        agents: agents(),
+        tests,
+    };
+    load(&dir.join("daemon.afk"), &opts)
+}
+
+/// The loader's diagnostics for `dir`'s `daemon.afk` loaded as `tests` says (§3.8), then the
+/// resolver's, then the checker's, in the §18.1 text form, and how each test that ran ended:
+/// `pkg name: ok`, or `pkg name: FAIL reason (file:line)`, the file as the load prints it.
+pub(crate) fn typecheck_tests(dir: &Path, tests: afkd_lang::Tests<'_>) -> (String, Vec<String>) {
+    let program = load_dir_tests(dir, tests);
+    let env = env_of(&[]);
+    let mut resolve_opts = with_env(&[], &env);
+    resolve_opts.tests = tests;
+    let resolved = resolve(&program, &resolve_opts);
+    let schemas = TestSchemas::new();
+    let opts = CheckOptions {
+        installed: &[],
+        schemas: &schemas,
+        env: &env,
+        evaluation: Evaluation::Load,
+    };
+    let checked = afkd_lang::check(&program, &resolved, &opts);
+    let report = program.render_diagnostics()
+        + &rendered(&program, &resolved.diagnostics)
+        + &rendered(&program, &checked.diagnostics);
+    let ended = resolved
+        .tests
+        .iter()
+        .map(|ran| match &ran.failure {
+            None => format!("{} {}: ok", ran.package, ran.name),
+            Some(stop) => {
+                let source = program.source(stop.file);
+                format!(
+                    "{} {}: FAIL {} ({}:{})",
+                    ran.package,
+                    ran.name,
+                    stop.reason,
+                    source.path(),
+                    source.position(stop.span.start).line
+                )
+            }
+        })
+        .collect();
+    (report, ended)
+}
+
+/// The IR of `dir`'s config loaded as `tests` says (§3.8), or every error in the §18.1 text
+/// form, back to back.
+pub(crate) fn build_ir_tests(
+    dir: &Path,
+    tests: afkd_lang::Tests<'_>,
+) -> Result<afkd_lang::ir::Program, String> {
+    let program = load_dir_tests(dir, tests);
+    let env = env_of(&[]);
+    let mut resolve_opts = with_env(&[], &env);
+    resolve_opts.tests = tests;
+    let resolved = resolve(&program, &resolve_opts);
+    let schemas = TestSchemas::new();
+    let opts = CheckOptions {
+        installed: &[],
+        schemas: &schemas,
+        env: &env,
+        evaluation: Evaluation::Load,
+    };
+    let checked = afkd_lang::check(&program, &resolved, &opts);
+    afkd_lang::build(&program, &resolved, &checked, &opts).map_err(|errors| {
+        errors
+            .iter()
+            .map(|d| d.diagnostic.render(program.source(d.file)))
+            .collect()
+    })
 }
 
 /// `diagnostics`, which point into `program`'s files, in the §18.1 text form, back to

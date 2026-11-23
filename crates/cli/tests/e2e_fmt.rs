@@ -200,6 +200,32 @@ fn formats_named_files_in_place_and_lists_only_the_changed() {
 }
 
 #[test]
+fn a_test_file_formats_as_any_afk_file_does() {
+    // `commits_test.afk` beside `commits.afk` holds test blocks (§3.8), which the walk picks
+    // up as it does every `.afk` file, and the printer writes by its own rules.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let commits = "check_commit :: proc(message: str) -> bool {\n  message != \"\"\n}\n";
+    let messy = "// 検査\ntest   \"rejects a full stop 日本\"   {\n\n  _ = check_commit(\"fix: 日本.\")    // ✓\n\n\n  _ = check_commit(\"\")\n}\n";
+    let canonical = "// 検査\ntest \"rejects a full stop 日本\" {\n  _ = check_commit(\"fix: 日本.\") // ✓\n\n  _ = check_commit(\"\")\n}\n";
+    write(root, "shared/commits.afk", commits);
+    write(root, "shared/commits_test.afk", messy);
+
+    let (code, out, err) = afkd(root, &["fmt", "--check", "shared"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(1), "shared/commits_test.afk\n", "")
+    );
+    let (code, out, err) = afkd(root, &["fmt", "shared"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "shared/commits_test.afk\n", "")
+    );
+    assert_eq!(read(root, "shared/commits_test.afk"), canonical);
+    assert_eq!(read(root, "shared/commits.afk"), commits);
+}
+
+#[test]
 fn check_lists_what_would_change_exits_1_and_writes_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

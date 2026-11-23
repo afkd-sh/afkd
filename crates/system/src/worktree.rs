@@ -707,6 +707,7 @@ mod tests {
                 hostname: &|| "build-01".to_owned(),
                 zone: None,
                 by_hand: false,
+                tests: afkd_lang::Tests::Skip,
             },
         );
         outcome

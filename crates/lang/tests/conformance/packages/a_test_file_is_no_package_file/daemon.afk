@@ -1,0 +1,16 @@
+// case: check
+// spec: 19, 19.2, 19.3, 19.4, 12.3
+// A file ending in `_test.afk` is a test file of its directory's package, and no package file.
+// Every load but `afkd test`'s and `afkd lint`'s skips them and drops the test blocks of the
+// files it reads, so `main_test.afk` and `shared/commits_test.afk`, both broken, never affect
+// this one, and the test block in `shared/commits.afk` that calls `sh`, which no test may,
+// is dropped with them.
+import "afkd"; import "svc:manual"
+
+import "shared"
+
+report :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{shared.LIMIT}
+  }
+}
