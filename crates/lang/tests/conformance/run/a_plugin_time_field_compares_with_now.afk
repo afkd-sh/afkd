@@ -20,10 +20,10 @@ site :: service(manual) {
       } else if d <= time.now() {
         $ echo #{issue.key}: due, the same second #{time.to_unix(d) == time.to_unix(start)}
       } else {
-        $ echo #{issue.key}: due in 48h #{time.to_unix(d) - time.to_unix(start) == 172800}
+        $ echo #{issue.key}: due in 48h #{time.to_unix(d) - time.to_unix(start) == 172_800}
       }
     }
-    when := time.from_unix(1767268800)
+    when := time.from_unix(1_767_268_800)
     fixed := tracker.lookup("6", "tracker:ENG-6", due=when) ?? fail("no issue")
     back := fixed.due ?? fail("no due date")
     $ echo #{time.to_unix(back)} #{back == when}

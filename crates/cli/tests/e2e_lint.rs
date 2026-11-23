@@ -132,6 +132,14 @@ fn cases() -> Vec<Case> {
                        before it in its block, so it turns nothing back on",
         },
         Case {
+            rule: "digit-grouping",
+            tree: entry(main(&manual(
+                "    limit := 20000\n    $ echo \"上限 #{limit} — 日本\"\n",
+            ))),
+            headline: "daemon.afk:5:14: warning: digit-grouping: 20000 has no _ between its \
+                       thousands",
+        },
+        Case {
             rule: "unused-value",
             tree: entry(main(&manual("    sh(\"echo 日本\")\n"))),
             headline: "daemon.afk:5:5: warning: unused-value: the result[afkd.Process_Result, \

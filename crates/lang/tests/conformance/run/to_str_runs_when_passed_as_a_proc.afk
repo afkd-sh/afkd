@@ -23,8 +23,8 @@ apply_float :: proc(xs: list[float], f: proc(x: float) -> str) -> list[str] {
 
 rows :: service(manual) {
   on_run proc(run: afkd.Run) {
-    ns := [ 0, -7, 1_000, 9223372036854775807, -9223372036854775807 - 1 ]
-    xs := [ 0.5, -0.0025, 1000000000000000000000.0, 2.0, 9223372036854775808.0 ]
+    ns := [ 0, -7, 1_000, 9_223_372_036_854_775_807, -9_223_372_036_854_775_807 - 1 ]
+    xs := [ 0.5, -0.0025, 1_000_000_000_000_000_000_000.0, 2.0, 9_223_372_036_854_775_808.0 ]
     shown := apply(ns, int.to_str)
     for i, n in ns { io.println("int 日本 ✓ #{shown[i]} | #{n}") }
     floats := apply_float(xs, float.to_str)

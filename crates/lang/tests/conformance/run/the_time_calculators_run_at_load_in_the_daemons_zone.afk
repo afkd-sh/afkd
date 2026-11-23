@@ -25,7 +25,7 @@ describe :: proc(seconds: int) -> str {
   "#{t} #{time.weekday(t)} #{shown} #{time.to_unix(next)}"
 }
 
-WEEK :: describe(604800)
+WEEK :: describe(604_800)
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -36,6 +36,6 @@ site :: service(manual) {
     $ echo parsed #{PARSED} #{time.to_unix(time.parse(" 1970-01-01 05:30 ", "%F %H:%M") ?? time.from_unix(1))}
     $ echo missed #{MISSED} #{time.to_unix(time.parse("31.02.1970 — 日本", "%d.%m.%Y") ?? time.from_unix(7))}
     $ echo week #{WEEK}
-    $ echo week #{describe(604800)}
+    $ echo week #{describe(604_800)}
   }
 }

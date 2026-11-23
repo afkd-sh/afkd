@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use crate::diag::{Diagnostic, Lint, SourceFile, Span};
 use crate::fence::{self, Found, Plugins};
+use crate::lexer::{self, Segment, Token, TokenKind};
 use crate::report::LintFinding;
 use crate::resolve::Evaluation;
 
@@ -102,6 +103,12 @@ pub const LINT_RULES: &[LintRule] = &[
         description: "Every `// fmt: off` and `// fmt: on` sits where `afkd fmt` reads it, and each \
                       `// fmt: on` ends a `// fmt: off`.",
         check: Check::Text(fmt_marker),
+    },
+    LintRule {
+        lint: Lint::DigitGrouping,
+        description: "A number of five or more digits before any `.` groups them with `_`, \
+                      as in `20_000`.",
+        check: Check::Text(digit_grouping),
     },
     load_rule(
         Lint::UnusedValue,
@@ -372,6 +379,65 @@ fn fmt_marker(file: &SourceFile) -> Vec<Diagnostic> {
     crate::printer::fmt_markers(file.text())
 }
 
+/// The `digit-grouping` rule: one finding per integer or float written with no `_` whose whole
+/// part, the digits before any `.`, is five or more long, over the literal. It reads the
+/// literal as written, which the checker no longer holds, so it lexes the file and walks every
+/// token, those inside a `#{…}` and a `$(…)` options list too.
+fn digit_grouping(file: &SourceFile) -> Vec<Diagnostic> {
+    let text = file.text();
+    let mut findings = Vec::new();
+    group_digits(&lexer::lex(text).tokens, text, &mut findings);
+    findings
+}
+
+/// The `digit-grouping` findings among `tokens`, in source order, in `text`.
+fn group_digits(tokens: &[Token], text: &str, findings: &mut Vec<Diagnostic>) {
+    for token in tokens {
+        match &token.kind {
+            TokenKind::Int(_) | TokenKind::Float(_) => {
+                let literal = &text[token.span.start..token.span.end];
+                let whole = literal.split('.').next().unwrap_or(literal);
+                if !literal.contains('_') && whole.len() >= 5 {
+                    findings.push(
+                        Diagnostic::warning(
+                            Lint::DigitGrouping,
+                            token.span,
+                            format!("{literal} has no _ between its thousands"),
+                        )
+                        .hint(format!("write {}", grouped(literal))),
+                    );
+                }
+            }
+            TokenKind::Str(segments) | TokenKind::Fenced(segments) | TokenKind::Shell(segments) => {
+                for segment in segments {
+                    if let Segment::Interp(interp) = segment {
+                        group_digits(&interp.tokens, text, findings);
+                    }
+                }
+            }
+            TokenKind::ShellOptions(interp) => group_digits(&interp.tokens, text, findings),
+            _ => {}
+        }
+    }
+}
+
+/// `literal`, an integer or a float with no `_`, with its whole part grouped in threes from
+/// the right and its fraction as written: `1500000` is `1_500_000`, `12345.5` is `12_345.5`.
+fn grouped(literal: &str) -> String {
+    let (whole, fraction) = literal
+        .split_once('.')
+        .map_or((literal, ""), |(whole, _)| (whole, &literal[whole.len()..]));
+    let mut out = String::with_capacity(literal.len() + whole.len() / 3);
+    for (at, digit) in whole.chars().enumerate() {
+        if at > 0 && (whole.len() - at) % 3 == 0 {
+            out.push('_');
+        }
+        out.push(digit);
+    }
+    out.push_str(fraction);
+    out
+}
+
 /// Where `finding`'s caret goes in `file`: under its needle on its line, else under the
 /// line's first non-blank character.
 fn needle_span(file: &SourceFile, finding: &ConfigFinding) -> Span {
@@ -528,15 +594,122 @@ mod tests {
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 24 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 25 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 24 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 25 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 24 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 25 rules over 2 files"
         );
+    }
+
+    /// Each `digit-grouping` finding in `text` as `(literal, hint)`.
+    fn grouping(text: &str) -> Vec<(String, String)> {
+        let file = SourceFile::new("daemon.afk", text);
+        digit_grouping(&file)
+            .iter()
+            .map(|d| {
+                let hint = d.labels.first().map(|label| label.message.clone());
+                (
+                    text[d.span.start..d.span.end].to_owned(),
+                    hint.unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_number_with_no_underscore_is_asked_to_group() {
+        for (text, literal, hint) in [
+            ("X :: 20000", "20000", "write 20_000"),
+            ("X :: 1500000", "1500000", "write 1_500_000"),
+            ("X :: 12345.5", "12345.5", "write 12_345.5"),
+            ("X :: -20000", "20000", "write 20_000"),
+            ("X :: 123456", "123456", "write 123_456"),
+            (
+                "X :: 1234567.123456",
+                "1234567.123456",
+                "write 1_234_567.123456",
+            ),
+            ("X :: \"a #{20000} b\"", "20000", "write 20_000"),
+        ] {
+            assert_eq!(
+                grouping(text),
+                vec![(literal.to_owned(), hint.to_owned())],
+                "{text}"
+            );
+        }
+        let file = SourceFile::new("daemon.afk", "X :: 20000");
+        assert_eq!(
+            digit_grouping(&file)[0].clone().named().message,
+            "digit-grouping: 20000 has no _ between its thousands"
+        );
+    }
+
+    #[test]
+    fn a_number_inside_a_shell_line_or_its_options_is_found_in_order() {
+        let text = "X :: 10000\n    $(timeout: 30000ms, retries: 40000) echo #{50000}\n";
+        let literals: Vec<String> = grouping(text).into_iter().map(|(l, _)| l).collect();
+        assert_eq!(literals, ["10000", "40000", "50000"], "{text}");
+    }
+
+    #[test]
+    fn a_short_or_grouped_number_or_other_text_is_passed() {
+        for text in [
+            "X :: 2026",
+            "X :: 1000",
+            "X :: 9999",
+            "X :: 20_000",
+            "X :: 20_00",
+            "X :: 1_0000",
+            "X :: 1_250.50",
+            "X :: 12345.5_5",
+            "X :: 0.123456",
+            "X :: 86400000ms",
+            "X :: 20000_",
+            "// 20000 in a comment\nX :: 1",
+            "/* 20000 */ X :: 1",
+            "X :: \"plain 20000 text\"",
+            "    $ echo 20000 and 12345.5\n",
+        ] {
+            assert_eq!(grouping(text), vec![], "{text}");
+        }
+    }
+
+    #[test]
+    fn digit_grouping_puts_the_caret_under_the_literal_after_wide_glyphs() {
+        let text = "X :: \"上限 #{20000}\"";
+        let file = SourceFile::new("daemon.afk", text);
+        let found = digit_grouping(&file);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let rendered = found[0].clone().named().render(&file);
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "daemon.afk:1:12: warning: digit-grouping: 20000 has no _ between its thousands",
+                text,
+                // Two columns for each of the 2 wide glyphs, one for each other character.
+                &format!("{}^^^^^", " ".repeat(13)),
+                "  hint: write 20_000",
+            ],
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn grouped_counts_threes_from_the_right() {
+        for (literal, want) in [
+            ("12345", "12_345"),
+            ("123456", "123_456"),
+            ("1234567", "1_234_567"),
+            ("12345.5", "12_345.5"),
+            ("12345.678901", "12_345.678901"),
+        ] {
+            assert_eq!(grouped(literal), want);
+        }
     }
 }

@@ -355,7 +355,7 @@ map_lit       = '{' [ entry { ',' entry } [ ',' ] ] '}'
 entry         = ( identifier | string_lit ) ':' expr
 ```
 
-**Integers** are decimal digits, with `_` allowed between two digits: `3`, `1_000`. An integer is 64-bit, so the largest is `9223372036854775807`. A negative value is unary `-` before a literal (§3.2); the least integer, `-9223372036854775807 - 1`, has no literal of its own. There is no hex.
+**Integers** are decimal digits, with `_` allowed between two digits: `3`, `1_000`. An integer is 64-bit, so the largest is `9223372036854775807`. A negative value is unary `-` before a literal (§3.2); the least integer, `-9223372036854775807 - 1`, has no literal of its own. There is no hex. `afkd lint` asks for `_` in a number of five or more digits, `20_000` rather than `20000`, and `afkd fmt` leaves a number as written.
 
 **Floats** are digits, a `.` and digits: `0.5`, `3.0`, `1_250.50`. `_` goes between two digits on either side of the point. A digit is required on both sides, so `.5` and `1.` are errors. There is no exponent form. A float is a 64-bit IEEE double that is never NaN or infinite (§3.2).
 
@@ -1755,7 +1755,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that review
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 24 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
 ```
 
 **Errors**
@@ -7576,6 +7576,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 
 | Rule | Warning | Section |
 | --- | --- | --- |
+| `digit-grouping` | `<number> has no _ between its thousands`, at an integer or a float's whole part of five or more digits with no `_`, with the hint `write 20_000`, the digits grouped in threes from the right; a number with any `_` is never reported | §1.7 |
 | `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
 | `never-runs` | `code after fail(…) never runs`, and the same after a call of a `-> !` proc (`code after die(…) never runs`), `return`, `break`, `continue` and `if/else` | §4.7 to §4.9, §4.5, §6.1 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |

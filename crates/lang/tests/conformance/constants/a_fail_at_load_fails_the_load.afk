@@ -22,7 +22,7 @@ share :: proc(total: int, parts: int) -> int {
   total / parts
 }
 grow :: proc() -> int {
-  mut n := 9223372036854775807
+  mut n := 9_223_372_036_854_775_807
   n += 1
   n
 }

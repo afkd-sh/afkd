@@ -11,5 +11,5 @@ spin :: proc(n: int) -> int {
 }
 
 SMALL :: spin(10)
-LARGE :: spin(2000000) // error: spin() ran past the load's 1000000 steps // hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot
+LARGE :: spin(2_000_000) // error: spin() ran past the load's 1000000 steps // hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot
 AFTER :: spin(1)

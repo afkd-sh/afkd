@@ -517,8 +517,8 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
     fn the_tree_lint_finds_what_lint_files_finds_on_disk() {
         // One tree with a finding of each kind of source, in two packages and a plugin config
         // file no load reads, written to disk and held in memory: a line of wide glyphs past
-        // the margin, a stray `// fmt: on`, an unused value, a PascalCase type, a redundant
-        // `as`, a service beside `main`, and that unread file.
+        // the margin, a stray `// fmt: on`, an ungrouped long number, an unused value, a
+        // PascalCase type, a redundant `as`, a service beside `main`, and that unread file.
         let wide = format!("// 夜間ビルド {}", "日".repeat(92));
         let tree = [
             (
@@ -527,8 +527,8 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                     "import \"afkd\"; import \"svc:manual\"\nimport \"jobs\"\n\n{wide}\n\n\
                      DeployTarget :: struct {{\n  path: str,\n}}\n\nmain :: proc() {{\n  \
                      $ echo 日本\n}}\n\nnotes :: service(manual) {{\n  on_run proc(run: afkd.Run) \
-                     {{\n    // fmt: on\n    sh(\"echo 媒体 ✓\")\n    jobs.ship(\"/srv/リポ\")\n  \
-                     }}\n}}\n"
+                     {{\n    // fmt: on\n    limit := 20000\n    $ echo 上限 #{{limit}}\n    \
+                     sh(\"echo 媒体 ✓\")\n    jobs.ship(\"/srv/リポ\")\n  }}\n}}\n"
                 ),
             ),
             (
@@ -572,6 +572,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
             [
                 "line-length",
                 "fmt-marker",
+                "digit-grouping",
                 "unused-value",
                 "pascal-case",
                 "skipped-service",

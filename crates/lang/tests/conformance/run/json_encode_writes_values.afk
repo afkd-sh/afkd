@@ -11,7 +11,7 @@ Row :: struct { title: str, id: int, level: Level, note: str?, seats: map[str, i
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    leaf := Row { title: "VW \"ID.3\"\tback\\slash", id: -9223372036854775807, level: .low, note: "a/b", seats: { }, price: 0.1, kids: [ ] }
+    leaf := Row { title: "VW \"ID.3\"\tback\\slash", id: -9_223_372_036_854_775_807, level: .low, note: "a/b", seats: { }, price: 0.1, kids: [ ] }
     row := Row {
       title: "Kia — 日本 ✓ 🚗",
       id: 690,
@@ -23,7 +23,7 @@ site :: service(manual) {
     }
     io.println(json.encode(row))
     io.println(json.encode(row, indent=true))
-    io.println(json.encode([ 1.0, -0.0, 2.5, 1000000000000000000000.0, 1.0 / 3.0 ]))
+    io.println(json.encode([ 1.0, -0.0, 2.5, 1_000_000_000_000_000_000_000.0, 1.0 / 3.0 ]))
     io.println(json.encode({ "on": true, "off": false }))
     maybe: Level? = nil
     io.println("#{json.encode(maybe)} #{json.encode(Level.high)} #{json.encode("line\nnext")}")

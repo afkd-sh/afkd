@@ -14,7 +14,7 @@ nightly :: service(interval) {
     n: int = issue.estimate // error: expected int, found int?
     _ = tracker.relate(issue, parent="ENG-2") // error: expected tracker.Issue?, found str
     _ = tracker.relate(nil) // error: expected tracker.Issue, found nil
-    _ = tracker.lookup("2", "ENG-2", due=1767268800) // error: expected time.Time?, found int
+    _ = tracker.lookup("2", "ENG-2", due=1_767_268_800) // error: expected time.Time?, found int
     _ = tracker.lookup("3", "ENG-3", estimate="three") // error: expected int?, found str
     ws := tracker.Workspace{ api_key: "k" }
     _ = tracker.Workspace{ api_key: "k", team: 7 } // error: expected str?, found int

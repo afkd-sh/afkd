@@ -41,4 +41,4 @@ HELD :: fn.map([ 1 ], PICK) // error: a constant must be known at load: the proc
 TEXTS :: fn.map([ 1 ], int.to_str) // error: a constant must be known at load: int.to_str is not
 PASSED :: apply(title) // error: apply() cannot run at load: it reaches the proc value f at daemon.afk:29
 STD :: as_texts() // error: as_texts() cannot run at load: it reaches the proc value int.to_str at daemon.afk:33
-LONG :: fn.map([ 600000, 600000 ], spin) // error: fn.map() ran past the load's 1000000 steps // hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot
+LONG :: fn.map([ 600_000, 600_000 ], spin) // error: fn.map() ran past the load's 1000000 steps // hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot

@@ -12,7 +12,7 @@ site :: service(manual) {
     t: Target = .production
     $ echo #{0.1 + 0.2} #{3.0} #{1_250.50} #{-1.5} #{1.0 / 3.0} #{true} #{t}
     io.println("##{x} stays, and so does $HOME — 日本")
-    at := time.from_unix(1793379907)
+    at := time.from_unix(1_793_379_907)
     date_check := "test \"$AT\" = \"$(date -d @1793379907 +%Y-%m-%dT%H:%M:%S%:z)\""
     same := match sh(date_check, env={ AT: "#{at}" }) {
       .ok(_) => true

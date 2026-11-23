@@ -76,6 +76,60 @@ fn lint_tree_lints_an_in_memory_tree() {
 }
 
 #[test]
+fn lint_tree_asks_for_digit_grouping_and_fmt_leaves_a_number_as_written() {
+    // A long float in a setting-like constant, a long int in a condition among wide glyphs,
+    // and a line past the margin, so the rule's place after `line-length` and `fmt-marker`
+    // shows.
+    let long = format!("// 夜間ビルド {}", "日".repeat(92));
+    let daemon = format!(
+        "import \"afkd\"\n\n{long}\n\ncapacity :: 12345.5\n\n\
+         check :: proc(output: str) {{\n  if len(output) > 20000 {{\n    $ echo 日本 ✓\n  }}\n}}\n"
+    );
+    let found = lint(&[("daemon.afk", &daemon)]);
+    assert_eq!(
+        placed(&found),
+        [
+            ("line-length", "daemon.afk", 3),
+            ("digit-grouping", "daemon.afk", 5),
+            ("digit-grouping", "daemon.afk", 8),
+        ],
+        "{found:#?}"
+    );
+    let heads: Vec<(String, Vec<String>)> = found[1..]
+        .iter()
+        .map(|f| {
+            let named = f.diagnostic.clone().named();
+            let hints = named.labels.iter().map(|l| l.message.clone()).collect();
+            (named.message, hints)
+        })
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            (
+                "digit-grouping: 12345.5 has no _ between its thousands".to_owned(),
+                vec!["write 12_345.5".to_owned()]
+            ),
+            (
+                "digit-grouping: 20000 has no _ between its thousands".to_owned(),
+                vec!["write 20_000".to_owned()]
+            ),
+        ]
+    );
+    let rendered = found[2].diagnostic.clone().named().render(&found[2].file);
+    assert_eq!(
+        rendered,
+        "daemon.afk:8:20: warning: digit-grouping: 20000 has no _ between its thousands\n  \
+         if len(output) > 20000 {\n                   ^^^^^\n  hint: write 20_000\n"
+    );
+
+    // `afkd fmt` leaves each number as it is written.
+    let formatted = format(&daemon, support::agents()).expect("the file parses");
+    assert!(formatted.contains("capacity :: 12345.5\n"), "{formatted}");
+    assert!(formatted.contains("> 20000 {"), "{formatted}");
+}
+
+#[test]
 fn lint_tree_takes_skipped_service_from_the_by_hand_pass() {
     // A file with `main` beside a service: the daemon's load reports nothing, and the load by
     // hand skips the service once.

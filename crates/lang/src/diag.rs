@@ -65,6 +65,8 @@ pub enum Lint {
     LineLength,
     /// A `// fmt: off` or `// fmt: on` that `afkd fmt` reads as a plain comment.
     FmtMarker,
+    /// An integer, or a float's whole part, of five or more digits with no `_` in it.
+    DigitGrouping,
     /// A call's value that is neither used nor dropped with `_ =`.
     UnusedValue,
     /// A statement after one that ends every path.
@@ -115,9 +117,10 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::LineLength,
         Self::FmtMarker,
+        Self::DigitGrouping,
         Self::UnusedValue,
         Self::NeverRuns,
         Self::ShDuplicatesStd,
@@ -148,6 +151,7 @@ impl Lint {
         match self {
             Self::LineLength => "line-length",
             Self::FmtMarker => "fmt-marker",
+            Self::DigitGrouping => "digit-grouping",
             Self::UnusedValue => "unused-value",
             Self::NeverRuns => "never-runs",
             Self::ShDuplicatesStd => "sh-duplicates-std",

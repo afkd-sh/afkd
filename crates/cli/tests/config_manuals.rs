@@ -2251,6 +2251,95 @@ fn no_repo_afk_file_or_fence_pastes_a_value_into_sh() {
     );
 }
 
+/// The fewest `.afk` files [`repo_afk_files`] finds: the conformance cases alone are more.
+const MIN_REPO_AFK_FILES: usize = 1000;
+
+/// Every `.afk` file under the repo root, sorted: the examples, the app's assets, the
+/// fixtures and the language's conformance cases. `target/` and every dot-directory, such as
+/// `.git` and afkd's runtime dir, are left out.
+fn repo_afk_files() -> Vec<PathBuf> {
+    fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
+        let entries =
+            std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry.expect("a readable dir entry").path();
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            if path.is_dir() {
+                if name.is_some_and(|n| n != "target" && !n.starts_with('.')) {
+                    walk(&path, into);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "afk") {
+                into.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&PathBuf::from(REPO_ROOT), &mut files);
+    files.sort();
+    files
+}
+
+/// The `digit-grouping` findings in `source`, each rendered and named by `at`.
+fn ungrouped_in(at: &str, source: &str) -> Vec<String> {
+    let file = afkd_lang::SourceFile::new(at, source);
+    afkd_lang::lint::text_findings(&file)
+        .into_iter()
+        .filter(|d| d.lint == Some(afkd_lang::Lint::DigitGrouping))
+        .map(|d| format!("{at}:\n{}", d.named().render(&file)))
+        .collect()
+}
+
+#[test]
+fn no_repo_afk_file_or_fence_writes_a_long_number_ungrouped() {
+    // No fence of a snippet page and no `.afk` file in the repo, the language's conformance
+    // cases included, writes a number of five or more digits before any `.` with no `_`
+    // (reference §16.4): what a reader copies passes `afkd lint`. A long number, checked the
+    // same way, is found, so the scan is not vacuous.
+    let found = ungrouped_in("probe.afk", "X :: 20000\n");
+    assert_eq!(found.len(), 1, "a long number is found: {found:?}");
+
+    let mut ungrouped = Vec::new();
+    for (page, doc, _) in SNIPPET_PAGES {
+        let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
+        for unit in validation_units(page, snippets).unwrap_or_else(|err| panic!("{err}")) {
+            for (at, input) in unit_inputs(page, &unit).unwrap_or_else(|err| panic!("{err}")) {
+                match input {
+                    fence::Input::Block { source, .. } => {
+                        ungrouped.extend(ungrouped_in(&at, &source));
+                    }
+                    fence::Input::Tree(files) => {
+                        for (path, source) in files {
+                            ungrouped.extend(ungrouped_in(&format!("{at} {path}"), &source));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let files = repo_afk_files();
+    assert!(
+        files.len() >= MIN_REPO_AFK_FILES,
+        "only {} .afk files were found: the walk is not reaching the tree",
+        files.len()
+    );
+    for path in &files {
+        let at = path
+            .strip_prefix(REPO_ROOT)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {at}: {e}"));
+        ungrouped.extend(ungrouped_in(&at, &source));
+    }
+    assert!(
+        ungrouped.is_empty(),
+        "{} number(s) of five or more digits have no _: \
+         group each in threes from the right:\n\n{}",
+        ungrouped.len(),
+        ungrouped.join("\n")
+    );
+}
+
 #[test]
 fn every_conf_fence_is_in_afkd_fmt_style() {
     // The formatting leg of the snippet gate: every validated fence of every snippet page

@@ -2260,7 +2260,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 24 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -2441,7 +2441,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
   mut output := fs.read_file(log_path) ?? "(no output kept)"
-  if len(output) > 20000 {
+  if len(output) > 20_000 {
     output = "(too long to quote: read #{log_path})"
   }
   match fixer(`
@@ -2703,7 +2703,7 @@ fixer :: agent(claude) {
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
   mut output := fs.read_file(log_path) ?? "(no output kept)"
-  if len(output) > 20000 {
+  if len(output) > 20_000 {
     output = "(too long to quote: read #{log_path})"
   }
   match fixer(`

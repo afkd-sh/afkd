@@ -5,7 +5,7 @@ import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    f := 9223372036854775808.0
+    f := 9_223_372_036_854_775_808.0
     $ echo #{int(f)}
   }
 }

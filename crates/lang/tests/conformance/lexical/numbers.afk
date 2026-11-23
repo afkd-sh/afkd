@@ -12,9 +12,9 @@ I :: 1.5s // error: invalid number `1.5s` // hint: a duration's numbers are whol
 J :: 1.0e5 // error: invalid number `1.0e5` // hint: a float is digits, `.` and digits, as in `1.5`; there is no exponent
 K :: 0x1f // error: invalid number `0x1f` // hint: numbers are decimal; there is no hex
 L :: 9223372036854775808 // error: invalid number `9223372036854775808` // hint: the largest integer is 9223372036854775807
-M :: 9223372036854775807
+M :: 9_223_372_036_854_775_807
 // The least integer has no literal of its own.
-LEAST :: -9223372036854775807 - 1
+LEAST :: -9_223_372_036_854_775_807 - 1
 HUGE :: 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.0 // error: invalid number // hint: the float is too large
 // Each stands in as one operand: one error each, nothing between them.
 N :: 1_ + 1._5 * 1. // error: invalid number `1_` // error: invalid number `1._5` // error: invalid number `1.` // hint: write `1.0`

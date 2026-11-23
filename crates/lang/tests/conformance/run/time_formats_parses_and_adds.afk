@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"; import "std:time"
 
 stamp :: service(manual) {
   on_run proc(run: afkd.Run) {
-    n := 1793379907
+    n := 1_793_379_907
     t := time.from_unix(n)
     layout := "%Y-%m-%d %H:%M:%S %:z %u %j %a %b — 日本 ✓"
     shown := time.format(t, layout)

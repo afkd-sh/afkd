@@ -384,15 +384,17 @@ Some things a config should keep are not faults: the config loads and runs all t
 same, so `afkd validate` passes it. `afkd lint` checks them. It runs everything
 `validate` does first, in the same process. A config `validate` refuses gets
 `validate`'s card and its verdict, exits `1`, and no rule runs on it. On a config
-that loads, every rule runs: `line-length` and `fmt-marker` over every file `validate`
-checked, the main file and every package file it reaches, and the rest over what the
-load found in them. `skipped-service` reads the entry file as `afkd FILE` would run it
-by hand, and `unknown-model` reads each agent of the loaded config.
+that loads, every rule runs: `line-length`, `fmt-marker` and `digit-grouping` over
+every file `validate` checked, the main file and every package file it reaches, and
+the rest over what the load found in them. `skipped-service` reads the entry file as
+`afkd FILE` would run it by hand, and `unknown-model` reads each agent of the loaded
+config.
 
 | Rule | What it checks |
 |---|---|
 | `line-length` | No line is longer than 100 characters. |
 | `fmt-marker` | Every `// fmt: off` and `// fmt: on` sits where `afkd fmt` reads it, and each `// fmt: on` ends a `// fmt: off`. |
+| `digit-grouping` | A number of five or more digits before any `.` groups them with `_`, as in `20_000`. |
 | `unused-value` | A call's value is used, or dropped on purpose with `_ =`. |
 | `never-runs` | No statement follows one that ends every path. |
 | `sh-duplicates-std` | No `sh` or `exec` command does what a std call does. |
@@ -435,10 +437,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 24 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 24
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 25
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not

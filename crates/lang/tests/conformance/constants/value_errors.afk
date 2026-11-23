@@ -2,8 +2,8 @@
 // spec: 5.2, 3.2
 SITES :: { blog: "/srv/blog" }
 DIV   :: 1 / 0 // error: division by zero
-ADD   :: 9223372036854775807 + 1 // error: integer overflow
-SUB   :: -9223372036854775807 - 2 // error: integer overflow
+ADD   :: 9_223_372_036_854_775_807 + 1 // error: integer overflow
+SUB   :: -9_223_372_036_854_775_807 - 2 // error: integer overflow
 SUM   :: 2000000000000h + 2000000000000h // error: duration overflow
 KEY   :: SITES.blgo // error: a map key is read with brackets // hint: write SITES["blgo"] // error: constant map SITES has no key "blgo" // hint: did you mean "blog"?
 QUOTE :: SITES["nope"] // error: constant map SITES has no key "nope" // hint: its keys are blog
