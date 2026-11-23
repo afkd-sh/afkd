@@ -1,0 +1,48 @@
+// case: run
+// spec: 6.4, 5.6, 14.21, 16.4
+// A proc written inline is a value made when the code runs, and it copies in each local and
+// parameter of the code around it that it reads. Passed to `fn.filter` and `fn.map` it writes
+// every type or reads them from the type it fits; one is returned from a proc and one is held
+// in a struct field. One that reads a `mut` local and a parameter, called after the local
+// changes, sees the value the local had when it was made. One that reads nothing of the code
+// around it loads and runs, and is the `proc-reads-no-locals` warning.
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:str"
+
+Matcher :: struct { name: str, test: proc(text: str) -> bool }
+
+/// A test for the words that start with `prefix`.
+starting :: proc(prefix: str) -> proc(text: str) -> bool {
+  proc(text: str) -> bool { str.starts_with(text, prefix) }
+}
+
+/// The words longer than `min` that start with the prefix it has when `keep` is made.
+kept :: proc(words: list[str], min: int) -> list[str] {
+  mut prefix := "är"
+  keep := proc(n: str) -> bool { str.starts_with(n, prefix) && len(n) > min }
+  prefix = "ü"
+  $ echo called after the change: #{keep("ärger")} #{keep("ümlaut")} #{prefix}
+  fn.filter(words, keep)
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    words := ["ärger", "ümlaut", "日本", "ärmel", "ok"]
+    mut prefix := "är"
+    written := fn.filter(words, proc(n: str) -> bool { str.starts_with(n, prefix) })
+    read := fn.filter(words, proc(n) { len(n) > 2 })
+    prefix = "ü"
+    $ echo written: #{str.join(written, ", ")}
+    $ echo read: #{str.join(read, ", ")}
+    marked := fn.map(words, proc(n: str) -> str { "#{n}→#{prefix}" })
+    echoed := fn.map(words, proc(n) { "#{n}…" })
+    $ echo marked: #{str.join(marked, ", ")}
+    $ echo echoed: #{str.join(echoed, ", ")}
+    $ echo kept: #{str.join(kept(words, 3), ", ")}
+    begins := starting("ö")
+    $ echo returned: #{begins("önsker")} #{begins("ärger")}
+    matcher := Matcher{ name: "umlaut", test: proc(text: str) -> bool { str.starts_with(text, prefix) } }
+    $ echo field: #{matcher.name} #{matcher.test("ümlaut")} #{matcher.test("ärger")}
+    double := proc(x: int) -> int { x * 2 } // warning: double reads nothing of the code around it, so name it with :: // hint: double :: proc(x: int) -> int { x * 2 }
+    $ echo double: #{double(21)}
+  }
+}

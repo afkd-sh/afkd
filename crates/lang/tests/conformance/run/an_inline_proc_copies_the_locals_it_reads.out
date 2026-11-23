@@ -1,0 +1,9 @@
+written: ärger, ärmel
+read: ärger, ümlaut, ärmel
+marked: ärger→ü, ümlaut→ü, 日本→ü, ärmel→ü, ok→ü
+echoed: ärger…, ümlaut…, 日本…, ärmel…, ok…
+called after the change: true false ü
+kept: ärger, ärmel
+returned: true false
+field: umlaut true false
+double: 42

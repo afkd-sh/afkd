@@ -1472,9 +1472,24 @@ fn cases() -> Vec<Case> {
             "go :: proc(name: str) {\n  GREETING :: \"hello, #{name}\"\n}\n",
         ),
         main_case(
-            "resolve/local_proc_captures",
-            "cannot capture parameter",
+            "resolve/local_proc_reads_a_local",
+            "is bound at load with ::, so it cannot read",
             "go :: proc(diff: str) {\n  helper :: proc() {\n    $ echo #{diff}\n  }\n  helper()\n}\n",
+        ),
+        main_case(
+            "resolve/inline_proc_copy_assigned",
+            "prefix is a copy the proc took when it was made, and cannot be assigned",
+            "go :: proc(prefix: str) {\n  f := proc(n: str) -> str {\n    prefix = n\n    prefix\n  }\n  _ = f(\"リポ\")\n}\n",
+        ),
+        main_case(
+            "resolve/inline_proc_default",
+            "a proc written inline takes no default",
+            "go :: proc() {\n  f := proc(n: int = 1) -> int { n }\n  _ = f(2)\n}\n",
+        ),
+        main_case(
+            "resolve/proc_reads_no_locals",
+            "double reads nothing of the code around it, so name it with ::",
+            "go :: proc() {\n  double := proc(x: int) -> int { x * 2 }\n  _ = double(21)\n}\n",
         ),
         main_case(
             "resolve/case_only_top_level",
@@ -1745,6 +1760,21 @@ fn cases() -> Vec<Case> {
             "check/default_names_a_definition",
             "a default is a load-time value",
             "import \"ai:claude\"\nbuilder :: agent(claude) { model \"opus\" }\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a(\"日本 — レビュー\")\n}\n",
+        ),
+        main_case(
+            "check/inline_proc_param_untyped",
+            "cannot tell the type of n",
+            "go :: proc() {\n  keep := proc(n) -> bool { len(n) > 3 }\n  _ = keep\n}\n",
+        ),
+        main_case(
+            "check/inline_proc_return_untyped",
+            "cannot tell the type this proc returns",
+            "import \"std:fn\"\n\ngo :: proc(names: list[str]) -> list[int] {\n  fn.map(names, proc(n) {\n    return len(n)\n  })\n}\n",
+        ),
+        main_case(
+            "check/inline_proc_in_a_setting",
+            "a proc written inline is made when code runs, so a setting or a default cannot hold one",
+            "jail :: sandbox {\n  read_only [ proc(n: str) -> str { n } ]\n}\n",
         ),
         main_case(
             "check/every_slot_in_one_scope",
@@ -3870,7 +3900,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 483;
+const SITES: usize = 489;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -1,0 +1,22 @@
+// case: fail
+// spec: 6.4, 14.21
+// Where the proc type leaves its return open, `fn.map`'s `U`, `fn.sort_by`'s `K` or
+// `fn.compose`'s `C`, a proc written inline that leaves out its `->` returns what its body's
+// last expression gives, and a `return` with a value in it has no type to be checked
+// against. With no proc type expected, a proc with no `->` returns nothing, as a declared one does.
+import "std:fn"
+
+go :: proc(names: list[str]) -> list[int] {
+  _ = fn.sort_by(names, proc(n) {
+    return len(n) // error: cannot tell the type this proc returns // hint: write it after ->, as in proc(n: str) -> int { … }
+  })
+  _ = fn.sort_by(names, proc(n) { len(n) })
+  _ = fn.sort_by(names, proc(n) -> int { len(n) })
+  once := proc(n: str) { // warning: once reads nothing of the code around it, so name it with :: // hint: once :: proc(n: str) { … }
+    return len(n) // error: this proc declares no return type, so return takes no value // hint: declare one with -> T after the parameters
+  }
+  once("日本")
+  fn.map(names, proc(n) {
+    return len(n) // error: cannot tell the type this proc returns // hint: write it after ->, as in proc(n: str) -> int { … }
+  })
+}

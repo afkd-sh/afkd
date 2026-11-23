@@ -12,7 +12,7 @@
 
 use crate::ast::{
     join_doc, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
-    ForStmt, IfStmt, Item, MatchStmt, ParallelBody, PatternKind, Setting, SettingValue, Stmt,
+    ForStmt, IfStmt, Item, MatchStmt, ParallelBody, PatternKind, Proc, Setting, SettingValue, Stmt,
     StmtKind, Trivia,
 };
 use crate::diag::Span;
@@ -143,6 +143,17 @@ impl<'t> Tree<'t> {
         self.decl_parts(&mut decl.value);
     }
 
+    /// A proc, declared or written inline: its parameters, then its block.
+    fn proc(&mut self, proc: &'t mut Proc) {
+        for param in &mut proc.params {
+            self.node(param.span, &mut param.trivia);
+            if let Some(default) = &mut param.default {
+                self.expr(default);
+            }
+        }
+        self.block(&mut proc.body);
+    }
+
     /// A declaration's parts, without the declaration itself: a local one's statement
     /// is the node, at the same span (reference §5.6), and takes its description.
     fn decl_parts(&mut self, value: &'t mut DeclValue) {
@@ -156,15 +167,7 @@ impl<'t> Tree<'t> {
                     self.body(body);
                 }
             }
-            DeclValue::Proc(proc) => {
-                for param in &mut proc.params {
-                    self.node(param.span, &mut param.trivia);
-                    if let Some(default) = &mut param.default {
-                        self.expr(default);
-                    }
-                }
-                self.block(&mut proc.body);
-            }
+            DeclValue::Proc(proc) => self.proc(proc),
             DeclValue::Struct(decl) => {
                 for field in &mut decl.fields {
                     self.described(field.span, &mut field.trivia, &mut field.description);
@@ -356,6 +359,7 @@ impl<'t> Tree<'t> {
                 self.expr(&mut with.scope);
                 self.block(&mut with.body);
             }
+            ExprKind::Proc(proc) => self.proc(proc),
             ExprKind::Call { callee, args } => {
                 // A piped first argument is written before the callee, so pre-order
                 // visits it first.

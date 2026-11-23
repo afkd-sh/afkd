@@ -1,0 +1,34 @@
+// case: check
+// spec: 6.4, 14.21
+// A proc written inline may leave out the types of its parameters and its return where the proc
+// type it fits gives them: an `fn` function's, a struct field's, a declared return's, a list
+// item's, a typed local's and the place an `=` changes. It reads the open letter of `fn.map`,
+// `fn.sort_by` and `fn.compose` off its body's last expression. Each is also written out.
+import "std:fn"; import "std:str"
+
+Matcher :: struct { name: str, test: proc(text: str) -> bool }
+
+/// A test for the words longer than `min`: the return type gives the proc its types.
+longer :: proc(min: int) -> proc(text: str) -> bool {
+  proc(text) { len(text) > min }
+}
+
+go :: proc(words: list[str], min: int) -> list[str] {
+  written := fn.filter(words, proc(n: str) -> bool { len(n) > min })
+  read := fn.filter(words, proc(n) { len(n) <= min })
+  sizes := fn.map(words, proc(n) { len(n) + min })
+  upper := fn.map(words, proc(n: str) -> str { str.upper(n) })
+  ordered := fn.sort_by(words, proc(n) { len(n) + min })
+  keyed := fn.sort_by(words, proc(n: str) -> int { len(n) * min })
+  pipe := fn.compose(proc(n: str) -> int { len(n) + min }, proc(k) { "#{k}!" })
+  matcher := Matcher{ name: "日本", test: proc(text) { len(text) > min } }
+  tests: list[proc(text: str) -> bool] = [ proc(t) { len(t) > min }, longer(min) ]
+  mut step: proc(x: int) -> int = proc(x) { x }
+  step = proc(x) { x + min }
+  same: proc(x: int) -> int = proc(x) { x }
+  _ = [ written, read, ordered, keyed ]
+  _ = [ sizes, [ step(1), same(2), len(tests) ] ]
+  _ = [ pipe(words[0]), matcher.name ]
+  _ = matcher.test("リポ")
+  upper
+}

@@ -129,6 +129,10 @@ pub struct Checked {
     /// and span: `ws.api_key = …`, a `+=` and a destructuring's target alike. What tells the
     /// IR builder, which has no types, to mask what the statement stores there.
     pub(crate) secret_places: HashSet<(FileId, Span)>,
+    /// How many values each proc written inline returns (§6.4), by file and the proc's span:
+    /// what tells the IR builder, which has no types, whether its body's last expression is
+    /// returned, as the types it reads from the type it fits leave it no `->` to count.
+    pub(crate) inline_returns: HashMap<(FileId, Span), usize>,
 }
 
 /// What [`check`] needs besides the program.
@@ -392,6 +396,8 @@ struct Checker<'a> {
     member_calls: HashMap<(FileId, Span), String>,
     /// Each assignment target that ends in a plugin struct's `secret` field, by file and span.
     secret_places: HashSet<(FileId, Span)>,
+    /// How many values each proc written inline returns, by file and the proc's span.
+    inline_returns: HashMap<(FileId, Span), usize>,
     /// Each proc used as a value or an item of `~tools`, with the names of the parameters
     /// its value leaves unset, in walk order: the uses [`ProcTool`] cards are built for.
     tool_uses: Vec<(&'a ast::Decl, Vec<String>)>,
@@ -514,6 +520,27 @@ enum Code<'a> {
         slot: usize,
         rets: Vec<Type>,
     },
+    /// A proc written inline (§6.4), in the code `outer`: its return types, where each is
+    /// written, and whether they are left open by the type it fits, so its body's last
+    /// expression gives the one it returns. What it calls, the agents it reaches and the
+    /// service it runs in are the code's around it.
+    Inline {
+        rets: Vec<Type>,
+        ats: Vec<Span>,
+        open: bool,
+        outer: Box<Self>,
+    },
+}
+
+impl Code<'_> {
+    /// The innermost code that is not a proc written inline: the one the walk is in, where
+    /// that is the code that holds it.
+    fn around(&self) -> &Self {
+        match self {
+            Self::Inline { outer, .. } => outer.around(),
+            code => code,
+        }
+    }
 }
 
 /// A local, parameter or loop variable, and its type.
@@ -609,7 +636,7 @@ impl<'a> Scope<'a> {
     /// name may be a parameter it lacks.
     fn no_parens(&self) -> bool {
         matches!(
-            self.code,
+            self.code.around(),
             Code::Slot {
                 no_parens: true,
                 ..
@@ -836,6 +863,10 @@ struct Bound<'a> {
     /// Each proc that takes type parameters an `fn` call was passed by its name, by its
     /// parameter's index: its types are read off the shape it fits (§8.7).
     generic: Vec<(usize, &'a ast::Decl)>,
+    /// Each proc written inline that leaves a type out, passed to an `fn` call, by its
+    /// parameter's index: not typed yet, as the shape its parameter writes gives it the types
+    /// (§6.4, §14.21).
+    inline: Vec<(usize, &'a Expr)>,
     /// The type each type parameter of a proc's call was read as from its arguments, by its
     /// place (§8.7); `None` for one not read yet.
     types: Vec<Option<Type>>,
@@ -932,6 +963,7 @@ impl<'a> Checker<'a> {
             encode_shapes: HashMap::new(),
             member_calls: HashMap::new(),
             secret_places: HashSet::new(),
+            inline_returns: HashMap::new(),
             tool_uses: Vec::new(),
             proc_tools: HashMap::new(),
             tool_lists: HashMap::new(),
@@ -1792,19 +1824,20 @@ impl<'a> Checker<'a> {
 
     /// The code `sc` is in, when calls and agents there are recorded.
     fn owner(sc: &Scope<'a>) -> Option<Owner> {
-        match (sc.site, &sc.code) {
+        match (sc.site, sc.code.around()) {
             (Site::Code, Code::Slot { slot: Some(i), .. }) => Some(Owner::Slot(*i)),
             (Site::Code, _) => Self::node(sc).map(Owner::Code),
             _ => None,
         }
     }
 
-    /// The node of the call graph `sc` is in: a proc's body or a schema slot's.
+    /// The node of the call graph `sc` is in: a proc's body or a schema slot's. A proc
+    /// written inline is part of the code that holds it.
     fn node(sc: &Scope<'a>) -> Option<Node> {
-        match &sc.code {
+        match sc.code.around() {
             Code::Proc { decl, .. } => Some(Node::Proc(key(decl))),
             Code::Called { instance, slot, .. } => Some(Node::Slot(key(instance), *slot)),
-            Code::None | Code::Slot { .. } => None,
+            Code::None | Code::Slot { .. } | Code::Inline { .. } => None,
         }
     }
 
@@ -1919,13 +1952,13 @@ impl<'a> Checker<'a> {
     /// Whether the code `sc` is in belongs to one of the entry file's services: a service's
     /// slot, or a proc or instance declared inside a service.
     fn in_a_service(&self, sc: &Scope<'a>) -> bool {
-        let inner = match &sc.code {
+        let inner = match sc.code.around() {
             Code::Slot {
                 service: Some(_), ..
             } => return true,
             Code::Proc { decl, .. } => *decl,
             Code::Called { instance, .. } => *instance,
-            Code::None | Code::Slot { .. } => return false,
+            Code::None | Code::Slot { .. } | Code::Inline { .. } => return false,
         };
         let Some(entry) = self
             .program
@@ -2168,18 +2201,34 @@ impl<'a> Checker<'a> {
             gives = this.block_as(sc, &proc.body, want);
             sc.frames.pop();
         });
-        let rets = &sig.rets;
+        let what = format!("proc \"{name}\"");
+        self.end_of_body(sc, &what, &proc.body, &sig.rets, ret.is_some(), &gives);
+    }
+
+    /// Reports the body of `what`, `proc "name"` or `this proc`, which returns `rets`, when it
+    /// can reach its end where it must not: a proc that returns `!`, or one that returns
+    /// values, whose body gave `gives`. `written` says its one return type is the body's
+    /// value, so its last line may be that value.
+    fn end_of_body(
+        &mut self,
+        sc: &Scope<'a>,
+        what: &str,
+        body: &'a Block,
+        rets: &[Type],
+        written: bool,
+        gives: &Gives<'a>,
+    ) {
+        let never = rets == [Type::Never];
         // An unclosed body has no end to point at, and is the parser's error.
-        let reaches_end = proc.body.closed
-            && !self.terminates(sc.file, &proc.body)
-            && matches!(gives, Gives::Nothing);
+        let reaches_end =
+            body.closed && !self.terminates(sc.file, body) && matches!(gives, Gives::Nothing);
         if never && reaches_end {
-            let end = proc.body.span.end;
+            let end = body.span.end;
             self.push(
                 sc.file,
                 Diagnostic::error(
                     Span::new(end.saturating_sub(1), end),
-                    format!("proc \"{name}\" returns !, but can reach its end"),
+                    format!("{what} returns !, but can reach its end"),
                 )
                 .hint(NEVER_ENDS_HINT),
             );
@@ -2187,14 +2236,15 @@ impl<'a> Checker<'a> {
         if never || rets.is_empty() || rets.contains(&Type::Unknown) || !reaches_end {
             return;
         }
-        let last = proc.body.stmts.last().filter(|stmt| {
-            matches!(stmt.kind, StmtKind::Expr(_) | StmtKind::Shell(_)) && ret.is_some()
-        });
+        let last = body
+            .stmts
+            .last()
+            .filter(|stmt| matches!(stmt.kind, StmtKind::Expr(_) | StmtKind::Shell(_)) && written);
         let diag = if let Some(last) = last {
             Diagnostic::error(
                 last.span,
                 format!(
-                    "proc \"{name}\" returns {}, but its last line gives nothing",
+                    "{what} returns {}, but its last line gives nothing",
                     rets[0]
                 ),
             )
@@ -2203,8 +2253,8 @@ impl<'a> Checker<'a> {
                 a(&rets[0])
             ))
         } else {
-            let end = proc.body.span.end;
-            let hint = if ret.is_some() {
+            let end = body.span.end;
+            let hint = if written {
                 "end the body on its value, or every path with return or fail(…)"
             } else {
                 "end every path with return or fail(…)"
@@ -2212,13 +2262,152 @@ impl<'a> Checker<'a> {
             Diagnostic::error(
                 Span::new(end.saturating_sub(1), end),
                 format!(
-                    "proc \"{name}\" can reach its end without returning {}",
+                    "{what} can reach its end without returning {}",
                     show_types(rets)
                 ),
             )
             .hint(hint)
         };
         self.push(sc.file, diag);
+    }
+
+    /// A proc written inline (§6.4), `expr`, which `expected` is the type the context expects
+    /// of: its type, with each type it leaves out read off `expected`'s proc type (§14.21): a
+    /// parameter's from the one in its place, the return types from it too. Where `expected`
+    /// leaves them open with an `Unknown` return, `fn.map`'s `U`, they are its body's last
+    /// expression's. A parameter left out where no proc type is expected is reported, and a
+    /// proc that leaves out its `->` there returns nothing, as a declared one does. Only code
+    /// makes one: a setting or a default is reported.
+    fn inline_proc(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        proc: &'a Proc,
+        expected: Option<&Type>,
+    ) -> Type {
+        match sc.site {
+            Site::Code => {}
+            // A constant's is the evaluator's to report.
+            Site::LoadTime => return Type::Unknown,
+            Site::Setting | Site::Default => {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        expr.span,
+                        "a proc written inline is made when code runs, so a setting or a default cannot hold one",
+                    )
+                    .hint("declare it with ::, name :: proc(…) { … }, and use its name"),
+                );
+                return Type::Unknown;
+            }
+        }
+        for ty in proc
+            .params
+            .iter()
+            .filter_map(|p| p.ty.as_ref())
+            .chain(&proc.rets)
+        {
+            self.written_type_faults(sc.file, ty);
+        }
+        let fits = expected.map(Type::non_nil);
+        let wanted = match fits {
+            Some(Type::Proc(sig)) => Some(Arc::clone(sig)),
+            _ => None,
+        };
+        // An expected type that is not known, already reported, leaves nothing to report.
+        let quiet = matches!(fits, Some(Type::Unknown));
+        let mut params = Vec::with_capacity(proc.params.len());
+        for (i, param) in proc.params.iter().enumerate() {
+            let name = &param.name;
+            let ty = match (&param.ty, wanted.as_ref().and_then(|sig| sig.params.get(i))) {
+                (Some(ty), _) => self.written_type(sc.file, ty),
+                (None, Some(given)) => given.ty.clone(),
+                (None, None) if quiet => Type::Unknown,
+                (None, None) => {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            name.span,
+                            format!("cannot tell the type of {}", name.name),
+                        )
+                        .hint(format!(
+                            "write it, proc({}: str) -> bool {{ … }}",
+                            name.name
+                        )),
+                    );
+                    Type::Unknown
+                }
+            };
+            params.push(ProcParam {
+                name: name.name.clone(),
+                ty,
+                named_only: param.named_only.is_some(),
+                optional: false,
+            });
+        }
+        let (rets, ats, open) = if proc.rets.is_empty() {
+            // What the type it fits returns; `Unknown` is left open, for its body to give.
+            let given = wanted.as_ref().map_or(&[][..], |sig| sig.rets.as_slice());
+            let open = matches!(given, [Type::Unknown]);
+            let rets = if open { Vec::new() } else { given.to_vec() };
+            let ats = vec![expr.span; rets.len()];
+            (rets, ats, open)
+        } else {
+            let rets = proc
+                .rets
+                .iter()
+                .map(|ty| self.written_type(sc.file, ty))
+                .collect();
+            (rets, proc.rets.iter().map(|ty| ty.span).collect(), false)
+        };
+        let never = rets == [Type::Never];
+        // A proc of one return type returns its body's value: its last expression (§7.6).
+        let ret = match rets.as_slice() {
+            [ty] if !never => Some(Why::Return {
+                proc: "this proc",
+                ty,
+                at: ats[0],
+            }),
+            _ => None,
+        };
+        let want = match &ret {
+            // An unknown return type is the resolver's, and an open one is the body's.
+            Some(Why::Return { ty, .. }) if **ty == Type::Unknown => Want::Value(None),
+            Some(why @ Why::Return { ty, .. }) => Want::Value(Some((ty, why))),
+            _ if open => Want::Value(None),
+            _ => Want::Nothing,
+        };
+        let single = ret.is_some();
+        let code = Code::Inline {
+            rets: rets.clone(),
+            ats: ats.clone(),
+            open,
+            outer: Box::new(sc.code.clone()),
+        };
+        let mut gives = Gives::Nothing;
+        self.in_code(sc, Site::Code, code, |this, sc| {
+            let locals = proc
+                .params
+                .iter()
+                .zip(&params)
+                .filter(|(param, _)| param.name.name != "_")
+                .map(|(param, sig)| param_local(&param.name, sig.ty.clone()))
+                .collect();
+            sc.frames.push(locals);
+            gives = this.block_as(sc, &proc.body, want);
+            sc.frames.pop();
+        });
+        // Left open, it returns what its body's last expression gives, when it gives one. A
+        // body that ends every path gives none to read, a `return` among them, which is
+        // reported where it is: it returns an unknown type, which fits wherever it stands.
+        let rets = match (&gives, open) {
+            (Gives::Value(Type::Never, _), true) => vec![Type::Unknown],
+            (Gives::Value(ty, _), true) => vec![ty.clone()],
+            _ => rets,
+        };
+        self.end_of_body(sc, "this proc", &proc.body, &rets, single, &gives);
+        self.inline_returns.insert((sc.file, proc.span), rets.len());
+        Type::Proc(Arc::new(ProcSig { params, rets }))
     }
 
     /// The tags of proc `decl`'s `///` lines (§2.2), declared in `file`: each as written,
@@ -3801,6 +3990,19 @@ impl<'a> Checker<'a> {
                 let ats = vec![setting.key.span; rets.len()];
                 (format!("slot \"{name}\""), name, rets, ats)
             }
+            // A proc written inline whose return type the type it fits leaves open: what it
+            // returns is its body's last expression, so a `return` with a value has no type
+            // to be checked against.
+            Code::Inline { open: true, .. } if !values.is_empty() => {
+                walk(self, sc);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(spanned(), "cannot tell the type this proc returns")
+                        .hint("write it after ->, as in proc(n: str) -> int { … }"),
+                );
+                return;
+            }
+            Code::Inline { rets, ats, .. } => ("this proc".to_owned(), "this proc", rets, ats),
             Code::Slot { .. } if !values.is_empty() => {
                 walk(self, sc);
                 self.push(
@@ -3971,7 +4173,7 @@ impl<'a> Checker<'a> {
                 self.shell_line(sc, line);
                 Type::process()
             }
-            ExprKind::SelfRef => match (sc.site, &sc.code) {
+            ExprKind::SelfRef => match (sc.site, sc.code.around()) {
                 (Site::Code, Code::Slot { .. }) => Type::Service,
                 // Outside a service's slots, which the resolver or the evaluator reports.
                 _ => Type::Unknown,
@@ -4082,6 +4284,7 @@ impl<'a> Checker<'a> {
             ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) => {
                 self.code_value(sc, expr, None)
             }
+            ExprKind::Proc(proc) => self.inline_proc(sc, expr, proc, expected),
             ExprKind::Type(_) | ExprKind::Types(_) => {
                 let hint = match &expr.kind {
                     ExprKind::Type(ty) if matches!(ty.kind, ast::TypeKind::Optional(_)) => {
@@ -4266,7 +4469,7 @@ impl<'a> Checker<'a> {
             EndKind::Match => "match".to_owned(),
         };
         let note = match end.kind {
-            EndKind::Return if matches!(sc.code, Code::Proc { .. }) => {
+            EndKind::Return if matches!(sc.code, Code::Proc { .. } | Code::Inline { .. }) => {
                 "return ends the proc here".to_owned()
             }
             EndKind::Return => "return ends the slot here".to_owned(),
@@ -6420,7 +6623,7 @@ impl<'a> Checker<'a> {
                     slot: Some(slot),
                     runless: true,
                     ..
-                } = sc.code
+                } = *sc.code.around()
                 {
                     let takes_run = sig
                         .params
@@ -7405,6 +7608,7 @@ impl<'a> Checker<'a> {
         let mut collection: Option<Type> = None;
         let mut procs: Vec<(usize, Type)> = Vec::new();
         let mut generic: Vec<(usize, &'a ast::Decl)> = Vec::new();
+        let mut inline: Vec<(usize, &'a Expr)> = Vec::new();
         let mut held: Vec<(usize, &'a Expr, Pos)> = Vec::new();
         // A proc's type parameters, each read once from the first argument that gives it
         // (§8.7).
@@ -7644,6 +7848,7 @@ impl<'a> Checker<'a> {
                         generic.push((i, decl));
                         procs.push((i, Type::Proc(self.proc_type(decl))));
                     }
+                    None if leaves_a_type_out(&arg.value) => inline.push((i, &arg.value)),
                     None => procs.push((i, self.expr(sc, &arg.value, None, pos))),
                 },
                 ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
@@ -7807,6 +8012,7 @@ impl<'a> Checker<'a> {
             collection,
             procs,
             generic,
+            inline,
             types: reading.map_or_default(|r| r.types),
             held,
         }
@@ -8459,7 +8665,7 @@ impl<'a> Checker<'a> {
         let Code::Slot {
             service: Some(service),
             ..
-        } = &sc.code
+        } = sc.code.around()
         else {
             return None;
         };
@@ -8558,6 +8764,7 @@ impl<'a> Checker<'a> {
             tool_lists: self.tool_lists,
             proc_instances: self.proc_instances,
             secret_places: self.secret_places,
+            inline_returns: self.inline_returns,
         }
     }
 }
@@ -8824,6 +9031,13 @@ fn assigned_why<'a>(file: FileId, declared: Option<(&str, Span)>) -> Why<'a> {
         },
         None => Why::Plain,
     }
+}
+
+/// Whether `value`, passed where a proc is, is a proc written inline that leaves a type out,
+/// a parameter's or the return's, which the shape it fits gives it (§6.4).
+fn leaves_a_type_out(value: &Expr) -> bool {
+    matches!(&strip_parens(value).kind, ExprKind::Proc(proc)
+        if proc.rets.is_empty() || proc.params.iter().any(|param| param.ty.is_none()))
 }
 
 /// Parameter `name` of type `ty`, outside any `parallel` branch.

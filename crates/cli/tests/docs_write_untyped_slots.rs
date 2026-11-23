@@ -47,8 +47,8 @@ const TYPED_ON_PURPOSE: &[(&str, &str)] = &[
 
 /// Words that stand before ` proc(` in a message or a sentence, never as a slot's key.
 const NOT_KEYS: &[&str] = &[
-    "a", "an", "and", "as", "each", "every", "expected", "found", "is", "its", "not", "of", "or",
-    "return", "returns", "takes", "the", "to", "type", "with",
+    "a", "an", "and", "as", "each", "every", "expected", "found", "in", "is", "its", "not", "of",
+    "or", "return", "returns", "takes", "the", "to", "type", "with",
 ];
 
 /// Whether the page at `path` under `docs/` is a record of the past, read by no gate here: an

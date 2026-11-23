@@ -1,0 +1,18 @@
+// case: fail
+// spec: 6.4
+// Where no proc type is expected, as after `:=`, every parameter's type is written: one left
+// out is an error at its name, whose hint writes the proc with it. An argument for a
+// parameter of a proc type, as `run_with`'s `f`, gives the proc's parameters their types.
+Card :: struct { title: str }
+
+run_with :: proc(f: proc(c: Card) -> str, card: Card) -> str {
+  f(card)
+}
+
+go :: proc(names: list[str]) -> bool {
+  keep := proc(n) -> bool { len(n) > 3 } // error: cannot tell the type of n // hint: write it, proc(n: str) -> bool { … }
+  both := proc(name, other: int) -> int { other } // error: cannot tell the type of name // hint: write it, proc(name: str) -> bool { … }
+  _ = both
+  _ = run_with(proc(c) { c.title }, Card{ title: "日本" })
+  keep(names[0])
+}

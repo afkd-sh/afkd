@@ -1383,6 +1383,7 @@ product    = unary { ( '*' | '/' ) unary }
 unary      = ( '-' | '!' ) unary | postfix
 postfix    = primary { '.' identifier | '[' expr ']' | '(' [ args ] ')' | '{' [ inits ] '}' }   (§3.6, §3.7, §2.5)
 primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_stmt | with_stmt
+           | inline_proc   (§6.4)
 ```
 
 - Operators on one level associate left to right: `a - b - c` is `(a - b) - c`, and `a ?? b ?? c` is `(a ?? b) ?? c`.
@@ -1726,7 +1727,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that review
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 23 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 24 rules over 1 file
 ```
 
 **Errors**
@@ -2871,9 +2872,9 @@ A constant, struct, enum, type alias, agent, sandbox or proc may be declared ins
 - **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
 - **No shadowing.** A local definition whose name is already in scope is an error: a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports, so unlike a local (§4.3) it never shadows a top-level or imported name. So is a local declared later in the block with its name, and so are two of one name in a block.
-- **Local procs capture nothing.** A local proc sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4).
+- **Local procs are bound at load with `::`.** A local proc, declared `name :: proc(…) { … }`, is bound at load as a top-level one is, when no local or parameter exists. It sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4). A proc that reads those is written inline, `name := proc(…) { … }`, a value made when the code runs, which copies in what it reads (§6.4).
 - **Descriptions.** `///` lines directly above a local definition of any kind are its description, as above a top-level one (§1.2). The parser reads them on a service, queue, schema or instance too, though §5.6 refuses those declared here.
-- **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity is what a worker's task and a local agent's conversations (§7.5) carry; a run's tree shows the written name, without the owner or `#n` (§17.7). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them.
+- **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity is what a worker's task and a local agent's conversations (§7.5) carry; a run's tree shows the written name, without the owner or `#n` (§17.7). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them. A proc written inline (§6.4) has no name: it is loaded under `<holder>::proc@<line>`, where the holder is the identity of the proc whose code writes it, or `<service>::<slot>` for a service's slot, and the line is where `proc` stands: `review::proc@12`, `selfdev.develop::on_run::proc@30`. A second on one line gets `#2`. A run's tree shows it as the holder's last name and the line (§17.7).
 
 ```afk
 import "afkd"
@@ -2916,7 +2917,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 - `a schema is declared at the top level, not inside a proc or slot` (§5.4), and `an instance is declared at the top level, not inside a proc or slot` (§5.5).
 - `the daemon block is declared at the top level, not inside a proc or slot`. Hint: `move it to the top level of a file of package main: the daemon finds its block only there`.
 - `parameter "<name>" cannot be read in a local definition`, and `local "<name>"` or `loop variable "<name>"`, with the note `"GREETING" is evaluated at load, before any run, as a top-level definition is`. Hint: `use a literal, a constant or env.get(…)`.
-- `local proc "helper" cannot capture parameter "diff"`, and `local "<name>"`. Hint: `add a parameter to "helper" and pass diff in`.
+- `helper is bound at load with ::, so it cannot read the parameter diff`, and `the local <name>` or `the loop variable <name>`, at the read, for a local proc that reads one. Hint: `make it a value made when the code runs: helper := proc(…) { … }`.
 - `"<name>" is already declared`, with a note at what holds the name, such as `the parameter path is here (daemon.afk:1)` or `the imported std package fs is here (…)`. Hint: `a local definition cannot reuse a name around it, of the package or of an import; pick another name`. A local declared later with the name of a local definition of its block gets §4.3's error, `the local definition early is here (…)`.
 - `"<name>" is declared twice in this block`, with a note at the first. Hint: `rename one of them, or delete one`.
 - `unknown name "<name>"`, for a local definition used outside its block (§1.4).
@@ -3128,14 +3129,27 @@ Called from a slot, `is_even(255)` opens 256 calls and gives `false`, and `is_ev
 
 ### 6.4 Procs as values
 
-A named proc is a value of its whole proc type (§2.7) wherever a value of that type is expected: an argument, a return value, an assignment, a list or map item, a struct field, a constant, a parameter's default, and a schema instance's value field, which names it bare.
+A named proc is a value of its whole proc type (§2.7) wherever a value of that type is expected: an argument, a return value, an assignment, a list or map item, a struct field, a constant, a parameter's default, and a schema instance's value field, which names it bare. A proc written inline, with no name, is a value too, made when the code around it runs, which copies in the locals it reads.
+
+```text
+inline_proc   = 'proc' '(' [ inline_params ] ')' [ '->' returns ] block
+inline_params = inline_param { ',' inline_param } [ ',' ]
+inline_param  = [ '~' ] identifier [ ':' type ]
+```
+
+An inline proc is a `proc(…) { … }` with a block after its parameters and `->` type, where a value stands; with no block it is a proc type (§2.7). Its parameters are a declared proc's (§6.1) but for their types, which may be left out where the proc type it fits gives them, and a default, which none takes: a default is read at load, where no copy exists.
 
 - A top-level proc, an imported one (`deploy.ship`) and a local proc in scope are values. A value is known at load, as the definition it names is.
 - `f := retry` gives `f` the proc's whole type, its `~` parameters and defaults included: `retry` of §6.2 is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. So every call that loads on `retry` loads on `f` and binds the same way, and every call that fails on one fails on the other with the same message.
 - **Where a type is written,** a proc fits it by §2.7: the same parameters and returns, and a default for every parameter the type marks `= _`. `retry` fits `proc(cmd: str, tries: int) -> bool` too, whose calls always pass `tries`, and a proc with no default for `tries` does not fit `proc(cmd: str, tries: int = _) -> bool`.
 - **Bound procs.** `fn.partial(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `fn.partial(comment, card=card)` is a `proc(text: str) -> str`.
 - **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, compose two, or set some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
-- **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it. A bound proc carries the values bound and nothing else (§6.6).
+- **Written inline.** `proc(params) -> T { body }` with no name is an expression wherever a proc value stands: an argument, the right side of `:=` or `=`, a `return`, a struct field, a list item. Its body is a block, and its last expression is its value as a block's is (§4.1). It is made each time the code around it runs, as `x := 1` is, where `X :: 1` and a `name :: proc(…)` are bound at load (§5.6). Only code makes one: a constant, a setting and a parameter's default hold a named proc, and one written inline there is an error.
+- **Copies.** An inline proc may read the locals and parameters of the code around it: `keep := proc(n: str) -> bool { str.starts_with(n, prefix) }`. Each one it reads is copied into the proc value when the value is made, so a later change to the local is not seen, as every value is copied (§2.12), and the proc reads its own copy as a local. Its copies are the names it reads, in the order it first reads them. A proc written inside another copies for the outer one, too, what the inner reads of the code around the outer. Assigning to a copy inside the proc, through its name, a field of it or `delete_key`, is an error, whether the local is `mut` or not: `mut own := prefix` makes a local of the proc's own to change. Its own parameters and locals take no name of a local around it (§7.2), which keeps its copies unambiguous. It may read `self` in a service's slot and the type parameters of the proc around it, as that code does, which are not copies.
+- **Left-out types.** An inline proc's parameter and return types may be left out where the proc type it fits gives them, as `fn.filter(names, proc(n) { len(n) > 3 })` reads `n: str` and `-> bool` from `fn.filter` (§14.21): where a struct field, a declared return, a list item, a typed local, the place an `=` changes or a parameter of a proc has a proc type, too. Where the type leaves its return open, `fn.map`'s `U`, `fn.sort_by`'s `K` and `fn.compose`'s `C`, a left-out `->` is the type of the body's last expression, and a `return` with a value in the proc is an error, since it has no type to be checked against. Where no proc type is expected, as after `:=`, every parameter's type is written, and a proc that leaves out its `->` returns nothing, as a declared one does.
+- **A proc that reads nothing.** `name := proc(…) { … }` whose proc reads no local or parameter of the code around it, no `self` and no type parameter, runs as written and is the `proc-reads-no-locals` warning (§16.4): `name :: proc(…) { … }` declares the same proc at load. One passed straight as an argument, returned or put in a field is not reported.
+- **Identity and tracing.** The proc is loaded under `<holder>::proc@<line>` (§5.6), and a call through its value is a node of the run's tree named so (§17.7). An agent's `~tools` takes its procs by name (§9.8), so an inline proc there is refused, as a bound one is (§6.6).
+- **No closures over variables.** A proc declared with `::` captures nothing (§5.6), so its value carries no state of the code around it. An inline proc carries copies of the values it read when it was made, and a bound proc the values bound (§6.6): neither shares a variable with the code around it.
 - **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), its arguments bound as a direct call's are (§3.7). A parameter the value's type marks `= _` may be left out, and the proc the value holds fills it with its own default, so two procs of one type with different defaults each use their own. For the call graph (§6.3), it reaches every proc that the program uses as a value anywhere, in any package, whose type fits the value's.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
 
@@ -3208,8 +3222,37 @@ nightly :: proc() {
 }
 ```
 
+A proc written inline reads `prefix` and `min` below, and copies each when it is made: `keep` sees the `prefix` it had on that line, `"ü"`, not the `"ä"` the local holds when `keep` is called. The other two read nothing of the code around them and take their types from `fn.filter` and from the declared return.
+
+<!-- validate: decl -->
+```afk
+import "std:fn"
+import "std:str"
+
+longer :: proc(min: int) -> proc(text: str) -> bool {
+  proc(text) { len(text) > min }
+}
+
+titled :: proc(cards: list[str], min: int) -> list[str] {
+  mut prefix := "ü"
+  keep := proc(n: str) -> bool { str.starts_with(n, prefix) && len(n) > min }
+  prefix = "ä"
+  short := fn.filter(cards, proc(n) { len(n) <= min })
+  long := longer(min)
+  _ = long(prefix)
+  _ = short
+  fn.filter(cards, keep)
+}
+```
+
 **Errors**
 
+- `cannot tell the type of n`, for a parameter of an inline proc that leaves its type out where no proc type is expected, as after `:=`. Hint: `write it, proc(n: str) -> bool { … }`.
+- `cannot tell the type this proc returns`, for a `return` with a value in an inline proc whose type leaves its return open. Hint: `write it after ->, as in proc(n: str) -> int { … }`. A `return` with a value where the proc leaves out `->` and no proc type is expected is `this proc declares no return type, so return takes no value`.
+- `prefix is a copy the proc took when it was made, and cannot be assigned`, for an assignment to a local the inline proc reads of the code around it. Hint: `copy it into a local of the proc's own, as in mut own := prefix, and change that`.
+- `a proc written inline takes no default`. Hint: `pass the value in, or declare the proc with ::`.
+- `a proc written inline is made when code runs, so a setting or a default cannot hold one`. Hint: `declare it with ::, name :: proc(…) { … }, and use its name`. In a constant it is `a constant must be known at load: a proc written inline is not` (§5.2).
+- `this proc returns bool, but its last line gives nothing`, and the mismatch of a last expression of another type, for an inline proc whose type, written or read, returns one value, as for a declared proc (§6.1).
 - `expected proc(dir: str) -> bool, found proc(dir: str, tries: int = _) -> bool`, for a proc whose defaulted parameters make it another type.
 - `expected proc(c: str, t: int = _) -> bool, found proc(cmd: str, tries: int) -> bool`, for a proc without a default the type marks, with the note and hint of §2.7.
 - The errors of a call through a value are a direct call's (§3.7), as in `missing argument via of n` or `tries is positional`.
@@ -3227,7 +3270,7 @@ A proc has no context of its own: it runs in the one its caller set up.
 - **Its caller's scopes.** A proc runs in the service's `work_dir`, `env` and `sandbox` (§10.2), inside every `with` scope its call stands in (§4.12), and in the current directory a `with git.worktree(…)` moved to. So a service's sandbox confines every proc it calls, and every agent those procs call.
 - **No `self`.** `self` is lexical to a service's own slots (§10.7). A proc that needs the service takes it as a parameter, `s: afkd.Service`, and a proc that needs run data takes `run: afkd.Run`.
 - **No run by itself.** A proc that takes an `afkd.Run` is called from a slot that has one (§10.3).
-- **Tracing.** Each call is a node of the run's tree, labelled with the proc's name, `pkg.proc`, or the plain name in package main, and the arguments the call was given, `add(1, 10)`, with its duration and outcome (§17.7). A local proc's node carries the name it was written under (§5.6), a schema slot's its key (§5.5), and a call through a proc value the name of the proc it holds and the arguments that call wrote.
+- **Tracing.** Each call is a node of the run's tree, labelled with the proc's name, `pkg.proc`, or the plain name in package main, and the arguments the call was given, `add(1, 10)`, with its duration and outcome (§17.7). A local proc's node carries the name it was written under (§5.6), a proc written inline's the name of what holds it and its line (§6.4), a schema slot's its key (§5.5), and a call through a proc value the name of the proc it holds and the arguments that call wrote.
 - **A tool call is its caller's.** A proc an agent calls as a tool (§7.6) runs in the context of the call that sent to the agent: its work dir, env, sandbox and scopes, and its node is under the agent's.
 
 <!-- validate: decl -->
@@ -7255,12 +7298,13 @@ main :: proc(args: list[str]) {
 
 - **Each but `partial` takes its proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. It calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree labelled with the name of the proc it holds and the item it was given, `shout("web")`.
 - **What fits.** The proc fits the shape its parameter writes as any proc fits a proc type (§2.7). `T` is the item type of `xs`, and `U`, `K`, `B` and `C` are the type of the one value the proc returns. So `keep` is a `proc(x: T) -> bool` exactly: a proc of another parameter type, of a second parameter, defaulted or not, of a `~` parameter, or that returns another type does not fit, and neither does one that returns nothing, several values or `!` where a letter after the arrow is wanted. A `sort_by` key is a `str`, an `int` or a `float`, which `sort` orders (§14.2), and `compose`'s `g` takes what its `f` returns.
+- **A proc written inline is a proc value too** (§6.4): `fn.filter(names, proc(n) { len(n) > 3 })`. It may leave out the types the shape gives it: `n` is `T`, and `-> bool` is what `filter`'s `keep` returns. Where the shape leaves the return open, `map`'s `U`, `sort_by`'s `K` and `compose`'s `C`, the proc's last expression gives it; `compose`'s `f` writes its own parameter's type. It copies the locals it reads when it is made, as the call runs, so `proc(c) { c.age > min }` holds the `min` it was made with.
 - **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
 - **`any`, `all` and `find` stop at the first item that settles them**: `any` and `find` at the first item that passes, `all` at the first that does not, and the proc is never called on the items after it. `any` of an empty list is `false`, `all` of one is `true` and `find` of one is `nil`.
 - **`partial` follows §6.6.** It sets some of a proc's parameters and gives a proc value of the rest, calling nothing: its proc is named directly, not passed as any proc value, and every other argument sets one of its parameters by name.
 - **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. In the call graph, a call through a value of its type reaches what a call through `f` and through `g` reach (§6.3).
 - **The proc's failure is the caller's.** A `fail` in the proc, or a fault, fails the run as at a direct call (§4.13), with the proc's own reason.
-- **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
+- **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). So is a proc written inline, which is made when code runs. `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
 - **A local or a parameter named `fn` shadows `std:fn`** in a file that imports it (§4.3, §12.6): in its scope `fn.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `fn` is still `"fn" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
 
 ```afk
@@ -7291,12 +7335,27 @@ main :: proc(args: list[str]) {
 
 It prints `typo in the guide`, then `crash on start — 起動`: the two bugs, the younger first.
 
+A proc that needs a local of the code around it is written in the call. Each takes its types from the call, and `older` copies `min`:
+
+<!-- validate: decl -->
+```afk
+import "std:fn"
+
+Card :: struct { title: str, age: int }
+
+older_titles :: proc(cards: list[Card], min: int) -> list[str] {
+  older := fn.filter(cards, proc(c) { c.age > min })
+  fn.map(fn.sort_by(older, proc(c) { c.age }), proc(c) { "#{c.title} (#{c.age})" })
+}
+```
+
 **Errors**
 
 - `expected proc(x: Card) -> bool, found proc(c: Card) -> str`, for a `keep` that returns a `str`, with the note `parameter keep of fn.filter takes a proc(x: Card) -> bool`; the same for a proc of another parameter type, of a second parameter or of a `~` one.
 - `expected proc(x: Card) -> U, found proc(c: Card)`, for an `f` that returns nothing, several values or `!`, or a value that is no proc, with the note `parameter f of fn.map takes a proc(x: Card) -> U, where U is the type of the one value it returns`. Hint: `return one value from it, as in name :: proc(x: Card) -> str { … }`.
 - `expected proc(x: Card) -> K, found proc(c: Card) -> bool`, for a `sort_by` key that is no `str` or number, with the note `parameter key of fn.sort_by takes a proc(x: Card) -> K, where K is a str, an int or a float`. Hint: `return the str or number to sort by, as in name :: proc(x: Card) -> str { … }`.
 - `expected proc(x: A) -> B, found proc(a: int, b: int) -> int`, for a `compose` whose `f` is not one parameter to one value, with the note `parameter f of fn.compose takes a proc(x: A) -> B, where A and B are the types of its one parameter and the one value it returns`. Hint: `pass a proc of one parameter that returns one value`. A `g` that does not take what `f` returns is `expected proc(y: int) -> int, found proc(s: str) -> int`, with the note `parameter g of fn.compose takes a proc(y: int) -> int`.
+- `cannot tell the type of n`, for a `compose` `f` written inline that leaves its parameter's type out, which no shape gives (§6.4).
 - `expected proc(x: Card) -> bool, found claude.Agent`, for an agent where a proc goes (§6.4).
 - `cannot infer the item type of an empty list`, for `fn.map([ ], title)` (§14.2).
 - `missing argument keep of fn.filter`; `std namespace fn has no member "mapp"`, whose hint is the member it is close to, `did you mean "map"?`; `fn.map is a function`, for `fn.map` read without a call. Hint: `call it: fn.map(…)`.
@@ -7474,6 +7533,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `too-many-lines` | `` `<name>` is <n> lines long, and a proc reads best at 100 or fewer ``, at a proc's name or a slot's key, when its body holds more than 100 lines of code between its braces: a blank line and a line of nothing but a comment are not counted, a string counts as the line it opens on, and a proc declared inside another counts toward it and is held on its own, with the hint `split it into procs that each do one step` | §6.1, §10.3 |
 | `shadowed-name` | `<name> here is <what>, and a <role> of this <proc or slot> shadows it`, at each read of a name that means a top-level name of the package, an import or a prelude function, `<what>` being `a top-level name of this package`, `the imported package`, `the imported plugin`, `the std package` or `the prelude function`, where the same top-level proc or slot, its local procs included, declares a local, a loop variable or a parameter of that name: before it, after its block, inside a local proc, or as a written type's package. The note is `the <role> <name> is here (daemon.afk:5)` and the hint `rename the <role>, so <name> means one thing in this <proc or slot>` | §12.6 |
 | `unused-mut` | `` `<name>` is mut but never changed ``, at the `mut` and the name of a local, a parameter or a name a `match` arm binds that nothing changes, with the hint `drop the mut` | §4.3, §4.14, §6.2 |
+| `proc-reads-no-locals` | `<name> reads nothing of the code around it, so name it with ::`, at the local's name of a `name := proc(…) { … }` that is not `mut`, has no written type and whose proc has every parameter's type written and reads no local or parameter of the code around it, no `self` and no type parameter of its proc, with the hint `name :: <the proc as written>`, or `name :: <its header> { … }` when it spans lines. One passed as an argument, returned or put in a field is not reported | §6.4 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
 | `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal an `sh` call's command is made of, the whole argument or joined by `+` (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of the same way that is given one, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line or `exec` list that runs the same, or names the safe form | §4.10, §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |
@@ -7628,7 +7688,7 @@ Each run records a tree of what it did, one node per the steps below, each label
 
 | Node | Labelled |
 | --- | --- |
-| proc call, schema slot or call through a proc value | the proc's name and its arguments: `add(1, 10)`, `tidy()`, `lib.tidy()`, `on_done()` (a slot by its key); a proc passed as an argument by its name, `retry_with(lint, "/srv/app")` (§6.5) |
+| proc call, schema slot or call through a proc value | the proc's name and its arguments: `add(1, 10)`, `tidy()`, `lib.tidy()`, `on_done()` (a slot by its key); a proc passed as an argument by its name, `retry_with(lint, "/srv/app")` (§6.5); a proc written inline (§6.4) by the last name of what holds it and the line it is written on, `review::proc@12("api")`, `on_run::proc@30("web")`, the copies it holds not shown |
 | `$` line, `sh(…)` and `exec(…)` | the command, an `exec` list's items shell-quoted where they need it; an `exec` node's detail is `exec` |
 | every `git` call but `git.worktree` | a `🔌` call node, `git.fetch("origin", "master")`, with the command it ran beneath it |
 | a plugin's action | a `🔌` call node, `kanban.move_to("card-7", at="top")`, its name the plugin's own, opened once the call has returned |

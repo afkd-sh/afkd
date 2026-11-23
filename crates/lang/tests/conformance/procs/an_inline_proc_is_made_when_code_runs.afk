@@ -1,0 +1,11 @@
+// case: fail
+// spec: 6.4, 6.2
+// A proc written inline is made when code runs, so a setting or a parameter's default cannot
+// hold one: declare it with `::` and use its name, which both take.
+jail :: sandbox {
+  read_only [ proc(n: str) -> str { n } ] // error: a proc written inline is made when code runs, so a setting or a default cannot hold one // hint: declare it with ::, name :: proc(…) { … }, and use its name
+}
+
+pick :: proc(f: proc(n: int) -> int = proc(n: int) -> int { n }) -> int { // error: a proc written inline is made when code runs, so a setting or a default cannot hold one // hint: declare it with ::, name :: proc(…) { … }, and use its name
+  f(1)
+}

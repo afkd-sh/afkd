@@ -1054,6 +1054,7 @@ impl<'s> Printer<'s> {
             // A match lays its arms out one per line.
             ExprKind::Match(_) => false,
             ExprKind::With(with) => self.short_block(&with.body),
+            ExprKind::Proc(proc) => self.short_block(&proc.body),
             _ => true,
         };
         here && expr
@@ -1297,6 +1298,19 @@ impl<'s> Printer<'s> {
             ExprKind::If(stmt) => self.if_stmt(stmt),
             ExprKind::Match(stmt) => self.match_stmt(stmt),
             ExprKind::With(with) => self.with(&with.scope, &with.body),
+            ExprKind::Proc(proc) => {
+                let params = proc.params.iter().map(|p| self.param(p)).collect();
+                let mut docs = vec![
+                    Doc::text("proc"),
+                    comma_group("(", ")", "()", params, false),
+                ];
+                let rets = self.rets(&proc.rets);
+                if !rets.is_empty() {
+                    docs.push(Doc::text(rets));
+                }
+                docs.extend([Doc::text(" "), self.block(&proc.body)]);
+                Doc::Concat(docs)
+            }
         }
     }
 

@@ -225,6 +225,15 @@ fn cases() -> Vec<Case> {
             headline: "daemon.afk:5:5: warning: unused-mut: `tries` is mut but never changed",
         },
         Case {
+            rule: "proc-reads-no-locals",
+            // A proc written inline after `:=` that reads nothing of the slot around it.
+            tree: entry(main(&manual(
+                "    double := proc(x: int) -> int { x * 2 }\n    $ echo \"dubbel #{double(21)} — 日本 ✓\"\n",
+            ))),
+            headline: "daemon.afk:5:5: warning: proc-reads-no-locals: double reads nothing of \
+                       the code around it, so name it with ::",
+        },
+        Case {
             rule: "scratch-dir-bound",
             tree: entry(main(&format!(
                 "jail :: sandbox {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",

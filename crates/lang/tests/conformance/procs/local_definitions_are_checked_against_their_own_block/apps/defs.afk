@@ -28,7 +28,7 @@ release :: proc(model: str, paths: list[str]) {
   wrap :: proc(depth: int) -> str {
     note := "note"
     inner :: proc() -> str {
-      note + tag + model // error: local proc "inner" cannot capture local "note" // hint: add a parameter to "inner" and pass note in // error: local proc "inner" cannot capture local "tag" // hint: add a parameter to "inner" and pass tag in // error: local proc "inner" cannot capture parameter "model" // hint: add a parameter to "inner" and pass model in
+      note + tag + model // error: inner is bound at load with ::, so it cannot read the local note // hint: make it a value made when the code runs: inner := proc(…) { … } // error: inner is bound at load with ::, so it cannot read the local tag // hint: make it a value made when the code runs: inner := proc(…) { … } // error: inner is bound at load with ::, so it cannot read the parameter model // hint: make it a value made when the code runs: inner := proc(…) { … }
     }
     again :: proc() -> str {
       tag := "again"

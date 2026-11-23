@@ -143,6 +143,19 @@ fn expr_procs(visitor: &mut impl ProcVisitor, expr: &Expr) {
         ExprKind::If(stmt) => if_procs(visitor, stmt),
         ExprKind::Match(stmt) => match_procs(visitor, stmt),
         ExprKind::With(with) => block_procs(visitor, &with.body),
+        // A proc written inline has no name for `visitor.proc`, but its types and its body
+        // are read as a declared proc's are.
+        ExprKind::Proc(proc) => {
+            for param in &proc.params {
+                if let Some(ty) = &param.ty {
+                    visitor.ty(ty, Some(&param.name));
+                }
+            }
+            for ret in &proc.rets {
+                visitor.ty(ret, None);
+            }
+            block_procs(visitor, &proc.body);
+        }
         ExprKind::Type(ty) => visitor.ty(ty, None),
         _ => {}
     }

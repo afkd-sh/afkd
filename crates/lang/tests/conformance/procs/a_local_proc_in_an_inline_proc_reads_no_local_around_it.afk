@@ -1,0 +1,22 @@
+// case: fail
+// spec: 5.6, 6.4
+// A local `::` proc is bound at load, so one declared inside a proc written inline reads
+// no local or parameter of the inline proc or of the code around it; the inline proc is
+// the value made when the code runs, and takes the copies instead.
+import "std:fn"
+
+go :: proc(words: list[str], suffix: str) -> list[str] {
+  fn.map(words, proc(n: str) -> str {
+    tail := "…"
+    add :: proc(x: str) -> str {
+      "#{x}#{suffix}" // error: add is bound at load with ::, so it cannot read the parameter suffix // hint: make it a value made when the code runs: add := proc(…) { … }
+    }
+    mark :: proc(x: str) -> str {
+      "#{x}#{tail}" // error: mark is bound at load with ::, so it cannot read the local tail // hint: make it a value made when the code runs: mark := proc(…) { … }
+    }
+    over :: proc(x: str) -> str {
+      "#{x}#{n}" // error: over is bound at load with ::, so it cannot read the parameter n // hint: make it a value made when the code runs: over := proc(…) { … }
+    }
+    add(mark(over(n)))
+  })
+}

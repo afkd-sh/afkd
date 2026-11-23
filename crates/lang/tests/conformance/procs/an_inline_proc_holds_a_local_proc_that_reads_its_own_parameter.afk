@@ -1,0 +1,25 @@
+// case: check
+// spec: 5.6, 6.4
+// A proc written inline may hold a local `::` proc, which reads its own parameters and `mut`
+// locals, and changes them, as it does anywhere. It reads nothing of the inline proc around
+// it, which copies for itself alone what it reads of the code around it.
+import "std:fn"
+
+go :: proc(words: list[str]) -> list[str] {
+  fn.map(words, proc(w: str) -> str {
+    helper :: proc(x: str) -> str {
+      mut y := x
+      y = "#{y}…"
+      y
+    }
+    helper(w)
+  })
+}
+
+named :: proc(suffix: str) -> str {
+  f := proc(n: str) -> str {
+    helper :: proc(x: str) -> str { x }
+    "#{helper(n)}#{suffix}"
+  }
+  f("日本")
+}

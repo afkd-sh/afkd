@@ -1285,7 +1285,9 @@ impl Expr {
             ExprKind::If(stmt) => stmt.conds(),
             ExprKind::Match(stmt) => vec![&stmt.value],
             ExprKind::With(with) => vec![&with.scope],
-            ExprKind::Int(_)
+            // The body is a block of its own: [`Stmt::exprs`] does not reach it either.
+            ExprKind::Proc(_)
+            | ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Duration { .. }
             | ExprKind::Bool(_)
@@ -1330,7 +1332,8 @@ impl Expr {
             ExprKind::If(stmt) => stmt.conds_mut(),
             ExprKind::Match(stmt) => vec![&mut stmt.value],
             ExprKind::With(with) => vec![&mut with.scope],
-            ExprKind::Int(_)
+            ExprKind::Proc(_)
+            | ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Duration { .. }
             | ExprKind::Bool(_)
@@ -1487,6 +1490,10 @@ pub enum ExprKind {
     /// `with scope { }` where a value stands (reference §4.12): its block's value, given
     /// once the scope is torn down.
     With(Box<WithExpr>),
+    /// `proc(params) -> T { body }` written where a value stands (reference §6.4): a proc
+    /// with no name, made when the code runs, which copies in the locals it reads. Boxed,
+    /// so no expression grows.
+    Proc(Box<Proc>),
     /// Stands in for what could not be parsed; the error is already reported.
     Error,
 }

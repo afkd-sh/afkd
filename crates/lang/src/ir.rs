@@ -789,6 +789,18 @@ pub enum Expr {
         /// The statements run inside it.
         body: Block,
     },
+    /// A proc written inline (§6.4), made when it is evaluated: the hidden proc `proc`, by
+    /// identity, `<holder>::proc@<line>`, which takes each of `copies` as a trailing named-only
+    /// parameter. The value is that proc itself when nothing is copied, else the proc bound to
+    /// the values the locals `copies` name have at that moment, so a later change to a local
+    /// is not seen.
+    Inline {
+        /// The hidden proc's identity.
+        proc: String,
+        /// The locals and parameters of the code around it that it reads, in the order it
+        /// first reads each.
+        copies: Vec<String>,
+    },
 }
 
 impl Expr {
@@ -888,7 +900,12 @@ impl Expr {
                     reason.strip_lines();
                 }
             }
-            Self::Value(_) | Self::Local(_) | Self::SelfRef | Self::Def(_) => {}
+            // The hidden proc it names is a proc of the program, stripped with them.
+            Self::Value(_)
+            | Self::Local(_)
+            | Self::SelfRef
+            | Self::Def(_)
+            | Self::Inline { .. } => {}
         }
     }
 }

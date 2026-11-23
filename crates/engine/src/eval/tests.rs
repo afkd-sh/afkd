@@ -4587,6 +4587,48 @@ fn proc_calls_are_workflow_nodes() {
     assert_eq!(h.closed("lib.tidy()").0, NodeStatus::Ok);
 }
 
+#[test]
+fn an_inline_proc_call_is_a_workflow_node_named_for_what_holds_it() {
+    let h = Harness::files(&[(
+        "daemon.afk",
+        include_str!(
+            "../../../lang/tests/conformance/run/an_inline_proc_copies_the_locals_it_reads.afk"
+        ),
+    )]);
+    assert_eq!(h.run(), Signal::Proceed);
+    let workflows: Vec<String> = h
+        .opened()
+        .iter()
+        .filter(|(_, _, kind, _)| *kind == NodeKind::Workflow)
+        .map(|(_, _, _, label)| label.clone())
+        .collect();
+    // One returned from `starting`, called through the local that holds it: named for the proc
+    // that made it and its line, as a declared proc's call is for its own name.
+    let from = |holder: &str| -> Vec<&str> {
+        workflows
+            .iter()
+            .map(String::as_str)
+            .filter(|label| label.starts_with(holder))
+            .collect()
+    };
+    assert_eq!(
+        from("starting"),
+        [
+            "starting(\"ö\")",
+            "starting::proc@15(\"önsker\")",
+            "starting::proc@15(\"ärger\")"
+        ]
+    );
+    // `keep`, made in `kept`, is called by hand twice and then by `fn.filter` on each word.
+    let kept = from("kept::proc@21");
+    assert_eq!(kept.len(), 7);
+    assert_eq!(kept[0], "kept::proc@21(\"ärger\")");
+    // One written in a service's slot is named for the slot, `on_run`: the four passed to
+    // `fn.filter` and `fn.map` on five words each, the struct field's two calls and `double`.
+    assert!(workflows.contains(&"on_run::proc@45(21)".to_owned()));
+    assert_eq!(from("on_run::proc@").len(), 4 * 5 + 2 + 1);
+}
+
 /// Expressions the constant evaluator folds at load and the evaluator computes at
 /// run time, from one fixture: the two must read the same.
 const PARITY: [&str; 24] = [

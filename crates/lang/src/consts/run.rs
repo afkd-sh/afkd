@@ -374,6 +374,7 @@ impl<'p> Scan<'_, 'p, '_> {
             }
             ExprKind::Shell(_) => self.found("a `$` command", expr.span),
             ExprKind::With(_) => self.found("a `with`", expr.span),
+            ExprKind::Proc(_) => self.found("a proc written inline", expr.span),
             ExprKind::If(stmt) => self.if_stmt(stmt),
             ExprKind::Match(stmt) => self.match_stmt(stmt),
             ExprKind::Name(name) => self.read(name, None, expr.span),
@@ -1727,6 +1728,7 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::SelfRef
             | ExprKind::Shell(_)
             | ExprKind::With(_)
+            | ExprKind::Proc(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)
             | ExprKind::Error => Err(Stop::Stuck),

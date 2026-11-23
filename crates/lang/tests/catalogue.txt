@@ -1218,11 +1218,26 @@ daemon.afk:2:25: error: parameter "name" cannot be read in a local definition
                         ^^^^
   note: "GREETING" is evaluated at load, before any run, as a top-level definition is
   hint: use a literal, a constant or env.get(…)
-== resolve/local_proc_captures ==
-daemon.afk:3:14: error: local proc "helper" cannot capture parameter "diff"
+== resolve/local_proc_reads_a_local ==
+daemon.afk:3:14: error: helper is bound at load with ::, so it cannot read the parameter diff
     $ echo #{diff}
              ^^^^
-  hint: add a parameter to "helper" and pass diff in
+  hint: make it a value made when the code runs: helper := proc(…) { … }
+== resolve/inline_proc_copy_assigned ==
+daemon.afk:3:5: error: prefix is a copy the proc took when it was made, and cannot be assigned
+    prefix = n
+    ^^^^^^
+  hint: copy it into a local of the proc's own, as in mut own := prefix, and change that
+== resolve/inline_proc_default ==
+daemon.afk:2:22: error: a proc written inline takes no default
+  f := proc(n: int = 1) -> int { n }
+                     ^
+  hint: pass the value in, or declare the proc with ::
+== resolve/proc_reads_no_locals ==
+daemon.afk:2:3: warning: double reads nothing of the code around it, so name it with ::
+  double := proc(x: int) -> int { x * 2 }
+  ^^^^^^
+  hint: double :: proc(x: int) -> int { x * 2 }
 == resolve/case_only_top_level ==
 daemon.afk:2:1: error: "Repo" and "REPO" differ only in case
 Repo :: struct { url: str }
@@ -1501,6 +1516,21 @@ daemon.afk:4:31: error: a default is a load-time value: literals, constants and 
 ask :: proc(a: claude.Agent = builder) {
                               ^^^^^^^
   hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
+== check/inline_proc_param_untyped ==
+daemon.afk:2:16: error: cannot tell the type of n
+  keep := proc(n) -> bool { len(n) > 3 }
+               ^
+  hint: write it, proc(n: str) -> bool { … }
+== check/inline_proc_return_untyped ==
+daemon.afk:5:12: error: cannot tell the type this proc returns
+    return len(n)
+           ^^^^^^
+  hint: write it after ->, as in proc(n: str) -> int { … }
+== check/inline_proc_in_a_setting ==
+daemon.afk:2:15: error: a proc written inline is made when code runs, so a setting or a default cannot hold one
+  read_only [ proc(n: str) -> str { n } ]
+              ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: declare it with ::, name :: proc(…) { … }, and use its name
 == check/every_slot_in_one_scope ==
 daemon.afk:4:1: error: every slot of service "site" runs inside the same sandbox(jail)
 site :: service(manual) {

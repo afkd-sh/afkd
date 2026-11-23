@@ -272,6 +272,11 @@ fn expr_refs(
         }
         // A local's binding site is walked.
         ir::Expr::Local(_) | ir::Expr::SelfRef => {}
+        // A proc written inline is a proc of the program as any, and its body reaches what a
+        // call of it does; the locals it copies are walked where they are bound.
+        ir::Expr::Inline { proc, copies: _ } => {
+            reach_workflow(proc, config, refs, seen_workflows);
+        }
         ir::Expr::EnvGet(inner)
         | ir::Expr::Secret(inner)
         | ir::Expr::Ok(inner)
@@ -666,5 +671,35 @@ builder :: service(interval) {
         assert_eq!(outside.workflows, ["helper"]);
         assert!(outside.agents.is_empty(), "{:?}", outside.agents);
         assert!(outside.sandboxes.is_empty(), "{:?}", outside.sandboxes);
+    }
+
+    /// A service whose slot writes a proc inline reaches what that proc's body names, as it
+    /// reaches what a proc it calls does.
+    #[test]
+    fn a_service_holding_an_inline_proc_reaches_the_agent_its_body_names() {
+        let source = r#"import "afkd"; import "svc:interval"; import "ai:claude"; import "std:fn"
+
+reviewer :: agent(claude) { model "opus" }
+
+builder :: service(interval) {
+  every 1m
+  on_run proc(run: afkd.Run) {
+    topics := ["レビュー", "once more"]
+    asked := fn.map(topics, proc(t: str) -> bool {
+      _ = reviewer("go over #{t}")
+      true
+    })
+    _ = asked
+  }
+}
+"#;
+        let files = BTreeMap::from([("daemon.afk".to_owned(), source.to_owned())]);
+        let agents = crate::testutil::agents();
+        let config = crate::configload::strict_memory(&files, &Plugins::default(), agents)
+            .expect("the config loads");
+        let refs = reached(&config, None);
+        assert_eq!(refs.agents, ["reviewer"]);
+        assert_eq!(refs.used_agents, ["reviewer"]);
+        assert_eq!(refs.workflows, ["builder::on_run::proc@9"]);
     }
 }

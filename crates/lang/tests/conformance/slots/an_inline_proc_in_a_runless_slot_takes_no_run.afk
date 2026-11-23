@@ -1,0 +1,25 @@
+// case: fail
+// spec: 10.3, 6.4
+// A proc written inline in `on_start` or `on_stop` is part of the slot that holds it, which has no
+// run, so it cannot call a proc that takes an `afkd.Run`; in `on_run` it may.
+import "afkd"; import "svc:daily"; import "std:fn"
+
+plan :: proc(run: afkd.Run, phase: str) {
+  $ echo #{run.id} #{phase}
+}
+
+nightly :: service(daily) {
+  at [ "09:00" ]
+  on_start proc() {
+    _ = fn.map([ "計画", "start" ], proc(phase: str) -> bool {
+      plan(run, phase) // error: proc "plan" takes an afkd.Run, and on_start has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (reference §10.3) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run
+      true
+    })
+  }
+  on_run proc(run: afkd.Run) {
+    _ = fn.map([ "run" ], proc(phase: str) -> bool {
+      plan(run, phase)
+      true
+    })
+  }
+}

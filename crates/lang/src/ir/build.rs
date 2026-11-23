@@ -98,6 +98,7 @@ pub fn build<'p>(
         encode_shapes: &checked.encode_shapes,
         member_calls: &checked.member_calls,
         secret_places: &checked.secret_places,
+        inline_returns: &checked.inline_returns,
         proc_tools: &checked.proc_tools,
         tool_lists: &checked.tool_lists,
         instances,
@@ -157,6 +158,8 @@ struct Builder<'a> {
     member_calls: &'a HashMap<(FileId, Span), String>,
     /// Each assignment target that ends in a plugin struct's `secret` field, by file and span.
     secret_places: &'a HashSet<(FileId, Span)>,
+    /// How many values each proc written inline returns, by file and its span.
+    inline_returns: &'a HashMap<(FileId, Span), usize>,
     /// What each proc is as an agent's tool, by its file and name's span.
     proc_tools: &'a HashMap<(FileId, Span), Vec<ProcTool>>,
     /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
@@ -300,6 +303,11 @@ struct Cx<'b> {
     parent: String,
     /// The instance of a proc that takes type parameters whose body this is (§8.7).
     instance: Option<usize>,
+    /// What a proc written inline here is named under (§6.4): the identity of the proc or
+    /// slot whose code this is, `<service>::<slot>` for a service's slot, the instance's for
+    /// an instance of a proc that takes type parameters, and the hidden proc's own for one
+    /// written inline.
+    holder: String,
 }
 
 impl Cx<'_> {
@@ -327,8 +335,25 @@ impl Cx<'_> {
             path: self.path,
             pkg: self.pkg,
             locals: Locals::default(),
+            holder: parent.clone(),
             parent,
             instance: None,
+        }
+    }
+
+    /// A context for the hidden proc a proc written inline here is lifted to, named
+    /// `identity` (§6.4): no locals but the ones the caller adds, its own identity for the
+    /// local definitions it holds and the procs written inline in it, and this one's instance
+    /// of a proc that takes type parameters.
+    fn inline(&self, identity: String) -> Cx<'_> {
+        Cx {
+            file: self.file,
+            path: self.path,
+            pkg: self.pkg,
+            locals: Locals::default(),
+            holder: identity.clone(),
+            parent: identity,
+            instance: self.instance,
         }
     }
 }
@@ -461,6 +486,7 @@ impl<'a> Builder<'a> {
                     pkg,
                     locals: Locals::default(),
                     parent: String::new(),
+                    holder: String::new(),
                     instance: None,
                 };
                 let settings = self.settings(&mut cx, Some(&daemon.body), &schema::daemon());
@@ -521,6 +547,7 @@ impl<'a> Builder<'a> {
             pkg,
             locals: Locals::default(),
             parent: declared.identity.clone(),
+            holder: declared.identity.clone(),
             instance: None,
         };
         let origin = Origin {
@@ -574,6 +601,7 @@ impl<'a> Builder<'a> {
                 pkg: &origin.package,
                 locals: Locals::default(),
                 parent: origin.identity.clone(),
+                holder: self.instances.built[index].identity.clone(),
                 instance: Some(index),
             };
             let identity = self.instances.built[index].identity.clone();
@@ -738,7 +766,24 @@ impl<'a> Builder<'a> {
         identity: &str,
         line: usize,
     ) -> Code {
-        let params = proc
+        self.lowered(cx, proc, identity, line, proc.rets.len(), &[])
+    }
+
+    /// `proc`'s code, named by its `identity`, which returns `returns` values: the proc
+    /// itself, or the one a proc written inline is lifted to (§6.4), whose return types may be
+    /// read off the type it fits, and so are counted by the checker. Each of `copies` is a
+    /// local of the code around the proc it reads, which the code takes as a named-only
+    /// parameter after its own, and which it reads as a local.
+    fn lowered(
+        &mut self,
+        cx: &mut Cx<'_>,
+        proc: &ast::Proc,
+        identity: &str,
+        line: usize,
+        returns: usize,
+        copies: &[String],
+    ) -> Code {
+        let mut params: Vec<Param> = proc
             .params
             .iter()
             .map(|param| Param {
@@ -747,9 +792,15 @@ impl<'a> Builder<'a> {
                 default: param.default.as_ref().map(|default| self.fold(cx, default)),
             })
             .collect();
+        params.extend(copies.iter().map(|name| Param {
+            name: name.clone(),
+            named_only: true,
+            default: None,
+        }));
+        cx.locals.extend(copies.iter().cloned());
         cx.locals
             .extend(proc.params.iter().map(|param| param.name.name.clone()));
-        let tail = match proc.rets.len() {
+        let tail = match returns {
             1 => Tail::Return,
             _ => Tail::None,
         };
@@ -1139,7 +1190,10 @@ impl<'a> Builder<'a> {
                     .collect();
                 let mark = cx.locals.len();
                 cx.locals.extend(slot_params.iter().flatten().cloned());
+                // A proc written inline in it is named for the slot (§6.4).
+                let holder = std::mem::replace(&mut cx.holder, slot_identity(&cx.parent, key));
                 let body = self.block(cx, &slot.body);
+                cx.holder = holder;
                 cx.leave(mark);
                 SettingValue::Code(Code {
                     file: cx.path.to_path_buf(),
@@ -1443,6 +1497,7 @@ impl<'a> Builder<'a> {
             | ExprKind::If(_)
             | ExprKind::Match(_)
             | ExprKind::With(_)
+            | ExprKind::Proc(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)
             | ExprKind::Error => {
@@ -1807,8 +1862,41 @@ impl<'a> Builder<'a> {
     /// A new hidden identity for local definition `name` where `cx` is (§4.4):
     /// `<parent>::<name>`, then `#2`, `#3`… after one already given out.
     fn local_identity(&mut self, cx: &Cx<'_>, name: &str) -> String {
-        let base = format!("{}::{name}", cx.parent);
-        let mut identity = base.clone();
+        self.numbered(&format!("{}::{name}", cx.parent))
+    }
+
+    /// A proc written inline (§6.4), lifted to a hidden proc of the program named
+    /// `<holder>::proc@<line>`, numbered as a local definition's identity is, which takes each
+    /// local it copies as a named-only parameter after its own. The value is the proc, bound
+    /// to the copies' values when it is evaluated, if it has any.
+    fn inline_proc(&mut self, cx: &Cx<'_>, proc: &ast::Proc) -> Expr {
+        let line = self.line(cx.file, proc.span);
+        let identity = self.numbered(&format!("{}::proc@{line}", cx.holder));
+        let key = (cx.file, proc.span);
+        let copies = self.resolved.copies.get(&key).cloned().unwrap_or_default();
+        let returns = self.inline_returns.get(&key).copied().unwrap_or_default();
+        let mut inner = cx.inline(identity.clone());
+        let code = self.lowered(&mut inner, proc, &identity, line, returns, &copies);
+        let origin = Origin {
+            identity: identity.clone(),
+            package: cx.pkg.to_owned(),
+            file: cx.path.to_path_buf(),
+            line,
+        };
+        self.out.procs.push(Proc {
+            origin,
+            code,
+            tools: Vec::new(),
+        });
+        Expr::Inline {
+            proc: identity,
+            copies,
+        }
+    }
+
+    /// `base`, then `base#2`, `base#3`… after one already given out, as a new identity.
+    fn numbered(&mut self, base: &str) -> String {
+        let mut identity = base.to_owned();
         let mut n = 1;
         while self.taken.contains(&identity) {
             n += 1;
@@ -2114,6 +2202,7 @@ impl<'a> Builder<'a> {
             ExprKind::If(stmt) => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),
             ExprKind::Match(stmt) => self.match_value(cx, stmt),
             ExprKind::With(with) => self.with_value(cx, &with.scope, &with.body),
+            ExprKind::Proc(proc) => self.inline_proc(cx, proc),
             // A type outside the brackets of json.decode or a generic proc's call is a
             // checker error.
             ExprKind::Type(_) | ExprKind::Types(_) | ExprKind::Error => {
@@ -3123,6 +3212,157 @@ report :: proc() -> str {
             let named = Some(Value::Proc(ProcRef::Named(want.to_owned())));
             assert_eq!(defaults, [&named, &named], "{instance}");
         }
+    }
+
+    /// The line, from 1, of the first line of `src` that holds `marker`.
+    fn line_of(src: &str, marker: &str) -> usize {
+        src.lines()
+            .position(|line| line.contains(marker))
+            .unwrap_or_else(|| panic!("{marker} in {src}"))
+            + 1
+    }
+
+    /// The proc of `built` with identity `identity`.
+    fn proc_named<'p>(built: &'p Program, identity: &str) -> &'p crate::ir::Proc {
+        built
+            .procs
+            .iter()
+            .find(|proc| proc.origin.identity == identity)
+            .unwrap_or_else(|| panic!("{identity} in {:?}", proc_identities(built)))
+    }
+
+    /// The names of `proc`'s parameters, `~` before a named-only one.
+    fn param_names(proc: &crate::ir::Proc) -> Vec<String> {
+        proc.code
+            .params
+            .iter()
+            .map(|param| {
+                let tilde = if param.named_only { "~" } else { "" };
+                format!("{tilde}{}", param.name)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_proc_written_inline_is_a_hidden_proc_named_for_what_holds_it_and_its_line() {
+        // reference §6.4: `<holder>::proc@<line>`, the holder the proc, the service's slot or
+        // the instance of a proc that takes type parameters whose code writes it, and `#2` for
+        // a second on a line.
+        let src = r#"import "afkd"; import "svc:manual"; import "std:fn"
+
+review :: proc(words: list[str]) -> list[str] {
+  fn.filter(words, proc(n: str) -> bool { len(n) > 2 }) // in a proc
+}
+
+twice :: proc(words: list[str]) -> list[int] {
+  fn.map(fn.filter(words, proc(n) { len(n) > 1 }), proc(n) { len(n) }) // two on a line
+}
+
+keep[T] :: proc(xs: list[T]) -> list[T] {
+  fn.filter(xs, proc(x: T) -> bool { true }) // in an instance
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    _ = fn.filter([ "日本" ], proc(n: str) -> bool { len(n) > 1 }) // in a slot
+    _ = keep([ 1 ])
+  }
+}
+"#;
+        let (_, built) = checked_and_built(&[("daemon.afk", src)]);
+        let at = |marker| line_of(src, marker);
+        let want = [
+            format!("review::proc@{}", at("in a proc")),
+            format!("twice::proc@{}", at("two on a line")),
+            format!("twice::proc@{}#2", at("two on a line")),
+            format!("keep[int]::proc@{}", at("in an instance")),
+            format!("site::on_run::proc@{}", at("in a slot")),
+        ];
+        let procs = proc_identities(&built);
+        for identity in &want {
+            assert_eq!(
+                procs.iter().filter(|p| *p == identity).count(),
+                1,
+                "{identity} in {procs:?}"
+            );
+        }
+        // No other proc is named for a line, and none is an agent's tool.
+        assert_eq!(
+            procs.iter().filter(|p| p.contains("::proc@")).count(),
+            want.len()
+        );
+        assert_eq!(proc_named(&built, &want[0]).tools.len(), 0);
+        // The value is the hidden proc by identity, with nothing copied.
+        let lowered = format!("{built:?}");
+        assert!(
+            lowered.contains(&format!("Inline {{ proc: \"{}\", copies: [] }}", want[0])),
+            "{lowered}"
+        );
+        // Written for a line, each is named the same by the run tree.
+        assert_eq!(crate::written_name(&want[2]), want[1]);
+        assert_eq!(
+            crate::written_name(&want[4]),
+            format!("on_run::proc@{}", at("in a slot"))
+        );
+    }
+
+    #[test]
+    fn a_proc_written_inline_takes_the_locals_it_reads_as_named_only_parameters() {
+        // reference §6.4: its copies are the locals and parameters of the code around it that it
+        // reads, in the order it first reads them, and a proc written inside it that reads one
+        // makes the outer one copy it too.
+        let src = r##"nest :: proc(min: int, tag: str) -> proc(n: str) -> proc(m: str) -> str {
+  proc(n: str) -> proc(m: str) -> str {
+    proc(m: str) -> str { "#{n}#{m}#{tag}#{min}" }
+  }
+}
+"##;
+        let (_, built) = checked_and_built(&[("daemon.afk", src)]);
+        let outer = format!("nest::proc@{}", line_of(src, "  proc(n: str)"));
+        let inner = format!("{outer}::proc@{}", line_of(src, "    proc(m: str)"));
+        assert_eq!(
+            param_names(proc_named(&built, &outer)),
+            ["n", "~tag", "~min"]
+        );
+        assert_eq!(
+            param_names(proc_named(&built, &inner)),
+            ["m", "~n", "~tag", "~min"]
+        );
+        let lowered = format!("{built:?}");
+        for want in [
+            format!("Inline {{ proc: \"{outer}\", copies: [\"tag\", \"min\"] }}"),
+            format!("Inline {{ proc: \"{inner}\", copies: [\"n\", \"tag\", \"min\"] }}"),
+        ] {
+            assert!(lowered.contains(&want), "{want} in {lowered}");
+        }
+    }
+
+    #[test]
+    fn a_local_proc_inside_a_proc_written_inline_reads_its_own_parameter_and_copies_nothing() {
+        // reference §5.6, §6.4: the local `::` proc is hoisted under the inline proc, which reads
+        // nothing of the code around it for it: no copy, and the helper's `x` is its own local.
+        let src = r"go :: proc(words: list[str]) -> list[str] {
+  fn.map(words, proc(w: str) -> str {
+    helper :: proc(x: str) -> str { x }
+    helper(w)
+  })
+}
+";
+        let src = format!("import \"std:fn\"\n\n{src}");
+        let (_, built) = checked_and_built(&[("daemon.afk", &src)]);
+        let inline = format!("go::proc@{}", line_of(&src, "proc(w: str)"));
+        assert_eq!(param_names(proc_named(&built, &inline)), ["w"]);
+        let helper = proc_named(&built, &format!("{inline}::helper"));
+        assert_eq!(param_names(helper), ["x"]);
+        assert_eq!(
+            helper.code.body.stmts[0].kind,
+            crate::ir::StmtKind::Return(vec![crate::ir::Expr::Local("x".to_owned())])
+        );
+        let lowered = format!("{built:?}");
+        assert!(
+            lowered.contains(&format!("Inline {{ proc: \"{inline}\", copies: [] }}")),
+            "{lowered}"
+        );
     }
 
     #[test]

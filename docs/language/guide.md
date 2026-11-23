@@ -1051,7 +1051,23 @@ nightly :: service(daily) {
 - **Each parameter it sets is named.** It is written `run=run`, as a named argument is. The parameters left are the value's, in order.
 - **The values are copies.** `fn.partial` evaluates them when it runs, so a local changed after it does not change what the bound proc gets.
 
-Full rules: [`fn.partial`](reference.md#66-fnpartial).
+A test that needs a local is shorter written where it is passed. A proc with no name, `proc(…) { … }`, is a value made when the code runs, and it copies in the locals it reads, as `fn.partial` copies what it sets:
+
+<!-- validate: decl -->
+```afk
+import "std:fn"
+import "std:str"
+
+branches_for :: proc(names: list[str], prefix: str) -> list[str] {
+  fn.filter(names, proc(n) { str.starts_with(n, prefix) })
+}
+```
+
+- **It reads the types from the call.** `fn.filter` passes each name as a `str` and wants a `bool` back, so `proc(n) { … }` writes neither. After `:=`, where nothing says so, the types are written: `keep := proc(n: str) -> bool { … }`.
+- **It sees what the local was.** `prefix` is copied when the proc is made, so a later change to it is not seen, and the proc cannot assign to it: copy it into a local of its own first.
+- **`::` is for a proc that needs no local.** `name :: proc(…) { … }` is bound at load and reads none, which is also what `afkd lint` asks of a `name := proc(…) { … }` that reads none.
+
+Full rules: [`fn.partial`](reference.md#66-fnpartial), [procs as values](reference.md#64-procs-as-values).
 
 ### 5.6 Procs as an agent's tools
 
@@ -2243,7 +2259,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 23 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 24 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).

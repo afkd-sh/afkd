@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use super::{Bound, Checker, Scope, To, Why};
+use super::{Bound, Checker, Scope, To, Why, VALUE};
 use crate::ast::Arg;
 use crate::diag::Diagnostic;
 use crate::stdlib::{Shape, StdFn};
@@ -34,7 +34,7 @@ impl<'a> Checker<'a> {
     /// `proc(x: A) -> C` by the function, `Unknown` where a part is not known.
     pub(super) fn higher_call(
         &mut self,
-        sc: &Scope<'a>,
+        sc: &mut Scope<'a>,
         f: &StdFn,
         sig: &Signature,
         bound: &Bound<'a>,
@@ -49,8 +49,7 @@ impl<'a> Checker<'a> {
         };
         let mut fitted: Vec<Option<Fitted>> = Vec::new();
         for (index, shape) in f.takes() {
-            let given = bound.procs.iter().find(|(i, _)| *i == index);
-            let (Some(arg), Some((_, given))) = (bound.args[index], given) else {
+            let Some(arg) = bound.args[index] else {
                 fitted.push(None);
                 continue;
             };
@@ -63,16 +62,28 @@ impl<'a> Checker<'a> {
                 Shape::First => None,
                 Shape::Each | Shape::Test | Shape::Key => item.clone(),
             };
+            // A proc written inline that leaves a type out is typed against the shape it
+            // fits, which gives it the types (§6.4).
+            let inline = bound.inline.iter().find(|(i, _)| *i == index);
             // A proc that takes type parameters reads them off what it is passed (§8.7).
             let generic = bound.generic.iter().find(|(i, _)| *i == index);
-            let given = if let Some(&(_, decl)) = generic {
-                let Some(instance) = self.generic_fit(sc, decl, &arg.value, input.as_ref()) else {
-                    fitted.push(None);
-                    continue;
-                };
-                instance
+            let given = if let Some(&(_, value)) = inline {
+                let want = open_shape_type(shape, input.as_ref());
+                self.expr(sc, value, want.as_ref(), VALUE)
+            } else if let Some((_, given)) = bound.procs.iter().find(|(i, _)| *i == index) {
+                if let Some(&(_, decl)) = generic {
+                    let Some(instance) = self.generic_fit(sc, decl, &arg.value, input.as_ref())
+                    else {
+                        fitted.push(None);
+                        continue;
+                    };
+                    instance
+                } else {
+                    given.clone()
+                }
             } else {
-                given.clone()
+                fitted.push(None);
+                continue;
             };
             if let (true, Type::Proc(called)) = (f.calls_its_proc(), &given) {
                 self.called(sc, To::AnyProc(Arc::clone(called)));
@@ -163,7 +174,10 @@ impl<'a> Checker<'a> {
         };
         let ret = match shape {
             Shape::Test => Some(Type::Bool),
-            Shape::Key => one.filter(|ret| matches!(ret, Type::String | Type::Int | Type::Float)),
+            // An `Unknown` return was reported where it was left open, and fits.
+            Shape::Key => one.filter(|ret| {
+                matches!(ret, Type::String | Type::Int | Type::Float | Type::Unknown)
+            }),
             Shape::Each | Shape::First | Shape::Then => one,
         };
         let (Some(input), Some(ret)) = (input.clone(), ret) else {
@@ -242,6 +256,28 @@ impl<'a> Checker<'a> {
             .hint(hint),
         );
     }
+}
+
+/// The type a proc written inline is typed against where it fits `shape`, its parameter
+/// `input`, `Unknown` where that is not known, which was reported: the return is `bool` for a
+/// test, and for the rest left open, for its body to give. `compose`'s `f` fits no type of
+/// its own, its parameter being its own.
+fn open_shape_type(shape: Shape, input: Option<&Type>) -> Option<Type> {
+    let (name, ret) = match shape {
+        Shape::Test => ("x", Type::Bool),
+        Shape::Each | Shape::Key => ("x", Type::Unknown),
+        Shape::Then => ("y", Type::Unknown),
+        Shape::First => return None,
+    };
+    Some(Type::Proc(Arc::new(ProcSig {
+        params: vec![ProcParam {
+            name: name.to_owned(),
+            ty: input.cloned().unwrap_or(Type::Unknown),
+            named_only: false,
+            optional: false,
+        }],
+        rets: vec![ret],
+    })))
 }
 
 /// `shape` with `input`, its letter before the arrow, written in where it is known:

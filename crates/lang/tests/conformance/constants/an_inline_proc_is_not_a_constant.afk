@@ -1,0 +1,8 @@
+// case: fail
+// spec: 5.2, 6.4
+// A constant is known at load, and a proc written inline is made when code runs, so a constant
+// that holds one is an error: name the proc with `::` and use its name.
+SQUARE :: [ proc(n: int) -> int { n * n } ] // error: a constant must be known at load: a proc written inline is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
+
+double :: proc(n: int) -> int { n * 2 }
+TWICE :: double

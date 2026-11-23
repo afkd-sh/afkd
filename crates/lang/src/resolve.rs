@@ -232,6 +232,10 @@ pub struct Resolved<'p> {
     /// The type parameter each written type's name names (§8.7), by file and the name's
     /// span: `T` in `xs: list[T]`, inside the proc that takes it.
     pub(crate) type_vars: HashMap<(FileId, Span), Arc<TypeVar>>,
+    /// The locals and parameters of the code around each proc written inline that it reads,
+    /// in the order it first reads them (§6.4), by file and the proc's span: the values it
+    /// copies in when it is made.
+    pub(crate) copies: HashMap<(FileId, Span), Vec<String>>,
     /// The value each call a setting or a parameter's default makes at load gave (§5.3,
     /// §6.2), by file and the call's span.
     pub(crate) load_calls: HashMap<(FileId, Span), Value>,
@@ -504,6 +508,20 @@ impl<'p> Named<'p> for Local<'p> {
     }
 }
 
+/// A proc written inline (§6.4) whose body the code walk is in.
+struct OpenInline<'p> {
+    /// How many bindings were in scope where it starts: a local or parameter bound before
+    /// then is of the code around it, so reading one is a copy.
+    boundary: usize,
+    /// Its span.
+    span: Span,
+    /// What it copies, in the order it first reads each.
+    copies: Vec<&'p str>,
+    /// Whether it reads anything of the code around it: a copy, `self` or a type parameter
+    /// of the proc around it, none of which a proc declared with `::` could.
+    reads_around: bool,
+}
+
 /// A name declared `mut`, which the `unused-mut` warning reads once the walk is done.
 struct MutName {
     /// The `mut` and the name it marks.
@@ -698,6 +716,13 @@ pub(crate) struct Resolver<'p, 'o> {
     captured: HashSet<(FileId, usize)>,
     /// The locals set aside by the local definitions being walked, innermost last.
     hidden: Vec<Hidden<'p>>,
+    /// The procs written inline whose bodies the walk is in, innermost last; none in a local
+    /// definition, which reads nothing of the code around it.
+    inline: Vec<OpenInline<'p>>,
+    /// The proc written inline that was walked last, once it is closed.
+    last_inline: Option<OpenInline<'p>>,
+    /// What each proc written inline copies, by file and its span.
+    copies: HashMap<(FileId, Span), Vec<String>>,
     /// The top-level proc or slot being walked, whose reads of a name one of its own locals
     /// shadows are warned of once it is walked.
     unit: Option<Unit<'p>>,
@@ -756,6 +781,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
             uses: HashMap::new(),
             captured: HashSet::new(),
             hidden: Vec::new(),
+            inline: Vec::new(),
+            last_inline: None,
+            copies: HashMap::new(),
             unit: None,
             muts: BTreeMap::new(),
             type_args: HashMap::new(),
@@ -2087,7 +2115,9 @@ impl<'p> Resolver<'p, '_> {
                     );
                     return;
                 }
-                self.type_vars.insert((file, name.span), Arc::clone(var));
+                let var = Arc::clone(var);
+                self.type_vars.insert((file, name.span), var);
+                self.read_around();
                 return;
             }
             let mut hidden = self.hidden_type_params.iter().rev();
@@ -2603,6 +2633,8 @@ impl<'p> Resolver<'p, '_> {
         // A local definition captures nothing (§4.4), so no type parameter of the proc it is
         // in either.
         let type_params = std::mem::take(&mut self.type_params);
+        // No proc written inline around it is open to it either: it reads nothing of them.
+        let inline = std::mem::take(&mut self.inline);
         let hidden_type_params = self.hidden_type_params.len();
         self.hidden_type_params.extend(type_params.iter().cloned());
         self.hidden.push(Hidden {
@@ -2621,6 +2653,7 @@ impl<'p> Resolver<'p, '_> {
         w.at = at;
         self.hidden_type_params.truncate(hidden_type_params);
         self.type_params = type_params;
+        self.inline = inline;
         let hidden = self.hidden.pop().expect("pushed above");
         debug_assert!(
             w.frames.is_empty(),
@@ -2641,6 +2674,9 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_type(w.file, ty, TypeUse::Signature);
                 }
                 self.walk_expr(w, value, VALUE);
+                if let (ExprKind::Proc(proc), None, None) = (&value.kind, mutable, ty) {
+                    self.proc_reads_no_locals(w, name, proc);
+                }
                 self.declare(w, name, Role::Local, *mutable);
             }
             StmtKind::LetMany { names, value } => {
@@ -2784,7 +2820,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Types(_)
             | ExprKind::Error => {}
             ExprKind::SelfRef => match w.at {
-                In::Slot | In::Bare => {}
+                In::Slot | In::Bare => self.read_around(),
                 In::Proc => self.push(w.file, self_outside(expr.span, true)),
                 In::Load => self.push(w.file, self_outside(expr.span, false)),
             },
@@ -2836,6 +2872,7 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_expr(w, &with.scope, VALUE);
                 self.walk_block(w, &with.body);
             }
+            ExprKind::Proc(proc) => self.walk_inline(w, proc),
             ExprKind::Field { .. } => self.walk_chain(w, expr),
             ExprKind::Index { base, index } => {
                 if let ExprKind::Name(name) = &base.kind {
@@ -2894,6 +2931,115 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// A proc written inline (§6.4): its parameters' and return types, then its body, with
+    /// the parameters in a frame of their own so none repeats a name of the code around it
+    /// (§7.2), which keeps what it copies unambiguous. Each local or parameter of the code
+    /// around it that the body reads is recorded as a copy ([`Self::read_local`]). Nothing is
+    /// walked where the value is read at load, a constant or a setting, which the evaluator
+    /// and the checker report.
+    fn walk_inline(&mut self, w: &mut Walk<'p>, proc: &'p ast::Proc) {
+        self.last_inline = None;
+        if w.at == In::Load {
+            return;
+        }
+        for param in &proc.params {
+            if let Some(default) = &param.default {
+                self.push(
+                    w.file,
+                    Diagnostic::error(default.span, "a proc written inline takes no default")
+                        .hint("pass the value in, or declare the proc with ::"),
+                );
+            }
+        }
+        self.inline.push(OpenInline {
+            boundary: w.frames.bound(),
+            span: proc.span,
+            copies: Vec::new(),
+            reads_around: false,
+        });
+        for param in &proc.params {
+            if let Some(ty) = &param.ty {
+                self.walk_type(w.file, ty, TypeUse::Signature);
+            }
+        }
+        for ty in &proc.rets {
+            self.walk_type(w.file, ty, TypeUse::Signature);
+        }
+        w.frames.push(Vec::new());
+        for param in &proc.params {
+            self.declare_at(w, &param.name, Role::Param, param.mutable, param.span);
+        }
+        self.walk_block(w, &proc.body);
+        w.frames.pop();
+        let open = self.inline.pop().expect("pushed above");
+        let copies = open.copies.iter().map(|name| (*name).to_owned()).collect();
+        self.copies.insert((w.file, proc.span), copies);
+        self.last_inline = Some(open);
+    }
+
+    /// Records that `name`, a local, parameter or loop variable the walk reads, is read:
+    /// each proc written inline whose body the walk is in and which it is of the code around
+    /// copies it, and so reads something of the code around it.
+    fn read_local(&mut self, w: &Walk<'p>, name: &str) {
+        let (Some(at), Some(&Local { name, .. })) = (w.frames.position(name), w.local(name)) else {
+            return;
+        };
+        for open in self.inline.iter_mut().filter(|open| at < open.boundary) {
+            open.reads_around = true;
+            if !open.copies.contains(&name) {
+                open.copies.push(name);
+            }
+        }
+    }
+
+    /// Records a read of what no proc declared with `::` could read of the code around it:
+    /// `self`, or a type parameter of the proc around it.
+    fn read_around(&mut self) {
+        for open in &mut self.inline {
+            open.reads_around = true;
+        }
+    }
+
+    /// The `proc-reads-no-locals` warning for `name := proc(…) { … }`, a local whose value
+    /// `proc` was walked just now, when it reads nothing of the code around it, so `::` would
+    /// declare it the same. A proc with a type left out or a default is an error's.
+    fn proc_reads_no_locals(&mut self, w: &Walk<'p>, name: &Ident, proc: &ast::Proc) {
+        let reads = self
+            .last_inline
+            .take()
+            .is_none_or(|open| open.span != proc.span || open.reads_around);
+        if reads
+            || proc
+                .params
+                .iter()
+                .any(|param| param.ty.is_none() || param.default.is_some())
+        {
+            return;
+        }
+        let header = Span::new(proc.span.start, proc.body.span.start);
+        let header = self.text(w.file, header).trim_end();
+        let written = self.text(w.file, proc.span);
+        let declared = if written.contains('\n') && !header.contains('\n') {
+            format!("{} :: {header} {{ … }}", name.name)
+        } else if written.contains('\n') {
+            format!("{} :: proc(…) {{ … }}", name.name)
+        } else {
+            format!("{} :: {written}", name.name)
+        };
+        self.push(
+            w.file,
+            Diagnostic::warning(
+                Lint::ProcReadsNoLocals,
+                name.span,
+                format!(
+                    "{} reads nothing of the code around it, so name it with ::",
+                    name.name
+                ),
+            )
+            .hint(declared),
+        );
+    }
+
     /// Whether `callee` names the prelude's `delete_key`, which no local of that name
     /// shadows.
     fn calls_delete_key(&self, w: &Walk<'p>, callee: &Expr) -> bool {
@@ -2947,6 +3093,7 @@ impl<'p> Resolver<'p, '_> {
             return None;
         }
         if w.local(name).is_some() {
+            self.read_local(w, name);
             return None;
         }
         let target = self.lookup_at(w.file, name, span);
@@ -2999,10 +3146,10 @@ impl<'p> Resolver<'p, '_> {
         Some(if def.proc {
             Diagnostic::error(
                 span,
-                format!("local proc \"{def_name}\" cannot capture {noun} \"{name}\""),
+                format!("{def_name} is bound at load with ::, so it cannot read the {noun} {name}"),
             )
             .hint(format!(
-                "add a parameter to \"{def_name}\" and pass {name} in"
+                "make it a value made when the code runs: {def_name} := proc(…) {{ … }}"
             ))
         } else {
             Diagnostic::error(
@@ -3284,6 +3431,7 @@ impl<'p> Resolver<'p, '_> {
             return;
         }
         if w.local(name).is_some() {
+            self.read_local(w, name);
             return;
         }
         let (member, _) = members[0];
@@ -3425,13 +3573,33 @@ impl<'p> Resolver<'p, '_> {
     /// written as a slot without its parentheses is the checker's to report, so its changes
     /// are recorded and none is an error.
     fn change(&mut self, w: &Walk<'p>, local: Local<'p>, target: &Expr) {
+        // A copy a proc written inline took when it was made is not the local itself (§6.4).
+        let copied = w.at != In::Bare
+            && self.inline.last().is_some_and(|open| {
+                w.frames
+                    .position(local.name)
+                    .is_some_and(|at| at < open.boundary)
+            });
+        if copied {
+            let name = local.name;
+            self.push(
+                w.file,
+                Diagnostic::error(
+                    target.span,
+                    format!("{name} is a copy the proc took when it was made, and cannot be assigned"),
+                )
+                .hint(format!(
+                    "copy it into a local of the proc's own, as in mut own := {name}, and change that"
+                )),
+            );
+        }
         if local.mutable {
             if let Some(mutable) = self.muts.get_mut(&(w.file, local.span.start)) {
                 mutable.changed = true;
             }
             return;
         }
-        if w.at == In::Bare {
+        if w.at == In::Bare || copied {
             return;
         }
         let name = local.name;
@@ -3912,6 +4080,7 @@ impl<'p> Resolver<'p, '_> {
             reads: memo.reads(),
             type_args: self.type_args,
             type_vars: self.type_vars,
+            copies: self.copies,
             load_calls: self.load_calls,
             namespace_roots: self.namespace_roots,
             alias_ends: self.alias_ends,
@@ -4008,13 +4177,42 @@ pub(crate) fn slot_identity(instance: &str, slot: &str) -> String {
 
 /// The name an identity was written under: the text after its last `::` (a local's
 /// `<parent>::` and a slot's instance) without a trailing `#<n>`. A package prefix and a
-/// `[…]` type suffix stay: `add::ag#2` is `ag`, `shared.reviewer` is itself.
+/// `[…]` type suffix stay: `add::ag#2` is `ag`, `shared.reviewer` is itself. A proc written
+/// inline (§6.4) has no name of its own, so it keeps what holds it, before its `proc@<line>`:
+/// `review::proc@12#2` is `review::proc@12`, `develop::on_start::proc@4` is `on_start::proc@4`.
 #[must_use]
 pub fn written_name(identity: &str) -> &str {
+    let named = without_count(identity);
+    if let Some((before, tail)) = named.rsplit_once("::") {
+        if is_inline_tail(tail) {
+            let holder = before.rfind("::").map_or(0, |at| at + "::".len());
+            return &named[holder..];
+        }
+    }
     let tail = identity.rsplit("::").next().unwrap_or(identity);
-    match tail.rsplit_once('#') {
+    without_count(tail)
+}
+
+/// Whether `identity` is that of a proc written inline (§6.4), `<holder>::proc@<line>` with
+/// any `#<n>` after it.
+#[must_use]
+pub fn is_inline_proc(identity: &str) -> bool {
+    without_count(identity)
+        .rsplit_once("::")
+        .is_some_and(|(_, tail)| is_inline_tail(tail))
+}
+
+/// Whether `tail` is the `proc@<line>` an inline proc's identity ends in.
+fn is_inline_tail(tail: &str) -> bool {
+    tail.strip_prefix("proc@")
+        .is_some_and(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `name` without a trailing `#<n>`.
+fn without_count(name: &str) -> &str {
+    match name.rsplit_once('#') {
         Some((name, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => name,
-        _ => tail,
+        _ => name,
     }
 }
 
@@ -4305,6 +4503,7 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::If(_)
         | ExprKind::Match(_)
         | ExprKind::With(_)
+        | ExprKind::Proc(_)
         | ExprKind::Error => {}
     }
 }
@@ -4368,7 +4567,7 @@ pub(crate) fn enums(schema: &PluginSchema) -> &BTreeMap<String, Arc<EnumType>> {
 
 #[cfg(test)]
 mod written_name_tests {
-    use super::written_name;
+    use super::{is_inline_proc, written_name};
 
     #[test]
     fn a_local_keeps_only_its_own_name() {
@@ -4383,5 +4582,35 @@ mod written_name_tests {
         assert_eq!(written_name("shared.reviewer"), "shared.reviewer");
         assert_eq!(written_name("lib.tidy[int]"), "lib.tidy[int]");
         assert_eq!(written_name("main"), "main");
+    }
+
+    #[test]
+    fn a_proc_written_inline_keeps_what_holds_it() {
+        assert_eq!(written_name("review::proc@12"), "review::proc@12");
+        assert_eq!(written_name("review::proc@12#2"), "review::proc@12");
+        assert_eq!(
+            written_name("develop::on_start::proc@4"),
+            "on_start::proc@4"
+        );
+        assert_eq!(
+            written_name("shared.review::proc@7"),
+            "shared.review::proc@7"
+        );
+        // One holding another, and a holder that is a local proc, keep the nearest holder.
+        assert_eq!(written_name("review::proc@12::proc@14"), "proc@12::proc@14");
+        assert_eq!(written_name("add::helper::proc@3"), "helper::proc@3");
+        // A name that only looks like one is a name.
+        assert_eq!(written_name("review::proc@x"), "proc@x");
+        assert_eq!(written_name("proc@12"), "proc@12");
+    }
+
+    #[test]
+    fn only_an_identity_ending_in_proc_at_a_line_is_inline() {
+        assert!(is_inline_proc("review::proc@12"));
+        assert!(is_inline_proc("review::proc@12#3"));
+        assert!(!is_inline_proc("review"));
+        assert!(!is_inline_proc("proc@12"));
+        assert!(!is_inline_proc("review::proc@"));
+        assert!(!is_inline_proc("review::proc@12::helper"));
     }
 }

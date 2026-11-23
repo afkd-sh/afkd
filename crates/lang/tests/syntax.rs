@@ -81,6 +81,58 @@ fn a_call_argument_that_is_only_a_type_parses_as_one() {
 }
 
 #[test]
+fn a_proc_with_a_block_parses_as_a_value_where_a_value_stands() {
+    // An argument, after `:=`, a return, a struct field and a list item (§6.4).
+    assert_expr(
+        "f(xs, proc(n: str) -> bool { n })",
+        "f(xs, <proc(n: str) -> bool; n>)",
+    );
+    assert_body(
+        "keep := proc(n: str) -> bool { n }",
+        "keep := <proc(n: str) -> bool; n>",
+    );
+    assert_body(
+        "return proc(n: str) -> bool { n }",
+        "return <proc(n: str) -> bool; n>",
+    );
+    assert_expr(
+        "Hook{ name: \"日本\", test: proc(n: str) -> bool { n } }",
+        "Hook{name: \"日本\", test: <proc(n: str) -> bool; n>}",
+    );
+    assert_expr(
+        "[ proc() { f() }, proc() { g() } ]",
+        "[<proc(); f()>, <proc(); g()>]",
+    );
+    // Its parameters may leave their types out, and it may return several values.
+    assert_expr(
+        "fn.filter(xs, proc(n) { n > 3 })",
+        "fn.filter(xs, <proc(n); (n > 3)>)",
+    );
+    assert_expr(
+        "f(proc(a, b: int) -> (int, str) { return 1, \"x\" })",
+        "f(<proc(a, b: int) -> (int, str); return 1, \"x\">)",
+    );
+    // It stands in a call among other arguments, and its block may span lines.
+    assert_expr(
+        "f(proc(n: str) -> bool {\n  m := n\n  m\n}, 2)",
+        "f(<proc(n: str) -> bool; m := n; m>, 2)",
+    );
+    // A proc type with no block after it stays a type, as an argument, and so does one
+    // before a map literal that a `,` or `)` ends it away from.
+    assert_expr("f(proc(n: str) -> bool)", "f(<type proc(n: str) -> bool>)");
+    assert_expr(
+        "f(proc(n: str) -> bool, { a: 1 })",
+        "f(<type proc(n: str) -> bool>, {a: 1})",
+    );
+    // A parameter with no type is still an error where a declared proc writes it.
+    let found = support::parse_diagnostics("p :: proc(n) {\n}\n");
+    assert!(
+        found.contains("parameter `n` needs a type or a default"),
+        "{found}"
+    );
+}
+
+#[test]
 fn the_brackets_before_a_call_hold_a_type_where_they_read_as_one() {
     // A bracket between a name and its call's arguments that reads as a type up to its `]`,
     // and not as a whole expression, is a type (§3.7): `json.decode[T](text)`.

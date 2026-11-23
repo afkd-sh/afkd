@@ -1586,6 +1586,11 @@ impl AgentDecls<'_> {
             ast::ExprKind::If(stmt) => self.if_stmt(stmt),
             ast::ExprKind::Match(stmt) => self.match_stmt(stmt),
             ast::ExprKind::With(with) => self.block(&mut with.body),
+            // A proc written inline: its parameters are in scope in its body.
+            ast::ExprKind::Proc(proc) => {
+                let params = proc.params.iter().map(|param| param.name.name.clone());
+                self.scoped(params, &mut proc.body);
+            }
             _ => {}
         }
         for inner in expr.subexprs_mut() {

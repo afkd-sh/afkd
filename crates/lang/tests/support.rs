@@ -705,6 +705,19 @@ fn expr(e: &Expr) -> String {
             line(out, 0, &format!("with {}", expr(&with.scope)));
             dump_stmts(&with.body, 1, out);
         }),
+        ExprKind::Proc(proc) => {
+            let params: Vec<String> = proc.params.iter().map(param).collect();
+            let rets: Vec<String> = proc.rets.iter().map(ty).collect();
+            let ret = match rets.as_slice() {
+                [] => String::new(),
+                [one] => format!(" -> {one}"),
+                _ => format!(" -> ({})", rets.join(", ")),
+            };
+            inline(|out| {
+                line(out, 0, &format!("proc({}){ret}", params.join(", ")));
+                dump_stmts(&proc.body, 1, out);
+            })
+        }
         ExprKind::Error => "<error>".into(),
     }
 }
@@ -1145,6 +1158,12 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         ExprKind::With(with) => {
             hold_expr(&with.scope, out);
             hold_block(&with.body, out);
+        }
+        ExprKind::Proc(proc) => {
+            for param in &proc.params {
+                hold(out, param.span, Held::Node, &param.trivia);
+            }
+            hold_block(&proc.body, out);
         }
         ExprKind::Int(_)
         | ExprKind::Float(_)

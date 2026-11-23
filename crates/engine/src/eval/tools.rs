@@ -13,7 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 use afkd_lang::consts;
-use afkd_lang::{by_name_fault, std_function_fault, ProcTool, Tool, ToolDef};
+use afkd_lang::{
+    by_name_fault, is_inline_proc, std_function_fault, written_name, ProcTool, Tool, ToolDef,
+};
 use serde_json::Value as Json;
 
 use super::agent::Tools;
@@ -133,9 +135,12 @@ impl Evaluator<'_, '_> {
 }
 
 /// A proc value as a message writes it: a proc by its identity, an `fn.partial` with what it
-/// sets, an `fn.compose` of two.
+/// sets, an `fn.compose` of two. A proc written inline (§6.4), with or without the copies it
+/// holds, is no `fn.partial`: it is written by its written name, `review::proc@12`.
 fn shown_proc(val: &Val) -> String {
     match val {
+        Val::Proc(identity) if is_inline_proc(identity) => written_name(identity).to_owned(),
+        Val::Bound(bound) if is_inline_proc(&bound.proc) => written_name(&bound.proc).to_owned(),
         Val::Proc(identity) => identity.clone(),
         Val::Bound(bound) => {
             let set: Vec<String> = bound
@@ -534,10 +539,37 @@ impl TraceSink for CallActivity {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use super::CallActivity;
+    use std::collections::BTreeMap;
+
+    use super::{shown_proc, CallActivity};
+    use crate::eval::value::{BoundVal, Val};
     use crate::logclock::EpochLogClock;
     use crate::sync::lock;
     use crate::trace::{NodeKind, NodeStatus, TraceEvent, TraceHandle, TraceSink};
+
+    #[test]
+    fn a_proc_written_inline_is_shown_by_its_written_name_with_or_without_its_copies() {
+        // reference §6.4, §9.8: `tools` refuses it by name, and the fault names it as it is
+        // written, not by its hidden identity and not as the `fn.partial` its copies make it.
+        let plain = Val::Proc("review::proc@12".to_owned());
+        assert_eq!(shown_proc(&plain), "review::proc@12");
+        let copies = BTreeMap::from([("prefix".to_owned(), Val::Str("日本".to_owned()))]);
+        let holding = |proc: &str| {
+            Val::Bound(Box::new(BoundVal {
+                proc: proc.to_owned(),
+                values: copies.clone(),
+            }))
+        };
+        assert_eq!(
+            shown_proc(&holding("develop::on_run::proc@4#2")),
+            "on_run::proc@4"
+        );
+        // A bound proc that is no inline one is still the `fn.partial` it was made by.
+        assert_eq!(
+            shown_proc(&holding("add")),
+            "fn.partial(add, prefix=\"日本\")"
+        );
+    }
 
     /// A sink recording what reaches it.
     #[derive(Default)]

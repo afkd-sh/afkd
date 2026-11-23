@@ -10,7 +10,7 @@ use afkd_lang::ir::{Arg, Callee, DefRef, Expr, Part};
 use afkd_lang::Value;
 
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
-use super::value::{binary, outcome, process, unary, CallError, MemberVal, Val};
+use super::value::{binary, outcome, process, unary, BoundVal, CallError, MemberVal, Val};
 use super::{millis, self_ref, written_arg, Evaluator, Fault};
 use crate::action::Made;
 use crate::context::RunContext;
@@ -38,6 +38,26 @@ impl Evaluator<'_, '_> {
             Expr::SelfRef => self_ref(ctx)
                 .ok_or_else(|| frame.fault("self is not available outside a service run"))?,
             Expr::Def(def) => Val::Def(def.clone()),
+            // A proc written inline (§6.4): the hidden proc it was lifted to, with each local it
+            // reads copied as it is now, so a later change to the local is not seen.
+            Expr::Inline { proc, copies } if copies.is_empty() => Val::Proc(proc.clone()),
+            Expr::Inline { proc, copies } => {
+                let mut values = BTreeMap::new();
+                for name in copies {
+                    let copy = match frame.get(name) {
+                        Some(value) => value.clone(),
+                        None if frame.is_unpassed(name) => {
+                            return Err(frame.fault(not_passed(name)));
+                        }
+                        None => return Err(frame.fault(format!("unknown local {name}"))),
+                    };
+                    values.insert(name.clone(), copy);
+                }
+                Val::Bound(Box::new(BoundVal {
+                    proc: proc.clone(),
+                    values,
+                }))
+            }
             Expr::Agent(made) => self.make_agent(frame, made, ctx)?,
             Expr::If(stmt) => self.if_value(frame, stmt, ctx)?,
             Expr::Match { value, arms } => self.match_value(frame, value, arms, ctx)?,

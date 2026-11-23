@@ -96,8 +96,8 @@ pub use reply::{
 };
 pub use report::{Finding, ImportEdge, LintFinding, LoadOutcome};
 pub use resolve::{
-    is_reserved_word, reserved_words, resolve, written_name, Declared, Evaluation, FileScope,
-    ImportedPlugin, PackageNames, ResolveOptions, Resolved,
+    is_inline_proc, is_reserved_word, reserved_words, resolve, written_name, Declared, Evaluation,
+    FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved,
 };
 pub use schema::{
     CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,

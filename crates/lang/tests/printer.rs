@@ -250,6 +250,42 @@ fn fmt_keeps_type_parameters_and_a_calls_types_as_written() {
 }
 
 #[test]
+fn a_proc_written_inline_prints_as_a_declared_proc_does() {
+    // A block that spans lines, with a comment and unicode text, keeps its lines, and the call
+    // that holds it takes one argument to a line, as it does for any argument that spans lines;
+    // its header is spaced as a declared proc's.
+    let before = "go :: proc(words: list[str], min: int) -> list[str] {
+fn.filter(words,   proc(n:str)->bool {
+      // 長さを見る — the length check
+  len(n) > min   // 日本語 ✓
+})
+}
+";
+    let after = "go :: proc(words: list[str], min: int) -> list[str] {
+  fn.filter(
+    words,
+    proc(n: str) -> bool {
+      // 長さを見る — the length check
+      len(n) > min // 日本語 ✓
+    },
+  )
+}
+";
+    assert_format_keeps_values(before, after);
+    // One that is written on a line stays on it, whatever the spacing of its header.
+    assert_format_keeps_values(
+        "go :: proc(xs: list[str]) -> list[int] {\n  fn.map(xs,proc( n )  {len(n)})\n}\n",
+        "go :: proc(xs: list[str]) -> list[int] {\n  fn.map(xs, proc(n) { len(n) })\n}\n",
+    );
+    // A `return` that ends one of one written return type is dropped as a declared proc's is;
+    // one with none written keeps it.
+    assert_format(
+        "go :: proc() {\n  f := proc(n: str) -> str { return n }\n  g := proc(n) { return n }\n}\n",
+        "go :: proc() {\n  f := proc(n: str) -> str { n }\n  g := proc(n) { return n }\n}\n",
+    );
+}
+
+#[test]
 fn indent_is_two_spaces() {
     let before = "builder :: claude.agent(\n\tmodel=\"opus\",\n\tskills=[ \"review\" ],\n)
 

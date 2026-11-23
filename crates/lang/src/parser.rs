@@ -460,6 +460,15 @@ enum Follows {
     Elif,
 }
 
+/// Whose parameters are read, which decides whether a name alone is an error.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamsOf {
+    /// A proc declared with `::`, whose parameters each need a type or a default.
+    Declared,
+    /// A proc written inline, whose types may be left out (§6.4).
+    Inline,
+}
+
 /// What a `proc(…)` type is read as.
 #[derive(Clone, Copy)]
 enum ProcTypeAt {
@@ -1590,7 +1599,7 @@ impl<'s> Parser<'s> {
         let Some(open) = self.eat(&TokenKind::LParen) else {
             return Err(self.expected("`(` and the parameters"));
         };
-        let params = self.comma_list(open, Noun::Params, Self::param);
+        let params = self.comma_list(open, Noun::Params, |p| p.param(ParamsOf::Declared));
         let rets = self.rets(Some(name), RetsAt::Decl)?;
         let body = self.block()?;
         Ok(Proc {
@@ -1715,12 +1724,12 @@ impl<'s> Parser<'s> {
     /// `[mut] [~] name: T`, `[mut] [~] name := default` or `[mut] [~] name: T = default`
     /// (§8.1). A type or default that fails to parse is skipped and the parameter keeps its
     /// name, untyped, so the body still knows it.
-    fn param(&mut self) -> PResult<Param> {
+    fn param(&mut self, of: ParamsOf) -> PResult<Param> {
         let start = self.peek().span.start;
         let mutable = self.eat_mut();
         let named_only = self.eat(&TokenKind::Tilde);
         let name = self.ident("a parameter name")?;
-        let (ty, default) = if let Ok(tail) = self.param_tail(&name) {
+        let (ty, default) = if let Ok(tail) = self.param_tail(&name, of) {
             tail
         } else {
             self.recover_item(&TokenKind::RParen)?;
@@ -1737,8 +1746,9 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// The type and default after a parameter's `name`.
-    fn param_tail(&mut self, name: &Ident) -> PResult<(Option<Type>, Option<Expr>)> {
+    /// The type and default after a parameter's `name`; a name alone is no error in a proc
+    /// written inline, whose types may be read off the type it fits.
+    fn param_tail(&mut self, name: &Ident, of: ParamsOf) -> PResult<(Option<Type>, Option<Expr>)> {
         Ok(if self.eat(&TokenKind::Colon).is_some() {
             let ty = self.ty(Some(&name.name))?;
             let default = match self.eat(&TokenKind::Eq) {
@@ -1748,6 +1758,10 @@ impl<'s> Parser<'s> {
             (Some(ty), default)
         } else if self.eat(&TokenKind::ColonEq).is_some() {
             (None, Some(self.expr()?))
+        } else if of == ParamsOf::Inline
+            && matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen)
+        {
+            (None, None)
         } else if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
             self.diags.push(
                 Diagnostic::error(
@@ -4262,10 +4276,63 @@ impl<'s> Parser<'s> {
                 let with = self.with()?;
                 return Ok(Expr::new(ExprKind::With(Box::new(with)), self.since(start)));
             }
+            // A proc written inline where a value stands (§6.4); one with no block after
+            // its header is a proc type, which an argument reads as one.
+            TokenKind::Kw(Keyword::Proc) if self.proc_value_here() => {
+                return self.inline_proc();
+            }
             _ => return Err(self.expected("an expression")),
         };
         self.bump();
         Ok(Expr::new(kind, span))
+    }
+
+    /// Whether the `proc` here opens a proc written as a value, `proc(…) -> T {`, rather than
+    /// a proc type: a `{` after the parameter list and the return type, found before a line
+    /// break, `;`, `}`, `,`, `)` or `]` outside brackets (a line break inside a map or struct
+    /// literal is no break). A bracket left open is read as a proc, whose parse reports it.
+    fn proc_value_here(&self) -> bool {
+        let mut i = self.index(0) + 1;
+        while let Some(token) = self.tokens.get(i) {
+            match token.kind {
+                TokenKind::LBrace => return true,
+                TokenKind::Newline if self.map_depth > 0 => i += 1,
+                TokenKind::Newline
+                | TokenKind::Semi
+                | TokenKind::RBrace
+                | TokenKind::Comma
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::Eof => return false,
+                TokenKind::LParen | TokenKind::LBracket => match self.closers[i] {
+                    usize::MAX => return true,
+                    close => i = close + 1,
+                },
+                _ => i += 1,
+            }
+        }
+        false
+    }
+
+    /// `proc(params) -> T { body }` where a value stands (§6.4), at `proc`. A parameter may
+    /// leave its type out, which the checker reads off the proc type the value fits.
+    fn inline_proc(&mut self) -> PResult<Expr> {
+        let start = self.bump().start;
+        let Some(open) = self.eat(&TokenKind::LParen) else {
+            return Err(self.expected("`(` and the parameters"));
+        };
+        let params = self.comma_list(open, Noun::Params, |p| p.param(ParamsOf::Inline));
+        let rets = self.rets(None, RetsAt::Decl)?;
+        let body = self.block()?;
+        let span = self.since(start);
+        let proc = Proc {
+            type_params: Vec::new(),
+            params,
+            rets,
+            body,
+            span,
+        };
+        Ok(Expr::new(ExprKind::Proc(Box::new(proc)), span))
     }
 
     /// `.5` where an operand starts: a float missing its whole part, reported and
@@ -4918,6 +4985,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
                     | Keyword::SelfKw
                     | Keyword::If
                     | Keyword::With
+                    | Keyword::Proc
             )
             | TokenKind::LBracket
             | TokenKind::LBrace

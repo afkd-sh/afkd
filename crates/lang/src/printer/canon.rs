@@ -126,19 +126,7 @@ impl Canon<'_> {
                     self.body(body);
                 }
             }
-            DeclValue::Proc(proc) => {
-                let outer = self.bind_sh(proc_binds(proc, SH));
-                for param in &mut proc.params {
-                    self.param(param);
-                }
-                self.block(&mut proc.body);
-                // A proc of one return type returns its last expression; one of several
-                // ends on `return a, b`.
-                if proc.rets.len() == 1 {
-                    self.drop_return(&mut proc.body);
-                }
-                self.sh_bound.set(outer);
-            }
+            DeclValue::Proc(proc) => self.proc(proc),
             DeclValue::Schema(decl) => {
                 let kept = self.kept(&decl.fields, &decl.end, |field| &field.trivia);
                 for (field, kept) in decl.fields.iter_mut().zip(kept) {
@@ -150,6 +138,22 @@ impl Canon<'_> {
             DeclValue::Instance(decl) => self.body(&mut decl.body),
             DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_) => {}
         }
+    }
+
+    /// A proc, declared or written inline (§6.4).
+    fn proc(&self, proc: &mut Proc) {
+        let outer = self.bind_sh(proc_binds(proc, SH));
+        for param in &mut proc.params {
+            self.param(param);
+        }
+        self.block(&mut proc.body);
+        // A proc of one return type returns its last expression; one of several
+        // ends on `return a, b`. One that writes none, an inline proc whose type the type it
+        // fits gives, keeps its `return`.
+        if proc.rets.len() == 1 {
+            self.drop_return(&mut proc.body);
+        }
+        self.sh_bound.set(outer);
     }
 
     /// Drops the `return` that ends `block`, the body of a proc of one return type or a
@@ -396,6 +400,7 @@ impl Canon<'_> {
                 self.expr(&mut with.scope);
                 self.block(&mut with.body);
             }
+            ExprKind::Proc(proc) => self.proc(proc),
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Duration { .. }
@@ -551,6 +556,7 @@ fn expr_binds(expr: &Expr, name: &str) -> bool {
         ExprKind::If(stmt) => if_binds(stmt, name),
         ExprKind::Match(stmt) => match_binds(stmt, name),
         ExprKind::With(with) => block_binds(&with.body, name),
+        ExprKind::Proc(proc) => proc_binds(proc, name),
         _ => false,
     };
     own || expr

@@ -3,7 +3,7 @@
 
 use crate::ast::{
     Arg, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, PatternKind, QName, SettingValue,
+    Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, PatternKind, Proc, QName, SettingValue,
     ShellLine, Stmt, StmtKind, StrLit, StrPart, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
@@ -92,27 +92,7 @@ fn decl(decl: &mut Decl) {
                 expr(call);
             }
         }
-        DeclValue::Proc(proc) => {
-            clear(&mut proc.span);
-            proc.type_params.iter_mut().for_each(ident);
-            for param in &mut proc.params {
-                clear_opt(&mut param.mutable);
-                if let Some(tilde) = &mut param.named_only {
-                    clear(tilde);
-                }
-                ident(&mut param.name);
-                clear(&mut param.span);
-                param.trivia = Trivia::NONE;
-                if let Some(t) = &mut param.ty {
-                    ty(t);
-                }
-                if let Some(default) = &mut param.default {
-                    expr(default);
-                }
-            }
-            proc.rets.iter_mut().for_each(ty);
-            block(&mut proc.body);
-        }
+        DeclValue::Proc(value) => proc(value),
         DeclValue::Struct(decl) => {
             clear(&mut decl.span);
             decl.type_params.iter_mut().for_each(ident);
@@ -164,6 +144,28 @@ fn decl(decl: &mut Decl) {
             ty(&mut decl.ty);
         }
     }
+}
+
+fn proc(proc: &mut Proc) {
+    clear(&mut proc.span);
+    proc.type_params.iter_mut().for_each(ident);
+    for param in &mut proc.params {
+        clear_opt(&mut param.mutable);
+        if let Some(tilde) = &mut param.named_only {
+            clear(tilde);
+        }
+        ident(&mut param.name);
+        clear(&mut param.span);
+        param.trivia = Trivia::NONE;
+        if let Some(t) = &mut param.ty {
+            ty(t);
+        }
+        if let Some(default) = &mut param.default {
+            expr(default);
+        }
+    }
+    proc.rets.iter_mut().for_each(ty);
+    block(&mut proc.body);
 }
 
 fn body(body: &mut Body) {
@@ -380,6 +382,7 @@ fn expr(e: &mut Expr) {
             expr(&mut with.scope);
             block(&mut with.body);
         }
+        ExprKind::Proc(value) => proc(value),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Duration { .. }

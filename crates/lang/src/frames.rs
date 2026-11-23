@@ -113,6 +113,18 @@ impl<'p, T: Named<'p>> Frames<'p, T> {
         Some(&self.bindings[at])
     }
 
+    /// The index, counted from the outermost frame's first binding, of the binding
+    /// [`get`](Self::get) reads for `name`. A binding bound before [`bound`](Self::bound) gave
+    /// a count has an index below it, and one bound after has an index at or above it.
+    pub(crate) fn position(&self, name: &str) -> Option<usize> {
+        self.names.get(name)?.last().copied()
+    }
+
+    /// How many bindings are in scope, in every frame.
+    pub(crate) fn bound(&self) -> usize {
+        self.bindings.len()
+    }
+
     /// The binding `name` reads, as [`get`](Self::get) finds it, to change.
     pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut T> {
         let &at = self.names.get(name)?.last()?;
@@ -263,6 +275,31 @@ mod tests {
         assert_eq!(frames.get("tag"), Some(&B("tag", 1)));
         assert_eq!(frames.in_innermost("tag"), Some(&B("tag", 1)));
         assert_eq!(frames.get("model"), Some(&B("model", 1)));
+    }
+
+    #[test]
+    fn position_is_where_get_reads_and_bound_counts_every_binding() {
+        let mut frames = Frames::default();
+        assert_eq!(frames.bound(), 0);
+        frames.push(vec![B("model", 1), B("paths", 1)]);
+        assert_eq!(frames.bound(), 2);
+        assert_eq!(frames.position("model"), Some(0));
+        assert_eq!(frames.position("paths"), Some(1));
+        let before = frames.bound();
+        frames.push(Vec::new());
+        frames.bind(B("paths", 2));
+        frames.bind(B("tag", 1));
+        assert_eq!(frames.bound(), 4);
+        // The inner `paths` is the one `get` reads, and it is past `before`.
+        assert_eq!(frames.position("paths"), Some(2));
+        assert!(frames.position("paths").is_some_and(|at| at >= before));
+        assert!(frames.position("model").is_some_and(|at| at < before));
+        assert_eq!(frames.position("tag"), Some(3));
+        assert_eq!(frames.position("never"), None);
+        frames.pop();
+        assert_eq!(frames.bound(), 2);
+        assert_eq!(frames.position("paths"), Some(1));
+        assert_eq!(frames.position("tag"), None);
     }
 
     #[test]

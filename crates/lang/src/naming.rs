@@ -362,6 +362,12 @@ fn expr_names(names: &mut Names<'_>, expr: &Expr) {
         ExprKind::If(stmt) => if_names(names, stmt),
         ExprKind::Match(stmt) => match_names(names, stmt),
         ExprKind::With(with) => block_names(names, &with.body),
+        ExprKind::Proc(proc) => {
+            for param in &proc.params {
+                misnamed(names, &param.name, "parameter", Case::Lower);
+            }
+            block_names(names, &proc.body);
+        }
         _ => {}
     }
     for inner in expr.subexprs() {
