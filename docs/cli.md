@@ -927,13 +927,28 @@ afkd: no plugins installed
 ```
 
 It reads each plugin's `afkd-plugin.toml` and never runs anything. A directory that
-holds no manifest is not a plugin and is passed over in silence; a manifest afkd
-cannot read, parse or believe is named on stderr and exits `1`, because a config
-whose meaning depends on what is installed must never quietly mean something else:
+holds no manifest is not a plugin and is passed over in silence. A manifest afkd
+cannot read, parse or believe is still installed, so it is **listed** — its version,
+shape and supplies are `—`, since afkd believes none of them, and its source is the
+`source` line its manifest records, read for that line alone, or `—` — and the header
+counts it. Its error is named on stderr and the exit is `1`, because a config whose
+meaning depends on what is installed must never quietly mean something else:
+
+```text
+afkd: 5 plugins installed, 1 does not load
+NAME          VERSION  SHAPE      SUPPLIES        SOURCE
+@afkd/linear  0.1.0    provider   service linear  https://github.com/afkd-sh/afkd-plugins/releases/download/linear/afkd-linear-{platform}.tar.gz
+@local/inbox  0.3.1    conf-pack  skill triage    https://github.com/example/afkd-inbox
+@local/notes  1.2.0    conf-pack  —               https://github.com/example/afkd-notes
+@local/web    1.0.0    companion  —               /home/you/src/afkd-web
+@local/zed    —        —          —               https://github.com/example/afkd-zed
+```
 
 ```text
 afkd plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd requires manifest v2 (proto = 2)
 ```
+
+[`afkd update`](#afkd-update-name--advance-installed-plugins) replaces such a plugin.
 
 Takes no arguments, and no `@host` target — it answers for the machine it runs on.
 
@@ -1139,12 +1154,15 @@ On a terminal it shows the same progress as
 by the plugin it is for, so a sweep reads plugin by plugin.
 
 Each plugin advances from **its own recorded source** — the path or URL in its placed
-manifest — and never from the index, whether it was installed by name or by URL. The one
-exception is a plugin an older afkd installed as source from a tarball URL, whose manifest
-still declares `build`: its name is looked up once, the answer is taken only inside that
-URL's own release directory, and it then lands its finished release instead of building.
-See [`afkd install`](#afkd-install-source--fetch-a-plugin-and-place-it) for why, and for
-what to do when a plugin moves.
+manifest — and never from the index, whether it was installed by name or by URL. There are
+two exceptions. One is a plugin an older afkd installed as source from a tarball URL, whose
+manifest still declares `build`: its name is looked up once, the answer is taken only inside
+that URL's own release directory, and it then lands its finished release instead of
+building. See [`afkd install`](#afkd-install-source--fetch-a-plugin-and-place-it) for why,
+and for what to do when a plugin moves. The other is a plugin whose manifest cannot be read
+at all, which goes through the index by name only when you type that name, as
+`afkd update NAME`; a bare `afkd update` never asks the index for it, as the paragraph on
+a plugin whose manifest does not load describes below.
 
 Whether there is anything to advance is decided on the version the fetched manifest
 declares. A local checkout you edited without bumping its version is therefore a
@@ -1170,11 +1188,42 @@ afkd update: @local/linear: refused — trigger linear is held by service cards,
 1 advanced, 1 refused
 ```
 
+**A plugin whose manifest does not load is replaced, not advanced.** `afkd plugins` lists
+it with `—` for its version, so there is nothing to compare: any fetched version that
+loads takes its place. It is fetched from the `source` its old manifest records, read for
+that line alone. When even that cannot be read, the plugin's name goes through the index,
+as `afkd install NAME` would, but only for `afkd update NAME`, where you typed the name. The
+fetched tree is checked in staging like any other and swapped in with the same single
+rename, the [installed-for mark](#afkd-install-source--fetch-a-plugin-and-place-it) kept,
+and a tree that does not load either leaves the old directory exactly as it was. A bare
+`afkd update` sweeps these too, and counts one as advanced when its manifest records a
+source it can read:
+
+```text
+@local/linear: did not load → 0.4.0
+1 advanced
+```
+
+A bare `afkd update` never asks the index for a plugin whose manifest records no readable
+source, since nobody named it: it fails that plugin, leaves it exactly as it was, hints
+at the name form, and exits `1`:
+
+```text
+afkd update: @acme/linear: its manifest records no source afkd can read, and a sweep never asks the index; run `afkd update @acme/linear` to fetch it by name through the index
+1 failed
+```
+
+`install` and `update` agree on what is installed because both go by the plugin's
+directory: a plugin whose manifest does not load is still installed, so `afkd install`
+refuses it with the hint to run `afkd update`, and a directory holding no manifest at
+all is updated through the index by `afkd update NAME`. `afkd uninstall` still names only plugins that
+load.
+
 So a bare `afkd update` exits `0` only when every plugin advanced or was already
-current. A name nobody has installed is a `1`, with the nearest installed spelling as
-a hint (`@local/linear` for a bare `linear`) — and so is a source that has since renamed
-itself, which is a *different* plugin rather than a new version of this one: uninstall the
-old name and install the new one if that is what the author meant.
+current. A name that is not an installed directory is a `1`, with the nearest installed
+spelling as a hint (`@local/linear` for a bare `linear`) — and so is a source that has
+since renamed itself, which is a *different* plugin rather than a new version of this one:
+uninstall the old name and install the new one if that is what the author meant.
 
 ### `afkd uninstall NAME` — remove an installed plugin
 

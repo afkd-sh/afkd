@@ -284,16 +284,26 @@ fn a_planted_executable_runs_while_a_fork_holds_its_old_file_open() {
 #[test]
 fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
     // "Never a silent skip", at the verb: the good plugin still lists on stdout, the
-    // broken one is named on stderr with its path and problem, and the exit is 1 — a
-    // listing that hid the fault behind exit 0 would be exactly the silent skip.
+    // broken one is listed as one that does not load and named on stderr with its path and
+    // problem, and the exit is 1 — a listing that hid the fault behind exit 0 would be
+    // exactly the silent skip.
     let dir = dir_with_config(NEUTRAL);
     install(dir.path(), "@local/linear", &manifest());
     install(dir.path(), "zed", "this is not toml at all {{{");
 
     let (out, err, code) = run(dir.path(), &["plugins"]);
     assert_eq!(code, Some(1), "{out}{err}");
-    assert!(out.contains("afkd: 1 plugin installed"), "{out}");
+    assert!(
+        out.contains("afkd: 2 plugins installed, 1 does not load"),
+        "{out}"
+    );
     assert!(out.lines().any(|l| l.starts_with("@local/linear")), "{out}");
+    // Its text is no TOML, so no source can be read: every other cell is a dash too.
+    assert!(
+        out.lines()
+            .any(|l| l.split_whitespace().collect::<Vec<_>>() == ["zed", "—", "—", "—", "—"]),
+        "the refused plugin has its row: {out}"
+    );
     assert!(
         err.starts_with("afkd plugins: "),
         "the verb names itself: {err}"

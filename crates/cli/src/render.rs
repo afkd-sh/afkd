@@ -480,7 +480,9 @@ pub(crate) fn update_report(report: &UpdateReport) {
     for entry in &report.plugins {
         let line = update_line(entry);
         match entry.outcome {
-            UpdateOutcome::Advanced { .. } | UpdateOutcome::AlreadyCurrent { .. } => {
+            UpdateOutcome::Advanced { .. }
+            | UpdateOutcome::Restored { .. }
+            | UpdateOutcome::AlreadyCurrent { .. } => {
                 stdout::line(&line);
             }
             UpdateOutcome::Refused { .. } | UpdateOutcome::Failed { .. } => eprintln!("{line}"),
@@ -496,6 +498,7 @@ pub(crate) fn update_line(entry: &PluginUpdate) -> String {
     let name = &entry.name;
     match &entry.outcome {
         UpdateOutcome::Advanced { from, to } => format!("{name}: {from} → {to}"),
+        UpdateOutcome::Restored { to } => format!("{name}: did not load → {to}"),
         UpdateOutcome::AlreadyCurrent { version } => {
             format!("{name}: already current at {version}")
         }
@@ -1440,6 +1443,19 @@ mod tests {
             warnings: Vec::new(),
         };
         assert_eq!(update_summary_line(&clean), "1 advanced, 1 already current");
+
+        // A plugin whose manifest did not load says so where an advance names its old
+        // version, and is counted as advanced.
+        let restored = PluginUpdate {
+            name: "@acme/linear".into(),
+            outcome: UpdateOutcome::Restored { to: "0.4.0".into() },
+        };
+        assert_eq!(update_line(&restored), "@acme/linear: did not load → 0.4.0");
+        let swept = UpdateReport {
+            plugins: vec![restored, sweep.plugins[1].clone()],
+            warnings: Vec::new(),
+        };
+        assert_eq!(update_summary_line(&swept), "2 advanced");
     }
 
     #[test]

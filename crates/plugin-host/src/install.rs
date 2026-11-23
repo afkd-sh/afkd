@@ -38,8 +38,9 @@ use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, PLUGINS
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
 use crate::pluginindex::{index_url, is_name, resolve, IndexFault};
 use crate::plugins::{
-    install_name, installed_state_root, manifest_facts, same_plugin, state_dir_under,
-    InstalledPlugin, ManifestFacts, Plugins, PluginsRoot, MANIFEST_FILENAME,
+    install_name, installed_state_root, is_plugin_name, manifest_facts, same_plugin,
+    state_dir_under, InstalledPlugin, ManifestFacts, Plugins, PluginsRoot, RefusedPlugin,
+    MANIFEST_FILENAME,
 };
 use crate::reach::{collect_reachable_refs, ReachableRefs, Within};
 
@@ -131,6 +132,12 @@ pub enum UpdateOutcome {
         /// The version now installed.
         to: String,
     },
+    /// Its installed manifest did not load, and a fetched version that does replaced it. No
+    /// version is compared: a plugin that does not load has none afkd believes.
+    Restored {
+        /// The version now installed.
+        to: String,
+    },
     /// Its source declares the installed version; nothing was touched.
     AlreadyCurrent {
         /// The version both sides agree on.
@@ -180,7 +187,7 @@ impl UpdateReport {
         let mut counts = [0; 4];
         for entry in &self.plugins {
             let slot = match entry.outcome {
-                UpdateOutcome::Advanced { .. } => 0,
+                UpdateOutcome::Advanced { .. } | UpdateOutcome::Restored { .. } => 0,
                 UpdateOutcome::AlreadyCurrent { .. } => 1,
                 UpdateOutcome::Refused { .. } => 2,
                 UpdateOutcome::Failed { .. } => 3,
@@ -286,6 +293,16 @@ pub enum PluginVerbError {
         /// The name the fetched manifest declares now.
         declared: String,
     },
+    /// A sweep met a plugin whose manifest records no source it can read: only a name the
+    /// operator typed goes to the index.
+    #[error(
+        "its manifest records no source afkd can read, and a sweep never asks the index; run \
+         `afkd update {name}` to fetch it by name through the index"
+    )]
+    NoRecordedSource {
+        /// The plugin, as `afkd update` takes it.
+        name: String,
+    },
     /// The config-of-record names one of the plugin's kinds.
     #[error(
         "plugin `{plugin}` provides a kind the config still names — {}; stop the \
@@ -384,11 +401,14 @@ pub fn install_plugin(
 /// Re-fetches each installed plugin's recorded source and advances it: `name`, or every plugin
 /// in listing order. Nothing aborts the list: a held plugin whose new version breaks the
 /// config, loaded knowing the agent kinds `agents`, is refused and a failed one left as it was,
-/// each placement atomic on its own.
+/// each placement atomic on its own. A plugin whose manifest does not load is restored by
+/// [`restore`] instead: from the source that manifest records, or, when it records none that
+/// can be read, through the index by its name, which only a `name` the operator typed reaches.
+/// A sweep reports such a plugin as failed, with the hint to update it by name.
 ///
 /// # Errors
 ///
-/// Only no anchor or an unknown name is `Err`.
+/// Only no anchor or an unknown name is `Err`; an unknown name means no such directory.
 pub fn update_plugins(
     name: Option<&str>,
     agents: &'static [AgentDecl],
@@ -396,33 +416,184 @@ pub fn update_plugins(
 ) -> Result<UpdateReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
-    let installed = installed_under(&plugins_root);
+    let placed = placed_under(&plugins_root);
 
-    let chosen: Vec<InstalledPlugin> = match name {
-        Some(wanted) => vec![find_installed(&installed, wanted)?.clone()],
-        None => installed.clone(),
+    let chosen: Vec<Placed> = match name {
+        Some(wanted) => vec![find_placed(&plugins_root, &placed, wanted)?],
+        None => placed,
     };
 
+    let asked = if name.is_some() {
+        Asked::ByName
+    } else {
+        Asked::InSweep
+    };
     let groups = ChildProcessGroups::new();
     let (config, warnings) = config_of_record(agents);
     let mut plugins = Vec::with_capacity(chosen.len());
     for entry in &chosen {
-        let observe = |event| progress(&entry.name, event);
-        let outcome = advance_one(
-            entry,
-            &plugins_root,
-            &config_dir,
-            config.as_ref(),
-            agents,
-            &groups,
-            &observe,
-        );
+        let observe = |event| progress(entry.name(), event);
+        let outcome = match entry {
+            Placed::Loads(loaded) => advance_one(
+                loaded,
+                &plugins_root,
+                &config_dir,
+                config.as_ref(),
+                agents,
+                &groups,
+                &observe,
+            ),
+            Placed::Refused(refused) => restore(
+                refused,
+                asked,
+                &plugins_root,
+                &config_dir,
+                &groups,
+                &observe,
+            )
+            .unwrap_or_else(|problem| UpdateOutcome::Failed {
+                problem: problem.to_string(),
+            }),
+        };
         plugins.push(PluginUpdate {
-            name: entry.name.clone(),
+            name: entry.name().to_owned(),
             outcome,
         });
     }
     Ok(UpdateReport { plugins, warnings })
+}
+
+/// A plugin directory `update` acts on: one whose manifest loads, or one whose manifest does
+/// not (or is not there) and is restored rather than advanced.
+#[derive(Debug, Clone)]
+enum Placed {
+    /// Its manifest loads; boxed, since it is the far larger of the two.
+    Loads(Box<InstalledPlugin>),
+    /// Its manifest is refused, or its directory holds none.
+    Refused(RefusedPlugin),
+}
+
+impl Placed {
+    /// The path it lives at under the plugins root.
+    fn name(&self) -> &str {
+        match self {
+            Self::Loads(plugin) => &plugin.name,
+            Self::Refused(plugin) => &plugin.name,
+        }
+    }
+
+    /// Its directory, which orders the listing.
+    fn dir(&self) -> &Path {
+        match self {
+            Self::Loads(plugin) => &plugin.dir,
+            Self::Refused(plugin) => &plugin.dir,
+        }
+    }
+}
+
+/// Every plugin under `root`, loaded or refused, in directory order: what `afkd plugins` lists.
+fn placed_under(root: &Path) -> Vec<Placed> {
+    let (plugins, _) = Plugins::load_from(root);
+    let mut placed: Vec<Placed> = plugins
+        .installed()
+        .iter()
+        .cloned()
+        .map(|plugin| Placed::Loads(Box::new(plugin)))
+        .chain(plugins.refused().iter().cloned().map(Placed::Refused))
+        .collect();
+    placed.sort_by(|a, b| a.dir().cmp(b.dir()));
+    placed
+}
+
+/// The plugin `name` among `placed`, exactly. Failing that, a usable name whose directory is
+/// there holds a plugin discovery could not read at all, so it is restored with no source to
+/// read; the same directory test as `install`'s. Otherwise the fault naming the nearest
+/// spelling among both kinds.
+fn find_placed(root: &Path, placed: &[Placed], name: &str) -> Result<Placed, PluginVerbError> {
+    if let Some(found) = placed.iter().find(|plugin| plugin.name() == name) {
+        return Ok(found.clone());
+    }
+    let dir = root.join(name);
+    if is_plugin_name(name) && dir.is_dir() {
+        return Ok(Placed::Refused(RefusedPlugin {
+            name: name.to_owned(),
+            dir,
+            source: None,
+        }));
+    }
+    let names: Vec<&str> = placed.iter().map(Placed::name).collect();
+    Err(not_installed(name, &names))
+}
+
+/// How `update` came to a plugin whose manifest does not load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// The operator typed its name: `afkd update NAME`, the same act as `afkd install NAME`,
+    /// so a name is all that is needed to look it up in the index.
+    ByName,
+    /// A bare `afkd update` walked past it. Nobody named it, so the index is never asked.
+    InSweep,
+}
+
+/// Restores the plugin `refused`, whose manifest does not load, from the source that manifest
+/// records or, when even that cannot be read and the operator typed its name (`asked` is
+/// [`Asked::ByName`]), from that name through the index. A sweep that finds no source to read
+/// fails the plugin instead. No version is compared and no holder is asked: a plugin that does
+/// not load provides no kind the config of record could hold. The mark it was installed with
+/// is kept, and the fetched tree is validated in staging before the directory is swapped.
+fn restore(
+    refused: &RefusedPlugin,
+    asked: Asked,
+    plugins_root: &Path,
+    config_dir: &Path,
+    groups: &Arc<ChildProcessGroups>,
+    progress: &dyn Fn(InstallProgress),
+) -> Result<UpdateOutcome, PluginVerbError> {
+    let requested =
+        Requested::for_refused(&refused.name, refused.source.as_deref(), asked, progress)?;
+    let stage = StagingDir::new(config_dir)?;
+    let (root, facts) =
+        fetch_and_peek(&requested.source, &requested.word, &stage, groups, progress)
+            .map_err(|err| requested.blame(err))?;
+
+    if !same_plugin(&refused.name, &facts.name) {
+        return Err(PluginVerbError::Renamed {
+            installed: refused.name.clone(),
+            declared: install_name(&facts.name),
+        });
+    }
+
+    let organization = organization_of(&refused.dir);
+    let installed_for = organization
+        .as_deref()
+        .map_or(InstalledFor::Operator, InstalledFor::Organization);
+    let prepared = prepare(
+        &root,
+        &facts,
+        &refused.name,
+        &requested.recorded,
+        installed_for,
+        &stage,
+    )?;
+    swap_in(&plugins_root.join(&refused.name), &prepared, &stage)?;
+    Ok(UpdateOutcome::Restored { to: facts.version })
+}
+
+/// Puts `prepared` in place of the plugin directory `live`, the old one parked in `stage`'s
+/// trash. Old out, new in: between the two renames there is no plugin directory, never a
+/// half-written one. A failed second rename puts the first back.
+fn swap_in(live: &Path, prepared: &Path, stage: &StagingDir) -> Result<(), PluginVerbError> {
+    let parked = stage.trash().join("replaced");
+    mkdir_parent(&parked)?;
+    rename(live, &parked)?;
+    if let Err(err) = fs::rename(prepared, live) {
+        let _ = fs::rename(&parked, live);
+        return Err(PluginVerbError::Io {
+            path: live.to_path_buf(),
+            source: err,
+        });
+    }
+    Ok(())
 }
 
 /// Advances one installed plugin, or say why not: the sweep's unit of work.
@@ -576,19 +747,7 @@ fn advance(
         });
     }
 
-    // Old out, new in: between the two renames there is no plugin directory, never a
-    // half-written one. A failed second rename puts the first back.
-    let live = plugins_root.join(&entry.name);
-    let parked = stage.trash().join(&entry.name);
-    mkdir_parent(&parked)?;
-    rename(&live, &parked)?;
-    if let Err(err) = fs::rename(&prepared, &live) {
-        let _ = fs::rename(&parked, &live);
-        return Err(PluginVerbError::Io {
-            path: live,
-            source: err,
-        });
-    }
+    swap_in(&plugins_root.join(&entry.name), &prepared, &stage)?;
 
     Ok(UpdateOutcome::Advanced {
         from: entry.version.clone(),
@@ -944,6 +1103,34 @@ impl Requested {
             source,
             recorded,
             via_index: true,
+        })
+    }
+
+    /// What restoring the plugin `name` fetches: `recorded`, the source its manifest names, as
+    /// `update` would take it, or with none, `name` through the index when the operator typed
+    /// it (`asked` is [`Asked::ByName`]). With none in a sweep it is
+    /// [`PluginVerbError::NoRecordedSource`], before any index call.
+    fn for_refused(
+        name: &str,
+        recorded: Option<&str>,
+        asked: Asked,
+        progress: &dyn Fn(InstallProgress),
+    ) -> Result<Self, PluginVerbError> {
+        let Some(recorded) = recorded else {
+            return match asked {
+                Asked::ByName => Self::through_the_index(name, progress),
+                Asked::InSweep => Err(PluginVerbError::NoRecordedSource {
+                    name: name.to_owned(),
+                }),
+            };
+        };
+        let source = PluginSource::classify(recorded);
+        let recorded = source.recorded()?;
+        Ok(Self {
+            word: name.to_owned(),
+            source,
+            recorded,
+            via_index: false,
         })
     }
 
@@ -1372,16 +1559,22 @@ fn find_installed<'a>(
         .find(|plugin| plugin.name == name)
         .ok_or_else(|| {
             let names: Vec<&str> = installed.iter().map(|p| p.name.as_str()).collect();
-            let local = install_name(name);
-            PluginVerbError::NotInstalled {
-                name: name.to_owned(),
-                hint: if names.contains(&local.as_str()) {
-                    Some(local)
-                } else {
-                    nearest_keyword(name, &names).map(str::to_owned)
-                },
-            }
+            not_installed(name, &names)
         })
+}
+
+/// The fault for `name` among the installed `names`, with the nearest spelling when one is
+/// close enough to suggest.
+fn not_installed(name: &str, names: &[&str]) -> PluginVerbError {
+    let local = install_name(name);
+    PluginVerbError::NotInstalled {
+        name: name.to_owned(),
+        hint: if names.contains(&local.as_str()) {
+            Some(local)
+        } else {
+            nearest_keyword(name, names).map(str::to_owned)
+        },
+    }
 }
 
 /// `create_dir_all`, with the offending path in the fault.
@@ -2144,10 +2337,15 @@ standup :: service(manual) {
                         version: "1.0.0".into(),
                     },
                 },
+                PluginUpdate {
+                    name: "kanban".into(),
+                    outcome: UpdateOutcome::Restored { to: "0.2.0".into() },
+                },
             ],
             warnings: Vec::new(),
         };
-        assert_eq!(report.tally(), [1, 1, 1, 0]);
+        // A restored plugin is counted as advanced.
+        assert_eq!(report.tally(), [2, 1, 1, 0]);
         assert!(
             !report.ok(),
             "a sweep in which anything was refused is exit 1, however much else advanced"
@@ -2157,7 +2355,7 @@ standup :: service(manual) {
             plugins: report.plugins.iter().skip(1).cloned().collect::<Vec<_>>(),
             warnings: Vec::new(),
         };
-        assert_eq!(clean.tally(), [1, 1, 0, 0]);
+        assert_eq!(clean.tally(), [2, 1, 0, 0]);
         assert!(clean.ok());
     }
 
@@ -2287,6 +2485,217 @@ standup :: service(manual) {
             .join(dir)
             .join(MANIFEST_FILENAME);
         manifest_facts(&path).expect("placed manifest").version
+    }
+
+    /// `manifest` as this afkd refuses it: a setting written with the type `string`, which
+    /// only `str` replaced.
+    fn written_with_string(manifest: &str) -> String {
+        let refused = manifest.replacen("type = \"str\"", "type = \"string\"", 1);
+        assert_ne!(refused, manifest, "the fixture has a `str` to turn");
+        refused
+    }
+
+    /// Hand-places a `kanban` at `<plugins root>/<dir>` whose manifest this afkd refuses,
+    /// recording a checkout at 0.2.0 declaring `upstream`, its manifest with `edit` applied.
+    fn placed_refused(
+        root: &Path,
+        dir: &str,
+        name: &str,
+        upstream: &str,
+        edit: &dyn Fn(String) -> String,
+    ) -> RefusedPlugin {
+        let source = plant_kanban(root, "upstream", upstream, &|m| {
+            edit(m.replace("version = \"0.1.0\"", "version = \"0.2.0\""))
+        });
+        let plugins_root = root.join("config").join("plugins");
+        let placed = plugins_root.join(dir);
+        fs::create_dir_all(&placed).expect("mk placed");
+        let manifest =
+            written_with_string(&crate::testutil::manifest_v2::kanban_fixture(name).replace(
+                "https://example.com/afkd-kanban",
+                &source.display().to_string(),
+            ));
+        fs::write(placed.join(MANIFEST_FILENAME), manifest).expect("write placed");
+        assert!(
+            installed_under(&plugins_root).is_empty(),
+            "it does not load"
+        );
+        match placed_under(&plugins_root).as_slice() {
+            [Placed::Refused(refused)] => refused.clone(),
+            other => panic!("one refused plugin, got {other:?}"),
+        }
+    }
+
+    fn restore_placed(
+        root: &Path,
+        refused: &RefusedPlugin,
+    ) -> Result<UpdateOutcome, PluginVerbError> {
+        restore(
+            refused,
+            Asked::ByName,
+            &root.join("config").join("plugins"),
+            &root.join("config"),
+            &ChildProcessGroups::new(),
+            &|_| {},
+        )
+    }
+
+    #[test]
+    fn a_sweep_never_asks_the_index_for_a_plugin_whose_manifest_cannot_be_read() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let plugins_root = root.path().join("config").join("plugins");
+        let manifest = plugins_root.join("kanban").join(MANIFEST_FILENAME);
+        fs::create_dir_all(manifest.parent().expect("dir")).expect("mk placed");
+        fs::write(&manifest, "this is not toml at all {{{").expect("write placed");
+        let refused = match placed_under(&plugins_root).as_slice() {
+            [Placed::Refused(refused)] => refused.clone(),
+            other => panic!("one refused plugin, got {other:?}"),
+        };
+        assert_eq!(refused.source, None, "nothing readable records a source");
+
+        let fault = restore(
+            &refused,
+            Asked::InSweep,
+            &plugins_root,
+            &root.path().join("config"),
+            &ChildProcessGroups::new(),
+            &|event| panic!("a sweep reported {event:?}"),
+        )
+        .expect_err("a sweep has no source to restore from");
+        assert!(
+            matches!(&fault, PluginVerbError::NoRecordedSource { name } if name == "kanban"),
+            "{fault:?}"
+        );
+        assert!(fault.to_string().contains("afkd update kanban"), "{fault}");
+        assert_eq!(
+            fs::read(&manifest).expect("still there"),
+            b"this is not toml at all {{{"
+        );
+        assert!(
+            !root.path().join("config").join(STAGING_LEAF).exists(),
+            "no staging root"
+        );
+    }
+
+    #[test]
+    fn a_plugin_whose_manifest_does_not_load_is_restored_from_its_recorded_source() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let refused = placed_refused(root.path(), "kanban", "kanban", "kanban", &|m| m);
+        assert!(
+            refused.source.is_some(),
+            "the lenient read finds the source"
+        );
+        // The organization that installed it keeps it.
+        let placed = root.path().join("config/plugins/kanban");
+        fs::write(placed.join(INSTALLED_FOR_FILENAME), "acme\n").expect("mark");
+
+        assert_eq!(
+            restore_placed(root.path(), &refused).expect("restored"),
+            UpdateOutcome::Restored { to: "0.2.0".into() }
+        );
+        let loaded = installed_under(&root.path().join("config/plugins"));
+        assert_eq!(loaded.len(), 1, "the placed manifest loads");
+        assert_eq!(loaded[0].version, "0.2.0");
+        assert_eq!(organization_of(&placed).as_deref(), Some("acme"));
+        assert!(
+            !root.path().join("config").join(STAGING_LEAF).exists(),
+            "the staging root is cleaned up"
+        );
+    }
+
+    #[test]
+    fn a_source_that_still_declares_a_refused_manifest_leaves_the_plugin_as_it_was() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let refused = placed_refused(root.path(), "kanban", "kanban", "kanban", &|m| {
+            written_with_string(&m)
+        });
+        let manifest = refused.dir.join(MANIFEST_FILENAME);
+        let before = fs::read(&manifest).expect("placed manifest");
+
+        let fault = restore_placed(root.path(), &refused).expect_err("still refused");
+        assert!(
+            matches!(&fault, PluginVerbError::Manifest { problem, .. } if problem.contains("string")),
+            "{fault:?}"
+        );
+        assert_eq!(fs::read(&manifest).expect("still there"), before);
+        assert!(
+            !root.path().join("config").join(STAGING_LEAF).exists(),
+            "the staging root is cleaned up"
+        );
+    }
+
+    #[test]
+    fn a_source_that_declares_another_plugin_is_refused_for_a_refused_plugin_too() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let refused = placed_refused(root.path(), "kanban", "kanban", "other", &|m| m);
+        let manifest = refused.dir.join(MANIFEST_FILENAME);
+        let before = fs::read(&manifest).expect("placed manifest");
+
+        match restore_placed(root.path(), &refused) {
+            Err(PluginVerbError::Renamed {
+                installed,
+                declared,
+            }) => assert_eq!(
+                (installed.as_str(), declared.as_str()),
+                ("kanban", "@local/other")
+            ),
+            other => panic!("a rename is refused, got {other:?}"),
+        }
+        assert_eq!(fs::read(&manifest).expect("still there"), before);
+    }
+
+    #[test]
+    fn update_finds_a_refused_manifest_and_a_bare_directory_by_name_and_hints_a_typo() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let plugins_root = root.path().join("plugins");
+        plant_source(
+            &plugins_root,
+            "linear",
+            &linear_manifest("0.3.1", None, "provider"),
+        );
+        plant_source(
+            &plugins_root,
+            "kanban",
+            &written_with_string(&crate::testutil::manifest_v2::kanban_fixture("kanban")),
+        );
+        // A stray directory with no manifest at all, which `install` calls installed too.
+        fs::create_dir_all(plugins_root.join("notes")).expect("mk notes");
+
+        let placed = placed_under(&plugins_root);
+        let names: Vec<&str> = placed.iter().map(Placed::name).collect();
+        assert_eq!(
+            names,
+            ["kanban", "linear"],
+            "both kinds, in directory order"
+        );
+
+        let found = |name: &str| find_placed(&plugins_root, &placed, name);
+        assert!(matches!(found("linear"), Ok(Placed::Loads(_))));
+        match found("kanban") {
+            Ok(Placed::Refused(refused)) => assert!(refused.source.is_some()),
+            other => panic!("a refused manifest is found: {other:?}"),
+        }
+        match found("notes") {
+            Ok(Placed::Refused(refused)) => {
+                assert_eq!(refused.source, None);
+                assert_eq!(refused.dir, plugins_root.join("notes"));
+            }
+            other => panic!("a bare directory is found: {other:?}"),
+        }
+
+        for (typo, nearest) in [("linaer", "linear"), ("kanbna", "kanban")] {
+            let fault = found(typo).expect_err("a typo is not installed");
+            assert!(
+                fault
+                    .to_string()
+                    .contains(&format!("did you mean `{nearest}`")),
+                "{fault}"
+            );
+        }
+        let fault = found("something-else").expect_err("not installed");
+        assert!(!fault.to_string().contains("did you mean"), "{fault}");
+        // A name no directory spells, and a path that is no usable name, are not installed.
+        assert!(found("../plugins").is_err());
     }
 
     #[test]

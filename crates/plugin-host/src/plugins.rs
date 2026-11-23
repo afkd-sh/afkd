@@ -62,6 +62,21 @@ struct Manifest {
     build: Option<serde::de::IgnoredAny>,
 }
 
+/// The one field of a manifest `update` still needs from one this afkd refuses.
+#[derive(Debug, Deserialize)]
+struct SourceOnly {
+    source: String,
+}
+
+/// The `source` a manifest at `manifest_path` records, read for that line alone: every other
+/// field may be one this afkd refuses. `None` for a file that cannot be read, is not TOML, or
+/// records no `source` or a blank one.
+pub(crate) fn recorded_source(manifest_path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(manifest_path).ok()?;
+    let SourceOnly { source } = toml::from_str(&text).ok()?;
+    (!source.trim().is_empty()).then_some(source)
+}
+
 /// A provider's trigger or worker kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginKind {
@@ -166,6 +181,18 @@ pub struct InstalledPlugin {
     pub state_dir: Option<PathBuf>,
 }
 
+/// A plugin whose directory holds a manifest this afkd refuses: installed, but loaded as
+/// nothing. `afkd plugins` lists it and `afkd update` restores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedPlugin {
+    /// The path it lives at under the plugins root, as a loaded plugin's name is.
+    pub(crate) name: String,
+    /// The plugin's directory.
+    pub(crate) dir: PathBuf,
+    /// The `source` its manifest records, read leniently; `None` when that cannot be read.
+    pub(crate) source: Option<String>,
+}
+
 /// Every plugin installed under one root, indexed by the kinds they provide. The empty value
 /// is what `builtin()` carries, so it is never steered by a developer's disk.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -177,6 +204,8 @@ pub struct Plugins {
     workers: BTreeMap<String, PluginKind>,
     /// The providers declaring actions or withables, by install name.
     actions: BTreeMap<String, ActionProvider>,
+    /// The plugins at a usable name whose manifest was refused, in discovery order.
+    refused: Vec<RefusedPlugin>,
 }
 
 impl Plugins {
@@ -184,7 +213,8 @@ impl Plugins {
     /// ones still loads. Pure over the path. An entry that is no directory or holds no manifest
     /// is skipped in silence. An `@`-named directory is a scope, walked one level deep, its
     /// names held to [`is_plugin_name`]; a plugin's name is the path it lives at, composed
-    /// here since only the walk knows the scope.
+    /// here since only the walk knows the scope. A manifest refused at a usable name is also
+    /// recorded as a [`RefusedPlugin`], beside its fault.
     #[must_use]
     pub fn load_from(root: &Path) -> (Self, Vec<ConfigError>) {
         let mut plugins = Self::default();
@@ -202,10 +232,13 @@ impl Plugins {
             }
             match plugins.load_one(&dir, &manifest_path, &leaf) {
                 Ok(()) => {}
-                Err(problem) => faults.push(ConfigError::PluginManifest {
-                    path: manifest_path,
-                    problem,
-                }),
+                Err(problem) => {
+                    plugins.refuse(&dir, &manifest_path, leaf);
+                    faults.push(ConfigError::PluginManifest {
+                        path: manifest_path,
+                        problem,
+                    });
+                }
             }
         }
         (plugins, faults)
@@ -233,7 +266,8 @@ impl Plugins {
                 continue;
             }
             let expected = format!("{scope}/{}", file_name_of(&inner));
-            let loaded = if is_plugin_name(&expected) {
+            let usable = is_plugin_name(&expected);
+            let loaded = if usable {
                 self.load_one(&inner, &manifest_path, &expected)
             } else {
                 Err(format!(
@@ -243,12 +277,24 @@ impl Plugins {
                 ))
             };
             if let Err(problem) = loaded {
+                if usable {
+                    self.refuse(&inner, &manifest_path, expected);
+                }
                 faults.push(ConfigError::PluginManifest {
                     path: manifest_path,
                     problem,
                 });
             }
         }
+    }
+
+    /// Records the plugin `name` at `dir` whose manifest at `manifest_path` was refused.
+    fn refuse(&mut self, dir: &Path, manifest_path: &Path, name: String) {
+        self.refused.push(RefusedPlugin {
+            name,
+            dir: dir.to_path_buf(),
+            source: recorded_source(manifest_path),
+        });
     }
 
     /// Loads the one manifest at `manifest_path` under the `expected` name, or returns the
@@ -389,6 +435,12 @@ impl Plugins {
         &self.installed
     }
 
+    /// The plugins whose manifest was refused, in discovery order.
+    #[must_use]
+    pub fn refused(&self) -> &[RefusedPlugin] {
+        &self.refused
+    }
+
     /// The installed plugin a config names `install`, so a flat `webui/` answers to
     /// `@local/webui`.
     #[must_use]
@@ -462,9 +514,9 @@ impl Plugins {
         self
     }
 
-    /// Whether nothing is installed.
+    /// Whether nothing is installed: no plugin loaded and none refused.
     pub(crate) fn is_empty(&self) -> bool {
-        self.installed.is_empty()
+        self.installed.is_empty() && self.refused.is_empty()
     }
 }
 
@@ -742,32 +794,59 @@ fn supplies(row: &InstalledPlugin) -> String {
     }
 }
 
-/// Composes the `afkd plugins` listing from what is installed under one root.
+/// Composes the `afkd plugins` listing from what is installed under one root: the plugins that
+/// load and the ones that do not, merged in directory order.
 pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
-    let mut lines = Vec::with_capacity(plugins.installed().len() + 2);
+    let loaded = plugins.installed().len();
+    let refused = plugins.refused().len();
+    let total = loaded + refused;
+    let mut lines = Vec::with_capacity(total + 2);
     lines.push(if plugins.is_empty() {
         "afkd: no plugins installed".to_owned()
     } else {
+        let tail = match refused {
+            0 => String::new(),
+            1 => ", 1 does not load".to_owned(),
+            n => format!(", {n} do not load"),
+        };
         format!(
-            "afkd: {} plugin{} installed",
-            plugins.installed().len(),
-            afkd_wire::runs::plural(plugins.installed().len())
+            "afkd: {total} plugin{} installed{tail}",
+            afkd_wire::runs::plural(total)
         )
     });
 
-    let table: Vec<[String; 5]> = plugins
+    let mut rows: Vec<(&Path, [String; 5])> = plugins
         .installed()
         .iter()
         .map(|row| {
-            [
-                row.name.clone(),
-                row.version.clone(),
-                row.shape.to_string(),
-                supplies(row),
-                row.source.clone(),
-            ]
+            (
+                row.dir.as_path(),
+                [
+                    row.name.clone(),
+                    row.version.clone(),
+                    row.shape.to_string(),
+                    supplies(row),
+                    row.source.clone(),
+                ],
+            )
         })
+        .chain(plugins.refused().iter().map(|row| {
+            let none = || NO_SUPPLIES.to_owned();
+            (
+                row.dir.as_path(),
+                [
+                    row.name.clone(),
+                    none(),
+                    none(),
+                    none(),
+                    row.source.clone().unwrap_or_else(none),
+                ],
+            )
+        }))
         .collect();
+    // Each list is in directory order, so sorting by directory merges them.
+    rows.sort_by(|a, b| a.0.cmp(b.0));
+    let table: Vec<[String; 5]> = rows.into_iter().map(|(_, row)| row).collect();
     if !table.is_empty() {
         lines.extend(afkd_wire::runs::table(&HEADERS, &table));
     }
@@ -1410,7 +1489,13 @@ exec = "webui"
                 tmp.path().join(dir).join(MANIFEST_FILENAME),
                 "{label}"
             );
-            assert!(plugins.is_empty(), "{label}: {:?}", names(&plugins));
+            // Refused, so nothing loads, though the plugin is still recorded as installed.
+            assert_eq!(
+                plugins.installed(),
+                [] as [InstalledPlugin; 0],
+                "{label}: {:?}",
+                names(&plugins)
+            );
             for kind in ["linear", "@local/linear.linear", "@local/notes.notes"] {
                 assert!(plugins.trigger(kind).is_none(), "{label}: {kind} resolves");
             }
@@ -1741,6 +1826,79 @@ settings = ["port"]
             "the third is refused for its table: {}",
             faults[2]
         );
+        // Each refused manifest at a usable name is also an entry, in the same order, with the
+        // source its text records where that text still parses.
+        let refused: Vec<(&str, Option<&str>)> = plugins
+            .refused()
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.source.as_deref()))
+            .collect();
+        let source = Some("https://github.com/example/afkd-linear");
+        assert_eq!(
+            refused,
+            [
+                ("aa_broken", None),
+                ("bb_skewed", source),
+                ("cc_reserved", source)
+            ]
+        );
+        assert_eq!(plugins.refused()[0].dir, tmp.path().join("aa_broken"));
+    }
+
+    #[test]
+    fn a_scoped_plugin_is_refused_by_name_and_a_stray_manifest_or_bad_path_is_not() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "@acme/linear",
+            &linear_manifest().replace("proto = 2", "proto = 9"),
+        );
+        // A manifest directly in a scope, and a path that is no usable name: faults, no entry.
+        plant(tmp.path(), "@acme", &linear_manifest());
+        plant(tmp.path(), "@acme/.hidden", &linear_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert_eq!(faults.len(), 3, "{faults:?}");
+        assert_eq!(plugins.installed(), [] as [InstalledPlugin; 0]);
+        let refused: Vec<&str> = plugins.refused().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(refused, ["@acme/linear"]);
+        assert_eq!(
+            plugins.refused()[0].dir,
+            tmp.path().join("@acme").join("linear")
+        );
+    }
+
+    #[test]
+    fn the_recorded_source_is_read_from_a_manifest_this_afkd_refuses() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let refused = linear_manifest().replacen("type = \"str\"", "type = \"string\"", 1);
+        assert!(
+            refused.contains("type = \"string\""),
+            "the fixture has a str"
+        );
+        plant(tmp.path(), "linear", &refused);
+        let path = tmp.path().join("linear").join(MANIFEST_FILENAME);
+        let (plugins, _) = load(tmp.path());
+        assert!(plugins.installed().is_empty(), "the manifest is refused");
+        assert_eq!(
+            recorded_source(&path).as_deref(),
+            Some("https://github.com/example/afkd-linear")
+        );
+    }
+
+    #[test]
+    fn no_source_is_recorded_by_garbage_a_missing_key_a_blank_one_or_no_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "garbage", "this is not toml at all {{{");
+        plant(
+            tmp.path(),
+            "keyless",
+            "name = \"keyless\"\nversion = \"1\"\n",
+        );
+        plant(tmp.path(), "blank", "source = \"  \"\n");
+        for dir in ["garbage", "keyless", "blank", "absent"] {
+            let path = tmp.path().join(dir).join(MANIFEST_FILENAME);
+            assert_eq!(recorded_source(&path), None, "{dir}");
+        }
     }
 
     #[test]
@@ -2090,6 +2248,51 @@ homepage = "https://example.com/afkd-notes"
         for line in &report.lines {
             assert_eq!(line.trim_end(), line, "trailing blank on: {line:?}");
         }
+    }
+
+    #[test]
+    fn a_refused_plugin_is_listed_in_directory_order_and_counted() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "alpha",
+            &linear_manifest().replacen("name = \"linear\"", "name = \"alpha\"", 1),
+        );
+        // Refused for a type this afkd no longer accepts, between the two others.
+        plant(
+            tmp.path(),
+            "mid",
+            &linear_manifest()
+                .replacen("name = \"linear\"", "name = \"mid\"", 1)
+                .replacen("type = \"str\"", "type = \"string\"", 1),
+        );
+        plant(tmp.path(), "zed", "this is not toml at all {{{");
+
+        let (plugins, faults) = load(tmp.path());
+        assert_eq!(faults.len(), 2, "{faults:?}");
+        let report = render_plugins(&plugins, &faults);
+        assert_eq!(report.lines[0], "afkd: 3 plugins installed, 2 do not load");
+        let cells: Vec<Vec<&str>> = report.lines[2..]
+            .iter()
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        assert_eq!(cells[0][..3], ["alpha", "0.3.1", "provider"]);
+        assert_eq!(
+            cells[1],
+            [
+                "mid",
+                "—",
+                "—",
+                "—",
+                "https://github.com/example/afkd-linear"
+            ]
+        );
+        assert_eq!(cells[2], ["zed", "—", "—", "—", "—"]);
+        assert_eq!(cells.len(), 3, "{:?}", report.lines);
+        // The faults are the ones loading made, one per refused manifest.
+        assert_eq!(report.faults.len(), 2);
+        assert!(report.faults[0].contains("mid"), "{:?}", report.faults);
+        assert!(report.faults[1].contains("zed"), "{:?}", report.faults);
     }
 
     #[test]

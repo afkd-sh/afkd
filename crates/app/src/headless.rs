@@ -1583,7 +1583,11 @@ fn install_imported(plugin: &str, organization: &str) -> InstallOutcome {
 fn updated(outcome: UpdateOutcome) -> Updated {
     match outcome {
         UpdateOutcome::Advanced { from, to } => Updated::Moved { from, to },
-        UpdateOutcome::AlreadyCurrent { version } => Updated::Current(version),
+        // `update_imported` resolves only plugins that load, so it never yields a restore;
+        // were one to, the plugin now loads at `to`.
+        UpdateOutcome::AlreadyCurrent { version } | UpdateOutcome::Restored { to: version } => {
+            Updated::Current(version)
+        }
         UpdateOutcome::Refused {
             version, problems, ..
         } => Updated::Kept(format!("{version} does not load {}", problems.join("; "))),

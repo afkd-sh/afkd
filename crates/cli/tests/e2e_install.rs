@@ -1727,3 +1727,140 @@ fn a_legacy_update_from_a_path_or_git_never_touches_the_index() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(host.hits(INDEX_PATH), 1, "a bare name asks the index once");
 }
+
+// ---- A plugin whose manifest this afkd refuses ------------------------------------------
+//
+// After a type was renamed, every installed manifest still writing the old one is refused by
+// discovery. The plugin is still *installed*, by its directory, so `install` says so and
+// `update` restores it rather than answering that no such plugin exists. A manifest that
+// cannot be read at all records no source, so only a name the operator typed to `update` goes
+// to the index; a bare sweep reports the plugin instead.
+
+/// Rewrites the placed manifest of `name` so this afkd refuses it: the setting type `string`,
+/// which only `str` replaced.
+fn refuse_placed_manifest(dir: &Path, name: &str) -> PathBuf {
+    let path = plugins_root(dir).join(name).join("afkd-plugin.toml");
+    let text = std::fs::read_to_string(&path).expect("read the placed manifest");
+    let refused = text.replace("type = \"str\"", "type = \"string\"");
+    assert_ne!(refused, text, "the fixture has a `str` to turn");
+    std::fs::write(&path, refused).expect("rewrite the placed manifest");
+    path
+}
+
+#[test]
+fn a_plugin_whose_manifest_does_not_load_is_listed_kept_by_install_and_restored_by_update() {
+    // The whole brief at the real binary: `plugins` lists it with the error, `install` still
+    // refuses and points at `update`, and `update` replaces it from the source its old
+    // manifest records — read for that line alone — without asking the index, which is up
+    // and listing the name at a decoy the whole time.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let host = ReleaseHost::new();
+    host.stock_index(&[("@local/linear", host.url("/decoy/linear.tar.gz"))]);
+    let index = host.url(INDEX_PATH);
+    let env = [("AFKD_PLUGIN_INDEX_URL", index.as_str())];
+    let source = plant_source(dir.path(), "linear", &manifest());
+    let (out, err, code) = run_env(dir.path(), &["install", "sources/linear"], &env);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let placed = refuse_placed_manifest(dir.path(), "@local/linear");
+
+    // Listed, with the reason on stderr and exit 1.
+    let (out, err, code) = run_env(dir.path(), &["plugins"], &env);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        out.contains("afkd: 1 plugin installed, 1 does not load"),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|line| line.split_whitespace().next() == Some("@local/linear")),
+        "its row is listed: {out}"
+    );
+    assert!(!out.contains("no plugins installed"), "{out}");
+    assert!(
+        err.contains(&placed.display().to_string()) && err.contains("string"),
+        "stderr names the manifest and the refusal: {err}"
+    );
+
+    // Still installed, by its directory.
+    let (out, err, code) = run_env(dir.path(), &["install", "sources/linear"], &env);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("already installed"), "{err}");
+    assert!(err.contains("afkd update @local/linear"), "{err}");
+
+    // Restored from the source its refused manifest records.
+    edit_source(&source, &plugin_manifest("linear", "0.4.0"));
+    let (out, err, code) = run_env(dir.path(), &["update", "@local/linear"], &env);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("@local/linear: did not load → 0.4.0"), "{out}");
+    let (out, err, code) = run_env(dir.path(), &["plugins"], &env);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        listed_version(dir.path(), "@local/linear").as_deref(),
+        Some("0.4.0")
+    );
+    assert!(!staging_root(dir.path()).exists());
+    // The negative control: a source that can be read never asks the index.
+    assert_eq!(host.total(), 0, "the index was never asked");
+}
+
+#[test]
+fn a_manifest_that_cannot_be_read_is_restored_through_the_index_by_name_and_never_by_a_sweep() {
+    // Not even a `source` can be read from garbage. A bare sweep fails the plugin with the
+    // hint and leaves it, never asking the index; `afkd update NAME` is the operator naming it,
+    // as `afkd install NAME` would, so its name goes through the index once more than the
+    // install did.
+    if !tar_available() {
+        eprintln!("SKIP: tar is not on PATH");
+        return;
+    }
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let host = ReleaseHost::new();
+    let template = host.url("/releases/linear/afkd-linear-{platform}.tar.gz");
+    host.stock_index(&[("@acme/linear", template)]);
+    let asset = format!("/releases/linear/afkd-linear-{}.tar.gz", platform());
+    host.stock(
+        &asset,
+        finished_release(dir.path(), "@acme/linear", "0.3.1"),
+    );
+    let index = host.url(INDEX_PATH);
+    let env = [("AFKD_PLUGIN_INDEX_URL", index.as_str())];
+    let (out, err, code) = run_env(dir.path(), &["install", "@acme/linear"], &env);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(host.hits(INDEX_PATH), 1);
+
+    let placed = plugins_root(dir.path()).join("@acme/linear/afkd-plugin.toml");
+    let garbage = "this is not toml at all {{{";
+    std::fs::write(&placed, garbage).expect("overwrite the manifest");
+    host.stock(
+        &asset,
+        finished_release(dir.path(), "@acme/linear", "0.4.0"),
+    );
+
+    // The sweep reports it and asks nothing.
+    let (out, err, code) = run_env(dir.path(), &["update"], &env);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.lines().any(|line| {
+            line.starts_with("afkd update: @acme/linear:")
+                && line.contains("afkd update @acme/linear")
+        }),
+        "{err}"
+    );
+    assert!(out.contains("1 failed"), "{out}");
+    assert_eq!(host.hits(INDEX_PATH), 1, "a sweep never asks the index");
+    assert_eq!(
+        std::fs::read_to_string(&placed).expect("read the manifest"),
+        garbage
+    );
+
+    // Typed by name, it is restored through the index.
+    let (out, err, code) = run_env(dir.path(), &["update", "@acme/linear"], &env);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("@acme/linear: did not load → 0.4.0"), "{out}");
+    assert_eq!(host.hits(INDEX_PATH), 2, "its name went through the index");
+    assert_eq!(
+        listed_version(dir.path(), "@acme/linear").as_deref(),
+        Some("0.4.0")
+    );
+    assert!(!staging_root(dir.path()).exists());
+}
