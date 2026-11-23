@@ -322,6 +322,7 @@ impl StdFn {
             .map(|p| SigParam {
                 name: p.name.to_owned(),
                 ty: p.ty.param(self.agent),
+                mutable: false,
                 named_only: p.named_only,
                 presence: if p.default.is_some() {
                     Presence::Default

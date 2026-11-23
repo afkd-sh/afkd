@@ -371,14 +371,14 @@ Full rules: [inference and annotation](reference.md#211-inference-and-annotation
 
 ### Value semantics
 
-Every value is copied when it is assigned and when it is passed, so nothing is shared between two names and a proc can never change its caller's variables. A collection is changed through the `mut` name that holds it, and `mut` covers the whole value, its fields and items at any depth: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `xs += [ ... ]` to append and `xs[i] =` to replace.
+Every value is copied when it is assigned and when it is passed, so nothing is shared between two names. A proc changes its caller's variable only through a parameter declared `mut`, which the caller passes with `mut`, `note(mut steps)`: the call copies the variable in and, when it returns, copies the parameter's final value back out. A collection is changed through the `mut` name that holds it, and `mut` covers the whole value, its fields and items at any depth: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `xs += [ ... ]` to append and `xs[i] =` to replace.
 
 ```afk
 import "svc:manual"
 
 note :: proc(mut steps: list[str]) {
   steps += [ "bench" ]
-  $ echo #{len(steps)} steps in the copy
+  $ echo #{len(steps)} steps in the caller's list
 }
 
 tidy :: service(manual) {
@@ -387,7 +387,7 @@ tidy :: service(manual) {
     mut b := a
     b += [ "test" ]
     b[0] = "fmt --check"
-    note(b)
+    note(mut b)
 
     mut dirs := { blog: "/srv/blog", shop: "/srv/shop" }
     name := "docs"
@@ -400,7 +400,7 @@ tidy :: service(manual) {
 }
 ```
 
-This prints `4 steps in the copy`, then `2 3 2 /srv/blog-v2`: `a` kept its two items, and `note` grew only its own copy of `b`.
+This prints `4 steps in the caller's list`, then `2 4 2 /srv/blog-v2`: `a` kept its two items, and `note(mut b)` grew `b` itself, which holds four.
 
 Full rules: [value semantics](reference.md#212-value-semantics).
 
@@ -916,7 +916,7 @@ A proc is a named, typed sequence of statements, declared as `name :: proc(param
 
 ### Parameters
 
-Every parameter has a type, a default, or both, and the ones with defaults come after the ones without. A parameter is the proc's own copy: changing it never changes the caller's value.
+Every parameter has a type, a default, or both, and the ones with defaults come after the ones without. A parameter is the proc's own copy: changing it never changes the caller's value, unless it is declared `mut`, which makes it the variable the caller passes with `mut` (see [value semantics](#value-semantics)).
 
 ```afk
 import "svc:manual"

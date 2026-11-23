@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use afkd_lang::ast::{
-    Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart, TypeKind,
+    Block, DeclValue, Expr, ExprKind, Item, SettingValue, Stmt, StmtKind, StrPart, TypeKind,
 };
 use afkd_lang::{format, lex, parse, FormatError, SourceFile, Span};
 use proptest::prelude::*;
@@ -605,10 +605,9 @@ fn several_return_values_and_destructurings() {
 }
 
 #[test]
-fn mut_marks_a_local_a_destructured_name_a_parameter_a_slot_parameter_and_an_arm_place() {
-    // §4.3, §4.14, §6.2: `mut` stands before the name it marks, and a parameter's stands
-    // before its `~`.
-    let src = r"retry :: proc(mut tries: int, mut ~pause := 5s, plain: str) {
+fn mut_marks_a_local_a_destructured_name_a_parameter_and_an_arm_place() {
+    // §4.3, §4.14, §6.2: `mut` stands before the name it marks.
+    let src = r"retry :: proc(mut tries: int, plain: str, ~pause := 5s) {
   mut n := 0
   mut hint: str? = nil
   a, mut b := split(plain)
@@ -619,12 +618,12 @@ fn mut_marks_a_local_a_destructured_name_a_parameter_a_slot_parameter_and_an_arm
   }
 }
 s :: service(interval) {
-  on_run proc(mut run: afkd.Run, card) { }
+  on_run proc(run: afkd.Run, card) { }
 }
 ";
     assert_tree(
         src,
-        r"retry :: proc(mut tries: int, mut ~pause := 5s, plain: str)
+        r"retry :: proc(mut tries: int, plain: str, ~pause := 5s)
   mut n := 0
   mut hint: str? = nil
   a, mut b := split(plain)
@@ -635,7 +634,7 @@ s :: service(interval) {
     .err(e) =>
       fail(e)
 s :: service(interval)
-  on_run(mut run: afkd.Run, card)
+  on_run(run: afkd.Run, card)
 ",
     );
     // Each `mut` keeps the span of the word, for diagnostics.
@@ -648,9 +647,9 @@ s :: service(interval)
         panic!("a proc");
     };
     assert_eq!(proc.params[0].mutable.map(text), Some("mut"));
-    assert_eq!(proc.params[1].mutable.map(text), Some("mut"));
-    assert_eq!(proc.params[1].named_only.map(text), Some("~"));
+    assert_eq!(proc.params[1].mutable, None);
     assert_eq!(proc.params[2].mutable, None);
+    assert_eq!(proc.params[2].named_only.map(text), Some("~"));
     assert_eq!(text(proc.params[0].span), "mut tries: int");
     let lets: Vec<_> = proc
         .body
@@ -711,6 +710,129 @@ go :: proc(xs: list[int]) {
     assert_eq!(
         support::tree(src),
         "LIMIT :: 3\nRepo :: struct { url: str }\nBox :: schema { size: int }\ngo :: proc(xs: list[int])\n  for x in xs\n    use(x)\n  _ := f()\n  y = 1\n  f()\n  LOCAL :: 2\n"
+    );
+}
+
+#[test]
+fn mut_marks_a_call_s_argument_and_a_proc_type_s_parameter() {
+    // §3.7, §2.7: a call passes a variable with `mut` before the argument's value, after a
+    // name given to it, and a proc type marks the parameter it takes so.
+    assert_expr("push(mut problems, \"x\")", "push(mut problems, \"x\")");
+    assert_expr("f(xs=mut v)", "f(xs=mut v)");
+    assert_expr(
+        "f(mut card.labels, mut runs[i])",
+        "f(mut card.labels, mut runs[i])",
+    );
+    assert_tree(
+        "go :: proc(f: proc(mut xs: list[str], n: int, ~tag: str = _) -> int) {\n}\n",
+        "go :: proc(f: proc(mut xs: list[str], n: int, ~tag: str = _) -> int)\n",
+    );
+    // The argument's span starts at its `mut`, or at its name; the `mut` keeps its own.
+    let src = "go :: proc() {\n  push(mut problems, \"x\")\n  f(xs=mut v)\n}\n";
+    let parsed = parse(src, support::agents());
+    let text = |span: Span| &src[span.start..span.end];
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    let args = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Expr(Expr {
+            kind: ExprKind::Call { args, .. },
+            ..
+        }) => args.clone(),
+        _ => panic!("a call"),
+    };
+    let first = args(&proc.body.stmts[0]);
+    assert_eq!(first[0].mutable.map(text), Some("mut"));
+    assert_eq!(text(first[0].span), "mut problems");
+    assert_eq!(first[1].mutable, None);
+    let named = args(&proc.body.stmts[1]);
+    assert_eq!(named[0].mutable.map(text), Some("mut"));
+    assert_eq!(text(named[0].span), "xs=mut v");
+    // A piped value is never `mut`.
+    assert_expr("xs |> push(\"x\")", "push(xs, \"x\")");
+}
+
+#[test]
+fn a_mut_parameter_is_positional_and_takes_no_default() {
+    // §6.2, §2.7: it is the caller's variable, which a call always passes, so `~` and a default
+    // are each reported, and the parameter keeps what it was written with.
+    let diagnostics = support::parse_diagnostics("f :: proc(mut ~xs: list[str]) {\n}\n");
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+    assert!(
+        diagnostics.contains("a mut parameter is positional"),
+        "{diagnostics}"
+    );
+    assert!(diagnostics.contains("hint: drop the ~"), "{diagnostics}");
+    let diagnostics = support::parse_diagnostics("f :: proc(mut xs: list[str] = [ ]) {\n}\n");
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+    assert!(
+        diagnostics.contains("a mut parameter takes no default"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: drop the default: mut xs: list[str]"),
+        "{diagnostics}"
+    );
+    let diagnostics = support::parse_diagnostics("f :: proc(mut xs := [ \"日本\" ]) {\n}\n");
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+    assert!(
+        diagnostics.contains("a mut parameter takes no default"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: write its type in place of the default: mut xs: T"),
+        "{diagnostics}"
+    );
+    // The same in a proc type, where `= _` is the default.
+    let diagnostics =
+        support::parse_diagnostics("g :: proc(f: proc(mut ~xs: list[str] = _)) {\n}\n");
+    assert_eq!(diagnostics.matches("error:").count(), 2, "{diagnostics}");
+    assert!(
+        diagnostics.contains("a mut parameter is positional"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("a mut parameter takes no default"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: drop the default: mut xs: list[str]"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_slot_s_parameter_takes_no_mut() {
+    // §10.3: a slot is passed copies. A `mut` on one is reported and dropped, whether the slot
+    // is written in place or is a schema's slot type.
+    let src = "s :: service(interval) {\n  on_run proc(mut run: afkd.Run, card) { }\n}\n";
+    let diagnostics = support::parse_diagnostics(src);
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+    assert!(
+        diagnostics.contains("a slot's parameter takes no mut"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: copy it into a local with mut copy := run, and change that"),
+        "{diagnostics}"
+    );
+    assert_eq!(
+        support::tree(src),
+        "s :: service(interval)\n  on_run(run: afkd.Run, card)\n"
+    );
+    let src = "Target :: schema {\n  pick: proc(mut xs: list[str]) -> str,\n}\n";
+    let diagnostics = support::parse_diagnostics(src);
+    assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
+    assert!(
+        diagnostics.contains("a slot's parameter takes no mut"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: drop the mut: a slot is passed copies"),
+        "{diagnostics}"
     );
 }
 

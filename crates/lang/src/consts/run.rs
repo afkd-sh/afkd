@@ -192,6 +192,10 @@ struct Local {
     zero: Option<Value>,
 }
 
+/// What a proc run gives: its values, and the final value of each `mut` parameter an argument
+/// was passed to, by the argument's place among the call's arguments (§6.6).
+type Ran = (Vec<Value>, Vec<(usize, Value)>);
+
 /// One step of an assignment's target after its root: a key or field, or a list index.
 enum Step {
     Key(String),
@@ -1198,6 +1202,16 @@ impl<'p> Resolver<'p, '_> {
         proc: ProcAt<'p>,
         args: Vec<(Option<&'p str>, Value)>,
     ) -> Flow<Vec<Value>> {
+        self.run_proc_changing(proc, args).map(|(values, _)| values)
+    }
+
+    /// [`run_proc`](Self::run_proc), also giving the final value of each `mut` parameter, by
+    /// the place in `args` of the argument it took (§6.6).
+    fn run_proc_changing(
+        &mut self,
+        proc: ProcAt<'p>,
+        args: Vec<(Option<&'p str>, Value)>,
+    ) -> Flow<Ran> {
         self.nest()?;
         let out = self.run_body(proc, args);
         self.memo.nesting -= 1;
@@ -1205,31 +1219,33 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `proc`'s parameters bound to `args` as the engine binds them, by position, then by
-    /// name, then by default, and its body run.
-    fn run_body(
-        &mut self,
-        proc: ProcAt<'p>,
-        args: Vec<(Option<&'p str>, Value)>,
-    ) -> Flow<Vec<Value>> {
+    /// name, then by default, and its body run: its values, and the final value of each
+    /// `mut` parameter an argument was passed to, with that argument's place in `args`.
+    fn run_body(&mut self, proc: ProcAt<'p>, args: Vec<(Option<&'p str>, Value)>) -> Flow<Ran> {
         let mut positional = Vec::new();
         let mut named = HashMap::new();
-        for (name, value) in args {
+        for (at, (name, value)) in args.into_iter().enumerate() {
             match name {
                 Some(name) => {
-                    named.insert(name, value);
+                    named.insert(name, (at, value));
                 }
-                None => positional.push(value),
+                None => positional.push((at, value)),
             }
         }
         let mut positional = positional.into_iter();
         let mut frame = Frame::new(proc.file, false);
+        // Each `mut` parameter that took an argument, with the argument's place in `args`.
+        let mut taken: Vec<(&str, usize)> = Vec::new();
         for param in &proc.proc.params {
             let name = param.name.name.as_str();
             let passed = match param.named_only {
                 Some(_) => named.remove(name),
                 None => positional.next().or_else(|| named.remove(name)),
             };
-            let value = match (passed, &param.default) {
+            if let (Some(_), Some((at, _))) = (&param.mutable, &passed) {
+                taken.push((name, *at));
+            }
+            let value = match (passed.map(|(_, value)| value), &param.default) {
                 (Some(value), _) => value,
                 (None, Some(default)) => {
                     self.run_expr(&mut Frame::new(proc.file, true), default)?
@@ -1258,7 +1274,11 @@ impl<'p> Resolver<'p, '_> {
         for value in &values {
             self.measured(value)?;
         }
-        Ok(values)
+        let changed = taken
+            .into_iter()
+            .filter_map(|(name, at)| Some((at, frame.get(name)?.value.clone())))
+            .collect();
+        Ok((values, changed))
     }
 
     /// Runs `block` in a scope of its own: its value when `tail` and it gives one (§7.1).
@@ -1536,6 +1556,29 @@ impl<'p> Resolver<'p, '_> {
             }
             _ => Err(Stop::Stuck),
         }
+    }
+
+    /// A copy of the value at `root` and `path` in `frame`, as the engine reads a `mut`
+    /// argument's place (§6.6): a key the map lacks and an index out of range fail the
+    /// proc, as a write to them does.
+    fn read_place(frame: &Frame<'p>, root: &str, path: &[Step]) -> Flow<Value> {
+        let mut value = &frame.get(root).ok_or(Stop::Stuck)?.value;
+        for step in path {
+            value = match (step, value) {
+                (Step::Key(key), Value::Map(entries)) => entries
+                    .get(key)
+                    .ok_or_else(|| Stop::Fail(format!("no key {}", Value::Str(key.clone()))))?,
+                (Step::Key(key), Value::Struct { fields, .. }) => {
+                    fields.get(key).ok_or(Stop::Stuck)?
+                }
+                (Step::Index(at), Value::List(items)) => usize::try_from(*at)
+                    .ok()
+                    .and_then(|i| items.get(i))
+                    .ok_or_else(|| Stop::Fail(out_of_range(*at, items.len())))?,
+                _ => return Err(Stop::Stuck),
+            };
+        }
+        Ok(value.clone())
     }
 
     /// `root` and `path` `op` `value` (§7.3), as the engine assigns: `=` sets a map's key
@@ -1974,11 +2017,27 @@ impl<'p> Resolver<'p, '_> {
             }
             Callee::Proc(proc) => {
                 let mut passed = Vec::with_capacity(args.len());
+                // The place each `mut` argument passes, resolved once, here (§6.6).
+                let mut places = Vec::with_capacity(args.len());
                 for arg in args {
                     let name = arg.name.as_ref().map(|name| name.name.as_str());
-                    passed.push((name, self.run_expr(frame, &arg.value)?));
+                    if arg.mutable.is_some() {
+                        let (root, path) = self.run_place(frame, &arg.value)?;
+                        passed.push((name, Self::read_place(frame, root, &path)?));
+                        places.push(Some((root, path)));
+                    } else {
+                        passed.push((name, self.run_expr(frame, &arg.value)?));
+                        places.push(None);
+                    }
                 }
-                return self.run_proc(proc, passed);
+                let (values, changed) = self.run_proc_changing(proc, passed)?;
+                // A call that stops writes nothing back, as the run it stands for fails.
+                for (at, value) in changed {
+                    if let Some((root, path)) = &places[at] {
+                        self.assign(frame, root, path, AssignOp::Set, value)?;
+                    }
+                }
+                return Ok(values);
             }
             // The scan refused what reaches past computing before the proc ran.
             Callee::Builtin(_) | Callee::NotAtLoad(..) | Callee::Reaches(_) | Callee::Open => {

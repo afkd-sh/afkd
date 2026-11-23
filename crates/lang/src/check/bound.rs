@@ -77,6 +77,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         };
+        self.stray_muts(sc, args);
         let decl = match &first.name {
             Some(name) => {
                 self.push(
@@ -163,6 +164,20 @@ impl<'a> Checker<'a> {
             }
             set[i] = Some(arg);
             let param = &sig.params[i];
+            // A call through the value passes the variable, which the value cannot hold.
+            if param.mutable {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        name.span,
+                        format!("fn.partial cannot set mut {}", param.name),
+                    )
+                    .hint(
+                        "a mut parameter is the caller's variable: pass it mut where the value \
+                         is called",
+                    ),
+                );
+            }
             match &param.ty {
                 ParamTy::Is(ty) => {
                     let why = Why::Param {

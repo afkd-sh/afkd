@@ -2818,6 +2818,7 @@ pub fn worktree_stmt(rev: &str, body: Vec<ir::Stmt>) -> ir::Stmt {
             },
             args: vec![ir::Arg {
                 name: None,
+                mutable: false,
                 value: ir::Expr::Value(Value::Str(rev.to_owned())),
             }],
         },

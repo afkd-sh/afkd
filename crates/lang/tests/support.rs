@@ -567,21 +567,21 @@ fn param(param: &Param) -> String {
 }
 
 fn slot_param(param: &SlotParam) -> String {
-    let mutable = mut_word(param.mutable);
     match &param.ty {
-        Some(t) => format!("{mutable}{}: {}", param.name.name, ty(t)),
-        None => format!("{mutable}{}", param.name.name),
+        Some(t) => format!("{}: {}", param.name.name, ty(t)),
+        None => param.name.name.clone(),
     }
 }
 
 fn type_param(param: &TypeParam) -> String {
+    let mutable = mut_word(param.mutable);
     let tilde = if param.named_only.is_some() { "~" } else { "" };
     let mark = if param.default.is_some() { " = _" } else { "" };
     let typed = match &param.ty {
         Some(t) => format!("{}: {}", param.name.name, ty(t)),
         None => param.name.name.clone(),
     };
-    format!("{tilde}{typed}{mark}")
+    format!("{mutable}{tilde}{typed}{mark}")
 }
 
 fn ty(ty: &Type) -> String {
@@ -732,9 +732,10 @@ fn inline(dump: impl FnOnce(&mut String)) -> String {
 }
 
 fn arg(arg: &Arg) -> String {
+    let value = format!("{}{}", mut_word(arg.mutable), expr(&arg.value));
     match &arg.name {
-        Some(name) => format!("{}={}", name.name, expr(&arg.value)),
-        None => expr(&arg.value),
+        Some(name) => format!("{}={value}", name.name),
+        None => value,
     }
 }
 

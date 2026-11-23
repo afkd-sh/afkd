@@ -8450,10 +8450,12 @@ mod tests {
             vec![
                 ir::Arg {
                     name: None,
+                    mutable: false,
                     value: ir::Expr::Value(Value::Str(name.to_owned())),
                 },
                 ir::Arg {
                     name: Some("force".into()),
+                    mutable: false,
                     value: ir::Expr::Value(Value::Bool(true)),
                 },
             ],
@@ -8468,6 +8470,7 @@ mod tests {
             "sleep",
             vec![ir::Arg {
                 name: None,
+                mutable: false,
                 value: ir::Expr::Value(Value::Duration(ms)),
             }],
         )
@@ -8485,6 +8488,7 @@ mod tests {
         };
         let mut args = vec![ir::Arg {
             name: None,
+            mutable: false,
             value: ir::Expr::Def(ir::DefRef {
                 kind: afkd_lang::ast::DefKind::Service,
                 identity: target.to_owned(),
@@ -8493,6 +8497,7 @@ mod tests {
         if let Some(wait) = wait {
             args.push(ir::Arg {
                 name: Some("wait".into()),
+                mutable: false,
                 value: ir::Expr::Value(Value::Bool(wait)),
             });
         }

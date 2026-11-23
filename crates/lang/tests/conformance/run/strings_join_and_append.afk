@@ -1,6 +1,7 @@
 // case: run
 // spec: 3.2, 4.4
-// `+` joins two strings and `+=` appends, on a local, a parameter and a map or list item.
+// `+` joins two strings and `+=` appends, on a local, a copy of a parameter and a map or list
+// item.
 // `URL` is folded at load and `BASE + "/api"` at run time, by the one operator, so they
 // agree. A `+` in a `$` line is shell text.
 import "afkd"; import "svc:manual"
@@ -27,7 +28,8 @@ site :: service(manual) {
 BASE :: "/srv/日本"
 URL  :: BASE + "/api"
 
-tag :: proc(mut name: str, n: int) -> str {
-  name += " (#{n})"
-  name + "\n✓"
+tag :: proc(name: str, n: int) -> str {
+  mut tagged := name
+  tagged += " (#{n})"
+  tagged + "\n✓"
 }

@@ -642,6 +642,36 @@ daemon.afk:1:18: error: `mut` marks only a local, an arm's binding or a paramete
 Repo :: struct { mut url: str }
                  ^^^
   hint: drop the mut: a field changes through the mut name that holds its struct
+== parse/a_mut_parameter_is_positional ==
+daemon.afk:1:18: error: a mut parameter is positional
+push :: proc(mut ~xs: list[str]) {
+                 ^
+  hint: drop the ~
+== parse/a_mut_parameter_takes_no_default ==
+daemon.afk:1:34: error: a mut parameter takes no default
+push :: proc(mut xs: list[str] = [ ]) {
+                                 ^^^
+  hint: drop the default: mut xs: list[str]
+== parse/a_mut_parameter_takes_no_untyped_default ==
+daemon.afk:1:24: error: a mut parameter takes no default
+push :: proc(mut xs := [ "日本" ]) {
+                       ^^^^^^^^^^
+  hint: write its type in place of the default: mut xs: T
+== parse/a_mut_proc_type_parameter_is_positional ==
+daemon.afk:1:24: error: a mut parameter is positional
+go :: proc(f: proc(mut ~xs: list[str])) {
+                       ^
+  hint: drop the ~
+== parse/a_slot_type_parameter_takes_no_mut ==
+daemon.afk:1:31: error: a slot's parameter takes no mut
+Target :: schema { pick: proc(mut xs: list[str]) -> str }
+                              ^^^
+  hint: drop the mut: a slot is passed copies
+== parse/a_slot_parameter_takes_no_mut ==
+daemon.afk:5:15: error: a slot's parameter takes no mut
+  on_run proc(mut run: afkd.Run) { }
+              ^^^
+  hint: copy it into a local with mut copy := run, and change that
 == package/unknown_collection ==
 daemon.afk:1:8: error: unknown collection "acme"
 import "acme:claude"
@@ -1159,12 +1189,17 @@ daemon.afk:3:3: error: `tries` is not mut
 daemon.afk:2:3: error: `tries` is not mut
   tries -= 1
   ^^^^^
-  hint: declare it mut ~tries: int = 3
+  hint: copy it into a local with mut copy := tries, and change that
 == resolve/unused_mut ==
 daemon.afk:2:3: warning: `tries` is mut but never changed
   mut tries := 0
   ^^^^^^^^^
   hint: drop the mut
+== resolve/a_mut_argument_is_no_variable ==
+daemon.afk:6:12: error: `len([ 1 ])` is not mut
+  bump(mut len([ 1 ]))
+           ^^^^^^^^^^
+  hint: copy it into a local with mut copy := len([ 1 ]), and pass that
 == resolve/unknown_kind ==
 daemon.afk:1:17: error: unknown service kind "manul"
 site :: service(manul) {
@@ -1685,6 +1720,42 @@ daemon.afk:3:3: error: fields of afkd.Run are read-only
   r.id = "x"
   ^^^^
   hint: copy the field into a local with mut name := …
+== check/a_mut_parameter_takes_its_argument_with_mut ==
+daemon.afk:8:8: error: xs of push is mut, so the call changes it
+  push(problems, "x")
+       ^^^^^^^^
+  hint: write push(mut problems, …)
+== check/a_mut_argument_needs_a_mut_parameter ==
+daemon.afk:7:13: error: xs of count is not mut
+  _ = count(mut problems)
+            ^^^
+  hint: drop the mut
+== check/a_mut_argument_has_its_parameters_type ==
+daemon.afk:7:13: error: mut s of clear is a str?, and name is a str
+  clear(mut name)
+            ^^^^
+  hint: a mut argument has its parameter's type: pass a str? variable
+== check/a_variable_is_passed_mut_once ==
+daemon.afk:8:15: error: a is passed mut twice
+  pair(mut a, mut a)
+              ^^^^^
+  note: the first is here (daemon.afk:8)
+  hint: pass it once
+== check/mut_to_a_callee_with_no_mut_parameter ==
+daemon.afk:7:31: error: `mut` passes a variable only to a mut parameter
+  f := fn.partial(shout, text=mut word)
+                              ^^^
+  hint: drop the mut
+== check/fn_partial_cannot_set_a_mut_parameter ==
+daemon.afk:9:25: error: fn.partial cannot set mut xs
+  f := fn.partial(push, xs=names)
+                        ^^
+  hint: a mut parameter is the caller's variable: pass it mut where the value is called
+== check/a_tool_takes_no_mut_parameter ==
+daemon.afk:10:32: error: a tool's proc takes no mut parameter, and push has xs
+fixer :: agent(claude) { tools push }
+                               ^^^^
+  hint: drop the mut, and return what the proc changes
 == check/parallel_max ==
 daemon.afk:2:16: error: max must be at least 1, not 0
   parallel(max=0) {

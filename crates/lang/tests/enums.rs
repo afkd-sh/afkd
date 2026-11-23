@@ -73,6 +73,7 @@ fn an_enum_value_lowers_to_its_members_name() {
         args,
         &[Arg {
             name: None,
+            mutable: false,
             value: text("staging")
         }]
     );
@@ -88,6 +89,7 @@ fn an_enum_value_lowers_to_its_members_name() {
         args.last(),
         Some(&Arg {
             name: Some("at".into()),
+            mutable: false,
             value: text("bottom"),
         })
     );

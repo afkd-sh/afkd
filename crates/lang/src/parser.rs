@@ -85,6 +85,14 @@ const PATTERN: &str = "a pattern: .member, .member(…) or _";
 /// What a `mut` where none belongs is reported as (§2.5).
 const MISPLACED_MUT: &str = "`mut` marks only a local, an arm's binding or a parameter";
 
+/// What a `mut` parameter or proc-type parameter with a `~` or a default is reported as
+/// (§8.1): it is the caller's variable, which a call always passes.
+const MUT_PARAM_POSITIONAL: &str = "a mut parameter is positional";
+const MUT_PARAM_DEFAULT: &str = "a mut parameter takes no default";
+
+/// What a slot's `mut` parameter is reported as (§10.3).
+const MUT_SLOT_PARAM: &str = "a slot's parameter takes no mut";
+
 /// The hints of a misplaced `mut`, by where it stands.
 const MUT_ON_DECL: &str = "drop the mut: what :: declares never changes";
 const MUT_ON_LOOP_VARIABLE: &str =
@@ -885,6 +893,13 @@ impl<'s> Parser<'s> {
         if let Some(span) = mutable {
             self.misplaced_mut(span, hint);
         }
+    }
+
+    /// Reports the `mut` at `span` on a slot's parameter, with `hint`; parsing goes on
+    /// without it.
+    fn mut_slot_param(&mut self, span: Span, hint: &str) {
+        self.diags
+            .push(Diagnostic::error(span, MUT_SLOT_PARAM).hint(hint));
     }
 
     /// The `mut` here, if one is written, and its span.
@@ -1728,6 +1743,10 @@ impl<'s> Parser<'s> {
         let start = self.peek().span.start;
         let mutable = self.eat_mut();
         let named_only = self.eat(&TokenKind::Tilde);
+        if let (Some(_), Some(tilde)) = (mutable, named_only) {
+            self.diags
+                .push(Diagnostic::error(tilde, MUT_PARAM_POSITIONAL).hint("drop the ~"));
+        }
         let name = self.ident("a parameter name")?;
         let (ty, default) = if let Ok(tail) = self.param_tail(&name, of) {
             tail
@@ -1735,6 +1754,9 @@ impl<'s> Parser<'s> {
             self.recover_item(&TokenKind::RParen)?;
             (None, None)
         };
+        if let (Some(_), Some(default)) = (mutable, &default) {
+            self.mut_param_default(default.span, &name, ty.as_ref());
+        }
         Ok(Param {
             mutable,
             named_only,
@@ -1744,6 +1766,24 @@ impl<'s> Parser<'s> {
             span: self.since(start),
             trivia: Trivia::NONE,
         })
+    }
+
+    /// Reports the default at `span` of a `mut` parameter `name`, of type `ty` if it
+    /// writes one.
+    fn mut_param_default(&mut self, span: Span, name: &Ident, ty: Option<&Type>) {
+        let hint = match ty {
+            Some(ty) => format!(
+                "drop the default: mut {}: {}",
+                name.name,
+                &self.src[ty.span.start..ty.span.end]
+            ),
+            None => format!(
+                "write its type in place of the default: mut {}: T",
+                name.name
+            ),
+        };
+        self.diags
+            .push(Diagnostic::error(span, MUT_PARAM_DEFAULT).hint(hint));
     }
 
     /// The type and default after a parameter's `name`; a name alone is no error in a proc
@@ -2001,15 +2041,26 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `[~] name: T [= _]` in a proc type's parameter list closed by `close` (§5.1), or
-    /// `name: T` in a slot type's (§5.11), as `at` says. A value written in place of the
-    /// `_` is reported and read as one.
+    /// `[mut] [~] name: T [= _]` in a proc type's parameter list closed by `close` (§5.1),
+    /// or `name: T` in a slot type's (§5.11), as `at` says. A value written in place of
+    /// the `_` is reported and read as one. A `mut` in a slot type is reported and
+    /// dropped.
     fn type_param(&mut self, close: &TokenKind, at: ProcTypeAt) -> PResult<TypeParam> {
         let start = self.peek().span.start;
+        let mut mutable = self.eat_mut();
+        if matches!(at, ProcTypeAt::Slot) {
+            if let Some(span) = mutable.take() {
+                self.mut_slot_param(span, "drop the mut: a slot is passed copies");
+            }
+        }
         let named_only = match at {
             ProcTypeAt::Type => self.eat(&TokenKind::Tilde),
             ProcTypeAt::Slot => None,
         };
+        if let (Some(_), Some(tilde)) = (mutable, named_only) {
+            self.diags
+                .push(Diagnostic::error(tilde, MUT_PARAM_POSITIONAL).hint("drop the ~"));
+        }
         let name = self.ident("a parameter name")?;
         let ty = match self.eat(&TokenKind::Colon) {
             Some(_) => Some(self.item_ty(Some(&name.name), close)?),
@@ -2033,7 +2084,11 @@ impl<'s> Parser<'s> {
             }
             _ => None,
         };
+        if let (Some(_), Some(default)) = (mutable, default) {
+            self.mut_param_default(default, &name, ty.as_ref());
+        }
         Ok(TypeParam {
+            mutable,
             named_only,
             span: self.since(start),
             name,
@@ -2761,19 +2816,27 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `[mut] name` or `[mut] name: T`, in a parameter list closed by `close`. A type that
-    /// fails to parse is skipped and an `Error` type stands in, so the parameter keeps its
-    /// name.
+    /// `name` or `name: T`, in a parameter list closed by `close`. A `mut` is reported and
+    /// dropped: a slot is passed copies. A type that fails to parse is skipped and an
+    /// `Error` type stands in, so the parameter keeps its name.
     fn slot_param(&mut self, close: &TokenKind) -> PResult<SlotParam> {
-        let mutable = self.eat_binding_mut();
+        if let Some(span) = self.eat_mut() {
+            let name = match self.peek_kind() {
+                TokenKind::Ident(name) => name.clone(),
+                _ => "<name>".to_owned(),
+            };
+            self.mut_slot_param(
+                span,
+                &format!("copy it into a local with mut copy := {name}, and change that"),
+            );
+        }
         let name = self.ident("a parameter name")?;
         let ty = match self.eat(&TokenKind::Colon) {
             Some(_) => Some(self.item_ty(Some(&name.name), close)?),
             None => None,
         };
         Ok(SlotParam {
-            span: self.since(mutable.map_or(name.span.start, |mutable| mutable.start)),
-            mutable,
+            span: self.since(name.span.start),
             name,
             ty,
             trivia: Trivia::NONE,
@@ -2963,6 +3026,7 @@ impl<'s> Parser<'s> {
                 let span = lit.span;
                 let arg = Arg {
                     name: None,
+                    mutable: None,
                     value: Expr::new(ExprKind::Str(lit), span),
                     span,
                     trivia: Trivia::NONE,
@@ -3889,6 +3953,7 @@ impl<'s> Parser<'s> {
         let span = Span::new(value.span.start, rhs.span.end);
         let piped = Arg {
             name: None,
+            mutable: None,
             span: value.span,
             value,
             trivia: Trivia::NONE,
@@ -4556,9 +4621,11 @@ impl<'s> Parser<'s> {
             }
             _ => None,
         };
+        let mutable = self.eat_mut();
         let value = self.arg_value()?;
         Ok(Arg {
             name,
+            mutable,
             value,
             span: self.since(start),
             trivia: Trivia::NONE,
@@ -4576,29 +4643,33 @@ impl<'s> Parser<'s> {
             (self.peek_kind(), self.nth(1)),
             (TokenKind::Ident(_), TokenKind::Eq)
         );
-        let (name, value) = if named {
+        let (name, mutable, value) = if named {
             let name = self.ident("an argument name")?;
             self.bump();
-            (Some(name), self.arg_value()?)
+            let mutable = self.eat_mut();
+            (Some(name), mutable, self.arg_value()?)
         } else {
+            let mutable = self.eat_mut();
             let value = self.expr()?;
             let name = plain_name(&value).0.map(|name| Ident {
                 name,
                 span: value.span,
             });
-            (name, value)
+            (name, mutable, value)
         };
         let span = self.since(start);
         let written = name.as_ref().map_or("name", |name| name.name.as_str());
+        let mut_word = if mutable.is_some() { "mut " } else { "" };
         self.diags.push(
             Diagnostic::error(span, "a named argument takes no ~")
-                .hint(format!("write {written}={}", self.shown(&value))),
+                .hint(format!("write {written}={mut_word}{}", self.shown(&value))),
         );
         let Some(name) = name else {
             return Err(Bail);
         };
         Ok(Arg {
             name: Some(name),
+            mutable,
             value,
             span,
             trivia: Trivia::NONE,

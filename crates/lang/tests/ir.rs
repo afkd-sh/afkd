@@ -57,7 +57,11 @@ fn field(local: &str, name: &str) -> Expr {
 
 /// A positional argument.
 fn arg(value: Expr) -> Arg {
-    Arg { name: None, value }
+    Arg {
+        name: None,
+        mutable: false,
+        value,
+    }
 }
 
 fn service<'p>(program: &'p Program, identity: &str) -> &'p Settings {
@@ -109,6 +113,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         task.code.params,
         [Param {
             name: "run".into(),
+            mutable: false,
             named_only: false,
             default: None,
         }]
@@ -161,6 +166,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         },
         args: vec![Arg {
             name: None,
+            mutable: false,
             value: Expr::Str(vec![
                 Part::Interp(field("run", "scratch_dir")),
                 Part::Text("/review.ok".into()),
@@ -397,6 +403,7 @@ groom :: service(kanban) {
                 arg(Expr::Value(text("In Progress"))),
                 Arg {
                     name: Some("at".into()),
+                    mutable: false,
                     value: at,
                 },
             ],
@@ -451,6 +458,7 @@ groom :: service(kanban) {
             },
             args: vec![Arg {
                 name: None,
+                mutable: false,
                 value: Expr::Field {
                     base: Box::new(Expr::Def(DefRef {
                         kind: DefKind::Service,
@@ -864,6 +872,7 @@ totals :: proc(oere: list[int], kronor: list[float]) {{
             .collect();
         let zero = |value| Arg {
             name: Some("zero".into()),
+            mutable: false,
             value: Expr::Value(value),
         };
         let local = |name: &str| arg(Expr::Local(name.into()));
@@ -1948,6 +1957,7 @@ b :: agent(claude) {
                 arg(Expr::Value(text("make"))),
                 Arg {
                     name: Some("timeout".into()),
+                    mutable: false,
                     value: Expr::Value(Value::Duration(90_000)),
                 },
             ],
@@ -2245,6 +2255,7 @@ site :: service(manual) {
     );
     let named = |name: &str, value: Expr| Arg {
         name: Some(name.into()),
+        mutable: false,
         value,
     };
     let body = slot(service(&program, "site"), "on_run");

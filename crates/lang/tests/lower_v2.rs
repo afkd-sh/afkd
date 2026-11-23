@@ -572,6 +572,7 @@ fn the_before_after_program_lowers() {
             callee: Callee::Proc("task".into()),
             args: vec![Arg {
                 name: None,
+                mutable: false,
                 value: Expr::Local("run".into()),
             }],
         })]

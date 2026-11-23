@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use super::{block_assignments, strip_parens, Checker, Declared, Local, Scope};
+use super::{block_assignments, mut_places, strip_parens, Checker, Declared, Local, Scope};
 use crate::ast::{
     Arg, AssignOp, BinaryOp, Block, Expr, ExprKind, Member, Stmt, StmtKind, StrLit, StrPart,
 };
@@ -117,19 +117,18 @@ impl<'a> BodyIndex<'a> {
     fn record(&mut self, stmt: &'a Stmt, block: Option<&'a Block>) {
         match &stmt.kind {
             StmtKind::Let { name, value, .. } => {
-                let Some(block) = block else {
-                    return;
-                };
-                let local = Let {
-                    name: &name.name,
-                    value,
-                    at: stmt.span,
-                    block: block.span,
-                };
-                self.lets.insert(name.span, local);
-                self.top_lets
-                    .entry((&name.name, block.span))
-                    .or_insert(name.span);
+                if let Some(block) = block {
+                    let local = Let {
+                        name: &name.name,
+                        value,
+                        at: stmt.span,
+                        block: block.span,
+                    };
+                    self.lets.insert(name.span, local);
+                    self.top_lets
+                        .entry((&name.name, block.span))
+                        .or_insert(name.span);
+                }
             }
             StmtKind::Assign { target, op, value } => {
                 let change = match (&target.kind, op) {
@@ -150,6 +149,14 @@ impl<'a> BodyIndex<'a> {
                 }
             }
             _ => {}
+        }
+        // A place a call is passed with `mut` is changed as a destructuring's target is.
+        for place in mut_places(stmt) {
+            let change = match place.kind {
+                ExprKind::Name(_) => Change::Other,
+                _ => Change::Part,
+            };
+            self.assigned(place, stmt.span, change, block);
         }
     }
 

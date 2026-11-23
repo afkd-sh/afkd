@@ -1357,10 +1357,10 @@ pair :: proc() -> (str, list[int]) {
 }
 
 #[test]
-fn mut_stays_on_a_local_a_destructured_name_a_parameter_a_slot_parameter_and_an_arm_place() {
+fn mut_stays_on_a_local_a_destructured_name_a_parameter_and_an_arm_place() {
     // A `mut` stands before the name it marks: a local, a typed one, each name of a
-    // destructuring, a parameter before its `~`, a slot's parameter and an arm's place.
-    let before = r#"retry::proc(mut  tries:int,mut ~pause:=5s) {
+    // destructuring, a parameter and an arm's place.
+    let before = r#"retry::proc(mut  tries:int,~pause:=5s) {
   mut  n:=0
   mut hint:str?=nil
   a,mut  b:=split("日本 x")
@@ -1372,10 +1372,10 @@ fn mut_stays_on_a_local_a_destructured_name_a_parameter_a_slot_parameter_and_an_
 }
 
 site::service(manual) {
-  on_run proc( mut  run:afkd.Run,mut card ) { }
+  on_run proc( run:afkd.Run,card ) { }
 }
 "#;
-    let after = r#"retry :: proc(mut tries: int, mut ~pause := 5s) {
+    let after = r#"retry :: proc(mut tries: int, ~pause := 5s) {
   mut n := 0
   mut hint: str? = nil
   a, mut b := split("日本 x")
@@ -1387,7 +1387,47 @@ site::service(manual) {
 }
 
 site :: service(manual) {
-  on_run proc(mut run: afkd.Run, mut card) { }
+  on_run proc(run: afkd.Run, card) { }
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn mut_stays_on_a_call_s_argument_and_a_proc_type_s_parameter() {
+    // A `mut` stands before the value of an argument, after the name given to it, and before
+    // the name of a proc type's parameter, which a type of a parameter and a type of a
+    // struct's field both keep.
+    let before = r#"Hook::struct{run:proc(mut  xs:list[str],x:str)}
+
+push::proc(mut xs:list[str],x:str) {
+  xs+=[x]
+}
+
+go::proc(f:proc(mut  xs:list[str],~tag:str=_)->int) {
+  mut problems:=["日本"]
+  mut card:=Card{id:"c-1",labels:[]}
+  push(mut  problems,"x")
+  push(xs=mut  problems,x="y")
+  push(mut card.labels,"ünï")
+  f(mut  problems)
+  runs |> push("z")
+}
+"#;
+    let after = r#"Hook :: struct { run: proc(mut xs: list[str], x: str) }
+
+push :: proc(mut xs: list[str], x: str) {
+  xs += [ x ]
+}
+
+go :: proc(f: proc(mut xs: list[str], ~tag: str = _) -> int) {
+  mut problems := [ "日本" ]
+  mut card := Card{ id: "c-1", labels: [ ] }
+  push(mut problems, "x")
+  push(xs=mut problems, x="y")
+  push(mut card.labels, "ünï")
+  f(mut problems)
+  runs |> push("z")
 }
 "#;
     assert_format_keeps_values(before, after);

@@ -1,0 +1,44 @@
+// case: fail
+// spec: 3.7
+// A call may not pass one variable `mut` twice, nor a variable and a field or an item of it:
+// the callee would change one value through two parameters. Any two items of one list count as
+// the same, since an index is not known until the call runs. Two fields, or two variables, are
+// apart.
+Box :: struct { items: list[str], name: str }
+Duo :: struct { first: str, last: str }
+
+pair :: proc(mut a: list[str], mut b: list[str]) {
+  a += b
+  b = [ ]
+}
+
+both :: proc(mut a: Box, mut b: list[str]) {
+  a.name = "x"
+  b += a.items
+}
+
+inside :: proc(mut a: list[str], mut b: Box) {
+  a += b.items
+  b.name = "y"
+}
+
+names :: proc(mut a: str, mut b: str) {
+  a += b
+  b = ""
+}
+
+calls :: proc() {
+  mut a := [ "日本" ]
+  mut b := [ "✓" ]
+  mut box := Box{ items: [ "x" ], name: "n" }
+  mut p := Duo{ first: "a", last: "b" }
+  mut xs := [ [ "p" ], [ "q" ] ]
+  pair(mut a, mut b)
+  pair(mut a, mut a) // error: a is passed mut twice // note: the first is here (daemon.afk:37) // hint: pass it once
+  both(mut box, mut box.items) // error: box is passed mut twice // note: the first is here (daemon.afk:38) // hint: pass it once
+  inside(mut box.items, mut box) // error: box is passed mut twice // note: the first is here (daemon.afk:39) // hint: pass it once
+  pair(mut xs[0], mut xs[1]) // error: xs is passed mut twice // note: the first is here (daemon.afk:40) // hint: pass it once
+  names(mut p.first, mut p.first) // error: p is passed mut twice // note: the first is here (daemon.afk:41) // hint: pass it once
+  names(mut p.first, mut p.last)
+  pair(mut box.items, mut b)
+}

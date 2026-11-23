@@ -34,7 +34,8 @@ mk :: proc(s: str?) -> Cfg {
   Cfg{ name: s ?? "", ports: {} }
 }
 
-reads :: proc(mut m: map[str, str], ports: map[str, int], cfg: Cfg, mut ~cm: map[str, str], ~line: str) {
+reads :: proc(mut m: map[str, str], ports: map[str, int], cfg: Cfg, ~line: str) {
+  mut cm: map[str, str] = { }
   a := m.blog // error: a map key is read with brackets // hint: write m["blog"]
   p := ports.web ?? 8080 // error: a map key is read with brackets // hint: write ports["web"]
   b := SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]

@@ -967,7 +967,8 @@ fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
 fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
     // A name changes only when it is declared `mut`: a script that changes a local or a
     // parameter without it never runs, and the script route and `afkd validate` print the
-    // same card, one error at each change with the fix that declares the name `mut`.
+    // same card, one error at each change, with the fix that declares a local `mut` and the
+    // one that copies a parameter into a local.
     let place = Place::new();
     let path = place.write(
         "tries.afk",
@@ -982,7 +983,7 @@ fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
     assert!(card.contains("hint: declare it mut tries := …"), "{card}");
     assert!(card.contains("error: `args` is not mut"), "{card}");
     assert!(
-        card.contains("hint: declare it mut args: list[str]"),
+        card.contains("hint: copy it into a local with mut copy := args, and change that"),
         "{card}"
     );
     assert!(
@@ -990,6 +991,47 @@ fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
         "one error for each change: {card}"
     );
     assert!(!card.contains("日本 ✓"), "the script never ran: {card}");
+}
+
+#[test]
+fn a_script_passes_a_variable_to_a_mut_parameter_and_prints_what_it_became() {
+    // A `mut` parameter is the variable its caller passes with `mut`: `main` hands its list to
+    // a proc that appends to it, and sees the append once the call returns.
+    let place = Place::new();
+    let path = place.write(
+        "names.afk",
+        "add :: proc(mut names: list[str], name: str) {\n  names += [ name ]\n}\n\n\
+         main :: proc(args: list[str]) {\n  mut names := args\n  add(mut names, \"日本 ✓\")\n  \
+         for n in names {\n    $ printf '%s\\n' #{n}\n  }\n}\n",
+    );
+    let out = place.run(&[path.to_str().unwrap(), "Zoë 🦀"]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stdout, "Zoë 🦀\n日本 ✓\n");
+    assert_eq!(stderr, "");
+}
+
+#[test]
+fn a_script_that_passes_a_mut_parameter_a_plain_variable_fails_to_load_with_its_fix() {
+    // The call must say that it changes the variable: a script that does not never runs, and the
+    // script route and `afkd validate` print the same card.
+    let place = Place::new();
+    let path = place.write(
+        "plain.afk",
+        "add :: proc(mut names: list[str], name: str) {\n  names += [ name ]\n}\n\n\
+         main :: proc(args: list[str]) {\n  mut names := args\n  add(names, \"日本 ✓\")\n  \
+         $ echo #{len(names)}\n}\n",
+    );
+    let path = path.to_str().unwrap();
+    let run = place.run(&[path, "Zoë 🦀"]);
+    let validate = place.run(&["validate", path]);
+    let card = the_card_validate_prints(&run, &validate, "plain.afk");
+    assert!(
+        card.contains("error: names of add is mut, so the call changes it"),
+        "{card}"
+    );
+    assert!(card.contains("hint: write add(mut names, …)"), "{card}");
+    assert!(!card.contains("日本 ✓\n"), "the script never ran: {card}");
 }
 
 #[test]

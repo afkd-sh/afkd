@@ -132,3 +132,15 @@ before_its_locals :: proc(x: str) {
 commented :: proc(dir: str) {
   _ = sh("make # for #{dir}") // warning: sh pastes #{dir} // hint: pass each value in env
 }
+
+// A command a call changes through a `mut` argument is no straight-line list of items.
+trim :: proc(mut text: str) {
+  text += " -v"
+}
+
+touched :: proc(pkg: str) {
+  mut cmd := "cargo test"
+  cmd += " -p #{pkg}"
+  trim(mut cmd)
+  _ = sh(cmd) // warning: sh pastes #{pkg} // note: cmd is given #{pkg} here (daemon.afk:143) // hint: build cmd as a list, adding items with cmd += [ … ], and run it with exec(cmd), which passes each item as one argument
+}

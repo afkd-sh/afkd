@@ -1,0 +1,39 @@
+// case: fail
+// spec: 3.7, 6.2
+// A `mut` parameter takes its argument written with `mut`, so whoever reads the call sees that
+// it changes the variable; a parameter that is not `mut` takes none. Either mismatch is an
+// error at the argument, its hint writing the call as it should be, and the same holds for a
+// call through a proc value, one by name, a piped value, which is never `mut`, and a std
+// function, which takes no `mut` argument.
+push :: proc(mut xs: list[str], x: str) {
+  xs += [ x ]
+}
+
+swap :: proc(mut a: int, mut b: int) {
+  t := a
+  a = b
+  b = t
+}
+
+plain :: proc(xs: list[str]) -> int {
+  len(xs)
+}
+
+calls :: proc() {
+  mut problems := [ "a" ]
+  mut m := { k: 1 }
+  mut x := 1
+  mut y := 2
+  push(problems, "x") // error: xs of push is mut, so the call changes it // hint: write push(mut problems, …)
+  push(xs=problems, x="日本") // error: xs is positional // hint: pass it in its place // error: xs of push is mut, so the call changes it // hint: write push(xs=mut problems, …) // error: x is positional // hint: pass it in its place
+  swap(mut x, y) // error: b of swap is mut, so the call changes it // hint: write swap(…, mut y)
+  swap(x, mut y) // error: a of swap is mut, so the call changes it // hint: write swap(mut x, …)
+  problems |> push("x") // error: xs of push is mut, so the call changes it // hint: write push(mut problems, …)
+  _ = plain(mut problems) // error: xs of plain is not mut // hint: drop the mut
+  f := push
+  f(problems, "x") // error: xs of f is mut, so the call changes it // hint: write f(mut problems, …)
+  g := plain
+  _ = g(mut problems) // error: xs of g is not mut // hint: drop the mut
+  _ = len(mut problems) // error: x of len is not mut // hint: drop the mut
+  delete_key(mut m, "k") // error: m of delete_key is not mut // hint: drop the mut
+}

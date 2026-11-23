@@ -1494,6 +1494,7 @@ mod tests {
             "stop",
             vec![afkd_lang::ir::Arg {
                 name: None,
+                mutable: false,
                 value: afkd_lang::ir::Expr::SelfRef,
             }],
         );
@@ -1534,12 +1535,14 @@ mod tests {
             vec![
                 afkd_lang::ir::Arg {
                     name: None,
+                    mutable: false,
                     value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Str(
                         "absent — 不在.lock".into(),
                     )),
                 },
                 afkd_lang::ir::Arg {
                     name: Some("force".into()),
+                    mutable: false,
                     value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Bool(true)),
                 },
             ],

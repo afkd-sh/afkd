@@ -845,7 +845,8 @@ nightly :: service(daily) {
 - Arguments are passed by position. A parameter with a default may be left out, so those come after the ones without. The first call makes three tries, and the second five.
 - A `~` before the name makes a parameter named-only: a call passes it as `pause=2m`, without the `~`, never by position.
 - A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc, a schema instance, or a call of a top-level proc or of a std function that runs at load, never another call or a local.
-- A parameter is a local of the proc's body, and it holds what it was given unless it is declared `mut`: `mut tries: int` lets the proc assign it, and only its own copy changes. `mut` stands first, before a `~`, as in `mut ~pause := 5s`.
+- A parameter is a local of the proc's body, and it holds a copy of what it was given. To change it, copy it into a local, `mut t := tries`, and change that.
+- A parameter declared `mut`, `mut xs: list[str]`, is the caller's variable instead: the caller passes it with `mut`, `push(mut problems, "x")`, and sees what the proc did to it once the call returns. A `mut` parameter is positional, with no `~` and no default.
 
 `0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "std:time"`.
 

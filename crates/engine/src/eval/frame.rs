@@ -140,6 +140,12 @@ impl Frame {
         result.map_err(|message| located(&file, line, message))
     }
 
+    /// A copy of the value at `root` then `path`, which a call's `mut` argument passes in
+    /// (§6.6): a missing key and an index out of range fault as a write to them does.
+    pub(crate) fn read(&mut self, root: &str, path: &[PathStep]) -> Result<Val, Fault> {
+        self.place(root, path, false).map(|slot| slot.clone())
+    }
+
     /// The value at `root` then `path` as it stands, as [`assign`](Self::assign) left it;
     /// `None` where nothing is.
     pub(crate) fn stored(&self, root: &str, path: &[PathStep]) -> Option<&Val> {
@@ -264,6 +270,48 @@ mod tests {
         let mut frame = Frame::new(PathBuf::from("daemon.afk"), 4);
         frame.declare(name, value);
         frame
+    }
+
+    /// A read gives a copy of what is at the place, and faults where a write cannot land: a key
+    /// the map lacks, even the last one, and an index out of range.
+    #[test]
+    fn a_read_copies_the_place_and_faults_where_nothing_is() {
+        let mut frame = frame_with(
+            "m",
+            Val::Map(BTreeMap::from([(
+                "日本 ✓".into(),
+                Val::List(vec![Val::Int(1), Val::Int(2)]),
+            )])),
+        );
+        let list = vec![PathStep::Key("日本 ✓".into())];
+        assert_eq!(
+            frame.read("m", &list).unwrap(),
+            Val::List(vec![Val::Int(1), Val::Int(2)])
+        );
+        let item = [list.clone(), vec![PathStep::Index(1)]].concat();
+        assert_eq!(frame.read("m", &item).unwrap(), Val::Int(2));
+        let rows: [(&str, Vec<PathStep>, &str); 4] = [
+            (
+                "m",
+                vec![PathStep::Key("gone".into())],
+                "daemon.afk:4: no key \"gone\"",
+            ),
+            (
+                "m",
+                [list.clone(), vec![PathStep::Index(2)]].concat(),
+                "daemon.afk:4: index 2 is out of range for a list of 2 items",
+            ),
+            (
+                "m",
+                [list, vec![PathStep::Index(-1)]].concat(),
+                "daemon.afk:4: index -1 is out of range for a list of 2 items",
+            ),
+            ("nope", Vec::new(), "daemon.afk:4: unknown local nope"),
+        ];
+        for (root, path, expected) in rows {
+            let got = frame.read(root, &path).map_err(|fault| fault.reason);
+            assert_eq!(got, Err(expected.to_owned()), "{path:?}");
+        }
     }
 
     /// A `Set` inserts a missing last key, but a missing middle key, a negative or

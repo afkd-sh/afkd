@@ -218,9 +218,11 @@ fn cases() -> Vec<Case> {
         },
         Case {
             rule: "unused-mut",
-            // A `mut` local that an `$ echo` only reads.
-            tree: entry(main(&manual(
-                "    mut tries := 0\n    $ echo \"försök #{tries} — 日本 ✓\"\n",
+            // A `mut` local that an `$ echo` only reads, and a `mut` parameter, the caller's
+            // variable, that a proc only reads.
+            tree: entry(main(&format!(
+                "{}\nreads :: proc(mut tally: int) {{\n  $ echo \"合計 #{{tally}}\"\n}}\n",
+                manual("    mut tries := 0\n    $ echo \"försök #{tries} — 日本 ✓\"\n")
             ))),
             headline: "daemon.afk:5:5: warning: unused-mut: `tries` is mut but never changed",
         },

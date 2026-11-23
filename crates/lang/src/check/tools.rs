@@ -18,7 +18,7 @@ use crate::ast::{self, DeclValue, Expr, ExprKind, KindForm};
 use crate::diag::{Diagnostic, Label, LabelKind, Span};
 use crate::doc::ProcDoc;
 use crate::package::FileId;
-use crate::resolve::{flatten, Target};
+use crate::resolve::{and_list, flatten, Target};
 use crate::schema::TOOLS_GO_IN_ALLOW;
 use crate::tool::{by_name_fault, std_function_fault, two_tools_fault, ProcTool, ToolDef};
 use crate::types::{show_types, with_article as a, Presence, ProcSig, SigParam, Type};
@@ -568,6 +568,24 @@ impl<'a> Checker<'a> {
             .get(&key(decl))
             .map_or_default(|site| ProcDoc::read(site.trivia, name));
         let mut faults = Vec::new();
+        // The agent calls it with values, and no variable of its own to change.
+        let by_reference: Vec<&str> = params
+            .iter()
+            .filter(|param| param.mutable)
+            .map(|param| param.name.as_str())
+            .collect();
+        if !by_reference.is_empty() {
+            faults.push(
+                Diagnostic::error(
+                    at,
+                    format!(
+                        "a tool's proc takes no mut parameter, and {name} has {}",
+                        and_list(&by_reference)
+                    ),
+                )
+                .hint("drop the mut, and return what the proc changes"),
+            );
+        }
         if doc.description.is_none() {
             faults.push(
                 Diagnostic::error(at, format!("tool {name} has no /// description")).hint(format!(

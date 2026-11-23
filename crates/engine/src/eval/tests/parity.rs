@@ -606,6 +606,7 @@ fn each_twin_gives_what_the_engine_gives() {
                     .iter()
                     .map(|(name, v)| ir::Arg {
                         name: name.map(str::to_owned),
+                        mutable: false,
                         value: value(v),
                     })
                     .collect(),

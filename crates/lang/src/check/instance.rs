@@ -677,6 +677,7 @@ impl<'a> Checker<'a> {
                     params: vec![ProcParam {
                         name: "y".to_owned(),
                         ty: then_takes,
+                        mutable: false,
                         named_only: false,
                         optional: false,
                     }],
@@ -784,6 +785,7 @@ impl<'a> Checker<'a> {
                     ParamTy::Is(ty) => Some(ProcParam {
                         name: param.name.clone(),
                         ty: ty.clone(),
+                        mutable: false,
                         named_only: param.named_only,
                         optional: false,
                     }),

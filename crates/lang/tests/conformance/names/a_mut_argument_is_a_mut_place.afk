@@ -1,0 +1,54 @@
+// case: fail
+// spec: 3.7, 4.4
+// A `mut` argument is a variable the call changes, so it is held to what an assignment is: a
+// name declared `mut`, or a field or an item reached through one. A local, a parameter and an
+// arm's name that are not `mut`, a loop variable, a constant, a call and a literal are each an
+// error at the argument, with the hint that fixes it; so is a field or an item of a name that
+// is not `mut`, which is reported for that name.
+Card :: struct { id: str, labels: list[str] }
+
+LIMIT :: 3
+
+push :: proc(mut xs: list[str], x: str) {
+  xs += [ x ]
+}
+
+bump :: proc(mut n: int) {
+  n += 1
+}
+
+touch :: proc(mut card: Card) {
+  card.id = "日本"
+}
+
+made :: proc() -> list[str] {
+  [ "a" ]
+}
+
+local :: proc() {
+  xs := [ "a" ]
+  push(mut xs, "x") // error: `xs` is not mut // hint: declare it mut xs := …
+}
+
+param :: proc(xs: list[str]) {
+  push(mut xs, "日本") // error: `xs` is not mut // hint: declare it mut xs: list[str]
+}
+
+arm :: proc(r: result[int, str]) {
+  match r {
+    .ok(n) => bump(mut n) // error: `n` is not mut // hint: write mut before it where the arm binds it: mut n
+    .err(_) => { }
+  }
+}
+
+places :: proc(runs: list[Card]) {
+  for i in 0..<3 {
+    bump(mut i) // error: `i` is not mut // hint: copy it into a local with mut copy := i, and pass that
+  }
+  bump(mut LIMIT) // error: `LIMIT` is not mut // hint: copy it into a local with mut copy := LIMIT, and pass that
+  push(mut made(), "x") // error: `made()` is not mut // hint: copy it into a local with mut copy := made(), and pass that
+  push(mut [ "a" ], "x") // error: `[ "a" ]` is not mut // hint: copy it into a local with mut copy := [ "a" ], and pass that
+  card := Card{ id: "c", labels: [ ] }
+  push(mut card.labels, "ünï") // error: `card` is not mut // hint: declare it mut card := …
+  touch(mut runs[1]) // error: `runs` is not mut // hint: declare it mut runs: list[Card]
+}

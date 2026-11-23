@@ -1,0 +1,38 @@
+// case: fail
+// spec: 3.7, 6.2
+// A `mut` argument is the variable the callee changes as a whole, so its declared type is its
+// parameter's type exactly, not any type that fits it: a `str` variable is no `str?` one for a
+// callee that may set it to `nil`, and a `str?` variable that a check narrowed to `str` is no
+// `str` one. A proc that takes a type parameter reads it from the variable.
+upper :: proc(mut s: str) {
+  s += "!"
+}
+
+clear :: proc(mut s: str?) {
+  s = nil
+}
+
+add[T] :: proc(mut xs: list[T], x: T) {
+  xs += [ x ]
+}
+
+Box :: struct { labels: list[str] }
+
+calls :: proc() {
+  mut name := "日本"
+  mut maybe: str? = nil
+  mut names := [ "a" ]
+  mut nums := [ 1 ]
+  mut cfg := { items: [ "a" ] }
+  mut box: Box? = nil
+  add(mut cfg.items, "x") // error: a map key is read with brackets // hint: write mut cfg["items"]
+  add(mut box.labels, "x") // error: cannot read .labels of a Box?, which may be nil // hint: check it first: if box != nil { … box.labels … }
+  clear(mut name) // error: mut s of clear is a str?, and name is a str // hint: a mut argument has its parameter's type: pass a str? variable
+  if maybe != nil {
+    upper(mut maybe) // error: mut s of upper is a str, and maybe is a str? // hint: a mut argument has its parameter's type: pass a str variable
+  }
+  clear(mut maybe)
+  upper(mut name)
+  add(mut names, "x")
+  add(mut nums, 1)
+}

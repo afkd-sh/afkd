@@ -16,7 +16,8 @@ site :: service(manual) {
   }
 }
 
-grow :: proc(mut items: list[int]) {
-  items += [ 9 ]
-  $ echo #{len(items)}
+grow :: proc(items: list[int]) {
+  mut more := items
+  more += [ 9 ]
+  $ echo #{len(more)}
 }

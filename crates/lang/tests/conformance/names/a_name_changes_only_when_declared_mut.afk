@@ -2,8 +2,8 @@
 // spec: 4.3, 4.4, 4.14, 6.2
 // A name changes only when it is declared `mut`: `=`, `+=`, `-=`, a destructuring `=`, a field
 // or an item target and `delete_key` on one that is not are each an error at the target. Its
-// hint declares the name `mut`: `x := …` for a local, the parameter as written for a
-// parameter, and the arm's place for a name an arm binds.
+// hint declares a local `mut` with `x := …`, sends a parameter to a local it is copied into,
+// and gives the arm's place for a name an arm binds.
 Point :: struct { x: int, y: int }
 
 pair :: proc() -> (int, int) {
@@ -29,22 +29,22 @@ local :: proc() {
 }
 
 count :: proc(n: int, total: int, ~step: int = 1) {
-  n = 1 // error: `n` is not mut // hint: declare it mut n: int
-  total += 2 // error: `total` is not mut // hint: declare it mut total: int
-  step -= 1 // error: `step` is not mut // hint: declare it mut ~step: int = 1
+  n = 1 // error: `n` is not mut // hint: copy it into a local with mut copy := n, and change that
+  total += 2 // error: `total` is not mut // hint: copy it into a local with mut copy := total, and change that
+  step -= 1 // error: `step` is not mut // hint: copy it into a local with mut copy := step, and change that
   $ echo #{n} #{total} #{step} 日本
 }
 
 fill :: proc(s: Point, xs: list[int], m: map[str, int]) {
-  s.x = 3 // error: `s` is not mut // hint: declare it mut s: Point
-  xs[0] = 4 // error: `xs` is not mut // hint: declare it mut xs: list[int]
-  m["k"] = 5 // error: `m` is not mut // hint: declare it mut m: map[str, int]
-  delete_key(m, "k") // error: `m` is not mut // hint: declare it mut m: map[str, int]
+  s.x = 3 // error: `s` is not mut // hint: copy it into a local with mut copy := s, and change that
+  xs[0] = 4 // error: `xs` is not mut // hint: copy it into a local with mut copy := xs, and change that
+  m["k"] = 5 // error: `m` is not mut // hint: copy it into a local with mut copy := m, and change that
+  delete_key(m, "k") // error: `m` is not mut // hint: copy it into a local with mut copy := m, and change that
   $ echo #{s.x} #{xs[0]} #{len(m)}
 }
 
 swap :: proc(a: int, b: int) {
-  a, b = pair() // error: `a` is not mut // hint: declare it mut a: int // error: `b` is not mut // hint: declare it mut b: int
+  a, b = pair() // error: `a` is not mut // hint: copy it into a local with mut copy := a, and change that // error: `b` is not mut // hint: copy it into a local with mut copy := b, and change that
   $ echo #{a} #{b} ✓
 }
 

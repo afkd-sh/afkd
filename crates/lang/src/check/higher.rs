@@ -127,6 +127,7 @@ impl<'a> Checker<'a> {
             params: vec![ProcParam {
                 name: "x".to_owned(),
                 ty: input.ty.clone(),
+                mutable: false,
                 named_only: false,
                 optional: false,
             }],
@@ -188,6 +189,7 @@ impl<'a> Checker<'a> {
             params: vec![ProcParam {
                 name: if shape == Shape::Then { "y" } else { "x" }.to_owned(),
                 ty: input,
+                mutable: false,
                 named_only: false,
                 optional: false,
             }],
@@ -273,6 +275,7 @@ fn open_shape_type(shape: Shape, input: Option<&Type>) -> Option<Type> {
         params: vec![ProcParam {
             name: name.to_owned(),
             ty: input.cloned().unwrap_or(Type::Unknown),
+            mutable: false,
             named_only: false,
             optional: false,
         }],

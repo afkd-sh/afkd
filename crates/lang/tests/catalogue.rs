@@ -850,6 +850,36 @@ fn cases() -> Vec<Case> {
             "`mut` marks only a local",
             "Repo :: struct { mut url: str }\n",
         ),
+        main_case(
+            "parse/a_mut_parameter_is_positional",
+            "a mut parameter is positional",
+            "push :: proc(mut ~xs: list[str]) {\n  xs += [ \"日本\" ]\n}\n",
+        ),
+        main_case(
+            "parse/a_mut_parameter_takes_no_default",
+            "a mut parameter takes no default",
+            "push :: proc(mut xs: list[str] = [ ]) {\n  xs += [ \"日本\" ]\n}\n",
+        ),
+        main_case(
+            "parse/a_mut_parameter_takes_no_untyped_default",
+            "a mut parameter takes no default",
+            "push :: proc(mut xs := [ \"日本\" ]) {\n  xs += [ \"x\" ]\n}\n",
+        ),
+        main_case(
+            "parse/a_mut_proc_type_parameter_is_positional",
+            "a mut parameter is positional",
+            "go :: proc(f: proc(mut ~xs: list[str])) {\n}\n",
+        ),
+        main_case(
+            "parse/a_slot_type_parameter_takes_no_mut",
+            "a slot's parameter takes no mut",
+            "Target :: schema { pick: proc(mut xs: list[str]) -> str }\n",
+        ),
+        main_case(
+            "parse/a_slot_parameter_takes_no_mut",
+            "a slot's parameter takes no mut",
+            "import \"afkd\"\nimport \"svc:manual\"\n\nsite :: service(manual) {\n  on_run proc(mut run: afkd.Run) { }\n}\n",
+        ),
         // --- Packages -------------------------------------------------------------------
         main_case(
             "package/unknown_collection",
@@ -1422,6 +1452,11 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  mut tries := 0\n  $ echo #{tries}\n}\n",
         ),
         main_case(
+            "resolve/a_mut_argument_is_no_variable",
+            "`len([ 1 ])` is not mut",
+            "bump :: proc(mut n: int) {\n  n += 1\n}\n\ngo :: proc() {\n  bump(mut len([ 1 ]))\n}\n",
+        ),
+        main_case(
             "resolve/unknown_kind",
             "unknown service kind",
             "site :: service(manul) {\n}\n",
@@ -1925,6 +1960,41 @@ fn cases() -> Vec<Case> {
             "check/read_only_fields",
             "are read-only",
             "import \"afkd\"\ngo :: proc(mut r: afkd.Run) {\n  r.id = \"x\"\n}\n",
+        ),
+        main_case(
+            "check/a_mut_parameter_takes_its_argument_with_mut",
+            "xs of push is mut, so the call changes it",
+            "push :: proc(mut xs: list[str], x: str) {\n  xs += [ x ]\n}\n\ngo :: proc() {\n  mut problems := [ \"日本\" ]\n  problems += [ \"y\" ]\n  push(problems, \"x\")\n}\n",
+        ),
+        main_case(
+            "check/a_mut_argument_needs_a_mut_parameter",
+            "xs of count is not mut",
+            "count :: proc(xs: list[str]) -> int {\n  len(xs)\n}\n\ngo :: proc() {\n  mut problems := [ \"日本\" ]\n  _ = count(mut problems)\n}\n",
+        ),
+        main_case(
+            "check/a_mut_argument_has_its_parameters_type",
+            "mut s of clear is a str?, and name is a str",
+            "clear :: proc(mut s: str?) {\n  s = nil\n}\n\ngo :: proc() {\n  mut name := \"日本\"\n  clear(mut name)\n}\n",
+        ),
+        main_case(
+            "check/a_variable_is_passed_mut_once",
+            "a is passed mut twice",
+            "pair :: proc(mut x: list[str], mut y: list[str]) {\n  x += y\n  y = [ ]\n}\n\ngo :: proc() {\n  mut a := [ \"日本\" ]\n  pair(mut a, mut a)\n}\n",
+        ),
+        main_case(
+            "check/mut_to_a_callee_with_no_mut_parameter",
+            "`mut` passes a variable only to a mut parameter",
+            "import \"std:fn\"\n\nshout :: proc(text: str) -> str { text }\n\ngo :: proc() {\n  mut word := \"日本\"\n  f := fn.partial(shout, text=mut word)\n}\n",
+        ),
+        main_case(
+            "check/fn_partial_cannot_set_a_mut_parameter",
+            "fn.partial cannot set mut xs",
+            "import \"std:fn\"\n\npush :: proc(mut xs: list[str], x: str) {\n  xs += [ x ]\n}\n\ngo :: proc() {\n  names := [ \"日本\" ]\n  f := fn.partial(push, xs=names)\n}\n",
+        ),
+        main_case(
+            "check/a_tool_takes_no_mut_parameter",
+            "a tool's proc takes no mut parameter, and push has xs",
+            "import \"ai:claude\"\n\n/// Adds a name.\n/// @param xs The names — 名前.\n/// @param x The name.\npush :: proc(mut xs: list[str], x: str) {\n  xs += [ x ]\n}\n\nfixer :: agent(claude) { tools push }\n",
         ),
         main_case(
             "check/parallel_max",
@@ -3900,7 +3970,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 489;
+const SITES: usize = 501;
 
 #[test]
 fn the_catalogue_covers_every_site() {

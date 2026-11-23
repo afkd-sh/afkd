@@ -538,12 +538,23 @@ enum Role {
     /// A name a match arm's pattern binds, which the warning calls a local.
     Arm,
     Loop,
+    /// A parameter of a slot written in place, which is passed a copy: none is `mut`.
+    SlotParam,
+}
+
+/// What changes a name: the hint of a name that is not `mut` depends on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChangeBy {
+    /// `=`, `+=`, `-=` or `delete_key`.
+    Assignment,
+    /// A call's argument written with `mut`.
+    MutArg,
 }
 
 impl Role {
     fn noun(self) -> &'static str {
         match self {
-            Self::Param => "parameter",
+            Self::Param | Self::SlotParam => "parameter",
             Self::Local | Self::Arm => "local",
             Self::Loop => "loop variable",
         }
@@ -2429,7 +2440,7 @@ impl<'p> Resolver<'p, '_> {
                     let at = std::mem::replace(&mut w.at, slot_at);
                     w.frames.push(Vec::new());
                     for param in slot.params.iter().filter(|p| p.name.name != "_") {
-                        self.declare_at(w, &param.name, Role::Param, param.mutable, param.span);
+                        self.declare_at(w, &param.name, Role::SlotParam, None, param.span);
                     }
                     self.walk_block(w, &slot.body);
                     w.frames.pop();
@@ -2921,7 +2932,11 @@ impl<'p> Resolver<'p, '_> {
                 }
                 let pos = if enums { ENUM } else { VALUE };
                 for arg in args {
-                    self.walk_expr(w, &arg.value, pos);
+                    if arg.mutable.is_some() {
+                        self.walk_mut_arg(w, &arg.value);
+                    } else {
+                        self.walk_expr(w, &arg.value, pos);
+                    }
                 }
                 // `delete_key(m, k)` changes `m` as `m[k] = …` does (§7.3).
                 if let (Some(first), true) = (args.first(), self.calls_delete_key(w, callee)) {
@@ -3490,7 +3505,7 @@ impl<'p> Resolver<'p, '_> {
         }
         let (message, hint) = if let Some(&local) = w.local(name) {
             if local.role != Role::Loop {
-                self.change(w, local, target);
+                self.change(w, local, target, ChangeBy::Assignment);
                 return;
             }
             (
@@ -3568,11 +3583,68 @@ impl<'p> Resolver<'p, '_> {
         self.push(w.file, Diagnostic::error(target.span, message).hint(hint));
     }
 
-    /// Records that `target`, a place rooted at `local`, is changed, and reports it when
-    /// `local` was not declared `mut` (§7.2): every change to a name goes through here. Code
-    /// written as a slot without its parentheses is the checker's to report, so its changes
-    /// are recorded and none is an error.
-    fn change(&mut self, w: &Walk<'p>, local: Local<'p>, target: &Expr) {
+    /// Resolves a call's argument written with `mut` (§6.6): the place it passes, rooted as
+    /// an assignment's target is. A local or parameter is changed by the call; a loop
+    /// variable, a name that is no local and a value that is no place cannot be, and are
+    /// reported as not `mut`. Code written as a slot without its parentheses reports none.
+    fn walk_mut_arg(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
+        let mut root = value;
+        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
+            root = base;
+        }
+        let ExprKind::Name(name) = &root.kind else {
+            self.walk_expr(w, value, VALUE);
+            return self.not_a_mut_place(w, value);
+        };
+        let mut step = value;
+        loop {
+            match &step.kind {
+                ExprKind::Field { base, .. } => step = base,
+                ExprKind::Index { base, index } => {
+                    self.walk_expr(w, index, VALUE);
+                    step = base;
+                }
+                _ => break,
+            }
+        }
+        if name == "_" {
+            return self.discard_read(w.file, root.span);
+        }
+        match w.local(name) {
+            Some(&local) if local.role != Role::Loop => {
+                self.change(w, local, value, ChangeBy::MutArg);
+            }
+            Some(_) => self.not_a_mut_place(w, value),
+            None => {
+                self.walk_root(w, name, root.span, false);
+                // A name that resolves to nothing is reported already.
+                if !matches!(self.lookup(w.file, name), None | Some(Target::Unknown)) {
+                    self.not_a_mut_place(w, value);
+                }
+            }
+        }
+    }
+
+    /// Reports the argument `value`, written with `mut`, as no variable the call can
+    /// change.
+    fn not_a_mut_place(&mut self, w: &Walk<'p>, value: &Expr) {
+        if w.at == In::Bare {
+            return;
+        }
+        let text = snippet(self.text(w.file, value.span));
+        self.push(
+            w.file,
+            Diagnostic::error(value.span, format!("`{text}` is not mut")).hint(format!(
+                "copy it into a local with mut copy := {text}, and pass that"
+            )),
+        );
+    }
+
+    /// Records that `target`, a place rooted at `local`, is changed `by`, and reports it
+    /// when `local` was not declared `mut` (§7.2, §6.6): every change to a name goes through
+    /// here. Code written as a slot without its parentheses is the checker's to report, so
+    /// its changes are recorded and none is an error.
+    fn change(&mut self, w: &Walk<'p>, local: Local<'p>, target: &Expr, by: ChangeBy) {
         // A copy a proc written inline took when it was made is not the local itself (§6.4).
         let copied = w.at != In::Bare
             && self.inline.last().is_some_and(|open| {
@@ -3603,10 +3675,15 @@ impl<'p> Resolver<'p, '_> {
             return;
         }
         let name = local.name;
-        let hint = match local.role {
-            Role::Local | Role::Loop => format!("declare it mut {name} := …"),
-            Role::Param => format!("declare it mut {}", self.text(w.file, local.site)),
-            Role::Arm => format!("write mut before it where the arm binds it: mut {name}"),
+        let copy = |then: &str| format!("copy it into a local with mut copy := {name}, and {then}");
+        let hint = match (local.role, by) {
+            (Role::Local | Role::Loop, _) => format!("declare it mut {name} := …"),
+            (Role::Param, ChangeBy::MutArg) => {
+                format!("declare it mut {}", self.text(w.file, local.site))
+            }
+            (Role::Param | Role::SlotParam, ChangeBy::Assignment) => copy("change that"),
+            (Role::SlotParam, ChangeBy::MutArg) => copy("pass that"),
+            (Role::Arm, _) => format!("write mut before it where the arm binds it: mut {name}"),
         };
         self.push(
             w.file,
@@ -3624,7 +3701,9 @@ impl<'p> Resolver<'p, '_> {
             return;
         };
         match w.local(name) {
-            Some(&local) if local.role != Role::Loop => self.change(w, local, place),
+            Some(&local) if local.role != Role::Loop => {
+                self.change(w, local, place, ChangeBy::Assignment);
+            }
             _ => {}
         }
     }
@@ -3687,7 +3766,9 @@ impl<'p> Resolver<'p, '_> {
                     ident.span,
                     "drop the value with `_ = …`, or give it a name",
                 ),
-                Role::Param => self.discard_declared(file, ident.span, "give it a name"),
+                Role::Param | Role::SlotParam => {
+                    self.discard_declared(file, ident.span, "give it a name");
+                }
             }
             return;
         }
@@ -3707,7 +3788,7 @@ impl<'p> Resolver<'p, '_> {
         if let Some(first) = w.frames.in_innermost(name) {
             let at = self.at(file, first.span);
             let diag = match role {
-                Role::Param => Diagnostic::error(
+                Role::Param | Role::SlotParam => Diagnostic::error(
                     ident.span,
                     format!("parameter \"{name}\" is declared twice"),
                 )

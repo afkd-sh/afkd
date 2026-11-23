@@ -27,12 +27,14 @@ Repo :: struct {
 
 AFKD_REPO :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
 
-rename :: proc(mut repo: Repo) {
-  repo.branch = "renamed"
-  $ echo #{repo.branch}
+rename :: proc(repo: Repo) {
+  mut copy := repo
+  copy.branch = "renamed"
+  $ echo #{copy.branch}
 }
 
-grow :: proc(mut repo: Repo) -> Repo {
-  repo.checks += [ "cargo doc" ]
-  repo
+grow :: proc(repo: Repo) -> Repo {
+  mut copy := repo
+  copy.checks += [ "cargo doc" ]
+  copy
 }

@@ -1099,7 +1099,6 @@ impl<'s> Printer<'s> {
 
     fn slot_param(&self, param: &SlotParam) -> ListItem {
         let text = self.typed(&param.name, param.ty.as_ref());
-        let text = format!("{}{text}", mut_word(param.mutable));
         self.list_item(&param.trivia, Doc::text(text))
     }
 
@@ -1164,10 +1163,11 @@ impl<'s> Printer<'s> {
                     .params
                     .iter()
                     .map(|param| {
+                        let mutable = mut_word(param.mutable);
                         let tilde = if param.named_only.is_some() { "~" } else { "" };
                         let mark = if param.default.is_some() { " = _" } else { "" };
                         format!(
-                            "{tilde}{}{mark}",
+                            "{mutable}{tilde}{}{mark}",
                             self.typed(&param.name, param.ty.as_ref())
                         )
                     })
@@ -1383,6 +1383,10 @@ impl<'s> Printer<'s> {
 
     fn arg(&mut self, arg: &Arg) -> ListItem {
         let value = self.expr(&arg.value);
+        let value = match arg.mutable {
+            Some(_) => Doc::Concat(vec![Doc::text("mut "), value]),
+            None => value,
+        };
         let doc = match &arg.name {
             Some(name) => Doc::Concat(vec![Doc::text(format!("{}=", name.name)), value]),
             None => value,

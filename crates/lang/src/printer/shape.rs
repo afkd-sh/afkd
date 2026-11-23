@@ -185,7 +185,6 @@ fn body(body: &mut Body) {
             SettingValue::Block(b) => block(b),
             SettingValue::Slot(slot) => {
                 for param in &mut slot.params {
-                    clear_opt(&mut param.mutable);
                     ident(&mut param.name);
                     clear(&mut param.span);
                     param.trivia = Trivia::NONE;
@@ -404,6 +403,7 @@ fn call_arg(arg: &mut Arg) {
         ident(name);
     }
     clear(&mut arg.span);
+    clear_opt(&mut arg.mutable);
     // Still `Some`, so a print that wrote a piped call out changes the shape.
     if let Some(pipe) = &mut arg.pipe {
         clear(pipe);
@@ -438,6 +438,7 @@ fn ty(t: &mut Type) {
             for param in &mut slot.params {
                 ident(&mut param.name);
                 clear(&mut param.span);
+                clear_opt(&mut param.mutable);
                 if let Some(span) = &mut param.named_only {
                     clear(span);
                 }

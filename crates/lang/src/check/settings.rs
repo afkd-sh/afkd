@@ -721,6 +721,7 @@ pub(super) fn agent_params(found: &FoundKind, agents: &[AgentDecl]) -> Signature
             SigParam {
                 name: key.name.clone(),
                 ty: ParamTy::Is(ty),
+                mutable: false,
                 named_only: true,
                 presence,
                 at: None,
@@ -733,6 +734,7 @@ pub(super) fn agent_params(found: &FoundKind, agents: &[AgentDecl]) -> Signature
     let tools = declared.filter(|decl| decl.tools).map(|_| SigParam {
         name: TOOLS.to_owned(),
         ty: ParamTy::Tools,
+        mutable: false,
         named_only: true,
         presence: Presence::Default,
         at: None,
@@ -781,6 +783,7 @@ pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type, agents: &[AgentDe
     let prompt = SigParam {
         name: "prompt".to_owned(),
         ty: ParamTy::Is(Type::String),
+        mutable: false,
         named_only: false,
         presence: Presence::Required,
         at: None,
@@ -2304,6 +2307,7 @@ impl<'a> Checker<'a> {
                 .map(|p| ProcParam {
                     name: p.name.clone(),
                     ty: p.ty.clone(),
+                    mutable: false,
                     named_only: false,
                     optional: false,
                 })

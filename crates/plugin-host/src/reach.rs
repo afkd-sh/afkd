@@ -101,6 +101,7 @@ pub fn collect_reachable_refs(
     } = code;
     for ir::Param {
         name: _,
+        mutable: _,
         named_only: _,
         default,
     } in params
@@ -331,7 +332,12 @@ fn expr_refs(
                 }
                 None => args,
             };
-            for ir::Arg { name: _, value } in rest {
+            for ir::Arg {
+                name: _,
+                mutable: _,
+                value,
+            } in rest
+            {
                 expr_refs(value, config, refs, seen_workflows);
             }
         }

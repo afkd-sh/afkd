@@ -312,7 +312,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | Definition kinds | `agent` `sandbox` `queue` `service` |
 | Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
-`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
+`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -321,7 +321,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 **Errors**
 
 - `"<word>" is a reserved word and cannot be a name`. Hint: `pick another name`.
-- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` anywhere else: before a `::` declaration, a loop variable, a struct or schema field or `_`, or before an assignment or an expression (§4.3). Its hint says what to write without it, as ``drop the mut: what :: declares never changes``.
+- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` anywhere else: before a `::` declaration, a loop variable, a struct or schema field or `_`, or before an assignment or an expression statement (§4.3). Its hint says what to write without it, as ``drop the mut: what :: declares never changes``.
 - Where the grammar wants a name and finds a keyword, the error is the parser's, as in `` expected a parameter name, found `if` ``. Hint: `` `if` is a reserved word; pick another name ``.
 - `directory "<path>/" cannot be a package: "<dir>" is a reserved word`. Hint: `rename the directory`.
 
@@ -880,7 +880,8 @@ report :: proc(path: str, name: str?) {
 
 ```text
 proc_type = 'proc' '(' [ param { ',' param } [ ',' ] ] ')' [ '->' returns ]
-param     = [ '~' ] identifier ':' type [ '=' '_' ]
+param     = 'mut' identifier ':' type
+          | [ '~' ] identifier ':' type [ '=' '_' ]
 returns   = '!' | type | '(' type { ',' type } ')'
 ```
 
@@ -888,8 +889,9 @@ A proc type is the type of a proc value: a named proc used as a value, of the si
 
 - A proc type goes wherever a type does: a parameter, a return value, an annotated local, a struct field, a list or map item, a `T?`.
 - Its parameters are written as a declaration's are (§6.2), with `= _` where a declaration has a default: `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. `= _` says a call may leave the parameter out, not what it gets: the proc the value holds fills it with its own default. The `~` parameters come after the positional ones, and each required positional one before the defaulted ones.
-- A positional parameter's name does not count, and a `~` one's does: `proc(dir: str) -> bool` and `proc(d: str) -> bool` are one type, and `proc(~pause: duration)` and `proc(~pace: duration)` are two. Two proc types are the same when their positional parameter types, in order, their `~` parameters, by name and type in any order, their `= _` marks and their return types are.
-- **What fits.** A proc fits a proc type when it is of the type but for its marks, and has a default for every parameter the type marks `= _`. A default the type does not mark is no misfit, since every call through the type passes that argument. So `retry` fits `proc(cmd: str, tries: int) -> bool` as well, and a value of a type that marks more fits a type that marks less. A proc or value without a default the type marks does not fit, nor does one with a parameter the type lacks, defaulted or not. A list of procs that mark different defaults is of the type that marks only what all of them do.
+- **A `mut` parameter** is the caller's variable (§6.2), and a proc type writes it as a declaration does, `mut` before the name: `proc(mut xs: list[str])`. It is positional and takes no `= _`. A call through a value of the type passes it a variable with `mut`, `record(mut notes, "x")` (§3.7), so the mark is part of the type: `proc(mut xs: list[str])` and `proc(xs: list[str])` are two types, and neither fits where the other is wanted. A schema's slot type takes no `mut` (§10.3).
+- A positional parameter's name does not count, and a `~` one's does: `proc(dir: str) -> bool` and `proc(d: str) -> bool` are one type, and `proc(~pause: duration)` and `proc(~pace: duration)` are two. Two proc types are the same when their positional parameter types, in order, their `~` parameters, by name and type in any order, their `mut` and `= _` marks and their return types are.
+- **What fits.** A proc fits a proc type when it is of the type but for its `= _` marks, and has a default for every parameter the type marks `= _`. A default the type does not mark is no misfit, since every call through the type passes that argument. So `retry` fits `proc(cmd: str, tries: int) -> bool` as well, and a value of a type that marks more fits a type that marks less. A proc or value without a default the type marks does not fit, nor does one with a parameter the type lacks, defaulted or not. A list of procs that mark different defaults is of the type that marks only what all of them do.
 - A return arrow after a proc type belongs to it: `proc() -> proc(x: int) -> bool` returns a proc.
 - `?` binds to the nearest type: `proc() -> bool?` returns a `bool?`, `proc()?` is an optional proc that returns nothing, and an optional proc that returns something is written `(proc() -> bool)?`. A type in parentheses is the type itself, and `afkd fmt` drops parentheses that change nothing.
 - Several return values are not one optional type: `-> (A, B)?` is an error.
@@ -926,14 +928,22 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
     }
   }
 }
+
+note_all :: proc(dir: str, record: proc(mut notes: list[str], text: str)) {
+  mut notes: list[str] = [ ]
+  record(mut notes, "checked #{dir} — 日本 ✓")
+}
 ```
 
-`run_tests` names its parameter `d`, and still fits `run`'s type.
+`run_tests` names its parameter `d`, and still fits `run`'s type. `note_all` passes its own local to the value it is given, as it passes it to a proc.
 
 **Errors**
 
 - `expected proc(b: int) -> bool, found proc(a: str) -> bool`, for a proc of another signature.
 - `expected proc(c: str, t: int = _) -> bool, found proc(cmd: str, tries: int) -> bool`, for a proc without a default the type marks, with the note `strict has no default for tries` at the proc's parameter. Hint: `give tries a default, or write t: int in the type`, the parameter as the type writes it.
+- `expected proc(xs: list[str]), found proc(mut xs: list[str])`, and the reverse, for a proc that marks its parameters `mut` otherwise than the type does, with the usual note where the parameter is declared.
+- `a mut parameter is positional`, for `mut ~xs: list[str]` in a type or a declaration (§6.2). Hint: `drop the ~`.
+- `a mut parameter takes no default`, for `mut xs: list[str] = _` in a type. Hint: `drop the default: mut xs: list[str]`.
 - `a proc type marks a default with _, not a value`, for `tries: int = 3` in a type. Hint: `write tries: int = _`.
 - `positional parameter cmd follows a named-only one`, in a type as in a declaration. Hint: `move cmd before the ~ parameters`.
 - `required parameter cmd follows a defaulted one`, in a type. Hint: `move cmd before the defaulted parameters, or mark it = _`.
@@ -1182,9 +1192,9 @@ $ echo #{tries} #{ratio} #{len(items)} #{len(seen)} #{maybe ?? "none"}
 
 ### 2.12 Value semantics
 
-Every value is copied on assignment and on every call. Nothing is shared between two names.
+Every value is copied on assignment and on every call. Nothing is shared between two names, not even through a `mut` parameter: the call copies the caller's variable in, and when it returns copies the parameter's final value out to it.
 
-- A proc never changes its caller's variables. Changing a parameter declared `mut` (§6.2) changes the proc's copy.
+- A proc changes its caller's variable only through a parameter declared `mut` (§6.2), and the caller writes `mut` before the argument, `push(mut problems, "x")` (§3.7). A parameter that is not `mut` holds a copy; to change it, copy it into a local, `mut t := tries`, and change that.
 - A name is immutable unless it is declared `mut`, and `mut` covers the whole value: through a `mut` name its fields and items change too, at any depth (§4.3).
 - A collection changes only through the `mut` name that holds it: `m["k"] = v`, `xs[0] = v`, `xs += [ item ]`, `delete_key(m, "k")` (§4.4). A collection a call returns is a copy that no name holds, so it cannot be changed in place.
 - A constant never changes; copy it into a local to change the copy.
@@ -1572,12 +1582,16 @@ first_check :: proc(checks: list[str]) -> str {
 ```text
 call = postfix '(' [ args ] ')'
 args = arg { ',' arg } [ ',' ]
-arg  = [ identifier '=' ] ( expr | type )
+arg  = [ identifier '=' ] [ 'mut' ] ( expr | type )
 ```
 
 - Procs, values of a proc type, agents, sessions, the prelude's functions, the std packages' functions and plugins' actions are callable. An agent or a session is called with its prompt, `critic(prompt)` (§7.3).
 - Arguments bind positionally, in order. A parameter declared with `~` is named-only, and a call passes it as `name=value`, without the `~`: `sh("make", timeout=5m)`. The `~` is the signature's; the `=` already says the argument is named. A named argument follows every positional one.
 - **No short form.** A local passed to the parameter of its own name is written whole, `timeout=timeout`, and `afkd fmt` keeps it so.
+- **A `mut` argument.** A parameter declared `mut` is the caller's variable (§6.2), so the call writes `mut` before its argument: `push(mut problems, "x")`, or after a name, `xs=mut problems`. The argument is a name declared `mut`, or a field or an item reached through one, `mut card.labels` or `mut runs[i]`: the places an assignment may change (§4.4). The call resolves the place once, passes a copy of its value in as the parameter, and when the proc returns writes the parameter's final value back to the place, so the caller sees the change at once (§2.12). A proc that fails writes nothing back, and the failure ends the run (§4.13). A `mut` parameter is positional, so `xs=mut problems` binds as any positional parameter passed by name does, and reports it.
+- **Its type.** The place's declared type is exactly the parameter's type, not any type that fits it: a `str` variable is no `str?` one for a callee that may set it to `nil`, and a `str?` variable narrowed to `str` by a check is no `str` one (§2.6). A call that passes a variable `mut` ends every narrowing of it, as an assignment does.
+- **Once.** One call passes a variable `mut` once. Two places where one holds the other, `mut a` with `mut a.items`, are an error, and so are two items of one list, `mut xs[0]` with `mut xs[1]`, since an index is not known until the call runs. Two fields, `mut p.first` with `mut p.last`, and two variables are apart. In a `parallel` branch (§4.11) a `mut` argument that names a local declared outside the branch is an error, as assigning it is.
+- **Only procs.** A proc and a value of a proc type take `mut` arguments, an `fn.partial` one included (§6.6). The prelude's and the std packages' functions, plugins' actions and agents have no `mut` parameter, so `mut` before one of their arguments is an error, and a piped value is never `mut`: `xs |> push("x")` is `push(xs, "x")`, which fails for a `mut` parameter.
 - **A type argument.** One call takes a type, in brackets before its arguments, as an agent's reply type is written (§7.4): `json.decode[T](text)`, whose `T` is written as §2.1 writes a type, `Row`, `list[Row]`, `map[str, int]`, `list[Row?]` or `shared.Repo` (§14.10). A type is not a value, so no call takes one among its arguments: tokens there that read as a type and not as an expression, such as `list[Row?]` and `Row?`, are `a type is not a value`. Inside `json.decode`'s brackets every word is read as a parameter's type is, whatever local, parameter, constant or proc of that name is in scope, so `json.decode[list[str]](raw)` decodes a `list[str]` beside a local named `list`, and `json.decode[n](text)` is `unknown type "n"`. `afkd fmt` prints the brackets as the type they hold.
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as the proc it holds is, `step(dir)` or `c.run(dir)`: its positional arguments in order, its `~` ones by name, and a parameter its type marks `= _` left out at will, the proc filling it with its own default when the call runs (§2.7). A positional parameter's name is the type's own, `t` in `proc(c: str, t: int = _)`, and a call that fails through a value fails with a direct call's message, the callee named as written.
@@ -1602,14 +1616,22 @@ split :: proc(line: str) -> (str, str) {
   return line, "日本 ✓"
 }
 
+push :: proc(mut xs: list[str], x: str) {
+  xs += [ x ]
+}
+
 nightly :: proc() {
   if !retry("cargo test --workspace", 5, pause=1m) {
     fail("the tests never passed")
   }
   head, _ := split("release notes — リリース")
   _ = exec([ "git", "tag", "--annotate", "nightly", "--message", head ], timeout=1m)
+  mut problems := [ "日本" ]
+  push(mut problems, head)
 }
 ```
+
+After `push(mut problems, head)`, `problems` holds two items.
 
 **Errors**
 
@@ -1618,6 +1640,12 @@ nightly :: proc() {
 - `<name> is passed twice`, with a note at the first. Hint: `remove one of them`.
 - `a named argument takes no ~`, for `~timeout=5m`, `~pause`, `~cfg.pause` or `~pick()`. Hint: `write timeout=5m`, `write pause=pause`, `write pause=cfg.pause`, or `write name=pick()`.
 - `<name> is positional`, for a positional parameter passed by name, `cmd="cargo test"`. Hint: `pass it in its place`.
+- `<name> of <callee> is mut, so the call changes it`, at an argument written without `mut` for a `mut` parameter. Hint: the call written with it, `write push(mut problems, …)`: the callee, `…, ` for the arguments before it and `, …` for those after.
+- `<name> of <callee> is not mut`, at the `mut` before an argument whose parameter is not `mut`, and before any argument of a prelude or std function, a plugin action or an agent. Hint: `drop the mut`.
+- `` `<argument>` is not mut ``, for an argument written `mut` that is no name declared `mut`, nor a field or item of one: a loop variable, a constant, a call or a literal, as in `` `len(xs)` is not mut ``. Hint: `copy it into a local with mut copy := <argument>, and pass that`. A local, a parameter or an arm's name that is not declared `mut` gets the error and the hint of §4.4.
+- `mut <name> of <callee> is a <type>, and <argument> is a <type>`, for a place whose declared type is not the parameter's. Hint: `a mut argument has its parameter's type: pass a <type> variable`.
+- `<name> is passed mut twice`, at the second of two places of one call where one holds the other, with a note at the first. Hint: `pass it once`.
+- `` `mut` passes a variable only to a mut parameter ``, for a `mut` before an argument of a call that has no parameter to take it. Hint: `drop the mut`.
 - `<name> is named-only`, for a positional argument past the positional parameters, naming the first `~` parameter that takes its type, or for a `.member` the first whose enum has it. Hint: `pass it by name: timeout=5m`.
 - `a positional argument cannot follow a named one`. Hint: `pass positional arguments first`.
 - `<callee> takes 1 positional argument`, for one past them that no `~` parameter takes, or past a callee's with none. Hint: `its named-only parameters are via and retries, and none takes a bool`, `its named-only parameter is at, which does not take a str`, or `remove the extra argument`.
@@ -1787,7 +1815,7 @@ place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 
 - `name = value` assigns an existing local or parameter declared `mut` (§4.3, §6.2). The value has the place's type.
 - `m["k"] = v`, `m[key] = v`, `xs[i] = v` and `s.field = v` assign into a `mut` local's or parameter's collection or struct (§2.12).
-- Every change needs the `mut` of the name it is rooted at: `=`, `+=`, `-=`, a destructuring `=`, a field or item target at any depth, and `delete_key(m, k)`.
+- Every change needs the `mut` of the name it is rooted at: `=`, `+=`, `-=`, a destructuring `=`, a field or item target at any depth, `delete_key(m, k)`, and a place a call passes with `mut` (§3.7), `push(mut card.labels, "x")`.
 - `+=` and `-=` work on `int`, `float` and `duration`. `+=` also appends a list to a list, `xs += [ item ]`, and a string to a string, `label += " ✓"`.
 - `m[k] += v` fails the run when `m` has no key `k`: write `m[k] = (m[k] ?? 0) + v`. A list index past the end fails the run too.
 - `x = nil` empties a `T?`, and ends any narrowing of `x` (§2.6).
@@ -1819,7 +1847,7 @@ $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
 **Errors**
 
 - `"<name>" is not declared`. Hint: ``declare it with `:=`: write `label := "日本"` ``, the statement written as a declaration.
-- `` `<name>` is not mut ``, for a change to a local, a parameter or a name a `match` arm binds that is not declared `mut`, at the target. Hint: `declare it mut <name> := …` for a local; for a parameter, the parameter as written with `mut` in front, as in `declare it mut tries: int`; and `write mut before it where the arm binds it: mut <name>` for an arm's name. A change in code written as a slot without its `proc` and parentheses reports none, since that is reported as the mistake it is.
+- `` `<name>` is not mut ``, for a change to a local, a parameter or a name a `match` arm binds that is not declared `mut`, at the target, and for a `mut` argument (§3.7) rooted at one. Hint: `declare it mut <name> := …` for a local; for a parameter, `copy it into a local with mut copy := <name>, and change that`, or for a `mut` argument the parameter as written with `mut` in front, as in `declare it mut tries: int`, since passing it on changes the caller's variable; and `write mut before it where the arm binds it: mut <name>` for an arm's name. A change in code written as a slot without its `proc` and parentheses reports none, since that is reported as the mistake it is.
 - `cannot assign to constant "<name>"`. Hint: `constants are immutable; copy it into a local with mut copy := <name>, and change that`.
 - `cannot assign to agent "builder"`, and the same for any definition. Hint: `definitions are fixed at load`.
 - `cannot assign to loop variable "<name>"`. Hint: `copy it into a local with mut copy := <name>, and change that`.
@@ -2162,7 +2190,7 @@ parallel_stmt = 'parallel' [ '(' 'max' '=' expr ')' ] ( block | for_stmt )
 - `parallel(max=N)` runs at most `N` branches at once, `N >= 1`, starting them in written or iteration order. Without `max`, every branch starts at once.
 - The statement ends when every branch has. A branch fails only when something in it faults (§4.13): a `$` line, a `fail(…)`, a failed proc or a run-time fault. A call whose failed value it drops does not fail it.
 - The first branch to fail cancels the rest, and the statement fails, which fails the run. Running commands get SIGTERM, then SIGKILL after 10 seconds, and agents are stopped.
-- A branch reads the outer locals as they were when it started. It never assigns one; a local it declares with `:=` is its own.
+- A branch reads the outer locals as they were when it started. It never assigns one, nor passes one `mut` to a call (§3.7); a local it declares with `:=` is its own.
 - `return`, `break` and `continue` never leave a branch.
 - `parallel` is a statement only, and gives no value.
 
@@ -2188,7 +2216,7 @@ parallel(max=2) for site in sites {
 
 - `` `parallel` takes only `max=N` ``. Hint: ``` `parallel(max=2) { ... }` runs at most two branches at once ```.
 - `max must be at least 1, not 0`. Hint: `give max 1 or more, or drop it to start every branch at once`. A `max` known only at run time fails the run with the same message, before any branch starts.
-- `a parallel branch cannot assign <name>, declared outside it`, with a note at the declaration. Hint: `declare a local in the branch with :=, or assign after the parallel`.
+- `a parallel branch cannot assign <name>, declared outside it`, with a note at the declaration, also for a `mut` argument that names the outer local. Hint: `declare a local in the branch with :=, or assign after the parallel`.
 - `return cannot leave a parallel branch`, `break cannot leave a parallel branch` and `continue cannot leave a parallel branch` (§4.7, §4.8).
 
 ### 4.12 `with`
@@ -2929,7 +2957,8 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 ```text
 proc_decl = identifier '::' 'proc' '(' [ params ] ')' [ '->' returns ] block
 params    = param { ',' param } [ ',' ]
-param     = [ '~' ] identifier ( ':' type [ '=' expr ] | ':=' expr )
+param     = 'mut' identifier ':' type
+          | [ '~' ] identifier ( ':' type [ '=' expr ] | ':=' expr )
 returns   = '!' | type | '(' type { ',' type } ')'
 ```
 
@@ -3003,7 +3032,8 @@ die :: proc(msg: str) -> ! {
 - **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
 - **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
-- **Locals.** A parameter is a local of the proc's body, and immutable unless it is declared `mut`: `mut tries: int` and `mut ~pause := 5s` let the proc assign it, and only its own copy changes (§2.12). `mut` stands first, before the `~`. A slot's parameter takes it before its name, `proc(mut run, card)`.
+- **Locals.** A parameter is a local of the proc's body, and holds a copy of its argument. It is immutable unless it is declared `mut`, which makes it the caller's variable, as the next item says. A proc changes a copy of what it is given in a local of its own, `mut t := tries`, and changes that.
+- **`mut` parameters.** `mut xs: list[str]` is the variable its caller passes with `mut`, `push(mut problems, "x")` (§3.7): an assignment to it, or to one of its fields or items at any depth, is made to that variable, and the caller sees it once the call returns (§2.12). It is positional and has no default, so `mut` stands first and takes no `~`: `mut ~xs: list[str]` and `mut xs: list[str] = [ ]` are errors. The proc's type marks it (§2.7), `fn.partial` cannot set it (§6.6), and neither a slot's parameter (§10.3), a tool's proc (§7.6) nor a script's `main` (§18.2) has one. A `mut` parameter that nothing changes is the `unused-mut` warning (§16.4), though passing it on with `mut` is a change.
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
 - **`afkd fmt`** writes `name := default` where the default's own type is exactly the parameter's, and keeps `name: T = default` where the type says more than the value.
 
@@ -3054,7 +3084,9 @@ nightly :: proc() {
 - `near() cannot run at load: a proc called at load is a top-level one, and near is local`, at the call, for a default that calls a local proc, directly or inside another call. Hint: `move near to the top level of the file`.
 - `expected float, found int`, for `ratio: float = 1`, with a note at the parameter. Hint: `write 1.0`.
 - `parameter "<name>" is declared twice`, with a note at the first. Hint: `rename one`.
-- `` `<name>` is not mut ``, for a change to a parameter not declared `mut` (§4.4). Hint: the parameter as written with `mut` in front, as in `declare it mut tries: int`.
+- `` `<name>` is not mut ``, for a change to a parameter not declared `mut` (§4.4). Hint: `copy it into a local with mut copy := tries, and change that`. For a parameter passed on with `mut`, the parameter as written with `mut` in front, as in `declare it mut tries: int`.
+- `a mut parameter is positional`, for `mut ~xs: list[str]`. Hint: `drop the ~`.
+- `a mut parameter takes no default`, for `mut xs: list[str] = [ ]` and `mut xs := [ ]`. Hint: `drop the default: mut xs: list[str]`, and for the second `write its type in place of the default: mut xs: T`.
 - `parameter "<name>" is not lower_snake` (§1.5), and `"<word>" is a reserved word and cannot be a name` (§1.6).
 - The errors of passing arguments are §3.7's.
 
@@ -3304,6 +3336,7 @@ publish :: proc(dir: str) {
 - **Each parameter by name.** Every other argument sets one of `p`'s parameters, positional or named-only, by name, to a value of its type: `text="hi"`, or `card=card` for the `card` in scope (§3.7). Each is set once, in any order.
 - **The rest is the value's type.** The value is a `proc(…)` of the parameters left unset, in order, each as `p`'s type writes it, and of `p`'s return types: `fn.partial(notify, text="hi")` is a `proc(~via: str, ~loud: bool = _) -> str`. A default counts, as it does for `p` itself (§6.4), and `fn.partial(p)`, which sets nothing, is `p`'s value.
 - **Copies, not variables.** The values are evaluated when `fn.partial` runs, left to right, and copied (§2.12): a later assignment to `card` does not reach `f`. A bound proc carries the values bound and nothing else, so a proc value is still no closure (§6.4).
+- **A `mut` parameter stays unset.** `fn.partial` cannot set a `mut` parameter (§6.2), which is the caller's variable and no value to bind. The value keeps it, marked in its type (§2.7), and a call through the value passes a variable with `mut` (§3.7): with `push_tagged :: proc(mut xs: list[str], tag: str, x: str)`, `fn.partial(push_tagged, tag="🦀")` is a `proc(mut xs: list[str], x: str)`.
 - **Wherever a proc value goes.** An argument, a return value, a local, a list or map item, a struct field. An `fn.partial` whose values are all known at load is known at load itself, so a constant or a parameter's default may hold one: `PAGER :: fn.partial(notify, via="pager", loud=true)`.
 - **Calls through it.** A call runs `p` with the values bound and the call's arguments, bound as for any proc value (§6.4), in the caller's context, and its node is named after `p` (§6.5). `fn.partial(p, …)` uses `p` as a value of the type it gives, so in the call graph a call through a value of that type reaches `p` (§6.3).
 
@@ -3328,15 +3361,27 @@ announce :: proc(say: proc(text: str) -> str, text: str) {
   $ echo #{say(text)}
 }
 
-claimed :: proc(mut card: Card) {
-  f := fn.partial(comment, card=card)
-  card = Card{ id: "other", title: "日本 ✓" }
+claimed :: proc(card: Card) {
+  mut current := card
+  f := fn.partial(comment, card=current)
+  current = Card{ id: "other", title: "日本 ✓" }
   announce(f, "claimed")
   announce(PAGER, "up — 起動")
 }
+
+push_tagged :: proc(mut xs: list[str], tag: str, x: str) {
+  xs += [ "#{tag} #{x}" ]
+}
+
+tagged :: proc() -> int {
+  mut names: list[str] = [ ]
+  g := fn.partial(push_tagged, tag="🦀")
+  g(mut names, "日本")
+  len(names)
+}
 ```
 
-`announce(f, "claimed")` prints the `id` of the card `claimed` was passed: the assignment after the `fn.partial` does not reach `f`.
+`announce(f, "claimed")` prints the `id` of the card `claimed` was passed: the assignment after the `fn.partial` does not reach `f`. `tagged()` gives 1: the call through `g` passes `names` with `mut`.
 
 **Errors**
 
@@ -3344,6 +3389,8 @@ claimed :: proc(mut card: Card) {
 - `missing argument p of fn.partial`, for `fn.partial()`, with the same hint; and `p is positional`, for `fn.partial(p=comment)`. Hint: `pass it in its place`.
 - `comment has no parameter "crad"`. Hint: `did you mean "card"?`, else `its parameters are card and text`.
 - `fn.partial sets card twice`, with a note at the first. Hint: `drop one of them`.
+- `fn.partial cannot set mut xs`, for `fn.partial(push, xs=names)`. Hint: `a mut parameter is the caller's variable: pass it mut where the value is called`.
+- `` `mut` passes a variable only to a mut parameter ``, for a `mut` before an argument of `fn.partial` (§3.7). Hint: `drop the mut`.
 - `fn.partial sets each parameter by name`, for `fn.partial(comment, card)`. Hint: `write card=card`, the parameter in the argument's place, or `write card="c-1"`; past the last positional parameter, `its parameters are card and text`.
 - `a named argument takes no ~`, for `fn.partial(comment, ~card=c)` (§3.7).
 - `expected str, found int`, for `fn.partial(comment, text=5)`, with the note `parameter text of comment is declared here`.
@@ -3874,6 +3921,7 @@ fix_ci :: service(manual) {
 - **Its input** is a JSON object of the proc's parameters, in order, but those an `fn.partial` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its `@param` text, joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
 - **Its result** is the proc's value, written as `json.encode` writes it (§14.10). A proc that returns nothing answers with nothing.
 - **A tool is described.** A proc in `tools` has a description, an `@param` for each parameter the agent sets and an `@return` when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. A proc that returns several values has no JSON form. A parameter an `fn.partial` sets needs neither an `@param` nor a JSON form, so `fn.partial(comment, card=card)` hands the agent a tool of `text` alone, whatever type `card` has.
+- **No `mut` parameter.** The agent calls a tool with values it picks and holds no variable of its own for the tool to change, so a proc with a `mut` parameter (§6.2) is no tool: `a tool's proc takes no mut parameter, and push has xs`. Hint: `drop the mut, and return what the proc changes`. A local that a call passes `mut` (§3.7) is assigned again, so a name that holds a proc is followed no further and its proc is found as the run goes.
 - **Naming a proc there is no call.** The agent decides whether to call it, so naming it in `tools` is neither a call of the proc nor a use of it as a value in the call graph (§6.3). A tool may make an agent with itself among its tools, and a tool's call counts toward §6.3's depth limit on from the calls open where the agent was called.
 - **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6), a list given as a value among them, `tools KIT`, once every proc is built. A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. An `fn.partial` a name holds bound its values when its constant or local was set, so they are the values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
 - **What the load checks.** Each item of a list written in place whose proc the load knows gets every check below, and a list written in place keeps each of them, so nothing checked now is checked later. Any other item of a proc type, and every list given as a value, is checked by its type alone: a list of procs whose parameters and returns are JSON data. Which proc it holds, and whether it is a tool, is found as the run goes.
@@ -3961,7 +4009,7 @@ fix :: service(manual) {
 
 At run time:
 
-- **A proc that is no tool fails the call.** A proc the load did not look into is looked up as the call is made, by the proc value and the parameters it has bound, and one that falls short fails the call with the words the load has for it: `tool undescribed has no /// description`, `a tool's proc takes no type parameters, and id has T`, `tools takes procs, and int.to_str is a std function`, `tools takes procs by name, and fn.compose(title, size) is a proc(x: int) -> int value`, or `tools holds two tools named scale`. A declared agent's list that falls short is a load error with the same words.
+- **A proc that is no tool fails the call.** A proc the load did not look into is looked up as the call is made, by the proc value and the parameters it has bound, and one that falls short fails the call with the words the load has for it: `tool undescribed has no /// description`, `a tool's proc takes no type parameters, and id has T`, `a tool's proc takes no mut parameter, and push has xs`, `tools takes procs, and int.to_str is a std function`, `tools takes procs by name, and fn.compose(title, size) is a proc(x: int) -> int value`, or `tools holds two tools named scale`. A declared agent's list that falls short is a load error with the same words.
 - **The process that runs the agent serves its tools.** The daemon serves a service's, and a script run with `afkd FILE` serves its own, with no daemon. Each call to an agent with tools opens a tool server of its own, which lives as long as the call, so two scripts, two services or two agents running at once never reach each other's procs. The agent's CLI reaches it as an MCP server named `afkd`, through `afkd tool-proxy` (see [the CLI](../cli.md)), so `run_check` is `mcp__afkd__run_check` to the agent.
 - **It reaches the agent in its sandbox.** The server is a socket in a private directory, not a port, and a confined agent is given that directory and the afkd binary, so an agent in a `network []` sandbox (§8) still calls its tools.
 - **Without a prompt.** The agent may call every tool without asking, whatever its `allow` and `permission_mode` say. `deny` still wins, in every mode (§7.2).
@@ -4394,7 +4442,8 @@ The rules:
 
 - **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
 - **Every parameter, its type left to the kind.** A slot names every parameter its kind passes, in the kind's order. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A parameter's type may be left out, and is then the one the kind passes there: `on_run proc(run, changes)` is checked exactly as `run: afkd.Run, changes: list[str]` written out would be, and its body gets the same errors. A type that is written must be the kind's, and a head may mix the two. A missing or extra parameter, or a written type other than the kind's, is an error whose hint writes the head, each parameter's name without its type. Only a slot written in place takes its types from its place: a declared proc writes every parameter's type (§6.2).
-- **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's sandbox, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code.
+- **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's sandbox, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code, and neither is a proc with a `mut` parameter, which the type marks (§2.7).
+- **No `mut` parameter.** The daemon passes a slot copies, and no caller holds a variable for the slot to change, so a slot's parameter takes no `mut`, written in place or in a schema's slot type (§5.4). To change what it is passed, copy it into a local, `mut copy := card`, and change that.
 - **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. `run.machine` is the machine's name in the organization it joined on app.afkd.sh, or its hostname while it has joined none. `run.service` is the service as `afkd trace` takes it before the slash, its run directory's segment: `lunchbox.develop.1` for a copy, `develop/builder.0` in a joined configuration. `run.instance` is the copy's string, a `str`, as `$AFKD_INSTANCE` holds it: the copy's string under `each(LIST)`, its index under `n(N)`, and `"0"` for a service that is not copied. So `afkd trace <service>/<id>`, written from the two, finds the run. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
 - **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes an `afkd.Run` from them, or naming one as their code, is an error.
 - **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every sandbox binds that directory (§8.1).
@@ -4456,6 +4505,8 @@ daemon.afk:7:29: error: parameter "changes" of on_run is list[str] under service
 - `proc "<name>" takes an afkd.Run, and on_start has no run`, for a proc called or named in `on_start`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (reference §10.3)`. Hint: `call it from a run slot, such as on_run`.
 - `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run`.
 - `a slot returns no value` (§4.8).
+- `a slot's parameter takes no mut`, for `on_run proc(mut run, card)` or a schema's `pick: proc(mut xs: list[str])`. The `mut` is read past. Hint: `copy it into a local with mut copy := run, and change that`, and in a slot type `drop the mut: a slot is passed copies`.
+- `` `<name>` is not mut ``, for a change to a slot's parameter. Hint: `copy it into a local with mut copy := <name>, and change that`, and for a `mut` argument, `pass that`.
 - `unknown setting "on_tick" for service(interval)`, for a slot the kind does not have (§10.1).
 
 ### 10.4 Lifecycle
@@ -7771,7 +7822,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - `main` takes no run. The run's scratch directory is `$AFKD_SCRATCH_DIR` in every command and agent (§18.3).
 - `args` holds every word after the file's path on the command line, verbatim: flags, `-v` among them, `@` words and empty words included. Only `-v` and `--log-format` may come before the path (§18.3).
 - A script whose `main` takes nothing refuses words after its path, so a mistyped call is not silently ignored. It exits 1 before its first statement with `afkd: <file> takes no arguments, given <n>`.
-- `main` returns nothing. Its parameter takes no default and no `~`.
+- `main` returns nothing. Its parameter takes no default, no `~` and no `mut`: nothing calls `main` with a variable for it to change, and a script changes a copy of `args` in a local, `mut words := args`.
 
 ### 18.3 The run
 

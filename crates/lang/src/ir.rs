@@ -363,6 +363,9 @@ impl Code {
 pub struct Param {
     /// Its name.
     pub name: String,
+    /// Written with `mut`: it is the caller's variable, and the proc's changes to it are
+    /// written back to that variable when the proc returns.
+    pub mutable: bool,
     /// Written with `~`, so it binds by name only.
     pub named_only: bool,
     /// Its default, a value known at load.
@@ -970,6 +973,9 @@ impl ShellLine {
 pub struct Arg {
     /// The name of a named argument.
     pub name: Option<String>,
+    /// Written with `mut`: the value is a place, which the callee's `mut` parameter is
+    /// for the call, and is set from it when the call returns.
+    pub mutable: bool,
     /// The value.
     pub value: Expr,
 }

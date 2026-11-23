@@ -327,10 +327,31 @@ impl Fault {
     }
 }
 
+/// The place a call's `mut` argument passes (§6.6): the caller's local and the path of fields
+/// and items from it, resolved once, at the call.
+type MutPlace = (String, Vec<PathStep>);
+
+/// What a returned call sets its `mut` arguments to: each one's place, and the final value
+/// of the parameter it was passed to.
+type Changed = Vec<(String, Vec<PathStep>, Val)>;
+
+/// Sets each place of `changed`, in `frame`, the caller's, to its value: the copy-out of a
+/// call that returned (§6.6).
+fn write_back(frame: &mut Frame, changed: Changed) -> Result<(), Fault> {
+    for (root, path, value) in changed {
+        frame.assign(&root, &path, AssignOp::Set, value)?;
+    }
+    Ok(())
+}
+
 /// The arguments of a proc call, evaluated.
 struct ProcCall {
     /// The positional ones, in order.
     positional: Vec<Val>,
+    /// The place each positional one was read from when its argument is written with `mut`,
+    /// which the callee's final value of its `mut` parameter is written back to; `None` for
+    /// any other. As long as `positional`.
+    places: Vec<Option<MutPlace>>,
     /// The named ones, by name.
     named: BTreeMap<String, Val>,
     /// The call's arguments as written, in written order: what its node is labelled with.
@@ -339,7 +360,8 @@ struct ProcCall {
 
 impl ProcCall {
     /// A call no source line wrote, a proc a `fn` function or an agent's tool runs, its
-    /// arguments written positional first, then the named ones by name.
+    /// arguments written positional first, then the named ones by name. It passes no place,
+    /// as no proc a value of a proc type holds there takes a `mut` parameter.
     fn made(positional: Vec<Val>, named: BTreeMap<String, Val>, mask: &Mask) -> Self {
         let written = positional
             .iter()
@@ -352,6 +374,7 @@ impl ProcCall {
             .collect::<Vec<_>>()
             .join(", ");
         Self {
+            places: vec![None; positional.len()],
             positional,
             named,
             written,
@@ -924,12 +947,15 @@ impl Evaluator<'_, '_> {
             return self.std(frame, Some(ns), name, args, ctx);
         }
         let call = self.call_args(frame, args, ctx)?;
-        self.call_proc_with(frame, identity, BTreeMap::new(), call, ctx)
+        let (value, changed) = self.run_proc(frame, identity, BTreeMap::new(), call, ctx)?;
+        write_back(frame, changed)?;
+        Ok(value)
     }
 
     /// A call's arguments, evaluated left to right in `frame`: the positional ones in
     /// order, and the named ones by name, with the arguments as written ([`written_arg`]),
-    /// in the order the call writes them.
+    /// in the order the call writes them. An argument written with `mut` is resolved to
+    /// its place once, here, and its value read from it (§6.6).
     fn call_args(
         &self,
         frame: &mut Frame,
@@ -937,20 +963,28 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<ProcCall, Fault> {
         let mut positional = Vec::new();
+        let mut places = Vec::new();
         let mut named = BTreeMap::new();
         let mut written = Vec::with_capacity(args.len());
         for arg in args {
-            let value = self.eval(frame, &arg.value, ctx)?;
+            let (value, place) = if arg.mutable {
+                let (root, path) = self.target(frame, &arg.value, ctx)?;
+                let value = frame.read(root, &path)?;
+                (value, Some((root.to_owned(), path)))
+            } else {
+                (self.eval(frame, &arg.value, ctx)?, None)
+            };
             written.push(written_arg(arg, &value, ctx));
-            match &arg.name {
-                Some(name) => {
-                    named.insert(name.clone(), value);
-                }
-                None => positional.push(value),
+            if let Some(name) = &arg.name {
+                named.insert(name.clone(), value);
+            } else {
+                positional.push(value);
+                places.push(place);
             }
         }
         Ok(ProcCall {
             positional,
+            places,
             named,
             written: written.join(", "),
         })
@@ -959,17 +993,35 @@ impl Evaluator<'_, '_> {
     /// A call of proc `identity`, as [`call_proc`](Self::call_proc) makes it, with its
     /// arguments evaluated: each parameter takes its value from `bound`, what `fn.partial`
     /// set (§8.6), else a named-only one from `named`, else the next of `positional` or the
-    /// one `named` gives it, else its default.
+    /// one `named` gives it, else its default. A proc a value of a proc type holds where no
+    /// call passes a place has no `mut` parameter, so nothing is left to write back.
     fn call_proc_with(
+        &self,
+        frame: &Frame,
+        identity: &str,
+        bound: BTreeMap<String, Val>,
+        call: ProcCall,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        self.run_proc(frame, identity, bound, call, ctx)
+            .map(|(value, _)| value)
+    }
+
+    /// [`call_proc_with`](Self::call_proc_with), also giving what the call's `mut`
+    /// arguments are to be set to: for each, the place it was read from and the final value
+    /// of the parameter it was passed to, in the callee's frame (§6.6). Nothing is given for
+    /// a call that faults.
+    fn run_proc(
         &self,
         frame: &Frame,
         identity: &str,
         mut bound: BTreeMap<String, Val>,
         call: ProcCall,
         ctx: &RunContext,
-    ) -> Result<Val, Fault> {
+    ) -> Result<(Val, Changed), Fault> {
         let ProcCall {
             positional,
+            places,
             mut named,
             written,
         } = call;
@@ -987,15 +1039,25 @@ impl Evaluator<'_, '_> {
             .find(|workflow| workflow.name == declared)
             .map(|workflow| &workflow.code)
             .ok_or_else(|| frame.fault(format!("unknown proc {identity}")))?;
-        let mut positional = positional.into_iter();
+        let mut positional = positional.into_iter().zip(places);
         let mut callee = Frame::new(code.file.clone(), code.line);
+        // Each `mut` parameter whose argument passed a place, with that place.
+        let mut passed_by_place: Vec<(&str, MutPlace)> = Vec::new();
         for param in &code.params {
             let passed = if let Some(value) = bound.remove(&param.name) {
                 Some(value)
             } else if param.named_only {
                 named.remove(&param.name)
             } else {
-                positional.next().or_else(|| named.remove(&param.name))
+                match positional.next() {
+                    Some((value, place)) => {
+                        if let (true, Some(place)) = (param.mutable, place) {
+                            passed_by_place.push((&param.name, place));
+                        }
+                        Some(value)
+                    }
+                    None => named.remove(&param.name),
+                }
             };
             let value = match (passed, &param.default) {
                 (Some(value), _) => value,
@@ -1026,10 +1088,17 @@ impl Evaluator<'_, '_> {
         };
         ctx.trace
             .closed(id, status, millis(elapsed), None, None, None, None);
-        Ok(match ended? {
+        let value = match ended? {
             Ctl::Return(Some(value)) => value,
             Ctl::Return(None) | Ctl::Next | Ctl::Break | Ctl::Continue => Val::Unit,
-        })
+        };
+        let changed = passed_by_place
+            .into_iter()
+            .filter_map(|(name, (root, path))| {
+                callee.get(name).map(|value| (root, path, value.clone()))
+            })
+            .collect();
+        Ok((value, changed))
     }
 
     /// `fn.partial(p, name=value, …)` (§8.6): proc `p` with each value evaluated now, left
@@ -1061,7 +1130,9 @@ impl Evaluator<'_, '_> {
     ) -> Result<Val, Fault> {
         let call = self.call_args(frame, args, ctx)?;
         let values = bound.values.clone();
-        self.call_proc_with(frame, &bound.proc, values, call, ctx)
+        let (value, changed) = self.run_proc(frame, &bound.proc, values, call, ctx)?;
+        write_back(frame, changed)?;
+        Ok(value)
     }
 
     /// `sh(cmd, ~timeout, ~detached, ~capture, ~cwd, ~env)` (§14.1): a `Cmd` node

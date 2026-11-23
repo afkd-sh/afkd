@@ -1,0 +1,77 @@
+// case: run
+// spec: 2.12, 3.7, 6.2
+// A `mut` parameter is the variable its caller passes with `mut`, not a copy: an assignment
+// to it, or a change to a field or an item of it at any depth, is made to that variable, and
+// the caller sees it once the call returns. The caller passes a name, or a field or an item of
+// one: `mut labels`, `mut card.labels`, `mut cards[1]`. A call through a proc value, an
+// `fn.partial` one too, passes the same way, a proc may pass its `mut` parameter on with
+// `mut`, and an early `return` still gives the change back. A parameter that is not `mut` is
+// a copy.
+import "afkd"; import "svc:manual"
+import "std:fn"
+
+Card :: struct { id: str, labels: list[str] }
+
+push :: proc(mut xs: list[str], x: str) {
+  xs += [ x ]
+}
+
+push_tagged :: proc(mut xs: list[str], tag: str, x: str) {
+  xs += [ "#{tag} #{x}" ]
+}
+
+push_once :: proc(mut xs: list[str], x: str) -> bool {
+  if contains(xs, x) {
+    return false
+  }
+  push(mut xs, x)
+  true
+}
+
+retitle :: proc(mut card: Card, id: str) {
+  card.id = id
+}
+
+count :: proc(mut tally: map[str, int], key: str) {
+  tally[key] = (tally[key] ?? 0) + 1
+}
+
+shrunk :: proc(xs: list[str]) -> int {
+  mut copy := xs
+  copy += [ "gone" ]
+  len(copy)
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    mut labels := [ "a" ]
+    push(mut labels, "日本 ✓")
+    $ echo #{len(labels)} #{labels[1]}
+    again := push_once(mut labels, "a")
+    fresh := push_once(mut labels, "ünï")
+    $ echo #{again} #{fresh} #{len(labels)}
+    f := push
+    f(mut labels, "via a value")
+    g := fn.partial(push_tagged, tag="🦀")
+    g(mut labels, "partial")
+    $ echo #{len(labels)} #{labels[3]} #{labels[4]}
+
+    mut card := Card{ id: "c-1", labels: [ ] }
+    push(mut card.labels, "ünï")
+    retitle(mut card, "c-2")
+    $ echo #{card.id} #{card.labels[0]}
+
+    mut tally := { a: 1 }
+    count(mut tally, "a")
+    count(mut tally, "日本")
+    $ echo #{tally["a"] ?? 0} #{tally["日本"] ?? 0}
+
+    mut cards := [ Card{ id: "x", labels: [ ] }, Card{ id: "y", labels: [ ] } ]
+    retitle(mut cards[1], "y-2")
+    push(mut cards[0].labels, "first")
+    $ echo #{cards[0].id} #{cards[1].id} #{cards[0].labels[0]}
+
+    kept := [ "a", "b" ]
+    $ echo #{shrunk(kept)} #{len(kept)}
+  }
+}

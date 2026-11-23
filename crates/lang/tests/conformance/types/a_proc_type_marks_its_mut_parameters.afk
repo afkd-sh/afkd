@@ -1,0 +1,40 @@
+// case: fail
+// spec: 2.7, 6.6, 7.6, 18.2
+// A proc type writes `mut` on a parameter that is the caller's variable, and a proc fits a proc
+// type only when the two mark the same parameters, either way round. `fn.partial` cannot set
+// a `mut` parameter, since a call through its value passes the variable, a proc with one is
+// no tool for an agent, and a script's `main` takes none.
+import "std:fn"
+import "ai:claude"
+
+/// Adds a name to a list.
+/// @param xs The names.
+/// @param x The name to add.
+push :: proc(mut xs: list[str], x: str) {
+  xs += [ x ]
+}
+
+count :: proc(xs: list[str], x: str) -> int {
+  len(xs) + len(x)
+}
+
+fits :: proc(f: proc(mut xs: list[str], x: str), g: proc(xs: list[str], x: str) -> int) {
+  mut names := [ "日本" ]
+  f(mut names, "✓")
+  _ = g(names, "✓")
+}
+
+passes :: proc() {
+  fits(push, count)
+  fits(count, push) // error: expected proc(mut xs: list[str], x: str), found proc(xs: list[str], x: str) -> int // note: parameter f of fits is declared here (daemon.afk:21) // error: expected proc(xs: list[str], x: str) -> int, found proc(mut xs: list[str], x: str) // note: parameter g of fits is declared here (daemon.afk:21)
+  names := [ "a" ]
+  bound := fn.partial(push, x="b")
+  _ = bound
+  held := fn.partial(push, xs=names) // error: fn.partial cannot set mut xs // hint: a mut parameter is the caller's variable: pass it mut where the value is called
+}
+
+main :: proc(mut args: list[str]) { // error: a script's main takes () or (args: list[str]) // hint: write main :: proc(args: list[str])
+  args += [ "x" ]
+}
+
+helper :: agent(claude) { tools push } // error: a tool's proc takes no mut parameter, and push has xs // hint: drop the mut, and return what the proc changes

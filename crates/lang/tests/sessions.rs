@@ -105,10 +105,12 @@ notes :: proc() -> {name}.Session {{
                 args: vec![
                     Arg {
                         name: None,
+                        mutable: false,
                         value: coder(),
                     },
                     Arg {
                         name: Some("key".into()),
+                        mutable: false,
                         value: Expr::Value(Value::Str("notes — メモ ✓".into())),
                     },
                 ],

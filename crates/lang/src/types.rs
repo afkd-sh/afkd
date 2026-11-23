@@ -169,6 +169,7 @@ impl Type {
                             .ty
                             .as_ref()
                             .map_or(Self::Unknown, |ty| Self::from_ast(ty, named)),
+                        mutable: param.mutable.is_some(),
                         named_only: param.named_only.is_some(),
                         optional: param.default.is_some(),
                     })
@@ -795,13 +796,16 @@ pub struct ProcSig {
     pub rets: Vec<Type>,
 }
 
-/// A parameter of a [`ProcSig`]: `name: T`, `~name: T`, either with `= _`.
+/// A parameter of a [`ProcSig`]: `name: T`, `~name: T`, either with `= _`, or `mut name: T`.
 #[derive(Debug, Clone)]
 pub struct ProcParam {
     /// Its name, as the type writes it or the proc declares it.
     pub name: String,
     /// Its type.
     pub ty: Type,
+    /// Written with `mut`: the caller's variable, passed with `mut`, which is part of the
+    /// type.
+    pub mutable: bool,
     /// Written with `~`: passed only by name, which is part of the type.
     pub named_only: bool,
     /// Written `= _`: a call may leave it out, and the proc a value holds fills it with its
@@ -883,14 +887,15 @@ impl ProcSig {
             pairs.push((param, named(other).find(|p| p.name == param.name)?));
         }
         let covered = named(other).all(|p| named(self).any(|q| q.name == p.name));
-        (covered && pairs.iter().all(|(a, b)| same(&a.ty, &b.ty))).then_some(pairs)
+        let marked = pairs.iter().all(|(a, b)| a.mutable == b.mutable);
+        (covered && marked && pairs.iter().all(|(a, b)| same(&a.ty, &b.ty))).then_some(pairs)
     }
 }
 
 /// Whether `a` and `b` each fit the other: one type, an `Unknown` part, already reported,
 /// matching anything. Walked once, so a type nested many levels deep costs as many steps,
 /// where asking [`Type::fits`] both ways at every level would cost twice as many at each.
-fn same_type(a: &Type, b: &Type) -> bool {
+pub(crate) fn same_type(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Unknown, _) | (_, Type::Unknown) => true,
         (Type::List(a), Type::List(b)) | (Type::Optional(a), Type::Optional(b)) => same_type(a, b),
@@ -937,9 +942,12 @@ impl fmt::Display for ProcSig {
     }
 }
 
-/// `name: T`, `~name: T = _`, as a proc type writes the parameter.
+/// `name: T`, `mut name: T`, `~name: T = _`, as a proc type writes the parameter.
 impl fmt::Display for ProcParam {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.mutable {
+            f.write_str("mut ")?;
+        }
         if self.named_only {
             f.write_str("~")?;
         }
@@ -1430,6 +1438,8 @@ pub(crate) struct SigParam {
     pub(crate) name: String,
     /// What it takes.
     pub(crate) ty: ParamTy,
+    /// Declared with `mut`: the caller's variable, which a call passes with `mut`.
+    pub(crate) mutable: bool,
     /// Declared with `~`: passed only by name.
     pub(crate) named_only: bool,
     /// Whether a call may leave it out.
@@ -1490,6 +1500,7 @@ impl SigParam {
         ProcParam {
             name: self.name.clone(),
             ty: self.ty.ty(),
+            mutable: self.mutable,
             named_only: self.named_only,
             optional: self.presence == Presence::Default,
         }
@@ -2184,8 +2195,17 @@ mod tests {
         ProcParam {
             name: name.to_owned(),
             ty,
+            mutable: false,
             named_only: false,
             optional: false,
+        }
+    }
+
+    /// `mut`: the parameter is the caller's variable.
+    fn mutable(param: ProcParam) -> ProcParam {
+        ProcParam {
+            mutable: true,
+            ..param
         }
     }
 
@@ -2203,6 +2223,23 @@ mod tests {
             named_only: true,
             ..param
         }
+    }
+
+    #[test]
+    fn a_proc_type_marks_its_mut_parameters() {
+        let list_of_str = list(Type::String);
+        let plain = sig(vec![param("xs", list_of_str.clone())], vec![]);
+        let marked = sig(vec![mutable(param("xs", list_of_str))], vec![]);
+        assert!(!marked.fits(&plain) && !plain.fits(&marked));
+        let (Type::Proc(plain_sig), Type::Proc(marked_sig)) = (&plain, &marked) else {
+            panic!("proc types");
+        };
+        assert!(!marked_sig.same(plain_sig) && !plain_sig.same(marked_sig));
+        assert_ne!(plain, marked);
+        assert_eq!(plain.join(&marked), None);
+        assert!(marked.fits(&marked) && marked_sig.same(marked_sig));
+        assert_eq!(marked.to_string(), "proc(mut xs: list[str])");
+        assert_eq!(plain.to_string(), "proc(xs: list[str])");
     }
 
     #[test]
@@ -2565,6 +2602,7 @@ mod tests {
         let param = |name: &str, ty: Type, named_only| ProcParam {
             name: name.into(),
             ty,
+            mutable: false,
             named_only,
             optional: false,
         };
@@ -2622,6 +2660,7 @@ mod tests {
             params: vec![ProcParam {
                 name: "x".to_owned(),
                 ty: Type::Int,
+                mutable: false,
                 named_only: false,
                 optional: false,
             }],
@@ -2724,6 +2763,7 @@ mod tests {
                 params: vec![ProcParam {
                     name: "y".to_owned(),
                     ty: ty.clone(),
+                    mutable: false,
                     named_only: false,
                     optional: false,
                 }],

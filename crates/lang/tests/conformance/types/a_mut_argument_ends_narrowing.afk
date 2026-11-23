@@ -1,0 +1,45 @@
+// case: fail
+// spec: 2.6, 3.7
+// A call that passes a variable `mut` may change it, as an assignment does, so it ends every
+// narrowing of the variable from there on: a `str?` that a check narrowed to `str`, in a loop
+// the whole loop, and the `error` of an outcome that a check narrowed. `n += 1` keeps one, as
+// it does without a call.
+import "afkd"
+Box :: struct { label: str }
+
+clear :: proc(mut s: str?) {
+  s = nil
+}
+
+reset :: proc(mut n: int?) {
+  n = nil
+}
+
+refresh :: proc(mut outcome: afkd.Outcome) {
+  outcome = outcome
+}
+
+again :: proc(mut x: str?, mut n: int?, mut outcome: afkd.Outcome) {
+  if x != nil {
+    $ echo #{x}
+    clear(mut x)
+    // error-next: cannot interpolate a str? // hint: x may be nil: #{x ?? "…"}, or check it first: if x != nil { … }
+    $ echo #{x}
+  }
+  if n == nil {
+    return
+  }
+  n += 1
+  $ echo #{n}
+  for i in 0..<3 {
+    // error-next: cannot interpolate an int? // hint: n may be nil: #{n ?? "…"}, or check it first: if n != nil { … }
+    $ echo #{n}
+    reset(mut n)
+  }
+  if outcome.error != nil {
+    $ echo #{outcome.error.message}
+    refresh(mut outcome)
+    // error-next: cannot read .message of an afkd.Error?, which may be nil
+    $ echo #{outcome.error.message}
+  }
+}

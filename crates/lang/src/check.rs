@@ -51,9 +51,9 @@ use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::tool::{ProcTool, TOOLS};
 use crate::types::{
-    agent_field, agent_fields, article, builtin_field, failure_field, kind_text, show_types,
-    type_vars, with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence,
-    ProcParam, ProcSig, SigParam, Signature, Type, AGENT_TYPES, INTERPOLATES_HINT,
+    agent_field, agent_fields, article, builtin_field, failure_field, kind_text, same_type,
+    show_types, type_vars, with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy,
+    Presence, ProcParam, ProcSig, SigParam, Signature, Type, AGENT_TYPES, INTERPOLATES_HINT,
 };
 
 use generic::{type_param_hint, Reading};
@@ -217,6 +217,7 @@ fn script_main_fault(sig: &Signature) -> Option<MainFault> {
     let takes_args = |param: &SigParam| {
         matches!(&param.ty, ParamTy::Is(ty) if *ty == args || *ty == Type::Unknown)
             && !param.named_only
+            && !param.mutable
             && param.presence == Presence::Required
     };
     let fits = sig.rets.is_empty()
@@ -2341,6 +2342,7 @@ impl<'a> Checker<'a> {
             params.push(ProcParam {
                 name: name.name.clone(),
                 ty,
+                mutable: param.mutable.is_some(),
                 named_only: param.named_only.is_some(),
                 optional: false,
             });
@@ -2465,6 +2467,7 @@ impl<'a> Checker<'a> {
                 SigParam {
                     name: param.name.name.clone(),
                     ty: ParamTy::Is(ty),
+                    mutable: param.mutable.is_some(),
                     named_only: param.named_only.is_some(),
                     presence: if param.default.is_some() {
                         Presence::Default
@@ -2934,6 +2937,7 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .map_or(Type::Unknown, |ty| self.written_type(file, ty)),
                 ),
+                mutable: false,
                 named_only: false,
                 presence: Presence::Required,
                 at: Some((file, param.name.span)),
@@ -6567,6 +6571,7 @@ impl<'a> Checker<'a> {
             _ => (callee, None),
         };
         if let Some(built) = self.member_callee(sc, callee) {
+            self.stray_muts(sc, args);
             return vec![self.member_build(sc, expr, callee, built, args, None)];
         }
         match sc.site {
@@ -6598,9 +6603,11 @@ impl<'a> Checker<'a> {
             return vec![self.partial_call(sc, expr, args)];
         }
         if let Some((ok, _)) = built_result(expr) {
+            self.stray_muts(sc, args);
             return vec![self.result_call(sc, expr, ok, args, None, None)];
         }
         if let Some(made) = self.made_agent(sc, expr) {
+            self.stray_muts(sc, args);
             return self.misplaced_agent(sc, expr, made);
         }
         let retired = self.session_open(sc, callee, args);
@@ -6631,6 +6638,7 @@ impl<'a> Checker<'a> {
                         .any(|p| matches!(p.ty, ParamTy::Is(Type::Run)));
                     if takes_run {
                         self.run_outside_a_run(sc, callee, slot);
+                        self.stray_muts(sc, args);
                         for arg in args {
                             self.expr(sc, &arg.value, None, VALUE);
                         }
@@ -6679,6 +6687,7 @@ impl<'a> Checker<'a> {
                 (sig, None, Words::Send)
             }
             Callee::Open => {
+                self.stray_muts(sc, args);
                 for arg in args {
                     // An open call's `.word` is its plugin's to judge.
                     let open = bare_member(&arg.value).is_some();
@@ -7616,7 +7625,9 @@ impl<'a> Checker<'a> {
             owner: var.owner,
             types: vec![None; sig.vars.len()],
         });
-        for arg in args {
+        // The arguments passed `mut` to a `mut` parameter.
+        let mut places: Vec<&'a Arg> = Vec::new();
+        for (at, arg) in args.iter().enumerate() {
             let slot = match &arg.name {
                 None => {
                     if named {
@@ -7779,6 +7790,9 @@ impl<'a> Checker<'a> {
             };
             bound[i] = Some(arg);
             let param = &params[i];
+            let reported = self.diags.len();
+            let place = self.mut_mark(sc, args, at, param, shown);
+            let typed = self.diags.len();
             let pos = Pos {
                 bare_word: words.note(Some(param)),
                 string: matches!(
@@ -7977,7 +7991,32 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            if let Some(place) = place {
+                // The place was typed as a write, which reported a map key written with
+                // a dot and a base that may be nil; the read of the argument reports
+                // those again, and only the write's report stands.
+                let mut next = typed;
+                while next < self.diags.len() {
+                    let read = &self.diags[next];
+                    let again = self.diags[reported..typed].iter().any(|first| {
+                        first.file == read.file
+                            && first.diagnostic.span == read.diagnostic.span
+                            && first.diagnostic.message == read.diagnostic.message
+                    });
+                    if again {
+                        self.diags.remove(next);
+                    } else {
+                        next += 1;
+                    }
+                }
+                // An argument reported already is not reported again for its type.
+                if self.diags.len() == reported {
+                    self.mut_type(sc, arg, param, &place, shown, reading.as_ref());
+                }
+                places.push(arg);
+            }
         }
+        self.passed_mut(sc, args, &places);
         // No item to type it from, which is reported missing.
         if let Some(list) = deferred {
             self.expr(sc, &list.value, Some(&Type::Unknown), VALUE);
@@ -8015,6 +8054,148 @@ impl<'a> Checker<'a> {
             inline,
             types: reading.map_or_default(|r| r.types),
             held,
+        }
+    }
+
+    /// Checks the `at`th of `args`, bound to `param` of the callee `shown`, against whether
+    /// `param` is `mut` (§6.6): a `mut` parameter takes a place written with `mut`, and a
+    /// parameter that is not takes none. For a `mut` argument of a `mut` parameter, the
+    /// type of the place it passes, typed as an assignment's target is.
+    fn mut_mark(
+        &mut self,
+        sc: &mut Scope<'a>,
+        args: &'a [Arg],
+        at: usize,
+        param: &SigParam,
+        shown: &str,
+    ) -> Option<Type> {
+        let arg = &args[at];
+        match (arg.mutable, param.mutable) {
+            (Some(mark), false) => {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(mark, format!("{} of {shown} is not mut", param.name))
+                        .hint("drop the mut"),
+                );
+                None
+            }
+            (None, true) => {
+                let text = snippet(self.text(sc.file, arg.value.span));
+                let name = arg
+                    .name
+                    .as_ref()
+                    .map_or(String::new(), |n| format!("{}=", n.name));
+                let before = if at > 0 { "…, " } else { "" };
+                let after = if at + 1 < args.len() { ", …" } else { "" };
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        arg.value.span,
+                        format!("{} of {shown} is mut, so the call changes it", param.name),
+                    )
+                    .hint(format!("write {shown}({before}{name}mut {text}{after})")),
+                );
+                None
+            }
+            (Some(_), true) => {
+                let (ty, _) =
+                    self.assigned_place(sc, &arg.value, |place| format!("write mut {place}"));
+                Some(ty)
+            }
+            (None, false) => None,
+        }
+    }
+
+    /// Reports the place `arg` passes with `mut` to `param` of `shown`, whose type is
+    /// `place`, when it is not the type of `param`, the same one both ways (§6.6): the
+    /// callee changes the variable as a whole, so it must hold what the parameter holds.
+    /// `reading` is the types read for a generic callee so far; the check waits for an
+    /// argument that reads them all.
+    fn mut_type(
+        &mut self,
+        sc: &Scope<'a>,
+        arg: &Arg,
+        param: &SigParam,
+        place: &Type,
+        shown: &str,
+        reading: Option<&Reading>,
+    ) {
+        let ParamTy::Is(wanted) = &param.ty else {
+            return;
+        };
+        let wanted = match reading {
+            Some(Reading { owner, types }) => {
+                let wanted = wanted.subst(*owner, types);
+                if wanted.has_vars_of(*owner) {
+                    return;
+                }
+                wanted
+            }
+            None => wanted.clone(),
+        };
+        if same_type(&wanted, place) {
+            return;
+        }
+        let text = snippet(self.text(sc.file, arg.value.span));
+        let (wanted, found) = (article(&wanted.to_string()), article(&place.to_string()));
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                arg.value.span,
+                format!(
+                    "mut {} of {shown} is {wanted}, and {text} is {found}",
+                    param.name
+                ),
+            )
+            .hint(format!(
+                "a mut argument has its parameter's type: pass {wanted} variable"
+            )),
+        );
+    }
+
+    /// The end of a call's `mut` arguments (§6.6): `places`, those of its `mut` parameters,
+    /// may not hold one another, and every variable the call passes with `mut` is changed,
+    /// so no narrowing of it holds after the call.
+    fn passed_mut(&mut self, sc: &mut Scope<'a>, args: &'a [Arg], places: &[&'a Arg]) {
+        let paths: Vec<Option<(&str, Vec<Step<'_>>)>> =
+            places.iter().map(|arg| mut_path(&arg.value)).collect();
+        for (second, path) in paths.iter().enumerate() {
+            let Some((root, steps)) = path else {
+                continue;
+            };
+            let first = paths[..second].iter().position(|other| {
+                other
+                    .as_ref()
+                    .is_some_and(|(other_root, other)| other_root == root && overlap(other, steps))
+            });
+            if let Some(first) = first {
+                let note = format!("the first is here {}", self.at(sc.file, places[first].span));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(places[second].span, format!("{root} is passed mut twice"))
+                        .note(note)
+                        .hint("pass it once"),
+                );
+            }
+        }
+        for root in args
+            .iter()
+            .filter(|arg| arg.mutable.is_some())
+            .filter_map(|arg| place_root(&arg.value))
+        {
+            sc.kill(root);
+        }
+    }
+
+    /// Reports each argument of `args` written with `mut`, to a callee that takes none by
+    /// reference (§6.6).
+    fn stray_muts(&mut self, sc: &Scope<'a>, args: &[Arg]) {
+        for mark in args.iter().filter_map(|arg| arg.mutable) {
+            self.push(
+                sc.file,
+                Diagnostic::error(mark, "`mut` passes a variable only to a mut parameter")
+                    .hint("drop the mut"),
+            );
         }
     }
 
@@ -9118,6 +9299,7 @@ fn value_sig(sig: &ProcSig) -> Signature {
             .map(|param| SigParam {
                 name: param.name.clone(),
                 ty: ParamTy::Is(param.ty.clone()),
+                mutable: param.mutable,
                 named_only: param.named_only,
                 presence: if param.optional {
                     Presence::Default
@@ -9326,6 +9508,7 @@ fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
                 ParamType::Value(ty) => ty.checked(),
                 ParamType::Handle(ty) | ParamType::Run(ty) => ty.clone(),
             }),
+            mutable: false,
             named_only: param.named_only,
             presence: match (param.required, &param.default) {
                 (true, _) => Presence::Required,
@@ -9625,9 +9808,88 @@ fn names_for(n: usize) -> String {
     names.join(", ")
 }
 
+/// The places `stmt` itself passes with `mut` (§6.6): the argument of each call among
+/// its expressions, however deep in them, and none inside a block of the statement.
+fn mut_places(stmt: &Stmt) -> Vec<&Expr> {
+    fn collect<'s>(expr: &'s Expr, out: &mut Vec<&'s Expr>) {
+        if let ExprKind::Call { args, .. } = &expr.kind {
+            out.extend(
+                args.iter()
+                    .filter(|a| a.mutable.is_some())
+                    .map(|a| &a.value),
+            );
+        }
+        for inner in expr.subexprs() {
+            collect(inner, out);
+        }
+    }
+    let mut out = Vec::new();
+    for expr in stmt.exprs() {
+        collect(expr, &mut out);
+    }
+    out
+}
+
+/// The local `place` is rooted at, if it is a name followed by fields and indexes.
+fn place_root(place: &Expr) -> Option<&str> {
+    let mut root = place;
+    while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
+        root = base;
+    }
+    match &root.kind {
+        ExprKind::Name(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// One step of a place from its root: a field, or an item by any key or index.
+#[derive(Clone, Copy)]
+enum Step<'e> {
+    /// A field by name; `None` for a member that is not written as one.
+    Field(Option<&'e str>),
+    Item,
+}
+
+/// The root of `place` and its steps from it, if it is a name followed by fields and
+/// indexes.
+fn mut_path(place: &Expr) -> Option<(&str, Vec<Step<'_>>)> {
+    let mut steps = Vec::new();
+    let mut root = place;
+    loop {
+        match &root.kind {
+            ExprKind::Field { base, member } => {
+                steps.push(Step::Field(match member {
+                    Member::Name(name) => Some(name.name.as_str()),
+                    Member::Copy { .. } => None,
+                }));
+                root = base;
+            }
+            ExprKind::Index { base, .. } => {
+                steps.push(Step::Item);
+                root = base;
+            }
+            ExprKind::Name(name) => {
+                steps.reverse();
+                return Some((name, steps));
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Whether the places with steps `a` and `b` from one root may share a value: one holds
+/// the other, any two items counting as the same one.
+fn overlap(a: &[Step<'_>], b: &[Step<'_>]) -> bool {
+    a.iter().zip(b).all(|pair| match pair {
+        (Step::Item, Step::Item) => true,
+        (Step::Field(x), Step::Field(y)) => x.is_none() || y.is_none() || x == y,
+        _ => false,
+    })
+}
+
 /// Where `stmts` first assign local `name`, a nested block included: the target of the
-/// first `=`, `+=`, `-=` or destructuring that does, a statement's own before the blocks
-/// inside it.
+/// first `=`, `+=`, `-=` or destructuring that does, or the place a call passes with `mut`
+/// that is rooted at it, a statement's own before the blocks inside it.
 fn assignment(stmts: &[Stmt], name: &str) -> Option<Span> {
     let target = |t: &&Expr| matches!(&t.kind, ExprKind::Name(n) if n == name);
     assignments(stmts, None, &mut |stmt, _| {
@@ -9636,16 +9898,23 @@ fn assignment(stmts: &[Stmt], name: &str) -> Option<Span> {
             StmtKind::AssignMany { targets, .. } => targets.iter().find(target),
             _ => None,
         };
-        found.map_or(ControlFlow::Continue(()), |t| ControlFlow::Break(t.span))
+        let found = found.map(|t| t.span).or_else(|| {
+            mut_places(stmt)
+                .into_iter()
+                .find(|place| place_root(place) == Some(name))
+                .map(|place| place.span)
+        });
+        found.map_or(ControlFlow::Continue(()), ControlFlow::Break)
     })
     .break_value()
 }
 
 /// Hands `visit` each `=`, `+=`, `-=`, destructuring and `:=` of `stmts`, the statements of
-/// `block`, with the block it is a statement of (`None` for a `match` arm's statement), in
-/// the order they are written: a statement's own before the blocks inside it, the blocks of
-/// an `if`, `match` or `with` value included, a local definition's not entered. Stops at
-/// the first `visit` that breaks, with its value.
+/// `block`, and each other statement that passes a place with `mut`, with the block it is a
+/// statement of (`None` for a `match` arm's statement), in the order they are written: a
+/// statement's own before the blocks inside it, the blocks of an `if`, `match` or `with`
+/// value included, a local definition's not entered. Stops at the first `visit` that
+/// breaks, with its value.
 fn assignments<'s, B>(
     stmts: &'s [Stmt],
     block: Option<&'s Block>,
@@ -9672,7 +9941,8 @@ fn stmt_assignments<'s, B>(
     if matches!(
         stmt.kind,
         StmtKind::Assign { .. } | StmtKind::AssignMany { .. } | StmtKind::Let { .. }
-    ) {
+    ) || !mut_places(stmt).is_empty()
+    {
         visit(stmt, block)?;
     }
     for value in stmt.exprs() {

@@ -570,7 +570,8 @@ pub struct Proc {
 /// optional leading `~` (reference §6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
-    /// The `mut` that lets the proc change it (reference §6.2).
+    /// The `mut` that makes the parameter the caller's variable: the proc's changes to
+    /// it reach what the caller passes with `mut` (reference §6.2).
     pub mutable: Option<Span>,
     /// The `~` that makes it named-only.
     pub named_only: Option<Span>,
@@ -658,6 +659,8 @@ pub struct ProcType {
 /// that says a call may leave it out (reference §2.7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeParam {
+    /// The `mut` that makes it the caller's variable.
+    pub mutable: Option<Span>,
     /// The `~` that makes it named-only.
     pub named_only: Option<Span>,
     /// The parameter's name; only a named-only one's counts.
@@ -667,7 +670,7 @@ pub struct TypeParam {
     /// What follows its `=`: the `_` that marks a default, or the value written in its
     /// place, which the parser reports and reads as `_`.
     pub default: Option<Span>,
-    /// From the `~` or name to the end of the type or `_`.
+    /// From the `mut`, `~` or name to the end of the type or `_`.
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
@@ -804,13 +807,11 @@ pub struct Slot {
 /// `name: T`, whose type must be that one (reference §10.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotParam {
-    /// The `mut` that lets the slot change it.
-    pub mutable: Option<Span>,
     /// The parameter's name; `_` skips it.
     pub name: Ident,
     /// Its type as written; `None` when it is left out, and then the kind's.
     pub ty: Option<Type>,
-    /// From the `mut` or name to the end of the type.
+    /// From the name to the end of the type.
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
@@ -1602,9 +1603,11 @@ pub enum Member {
 pub struct Arg {
     /// The name of a named argument.
     pub name: Option<Ident>,
+    /// The `mut` that passes the variable itself, to a `mut` parameter.
+    pub mutable: Option<Span>,
     /// The value.
     pub value: Expr,
-    /// From the name, or the value, to the value's end.
+    /// From the name, or the `mut`, or the value, to the value's end.
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,

@@ -71,6 +71,21 @@ pick :: proc() -> proc(name: str) -> bool {
   run_check
 }
 
+swap_procs :: proc(mut a: proc(name: str) -> str, mut b: proc(name: str) -> str) {
+  held := a
+  a = b
+  b = held
+}
+
+/// Gives the sum of two numbers.
+/// @param a The first.
+/// @param b The second.
+/// @return The sum.
+sums :: proc(mut a: int, b: int) -> int {
+  a += b
+  a
+}
+
 TOOLS :: [ "Read" ]
 
 strings :: agent(codex) { tools run_check, "Read" } // error: tools takes procs, and "Read" is a str // hint: name a proc, as in tools run_check, or fn.partial(…) one
@@ -86,6 +101,7 @@ shapes :: agent(claude) {
   ]
 }
 twice :: agent(claude) { tools run_check, run_check } // error: tools holds two tools named run_check // hint: a tool is known by its proc's name: keep one
+mutates :: agent(claude) { tools sums } // error: a tool's proc takes no mut parameter, and sums has a // hint: drop the mut, and return what the proc changes
 
 ci :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -104,5 +120,11 @@ ci :: service(manual) {
     local := claude.agent(tools=[ check ])
     _ = local("Go.", tools=[ run_check, "Edit" ]) // error: tools takes procs, and "Edit" is a str // hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
     _ = local("Go.", tools=check) // error: tools is a list of procs, and check is a proc(name: str) -> bool // hint: write tools=[ check ]
+    // A local a call passes `mut` may hold another proc by then, which the run finds.
+    mut first := undescribed
+    mut second := undescribed
+    swap_procs(mut first, mut second)
+    swapped := claude.agent(tools=[ first ])
+    _ = swapped
   }
 }

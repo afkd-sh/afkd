@@ -72,6 +72,7 @@ use super::frame::Frame;
 use super::tools::{LiveTool, ToolCalls as _, PROGRESS_EVERY};
 use super::{Evaluator, Fault, Interpreter, Val};
 
+mod mut_args;
 mod parity;
 mod recursion;
 
@@ -2439,6 +2440,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
                 plugin_action("comment"),
                 vec![ir::Arg {
                     name: None,
+                    mutable: false,
                     value: call(plugin_action("move_to"), Vec::new()),
                 }],
             ),

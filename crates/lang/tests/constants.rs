@@ -337,6 +337,50 @@ N :: why()
 }
 
 #[test]
+fn a_proc_at_load_changes_the_variable_it_is_passed_mut() {
+    // reference §5.2, §6.2: a proc a constant calls at load changes what its `mut` parameter
+    // is passed, a local, a field of it and an item of another, as a run's call does, and the
+    // constant is what the caller holds once they return.
+    let dir = config_dir(&[(
+        "daemon.afk",
+        r##"
+Card :: struct { id: str, labels: list[str] }
+
+push :: proc(mut xs: list[str], x: str) {
+  xs += [ x ]
+}
+
+retitle :: proc(mut card: Card, id: str) {
+  card.id = id
+}
+
+mark :: proc(mut seen: map[str, int], key: str) {
+  seen[key] = 7
+}
+
+built :: proc() -> list[str] {
+  mut card := Card{ id: "c-1", labels: [ ] }
+  push(mut card.labels, "日本 ✓")
+  retitle(mut card, "c-2")
+  mut seen := { a: 1 }
+  mark(mut seen, "ünï")
+  mut grid := [ [ "x" ], [ "y" ] ]
+  push(mut grid[1], "z")
+  [ card.id, card.labels[0], "#{seen["ünï"] ?? 0}", "#{len(grid[1])}" ]
+}
+
+CHANGED :: built()
+"##,
+    )]);
+    assert_check(dir.path(), &[], &[], "");
+    let out = evaluated(dir.path(), &[], &[], "main");
+    assert!(
+        out.contains("CHANGED [CHANGED] = [ \"c-2\", \"日本 ✓\", \"7\", \"2\" ]\n"),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_parenthesized_constant_read_folds_in_a_constant() {
     // A parenthesized read off a constant is a `str?`, as every map read is, so each takes a
     // fallback, and folds at load to the key's value.

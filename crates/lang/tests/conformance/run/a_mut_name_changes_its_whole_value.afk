@@ -2,8 +2,8 @@
 // spec: 4.3, 4.4, 4.14, 6.2
 // A name declared `mut` changes, and `mut` covers the whole value: `=`, `+=`, `-=`, a
 // destructuring `=`, a field, an item and `delete_key` change it, a field of a field and an
-// item of an item through it too, and so does a name an arm binds. A parameter takes `mut` as a
-// proc's does, `mut ~pause := 5s` included, and a slot's does too.
+// item of an item through it too, and so does a name an arm binds. A proc changes what it is
+// passed through a local it copies it into, `mut t := tries`.
 import "afkd"; import "svc:manual"
 
 Point :: struct { x: int, y: int }
@@ -21,14 +21,16 @@ lookup :: proc(word: str) -> result[int, str] {
   .ok(len(word))
 }
 
-wait :: proc(mut tries: int, mut ~pause := 5s) -> (int, duration) {
-  tries += 1
-  pause -= 1s
-  return tries, pause
+wait :: proc(tries: int, ~pause := 5s) -> (int, duration) {
+  mut t := tries
+  mut p := pause
+  t += 1
+  p -= 1s
+  return t, p
 }
 
 site :: service(manual) {
-  on_run proc(mut run: afkd.Run) {
+  on_run proc(run: afkd.Run) {
     mut n := 1
     mut label := "日本"
     mut left := 10s
@@ -62,6 +64,5 @@ site :: service(manual) {
 
     tries, pause := wait(1, pause=9s)
     $ echo #{tries} #{pause}
-    run = run
   }
 }

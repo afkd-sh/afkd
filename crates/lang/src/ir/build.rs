@@ -661,6 +661,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|param| Param {
                 name: param.name.name.clone(),
+                mutable: false,
                 named_only: false,
                 default: None,
             })
@@ -788,12 +789,14 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|param| Param {
                 name: param.name.name.clone(),
+                mutable: param.mutable.is_some(),
                 named_only: param.named_only.is_some(),
                 default: param.default.as_ref().map(|default| self.fold(cx, default)),
             })
             .collect();
         params.extend(copies.iter().map(|name| Param {
             name: name.clone(),
+            mutable: false,
             named_only: true,
             default: None,
         }));
@@ -2228,6 +2231,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|arg| Arg {
                 name: arg.name.as_ref().map(|name| name.name.clone()),
+                mutable: arg.mutable.is_some(),
                 value: self.expr(cx, &arg.value),
             })
             .collect();
@@ -2748,6 +2752,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|arg| Arg {
                 name: arg.name.as_ref().map(|name| name.name.clone()),
+                mutable: arg.mutable.is_some(),
                 value: self.expr(cx, &arg.value),
             })
             .collect();
@@ -2764,6 +2769,7 @@ impl<'a> Builder<'a> {
             };
             args.push(Arg {
                 name: Some("zero".to_owned()),
+                mutable: false,
                 value: Expr::Value(zero),
             });
         }
