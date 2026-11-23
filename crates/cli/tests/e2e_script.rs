@@ -208,15 +208,15 @@ import "std:json"
 import "std:str"
 
 apply :: proc(xs: list[bool], f: proc(b: bool) -> str) -> list[str] {
-  out: list[str] = []
+  mut out: list[str] = []
   for x in xs { out = out + [f(x)] }
   out
 }
 
 main :: proc(args: list[str]) {
-  flags: list[bool] = []
+  mut flags: list[bool] = []
   for a in args {
-    strict := ""
+    mut strict := ""
     match bool.from_str(a) {
       .ok(b) => strict = "#{b}"
       .err(e) => strict = e.message
@@ -358,9 +358,9 @@ import "std:re"
 import "std:rnd"
 
 main :: proc() {
-  inside := true
-  seen: map[str, bool] = { }
-  below := true
+  mut inside := true
+  mut seen: map[str, bool] = { }
+  mut below := true
   for _ in 0..<1000 {
     n := rnd.int(10, 13)
     inside = inside && n >= 10 && n < 13
@@ -422,7 +422,7 @@ Node :: struct {
 }
 
 walk :: proc(node: Node) -> int {
-  total := 0
+  mut total := 0
   for child in node.children {
     if child.name != "" && len(child.children) >= 0 {
       total = total + walk(child)
@@ -432,7 +432,7 @@ walk :: proc(node: Node) -> int {
 }
 
 forever :: proc(node: Node) -> int {
-  total := 0
+  mut total := 0
   for child in [ node ] {
     if child.name != "" {
       total = total + forever(child)
@@ -442,7 +442,7 @@ forever :: proc(node: Node) -> int {
 }
 
 main :: proc(args: list[str]) {
-  root := Node{ name: "葉 ✓", children: [] }
+  mut root := Node{ name: "葉 ✓", children: [] }
   match int.from_str(args[0]) {
     .ok(n) => {
       for i in 1..<n {
@@ -945,7 +945,7 @@ fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
     let place = Place::new();
     let path = place.write(
         "seen.afk",
-        "main :: proc(args: list[str]) {\n  seen: map[int] = { }\n  for a in args {\n    \
+        "main :: proc(args: list[str]) {\n  mut seen: map[int] = { }\n  for a in args {\n    \
          seen[a] = (seen[a] ?? 0) + 1\n  }\n  $ echo #{len(seen)} 日本 ✓\n}\n",
     );
     let path = path.to_str().unwrap();
@@ -960,6 +960,35 @@ fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
     assert!(
         card.contains("invalid — 1 error"),
         "one error, nothing cascades: {card}"
+    );
+    assert!(!card.contains("日本 ✓"), "the script never ran: {card}");
+}
+
+#[test]
+fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
+    // A name changes only when it is declared `mut`: a script that changes a local or a
+    // parameter without it never runs, and the script route and `afkd validate` print the
+    // same card, one error at each change with the fix that declares the name `mut`.
+    let place = Place::new();
+    let path = place.write(
+        "tries.afk",
+        "main :: proc(args: list[str]) {\n  tries := 0\n  tries += 1\n  args += [ \"x\" ]\n  \
+         $ echo försök #{tries} #{len(args)} 日本 ✓\n}\n",
+    );
+    let path = path.to_str().unwrap();
+    let run = place.run(&[path, "3"]);
+    let validate = place.run(&["validate", path]);
+    let card = the_card_validate_prints(&run, &validate, "tries.afk");
+    assert!(card.contains("error: `tries` is not mut"), "{card}");
+    assert!(card.contains("hint: declare it mut tries := …"), "{card}");
+    assert!(card.contains("error: `args` is not mut"), "{card}");
+    assert!(
+        card.contains("hint: declare it mut args: list[str]"),
+        "{card}"
+    );
+    assert!(
+        card.contains("invalid — 2 errors"),
+        "one error for each change: {card}"
     );
     assert!(!card.contains("日本 ✓"), "the script never ran: {card}");
 }
@@ -982,7 +1011,7 @@ deploy :: proc(t: Target) {
 }
 
 main :: proc() {
-  counts: map[Target, int] = { production: 2 }
+  mut counts: map[Target, int] = { production: 2 }
   counts[.staging] = 1
   for t in keys(counts) {
     deploy(t)
@@ -2192,7 +2221,7 @@ import "std:io"
 import "std:math"
 
 main :: proc(args: list[str]) {
-  oere: list[int] = []
+  mut oere: list[int] = []
   for arg in args {
     match int.from_str(arg) {
       .ok(n) => oere += [ n ]
@@ -2361,9 +2390,9 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
-  sep := ";"
+  mut sep := ";"
   if len(args) > 1 { sep = args[1] }
-  prices: list[map[str, str]] = [ ]
+  mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=sep) {
     .ok(rows) => prices = rows
     .err(bad) => {
@@ -2371,8 +2400,8 @@ main :: proc(args: list[str]) {
       return
     }
   }
-  total := 0
-  report := [ [ "vara", "öre" ] ]
+  mut total := 0
+  mut report := [ [ "vara", "öre" ] ]
   for row in prices {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
@@ -2729,14 +2758,14 @@ Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int], price
 
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
-  rows: list[Row] = [ ]
+  mut rows: list[Row] = [ ]
   match json.decode[list[Row]](text) {
     .ok(decoded) => rows = decoded
     .err(bad) => fail("#{bad.path}: #{bad.message}")
   }
-  raised: list[Row] = [ ]
+  mut raised: list[Row] = [ ]
   for row in rows {
-    copy := row
+    mut copy := row
     copy.price = row.price * 2.0
     raised += [ copy ]
   }
@@ -3805,7 +3834,7 @@ import "std:io"
 import "std:str"
 
 main :: proc(args: list[str]) {
-  text := ""
+  mut text := ""
   match fs.read_file("branches — 日本.txt") {
     .ok(read) => text = read
     .err(err) => fail(err.message)

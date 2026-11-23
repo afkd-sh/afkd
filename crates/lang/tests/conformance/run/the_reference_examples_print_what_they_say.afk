@@ -52,9 +52,9 @@ arithmetic :: proc() {
 
 copies :: proc() {
   sites := [ "blog", "web-ui" ]
-  mirror := sites
+  mut mirror := sites
   mirror += [ "日本語サイト" ]
-  ports := { blog: 8789 }
+  mut ports := { blog: 8789 }
   ports["web-ui"] = 8788
   delete_key(ports, "blog")
   $ echo #{len(sites)} #{len(mirror)} #{len(ports)}

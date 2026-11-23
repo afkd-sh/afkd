@@ -402,22 +402,33 @@ fn dump_stmts(block: &Block, depth: usize, out: &mut String) {
 fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
     match &stmt.kind {
         StmtKind::Let {
+            mutable,
             name,
             ty: None,
             value,
         } => {
-            line(out, depth, &format!("{} := {}", name.name, expr(value)));
+            let mutable = mut_word(*mutable);
+            line(
+                out,
+                depth,
+                &format!("{mutable}{} := {}", name.name, expr(value)),
+            );
         }
         StmtKind::Let {
+            mutable,
             name,
             ty: Some(written),
             value,
         } => {
-            let shown = format!("{}: {} = {}", name.name, ty(written), expr(value));
+            let mutable = mut_word(*mutable);
+            let shown = format!("{mutable}{}: {} = {}", name.name, ty(written), expr(value));
             line(out, depth, &shown);
         }
         StmtKind::LetMany { names, value } => {
-            let names: Vec<&str> = names.iter().map(|n| n.name.as_str()).collect();
+            let names: Vec<String> = names
+                .iter()
+                .map(|n| format!("{}{}", mut_word(n.mutable), n.name.name))
+                .collect();
             line(
                 out,
                 depth,
@@ -503,7 +514,10 @@ fn pattern(pattern: &Pattern) -> String {
             name,
             places: Some(places),
         } => {
-            let places: Vec<String> = places.iter().map(|p| bound(&p.name)).collect();
+            let places: Vec<String> = places
+                .iter()
+                .map(|p| format!("{}{}", mut_word(p.mutable), bound(&p.name)))
+                .collect();
             format!(".{}({})", name.name, places.join(", "))
         }
         PatternKind::Any => "_".to_owned(),
@@ -525,8 +539,17 @@ fn head(head: &ForHead) -> String {
     format!("for {} in {iter}", binds.join(", "))
 }
 
+/// The `mut ` before a name written with one.
+fn mut_word(mutable: Option<Span>) -> &'static str {
+    if mutable.is_some() {
+        "mut "
+    } else {
+        ""
+    }
+}
+
 fn param(param: &Param) -> String {
-    let mut out = String::new();
+    let mut out = mut_word(param.mutable).to_owned();
     if param.named_only.is_some() {
         out.push('~');
     }
@@ -547,9 +570,10 @@ fn param(param: &Param) -> String {
 }
 
 fn slot_param(param: &SlotParam) -> String {
+    let mutable = mut_word(param.mutable);
     match &param.ty {
-        Some(t) => format!("{}: {}", param.name.name, ty(t)),
-        None => param.name.name.clone(),
+        Some(t) => format!("{mutable}{}: {}", param.name.name, ty(t)),
+        None => format!("{mutable}{}", param.name.name),
     }
 }
 

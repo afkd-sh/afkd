@@ -18,7 +18,7 @@ floats :: proc(n: int, x: float, xs: list[float], ~m: map[str, float]) {
   e := float(n) + x
   f := int(x) + n
   r := Ratio{ value: x, parts: xs + [ 0.25 ] }
-  y := x
+  mut y := x
   y += 1.5
   y -= 0.5
   $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0]} #{m["k"] ?? 0.0} #{LIMITS["hard"] ?? 0.0}

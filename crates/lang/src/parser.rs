@@ -9,11 +9,11 @@ use crate::agent::AgentDecl;
 use crate::ast::{
     self, agent_callee, AliasDecl, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue,
     DefKind, Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File,
-    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry,
-    MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param, Pattern, PatternKind,
-    PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting, SettingValue, ShellLine,
-    Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind,
-    TypeParam, UnaryOp, WithExpr,
+    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, LetName,
+    MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param, Pattern,
+    PatternKind, PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting,
+    SettingValue, ShellLine, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl,
+    Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -81,6 +81,18 @@ pub const ERR: &str = "Err";
 
 /// What a match arm starts with (§7.12), as an error that finds something else names it.
 const PATTERN: &str = "a pattern: .member, .member(…) or _";
+
+/// What a `mut` where none belongs is reported as (§2.5).
+const MISPLACED_MUT: &str = "`mut` marks only a local, an arm's binding or a parameter";
+
+/// The hints of a misplaced `mut`, by where it stands.
+const MUT_ON_DECL: &str = "drop the mut: what :: declares never changes";
+const MUT_ON_LOOP_VARIABLE: &str =
+    "drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>";
+const MUT_ON_FIELD: &str =
+    "drop the mut: a field changes through the mut name that holds its struct";
+const MUT_ON_DISCARD: &str = "drop the mut: _ binds nothing";
+const MUT_ON_ASSIGNMENT: &str = "write mut before a name := declares: mut <name> := …";
 
 /// The word, [`OK`] or [`ERR`], that `expr` is written as in the source when it is a member
 /// the parser read from one, `text` being the source at its span: such a member keeps the
@@ -553,10 +565,14 @@ impl Noun {
             Self::List => starts_expr(kind),
             Self::Args => starts_expr(kind) || *kind == TokenKind::Tilde,
             Self::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
-            Self::Fields | Self::Members | Self::Returns | Self::Values | Self::Places => {
-                matches!(kind, TokenKind::Ident(_))
+            Self::Members | Self::Returns | Self::Values => matches!(kind, TokenKind::Ident(_)),
+            Self::Fields | Self::Places => {
+                matches!(kind, TokenKind::Ident(_) | TokenKind::Kw(Keyword::Mut))
             }
-            Self::Params => matches!(kind, TokenKind::Ident(_) | TokenKind::Tilde),
+            Self::Params => matches!(
+                kind,
+                TokenKind::Ident(_) | TokenKind::Tilde | TokenKind::Kw(Keyword::Mut)
+            ),
         }
     }
 }
@@ -846,6 +862,46 @@ impl<'s> Parser<'s> {
                 .hint(format!("`{word}` is a reserved word; pick another name")),
         );
         Bail
+    }
+
+    /// Reports the `mut` at `span`, where none belongs, with `hint` saying what to write
+    /// instead; parsing goes on without it.
+    fn misplaced_mut(&mut self, span: Span, hint: &str) {
+        self.diags
+            .push(Diagnostic::error(span, MISPLACED_MUT).hint(hint));
+    }
+
+    /// [`misplaced_mut`](Self::misplaced_mut) for a `mut` that may not have been written.
+    fn stray_mut(&mut self, mutable: Option<Span>, hint: &str) {
+        if let Some(span) = mutable {
+            self.misplaced_mut(span, hint);
+        }
+    }
+
+    /// The `mut` here, if one is written, and its span.
+    fn eat_mut(&mut self) -> Option<Span> {
+        self.eat(&TokenKind::Kw(Keyword::Mut))
+    }
+
+    /// The `mut` before a name that binds, if one is written. Before `_`, which binds
+    /// nothing, it is reported and dropped.
+    fn eat_binding_mut(&mut self) -> Option<Span> {
+        let mutable = self.eat_mut()?;
+        if matches!(self.peek_kind(), TokenKind::Ident(word) if word == "_") {
+            self.misplaced_mut(mutable, MUT_ON_DISCARD);
+            return None;
+        }
+        Some(mutable)
+    }
+
+    /// Whether the word here, `let`, `var` or `const`, is followed by the name it declares,
+    /// after a `mut` if one is written.
+    fn foreign_binding(&self) -> bool {
+        match self.nth(1) {
+            TokenKind::Ident(_) => true,
+            TokenKind::Kw(Keyword::Mut) => matches!(self.nth(2), TokenKind::Ident(_)),
+            _ => false,
+        }
     }
 
     /// Reports `token`, a closer, as closing nothing.
@@ -1217,8 +1273,7 @@ impl<'s> Parser<'s> {
                 }))
             }
             TokenKind::Ident(word)
-                if matches!(word.as_str(), "let" | "var" | "const")
-                    && matches!(self.nth(1), TokenKind::Ident(_)) =>
+                if matches!(word.as_str(), "let" | "var" | "const") && self.foreign_binding() =>
             {
                 Err(self.foreign_constant())
             }
@@ -1227,6 +1282,11 @@ impl<'s> Parser<'s> {
                     && matches!(self.nth(1), TokenKind::Ident(_)) =>
             {
                 Err(self.foreign_proc())
+            }
+            TokenKind::Kw(Keyword::Mut) if matches!(self.nth(1), TokenKind::Ident(_)) => {
+                let span = self.bump();
+                self.misplaced_mut(span, MUT_ON_DECL);
+                self.decl().map(Item::Decl)
             }
             TokenKind::Ident(_) => self.decl().map(Item::Decl),
             TokenKind::Kw(Keyword::Package) => Err(self.package_line()),
@@ -1652,11 +1712,12 @@ impl<'s> Parser<'s> {
         );
     }
 
-    /// `[~] name: T`, `[~] name := default` or `[~] name: T = default` (§8.1). A type
-    /// or default that fails to parse is skipped and the parameter keeps its name,
-    /// untyped, so the body still knows it.
+    /// `[mut] [~] name: T`, `[mut] [~] name := default` or `[mut] [~] name: T = default`
+    /// (§8.1). A type or default that fails to parse is skipped and the parameter keeps its
+    /// name, untyped, so the body still knows it.
     fn param(&mut self) -> PResult<Param> {
         let start = self.peek().span.start;
+        let mutable = self.eat_mut();
         let named_only = self.eat(&TokenKind::Tilde);
         let name = self.ident("a parameter name")?;
         let (ty, default) = if let Ok(tail) = self.param_tail(&name) {
@@ -1666,6 +1727,7 @@ impl<'s> Parser<'s> {
             (None, None)
         };
         Ok(Param {
+            mutable,
             named_only,
             name,
             ty,
@@ -1759,6 +1821,8 @@ impl<'s> Parser<'s> {
     /// field keeps its place and a literal does not also name an unknown field; a
     /// default that fails is reported as that alone.
     fn field_decl(&mut self) -> PResult<FieldDecl> {
+        let mutable = self.eat_mut();
+        self.stray_mut(mutable, MUT_ON_FIELD);
         let name = self.ident("a field name")?;
         let ty = if self.at(&TokenKind::ColonEq) {
             None
@@ -1818,6 +1882,8 @@ impl<'s> Parser<'s> {
     /// fails to parse is skipped and an `Error` stands in for it, so the field keeps its
     /// place and an instance setting it is not also an unknown setting.
     fn schema_field(&mut self) -> PResult<SchemaField> {
+        let mutable = self.eat_mut();
+        self.stray_mut(mutable, MUT_ON_FIELD);
         let name = self.ident("a field name")?;
         if self.eat(&TokenKind::ColonEq).is_some() {
             let default = self.item_expr(&TokenKind::RBrace)?;
@@ -2339,9 +2405,14 @@ impl<'s> Parser<'s> {
     /// `for binds in expr` or `for binds in lo..<hi`.
     fn for_head(&mut self) -> PResult<ForHead> {
         let start = self.bump().start;
-        let mut binds = vec![self.ident("a name to bind")?];
-        while self.eat(&TokenKind::Comma).is_some() {
+        let mut binds = Vec::new();
+        loop {
+            let mutable = self.eat_mut();
+            self.stray_mut(mutable, MUT_ON_LOOP_VARIABLE);
             binds.push(self.ident("a name to bind")?);
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
         }
         if binds.len() > 2 {
             let span = Span::new(binds[2].span.start, binds[binds.len() - 1].span.end);
@@ -2655,7 +2726,10 @@ impl<'s> Parser<'s> {
         } else {
             self.unclosed(open, "(", ")");
             let mut params = Vec::new();
-            while matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            while matches!(
+                self.peek_kind(),
+                TokenKind::Ident(_) | TokenKind::Kw(Keyword::Mut)
+            ) {
                 params.push(self.slot_param(&TokenKind::LBrace)?);
                 if self.eat(&TokenKind::Comma).is_none() {
                     break;
@@ -2673,16 +2747,19 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `name` or `name: T`, in a parameter list closed by `close`. A type that fails to
-    /// parse is skipped and an `Error` type stands in, so the parameter keeps its name.
+    /// `[mut] name` or `[mut] name: T`, in a parameter list closed by `close`. A type that
+    /// fails to parse is skipped and an `Error` type stands in, so the parameter keeps its
+    /// name.
     fn slot_param(&mut self, close: &TokenKind) -> PResult<SlotParam> {
+        let mutable = self.eat_binding_mut();
         let name = self.ident("a parameter name")?;
         let ty = match self.eat(&TokenKind::Colon) {
             Some(_) => Some(self.item_ty(Some(&name.name), close)?),
             None => None,
         };
         Ok(SlotParam {
-            span: self.since(name.span.start),
+            span: self.since(mutable.map_or(name.span.start, |mutable| mutable.start)),
+            mutable,
             name,
             ty,
             trivia: Trivia::NONE,
@@ -2732,6 +2809,14 @@ impl<'s> Parser<'s> {
 
     fn stmt(&mut self) -> PResult<Stmt> {
         let start = self.peek().span.start;
+        // A `mut` is the local's, the first name's of a destructuring or a misplaced one;
+        // the arm that takes it leaves none to report below.
+        let mut mutable = match self.peek_kind() {
+            TokenKind::Kw(Keyword::Mut) if matches!(self.nth(1), TokenKind::Ident(_)) => {
+                Some(self.bump())
+            }
+            _ => None,
+        };
         let kind = match self.peek_kind() {
             TokenKind::Kw(Keyword::If) => StmtKind::If(self.if_stmt()?),
             TokenKind::Ident(word) if word == MATCH && self.at_match() => {
@@ -2774,8 +2859,7 @@ impl<'s> Parser<'s> {
                 return Err(Bail);
             }
             TokenKind::Ident(word)
-                if matches!(word.as_str(), "let" | "var" | "const")
-                    && matches!(self.nth(1), TokenKind::Ident(_)) =>
+                if matches!(word.as_str(), "let" | "var" | "const") && self.foreign_binding() =>
             {
                 self.foreign_local()?
             }
@@ -2803,6 +2887,7 @@ impl<'s> Parser<'s> {
                 self.fail_keyword()
             }
             TokenKind::Ident(_) if self.at_decl() => {
+                self.stray_mut(mutable.take(), MUT_ON_DECL);
                 let decl = self.decl()?;
                 // Its type parameters are kept, so its body reads them and reports nothing
                 // more.
@@ -2826,8 +2911,9 @@ impl<'s> Parser<'s> {
             &TokenKind::Kw(kw) if self.nth(1) == &TokenKind::ColonColon => {
                 return Err(self.reserved("a declaration", kw));
             }
-            _ => self.expr_stmt()?,
+            _ => self.expr_stmt(mutable.take())?,
         };
+        self.stray_mut(mutable, MUT_ON_ASSIGNMENT);
         Ok(Stmt::new(kind, self.since(start)))
     }
 
@@ -2885,24 +2971,30 @@ impl<'s> Parser<'s> {
         ))
     }
 
-    /// An expression statement, `:=`, a typed local, an assignment or a destructuring.
-    fn expr_stmt(&mut self) -> PResult<StmtKind> {
+    /// An expression statement, `:=`, a typed local, an assignment or a destructuring,
+    /// after the `mut` of a local, if one is written. Where no local is declared the `mut`
+    /// is reported.
+    fn expr_stmt(&mut self, mutable: Option<Span>) -> PResult<StmtKind> {
         let target = self.expr()?;
         if self.at(&TokenKind::Comma) {
-            return self.destructure(target);
+            return self.destructure(mutable, target);
         }
         if let (ExprKind::Name(_), TokenKind::Colon) = (&target.kind, self.peek_kind()) {
-            return self.typed_local(target);
+            return self.typed_local(mutable, target);
         }
         let op = match self.peek_kind() {
             TokenKind::ColonEq => None,
             TokenKind::Eq => Some(AssignOp::Set),
             TokenKind::PlusEq => Some(AssignOp::Add),
             TokenKind::MinusEq => Some(AssignOp::Sub),
-            _ => return Ok(StmtKind::Expr(target)),
+            _ => {
+                self.stray_mut(mutable, MUT_ON_ASSIGNMENT);
+                return Ok(StmtKind::Expr(target));
+            }
         };
         self.bump();
         if op.is_none() && self.at_agent_block() {
+            self.stray_mut(mutable, MUT_ON_ASSIGNMENT);
             return self.agent_block_local(target);
         }
         let value = match op {
@@ -2910,17 +3002,34 @@ impl<'s> Parser<'s> {
             Some(_) => self.expr()?,
         };
         match op {
-            None => Ok(StmtKind::Let {
-                name: self.plain_name(target)?,
-                ty: None,
-                value,
-            }),
-            Some(op) => Ok(StmtKind::Assign {
-                target: self.place_target(target)?,
-                op,
-                value,
-            }),
+            None => {
+                let name = self.plain_name(target)?;
+                let mutable = self.binding_mut(mutable, &name);
+                Ok(StmtKind::Let {
+                    mutable,
+                    name,
+                    ty: None,
+                    value,
+                })
+            }
+            Some(op) => {
+                self.stray_mut(mutable, MUT_ON_ASSIGNMENT);
+                Ok(StmtKind::Assign {
+                    target: self.place_target(target)?,
+                    op,
+                    value,
+                })
+            }
         }
+    }
+
+    /// The `mut` of the local `name`, which `_` binds nothing for: reported and dropped.
+    fn binding_mut(&mut self, mutable: Option<Span>, name: &Ident) -> Option<Span> {
+        if name.name == "_" {
+            self.stray_mut(mutable, MUT_ON_DISCARD);
+            return None;
+        }
+        mutable
     }
 
     /// Whether the value here is an agent's block, `agent(claude) { … }`: the word `agent`
@@ -2948,8 +3057,9 @@ impl<'s> Parser<'s> {
     }
 
     /// `name: T = value` (§7.2), at the `:` after `target`, a plain name.
-    fn typed_local(&mut self, target: Expr) -> PResult<StmtKind> {
+    fn typed_local(&mut self, mutable: Option<Span>, target: Expr) -> PResult<StmtKind> {
         let name = self.plain_name(target)?;
+        let mutable = self.binding_mut(mutable, &name);
         self.bump();
         let ty = self.ty(Some(&name.name))?;
         if self.eat(&TokenKind::Eq).is_none() {
@@ -2958,6 +3068,7 @@ impl<'s> Parser<'s> {
         }
         let value = self.assigned()?;
         Ok(StmtKind::Let {
+            mutable,
             name,
             ty: Some(ty),
             value,
@@ -2996,11 +3107,13 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `a, b := value` or `a, b = value` (§7.2, §7.3), at the `,` after the first
-    /// target.
-    fn destructure(&mut self, first: Expr) -> PResult<StmtKind> {
+    /// `a, mut b := value` or `a, b = value` (§7.2, §7.3), at the `,` after the first
+    /// target, whose `mut` is `mutable`. A `mut` in an assignment is reported.
+    fn destructure(&mut self, mutable: Option<Span>, first: Expr) -> PResult<StmtKind> {
         let mut targets = vec![first];
+        let mut muts = vec![mutable];
         while self.eat(&TokenKind::Comma).is_some() {
+            muts.push(self.eat_mut());
             targets.push(self.expr()?);
         }
         let declares = match self.peek_kind() {
@@ -3024,10 +3137,18 @@ impl<'s> Parser<'s> {
         if declares {
             let names = targets
                 .into_iter()
-                .map(|target| self.plain_name(target))
+                .zip(muts)
+                .map(|(target, mutable)| {
+                    let name = self.plain_name(target)?;
+                    let mutable = self.binding_mut(mutable, &name);
+                    Ok(LetName { mutable, name })
+                })
                 .collect::<PResult<_>>()?;
             Ok(StmtKind::LetMany { names, value })
         } else {
+            for mutable in muts {
+                self.stray_mut(mutable, MUT_ON_ASSIGNMENT);
+            }
             let targets = targets
                 .into_iter()
                 .map(|target| self.place_target(target))
@@ -3383,8 +3504,10 @@ impl<'s> Parser<'s> {
     /// and its count is not also judged.
     fn pattern_places(&mut self, open: Span) -> Option<Vec<PatternPlace>> {
         let (places, whole) = self.comma_items(open, Noun::Places, |p| {
+            let mutable = p.eat_binding_mut();
             let place = p.ident("a name to bind, or _")?;
             Ok(PatternPlace {
+                mutable,
                 span: place.span,
                 name: (place.name != "_").then_some(place),
                 trivia: Trivia::NONE,
@@ -3537,6 +3660,7 @@ impl<'s> Parser<'s> {
     /// cleanly to the end of its line.
     fn foreign_local(&mut self) -> PResult<StmtKind> {
         let keyword = self.bump();
+        let mutable = self.eat_mut();
         let local = match (self.peek_kind(), self.nth(1)) {
             (TokenKind::Ident(name), TokenKind::Eq | TokenKind::ColonEq) => {
                 Some(Case::Lower.fix(name).unwrap_or_else(|| name.clone()))
@@ -3544,8 +3668,15 @@ impl<'s> Parser<'s> {
             _ => None,
         };
         let mark = self.diags.len();
-        let stmt = match self.expr_stmt() {
-            Ok(stmt @ StmtKind::Let { .. }) => Some(stmt),
+        let stmt = match self.expr_stmt(None) {
+            Ok(StmtKind::Let {
+                name, ty, value, ..
+            }) => Some(StmtKind::Let {
+                mutable,
+                name,
+                ty,
+                value,
+            }),
             Ok(StmtKind::Assign {
                 target:
                     Expr {
@@ -3556,6 +3687,7 @@ impl<'s> Parser<'s> {
                 op: AssignOp::Set,
                 value,
             }) => Some(StmtKind::Let {
+                mutable,
                 name: Ident { name, span },
                 ty: None,
                 value,
@@ -3569,9 +3701,10 @@ impl<'s> Parser<'s> {
             }
             _ => "…".to_owned(),
         };
+        let mut_ = if mutable.is_some() { "mut " } else { "" };
         let fix = match local {
-            Some(local) => format!("{local} := {value}"),
-            None => "name := value".to_owned(),
+            Some(local) => format!("{mut_}{local} := {value}"),
+            None => format!("{mut_}name := value"),
         };
         self.foreign_keyword(
             keyword,
@@ -3586,6 +3719,8 @@ impl<'s> Parser<'s> {
     /// steps back to the `=`.
     fn foreign_constant(&mut self) -> Bail {
         let keyword = self.bump();
+        // A constant takes no `mut`.
+        self.eat_mut();
         let TokenKind::Ident(name) = self.bump_token().kind else {
             unreachable!("the caller saw a name after the keyword");
         };

@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    m := { keep: 1, "日本": 2 }
+    mut m := { keep: 1, "日本": 2 }
     delete_key(m, "keep")
     $ echo #{has_key(m, "keep")} #{has_key(m, "日本")} #{!has_key(m, "keep")} #{has_key(SITES, "web-ui")} #{has_key({ a: 1 }, "b")}
     names := [ "naïve — 素朴", "日本 🦀" ]

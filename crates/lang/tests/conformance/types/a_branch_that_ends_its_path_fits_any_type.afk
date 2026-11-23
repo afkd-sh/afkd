@@ -31,7 +31,7 @@ first :: proc(names: list[str]) -> str {
 }
 
 tally :: proc(counts: list[str]) -> int {
-  total := 0
+  mut total := 0
   for text in counts {
     n := match int.from_str(text) {
       .ok(v) => v

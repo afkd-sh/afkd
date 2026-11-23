@@ -18,7 +18,7 @@ refuse :: proc(n: int) -> int {
   n
 }
 spin :: proc(n: int) -> int {
-  total := 0
+  mut total := 0
   for _ in 0..<n {
     total += 1
   }

@@ -16,7 +16,7 @@ site :: service(manual) {
     }
     if passed { reply: result[str, claude.Error] = builder("summarise #{dir}") }
     count: int = 1
-    count := 2 // error: "count" is already declared in this block // note: the first is here (daemon.afk:18) // hint: use `=` to reassign
+    count := 2 // error: "count" is already declared in this block // note: the first is here (daemon.afk:18) // hint: declare the first mut, mut count := …, and assign it with `=`
     wrong: result[str, claude.Error] = "not a reply" // error: expected result[str, claude.Error], found str // note: local wrong is declared here (daemon.afk:20)
   }
 }

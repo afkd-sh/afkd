@@ -1254,7 +1254,7 @@ review :: proc() {
 fn operators_and_commas_get_one_space() {
     let before = r#"N::1
 add :: proc(a:int,b:int)->int {
-  x:=a+b*2
+  mut x:=a+b*2
   x=x-1
   x+=1
   y := reviewer("Look again.")
@@ -1267,7 +1267,7 @@ add :: proc(a:int,b:int)->int {
     let after = r#"N :: 1
 
 add :: proc(a: int, b: int) -> int {
-  x := a + b * 2
+  mut x := a + b * 2
   x = x - 1
   x += 1
   y := reviewer("Look again.")
@@ -1294,8 +1294,8 @@ pair::proc()->(
   str,
   list[int],
 ) {
-  head,_:=split("it's")
-  m:={k:""}
+  mut head,_:=split("it's")
+  mut m:={k:""}
   head ,m.k=split(head)
   _=sh("cargo fmt --check",timeout=5m)
   return head,[one()]
@@ -1310,11 +1310,48 @@ one :: proc() -> int {
 }
 
 pair :: proc() -> (str, list[int]) {
-  head, _ := split("it's")
-  m := { k: "" }
+  mut head, _ := split("it's")
+  mut m := { k: "" }
   head, m.k = split(head)
   _ = sh("cargo fmt --check", timeout=5m)
   return head, [ one() ]
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn mut_stays_on_a_local_a_destructured_name_a_parameter_a_slot_parameter_and_an_arm_place() {
+    // A `mut` stands before the name it marks: a local, a typed one, each name of a
+    // destructuring, a parameter before its `~`, a slot's parameter and an arm's place.
+    let before = r#"retry::proc(mut  tries:int,mut ~pause:=5s) {
+  mut  n:=0
+  mut hint:str?=nil
+  a,mut  b:=split("日本 x")
+  match lookup(a) {
+    .ok( mut v )=>v+=1
+    .err(e)=>fail(e)
+  }
+  $ echo #{tries} #{pause}
+}
+
+site::service(manual) {
+  on_run proc( mut  run:afkd.Run,mut card ) { }
+}
+"#;
+    let after = r#"retry :: proc(mut tries: int, mut ~pause := 5s) {
+  mut n := 0
+  mut hint: str? = nil
+  a, mut b := split("日本 x")
+  match lookup(a) {
+    .ok(mut v) => v += 1
+    .err(e) => fail(e)
+  }
+  $ echo #{tries} #{pause}
+}
+
+site :: service(manual) {
+  on_run proc(mut run: afkd.Run, mut card) { }
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -2539,11 +2576,11 @@ fn sh_values_become_dollar_values() {
     let before = r#"import "afkd"
 
 ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
-  r := sh("cargo test --workspace")
+  mut r := sh("cargo test --workspace")
   r = sh("cargo test --doc -- 名前")
   r = sh("(cd web && make)")
   _ = sh("make lint")
-  m := { k: r }
+  mut m := { k: r }
   m["k"] = sh("make check")
   health := sh("curl -fsS http://localhost:8080/health")
   match health {
@@ -2556,11 +2593,11 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
     let after = r#"import "afkd"
 
 ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
-  r := $ cargo test --workspace
+  mut r := $ cargo test --workspace
   r = $ cargo test --doc -- 名前
   r = $ (cd web && make)
   _ = $ make lint
-  m := { k: r }
+  mut m := { k: r }
   m["k"] = $ make check
   health := $ curl -fsS http://localhost:8080/health
   match health {
@@ -2620,7 +2657,7 @@ fn exec_stays_a_call() {
     let canonical = r##"import "afkd"
 
 ship :: proc(dir: str) -> result[afkd.Process_Result, afkd.Process_Error] {
-  r := exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
+  mut r := exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
   _ = exec([ "make", "lint — 日本" ])
   r = exec([ "a b", "$HOME", ";ls" ], timeout=1h)
   r = sh("cargo test", timeout=30m)

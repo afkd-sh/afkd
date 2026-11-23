@@ -23,7 +23,7 @@ fresh_of :: proc() -> map[Target, int] {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    counts: map[Target, int] = {
+    mut counts: map[Target, int] = {
       staging: 1,
       "production": 2,
     }
@@ -44,7 +44,7 @@ site :: service(manual) {
     }
     n := counts[.staging] ?? 0
     total: list[int] = values(counts)
-    fresh: map[Target, int] = { }
+    mut fresh: map[Target, int] = { }
     fresh[.production] = len(counts) + n + len(total) + len(targets)
     $ echo #{len(tally(fresh))} #{fresh[.production] ?? 0}
   }

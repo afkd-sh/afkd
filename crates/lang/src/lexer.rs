@@ -175,11 +175,13 @@ pub enum Keyword {
     Nil,
     /// `self`
     SelfKw,
+    /// `mut`
+    Mut,
 }
 
 impl Keyword {
     /// Every keyword, in §2.5's order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Package,
         Self::Import,
         Self::Proc,
@@ -199,6 +201,7 @@ impl Keyword {
         Self::False,
         Self::Nil,
         Self::SelfKw,
+        Self::Mut,
     ];
 
     /// The keyword's spelling.
@@ -224,6 +227,7 @@ impl Keyword {
             Self::False => "false",
             Self::Nil => "nil",
             Self::SelfKw => "self",
+            Self::Mut => "mut",
         }
     }
 

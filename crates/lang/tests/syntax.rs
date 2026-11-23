@@ -553,6 +553,116 @@ fn several_return_values_and_destructurings() {
 }
 
 #[test]
+fn mut_marks_a_local_a_destructured_name_a_parameter_a_slot_parameter_and_an_arm_place() {
+    // §4.3, §4.14, §6.2: `mut` stands before the name it marks, and a parameter's stands
+    // before its `~`.
+    let src = r"retry :: proc(mut tries: int, mut ~pause := 5s, plain: str) {
+  mut n := 0
+  mut hint: str? = nil
+  a, mut b := split(plain)
+  mut c, d := split(plain)
+  match lookup(plain) {
+    .ok(mut v) => v += 1
+    .err(e) => fail(e)
+  }
+}
+s :: service(interval) {
+  on_run proc(mut run: afkd.Run, card) { }
+}
+";
+    assert_tree(
+        src,
+        r"retry :: proc(mut tries: int, mut ~pause := 5s, plain: str)
+  mut n := 0
+  mut hint: str? = nil
+  a, mut b := split(plain)
+  mut c, d := split(plain)
+  match lookup(plain)
+    .ok(mut v) =>
+      v += 1
+    .err(e) =>
+      fail(e)
+s :: service(interval)
+  on_run(mut run: afkd.Run, card)
+",
+    );
+    // Each `mut` keeps the span of the word, for diagnostics.
+    let parsed = parse(src, support::agents());
+    let text = |span: Span| &src[span.start..span.end];
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    assert_eq!(proc.params[0].mutable.map(text), Some("mut"));
+    assert_eq!(proc.params[1].mutable.map(text), Some("mut"));
+    assert_eq!(proc.params[1].named_only.map(text), Some("~"));
+    assert_eq!(proc.params[2].mutable, None);
+    assert_eq!(text(proc.params[0].span), "mut tries: int");
+    let lets: Vec<_> = proc
+        .body
+        .stmts
+        .iter()
+        .map(|stmt| match &stmt.kind {
+            StmtKind::Let { mutable, .. } => vec![mutable.is_some()],
+            StmtKind::LetMany { names, .. } => {
+                names.iter().map(|bound| bound.mutable.is_some()).collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(
+        lets,
+        [
+            vec![true],
+            vec![true],
+            vec![false, true],
+            vec![true, false],
+            Vec::new()
+        ]
+    );
+}
+
+#[test]
+fn mut_in_any_other_place_is_one_error_and_the_name_still_parses() {
+    // A constant, a loop variable, a field, `_` and an assignment: each reports the `mut`
+    // once, with a hint that writes it without, and keeps what it marks.
+    let src = r"mut LIMIT :: 3
+Repo :: struct { mut url: str }
+Box :: schema { mut size: int }
+go :: proc(xs: list[int]) {
+  for mut x in xs { use(x) }
+  mut _ := f()
+  mut y = 1
+  mut f()
+  mut LOCAL :: 2
+}
+";
+    let diagnostics = support::parse_diagnostics(src);
+    assert_eq!(diagnostics.matches("error:").count(), 8, "{diagnostics}");
+    for hint in [
+        "drop the mut: what :: declares never changes",
+        "drop the mut: a field changes through the mut name that holds its struct",
+        "drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>",
+        "drop the mut: _ binds nothing",
+        "write mut before a name := declares: mut <name> := …",
+    ] {
+        assert!(diagnostics.contains(hint), "{hint}\n{diagnostics}");
+    }
+    assert_eq!(
+        diagnostics
+            .matches("`mut` marks only a local, an arm's binding or a parameter")
+            .count(),
+        8
+    );
+    assert_eq!(
+        support::tree(src),
+        "LIMIT :: 3\nRepo :: struct { url: str }\nBox :: schema { size: int }\ngo :: proc(xs: list[int])\n  for x in xs\n    use(x)\n  _ := f()\n  y = 1\n  f()\n  LOCAL :: 2\n"
+    );
+}
+
+#[test]
 fn optional_types_and_nil() {
     assert_tree(
         r#"check :: proc(path: str?, repos: list[str?]?, by: map[str, Repo?], ~hint: str? = nil) -> (int, Problem?) {

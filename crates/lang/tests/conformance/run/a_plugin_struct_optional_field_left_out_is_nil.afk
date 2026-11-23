@@ -8,7 +8,7 @@ import "@test/tracker"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    ws := tracker.Workspace{ api_key: "lin_api_秘密" }
+    mut ws := tracker.Workspace{ api_key: "lin_api_秘密" }
     t := ws.team
     if t == nil {
       $ echo no team

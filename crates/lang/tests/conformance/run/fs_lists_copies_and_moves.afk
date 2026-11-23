@@ -68,7 +68,7 @@ site :: service(manual) {
       match fs.stat(path) {
         .ok(stat) => {
           // A directory's size is the filesystem's own, so only a file's and a link's show.
-          size := "#{stat.size}"
+          mut size := "#{stat.size}"
           if stat.is_dir {
             size = "-"
           }

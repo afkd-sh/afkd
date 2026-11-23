@@ -26,7 +26,7 @@ go :: proc(state: map[str, str], ok: bool, n: int) {
   total := n + fail()
   $ echo #{fail("in a command")} #{total}
   y: int = fail()
-  z := 1
+  mut z := 1
   z = fail()
   w := len(fail())
   $ echo "#{fail()} #{y} #{z} #{w}"

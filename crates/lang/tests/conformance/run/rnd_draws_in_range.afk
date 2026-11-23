@@ -9,15 +9,15 @@ import "afkd"; import "svc:manual"; import "std:re"; import "std:rnd"
 
 draw :: service(manual) {
   on_run proc(run: afkd.Run) {
-    inside := true
-    seen: map[str, bool] = { }
+    mut inside := true
+    mut seen: map[str, bool] = { }
     for _ in 0..<2000 {
       n := rnd.int(-3, 4)
       inside = inside && n >= -3 && n < 4
       seen["#{n}"] = true
     }
     $ echo ints #{inside} #{len(seen)} #{rnd.int(7, 8)}
-    below := true
+    mut below := true
     for _ in 0..<2000 {
       x := rnd.float()
       below = below && x >= 0.0 && x < 1.0

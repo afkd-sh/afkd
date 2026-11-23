@@ -910,7 +910,7 @@ safe :: service(interval) {{
     $ touch '{sentinel}'
     account := vault.Account{{ token: env.get("VAULT_TOKEN") ?? fail("VAULT_TOKEN is unset") }}
     $ echo using #{{account.token}}
-    copy := account
+    mut copy := account
     copy.token = env.get("VAULT_OTHER") ?? fail("VAULT_OTHER is unset")
     $ echo now #{{copy.token}}
     match vault.open(copy) {{

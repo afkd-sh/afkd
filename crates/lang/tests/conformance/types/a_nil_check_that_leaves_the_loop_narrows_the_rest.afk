@@ -5,7 +5,7 @@
 import "std:io"
 
 measure :: proc(names: list[str?]) -> int {
-  total := 0
+  mut total := 0
   for name in names {
     if name == nil {
       continue

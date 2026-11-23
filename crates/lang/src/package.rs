@@ -1559,7 +1559,7 @@ impl AgentDecls<'_> {
             ast::StmtKind::Let { name, .. } => self.locals.push(name.name.clone()),
             ast::StmtKind::LetMany { names, .. } => {
                 self.locals
-                    .extend(names.iter().map(|name| name.name.clone()));
+                    .extend(names.iter().map(|bound| bound.name.name.clone()));
             }
             ast::StmtKind::If(stmt) => self.if_stmt(stmt),
             ast::StmtKind::Match(stmt) => self.match_stmt(stmt),

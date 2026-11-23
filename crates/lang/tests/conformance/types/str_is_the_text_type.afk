@@ -42,7 +42,7 @@ notes :: proc(path: str) -> result[str, fs.Error] {
 }
 
 keep :: proc(paths: list[str], check: proc(dir: str) -> bool) -> list[str] {
-  kept: list[str] = []
+  mut kept: list[str] = []
   for p in paths {
     if check(p) {
       kept += [ p ]

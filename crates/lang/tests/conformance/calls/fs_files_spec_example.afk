@@ -7,7 +7,7 @@ import "std:path"
 main :: proc(args: list[str]) {
   site := path.abs("site — 日本")
   with fs.lock("#{site}.lock") {
-    pages: list[str] = [ ]
+    mut pages: list[str] = [ ]
     match fs.glob("#{site}/docs/**/*.md") {
       .ok(found) => pages = found
       .err(bad) => fail("#{bad.path}: #{bad.message}")

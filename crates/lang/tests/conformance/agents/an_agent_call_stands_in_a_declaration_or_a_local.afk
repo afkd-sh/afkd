@@ -15,7 +15,7 @@ make :: proc() -> claude.Agent {
 
 use :: proc(model: str) {
   n := count(claude.agent(model=model)) // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
-  writer := claude.agent()
+  mut writer := claude.agent()
   writer = claude.agent(model=model) // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
   all := [ claude.agent() ] // error: claude.agent(…) makes an agent only as the value of a declaration or a local // hint: make it on a line of its own: a := claude.agent(…)
   _ = n

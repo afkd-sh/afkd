@@ -14,7 +14,7 @@ deploy :: proc(t: Target) {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    counts: map[Target, int] = { production: 2 }
+    mut counts: map[Target, int] = { production: 2 }
     counts[.staging] = 1
     for t in keys(counts) {
       match t {

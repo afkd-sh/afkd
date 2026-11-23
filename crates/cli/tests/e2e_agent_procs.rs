@@ -305,7 +305,7 @@ comment :: proc(card: str, text: str) -> str {
 
 /// The body that makes the served agent, binds the card into its tools, changes the card,
 /// and calls the agent: its calls are `NAME`'s.
-const SERVED_BODY: &str = r#"card := "card-1 — 日本"
+const SERVED_BODY: &str = r#"mut card := "card-1 — 日本"
 fixer := claude.agent[str](
   allow=[ "Read" ],
   permission_mode=.plan,

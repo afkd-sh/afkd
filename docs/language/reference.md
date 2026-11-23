@@ -308,11 +308,11 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 | Group | Words |
 | --- | --- |
-| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
+| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` |
 | Definition kinds | `agent` `sandbox` `queue` `service` |
 | Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
-`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
+`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -321,12 +321,13 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 **Errors**
 
 - `"<word>" is a reserved word and cannot be a name`. Hint: `pick another name`.
+- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` anywhere else: before a `::` declaration, a loop variable, a struct or schema field or `_`, or before an assignment or an expression (§4.3). Its hint says what to write without it, as ``drop the mut: what :: declares never changes``.
 - Where the grammar wants a name and finds a keyword, the error is the parser's, as in `` expected a parameter name, found `if` ``. Hint: `` `if` is a reserved word; pick another name ``.
 - `directory "<path>/" cannot be a package: "<dir>" is a reserved word`. Hint: `rename the directory`.
 
 **Words from other languages.** A few spellings that other languages use are not words of this one. Each is one error whose hint writes the form this language uses:
 
-- `let x = v`, `var x = v` and `const X = v`: `` `let` is not a keyword `` (or `var`, `const`). At the top level the hint is ``a constant is declared with `::`: write `X :: v` ``; in a block it is ``a local is declared with `:=`: write `x := v` ``.
+- `let x = v`, `var x = v` and `const X = v`: `` `let` is not a keyword `` (or `var`, `const`). At the top level the hint is ``a constant is declared with `::`: write `X :: v` ``; in a block it is ``a local is declared with `:=`: write `x := v` ``, and for `let mut x = v` it keeps the `mut`: ``write `mut x := v` ``.
 - `fn`, `def`, `function` and `func` before a name: `` `fn` is not a keyword ``. Hint: ``a proc is declared with `::`: write `deploy :: proc(…) { … }` ``, the name in `lower_snake`. `fn.` is the std package `std:fn` (§14.21), which a file imports.
 - `while`: `` `while` is not a keyword ``. Hint: ``loops are bounded: write `for _ in 0..<n { … }` ``.
 - `elif` and `elsif`: `` `elif` is not a keyword ``. Hint: ``write `} else if … {` on the closing brace's line``.
@@ -598,9 +599,9 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 
 <!-- validate: steps -->
 ```afk
-repos := [ "blog", "web-ui", "日本語サイト" ]
+mut repos := [ "blog", "web-ui", "日本語サイト" ]
 ports := { blog: 8789, "web-ui": 8788 }
-served: map[str, bool] = { }
+mut served: map[str, bool] = { }
 for repo in repos {
   served[repo] = has_key(ports, repo)
 }
@@ -788,7 +789,7 @@ nightly :: proc(repo: Repo) {
 }
 
 nightly_branch :: proc() -> Repo {
-  copy := AFKD_REPO
+  mut copy := AFKD_REPO
   copy.branch = "nightly/#{AFKD_REPO.branch}"
   copy
 }
@@ -817,7 +818,7 @@ local_repo :: proc(path: str) -> Repo {
 - `expected Repo, found map[str, str]`, for a map where the struct goes. Hint: `build a Repo with Repo{ … }`.
 - `struct "Repo" is a type, not a value`. Hint: `build one with Repo{ … }`. For a plugin's own struct it is `helpdesk.Account is a struct of plugin helpdesk, not a value`, hint `build it: helpdesk.Account{ … }`.
 - `int is not a struct`, for a literal of a type that is not one. Hint: `a literal Name{ field: value } builds a struct, declared with Name :: struct { … }`.
-- `cannot assign to constant "AFKD_REPO"`. Hint: `constants are immutable; copy it into a local with :=`.
+- `cannot assign to constant "AFKD_REPO"`. Hint: `constants are immutable; copy it into a local with mut copy := <name>, and change that`.
 - `cannot compare Repo with Other`. Hint: `compare values of one type`. A struct with a field that does not compare gives `Job values cannot be compared`, hint `compare their fields one by one`.
 - `` trailing `,` in a one-line field list `` and `` missing trailing `,` in a multi-line field list ``, as for lists.
 
@@ -1033,7 +1034,7 @@ spent :: proc(a: claude.Agent) -> float {
 
 - `afkd.Scope cannot be a parameter or return type`, and `afkd.Scope cannot be a struct field's type`. Hint: `an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }`.
 - `an afkd.Run cannot be built from a literal`. Hint: `built-in values come from slot parameters and calls`.
-- `fields of afkd.Process_Result are read-only`. Hint: `copy it into a local with :=`.
+- `fields of afkd.Process_Result are read-only`. Hint: `copy the field into a local with mut name := …`.
 - `afkd.Outcome has no field "ok"`. Hint, with the value as written: `a failure is its error, nil when it worked: test outcome.error != nil, or outcome.error == nil for a success`.
 - `result[afkd.Process_Result, afkd.Process_Error] has no field "error"`, read off a program's result, and so for `code`. Hint, with the value as written: `the .err carries the failure: match r { .ok(p) => …; .err(e) => … e.message … }`, `e.code` for `code`.
 - `result[afkd.Process_Result, afkd.Process_Error] has no field "stdout"`, and so for `stderr` and `duration`. Hint: `read it off either side: match r { .ok(p) => … p.stdout …; .err(e) => … e.stdout … }`.
@@ -1142,7 +1143,7 @@ note :: proc(card: kanban.Card, text: str) {
 
 - `a kanban.Card cannot be built from a literal`. Hint: `a handle comes from a slot parameter or a plugin action`.
 - `expected kanban.Pull_Request, found kanban.Card`.
-- `fields of kanban.Card are read-only`. Hint: `copy it into a local with :=`.
+- `fields of kanban.Card are read-only`. Hint: `copy the field into a local with mut name := …`.
 - `kanban.Card has no field "<field>"`. Hint: `did you mean "title"?`, or `its fields are id, key, title and url`.
 - `cannot interpolate a kanban.Card`. Hint: `interpolate one of its fields: #{card.<field>}`.
 - `plugin kanban has no handle type "<name>"`. Hint: `did you mean "kanban.Card"?`, or a list of the plugin's types.
@@ -1183,17 +1184,18 @@ $ echo #{tries} #{ratio} #{len(items)} #{len(seen)} #{maybe ?? "none"}
 
 Every value is copied on assignment and on every call. Nothing is shared between two names.
 
-- A proc never changes its caller's variables. Changing a parameter changes the proc's copy.
-- A collection changes only through the name that holds it: `m["k"] = v`, `xs[0] = v`, `xs += [ item ]`, `delete_key(m, "k")` (§4.4). A collection a call returns is a copy that no name holds, so it cannot be changed in place.
+- A proc never changes its caller's variables. Changing a parameter declared `mut` (§6.2) changes the proc's copy.
+- A name is immutable unless it is declared `mut`, and `mut` covers the whole value: through a `mut` name its fields and items change too, at any depth (§4.3).
+- A collection changes only through the `mut` name that holds it: `m["k"] = v`, `xs[0] = v`, `xs += [ item ]`, `delete_key(m, "k")` (§4.4). A collection a call returns is a copy that no name holds, so it cannot be changed in place.
 - A constant never changes; copy it into a local to change the copy.
 - Handles and sessions are values too, but a copy names the same item or conversation as the original.
 
 <!-- validate: steps -->
 ```afk
 sites := [ "blog", "web-ui" ]
-mirror := sites
+mut mirror := sites
 mirror += [ "日本語サイト" ]
-ports := { blog: 8789 }
+mut ports := { blog: 8789 }
 ports["web-ui"] = 8788
 delete_key(ports, "blog")
 $ echo #{len(sites)} #{len(mirror)} #{len(ports)}
@@ -1204,7 +1206,8 @@ The `$` line prints `2 3 1`.
 **Errors**
 
 - `cannot assign to this expression`, for a write into a value no name holds. Hint: ``assign to a local, or into its fields, keys and indexes: `s.field = v`, `m["k"] = v`, `xs[i] = v` ``.
-- `cannot assign to constant "<name>"`. Hint: `constants are immutable; copy it into a local with :=`.
+- `cannot assign to constant "<name>"`. Hint: `constants are immutable; copy it into a local with mut copy := <name>, and change that`.
+- `` `<name>` is not mut ``, for a change to a name that is not declared `mut` (§4.4).
 
 ### 2.13 Results
 
@@ -1709,7 +1712,7 @@ expr_stmt = call
 
 <!-- validate: steps -->
 ```afk
-cache := { stale: "v1", fresh: "v2 — 新" }
+mut cache := { stale: "v1", fresh: "v2 — 新" }
 delete_key(cache, "stale")
 _ = $ make lint
 $(timeout=30m) cargo test --workspace
@@ -1723,7 +1726,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that review
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 22 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 23 rules over 1 file
 ```
 
 **Errors**
@@ -1736,13 +1739,14 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that review
 ### 4.3 Locals
 
 ```text
-local  = identifier ':=' value
-       | identifier ':' type '=' value
-       | name { ',' name } ':=' expr
-name   = identifier | '_'
+local  = [ 'mut' ] identifier ':=' value
+       | [ 'mut' ] identifier ':' type '=' value
+       | bound { ',' bound } ':=' expr
+bound  = [ 'mut' ] identifier | '_'
 value  = expr | shell_value                                (§4.10)
 ```
 
+- A name is immutable unless it is declared `mut`, which stands before the name it marks: `mut n := 0`, `mut hint: str? = nil`, `a, mut b := f()`. A name that is not `mut` holds what it was given to the end of its block, and whatever changes it, an assignment or a change to one of its fields or items (§4.4), needs the `mut`. `mut` covers the whole value: through a `mut` name its fields and items change too, at any depth. The same holds for a name a `match` arm binds (§4.14) and for a parameter (§6.2).
 - `name := value` declares a local, typed by its value (§2.11). A local may hold an agent its value's call makes, `writer := claude.agent(model=model)` (§7.1). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: str? = nil` is a local where `hint := nil` is an error. A `json.decode` without brackets on the left of a `??` in the value reads `T`, so `rows: list[Row] = json.decode(raw) ?? [ ]` decodes a `list[Row]` (§14.10). Either may take a `$` command as its value (§4.10).
 - `name: T` with no value is an error: a local needs a value. Only a plain name takes a type, so there is no typed destructuring.
 - Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if ok { said: str = critic(task) ?? "" }`.
@@ -1761,7 +1765,9 @@ $ echo #{verdict} #{attempts} #{reply ?? "no answer"} #{len(plan)} #{len(readme)
 
 **Errors**
 
-- `"<name>" is already declared in this block`, with a note at the first. Hint: ``use `=` to reassign``.
+- `"<name>" is already declared in this block`, with a note at the first. Hint: ``use `=` to reassign`` when the first is `mut`, and otherwise ``declare the first mut, mut <name> := …, and assign it with `=` ``.
+- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before a `::` declaration, a loop variable, a struct or schema field or `_`, or before an assignment or an expression. Hint: ``drop the mut: what :: declares never changes`` before a `::` declaration, ``drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>`` for a loop variable, ``drop the mut: a field changes through the mut name that holds its struct`` for a field, ``drop the mut: _ binds nothing`` before `_`, and ``write mut before a name := declares: mut <name> := …`` before an assignment or an expression.
+- Warning: `` `<name>` is mut but never changed ``, for a name declared `mut` that nothing changes (§18.3's `unused-mut`). Hint: `drop the mut`.
 - `"<name>" is already declared`, for a name a local, parameter, loop variable or local definition around it already holds, with a note saying which. Hint: `a local cannot reuse the name of a local, parameter or local definition around it; pick another name`.
 - `<n> names, but <call> gives <m> values`. Hint: `give one name per value; _ drops one`.
 - `<call> gives one <type>, not <n> values`, for a destructuring of a call that returns a result, as in `fs.read_file(p) gives one result[str, fs.Error], not 2 values`, at the call; `a, b = …` too. Hint: `match it: match fs.read_file(p) { .ok(text) => …; .err(err) => … }`, with the destructuring's own names, `_` kept as `_`. An assignment's targets are declared already, so for `text, err = …` the arms bind `v` and `e` and assign them: `.ok(v) => text = v; .err(e) => err = e`.
@@ -1778,8 +1784,9 @@ assignment = place ( '=' | '+=' | '-=' ) value
 place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 ```
 
-- `name = value` assigns an existing local or parameter. The value has the place's type.
-- `m["k"] = v`, `m[key] = v`, `xs[i] = v` and `s.field = v` assign into a local's or a parameter's collection or struct (§2.12).
+- `name = value` assigns an existing local or parameter declared `mut` (§4.3, §6.2). The value has the place's type.
+- `m["k"] = v`, `m[key] = v`, `xs[i] = v` and `s.field = v` assign into a `mut` local's or parameter's collection or struct (§2.12).
+- Every change needs the `mut` of the name it is rooted at: `=`, `+=`, `-=`, a destructuring `=`, a field or item target at any depth, and `delete_key(m, k)`.
 - `+=` and `-=` work on `int`, `float` and `duration`. `+=` also appends a list to a list, `xs += [ item ]`, and a string to a string, `label += " ✓"`.
 - `m[k] += v` fails the run when `m` has no key `k`: write `m[k] = (m[k] ?? 0) + v`. A list index past the end fails the run too.
 - `x = nil` empties a `T?`, and ends any narrowing of `x` (§2.6).
@@ -1789,21 +1796,21 @@ place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 
 <!-- validate: steps -->
 ```afk
-attempts := 0
+mut attempts := 0
 attempts += 1
-label := "build"
+mut label := "build"
 label += " ✓"
-pause := 30s
+mut pause := 30s
 pause -= 10s
-sites := [ "blog" ]
+mut sites := [ "blog" ]
 sites += [ "web-ui" ]
 sites[0] = "docs"
-ports := { web: 8788 }
+mut ports := { web: 8788 }
 ports["api"] = 8789
 ports["web"] += 1
-merged := false
+mut merged := false
 merged = git.is_merged("HEAD", into="origin/master") ?? false
-hint: str? = "retry later — 後で"
+mut hint: str? = "retry later — 後で"
 hint = nil
 $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
 ```
@@ -1811,10 +1818,11 @@ $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
 **Errors**
 
 - `"<name>" is not declared`. Hint: ``declare it with `:=`: write `label := "日本"` ``, the statement written as a declaration.
-- `cannot assign to constant "<name>"`. Hint: `constants are immutable; copy it into a local with :=`.
+- `` `<name>` is not mut ``, for a change to a local, a parameter or a name a `match` arm binds that is not declared `mut`, at the target. Hint: `declare it mut <name> := …` for a local; for a parameter, the parameter as written with `mut` in front, as in `declare it mut tries: int`; and `write mut before it where the arm binds it: mut <name>` for an arm's name. A change in code written as a slot without its `proc` and parentheses reports none, since that is reported as the mistake it is.
+- `cannot assign to constant "<name>"`. Hint: `constants are immutable; copy it into a local with mut copy := <name>, and change that`.
 - `cannot assign to agent "builder"`, and the same for any definition. Hint: `definitions are fixed at load`.
-- `cannot assign to loop variable "<name>"`. Hint: `copy it into a local with :=`.
-- `cannot assign to a name of package "shared"`, and of a plugin, a std package or the prelude. Hint: `declare a local with := and assign to that`.
+- `cannot assign to loop variable "<name>"`. Hint: `copy it into a local with mut copy := <name>, and change that`.
+- `cannot assign to a name of package "shared"`, and of a plugin, a std package or the prelude. Hint: `declare a local with mut name := … and assign to that`.
 - `expected str, found int`, for a value of another type, with a note at the declaration. Hint: `write "3"`, or `interpolate it: "#{n}"`.
 - `-= needs an int, float or duration, found str`. Hint: `use = to replace the value`.
 - `` expected `:=` or `=` after the names, found `+=` ``. Hint: ``declare the names with `:=`, or assign them with `=` ``.
@@ -2310,7 +2318,7 @@ match git.is_merged("HEAD", into="origin/master") {
 match_stmt = 'match' expr '{' { arm term } '}'
 arm        = pattern '=>' ( statement | block )
 pattern    = '.' name [ '(' place { ',' place } [ ',' ] ')' ] | '_'
-place      = name | '_'
+place      = [ 'mut' ] name | '_'
 ```
 
 `match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { .ok(_) => io.println("known"); .err(_) => io.println("unknown") }`.
@@ -2319,6 +2327,7 @@ place      = name | '_'
 - On an enum, a member written `.low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `.failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `.failed(why, _)`. Two places of one pattern bind no name twice.
 - `_` alone takes every case no arm above it names, and is the last arm.
 - Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of a local, parameter or local definition around it. Two arms may each bind the same name.
+- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `.ok(mut v) => v += 1`, lets the arm change it. `mut` before `_` binds nothing and is an error.
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
@@ -2376,6 +2385,8 @@ label :: proc(name: str) -> str {
 - `.failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `.failed carries 2 values` for `.failed` alone. Hint: `write .failed(_, _)`, a `_` for each value. For a member that carries none, `.queued(x)`, it is `.queued carries no values`, hint `write .queued`. On a result it is `.ok carries 1 value, found 2`, and `.ok carries 1 value` for `.ok` alone, hint `write .ok(_)`.
 - A missing member that carries values is written with its places in the coverage hint: `match does not cover .failed`, hint `add an arm for it: .failed(_, _) => …, or _ => … for the rest`.
 - `"<name>" is already declared`, for an arm that binds a name a local, parameter or local definition around it holds (§4.3).
+- `` `<name>` is not mut ``, for an arm that changes a name it binds without `mut`. Hint: `write mut before it where the arm binds it: mut <name>`.
+- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before `_`. Hint: `drop the mut: _ binds nothing`.
 - Warning: `code after match never runs`, with the note `each arm of this match returns, breaks, continues or fails`.
 - `expected <first>, found <later>`, at the value of a later arm of another type, as in `expected int, found str`, with the note `the first arm gives <first> (<path>:<line>)`.
 - `the match is used as a value, but this arm gives nothing`, at the arm's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
@@ -2529,7 +2540,7 @@ HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
 repo_dirs :: proc() -> list[str] {
-  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
     root = "/srv/app"
   }
@@ -2662,7 +2673,7 @@ HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
 repo_dirs :: proc() -> list[str] {
-  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
     root = "/srv/app"
   }
@@ -2846,7 +2857,7 @@ deploy :: service(manual) {
 - `"Repo" is a struct, not a schema`. Hint: `a struct's value is a literal: NAME :: Repo{ … }`. For an enum it is `"Stage" is an enum, not a schema`, hint `an enum's value is a member: NAME :: Stage.canary`, and for another type `"afkd.Run" is not a schema`, hint `an instance fills in a schema, declared with Name :: schema { field: type, … }`.
 - `a schema's instance is a settings body, not a literal`, for `Target{ host: "x" }`. Hint: `declare it at the top level: name :: Target { host "staging.example.com"; retries 5 }`, with the fields written.
 - `an instance is declared at the top level, not inside a proc or slot`. Hint: `move "staging" to the top level of the file`.
-- `cannot assign to instance "<name>"`, and `cannot assign to a field of t, an instance of Target`. Hint: `an instance is fixed at load; copy the field into a local with :=`.
+- `cannot assign to instance "<name>"`, and `cannot assign to a field of t, an instance of Target`. Hint: `an instance is fixed at load; copy the field into a local with mut name := …`.
 - `"on_done" is a slot of Target, called rather than read`. Hint: `call it: t.on_done(…)`.
 - `Target values cannot be compared`. Hint: `compare their fields one by one`.
 - `cannot interpolate a Target`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
@@ -2991,7 +3002,7 @@ die :: proc(msg: str) -> ! {
 - **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
 - **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
-- **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
+- **Locals.** A parameter is a local of the proc's body, and immutable unless it is declared `mut`: `mut tries: int` and `mut ~pause := 5s` let the proc assign it, and only its own copy changes (§2.12). `mut` stands first, before the `~`. A slot's parameter takes it before its name, `proc(mut run, card)`.
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
 - **`afkd fmt`** writes `name := default` where the default's own type is exactly the parameter's, and keeps `name: T = default` where the type says more than the value.
 
@@ -3042,6 +3053,7 @@ nightly :: proc() {
 - `near() cannot run at load: a proc called at load is a top-level one, and near is local`, at the call, for a default that calls a local proc, directly or inside another call. Hint: `move near to the top level of the file`.
 - `expected float, found int`, for `ratio: float = 1`, with a note at the parameter. Hint: `write 1.0`.
 - `parameter "<name>" is declared twice`, with a note at the first. Hint: `rename one`.
+- `` `<name>` is not mut ``, for a change to a parameter not declared `mut` (§4.4). Hint: the parameter as written with `mut` in front, as in `declare it mut tries: int`.
 - `parameter "<name>" is not lower_snake` (§1.5), and `"<word>" is a reserved word and cannot be a name` (§1.6).
 - The errors of passing arguments are §3.7's.
 
@@ -3064,7 +3076,7 @@ build :: proc(root: str) -> result[afkd.Process_Result, afkd.Process_Error] {
 }
 
 build_all :: proc() -> int {
-  failed := 0
+  mut failed := 0
   for root in ROOTS {
     match build(root) {
       .ok(_) => { }
@@ -3088,7 +3100,7 @@ Tree :: struct {
 }
 
 count :: proc(tree: Tree) -> int {
-  total := 1
+  mut total := 1
   for child in tree.children {
     total += count(child)
   }
@@ -3273,7 +3285,7 @@ announce :: proc(say: proc(text: str) -> str, text: str) {
   $ echo #{say(text)}
 }
 
-claimed :: proc(card: Card) {
+claimed :: proc(mut card: Card) {
   f := fn.partial(comment, card=card)
   card = Card{ id: "other", title: "日本 ✓" }
   announce(f, "claimed")
@@ -3511,7 +3523,7 @@ match builder("Implement task/README.md, try 1 of 3 — 実装して") {
   .ok(_) => { }
   .err(e) => fail("builder: #{e.message}")
 }
-plan := ""
+mut plan := ""
 match fs.read_file("#{run.scratch_dir}/plan.md") {
   .ok(text) => plan = text
   .err(err) => fail(err.message)
@@ -5399,7 +5411,7 @@ watch :: service(interval) {
   every 15m
 
   on_run proc(run) {
-    eu := ACCOUNT
+    mut eu := ACCOUNT
     eu.base_url = "https://eu.desk.example.com"
     match helpdesk.open(eu, "disk full on build-03 — ディスク") {
       .ok(ticket) => {
@@ -5867,7 +5879,7 @@ match fs.make_dir(dir, parents=true) {
   .ok(_) => { }
   .err(made) => fail("cannot make #{made.path}: #{made.message}")
 }
-plan := ""
+mut plan := ""
 match fs.read_file("plans/今週の計画.md") {
   .ok(text) => plan = text
   .err(err) => plan = "no plan yet: #{err.message}"
@@ -5892,7 +5904,7 @@ import "std:path"
 main :: proc(args: list[str]) {
   site := path.abs("site — 日本")
   with fs.lock("#{site}.lock") {
-    pages: list[str] = [ ]
+    mut pages: list[str] = [ ]
     match fs.glob("#{site}/docs/**/*.md") {
       .ok(found) => pages = found
       .err(bad) => fail("#{bad.path}: #{bad.message}")
@@ -6035,12 +6047,12 @@ changelog :: service(manual) {
       .ok(_) => { }
       .err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
     }
-    on := ""
+    mut on := ""
     match git.current_branch() {
       .ok(branch) => on = branch ?? fail("HEAD is detached")
       .err(err) => fail(err.message)
     }
-    files: list[str] = [ ]
+    mut files: list[str] = [ ]
     match git.changed_files("origin/main") {
       .ok(changed) => files = changed
       .err(diff_err) => fail(diff_err.message)
@@ -6243,7 +6255,7 @@ The example narrows a lane for one step and then puts back the capacity it found
 
 <!-- validate: steps -->
 ```afk
-capacity := 0
+mut capacity := 0
 match afkd.get_capacity("heavy") {
   .ok(now) => capacity = now
   .err(err) => fail("cannot read the lane: #{err.message}")
@@ -6608,7 +6620,7 @@ catalog :: service(manual) {
       .ok(p) => p
       .err(e) => fail("catalog: #{e.message}")
     }
-    rows: list[Row] = [ ]
+    mut rows: list[Row] = [ ]
     match json.decode[list[Row]](page.stdout) {
       .ok(decoded) => rows = decoded
       .err(err) => fail("catalog: #{err.path}: #{err.message}")
@@ -6755,7 +6767,7 @@ main :: proc(args: list[str]) {
     fail("rsync is not installed on #{os.hostname()}")
   }
   $ rsync -a ./site/ backup:/srv/site/
-  opener := "xdg-open"
+  mut opener := "xdg-open"
   if os.platform() == "macos" { opener = "open" }
   $ #{opener} "rapport — 日本.html"
 }
@@ -6953,16 +6965,16 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
-  prices: list[map[str, str]] = [ ]
+  mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=";") {
     .ok(rows) => prices = rows
     .err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
   gone := csv.decode_rows(fs.read_file("utgått.csv") ?? "") ?? [ ]
-  skip: list[str] = [ ]
+  mut skip: list[str] = [ ]
   for row in gone { skip += [ row[0] ] }
-  report := [ [ "vara", "öre" ] ]
-  total := 0
+  mut report := [ [ "vara", "öre" ] ]
+  mut total := 0
   for row in prices {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
@@ -7038,7 +7050,7 @@ Ticket_Page :: struct { items: list[Ticket] }
 main :: proc(args: list[str]) {
   token := env.get("ACME_TOKEN") ?? fail("ACME_TOKEN is unset")
   auth := { authorization: "Bearer #{token}", accept: "application/json" }
-  tickets: list[Ticket] = [ ]
+  mut tickets: list[Ticket] = [ ]
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     .ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
@@ -7456,6 +7468,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `too-many-positionals` | `` `<name>` takes <n> positional parameters, and at most 3 read at a call ``, at a proc's name or the name a proc type is the type of, and `a proc type takes <n> positional parameters, and at most 3 read at a call` for one with no name, with the hint `make the rest named-only with ~, or pass them as one struct` | §6.2, §6.4 |
 | `too-many-lines` | `` `<name>` is <n> lines long, and a proc reads best at 100 or fewer ``, at a proc's name or a slot's key, when its body holds more than 100 lines of code between its braces: a blank line and a line of nothing but a comment are not counted, a string counts as the line it opens on, and a proc declared inside another counts toward it and is held on its own, with the hint `split it into procs that each do one step` | §6.1, §10.3 |
 | `shadowed-name` | `<name> here is <what>, and a <role> of this <proc or slot> shadows it`, at each read of a name that means a top-level name of the package, an import or a prelude function, `<what>` being `a top-level name of this package`, `the imported package`, `the imported plugin`, `the std package` or `the prelude function`, where the same top-level proc or slot, its local procs included, declares a local, a loop variable or a parameter of that name: before it, after its block, inside a local proc, or as a written type's package. The note is `the <role> <name> is here (daemon.afk:5)` and the hint `rename the <role>, so <name> means one thing in this <proc or slot>` | §12.6 |
+| `unused-mut` | `` `<name>` is mut but never changed ``, at the `mut` and the name of a local, a parameter or a name a `match` arm binds that nothing changes, with the hint `drop the mut` | §4.3, §4.14, §6.2 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
 | `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal an `sh` call's command is made of, the whole argument or joined by `+` (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of the same way that is given one, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line or `exec` list that runs the same, or names the safe form | §4.10, §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |

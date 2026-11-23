@@ -5,8 +5,8 @@ import "afkd"; import "svc:manual"; import "std:json"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    text := "1 "
-    pad := " "
+    mut text := "1 "
+    mut pad := " "
     for _ in 0..<24 {
       text = text + pad
       pad = pad + pad

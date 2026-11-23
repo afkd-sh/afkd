@@ -111,15 +111,15 @@ fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
           line := \"git checkout #{branch} — 確認\"\n  \
           _ = sh(line, timeout=5m)\n}\n\n\
         built :: proc(pkg: str) {\n  \
-          args := \"cargo test\"\n  \
+          mut args := \"cargo test\"\n  \
           args += \" -p #{pkg}\"\n  \
           _ = sh(args, timeout=30m)\n}\n\n\
         counted :: proc(jobs: int) {\n  \
-          cmd := \"make\"\n  \
+          mut cmd := \"make\"\n  \
           cmd += \" -j #{jobs} --message='日本 ✓'\"\n  \
           _ = sh(cmd)\n}\n\n\
         scratch :: proc(run: afkd.Run) {\n  \
-          cmd := \"ls\"\n  \
+          mut cmd := \"ls\"\n  \
           cmd += \" -la #{run.scratch_dir}\"\n  \
           _ = sh(cmd)\n}\n";
     let found = lint(&[("daemon.afk", daemon)]);

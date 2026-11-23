@@ -21,7 +21,7 @@ wide :: sandbox {
 pinger :: service(manual) {
   on_run proc(run: afkd.Run) {
     url := "http://127.0.0.1:9/ping/日本"
-    seen: list[str] = [ ]
+    mut seen: list[str] = [ ]
     with sandbox(offline) {
       match net.http_get(url, timeout=0s) {
         .ok(resp) => seen += [ "#{resp.status}" ]

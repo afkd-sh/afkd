@@ -804,23 +804,33 @@ impl<'s> Printer<'s> {
     fn stmt(&mut self, stmt: &Stmt) -> Doc {
         match &stmt.kind {
             StmtKind::Let {
+                mutable,
                 name,
                 ty: None,
                 value,
             } => Doc::Concat(vec![
-                Doc::text(format!("{} := ", name.name)),
+                Doc::text(format!("{}{} := ", mut_word(*mutable), name.name)),
                 self.expr(value),
             ]),
             StmtKind::Let {
+                mutable,
                 name,
                 ty: Some(ty),
                 value,
             } => Doc::Concat(vec![
-                Doc::text(format!("{}: {} = ", name.name, self.ty(ty))),
+                Doc::text(format!(
+                    "{}{}: {} = ",
+                    mut_word(*mutable),
+                    name.name,
+                    self.ty(ty)
+                )),
                 self.expr(value),
             ]),
             StmtKind::LetMany { names, value } => {
-                let names: Vec<_> = names.iter().map(|name| name.name.as_str()).collect();
+                let names: Vec<_> = names
+                    .iter()
+                    .map(|bound| format!("{}{}", mut_word(bound.mutable), bound.name.name))
+                    .collect();
                 Doc::Concat(vec![
                     Doc::text(format!("{} := ", names.join(", "))),
                     self.expr(value),
@@ -935,7 +945,11 @@ impl<'s> Printer<'s> {
                 let places = places
                     .iter()
                     .map(|place| {
-                        let name = Doc::text(bound_name(place.name.as_ref()));
+                        let name = Doc::text(format!(
+                            "{}{}",
+                            mut_word(place.mutable),
+                            bound_name(place.name.as_ref())
+                        ));
                         self.list_item(&place.trivia, name)
                     })
                     .collect();
@@ -1058,7 +1072,7 @@ impl<'s> Printer<'s> {
     }
 
     fn param(&mut self, param: &Param) -> ListItem {
-        let mut text = String::new();
+        let mut text = mut_word(param.mutable).to_owned();
         if param.named_only.is_some() {
             text.push('~');
         }
@@ -1084,6 +1098,7 @@ impl<'s> Printer<'s> {
 
     fn slot_param(&self, param: &SlotParam) -> ListItem {
         let text = self.typed(&param.name, param.ty.as_ref());
+        let text = format!("{}{text}", mut_word(param.mutable));
         self.list_item(&param.trivia, Doc::text(text))
     }
 
@@ -1770,6 +1785,15 @@ fn runs_to_line_end(stmt: &Stmt) -> bool {
             .iter()
             .any(|value| matches!(value.kind, ExprKind::Shell(_))),
         _ => false,
+    }
+}
+
+/// The `mut ` that stands before a name written with one, and nothing before another.
+fn mut_word(mutable: Option<Span>) -> &'static str {
+    if mutable.is_some() {
+        "mut "
+    } else {
+        ""
     }
 }
 

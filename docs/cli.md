@@ -402,6 +402,7 @@ by hand, and `unknown-model` reads each agent of the loaded config.
 | `too-many-positionals` | A proc declares at most three positional parameters; the rest are named-only. |
 | `too-many-lines` | A proc body is at most 100 lines, blank and comment lines not counted. |
 | `shadowed-name` | No proc or slot reads a name that one of its own locals or parameters shadows. |
+| `unused-mut` | Every name declared `mut` is changed in its scope. |
 | `scratch-dir-bound` | No sandbox lists the run's scratch dir, which every sandbox binds. |
 | `work-dir-unbound` | A sandboxed service's `work_dir` is under a path its sandbox binds. |
 | `paused-queue` | No queue is declared at capacity 0, which pauses it. |
@@ -433,10 +434,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 22 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 23 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 22
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 23
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not

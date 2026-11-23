@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    local := AFKD_REPO
+    mut local := AFKD_REPO
     local.branch = "日本/next"
     rename(local)
     $ echo #{AFKD_REPO.branch} #{local.branch}
@@ -27,12 +27,12 @@ Repo :: struct {
 
 AFKD_REPO :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
 
-rename :: proc(repo: Repo) {
+rename :: proc(mut repo: Repo) {
   repo.branch = "renamed"
   $ echo #{repo.branch}
 }
 
-grow :: proc(repo: Repo) -> Repo {
+grow :: proc(mut repo: Repo) -> Repo {
   repo.checks += [ "cargo doc" ]
   repo
 }

@@ -1,0 +1,67 @@
+// case: run
+// spec: 4.3, 4.4, 4.14, 6.2
+// A name declared `mut` changes, and `mut` covers the whole value: `=`, `+=`, `-=`, a
+// destructuring `=`, a field, an item and `delete_key` change it, a field of a field and an
+// item of an item through it too, and so does a name an arm binds. A parameter takes `mut` as a
+// proc's does, `mut ~pause := 5s` included, and a slot's does too.
+import "afkd"; import "svc:manual"
+
+Point :: struct { x: int, y: int }
+Box :: struct { name: str, at: Point }
+
+pair :: proc() -> (int, int) {
+  return 7, 8
+}
+
+flip :: proc(a: int, b: int) -> (int, int) {
+  return b, a
+}
+
+lookup :: proc(word: str) -> result[int, str] {
+  .ok(len(word))
+}
+
+wait :: proc(mut tries: int, mut ~pause := 5s) -> (int, duration) {
+  tries += 1
+  pause -= 1s
+  return tries, pause
+}
+
+site :: service(manual) {
+  on_run proc(mut run: afkd.Run) {
+    mut n := 1
+    mut label := "日本"
+    mut left := 10s
+    mut a, mut b := pair()
+    mut s := Point{ x: 1, y: 2 }
+    mut xs := [ 1, 2 ]
+    mut m := { k: 1, gone: 2 }
+    n = 5
+    label += " ✓"
+    left -= 3s
+    a, b = flip(a, b)
+    s.x = 3
+    xs[0] = 9
+    m["k"] = 4
+    delete_key(m, "gone")
+    $ echo #{n} #{label} #{left} #{a} #{b} #{s.x} #{xs[0]} #{len(m)} #{m["k"] ?? 0}
+
+    mut box := Box{ name: "角 ✓", at: Point{ x: 0, y: 0 } }
+    mut grid := [ [ 1, 2 ], [ 3, 4 ] ]
+    box.at.x = 6
+    grid[1][0] = 8
+    $ echo #{box.name} #{box.at.x} #{grid[1][0]}
+
+    match lookup("日本語") {
+      .ok(mut v) => {
+        v += 1
+        $ echo arm #{v}
+      }
+      .err(_) => { }
+    }
+
+    tries, pause := wait(1, pause=9s)
+    $ echo #{tries} #{pause}
+    run = run
+  }
+}

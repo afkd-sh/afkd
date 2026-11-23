@@ -73,7 +73,7 @@ review :: proc(verdict: shared.Verdict) -> str {
 }
 
 go :: proc(name: str, level: Level) {
-  b: Build = .queued
+  mut b: Build = .queued
   b = .failed("timed out — タイムアウト", 124)
   report(name, b)
   report(name)

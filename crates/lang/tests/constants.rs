@@ -1832,7 +1832,7 @@ fn hundred_thousand(name: &str, item: &str) -> String {
 /// Proc `name`, which reads `value` `n` times, one read a line from the line after its
 /// name, then tests the last read against `empty`.
 fn reading(name: &str, value: &str, n: usize, empty: &str) -> String {
-    let reads = format!("  x := {value}\n") + &format!("  x = {value}\n").repeat(n - 1);
+    let reads = format!("  mut x := {value}\n") + &format!("  x = {value}\n").repeat(n - 1);
     format!("{name} :: proc() {{\n{reads}  if x == {empty} {{\n    $ echo hi\n  }}\n}}\n")
 }
 

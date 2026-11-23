@@ -835,6 +835,21 @@ fn cases() -> Vec<Case> {
             "a proc with type parameters is declared at the top level",
             "go :: proc() -> str {\n  same[T] :: proc(x: T) -> T {\n    x\n  }\n  same(\"日本\")\n}\n",
         ),
+        main_case(
+            "parse/mut_on_a_constant",
+            "`mut` marks only a local",
+            "mut LIMIT :: 3\n",
+        ),
+        main_case(
+            "parse/mut_on_a_loop_variable",
+            "`mut` marks only a local",
+            "go :: proc(xs: list[int]) {\n  for mut x in xs {\n    $ echo #{x}\n  }\n}\n",
+        ),
+        main_case(
+            "parse/mut_on_a_struct_field",
+            "`mut` marks only a local",
+            "Repo :: struct { mut url: str }\n",
+        ),
         // --- Packages -------------------------------------------------------------------
         main_case(
             "package/unknown_collection",
@@ -1392,6 +1407,21 @@ fn cases() -> Vec<Case> {
             "go :: proc(path: str) {\n  if true {\n    path := \"x\"\n  }\n}\n",
         ),
         main_case(
+            "resolve/local_not_mut",
+            "`tries` is not mut",
+            "go :: proc() {\n  tries := 0\n  tries += 1\n  $ echo #{tries}\n}\n",
+        ),
+        main_case(
+            "resolve/parameter_not_mut",
+            "`tries` is not mut",
+            "go :: proc(~tries: int = 3) {\n  tries -= 1\n  $ echo #{tries}\n}\n",
+        ),
+        main_case(
+            "resolve/unused_mut",
+            "`tries` is mut but never changed",
+            "go :: proc() {\n  mut tries := 0\n  $ echo #{tries}\n}\n",
+        ),
+        main_case(
             "resolve/unknown_kind",
             "unknown service kind",
             "site :: service(manul) {\n}\n",
@@ -1621,7 +1651,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/load_steps",
             "ran past the load's 1000000 steps",
-            "spin :: proc() -> int {\n  n := 0\n  for _ in 0..<2000000 {\n    n += 1\n  }\n  n\n}\n\nN :: spin()\n",
+            "spin :: proc() -> int {\n  mut n := 0\n  for _ in 0..<2000000 {\n    n += 1\n  }\n  n\n}\n\nN :: spin()\n",
         ),
         main_case("consts/load_nesting", "nests deeper than 256 at load", &proc_chain),
         main_case(
@@ -1653,7 +1683,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/mismatch_quoted_literal",
             "expected int, found str",
-            "go :: proc() {\n  tries := 1\n  tries = \"3\"\n}\n",
+            "go :: proc() {\n  mut tries := 1\n  tries = \"3\"\n}\n",
         ),
         main_case(
             "check/mismatch_int_for_float",
@@ -1799,7 +1829,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/assign_to_an_instance_field",
             "cannot assign to a field of t, an instance of Target",
-            "Target :: schema { host: str }\n\ngo :: proc(t: Target) {\n  t.host = \"例え.example.com\"\n}\n",
+            "Target :: schema { host: str }\n\ngo :: proc(mut t: Target) {\n  t.host = \"例え.example.com\"\n}\n",
         ),
         main_case(
             "check/schema_slot_read",
@@ -1854,17 +1884,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/branch_assigns_outer",
             "a parallel branch cannot assign",
-            "go :: proc() {\n  total := 0\n  parallel {\n    total = 1\n    $ make\n  }\n}\n",
+            "go :: proc() {\n  mut total := 0\n  parallel {\n    total = 1\n    $ make\n  }\n}\n",
         ),
         main_case(
             "check/compound_assignment",
             "+= needs",
-            "go :: proc() {\n  done := false\n  done += true\n}\n",
+            "go :: proc() {\n  mut done := false\n  done += true\n}\n",
         ),
         main_case(
             "check/read_only_fields",
             "are read-only",
-            "import \"afkd\"\ngo :: proc(r: afkd.Run) {\n  r.id = \"x\"\n}\n",
+            "import \"afkd\"\ngo :: proc(mut r: afkd.Run) {\n  r.id = \"x\"\n}\n",
         ),
         main_case(
             "check/parallel_max",
@@ -3840,7 +3870,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 480;
+const SITES: usize = 483;
 
 #[test]
 fn the_catalogue_covers_every_site() {

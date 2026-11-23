@@ -76,7 +76,7 @@ caller :: service(interval) {{
     match sh("test -f done.marker") {{
       .ok(_) => {{ }}
       .err(_) => {{
-        lines: list[str] = [ ]
+        mut lines: list[str] = [ ]
         with sandbox(off_box) {{
           lines += [ ping() ]
         }}
@@ -87,7 +87,7 @@ caller :: service(interval) {{
           lines += [ ping() ]
         }}
         lines += [ ping() ]
-        out := ""
+        mut out := ""
         for line in lines {{
           out = out + line + "\n"
         }}

@@ -193,7 +193,7 @@ develop :: service(kanban) {{
     }}
   }}
   on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
-    why := ""
+    mut why := ""
     if outcome.error != nil {{ why = outcome.error.message }}
     match kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.error == nil}}: #{{why}}") {{
       .ok(_) => {{ }}
@@ -201,7 +201,7 @@ develop :: service(kanban) {{
     }}
   }}
   on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
-    why := ""
+    mut why := ""
     if outcome.error != nil {{ why = outcome.error.message }}
     match kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.error == nil}} error=#{{why}}") {{
       .ok(_) => {{ }}

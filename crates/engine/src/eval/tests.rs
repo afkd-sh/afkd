@@ -1112,7 +1112,7 @@ fn a_bound_proc_fills_each_parameter_from_its_values_then_the_call() {
     // by name, else the proc's own default (§8.6). The values are copies taken at the partial,
     // so the reassigned `card` reaches neither call.
     let h = Harness::new(
-        r#"card := Card{ id: "c-1", title: "日本 ✓" }
+        r#"mut card := Card{ id: "c-1", title: "日本 ✓" }
 mail := fn.partial(post, card=card, via="mail", loud=false)
 later := fn.partial(post, text="later — 後で", tries=7, via="chat", loud=true)
 open := fn.partial(post, card=card, text="open — 開")
@@ -2169,7 +2169,7 @@ picked :: proc() -> list[proc(target: str) -> str] {
 
 implement :: proc(project: Project, step: proc(target: str) -> str) {
   _ = kit("From a field.", tools=project.tools)
-  xs := [ lint ]
+  mut xs := [ lint ]
   xs = xs + [ fn.partial(build, jobs=2) ]
   _ = kit("From a local.", tools=xs)
   _ = kit("From a parameter.", tools=[ step ])
@@ -3962,7 +3962,7 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
         },
         // A fault the evaluator raises of itself, not `fail`: the run's own.
         Row {
-            body: "m := { \"web-ui\": 1 }\nm[\"api\"] += 1\n$ echo never",
+            body: "mut m := { \"web-ui\": 1 }\nm[\"api\"] += 1\n$ echo never",
             rest: "",
             at: "+=",
             message: "no key \"api\"",
@@ -3972,7 +3972,7 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
         // The same, raised inside a proc: the proc's node closes failed, and the run holds why.
         Row {
             body: "tidy()\n$ echo never",
-            rest: "tidy :: proc() {\n  m := { \"web-ui\": 1 }\n  m[\"api\"] += 1\n}\n",
+            rest: "tidy :: proc() {\n  mut m := { \"web-ui\": 1 }\n  m[\"api\"] += 1\n}\n",
             at: "+=",
             message: "no key \"api\"",
             ran: &[],
@@ -4843,7 +4843,7 @@ HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
 repo_dirs :: proc() -> list[str] {
-  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
     root = "/srv/app — 日本"
   }
@@ -6531,7 +6531,7 @@ fn the_std_imports_example_runs() {
 #[test]
 fn fs_read_file_gives_ok_or_err() {
     let h = Harness::new(
-        "text := \"no notes\"\nreason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  .ok(read) => text = read\n  .err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\na: result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  .ok(read) => $ printf %s #{read}\n  .err(y) => $ printf %s #{y.path} #{y.message}\n}",
+        "mut text := \"no notes\"\nmut reason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  .ok(read) => text = read\n  .err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\nmut a: result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  .ok(read) => $ printf %s #{read}\n  .err(y) => $ printf %s #{y.path} #{y.message}\n}",
         "",
     );
     h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
@@ -9284,7 +9284,7 @@ show_match :: proc(pattern: str, text: str) -> str {
 show_found :: proc(pattern: str, text: str) -> str {
   match re.find_all(pattern, text) {
     .ok(found) => {
-      out := "#{len(found)}:"
+      mut out := "#{len(found)}:"
       for f in found { out = out + " <" + f + ">" }
       return out
     }
@@ -9537,7 +9537,7 @@ const SHOW_CSV: &str = r##"
 show_maps :: proc(text: str, sep: str) -> str {
   match csv.decode(text, sep=sep) {
     .ok(rows) => {
-      out := "#{len(rows)}:"
+      mut out := "#{len(rows)}:"
       for row in rows { out = out + " <" + (row["vara"] ?? "?") + "=" + (row["öre"] ?? "?") + ">" }
       return out
     }
@@ -9548,7 +9548,7 @@ show_maps :: proc(text: str, sep: str) -> str {
 show_rows :: proc(text: str, sep: str) -> str {
   match csv.decode_rows(text, sep=sep) {
     .ok(rows) => {
-      out := "#{len(rows)}:"
+      mut out := "#{len(rows)}:"
       for row in rows { out = out + " [" + row[0] + "|" + row[1] + "]" }
       return out
     }
@@ -10088,7 +10088,7 @@ Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
 show_rows :: proc(text: str) -> str {
   match json.decode[list[Seat_Row]](text) {
     .ok(rows) => {
-      out := "#{len(rows)}:"
+      mut out := "#{len(rows)}:"
       for row in rows {
         out = out + " [" + row.name + "|#{row.level}|#{row.seats ?? -1}|#{len(row.tags)}]"
       }
@@ -10178,7 +10178,7 @@ fn json_encode_writes_text_and_round_trips() {
     // back from it (§14.10). The text's rules are `json.rs`'s tables; here is the call as
     // the language makes it, over a value only a process hands a run.
     let h = Harness::new(
-        r#"rows: list[Seat_Row] = [ ]
+        r#"mut rows: list[Seat_Row] = [ ]
 match json.decode[list[Seat_Row]]((sh("cat rows.json") ?? fail("no output")).stdout) {
   .ok(decoded) => rows = decoded
   .err(err) => fail(err.message)
@@ -11870,19 +11870,19 @@ pair :: proc() -> (str, int) {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    plain := "plain-before"
+    mut plain := "plain-before"
     plain = "plain-after 平文"
     $ echo #{plain}
-    ws := WS
+    mut ws := WS
     $ echo #{ws.api_key}
     ws.api_key = "tok-second-秘密"
     $ echo #{ws.api_key}
     ws.api_key += "-tail"
     $ echo #{ws.api_key}
-    wss: list[tracker.Workspace] = [ ws ]
+    mut wss: list[tracker.Workspace] = [ ws ]
     wss[0].api_key = "tok-third"
     $ echo #{wss[0].api_key}
-    n := 0
+    mut n := 0
     ws.api_key, n = pair()
     $ echo #{ws.api_key} n=#{n}
     match tracker.me(ws) {

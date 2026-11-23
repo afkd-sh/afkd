@@ -2900,6 +2900,7 @@ impl<'a> Checker<'a> {
                 name,
                 ty: Some(ty),
                 value,
+                ..
             } => {
                 self.written_type_faults(sc.file, ty);
                 let declared = self.written_type(sc.file, ty);
@@ -2950,10 +2951,11 @@ impl<'a> Checker<'a> {
                 Self::declare(sc, name, ty, Declared::Let { value, rest: &[] });
             }
             StmtKind::LetMany { names, value } => {
-                let written: Vec<&str> = names.iter().map(|name| name.name.as_str()).collect();
+                let written: Vec<&str> =
+                    names.iter().map(|bound| bound.name.name.as_str()).collect();
                 let types = self.destructured(sc, &written, false, value);
-                for (name, ty) in names.iter().zip(types) {
-                    Self::declare(sc, name, ty, Declared::Destructured);
+                for (bound, ty) in names.iter().zip(types) {
+                    Self::declare(sc, &bound.name, ty, Declared::Destructured);
                 }
             }
             // `_ = value` drops it, all its values if it has several.
@@ -3665,7 +3667,7 @@ impl<'a> Checker<'a> {
                 self.push(
                     sc.file,
                     Diagnostic::error(target.span, format!("fields of {ty} are read-only"))
-                        .hint("copy it into a local with :="),
+                        .hint("copy the field into a local with mut name := …"),
                 );
                 (Type::Unknown, root)
             }

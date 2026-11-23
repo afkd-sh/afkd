@@ -185,7 +185,7 @@ build :: proc(node: Node, n: int) -> Node {
 }
 
 walk :: proc(node: Node) -> int {
-  total := 1
+  mut total := 1
   for child in node.children {
     if child.name != "" && len(child.children) >= 0 {
       total = total + walk(child)

@@ -5,7 +5,7 @@ import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    m := { a: "x" }
+    mut m := { a: "x" }
     k := "gone"
     m[k] += "y"
     $ echo after

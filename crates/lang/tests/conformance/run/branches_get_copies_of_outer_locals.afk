@@ -9,7 +9,7 @@ site :: service(manual) {
     xs := [ "ünï" ]
     parallel(max=1) {
       {
-        ys := xs
+        mut ys := xs
         ys += [ "日本" ]
         $ echo #{len(ys)}
       }

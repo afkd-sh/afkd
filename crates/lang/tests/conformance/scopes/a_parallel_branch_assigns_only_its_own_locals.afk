@@ -2,21 +2,21 @@
 // spec: 4.11, 17.5
 
 
-fanout :: proc(xs: list[str], total: int) {
-  count := 0
-  m := { done: 0 }
+fanout :: proc(xs: list[str], mut total: int) {
+  mut count := 0
+  mut m := { done: 0 }
   parallel {
     count = 1 // error: a parallel branch cannot assign count, declared outside it // note: count is declared here (daemon.afk:6) // hint: declare a local in the branch with :=, or assign after the parallel
     m["done"] = 2 // error: a parallel branch cannot assign m, declared outside it // note: m is declared here (daemon.afk:7) // hint: declare a local in the branch with :=, or assign after the parallel
     {
-      mine := 3
+      mut mine := 3
       mine = 4
     }
     total += 1 // error: a parallel branch cannot assign total, declared outside it // note: total is declared here (daemon.afk:5) // hint: declare a local in the branch with :=, or assign after the parallel
   }
   parallel(max=2) for x in xs {
     count += 1 // error: a parallel branch cannot assign count, declared outside it // note: count is declared here (daemon.afk:6) // hint: declare a local in the branch with :=, or assign after the parallel
-    n := len(x)
+    mut n := len(x)
     n = 0
   }
   count = 5

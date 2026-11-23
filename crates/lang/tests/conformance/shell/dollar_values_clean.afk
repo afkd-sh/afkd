@@ -11,7 +11,7 @@ ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
     .err(e) => fail("git status: #{e.message}")
   }
 
-  branch := $ git rev-parse --verify HEAD
+  mut branch := $ git rev-parse --verify HEAD
   branch = $ git rev-parse --abbrev-ref HEAD
   _ = $ docker stop #{name}           // run it, ignore a failure
   return $ cargo test --workspace     // in a proc returning its result

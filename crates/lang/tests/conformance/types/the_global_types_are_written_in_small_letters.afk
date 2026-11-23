@@ -46,7 +46,7 @@ listing :: proc(path: str) -> result[list[str], fs.Error] {
 }
 
 deepest :: proc(rows: list[map[str, list[int]]], extra: list[str]?, seen: map[str, int]?) -> int {
-  total := len(extra ?? [ ]) + len(seen ?? { })
+  mut total := len(extra ?? [ ]) + len(seen ?? { })
   for row in rows {
     for _, items in row {
       total = total + len(items)

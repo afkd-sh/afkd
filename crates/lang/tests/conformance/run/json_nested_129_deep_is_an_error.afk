@@ -5,7 +5,7 @@ import "afkd"; import "svc:manual"; import "std:json"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    deep := "1"
+    mut deep := "1"
     for _ in 0..<129 {
       deep = "[" + deep + "]"
     }

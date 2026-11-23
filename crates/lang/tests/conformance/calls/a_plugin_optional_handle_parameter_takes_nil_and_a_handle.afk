@@ -18,7 +18,7 @@ nightly :: service(interval) {
     _ = tracker.relate(issue, parent=nil)
     _ = tracker.relate(issue, parent=parent)
     _ = tracker.relate(issue)
-    maybe: tracker.Issue? = nil
+    mut maybe: tracker.Issue? = nil
     if run.id != "" {
       maybe = parent
     }

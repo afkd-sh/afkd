@@ -18,7 +18,7 @@ host_name :: proc() -> str {
 
 /// Each dir with its place, in order.
 labelled :: proc(dirs: list[str]) -> list[str] {
-  out: list[str] = [ ]
+  mut out: list[str] = [ ]
   for i, dir in dirs {
     out += [ "#{i}:#{dir}" ]
   }

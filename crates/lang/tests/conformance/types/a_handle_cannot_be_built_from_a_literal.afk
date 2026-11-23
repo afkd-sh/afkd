@@ -11,7 +11,7 @@ find :: proc() -> kanban.Card {
   "c-1" // error: a kanban.Card cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action
 }
 
-relabel :: proc(c: kanban.Card) {
+relabel :: proc(mut c: kanban.Card) {
   c = "カード 42" // error: a kanban.Card cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action
   label(c, "ok")
 }

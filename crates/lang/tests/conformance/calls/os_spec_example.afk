@@ -7,7 +7,7 @@ main :: proc(args: list[str]) {
     fail("rsync is not installed on #{os.hostname()}")
   }
   $ rsync -a ./site/ backup:/srv/site/
-  opener := "xdg-open"
+  mut opener := "xdg-open"
   if os.platform() == "macos" { opener = "open" }
   $ #{opener} "rapport — 日本.html"
 }

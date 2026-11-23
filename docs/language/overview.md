@@ -306,7 +306,7 @@ Full rules: [literals](reference.md#17-literals), [lists and maps](reference.md#
 
 ## Locals and constants
 
-A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local, `=` assigns it again, and `+=` and `-=` update it in place. A local may not reuse a name already in scope, so nothing is ever shadowed.
+A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local. A name is immutable unless it is declared `mut`: `mut name := value` declares one that `=` assigns again and `+=` and `-=` update in place, and a change to a name without the `mut` is a load error, `` `name` is not mut ``. A local may not reuse a name already in scope, so nothing is ever shadowed.
 
 ```afk
 import "svc:manual"
@@ -319,8 +319,8 @@ deploy :: service(manual) {
   work_dir REPO
 
   on_run proc(run) {
-    attempt := 1
-    target := TARGET
+    mut attempt := 1
+    mut target := TARGET
     for _ in 0..<TRIES {
       match exec([ "./deploy", target ]) {
         .ok(_) => return
@@ -371,12 +371,12 @@ Full rules: [inference and annotation](reference.md#211-inference-and-annotation
 
 ### Value semantics
 
-Every value is copied when it is assigned and when it is passed, so nothing is shared between two names and a proc can never change its caller's variables. A collection is changed through the name that holds it: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `xs += [ ... ]` to append and `xs[i] =` to replace.
+Every value is copied when it is assigned and when it is passed, so nothing is shared between two names and a proc can never change its caller's variables. A collection is changed through the `mut` name that holds it, and `mut` covers the whole value, its fields and items at any depth: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `xs += [ ... ]` to append and `xs[i] =` to replace.
 
 ```afk
 import "svc:manual"
 
-note :: proc(steps: list[str]) {
+note :: proc(mut steps: list[str]) {
   steps += [ "bench" ]
   $ echo #{len(steps)} steps in the copy
 }
@@ -384,12 +384,12 @@ note :: proc(steps: list[str]) {
 tidy :: service(manual) {
   on_run proc(run) {
     a := [ "fmt", "clippy" ]
-    b := a
+    mut b := a
     b += [ "test" ]
     b[0] = "fmt --check"
     note(b)
 
-    dirs := { blog: "/srv/blog", shop: "/srv/shop" }
+    mut dirs := { blog: "/srv/blog", shop: "/srv/shop" }
     name := "docs"
     dirs["blog"] = "/srv/blog-v2"
     dirs[name] = "/srv/docs"
@@ -521,7 +521,7 @@ nightly :: service(daily) {
   at "02:30"
 
   on_run proc(run) {
-    release := APP
+    mut release := APP
     release.branch = "release"
     verify(release)
   }
@@ -796,7 +796,7 @@ MIRRORS :: [ "https://a.example", "https://b.example", "https://c.example" ]
 
 fetch :: service(manual) {
   on_run proc(run) {
-    got := false
+    mut got := false
     for mirror in MIRRORS {
       match exec([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]) {
         .ok(_) => {
@@ -978,7 +978,7 @@ import "svc:manual"
 CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 
 count_failures :: proc(checks: list[str]) -> int {
-  failed := 0
+  mut failed := 0
   for check in checks {
     match sh(check, timeout=20m) {
       .ok(_) => { }
@@ -1489,7 +1489,7 @@ develop :: service(manual) {
       .ok(_) => { }
       .err(e) => fail("coder: #{e.message}")
     }
-    review := ""
+    mut review := ""
     match fs.read_file("#{PROMPTS}/review.md") {
       .ok(text) => review = text
       .err(err) => fail("cannot read #{err.path}: #{err.message}")
@@ -1568,7 +1568,7 @@ audit :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run) {
-    findings: list[Finding] = [ ]
+    mut findings: list[Finding] = [ ]
     match auditor("List every unchecked unwrap in src/, one finding each.") {
       .ok(found) => findings = found
       .err(e) => fail("the auditor did not answer: #{e.message}")
@@ -2334,7 +2334,7 @@ coder :: agent(claude) {
 }
 
 work :: proc(run: afkd.Run, card: kanban.Card) {
-  task := ""
+  mut task := ""
   match fs.read_file("#{run.scratch_dir}/task/README.md") {
     .ok(text) => task = text
     .err(err) => fail("cannot read #{err.path}: #{err.message}")

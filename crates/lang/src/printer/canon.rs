@@ -524,7 +524,7 @@ fn block_binds(block: &Block, name: &str) -> bool {
 fn stmt_binds(stmt: &Stmt, name: &str) -> bool {
     let own = match &stmt.kind {
         StmtKind::Let { name: bound, .. } => bound.name == name,
-        StmtKind::LetMany { names, .. } => names.iter().any(|bound| bound.name == name),
+        StmtKind::LetMany { names, .. } => names.iter().any(|bound| bound.name.name == name),
         StmtKind::If(stmt) => if_binds(stmt, name),
         StmtKind::Match(stmt) => match_binds(stmt, name),
         StmtKind::For(stmt) => for_binds(stmt, name),

@@ -43,16 +43,16 @@ local :: proc(branch: str) {
 }
 
 built :: proc(pkg: str, jobs: int) {
-  args := "cargo test"
+  mut args := "cargo test"
   args += " -p #{pkg}"
   _ = sh(args, timeout=30m) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:47) // hint: build it as a list for exec, which passes each item as one argument: exec([ "cargo", "test", "-p", pkg ], timeout=30m)
-  cmd := "make"
+  mut cmd := "make"
   cmd += " -j #{jobs}"
   _ = sh(cmd) // warning: sh pastes #{jobs} // note: cmd is given #{jobs} here (daemon.afk:50) // hint: exec([ "make", "-j", "#{jobs}" ])
 }
 
 conditional :: proc(pkg: str, all: bool) {
-  args := "cargo test"
+  mut args := "cargo test"
   if !all {
     args += " -p #{pkg}"
   }
@@ -60,7 +60,7 @@ conditional :: proc(pkg: str, all: bool) {
 }
 
 looped :: proc(tags: list[str]) {
-  cmd := "make"
+  mut cmd := "make"
   for t in tags {
     _ = sh(cmd) // warning: sh pastes #{t} // note: cmd is given #{t} here (daemon.afk:66) // hint: build cmd as a list
     cmd = "make release VERSION=#{t}"
@@ -73,7 +73,7 @@ summed :: proc(from: str, to: str) {
 }
 
 reassigned :: proc(branch: str) {
-  b := branch
+  mut b := branch
   line := "git checkout #{b}"
   b = "main"
   _ = sh(line) // warning: sh pastes #{b} // note: line is given #{b} here (daemon.afk:77) // hint: pass each value in env
@@ -86,13 +86,13 @@ through :: proc(dir: str) {
 }
 
 grown :: proc(t: str) {
-  x := "make #{t}"
+  mut x := "make #{t}"
   x = x + " -v"
   _ = sh(x) // warning: sh pastes #{t} // note: x is given #{t} here (daemon.afk:89) // hint: build x as a list
 }
 
 pair :: proc(p: str) {
-  a := "x #{p}"
+  mut a := "x #{p}"
   b := a + " y"
   a = b + " z"
   _ = sh(b) // warning: sh pastes #{p} // note: b is given #{p} here (daemon.afk:95) // hint: pass each value in env
@@ -100,7 +100,7 @@ pair :: proc(p: str) {
 }
 
 ring :: proc(t: str) {
-  r0 := "make"
+  mut r0 := "make"
   r1 := r0 + " x"
   r2 := r1 + " y"
   r0 = r2 + " #{t}"
@@ -110,7 +110,7 @@ ring :: proc(t: str) {
 }
 
 nested :: proc(x: str, v: bool) {
-  cmd := "make"
+  mut cmd := "make"
   if v {
     flag := " #{x}"
     cmd += flag
@@ -120,7 +120,7 @@ nested :: proc(x: str, v: bool) {
 
 // A call before the locals that give the `#{…}` warns as the one after them does.
 before_its_locals :: proc(x: str) {
-  cmd := "make"
+  mut cmd := "make"
   _ = sh(cmd) // warning: sh pastes #{x} // note: cmd is given #{x} here (daemon.afk:125) // hint: build cmd as a list
   n := " #{x}"
   m := "all" + n

@@ -54,13 +54,13 @@ develop :: service(kanban) {
     _ = kanban.move_to(card, "Review — 着地", at=.bottom)
     ship_all([ .staging, .production ], locale=.pt_br)
     mixed := [ Target.staging, .production ]
-    x := pick(false)
+    mut x := pick(false)
     x = .production
     release := Release{ target: x, locale: .en_gb }
     if release.target == FIRST.target || release == FIRST {
       $ echo same
     }
-    counts: map[Target, int] = { staging: 1, production: 2 }
+    mut counts: map[Target, int] = { staging: 1, production: 2 }
     if has_key(counts, t) {
       $ echo #{counts[t] ?? 0} on #{PORTS["#{t}"] ?? 0}
     }

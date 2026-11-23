@@ -32,7 +32,7 @@ develop :: service(kanban) {
       .ok(_) => { }
       .err(err) => fail("cannot make cache: #{err.message} at #{err.path}")
     }
-    text := ""
+    mut text := ""
     match fs.read_file(NOTES) {
       .ok(notes) => text = notes
       .err(read_err) => $ echo "no notes: #{read_err.message} (#{read_err.path})"

@@ -3,7 +3,7 @@ const F = () => 1 // error: `const` is not a keyword // hint: a constant is decl
 let greeting = "こんにちは" + => "!" // error: `let` is not a keyword // hint: a constant is declared with `::`: write `GREETING :: …`
 
 announce :: proc() {
-  let mut tries = 1 // error: `let` is not a keyword // hint: a local is declared with `:=`: write `name := value`
+  let mut tries = 1 // error: `let` is not a keyword // hint: a local is declared with `:=`: write `mut tries := 1` // warning: `tries` is mut but never changed // hint: drop the mut
   var count int // error: `var` is not a keyword // hint: a local is declared with `:=`: write `name := value`
   let f = () => 1 // error: expected an expression, found `)` // error: `let` is not a keyword // hint: a local is declared with `:=`: write `f := …`
   let label = "日本 ✓" ++ "!" // error: expected an expression, found `+` // error: `let` is not a keyword // hint: a local is declared with `:=`: write `label := …`

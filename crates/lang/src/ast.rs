@@ -570,6 +570,8 @@ pub struct Proc {
 /// optional leading `~` (reference §6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
+    /// The `mut` that lets the proc change it (reference §6.2).
+    pub mutable: Option<Span>,
     /// The `~` that makes it named-only.
     pub named_only: Option<Span>,
     /// The parameter's name.
@@ -578,7 +580,7 @@ pub struct Param {
     pub ty: Option<Type>,
     /// Its default, if written.
     pub default: Option<Expr>,
-    /// From the `~` or name to the end of the type or default.
+    /// From the `mut`, `~` or name to the end of the type or default.
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
@@ -802,11 +804,13 @@ pub struct Slot {
 /// `name: T`, whose type must be that one (reference §10.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotParam {
+    /// The `mut` that lets the slot change it.
+    pub mutable: Option<Span>,
     /// The parameter's name; `_` skips it.
     pub name: Ident,
     /// Its type as written; `None` when it is left out, and then the kind's.
     pub ty: Option<Type>,
-    /// From the name to the end of the type.
+    /// From the `mut` or name to the end of the type.
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
@@ -914,11 +918,22 @@ impl Stmt {
     }
 }
 
+/// One name of a destructuring `a, mut b := f()` (reference §4.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LetName {
+    /// The `mut` that lets the local change.
+    pub mutable: Option<Span>,
+    /// The name; `_` drops its value.
+    pub name: Ident,
+}
+
 /// The statements of reference §4.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
     /// `name := value`, or `name: T = value` when `ty` is set (reference §4.3).
     Let {
+        /// The `mut` that lets the local change.
+        mutable: Option<Span>,
         /// The new local.
         name: Ident,
         /// Its written type, if it has one.
@@ -929,7 +944,7 @@ pub enum StmtKind {
     /// `a, b := value` (reference §4.3): one new local per value; `_` drops one.
     LetMany {
         /// The new locals, in order; a `_` drops its value.
-        names: Vec<Ident>,
+        names: Vec<LetName>,
         /// The multi-value call.
         value: Expr,
     },
@@ -1103,14 +1118,20 @@ impl Pattern {
     /// of `.failed(why, code)`; a `_` binds nothing.
     #[must_use]
     pub fn bindings(&self) -> Vec<&Ident> {
+        self.bound_places()
+            .into_iter()
+            .filter_map(|place| place.name.as_ref())
+            .collect()
+    }
+
+    /// The places that bind a name, in order, each with the `mut` it was written with.
+    #[must_use]
+    pub fn bound_places(&self) -> Vec<&PatternPlace> {
         match &self.kind {
             PatternKind::Member {
                 places: Some(places),
                 ..
-            } => places
-                .iter()
-                .filter_map(|place| place.name.as_ref())
-                .collect(),
+            } => places.iter().filter(|place| place.name.is_some()).collect(),
             PatternKind::Member { places: None, .. } | PatternKind::Any | PatternKind::Error => {
                 Vec::new()
             }
@@ -1139,6 +1160,8 @@ pub enum PatternKind {
 /// One place of a member pattern: `why` or `_` of `.failed(why, _)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternPlace {
+    /// The `mut` that lets the arm change what it binds.
+    pub mutable: Option<Span>,
     /// The name it binds; `None` for `_`.
     pub name: Option<Ident>,
     /// The place's span.

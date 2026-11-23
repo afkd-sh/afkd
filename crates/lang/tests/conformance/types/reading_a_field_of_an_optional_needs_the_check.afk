@@ -2,7 +2,7 @@
 // spec: 2.6, 3.6
 import "std:fs"
 go :: proc(p: str) {
-  n, problem := check(p)
+  n, mut problem := check(p)
   // error-next: cannot read .reason of a Problem?, which may be nil // hint: problem may be nil: check it first with if problem != nil { … problem.reason … }, or give a fallback: (problem ?? …).reason
   $ echo #{n} #{problem.reason}
   // An assignment has no fallback, so its hint is the check alone.

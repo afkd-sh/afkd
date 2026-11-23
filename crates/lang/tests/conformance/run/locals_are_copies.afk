@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     a := [ 1, 2 ]
-    b := a
+    mut b := a
     b += [ 3 ]
     $ echo #{len(a)} #{len(b)}
     xs := [ 1 ]
@@ -16,7 +16,7 @@ site :: service(manual) {
   }
 }
 
-grow :: proc(items: list[int]) {
+grow :: proc(mut items: list[int]) {
   items += [ 9 ]
   $ echo #{len(items)}
 }

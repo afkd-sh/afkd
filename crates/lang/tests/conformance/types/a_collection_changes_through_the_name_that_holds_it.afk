@@ -17,7 +17,7 @@ mutate :: service(manual) {
     make()["k"] = "v" // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
     items()[0] = "z" // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
     items() += [ "c" ] // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
-    held := items()
+    mut held := items()
     held[0] = "z"
     held += [ "c" ]
     $ echo #{len(held)}

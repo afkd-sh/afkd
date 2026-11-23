@@ -27,7 +27,7 @@ nightly :: service(interval) {
     if ws == WS || ws != STAGING {
       $ echo "#{ws.base_url} #{len(ws.watch)}"
     }
-    copy := WS
+    mut copy := WS
     copy.base_url = "https://eu.tracker.example.com"
     copy.watch = [ .low ]
     all: list[tracker.Workspace] = [ copy, ws ]

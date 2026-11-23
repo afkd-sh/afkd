@@ -14,7 +14,7 @@ site :: service(manual) {
       shared.DeployTarget{ host: "ブログ.example.com", port: 443 },
       shared.DeployTarget{ host: "staging — 日本", port: 8080 },
     ]
-    phase := shared.BuildPhase.live
+    mut phase := shared.BuildPhase.live
     for target in targets {
       note := StepNote{ text: shared.describe(target, phase) }
       $ echo #{note.text}

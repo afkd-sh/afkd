@@ -845,7 +845,7 @@ nightly :: service(daily) {
 - Arguments are passed by position. A parameter with a default may be left out, so those come after the ones without. The first call makes three tries, and the second five.
 - A `~` before the name makes a parameter named-only: a call passes it as `pause=2m`, without the `~`, never by position.
 - A default is fixed when the config loads: a literal, a constant, `env.get(…)`, a named proc, a schema instance, or a call of a top-level proc or of a std function that runs at load, never another call or a local.
-- A parameter is a local of the proc's body. The proc may assign it, and only its own copy changes.
+- A parameter is a local of the proc's body, and it holds what it was given unless it is declared `mut`: `mut tries: int` lets the proc assign it, and only its own copy changes. `mut` stands first, before a `~`, as in `mut ~pause := 5s`.
 
 `0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "std:time"`.
 
@@ -900,8 +900,8 @@ Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-fo
 COMMANDS :: [ "cargo clippy --workspace", "cargo test --workspace", "pnpm --dir web test" ]
 
 count_failures :: proc(cmds: list[str]) -> (int, str) {
-  failed := 0
-  first := ""
+  mut failed := 0
+  mut first := ""
   for cmd in cmds {
     match sh(cmd, timeout=30m) {
       .ok(_) => { }
@@ -930,6 +930,7 @@ nightly :: service(daily) {
 }
 ```
 
+- A name is immutable unless it is declared `mut`, so `mut failed := 0` can take the `failed += 1` below, and a name that is not `mut` holds its value to the end of its block. `mut` covers the whole value: through a `mut` name its fields and items change too. A name changed without it is `` `failed` is not mut ``, hinted `declare it mut failed := …`, and a `mut` that nothing changes is a warning, `` `failed` is mut but never changed ``, from `afkd lint`. In a destructuring it stands before each name it marks, `a, mut b := f()`, and in a `match` arm before the name it binds, `.ok(mut v) => …`.
 - `-> (int, str)` declares two return values, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too.
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
@@ -1272,7 +1273,7 @@ run_check :: proc(check: Check) -> bool {
 }
 
 with_more_time :: proc(check: Check, extra: duration) -> Check {
-  longer := check
+  mut longer := check
   longer.timeout = check.timeout + extra
   longer
 }
@@ -1365,7 +1366,7 @@ CHECKS :: [
 ]
 
 count_failures :: proc() -> int {
-  failed := 0
+  mut failed := 0
   for check in CHECKS {
     match sh(check.cmd, timeout=check.timeout) {
       .ok(_) => { }
@@ -1965,7 +1966,7 @@ count_failures :: proc(run: afkd.Run) -> int {
       .err(r) => $ touch #{run.scratch_dir}/#{check.name}.failed
     }
   }
-  failed := 0
+  mut failed := 0
   for check in CHECKS {
     if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
       failed += 1
@@ -2242,7 +2243,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 22 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 23 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -2259,7 +2260,7 @@ match fs.make_dir(dir, parents=true) {
   .ok(_) => { }
   .err(made) => fail("cannot make #{made.path}: #{made.message}")
 }
-notes := "(no notes)"
+mut notes := "(no notes)"
 match fs.read_file("NOTES — メモ.md") {
   .ok(text) => notes = text
   .err(err) => notes = "(no notes: #{err.message})"
@@ -2313,7 +2314,7 @@ page := match page_ran {
   .ok(p) => p
   .err(e) => fail("catalog: #{e.message}")
 }
-rows: list[Row] = [ ]
+mut rows: list[Row] = [ ]
 match json.decode[Page](page.stdout) {
   .ok(found) => rows = found.items
   .err(err) => fail("catalog: #{err.message}")
@@ -2422,7 +2423,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
-  output := fs.read_file(log_path) ?? "(no output kept)"
+  mut output := fs.read_file(log_path) ?? "(no output kept)"
   if len(output) > 20000 {
     output = "(too long to quote: read #{log_path})"
   }
@@ -2684,7 +2685,7 @@ fixer :: agent(claude) {
 
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
-  output := fs.read_file(log_path) ?? "(no output kept)"
+  mut output := fs.read_file(log_path) ?? "(no output kept)"
   if len(output) > 20000 {
     output = "(too long to quote: read #{log_path})"
   }
@@ -3166,7 +3167,7 @@ report_add_line :: proc(report: Report, line: str) -> Report {
 }
 
 report_write :: proc(report: Report, path: str) -> result[nil, fs.Error] {
-  text := "# #{report.title}\n"
+  mut text := "# #{report.title}\n"
   for line in report.lines {
     text += "- #{line}\n"
   }
@@ -3409,7 +3410,7 @@ check_site :: proc(site: Site) -> bool {
 }
 
 find_down_sites :: proc() -> map[str, str] {
-  down: map[str, str] = { }
+  mut down: map[str, str] = { }
   for site in SITES {
     if contains(MUTED, site.name) {
       $ echo #{site.name} is muted
@@ -3425,7 +3426,7 @@ find_down_sites :: proc() -> map[str, str] {
 }
 
 recheck_down_sites :: proc(down: map[str, str]) -> map[str, str] {
-  still := down
+  mut still := down
   for site in SITES {
     if has_key(still, site.name) && check_site(site) {
       delete_key(still, site.name)
@@ -3435,7 +3436,7 @@ recheck_down_sites :: proc(down: map[str, str]) -> map[str, str] {
 }
 
 write_report :: proc(down: map[str, str], run: afkd.Run) -> str {
-  report := "#{len(down)} site(s) down:\n"
+  mut report := "#{len(down)} site(s) down:\n"
   for name, team in down {
     report += "- #{name}: page #{team}\n"
   }
@@ -3453,7 +3454,7 @@ uptime :: service(interval) {
   work_dir "/home/you/ops"
 
   on_run proc(run) {
-    down := find_down_sites()
+    mut down := find_down_sites()
     if len(down) > 0 {
       time.sleep(30s)
       down = recheck_down_sites(down)

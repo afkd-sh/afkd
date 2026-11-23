@@ -31,7 +31,7 @@ standup_digest :: service(daily) {
   work_dir "/path/to/repo"
 
   on_run proc(run) {
-    since := "yesterday"
+    mut since := "yesterday"
     // Reach back over the weekend on a Monday.
     if time.weekday(time.now()) == .mon {
       since = "Friday"

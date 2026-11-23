@@ -20,7 +20,7 @@ need :: proc(s: str) {
   $ echo #{s}
 }
 
-roots :: proc(m: map[str, str], repo: str) {
+roots :: proc(mut m: map[str, str], repo: str) {
   a := m["blog"]
   c := m["web-ui"]
   d := m["#{repo}-dir"]

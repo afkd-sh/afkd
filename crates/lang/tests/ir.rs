@@ -1806,15 +1806,15 @@ pair :: proc() -> (str, int) {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    ws := tracker.Workspace{ api_key: "tok-first" }
+    mut ws := tracker.Workspace{ api_key: "tok-first" }
     ws.api_key = "tok-second-秘密"
     ws.api_key += "-tail"
-    wss: list[tracker.Workspace] = [ ws ]
+    mut wss: list[tracker.Workspace] = [ ws ]
     wss[0].api_key = "tok-third"
-    n := 0
+    mut n := 0
     ws.api_key, n = pair()
     ws.base_url = "https://eu.tracker.example.com"
-    plain := "tok-fifth"
+    mut plain := "tok-fifth"
     plain = "tok-sixth"
     $ echo #{ws.api_key} #{n} #{plain} #{len(wss)}
   }
@@ -1855,7 +1855,7 @@ split :: proc(s: str) -> (str, str) {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     head, _ := split("a b")
-    m := { k: "" }
+    mut m := { k: "" }
     _, m["k"] = split(head)
     _ = sh("cargo fmt --check")
     $ echo #{head} #{m["k"] ?? ""}
@@ -2171,7 +2171,7 @@ tests :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     x := "日本 a;b"
-    r := $ echo #{x} → 本番 // the shell's
+    mut r := $ echo #{x} → 本番 // the shell's
     _ = $ false
     r = tests()
     $ echo "a #{x}" '日本 #{x}'

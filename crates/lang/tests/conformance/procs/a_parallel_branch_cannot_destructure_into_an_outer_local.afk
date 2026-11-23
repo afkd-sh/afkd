@@ -2,7 +2,7 @@
 // spec: 4.11, 4.3
 
 go :: proc(x: str) {
-  a := ""
+  mut a := ""
   parallel {
     a, _ = split(x) // error: a parallel branch cannot assign a, declared outside it // note: a is declared here (daemon.afk:5) // hint: declare a local in the branch with :=, or assign after the parallel
     {

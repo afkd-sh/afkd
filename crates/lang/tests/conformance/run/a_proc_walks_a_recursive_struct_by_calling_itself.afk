@@ -17,7 +17,7 @@ DOC :: `
 `
 
 count :: proc(tree: Tree) -> int {
-  total := 1
+  mut total := 1
   for child in tree.children {
     total = total + count(child)
   }
@@ -25,7 +25,7 @@ count :: proc(tree: Tree) -> int {
 }
 
 render :: proc(tree: Tree, depth: int) -> str {
-  line := "#{depth}:#{tree.name}"
+  mut line := "#{depth}:#{tree.name}"
   for child in tree.children {
     line = "#{line} #{render(child, depth + 1)}"
   }

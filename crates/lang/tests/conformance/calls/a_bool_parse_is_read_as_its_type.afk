@@ -8,7 +8,7 @@ import "std:bool"
 
 check :: proc(text: str) -> bool {
   ok, err := bool.from_str(text) // error: bool.from_str(text) gives one result[bool, bool.Error], not 2 values // hint: match it: match bool.from_str(text) { .ok(ok) => …; .err(err) => … }
-  sure: bool = bool.from_str(text) // error: expected bool, found result[bool, bool.Error] // note: local sure is declared here (daemon.afk:11)
+  mut sure: bool = bool.from_str(text) // error: expected bool, found result[bool, bool.Error] // note: local sure is declared here (daemon.afk:11)
   match bool.parse_str(text) { // error: cannot match a bool? // hint: match takes a result[T, E] or an enum value
     .ok(v) => sure = v
     .err(e) => fail(e.message)

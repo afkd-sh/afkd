@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    m := { a: 3 }
+    mut m := { a: 3 }
     m["a"] -= 1
     $ echo #{m["a"] ?? 0}
     k := "gone"

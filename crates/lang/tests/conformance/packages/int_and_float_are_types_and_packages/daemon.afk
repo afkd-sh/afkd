@@ -23,8 +23,8 @@ read :: proc(s: str, t: str) -> Reading {
   x: float = float.from_str(t) ?? 0.0
   whole := int(x)
   real := float(n)
-  e: int.Error? = nil
-  f: float.Error? = nil
+  mut e: int.Error? = nil
+  mut f: float.Error? = nil
   match count_of(s) {
     .ok(_) => {}
     .err(err) => e = err

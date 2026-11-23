@@ -43,7 +43,7 @@ site :: service(manual) {
     }
     $ echo #{word(.low)} #{word(.medium)} #{word(.high)}
     $ echo first #{first_lane([ "web", "ops", "db" ])}
-    lane := 5
+    mut lane := 5
     match lane_of("db") { .ok(found) => lane = found; .err(_) => lane = 0 }
     $ echo lane is #{lane}
   }

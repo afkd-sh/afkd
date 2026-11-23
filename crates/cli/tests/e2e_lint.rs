@@ -217,6 +217,14 @@ fn cases() -> Vec<Case> {
                        a loop variable of this slot shadows it",
         },
         Case {
+            rule: "unused-mut",
+            // A `mut` local that an `$ echo` only reads.
+            tree: entry(main(&manual(
+                "    mut tries := 0\n    $ echo \"försök #{tries} — 日本 ✓\"\n",
+            ))),
+            headline: "daemon.afk:5:5: warning: unused-mut: `tries` is mut but never changed",
+        },
+        Case {
             rule: "scratch-dir-bound",
             tree: entry(main(&format!(
                 "jail :: sandbox {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",

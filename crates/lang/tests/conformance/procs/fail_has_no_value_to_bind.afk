@@ -6,12 +6,12 @@
 
 import "std:time"
 
-go :: proc(m: map[str, str], reason: str) {
+go :: proc(mut m: map[str, str], reason: str) {
   x := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
   x2 := (fail("日本 — no value ✓")) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("日本 — no value ✓")
   a, b := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
-  a2 := ""
-  b2 := ""
+  mut a2 := ""
+  mut b2 := ""
   a2, b2 = fail(reason) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail(reason)
   _ = fail("r") // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("r")
   n := -fail("negated — ✓") // error: this never gives a value, so there is none to bind // hint: end the path on a line of its own, as in fail(…)

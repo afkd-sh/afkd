@@ -35,7 +35,7 @@ site :: service(manual) {
       .ok(r) => $ echo [#{r}]
       .err(rerr) => $ echo #{rerr.message}
     }
-    long := "a"
+    mut long := "a"
     for _ in 0..<15 { long = long + long }
     hang := re.match("(a+)+$", long + "!") ?? true
     $ echo #{len(long)} #{hang}

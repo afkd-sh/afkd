@@ -67,7 +67,7 @@ keeper :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     if !fs.exists("done.marker") {
-      out := ""
+      mut out := ""
       match fs.list_dir("site — 日本") {
         .ok(names) => {
           for name in names {

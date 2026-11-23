@@ -94,7 +94,7 @@ at_load :: proc() {
 
 branches :: proc() {
   parallel {
-    picked := fn.partial(scale, by=2)
+    mut picked := fn.partial(scale, by=2)
     picked = fn.partial(scale, by=3)
     _ = helper("Picked.", tools=[ picked ])
   }
@@ -112,7 +112,7 @@ not_json :: proc(timed: proc(pause: duration), rows: list[proc(n: int) -> Row]) 
 }
 
 kept :: proc(big: bool) {
-  tenfold := fn.partial(scale, by=10)
+  mut tenfold := fn.partial(scale, by=10)
   if big {
     tenfold = fn.partial(scale, by=100)
   }

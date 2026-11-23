@@ -1,0 +1,56 @@
+// case: fail
+// spec: 4.3, 4.4, 4.14, 6.2
+// A name changes only when it is declared `mut`: `=`, `+=`, `-=`, a destructuring `=`, a field
+// or an item target and `delete_key` on one that is not are each an error at the target. Its
+// hint declares the name `mut`: `x := …` for a local, the parameter as written for a
+// parameter, and the arm's place for a name an arm binds.
+Point :: struct { x: int, y: int }
+
+pair :: proc() -> (int, int) {
+  return 1, 2
+}
+
+local :: proc() {
+  n := 0
+  label := "日本"
+  a, b := pair()
+  s := Point{ x: 1, y: 2 }
+  xs := [ 1, 2 ]
+  m := { k: 1 }
+  n = 1 // error: `n` is not mut // hint: declare it mut n := …
+  n += 2 // error: `n` is not mut // hint: declare it mut n := …
+  n -= 1 // error: `n` is not mut // hint: declare it mut n := …
+  a, b = pair() // error: `a` is not mut // hint: declare it mut a := … // error: `b` is not mut // hint: declare it mut b := …
+  s.x = 3 // error: `s` is not mut // hint: declare it mut s := …
+  xs[0] = 4 // error: `xs` is not mut // hint: declare it mut xs := …
+  m["k"] = 5 // error: `m` is not mut // hint: declare it mut m := …
+  delete_key(m, "k") // error: `m` is not mut // hint: declare it mut m := …
+  $ echo #{n} #{label} #{a} #{b} #{s.x} #{xs[0]} #{len(m)}
+}
+
+count :: proc(n: int, total: int, ~step: int = 1) {
+  n = 1 // error: `n` is not mut // hint: declare it mut n: int
+  total += 2 // error: `total` is not mut // hint: declare it mut total: int
+  step -= 1 // error: `step` is not mut // hint: declare it mut ~step: int = 1
+  $ echo #{n} #{total} #{step} 日本
+}
+
+fill :: proc(s: Point, xs: list[int], m: map[str, int]) {
+  s.x = 3 // error: `s` is not mut // hint: declare it mut s: Point
+  xs[0] = 4 // error: `xs` is not mut // hint: declare it mut xs: list[int]
+  m["k"] = 5 // error: `m` is not mut // hint: declare it mut m: map[str, int]
+  delete_key(m, "k") // error: `m` is not mut // hint: declare it mut m: map[str, int]
+  $ echo #{s.x} #{xs[0]} #{len(m)}
+}
+
+swap :: proc(a: int, b: int) {
+  a, b = pair() // error: `a` is not mut // hint: declare it mut a: int // error: `b` is not mut // hint: declare it mut b: int
+  $ echo #{a} #{b} ✓
+}
+
+arm :: proc(r: result[int, str]) {
+  match r {
+    .ok(v) => v += 1 // error: `v` is not mut // hint: write mut before it where the arm binds it: mut v
+    .err(_) => { }
+  }
+}

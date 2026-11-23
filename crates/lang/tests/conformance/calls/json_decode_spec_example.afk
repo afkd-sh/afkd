@@ -18,7 +18,7 @@ catalog :: service(manual) {
       .ok(p) => p
       .err(e) => fail("catalog: #{e.message}")
     }
-    rows: list[Row] = [ ]
+    mut rows: list[Row] = [ ]
     match json.decode[list[Row]](page.stdout) {
       .ok(decoded) => rows = decoded
       .err(err) => fail("catalog: #{err.path}: #{err.message}")

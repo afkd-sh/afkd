@@ -9,8 +9,8 @@ site :: service(manual) {
     line := "x"
     head, tail := split(line)
     head2, _ := split(line)
-    m := { k: "" }
-    a := ""
+    mut m := { k: "" }
+    mut a := ""
     a, m["k"] = split(line)
     q, u := quote([ "a", "b c", "日本 x" ])
     _, rest := quote([])

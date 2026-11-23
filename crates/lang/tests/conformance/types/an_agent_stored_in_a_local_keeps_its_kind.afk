@@ -7,7 +7,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    a := builder
+    mut a := builder
     _ = a("go")
     $ echo #{a.cost}
     for w in [builder] {
@@ -15,9 +15,9 @@ site :: service(manual) {
       $ echo #{w.turns}
     }
     a = reviewer // error: expected claude.Agent, found codex.Agent // note: a is declared here (daemon.afk:10)
-    m := { x: builder }
+    mut m := { x: builder }
     m["y"] = reviewer // error: expected claude.Agent, found codex.Agent
-    l := [builder]
+    mut l := [builder]
     l += [reviewer] // error: expected claude.Agent, found codex.Agent
     _ = builder("go")
     $ echo "#{builder.cost} #{len(m)} #{len(l)}"

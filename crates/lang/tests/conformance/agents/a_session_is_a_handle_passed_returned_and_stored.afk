@@ -31,7 +31,7 @@ site :: service(manual) {
     both := [chat, keyed]
     by_name := { first: chat, second: keyed }
     pair := Pair{ chat, label: "naïve" }
-    maybe: claude.Session? = nil
+    mut maybe: claude.Session? = nil
     maybe = chat
     r := pair.chat("plan")
     s := by_name["first"] ?? chat

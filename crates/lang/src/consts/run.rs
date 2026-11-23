@@ -268,7 +268,7 @@ impl<'p> Scan<'_, 'p, '_> {
             StmtKind::LetMany { names, value } => {
                 self.expr(value);
                 self.locals
-                    .extend(names.iter().map(|name| name.name.as_str()));
+                    .extend(names.iter().map(|bound| bound.name.name.as_str()));
             }
             StmtKind::Assign { target, value, .. } => {
                 self.expr(target);
@@ -1316,7 +1316,9 @@ impl<'p> Resolver<'p, '_> {
 
     fn run_stmt_kind(&mut self, frame: &mut Frame<'p>, stmt: &'p Stmt) -> Flow<()> {
         match &stmt.kind {
-            StmtKind::Let { name, ty, value } => {
+            StmtKind::Let {
+                name, ty, value, ..
+            } => {
                 let zero = match ty {
                     Some(ty) => self.list_zero(frame.file, ty),
                     None => self.sum_zero(frame.file, Some(frame), value, 0),
@@ -1329,9 +1331,9 @@ impl<'p> Resolver<'p, '_> {
                 if values.len() != names.len() {
                     return Err(Stop::Stuck);
                 }
-                for (name, value) in names.iter().zip(values) {
-                    if name.name != "_" {
-                        self.bind(frame, &name.name, value, None)?;
+                for (bound, value) in names.iter().zip(values) {
+                    if bound.name.name != "_" {
+                        self.bind(frame, &bound.name.name, value, None)?;
                     }
                 }
                 Ok(())

@@ -54,7 +54,7 @@ daily :: service(manual) {
       step := double
       _ = local("Double.", tools=[ step ])
     } else {
-      step := fn.partial(scale, by=2)
+      mut step := fn.partial(scale, by=2)
       step = fn.partial(scale, by=3)
       $ echo "#{step(4)}"
     }

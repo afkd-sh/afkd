@@ -3,7 +3,7 @@
 // The procs a load calls run at most 1,000,000 steps in all: the call that runs
 // past them is one error, and every call after it fails without a second.
 spin :: proc(n: int) -> int {
-  total := 0
+  mut total := 0
   for _ in 0..<n {
     total += 1
   }

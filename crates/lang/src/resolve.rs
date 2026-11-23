@@ -65,7 +65,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 39] = [
+const RESERVED: [&str; 40] = [
     "package",
     "import",
     "proc",
@@ -86,6 +86,7 @@ const RESERVED: [&str; 39] = [
     "false",
     "nil",
     "self",
+    "mut",
     "agent",
     "sandbox",
     "queue",
@@ -120,7 +121,7 @@ const SCHEMA_HINT: &str =
 
 /// Why an instance's fields are not assigned (§5.11).
 pub(crate) const INSTANCE_FIXED: &str =
-    "an instance is fixed at load; copy the field into a local with :=";
+    "an instance is fixed at load; copy the field into a local with mut name := …";
 
 /// Why a local, parameter or loop variable cannot take a name (§7.2).
 const BLOCK_SHADOW_HINT: &str =
@@ -485,10 +486,16 @@ pub(crate) enum TypeUse {
 }
 
 /// A local, parameter or loop variable in the code walk.
+#[derive(Clone, Copy)]
 struct Local<'p> {
     name: &'p str,
     span: Span,
     role: Role,
+    /// Whether it was declared `mut` (§2.5), so a change to it is no error.
+    mutable: bool,
+    /// What a hint writes to declare it `mut`: a parameter's whole written span, else the
+    /// name's.
+    site: Span,
 }
 
 impl<'p> Named<'p> for Local<'p> {
@@ -497,10 +504,21 @@ impl<'p> Named<'p> for Local<'p> {
     }
 }
 
+/// A name declared `mut`, which the `unused-mut` warning reads once the walk is done.
+struct MutName {
+    /// The `mut` and the name it marks.
+    span: Span,
+    name: String,
+    /// Whether anything changed it.
+    changed: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Param,
     Local,
+    /// A name a match arm's pattern binds, which the warning calls a local.
+    Arm,
     Loop,
 }
 
@@ -508,7 +526,7 @@ impl Role {
     fn noun(self) -> &'static str {
         match self {
             Self::Param => "parameter",
-            Self::Local => "local",
+            Self::Local | Self::Arm => "local",
             Self::Loop => "loop variable",
         }
     }
@@ -683,6 +701,8 @@ pub(crate) struct Resolver<'p, 'o> {
     /// The top-level proc or slot being walked, whose reads of a name one of its own locals
     /// shadows are warned of once it is walked.
     unit: Option<Unit<'p>>,
+    /// Each name declared `mut` that the walk reached, by file and the start of its name.
+    muts: BTreeMap<(FileId, usize), MutName>,
     /// The type each type argument spells, by file and the brackets' contents' span.
     type_args: HashMap<(FileId, Span), ast::Type>,
     /// The type parameters of the proc being walked (§8.7), which a type's name may name;
@@ -737,6 +757,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             captured: HashSet::new(),
             hidden: Vec::new(),
             unit: None,
+            muts: BTreeMap::new(),
             type_args: HashMap::new(),
             type_params: Vec::new(),
             hidden_type_params: Vec::new(),
@@ -1810,7 +1831,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 w.frames.push(Vec::new());
                 for param in &proc.params {
-                    self.declare(w, &param.name, Role::Param);
+                    self.declare_at(w, &param.name, Role::Param, param.mutable, param.span);
                 }
                 self.walk_block(w, &proc.body);
                 w.frames.pop();
@@ -2378,7 +2399,7 @@ impl<'p> Resolver<'p, '_> {
                     let at = std::mem::replace(&mut w.at, slot_at);
                     w.frames.push(Vec::new());
                     for param in slot.params.iter().filter(|p| p.name.name != "_") {
-                        self.declare(w, &param.name, Role::Param);
+                        self.declare_at(w, &param.name, Role::Param, param.mutable, param.span);
                     }
                     self.walk_block(w, &slot.body);
                     w.frames.pop();
@@ -2610,17 +2631,22 @@ impl<'p> Resolver<'p, '_> {
 
     fn walk_stmt(&mut self, w: &mut Walk<'p>, stmt: &'p Stmt) {
         match &stmt.kind {
-            StmtKind::Let { name, ty, value } => {
+            StmtKind::Let {
+                mutable,
+                name,
+                ty,
+                value,
+            } => {
                 if let Some(ty) = ty {
                     self.walk_type(w.file, ty, TypeUse::Signature);
                 }
                 self.walk_expr(w, value, VALUE);
-                self.declare(w, name, Role::Local);
+                self.declare(w, name, Role::Local, *mutable);
             }
             StmtKind::LetMany { names, value } => {
                 self.walk_expr(w, value, VALUE);
-                for name in names.iter().filter(|name| name.name != "_") {
-                    self.declare(w, name, Role::Local);
+                for bound in names.iter().filter(|bound| bound.name.name != "_") {
+                    self.declare(w, &bound.name, Role::Local, bound.mutable);
                 }
             }
             StmtKind::Assign { target, op, value } => {
@@ -2688,6 +2714,7 @@ impl<'p> Resolver<'p, '_> {
         self.walk_expr(w, &stmt.value, VALUE);
         for arm in &stmt.arms {
             w.frames.push(Vec::new());
+            let places = arm.pattern.bound_places();
             let names = arm.pattern.bindings();
             for (i, name) in names.iter().enumerate() {
                 if let Some(first) = names[..i].iter().find(|n| n.name == name.name) {
@@ -2703,7 +2730,7 @@ impl<'p> Resolver<'p, '_> {
                     );
                     continue;
                 }
-                self.declare(w, name, Role::Local);
+                self.declare(w, name, Role::Arm, places[i].mutable);
             }
             self.walk_stmt(w, &arm.body);
             w.frames.pop();
@@ -2722,7 +2749,7 @@ impl<'p> Resolver<'p, '_> {
         }
         w.frames.push(Vec::new());
         for bind in &stmt.head.binds {
-            self.declare(w, bind, Role::Loop);
+            self.declare(w, bind, Role::Loop, None);
         }
         self.walk_block(w, &stmt.body);
         w.frames.pop();
@@ -2859,8 +2886,23 @@ impl<'p> Resolver<'p, '_> {
                 for arg in args {
                     self.walk_expr(w, &arg.value, pos);
                 }
+                // `delete_key(m, k)` changes `m` as `m[k] = …` does (§7.3).
+                if let (Some(first), true) = (args.first(), self.calls_delete_key(w, callee)) {
+                    self.change_by_delete(w, &first.value);
+                }
             }
         }
+    }
+
+    /// Whether `callee` names the prelude's `delete_key`, which no local of that name
+    /// shadows.
+    fn calls_delete_key(&self, w: &Walk<'p>, callee: &Expr) -> bool {
+        let ExprKind::Name(name) = &callee.kind else {
+            return false;
+        };
+        name == "delete_key"
+            && w.local(name).is_none()
+            && matches!(self.lookup(w.file, name), Some(Target::Prelude(_)))
     }
 
     /// Resolves `value`, the name of a struct field alone (§5.8), which fills the field from
@@ -3298,17 +3340,18 @@ impl<'p> Resolver<'p, '_> {
             }
             return;
         }
-        let (message, hint) = if let Some(local) = w.local(name) {
+        let (message, hint) = if let Some(&local) = w.local(name) {
             if local.role != Role::Loop {
+                self.change(w, local, target);
                 return;
             }
             (
                 format!("cannot assign to loop variable \"{name}\""),
-                "copy it into a local with :=",
+                "copy it into a local with mut copy := <name>, and change that",
             )
         } else {
             let fixed = "definitions are fixed at load";
-            let local = "declare a local with := and assign to that";
+            let local = "declare a local with mut name := … and assign to that";
             match self.lookup(w.file, name) {
                 None if matches!(target.kind, ExprKind::Name(_))
                     && op == AssignOp::Set
@@ -3326,7 +3369,7 @@ impl<'p> Resolver<'p, '_> {
                 Some(Target::Decl { decl, .. }) => match &decl.value {
                     DeclValue::Const(_) => (
                         format!("cannot assign to constant \"{name}\""),
-                        "constants are immutable; copy it into a local with :=",
+                        "constants are immutable; copy it into a local with mut copy := <name>, and change that",
                     ),
                     DeclValue::Def(def) => (
                         format!("cannot assign to {} \"{name}\"", def.kind.as_str()),
@@ -3377,6 +3420,47 @@ impl<'p> Resolver<'p, '_> {
         self.push(w.file, Diagnostic::error(target.span, message).hint(hint));
     }
 
+    /// Records that `target`, a place rooted at `local`, is changed, and reports it when
+    /// `local` was not declared `mut` (§7.2): every change to a name goes through here. Code
+    /// written as a slot without its parentheses is the checker's to report, so its changes
+    /// are recorded and none is an error.
+    fn change(&mut self, w: &Walk<'p>, local: Local<'p>, target: &Expr) {
+        if local.mutable {
+            if let Some(mutable) = self.muts.get_mut(&(w.file, local.span.start)) {
+                mutable.changed = true;
+            }
+            return;
+        }
+        if w.at == In::Bare {
+            return;
+        }
+        let name = local.name;
+        let hint = match local.role {
+            Role::Local | Role::Loop => format!("declare it mut {name} := …"),
+            Role::Param => format!("declare it mut {}", self.text(w.file, local.site)),
+            Role::Arm => format!("write mut before it where the arm binds it: mut {name}"),
+        };
+        self.push(
+            w.file,
+            Diagnostic::error(target.span, format!("`{name}` is not mut")).hint(hint),
+        );
+    }
+
+    /// Records the change `delete_key(place, …)` makes to the local `place` is rooted at.
+    fn change_by_delete(&mut self, w: &Walk<'p>, place: &Expr) {
+        let mut root = place;
+        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
+            root = base;
+        }
+        let ExprKind::Name(name) = &root.kind else {
+            return;
+        };
+        match w.local(name) {
+            Some(&local) if local.role != Role::Loop => self.change(w, local, place),
+            _ => {}
+        }
+    }
+
     /// Reports `name = value` at `span`, `name` naming nothing yet, as the declaration
     /// another language would read it as, then binds `name` as a local so its later
     /// reads do not report again. `lhs` is a destructuring's whole left side.
@@ -3395,10 +3479,13 @@ impl<'p> Resolver<'p, '_> {
             Diagnostic::error(span, format!("\"{name}\" is not declared"))
                 .hint(format!("declare it with `:=`: write `{lhs} := {value}`")),
         );
+        // Bound `mut`, so the assignments that follow are no more errors than the reads.
         w.frames.bind(Local {
             name,
             span,
             role: Role::Local,
+            mutable: true,
+            site: span,
         });
     }
 
@@ -3407,13 +3494,27 @@ impl<'p> Resolver<'p, '_> {
     /// or local definition around it. A prelude function's name, a top-level name of the
     /// package and an imported name it may take, shadowing it in its scope (§3.5); the unit
     /// being walked records it, for the `shadowed-name` warning. `_` binds nothing: it is
-    /// legal only as a loop variable.
-    fn declare(&mut self, w: &mut Walk<'p>, ident: &'p Ident, role: Role) {
+    /// legal only as a loop variable. `mutable` is the `mut` the name was written with: a
+    /// name that has one is recorded, to be warned of unless something changes it.
+    fn declare(&mut self, w: &mut Walk<'p>, ident: &'p Ident, role: Role, mutable: Option<Span>) {
+        self.declare_at(w, ident, role, mutable, ident.span);
+    }
+
+    /// [`declare`](Self::declare) a name whose hint to declare it `mut` writes `site`, a
+    /// parameter's whole written span.
+    fn declare_at(
+        &mut self,
+        w: &mut Walk<'p>,
+        ident: &'p Ident,
+        role: Role,
+        mutable: Option<Span>,
+        site: Span,
+    ) {
         let (file, name) = (w.file, ident.name.as_str());
         if name == "_" {
             match role {
                 Role::Loop => {}
-                Role::Local => self.discard_declared(
+                Role::Local | Role::Arm => self.discard_declared(
                     file,
                     ident.span,
                     "drop the value with `_ = …`, or give it a name",
@@ -3426,6 +3527,8 @@ impl<'p> Resolver<'p, '_> {
             name,
             span: ident.span,
             role,
+            mutable: mutable.is_some(),
+            site,
         };
         if is_reserved_word(name) && !is_shadowable_prelude_word(name) {
             // Bound all the same, so its uses do not report again.
@@ -3442,12 +3545,19 @@ impl<'p> Resolver<'p, '_> {
                 )
                 .note(format!("the first is here {at}"))
                 .hint("rename one"),
-                Role::Local => Diagnostic::error(
-                    ident.span,
-                    format!("\"{name}\" is already declared in this block"),
-                )
-                .note(format!("the first is here {at}"))
-                .hint("use `=` to reassign"),
+                Role::Local | Role::Arm => {
+                    let hint = if first.mutable {
+                        "use `=` to reassign".to_owned()
+                    } else {
+                        format!("declare the first mut, mut {name} := …, and assign it with `=`")
+                    };
+                    Diagnostic::error(
+                        ident.span,
+                        format!("\"{name}\" is already declared in this block"),
+                    )
+                    .note(format!("the first is here {at}"))
+                    .hint(hint)
+                }
                 Role::Loop => {
                     Diagnostic::error(ident.span, format!("\"{name}\" is already declared"))
                         .note(format!("the first is here {at}"))
@@ -3474,6 +3584,15 @@ impl<'p> Resolver<'p, '_> {
         }
         if let Some(unit) = &mut self.unit {
             unit.declared.entry(name).or_insert((ident.span, role));
+        }
+        if let Some(mutable) = mutable {
+            self.muts
+                .entry((file, ident.span.start))
+                .or_insert_with(|| MutName {
+                    span: Span::new(mutable.start, ident.span.end),
+                    name: name.to_owned(),
+                    changed: false,
+                });
         }
         w.frames.bind(local);
     }
@@ -3707,6 +3826,18 @@ impl<'p> Resolver<'p, '_> {
         for (file, span, path) in std::mem::take(&mut self.gone_imports) {
             let uses = self.gone_uses.get(&file).cloned().unwrap_or_default();
             self.push(file, collection::strconv_gone(span, path, &uses));
+        }
+        for ((file, _), mutable) in std::mem::take(&mut self.muts) {
+            if !mutable.changed {
+                let name = &mutable.name;
+                let warning = Diagnostic::warning(
+                    Lint::UnusedMut,
+                    mutable.span,
+                    format!("`{name}` is mut but never changed"),
+                )
+                .hint("drop the mut");
+                self.push(file, warning);
+            }
         }
         // Each value moves out of the memo, so a load never holds two copies of it.
         let mut memo = std::mem::take(&mut self.memo);

@@ -31,7 +31,7 @@ site :: service(manual) {
     mirrors := unique([ Mirror{ name: "日本", port: 1 }, Mirror{ name: "web", port: 2 }, Mirror{ name: "日本", port: 1 } ])
     $ echo #{len(mirrors)} #{mirrors[0].name} #{mirrors[1].name}
     $ echo #{join(keys(OWNERS))} + #{join(values(OWNERS))}
-    seen: map[Target, int] = { }
+    mut seen: map[Target, int] = { }
     seen[.staging] = 1
     seen[targets[0]] = 2
     $ echo #{keys(seen)[0]},#{keys(seen)[1]} #{values(seen)[0]} #{values(seen)[1]}
@@ -43,7 +43,7 @@ site :: service(manual) {
 
 // `xs` joined by `,`.
 join :: proc(xs: list[str]) -> str {
-  text := ""
+  mut text := ""
   for i, x in xs {
     if i > 0 {
       text = "#{text},"

@@ -301,7 +301,7 @@ Node :: struct {
 }
 
 walk :: proc(node: Node) -> int {
-  total := 0
+  mut total := 0
   for child in node.children {
     if child.name != "" && len(child.children) >= 0 {
       total = total + walk(child)
@@ -312,7 +312,7 @@ walk :: proc(node: Node) -> int {
 
 walker :: service(manual) {
   on_run proc(run: afkd.Run) {
-    root := Node{ name: "葉", children: [] }
+    mut root := Node{ name: "葉", children: [] }
     for i in 1..<256 {
       root = Node{ name: "n#{i}", children: [ root ] }
     }

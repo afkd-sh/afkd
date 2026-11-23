@@ -38,6 +38,13 @@ fn clear(span: &mut Span) {
     *span = Span::default();
 }
 
+/// [`clear`] for a span that may not be written, as a `mut`'s: whether it is stays.
+fn clear_opt(span: &mut Option<Span>) {
+    if let Some(span) = span {
+        clear(span);
+    }
+}
+
 fn file(file: &mut File) {
     clear(&mut file.span);
     file.end = Trivia::NONE;
@@ -89,6 +96,7 @@ fn decl(decl: &mut Decl) {
             clear(&mut proc.span);
             proc.type_params.iter_mut().for_each(ident);
             for param in &mut proc.params {
+                clear_opt(&mut param.mutable);
                 if let Some(tilde) = &mut param.named_only {
                     clear(tilde);
                 }
@@ -175,6 +183,7 @@ fn body(body: &mut Body) {
             SettingValue::Block(b) => block(b),
             SettingValue::Slot(slot) => {
                 for param in &mut slot.params {
+                    clear_opt(&mut param.mutable);
                     ident(&mut param.name);
                     clear(&mut param.span);
                     param.trivia = Trivia::NONE;
@@ -202,10 +211,12 @@ fn stmt(stmt: &mut Stmt) {
     stmt.trivia = Trivia::NONE;
     match &mut stmt.kind {
         StmtKind::Let {
+            mutable,
             name,
             ty: written,
             value,
         } => {
+            clear_opt(mutable);
             ident(name);
             if let Some(written) = written {
                 ty(written);
@@ -213,7 +224,10 @@ fn stmt(stmt: &mut Stmt) {
             expr(value);
         }
         StmtKind::LetMany { names, value } => {
-            names.iter_mut().for_each(ident);
+            for bound in names.iter_mut() {
+                clear_opt(&mut bound.mutable);
+                ident(&mut bound.name);
+            }
             expr(value);
         }
         StmtKind::Assign { target, value, .. } => {
@@ -273,6 +287,7 @@ fn match_stmt(stmt: &mut MatchStmt) {
                 ident(name);
                 for place in places.iter_mut().flatten() {
                     clear(&mut place.span);
+                    clear_opt(&mut place.mutable);
                     place.trivia = Trivia::NONE;
                     place.name.iter_mut().for_each(ident);
                 }

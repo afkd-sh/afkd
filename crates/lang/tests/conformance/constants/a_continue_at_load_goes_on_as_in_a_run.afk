@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"; import "std:str"
 LABELS :: [ "bug", "", "docs", "wip — 作業中", "", "日本語" ]
 
 keep_labels :: proc(labels: list[str]) -> list[str] {
-  out: list[str] = []
+  mut out: list[str] = []
   for label in labels {
     if label == "" {
       continue
@@ -22,7 +22,7 @@ keep_labels :: proc(labels: list[str]) -> list[str] {
 }
 
 count_pairs :: proc(n: int) -> int {
-  count := 0
+  mut count := 0
   for i in 0..<n {
     for j in 0..<n {
       if i == j {

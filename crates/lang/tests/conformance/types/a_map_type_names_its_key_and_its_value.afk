@@ -18,7 +18,7 @@ count :: proc(seen: map[int], name: str) -> int { // error: a map's type names i
 }
 
 served :: proc(names: list[str]) -> map[bool] { // error: a map's type names its key and its value // hint: write map[str, bool]
-  out: map[str, bool] = { }
+  mut out: map[str, bool] = { }
   for name in names {
     out[name] = true
   }

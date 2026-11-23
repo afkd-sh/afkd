@@ -35,7 +35,7 @@ develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     ship("staging") // error: expected Target, found str // note: parameter target of ship is declared here (apps/misuse.afk:12) // hint: write .staging
     ship(.stagng) // error: Target has no member "stagng" // hint: did you mean .staging?
-    m := Http.get
+    mut m := Http.get
     m = .POST // error: Http has no member "POST" // hint: did you mean .post?
     x := .staging // error: cannot tell which enum .staging belongs to // hint: write x: Target = .staging
     y := .get // error: cannot tell which enum .get belongs to // hint: write it with its enum, as in y: Http = .get or y: Method = .get

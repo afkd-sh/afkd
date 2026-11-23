@@ -5,7 +5,7 @@ import "std:git"
 import "std:io"
 
 main :: proc(args: list[str]) {
-  on := ""
+  mut on := ""
   match git.current_branch() {
     .ok(branch) => on = branch ?? fail("HEAD is detached: check out a branch first")
     .err(err) => fail(err.message)

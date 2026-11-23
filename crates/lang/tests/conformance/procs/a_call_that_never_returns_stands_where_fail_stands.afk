@@ -43,7 +43,7 @@ go :: proc(state: map[str, str], ok: bool, n: int) {
   if ok && die("short — ✓") { }
   if n == die("n") { }
   y: int = die("typed")
-  z := 1
+  mut z := 1
   z = die("assigned")
   $ echo #{die("in a command")} #{y} #{z}
 }

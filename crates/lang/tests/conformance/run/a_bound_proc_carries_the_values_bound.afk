@@ -35,7 +35,7 @@ MAIL :: mailer("mail")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    card := Card{ id: "c-2", title: "日本 ✓" }
+    mut card := Card{ id: "c-2", title: "日本 ✓" }
     f := fn.partial(comment, card=card)
     card = Card{ id: "changed", title: "after the partial" }
     $ echo "#{f("direct")}"

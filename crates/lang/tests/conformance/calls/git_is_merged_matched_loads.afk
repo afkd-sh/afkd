@@ -14,7 +14,7 @@ pushed :: proc(branch: str, e: git.Error?) -> bool {
   answer := git.is_merged(branch, into="feat/ünï — 日本 it's") ?? false
   kept: result[bool, git.Error] = git.is_merged(branch, into="master")
   _ = git.is_merged(branch, into="main")
-  m := false
+  mut m := false
   m = git.is_merged(branch, into="master") ?? false
   match kept {
     .ok(_) => $ echo kept

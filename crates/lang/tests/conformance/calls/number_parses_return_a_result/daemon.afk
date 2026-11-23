@@ -7,7 +7,7 @@ import "std:float"
 import "std:int"
 
 total :: proc(text: str, e: int.Error?) -> int {
-  sure := 0
+  mut sure := 0
   match int.from_str(text) {
     .ok(n) => sure = n
     .err(err) => fail("#{text}: #{err.message}")

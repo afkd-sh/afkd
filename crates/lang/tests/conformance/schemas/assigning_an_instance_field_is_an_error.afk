@@ -19,9 +19,9 @@ staging :: Target {
   }
 }
 
-retarget :: proc(t: Target) {
-  staging.host = "例え.example.com" // error: cannot assign to instance "staging" // hint: an instance is fixed at load; copy the field into a local with :=
-  t.retries += 1 // error: cannot assign to a field of t, an instance of Target // hint: an instance is fixed at load; copy the field into a local with :=
-  local := t
-  local.host = "x" // error: cannot assign to a field of local, an instance of Target // hint: an instance is fixed at load; copy the field into a local with :=
+retarget :: proc(mut t: Target) {
+  staging.host = "例え.example.com" // error: cannot assign to instance "staging" // hint: an instance is fixed at load; copy the field into a local with mut name := …
+  t.retries += 1 // error: cannot assign to a field of t, an instance of Target // hint: an instance is fixed at load; copy the field into a local with mut name := …
+  mut local := t
+  local.host = "x" // error: cannot assign to a field of local, an instance of Target // hint: an instance is fixed at load; copy the field into a local with mut name := …
 }

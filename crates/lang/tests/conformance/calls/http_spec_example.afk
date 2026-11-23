@@ -14,7 +14,7 @@ Ticket_Page :: struct { items: list[Ticket] }
 main :: proc(args: list[str]) {
   token := env.get("ACME_TOKEN") ?? fail("ACME_TOKEN is unset")
   auth := { authorization: "Bearer #{token}", accept: "application/json" }
-  tickets: list[Ticket] = [ ]
+  mut tickets: list[Ticket] = [ ]
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     .ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }

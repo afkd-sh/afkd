@@ -8,7 +8,7 @@ import "std:csv"
 COMMA :: ","
 
 tally :: proc(text: str) -> (list[map[str, str]], list[list[str]], str) {
-  maps: list[map[str, str]] = [ ]
+  mut maps: list[map[str, str]] = [ ]
   match csv.decode(text) {
     .ok(decoded) => maps = decoded
     .err(err) => {

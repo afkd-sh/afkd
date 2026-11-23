@@ -11,7 +11,7 @@ names :: proc() -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    s := "日本"
+    mut s := "日本"
     // error-next: expected str, found result[afkd.Process_Result, afkd.Process_Error] // note: s is declared here (daemon.afk:14)
     s = $ ls
     // error-next: $ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values // hint: give it one name and match that: r := $ ls, then match r { .ok(a) => …; .err(b) => … }

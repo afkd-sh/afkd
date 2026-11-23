@@ -11,18 +11,18 @@ join :: proc(a: str, b: str) -> str {
   a + b
 }
 
-joins :: proc(first: str, last: str, name: str, ~n: int, ~key: str) {
+joins :: proc(first: str, last: str, mut name: str, ~n: int, ~key: str) {
   full: str = first + " " + last
   same: bool = "a" + first == last
-  label := name + "-日本 🦀"
+  mut label := name + "-日本 🦀"
   label += " (#{n})"
   name += "\n"
-  m: map[str, str] = { k: "v" }
+  mut m: map[str, str] = { k: "v" }
   m["k"] += "x"
   m[key] += "y"
-  xs: list[str] = [ "a", "b" ]
+  mut xs: list[str] = [ "a", "b" ]
   xs[0] += "z"
-  t := env.get("T")
+  mut t := env.get("T")
   if t != nil {
     t += "/x"
     $ echo #{t + ""}

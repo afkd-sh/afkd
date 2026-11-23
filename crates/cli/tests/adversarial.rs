@@ -526,7 +526,7 @@ fn expansion() -> Vec<Adversary> {
             let _ = writeln!(out, "C{i} :: [ C{}, C{0} ]", i + 1);
             out
         });
-        text.push_str("C15 :: 1\ngo :: proc() {\n  x := C0\n");
+        text.push_str("C15 :: 1\ngo :: proc() {\n  mut x := C0\n");
         text.push_str(&"  x = C0\n".repeat(999));
         text.push_str("  if x == [ ] {\n    $ echo hi\n  }\n}\n");
         let spent: usize = (1..16).map(|j| 2 * ((1 << j) - 1)).sum();
@@ -582,7 +582,7 @@ fn expansion() -> Vec<Adversary> {
     let aliases = format!("{maps}A0 :: L\nA1 :: L\nA2 :: L\n");
     // The same three reads in code, which the IR builder copies into the program.
     let maps_in_code =
-        format!("{maps}go :: proc() {{\n  x := L\n  x = L\n  x = L\n  if x == [ ] {{\n    $ echo hi\n  }}\n}}\n");
+        format!("{maps}go :: proc() {{\n  mut x := L\n  x = L\n  x = L\n  if x == [ ] {{\n    $ echo hi\n  }}\n}}\n");
     // `head`, then `n` constants that each read nothing: `leaf` inside `open` and `close`
     // nested 100 deep, 101 values.
     let nested = |head: &str, n: usize, open: &str, leaf: &str, close: &str| {
@@ -874,7 +874,7 @@ fn size() -> Vec<Adversary> {
     // A ring of 50,000 locals, each built from the one before and the first from the last,
     // which gives them all its `#{…}`, each run by `sh` from the last down to the first.
     let ring = {
-        let mut body = "    a0 := \"make\"\n".to_owned();
+        let mut body = "    mut a0 := \"make\"\n".to_owned();
         for i in 1..50_000 {
             let _ = writeln!(body, "    a{i} := a{} + \" x\"", i - 1);
         }
@@ -887,7 +887,7 @@ fn size() -> Vec<Adversary> {
     // One local given 2,000 `#{…}`, run by 2,000 calls: one warning per call, at lines 2,003
     // to 4,002, and the body's 4,001 lines one `too-many-lines` warning at the proc's name.
     let calls = {
-        let mut text = "go :: proc(t: str) {\n  cmd := \"make\"\n".to_owned();
+        let mut text = "go :: proc(t: str) {\n  mut cmd := \"make\"\n".to_owned();
         text.push_str(&"  cmd += \" #{t}\"\n".repeat(2_000));
         text.push_str(&"  _ = sh(cmd)\n".repeat(2_000));
         text.push_str("}\n");

@@ -14,7 +14,7 @@ HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
 repo_dirs :: proc() -> list[str] {
-  root := env.get("REPO_DIR") ?? "#{HOME}/src/日本 ✓"
+  mut root := env.get("REPO_DIR") ?? "#{HOME}/src/日本 ✓"
   if os.hostname() == "afkd-docs" {
     root = "/srv/app"
   }
@@ -28,7 +28,7 @@ size_of :: proc(dir: str, cutoff := 9) -> Tier {
 
 /// Each dir with its tier's word, in order.
 labelled :: proc(dirs: list[str]) -> list[str] {
-  out: list[str] = [ ]
+  mut out: list[str] = [ ]
   for i, dir in dirs {
     word := match size_of(dir) {
       .small => "small"
@@ -49,7 +49,7 @@ parse_port :: proc(text: str) -> result[int, str] {
 
 /// What the operators, `len`, `contains`, `has_key` and a result give.
 worked_out :: proc() -> str {
-  total := 0
+  mut total := 0
   for n in 1..<5 {
     total += n
   }

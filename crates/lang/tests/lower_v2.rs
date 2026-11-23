@@ -288,7 +288,7 @@ HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
 repo_dirs :: proc() -> list[str] {
-  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
     root = "/srv/app"
   }
@@ -349,7 +349,7 @@ LANES :: [ "build", "test" ]
 
 /// The repo and its cache, where this machine keeps them.
 repo_dirs :: proc() -> list[str] {
-  root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
+  mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
     root = "/srv/app"
   }

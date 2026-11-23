@@ -84,6 +84,8 @@ pub enum Lint {
     /// A read of a top-level, imported or prelude name in a proc or slot that also declares a
     /// local or a parameter of that name.
     ShadowedName,
+    /// A local, a parameter or an arm's binding declared `mut` that nothing changes.
+    UnusedMut,
     /// A sandbox that lists the run's scratch dir, which every sandbox binds.
     ScratchDirBound,
     /// A sandboxed service's `work_dir` outside every path its sandbox binds.
@@ -110,7 +112,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::UnusedValue,
@@ -122,6 +124,7 @@ impl Lint {
         Self::TooManyPositionals,
         Self::TooManyLines,
         Self::ShadowedName,
+        Self::UnusedMut,
         Self::ScratchDirBound,
         Self::WorkDirUnbound,
         Self::PausedQueue,
@@ -150,6 +153,7 @@ impl Lint {
             Self::TooManyPositionals => "too-many-positionals",
             Self::TooManyLines => "too-many-lines",
             Self::ShadowedName => "shadowed-name",
+            Self::UnusedMut => "unused-mut",
             Self::ScratchDirBound => "scratch-dir-bound",
             Self::WorkDirUnbound => "work-dir-unbound",
             Self::PausedQueue => "paused-queue",

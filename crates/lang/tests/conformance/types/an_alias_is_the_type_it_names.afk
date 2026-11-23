@@ -145,7 +145,7 @@ maybe :: proc(step: Step?, dirs: Paths?) -> bool {
 }
 
 steps :: proc(jobs: list[Job], moods: map[str, Mood], held: list[Card_Of], ~places: map[str, Place]) -> list[Step] {
-  out: list[Step] = [ ]
+  mut out: list[Step] = [ ]
   for job in jobs {
     out += [ job.step ]
   }

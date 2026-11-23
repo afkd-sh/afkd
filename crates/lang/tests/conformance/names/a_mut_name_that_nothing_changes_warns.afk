@@ -1,0 +1,18 @@
+// case: fail
+// spec: 4.3, 4.14, 6.2
+// A name declared `mut` that nothing changes warns: a local, a parameter and a name an arm
+// binds. One that something changes, as `count` is, does not.
+lookup :: proc(word: str) -> result[int, str] {
+  .ok(len(word))
+}
+
+tally :: proc(mut tries: int, mut ~step := 1) { // warning: `tries` is mut but never changed // hint: drop the mut // warning: `step` is mut but never changed // hint: drop the mut
+  mut seen := 0 // warning: `seen` is mut but never changed // hint: drop the mut
+  mut count := 0
+  count += 1
+  match lookup("日本 ✓") {
+    .ok(mut v) => count += v // warning: `v` is mut but never changed // hint: drop the mut
+    .err(_) => { }
+  }
+  $ echo #{tries} #{step} #{seen} #{count}
+}

@@ -34,7 +34,7 @@ halve :: proc(n: int) -> int {
   if n <= 1 {
     return n
   }
-  total := 0
+  mut total := 0
   for step in STEPS {
     total = total + step(n / 2)
   }

@@ -22,12 +22,12 @@ share :: proc(total: int, parts: int) -> int {
   total / parts
 }
 grow :: proc() -> int {
-  n := 9223372036854775807
+  mut n := 9223372036854775807
   n += 1
   n
 }
 key :: proc() -> int {
-  sites := { blog: 1 }
+  mut sites := { blog: 1 }
   sites["web-ui"] += 1
   sites["blog"] ?? 0
 }

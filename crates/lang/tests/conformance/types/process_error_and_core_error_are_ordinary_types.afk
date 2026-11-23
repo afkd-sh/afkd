@@ -32,23 +32,23 @@ noted :: proc(outcome: afkd.Outcome) -> afkd.Error? {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    build: afkd.Process_Error? = nil
+    mut build: afkd.Process_Error? = nil
     match sh("cargo build — 日本 ✓") {
       .ok(_) => { }
       .err(err) => build = err
     }
-    test: afkd.Process_Error? = nil
+    mut test: afkd.Process_Error? = nil
     tested := $ cargo test
     match tested {
       .ok(_) => { }
       .err(err) => test = err
     }
-    review: claude.Error? = nil
+    mut review: claude.Error? = nil
     match writer("summarise") {
       .ok(_) => { }
       .err(err) => review = err
     }
-    second: codex.Error? = nil
+    mut second: codex.Error? = nil
     match reviewer("review") {
       .ok(_) => { }
       .err(err) => second = err

@@ -328,8 +328,8 @@ fn stmt_names(names: &mut Names<'_>, stmt: &Stmt) {
     match &stmt.kind {
         StmtKind::Let { name, .. } => misnamed(names, name, "local", Case::Lower),
         StmtKind::LetMany { names: locals, .. } => {
-            for name in locals {
-                misnamed(names, name, "local", Case::Lower);
+            for bound in locals {
+                misnamed(names, &bound.name, "local", Case::Lower);
             }
         }
         StmtKind::If(stmt) => if_names(names, stmt),

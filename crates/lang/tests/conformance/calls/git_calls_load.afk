@@ -7,12 +7,12 @@
 import "std:git"
 
 ship :: proc(branch: str, notes: list[str]) -> str {
-  sha := ""
+  mut sha := ""
   match git.rev_parse("origin/#{branch}^{commit}") {
     .ok(found) => sha = found
     .err(err) => fail("cannot resolve origin/#{branch}: #{err.message}")
   }
-  on: str? = nil
+  mut on: str? = nil
   match git.current_branch() {
     .ok(name) => on = name
     .err(lost) => fail("cannot tell the branch: #{lost.message}")

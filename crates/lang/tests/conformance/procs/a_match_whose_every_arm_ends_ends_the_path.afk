@@ -17,7 +17,7 @@ add :: proc(name: str) -> int {
 }
 
 first_lane :: proc(names: list[str]) -> int {
-  lane := 0
+  mut lane := 0
   for name in names {
     match lane_of(name) {
       .ok(found) => {

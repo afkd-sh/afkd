@@ -29,7 +29,7 @@ ship :: proc(names: list[str], counts: map[str, int], sites: list[Site], ~title:
   for k in keys(counts) {
     $ echo #{k} #{counts[k] ?? 0}
   }
-  total := 0
+  mut total := 0
   for n in values(counts) {
     total += n
   }

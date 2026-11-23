@@ -30,7 +30,7 @@ worker :: service(interval) {
         e := env.get("AFKD_E2E_EMPTY")
         prefix := "AFKD_E2E_"
         u := env.get("#{prefix}UNSET_9D2B")
-        label := "set"
+        mut label := "set"
         if u == nil {
           label = "nil-ok"
         }

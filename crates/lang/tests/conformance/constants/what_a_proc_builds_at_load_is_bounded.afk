@@ -3,7 +3,7 @@
 // What a proc builds at load is held to a constant's bounds, at the call: a list doubled
 // past 100,000 values, and a struct wrapped past 256 levels.
 doubled :: proc() -> list[str] {
-  xs := [ "日本 ✓" ]
+  mut xs := [ "日本 ✓" ]
   for _ in 0..<20 {
     xs = xs + xs
   }
@@ -12,7 +12,7 @@ doubled :: proc() -> list[str] {
 Link :: struct { next: Link? }
 
 wrapped :: proc() -> Link? {
-  link: Link? = nil
+  mut link: Link? = nil
   for _ in 0..<300 {
     link = Link{ next: link }
   }

@@ -9,7 +9,7 @@ mixed :: proc(count: int, n: int, ok: bool, ~xs: list[str]) {
   b := "n=" + count // error: cannot apply + to str and int // hint: write "n=#{count}"
   c := count + "x" // error: cannot apply + to int and str // hint: write "#{count}x"
   d := ok + "!" // error: cannot apply + to bool and str // hint: write "#{ok}!"
-  s := "日本"
+  mut s := "日本"
   s += 3 // error: expected str, found int // note: s is declared here (daemon.afk:12) // hint: write "3"
   s += n // error: expected str, found int // note: s is declared here (daemon.afk:12) // note: "n" is an int, declared here (daemon.afk:7) // hint: interpolate it: "#{n}"
   s -= "x" // error: -= needs an int, float or duration, found str // hint: use = to replace the value

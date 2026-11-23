@@ -2,7 +2,7 @@ import "std:float" as real
 import "std:int" as whole
 
 first :: proc(lines: list[str]) -> (int, whole.Error?) {
-  last: whole.Error? = nil
+  mut last: whole.Error? = nil
   for line in lines {
     match whole.from_str(line) {
       .ok(n) => return n, nil

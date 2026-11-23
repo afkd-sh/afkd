@@ -12,13 +12,13 @@ Label :: struct {
 }
 
 apply :: proc(xs: list[int], f: proc(n: int) -> str) -> list[str] {
-  out: list[str] = []
+  mut out: list[str] = []
   for x in xs { out = out + [f(x)] }
   out
 }
 
 apply_float :: proc(xs: list[float], f: proc(x: float) -> str) -> list[str] {
-  out: list[str] = []
+  mut out: list[str] = []
   for x in xs { out = out + [f(x)] }
   out
 }

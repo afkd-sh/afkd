@@ -8,7 +8,7 @@ import "std:re"
 OPEN :: "("
 
 tidy :: proc(text: str, tag: str) -> (bool, list[str], str) {
-  matched := false
+  mut matched := false
   match re.match("^(?:feat|fix)\\(", text) {
     .ok(m) => matched = m
     .err(err) => fail(err.message)

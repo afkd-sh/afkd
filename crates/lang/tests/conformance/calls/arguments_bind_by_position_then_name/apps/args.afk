@@ -1,7 +1,7 @@
 import "std:fs"; import "std:git"
 
 calls :: proc() {
-  ok := false
+  mut ok := false
   sh("cargo test", timout=5m) // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // error: sh has no parameter "timout" // hint: did you mean "timeout"?
   deploy() // error: missing arguments target and version of deploy // note: deploy is declared here (apps/procs.afk:14)
   deploy("staging") // error: missing argument version of deploy // note: deploy is declared here (apps/procs.afk:14)

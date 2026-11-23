@@ -5,7 +5,7 @@
 import "std:bool"
 
 dry_run :: proc(text: str, e: bool.Error?) -> bool {
-  sure := false
+  mut sure := false
   match bool.from_str(text) {
     .ok(v) => sure = v
     .err(err) => fail("DRY_RUN=#{text}: #{err.message}")

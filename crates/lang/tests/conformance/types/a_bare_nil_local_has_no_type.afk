@@ -2,7 +2,7 @@
 // spec: 2.6, 2.11
 import "std:fs"
 go :: proc() {
-  last := nil // error: nil has no type of its own // hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env.get(name), a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
+  mut last := nil // error: nil has no type of its own // hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env.get(name), a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
   $ echo #{last}
   last = "日本"
 }

@@ -4,8 +4,8 @@ import "shared"
 AFKD_REPO :: Repo{ path: "/srv", branch: "main", checks: [ ] }
 TYPE :: Repo // error: struct "Repo" is a type, not a value // hint: build one with Repo{ … }
 
-touch :: proc(repo: Repo) {
-  AFKD_REPO.branch = "next" // error: cannot assign to constant "AFKD_REPO" // hint: constants are immutable; copy it into a local with :=
+touch :: proc(mut repo: Repo) {
+  AFKD_REPO.branch = "next" // error: cannot assign to constant "AFKD_REPO" // hint: constants are immutable; copy it into a local with mut copy := <name>, and change that
   repo.branch = "next"
   Repo = AFKD_REPO // error: cannot assign to struct "Repo" // hint: a struct is a type
   r := Repo // error: struct "Repo" is a type, not a value // hint: build one with Repo{ … }

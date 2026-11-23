@@ -627,6 +627,21 @@ daemon.afk:2:3: error: a proc with type parameters is declared at the top level
   same[T] :: proc(x: T) -> T {
   ^^^^
   hint: move same to the top level of the file
+== parse/mut_on_a_constant ==
+daemon.afk:1:1: error: `mut` marks only a local, an arm's binding or a parameter
+mut LIMIT :: 3
+^^^
+  hint: drop the mut: what :: declares never changes
+== parse/mut_on_a_loop_variable ==
+daemon.afk:2:7: error: `mut` marks only a local, an arm's binding or a parameter
+  for mut x in xs {
+      ^^^
+  hint: drop the mut: a loop variable never changes; copy it into a local with mut copy := <name>
+== parse/mut_on_a_struct_field ==
+daemon.afk:1:18: error: `mut` marks only a local, an arm's binding or a parameter
+Repo :: struct { mut url: str }
+                 ^^^
+  hint: drop the mut: a field changes through the mut name that holds its struct
 == package/unknown_collection ==
 daemon.afk:1:8: error: unknown collection "acme"
 import "acme:claude"
@@ -1074,7 +1089,7 @@ daemon.afk:2:3: error: a schema is declared at the top level, not inside a proc 
 daemon.afk:6:3: error: cannot assign to instance "staging"
   staging.host = "例え.example.com"
   ^^^^^^^^^^^^
-  hint: an instance is fixed at load; copy the field into a local with :=
+  hint: an instance is fixed at load; copy the field into a local with mut name := …
 == resolve/primitive_literal ==
 daemon.afk:1:6: error: int is not a struct
 X :: int{ a: 1 }
@@ -1099,12 +1114,12 @@ daemon.afk:2:25: warning: the run's scratch dir is bound automatically
 daemon.afk:3:3: error: cannot assign to constant "X"
   X = 2
   ^
-  hint: constants are immutable; copy it into a local with :=
+  hint: constants are immutable; copy it into a local with mut copy := <name>, and change that
 == resolve/assign_to_a_std_namespace ==
 daemon.afk:2:3: error: cannot assign to a name of std namespace "fs"
   fs = 2
   ^^
-  hint: declare a local with := and assign to that
+  hint: declare a local with mut name := … and assign to that
 == resolve/parameter_declared_twice ==
 daemon.afk:1:23: error: parameter "path" is declared twice
 go :: proc(path: str, path: str) {
@@ -1116,7 +1131,7 @@ daemon.afk:3:3: error: "a" is already declared in this block
   a := 2
   ^
   note: the first is here (daemon.afk:2)
-  hint: use `=` to reassign
+  hint: declare the first mut, mut a := …, and assign it with `=`
 == resolve/loop_variable_twice ==
 daemon.afk:2:12: error: "key" is already declared
   for key, key in {a: 1} {
@@ -1135,6 +1150,21 @@ daemon.afk:3:5: error: "path" is already declared
     ^^^^
   note: the parameter path is here (daemon.afk:1)
   hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
+== resolve/local_not_mut ==
+daemon.afk:3:3: error: `tries` is not mut
+  tries += 1
+  ^^^^^
+  hint: declare it mut tries := …
+== resolve/parameter_not_mut ==
+daemon.afk:2:3: error: `tries` is not mut
+  tries -= 1
+  ^^^^^
+  hint: declare it mut ~tries: int = 3
+== resolve/unused_mut ==
+daemon.afk:2:3: warning: `tries` is mut but never changed
+  mut tries := 0
+  ^^^^^^^^^
+  hint: drop the mut
 == resolve/unknown_kind ==
 daemon.afk:1:17: error: unknown service kind "manul"
 site :: service(manul) {
@@ -1557,7 +1587,7 @@ STAGING :: Target{ host: "staging.example.com", retries: 5 }
 daemon.afk:4:3: error: cannot assign to a field of t, an instance of Target
   t.host = "例え.example.com"
   ^^^^^^
-  hint: an instance is fixed at load; copy the field into a local with :=
+  hint: an instance is fixed at load; copy the field into a local with mut name := …
 == check/schema_slot_read ==
 daemon.afk:4:13: error: "on_done" is a slot of Target, called rather than read
   hook := t.on_done
@@ -1624,7 +1654,7 @@ daemon.afk:3:3: error: += needs an int, float, duration, str or list, found bool
 daemon.afk:3:3: error: fields of afkd.Run are read-only
   r.id = "x"
   ^^^^
-  hint: copy it into a local with :=
+  hint: copy the field into a local with mut name := …
 == check/parallel_max ==
 daemon.afk:2:16: error: max must be at least 1, not 0
   parallel(max=0) {

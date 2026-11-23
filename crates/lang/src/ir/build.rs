@@ -1842,7 +1842,7 @@ impl<'a> Builder<'a> {
                 let value = self.expr(cx, value);
                 let names = names
                     .iter()
-                    .map(|name| (name.name != "_").then(|| name.name.clone()))
+                    .map(|bound| (bound.name.name != "_").then(|| bound.name.name.clone()))
                     .collect::<Vec<_>>();
                 cx.locals.extend(names.iter().flatten().cloned());
                 StmtKind::LetMany { names, value }

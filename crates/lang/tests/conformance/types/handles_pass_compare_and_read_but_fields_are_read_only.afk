@@ -13,15 +13,15 @@ touch :: proc(card: kanban.Card) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(mut run: afkd.Run, mut card: kanban.Card) {
     if same(card, card) {
       touch(card)
     }
-    card.id = "x" // error: fields of kanban.Card are read-only // hint: copy it into a local with :=
-    r := sh("make") ?? fail("make failed")
-    r.stdout = "" // error: fields of afkd.Process_Result are read-only // hint: copy it into a local with :=
-    run.id = "r-2" // error: fields of afkd.Run are read-only // hint: copy it into a local with :=
-    m := { title: "t" }
+    card.id = "x" // error: fields of kanban.Card are read-only // hint: copy the field into a local with mut name := …
+    mut r := sh("make") ?? fail("make failed")
+    r.stdout = "" // error: fields of afkd.Process_Result are read-only // hint: copy the field into a local with mut name := …
+    run.id = "r-2" // error: fields of afkd.Run are read-only // hint: copy the field into a local with mut name := …
+    mut m := { title: "t" }
     m["title"] = "new"
   }
 }

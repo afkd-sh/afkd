@@ -38,7 +38,7 @@ nightly :: proc(repo: Repo, ~dry: bool = false) -> Repo {
       }
     }
   }
-  copy := repo
+  mut copy := repo
   copy.branch = "nightly/#{repo.branch}"
   copy
 }

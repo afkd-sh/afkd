@@ -21,7 +21,7 @@ cmd_for :: proc(t: str) -> str {
 clean :: proc(t: str, branch: str, note: str) {
   _ = sh("make lint — 日本")
   _ = sh("echo ##{literal}")
-  c := "cargo test"
+  mut c := "cargo test"
   c += " --workspace"
   _ = sh(c)
   d := c + " --release"

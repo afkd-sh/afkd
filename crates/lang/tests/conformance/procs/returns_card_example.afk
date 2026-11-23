@@ -4,12 +4,12 @@
 Pair :: struct { head: str, tail: str }
 
 go :: proc(line: str) -> (int, list[str]) {
-  head, tail := split(line)
-  head2, _ := split(line)
+  mut head, tail := split(line)
+  mut head2, _ := split(line)
   _, tail2 := (split(line))
-  m := { k: "" }
-  xs := [ "", "" ]
-  p := Pair{ head: "", tail: "" }
+  mut m := { k: "" }
+  mut xs := [ "", "" ]
+  mut p := Pair{ head: "", tail: "" }
   head, m["k"] = split(line)
   xs[1], _ = split(line)
   p.tail, head2 = split(line)

@@ -29,7 +29,7 @@ wc :: proc(text: str) -> int {
 go :: proc(p: str) {
   text, err := fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { .ok(text) => …; .err(err) => … }
   a, b, c := fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 3 values // hint: match it: match fs.read_file(p) { .ok(a) => …; .err(b) => … }
-  s := ""
+  mut s := ""
   s = fs.read_file(p) // error: expected str, found result[str, fs.Error] // note: s is declared here (daemon.afk:32)
   fs.read_file(p) // warning: the result[str, fs.Error] that fs.read_file returns is never used // hint: match it, as in match fs.read_file(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = fs.read_file(…)
   x := fs.read_file(p)
@@ -38,7 +38,7 @@ go :: proc(p: str) {
   // error-next: cannot interpolate a result[str, fs.Error] // hint: match it first, then interpolate the value
   // error-next: cannot interpolate a result[str, fs.Error] // hint: match it first, then interpolate the value
   $ echo #{fs.read_file(p)} #{x} #{n}
-  why: fs.Error? = nil
+  mut why: fs.Error? = nil
   s, why = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { .ok(v) => s = v; .err(e) => why = e }
   s, _ = fs.read_file(p) // error: fs.read_file(p) gives one result[str, fs.Error], not 2 values // hint: match it: match fs.read_file(p) { .ok(v) => s = v; .err(_) => … }
 }

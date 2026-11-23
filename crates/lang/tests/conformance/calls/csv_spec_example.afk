@@ -7,16 +7,16 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
-  prices: list[map[str, str]] = [ ]
+  mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=";") {
     .ok(rows) => prices = rows
     .err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
   gone := csv.decode_rows(fs.read_file("utgått.csv") ?? "") ?? [ ]
-  skip: list[str] = [ ]
+  mut skip: list[str] = [ ]
   for row in gone { skip += [ row[0] ] }
-  report := [ [ "vara", "öre" ] ]
-  total := 0
+  mut report := [ [ "vara", "öre" ] ]
+  mut total := 0
   for row in prices {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
