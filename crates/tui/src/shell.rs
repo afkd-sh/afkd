@@ -7366,9 +7366,7 @@ mod tests {
 
     /// The symbol at `(x, y)` in a render buffer (empty string off the grid).
     fn glyph(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> String {
-        buf.cell((x, y))
-            .map(|c| c.symbol().to_owned())
-            .unwrap_or_default()
+        buf.cell((x, y)).map_or_default(|c| c.symbol().to_owned())
     }
 
     /// The foreground colour at `(x, y)` in a render buffer (`None` off the grid).
@@ -11233,14 +11231,13 @@ mod tests {
             let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
             let want = layout::plan_load_strip(&window, usize::from(w), layout::LoadChips::Bare)
-                .map(|strip| {
+                .map_or_default(|strip| {
                     strip
                         .spans
                         .iter()
                         .map(|s| s.text.as_str())
                         .collect::<String>()
-                })
-                .unwrap_or_default();
+                });
             assert_eq!(
                 row_text(buf, 1, w).trim_end(),
                 want,

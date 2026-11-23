@@ -367,8 +367,7 @@ impl TraceTree {
         let mut stack: Vec<u64> = self
             .nodes
             .get(&id)
-            .map(|node| node.children.clone())
-            .unwrap_or_default();
+            .map_or_default(|node| node.children.clone());
         while let Some(child_id) = stack.pop() {
             if let Some(child) = self.nodes.get_mut(&child_id) {
                 if child.status == NodeStatus::Running {
@@ -474,11 +473,7 @@ mod tests {
     fn shape(tree: &TraceTree) -> String {
         fn node(tree: &TraceTree, id: u64) -> String {
             let n = tree.get(id).expect("a retained id");
-            let relabel = n
-                .relabel
-                .as_deref()
-                .map(|r| format!("~{r}"))
-                .unwrap_or_default();
+            let relabel = n.relabel.as_deref().map_or_default(|r| format!("~{r}"));
             let mut out = format!("{id} {}{relabel} {:?}", n.label, n.status);
             if !n.children.is_empty() {
                 let kids: Vec<String> = n.children.iter().map(|&c| node(tree, c)).collect();

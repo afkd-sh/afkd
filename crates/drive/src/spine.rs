@@ -1040,8 +1040,7 @@ impl<U: UnitsHalf> UnitTrigger<U> {
         let unheard = watch_guard
             .as_mut()
             .and_then(LiveWatch::take)
-            .map(|watch| watch.end_with_sweep(stop))
-            .unwrap_or_default();
+            .map_or_default(|watch| watch.end_with_sweep(stop));
         // The same `scratch` the agent got, which survives a worktree teardown and belongs to
         // this attempt alone.
         let outcome = self.units.classify(unit, &scratch, &facts);

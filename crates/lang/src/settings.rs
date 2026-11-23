@@ -356,8 +356,7 @@ impl SettingsTree {
         for entry in &self.entries {
             if !allowed.contains(&entry.key.as_str()) {
                 let hint = suggest::nearest(&entry.key, allowed)
-                    .map(|s| format!("; did you mean `{s}`?"))
-                    .unwrap_or_default();
+                    .map_or_default(|s| format!("; did you mean `{s}`?"));
                 return Err(SettingsError {
                     key: entry.key.clone(),
                     line: entry.line,

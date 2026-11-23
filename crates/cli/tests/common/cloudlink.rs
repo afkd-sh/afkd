@@ -343,8 +343,7 @@ fn link(tcp: TcpStream, shared: &Shared) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(pushed..)
-            .map(<[String]>::to_vec)
-            .unwrap_or_default();
+            .map_or_default(<[String]>::to_vec);
         for frame in due {
             if socket.send(Message::text(frame)).is_err() {
                 return;

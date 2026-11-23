@@ -1224,8 +1224,7 @@ mod tests {
             self.autoscale
                 .pools()
                 .get(base)
-                .map(|p| p.members.iter().map(|(k, m)| (*k, *m)).collect())
-                .unwrap_or_default()
+                .map_or_default(|p| p.members.iter().map(|(k, m)| (*k, *m)).collect())
         }
     }
 
@@ -3288,15 +3287,12 @@ mod tests {
         fn status_names(&self) -> Vec<String> {
             let raw = std::fs::read_to_string(self.home.path().join("status.json")).unwrap();
             let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            parsed["services"]
-                .as_array()
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter_map(|e| e["name"].as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
+            parsed["services"].as_array().map_or_default(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|e| e["name"].as_str().map(str::to_owned))
+                    .collect()
+            })
         }
 
         /// Spins until `cond` holds, bounded so a regression fails rather than wedging.

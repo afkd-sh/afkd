@@ -1202,8 +1202,7 @@ pub(crate) fn service_row(
     let copies = card
         .family
         .as_ref()
-        .map(|f| format!("{}{}", crate::family::COPIES_MARK, f.copies))
-        .unwrap_or_default();
+        .map_or_default(|f| format!("{}{}", crate::family::COPIES_MARK, f.copies));
     let service = format!("{prefix}{name}{copies}");
     Row {
         name_range: prefix.len()..prefix.len() + name.len(),

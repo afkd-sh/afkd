@@ -1752,17 +1752,12 @@ pub(crate) fn service_state(
         // `""` is the info view's "no `About` band" key.
         description: svc.description.clone(),
         // Stored resolved by `validate`; `""` is the "no `Queue` row" key.
-        queue: svc
-            .queue
-            .as_ref()
-            .map(|q| q.name.clone())
-            .unwrap_or_default(),
+        queue: svc.queue.as_ref().map_or_default(|q| q.name.clone()),
         // The level crosses beside the lane, since the `Queue` row names both.
         queue_priority: svc
             .queue
             .as_ref()
-            .map(|q| q.priority.word().to_owned())
-            .unwrap_or_default(),
+            .map_or_default(|q| q.priority.word().to_owned()),
         // A static property of the kind, so the tui never learns kinds exist.
         is_poller: is_poller(&svc.trigger.kind, providers),
         // Everything else is live or disk state, folded in by the daemon. The lane's capacity
@@ -2921,9 +2916,7 @@ mod tests {
     /// description at all, so it renders the no-`About`-band card a real config is mostly
     /// made of.
     fn cosmetic_fixture(description: Option<&str>) -> Tree {
-        let description_line = description
-            .map(|d| format!(r#"description "{d}""#))
-            .unwrap_or_default();
+        let description_line = description.map_or_default(|d| format!(r#"description "{d}""#));
         vec![
             (
                 "daemon.afk",

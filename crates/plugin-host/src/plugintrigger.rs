@@ -446,8 +446,7 @@ impl PluginSpine {
                 .schema
                 .triggers
                 .get(&decl.kind)
-                .map(|kind| kind.slot_values.clone())
-                .unwrap_or_default(),
+                .map_or_default(|kind| kind.slot_values.clone()),
             secrets: settings_secrets(&decl.schema, &decl.kind, settings),
             hooks: Hooks::of(hooks),
         })
@@ -5355,15 +5354,13 @@ main = true
             exchanges
                 .iter()
                 .find(|(request, _)| request["call"] == call)
-                .map(|(_, reply)| reply.clone())
-                .unwrap_or_default()
+                .map_or_default(|(_, reply)| reply.clone())
         };
         let request = |call: &str| -> serde_json::Value {
             exchanges
                 .iter()
                 .find(|(request, _)| request["call"] == call)
-                .map(|(request, _)| request.clone())
-                .unwrap_or_default()
+                .map_or_default(|(request, _)| request.clone())
         };
         let hello: serde_json::Value = serde_json::from_str(&reply("hello")).expect("json");
         assert_eq!(

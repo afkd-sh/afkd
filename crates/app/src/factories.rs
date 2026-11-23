@@ -440,8 +440,7 @@ impl Worker for WorkerRouter {
     fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, afkd_lang::Value> {
         self.workers
             .get(worker_kind)
-            .map(|worker| worker.blank_reply_fields(worker_kind))
-            .unwrap_or_default()
+            .map_or_default(|worker| worker.blank_reply_fields(worker_kind))
     }
 }
 

@@ -322,7 +322,7 @@ fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
         ("webhook", None),
         ("webhook", Some("hook")),
     ] {
-        let as_alias = alias.map(|a| format!(" as {a}")).unwrap_or_default();
+        let as_alias = alias.map_or_default(|a| format!(" as {a}"));
         let name = alias.unwrap_or(kind);
         let src = one_service(&format!("import \"core:{kind}\"{as_alias}"), kind, name);
         let dir = config_dir(&[("daemon.afk", &src)]);
@@ -379,7 +379,7 @@ fn a_core_import_s_hints_check_clean_written_over_it() {
         ("core:daemon", None, "afkd"),
         ("core:daemon", Some("d"), "d"),
     ] {
-        let as_alias = alias.map(|a| format!(" as {a}")).unwrap_or_default();
+        let as_alias = alias.map_or_default(|a| format!(" as {a}"));
         let name = alias.unwrap_or("afkd");
         let src = runtime_user(&format!("import \"{import}\"{as_alias}"), ty, name);
         let dir = config_dir(&[("daemon.afk", &src)]);

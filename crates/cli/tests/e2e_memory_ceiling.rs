@@ -203,20 +203,18 @@ impl Unit {
                 .ok()
                 .and_then(|text| text.trim().parse::<u64>().ok())
         };
-        std::fs::read_dir(runs)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|e| e.path().is_dir())
-                    .filter_map(|e| {
-                        let dir = e.path();
-                        let memory = read(dir.join("memory.max"))?;
-                        let swap = read(dir.join("memory.swap.max"))?;
-                        Some((dir, memory, swap))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        std::fs::read_dir(runs).map_or_default(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| {
+                    let dir = e.path();
+                    let memory = read(dir.join("memory.max"))?;
+                    let swap = read(dir.join("memory.swap.max"))?;
+                    Some((dir, memory, swap))
+                })
+                .collect()
+        })
     }
 
     /// The first `run.log` of `service` holding `needle`, waited for up to [`BUDGET`].

@@ -35,9 +35,12 @@ jobs:
       - name: Resolve
         id: resolve
         run: tools/release resolve "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      # With no argument, rustup 1.28 or later installs the toolchain `rust-toolchain.toml`
+      # names, with its components. The file lists no targets, so the musl ones are added here.
+      - name: Toolchain
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
       # Master saves the cache; pull request and tag runs restore master's.
       - uses: Swatinem/rust-cache@v2
         with:

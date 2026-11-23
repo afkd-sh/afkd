@@ -123,8 +123,7 @@ impl ClaimJournal for FileClaimJournal {
         inner
             .victims
             .get(&fold_name(owner))
-            .map(|keys| keys.iter().cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|keys| keys.iter().cloned().collect())
     }
 }
 

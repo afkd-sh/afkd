@@ -19,8 +19,7 @@ pub fn to_document(report: &ReadinessReport) -> String {
 #[must_use]
 pub fn from_document(json: &str) -> ReadinessReport {
     let findings = serde_json::from_str::<Document>(json)
-        .map(|document| document.findings.iter().map(ProbeFinding::from).collect())
-        .unwrap_or_default();
+        .map_or_default(|document| document.findings.iter().map(ProbeFinding::from).collect());
     ReadinessReport { findings }
 }
 

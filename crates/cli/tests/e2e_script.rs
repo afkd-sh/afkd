@@ -56,8 +56,7 @@ impl Place {
     /// Every scratch dir a run of the script `stem` left, sorted.
     fn scratch_dirs(&self, stem: &str) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(self.tmp().join("afkd/scripts").join(stem))
-            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default();
+            .map_or_default(|entries| entries.flatten().map(|entry| entry.path()).collect());
         dirs.sort();
         dirs
     }

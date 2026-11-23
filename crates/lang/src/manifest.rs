@@ -926,7 +926,7 @@ fn read_kind(decl: &KindDecl, types: &Types<'_>) -> Result<(KindSchema, bool), S
             on_run,
             claims: decl.claims,
             reply,
-            slot_values: slot_values.map(|(values, _)| values).unwrap_or_default(),
+            slot_values: slot_values.map_or_default(|(values, _)| values),
         },
         worker,
     ))

@@ -39,8 +39,7 @@ fn run(ctx: &RunContext, host: &dyn Host) -> Val {
     let scratch_dir = &ctx.scratch_dir;
     let id = scratch_dir
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let service = ctx.service.as_deref().unwrap_or_default();
     let instance = ctx
         .extra_env

@@ -2029,9 +2029,8 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
         "the first daemon drains cleanly on SIGINT; stderr=\n{}",
         String::from_utf8_lossy(&out1.stderr)
     );
-    let kept = std::fs::read_dir(runs_root(dir.path()).join("grp.busy"))
-        .map(Iterator::count)
-        .unwrap_or_default();
+    let kept =
+        std::fs::read_dir(runs_root(dir.path()).join("grp.busy")).map_or_default(Iterator::count);
     assert_eq!(kept, 1, "the failed run is not kept once");
     assert!(
         !temp_runs_root(dir.path()).join("grp.busy").exists(),

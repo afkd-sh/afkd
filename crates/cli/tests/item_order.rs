@@ -2,11 +2,12 @@
 //! refused.**
 //!
 //! Each test builds a dependency-free crate in a tempdir of its own, with a copy of the repo's
-//! `clippy.toml` and the one lint table the root `Cargo.toml` sets for the order, and runs
-//! `cargo clippy -- -D warnings` on it, as CI's Clippy step does on the workspace. A clippy that
-//! does not accept `clippy.toml` fails the first test, so it also shows the pinned toolchain
-//! and the config agree. The tests run on whichever toolchain runs the suite: the pin, on the
-//! gate and in CI.
+//! `clippy.toml` and `rust-toolchain.toml` and the one lint table the root `Cargo.toml` sets
+//! for the order, and runs `cargo clippy -- -D warnings` on it, as CI's Clippy step does on the
+//! workspace. The tempdir sits outside the repo, where rustup would fall back to the machine's
+//! default, so the copied `rust-toolchain.toml` makes the fixture run the pin too. A clippy
+//! that does not accept `clippy.toml` fails the first test, so it also shows the pinned
+//! toolchain and the config agree.
 
 use std::fs;
 use std::path::Path;
@@ -50,11 +51,10 @@ fn clippy_on(lib: &str) -> Output {
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();
     fs::write(root.join("Cargo.toml"), MANIFEST).expect("write Cargo.toml");
-    fs::copy(
-        Path::new(REPO_ROOT).join("clippy.toml"),
-        root.join("clippy.toml"),
-    )
-    .expect("copy clippy.toml");
+    for file in ["clippy.toml", "rust-toolchain.toml"] {
+        fs::copy(Path::new(REPO_ROOT).join(file), root.join(file))
+            .unwrap_or_else(|err| panic!("copy {file}: {err}"));
+    }
     fs::create_dir(root.join("src")).expect("mk src");
     fs::write(root.join("src/lib.rs"), lib).expect("write lib.rs");
     Command::new("cargo")

@@ -585,9 +585,7 @@ pub(crate) fn out_content(rail: &Rail) -> String {
         return String::new();
     }
     match rail.kind {
-        NodeKind::Workflow | NodeKind::Agent => {
-            rail.cost.map(|c| format!("${c:.2}")).unwrap_or_default()
-        }
+        NodeKind::Workflow | NodeKind::Agent => rail.cost.map_or_default(|c| format!("${c:.2}")),
         NodeKind::Cmd | NodeKind::Tool => match rail.out {
             Some(OutSize::Lines(n)) => format!("{n} ln"),
             Some(OutSize::Bytes(n)) => format!("{n} B"),

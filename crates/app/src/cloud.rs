@@ -1338,8 +1338,7 @@ impl Machine {
             .install
             .as_ref()
             .and_then(|install| install.waiting.as_ref())
-            .map(|waiting| waiting.importing.clone())
-            .unwrap_or_default();
+            .map_or_default(|waiting| waiting.importing.clone());
         // The frame is held as sent; a cut plans, refuses and applies a view of it.
         self.held = Some(frame.clone());
         let frame = self.cut_view(frame);
@@ -2219,7 +2218,7 @@ mod tests {
                             (configuration, Some(why)) => {
                                 let mut line =
                                     format!("refuse configuration {name}: {}", why.join("; "));
-                                line.push_str(&configuration.map(placement).unwrap_or_default());
+                                line.push_str(&configuration.map_or_default(placement));
                                 line
                             }
                             (Some(configuration), None) => {

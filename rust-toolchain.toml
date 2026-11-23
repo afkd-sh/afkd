@@ -1,0 +1,9 @@
+# The gate (`tools/bcx`) and CI run this one clippy against `clippy.toml`. Moving the pin is
+# this `channel` line plus `clippy.toml`'s groupings: a newer clippy can name a module item
+# kind `clippy.toml` does not list. `tools/bcx` reads the pin and refuses any other rustc or
+# clippy. No targets are listed: the gate and CI build for the host, and rustup tries to
+# install a missing target, which a build's sandbox cannot do.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -992,8 +992,7 @@ i/Esc back  ? help  q quit",
     fn row_value(v: &InfoView, label: &str) -> String {
         v.rows()
             .find(|(l, _)| l == label)
-            .map(|(_, val)| val.clone())
-            .unwrap_or_default()
+            .map_or_default(|(_, val)| val.clone())
     }
 
     #[test]
@@ -1453,8 +1452,7 @@ i/Esc back  ? help  q quit",
         let get = |label: &str| -> String {
             v.rows()
                 .find(|(l, _)| l == label)
-                .map(|(_, val)| val.clone())
-                .unwrap_or_default()
+                .map_or_default(|(_, val)| val.clone())
         };
         assert_eq!(get("State"), "3 copies: 2 busy, 1 idle");
         assert_eq!(get("Runs"), "2");

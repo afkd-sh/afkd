@@ -79,8 +79,7 @@ impl Inbox {
     pub fn drain(&self) -> Vec<String> {
         self.0
             .as_ref()
-            .map(|queue| lock(queue).drain(..).collect())
-            .unwrap_or_default()
+            .map_or_default(|queue| lock(queue).drain(..).collect())
     }
 }
 

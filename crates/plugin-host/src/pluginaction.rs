@@ -609,7 +609,7 @@ pub fn typed_settings(
     written: &[(String, afkd_lang::ir::SettingValue)],
 ) -> serde_json::Value {
     let mut settings = serde_json::Map::new();
-    for key in schema.map(|s| s.keys.as_slice()).unwrap_or_default() {
+    for key in schema.map_or_default(|s| s.keys.as_slice()) {
         let value = match written.iter().find(|(name, _)| *name == key.name) {
             Some((_, value)) => setting_value(value),
             None => key.default.clone(),

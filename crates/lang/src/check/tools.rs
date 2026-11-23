@@ -566,8 +566,7 @@ impl<'a> Checker<'a> {
         let doc = self
             .sites
             .get(&key(decl))
-            .map(|site| ProcDoc::read(site.trivia, name))
-            .unwrap_or_default();
+            .map_or_default(|site| ProcDoc::read(site.trivia, name));
         let mut faults = Vec::new();
         if doc.description.is_none() {
             faults.push(

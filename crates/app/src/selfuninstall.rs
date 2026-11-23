@@ -1086,8 +1086,7 @@ pub fn stop_daemon(survey: &Survey) -> Result<(), StopRefusal> {
         .layout
         .user_unit_dir
         .as_deref()
-        .map(units_running_afkd)
-        .unwrap_or_default();
+        .map_or_default(units_running_afkd);
     stop_daemon_at(&survey.layout.state_dir, &units, STOP_WAIT)
 }
 
@@ -1259,8 +1258,7 @@ fn complaint(stderr: &[u8]) -> Option<String> {
 /// The entries of `dir`, sorted; empty when it cannot be read.
 fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-        .unwrap_or_default();
+        .map_or_default(|entries| entries.flatten().map(|entry| entry.path()).collect());
     entries.sort();
     entries
 }

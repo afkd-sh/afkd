@@ -7805,7 +7805,7 @@ impl<'a> Checker<'a> {
             collection,
             procs,
             generic,
-            types: reading.map(|r| r.types).unwrap_or_default(),
+            types: reading.map_or_default(|r| r.types),
             held,
         }
     }

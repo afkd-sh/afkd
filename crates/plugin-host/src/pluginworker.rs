@@ -104,8 +104,7 @@ impl PluginWorker {
             .schema
             .workers
             .get(&decl.kind)
-            .map(|kind| kind.reply.clone())
-            .unwrap_or_default();
+            .map_or_default(|kind| kind.reply.clone());
         Self {
             plugin: decl.plugin.clone(),
             kind: decl.kind.clone(),

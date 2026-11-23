@@ -351,8 +351,7 @@ fn drain(daemon: Daemon) -> Output {
 /// The lines of `name` under `home`, none when it is not there.
 fn lines(home: &Path, name: &str) -> Vec<String> {
     fs::read_to_string(home.join(name))
-        .map(|text| text.lines().map(str::to_owned).collect())
-        .unwrap_or_default()
+        .map_or_default(|text| text.lines().map(str::to_owned).collect())
 }
 
 /// Waits until `holds`, within [`BUDGET`].
@@ -3232,8 +3231,7 @@ fn cloud_block(home: &Path) -> serde_json::Value {
     fs::read_to_string(state_dir(home).join("status.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .map(|status| status["cloud"].clone())
-        .unwrap_or_default()
+        .map_or_default(|status| status["cloud"].clone())
 }
 
 /// The version the installed plugin `name`'s manifest under `home` declares.

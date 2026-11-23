@@ -271,9 +271,7 @@ pub fn to_document(rows: &[RunRow]) -> String {
 /// Reads a served document back into rows, a garbled one degrading to none.
 #[must_use]
 pub fn from_document(json: &str) -> Vec<RunRow> {
-    serde_json::from_str::<Document>(json)
-        .map(|document| document.rows)
-        .unwrap_or_default()
+    serde_json::from_str::<Document>(json).map_or_default(|document| document.rows)
 }
 
 /// The wire document's envelope.

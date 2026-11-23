@@ -227,8 +227,7 @@ fn dump_file(file: &File, out: &mut String) {
         let alias = import
             .alias
             .as_ref()
-            .map(|a| format!(" as {}", a.name))
-            .unwrap_or_default();
+            .map_or_default(|a| format!(" as {}", a.name));
         line(
             out,
             0,
@@ -263,8 +262,7 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
             let arg = def
                 .arg
                 .as_ref()
-                .map(|q| format!("({})", qname(q)))
-                .unwrap_or_default();
+                .map_or_default(|q| format!("({})", qname(q)));
             let kind = def.kind.as_str();
             line(out, depth, &format!("{name} :: {kind}{arg}{doc}"));
             if let Some(body) = &def.body {
@@ -454,8 +452,7 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Parallel { max, body } => {
             let max = max
                 .as_ref()
-                .map(|m| format!("(max={})", expr(m)))
-                .unwrap_or_default();
+                .map_or_default(|m| format!("(max={})", expr(m)));
             match body {
                 ParallelBody::Block(block) => {
                     line(out, depth, &format!("parallel{max}"));

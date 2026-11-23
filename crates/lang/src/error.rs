@@ -142,8 +142,7 @@ impl ConfigError {
             // Empty when no candidate is close enough.
             Self::UnknownKind { suggestion, .. } => suggestion
                 .as_ref()
-                .map(|s| format!("Did you mean `{s}`?"))
-                .unwrap_or_default(),
+                .map_or_default(|s| format!("Did you mean `{s}`?")),
             // The provider's own suggestion is already folded into `problem`, and a
             // language error's hints ride inside the rendered block.
             Self::InvalidSetting { .. } | Self::Lang { .. } => String::new(),

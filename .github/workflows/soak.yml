@@ -23,7 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # With no argument, rustup 1.28 or later installs the toolchain `rust-toolchain.toml`
+      # names, with its components.
+      - name: Toolchain
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Soak the engine suite
         run: bash tools/soak "${{ inputs.count }}"

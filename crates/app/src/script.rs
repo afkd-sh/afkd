@@ -111,15 +111,13 @@ pub fn run_script(
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let stem = path
         .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|stem| stem.to_string_lossy().into_owned());
     let clock = Arc::new(SystemLogClock::new());
     let scratch = mint_scratch(&std::env::temp_dir(), &stem, clock.as_ref());
     let token = RunToken::new(
         scratch
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|name| name.to_string_lossy().into_owned()),
     );
 
     // Everything afkd writes goes to stderr, since stdout is the script's own: the tree of the

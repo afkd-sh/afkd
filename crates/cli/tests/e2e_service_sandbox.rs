@@ -426,8 +426,7 @@ driver :: service(interval) {
         !runs.join("boxed_none").exists(),
         "a sandboxed service with empty lifecycle bodies mints no run dir; it holds {:?}",
         std::fs::read_dir(runs.join("boxed_none"))
-            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
-            .unwrap_or_default(),
+            .map_or_default(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>()),
     );
 
     // The runs of an empty `on_run proc(run: afkd.Run) { }` still mint their dirs (`run_once` is

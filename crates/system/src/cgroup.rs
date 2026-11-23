@@ -695,16 +695,14 @@ fn build_tree(fs: &dyn CgroupFs, root: &Path) -> Result<Vec<PathBuf>, String> {
     enable(root)?;
     made(&runs).map_err(failed(format!("make {}", runs.display())))?;
     enable(&runs)?;
-    let stale = fs::read_dir(&runs)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .filter(|path| fs.rmdir(path).is_err())
-                .collect()
-        })
-        .unwrap_or_default();
+    let stale = fs::read_dir(&runs).map_or_default(|entries| {
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter(|path| fs.rmdir(path).is_err())
+            .collect()
+    });
     Ok(stale)
 }
 

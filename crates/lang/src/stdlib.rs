@@ -1827,7 +1827,7 @@ pub(crate) fn renamed(ns: &str, name: &str) -> Option<&'static str> {
 /// The members of std namespace `ns`, for a did-you-mean, `agents` declaring the agent
 /// packages.
 pub(crate) fn members(ns: &str, agents: &'static [AgentDecl]) -> Vec<&'static str> {
-    let own = agent::find(agents, ns).map(agent_fns).unwrap_or_default();
+    let own = agent::find(agents, ns).map_or_default(agent_fns);
     (FUNCTIONS.iter().filter(|f| f.ns == Some(ns)))
         .chain(&own)
         .map(|f| f.name)

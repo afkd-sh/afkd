@@ -105,8 +105,7 @@ beta :: service(interval) {
         run_dir.join("trace.jsonl").is_file(),
         "…and its `$` node opened a trace there; {run_dir:?} holds {:?}",
         std::fs::read_dir(run_dir)
-            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
-            .unwrap_or_default(),
+            .map_or_default(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>()),
     );
 }
 
@@ -494,9 +493,7 @@ keeper :: service(interval) {
 
     let runs = runs_root(dir.path());
     let entries = |path: &std::path::Path| -> Vec<std::ffi::OsString> {
-        std::fs::read_dir(path)
-            .map(|d| d.map(|e| e.unwrap().file_name()).collect())
-            .unwrap_or_default()
+        std::fs::read_dir(path).map_or_default(|d| d.map(|e| e.unwrap().file_name()).collect())
     };
     assert!(
         !runs.join("probe").exists(),
@@ -676,9 +673,7 @@ keeper :: service(manual) {
     drain(daemon);
 
     let entries = |path: &std::path::Path| -> Vec<std::ffi::OsString> {
-        std::fs::read_dir(path)
-            .map(|d| d.map(|e| e.unwrap().file_name()).collect())
-            .unwrap_or_default()
+        std::fs::read_dir(path).map_or_default(|d| d.map(|e| e.unwrap().file_name()).collect())
     };
     let kept = entries(&runs_root(home).join("flaky"));
     assert_eq!(

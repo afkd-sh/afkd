@@ -27,9 +27,7 @@ impl Host for SystemHost {
     fn hostname(&self) -> String {
         // nix reads into a 256-byte buffer, above every host's limit (64 bytes on Linux,
         // 255 on macOS), and that buffer is valid, so the call cannot fail.
-        nix::unistd::gethostname()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        nix::unistd::gethostname().map_or_default(|name| name.to_string_lossy().into_owned())
     }
 
     fn which(&self, program: &str, path: Option<&str>) -> Option<String> {

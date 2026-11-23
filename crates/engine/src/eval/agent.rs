@@ -63,9 +63,9 @@ impl Evaluator<'_, '_> {
         let tools = match (tools, &made) {
             (Some(tools), _) => tools,
             (None, Some(made)) => made.tools.clone(),
-            (None, None) => declared()
-                .map(|agent| agent.tools.iter().filter_map(LiveTool::declared).collect())
-                .unwrap_or_default(),
+            (None, None) => declared().map_or_default(|agent| {
+                agent.tools.iter().filter_map(LiveTool::declared).collect()
+            }),
         };
         let made = made.map(|made| Arc::clone(&made.agent));
         let made = if settings.is_empty() {
@@ -437,8 +437,7 @@ impl Interpreter<'_> {
             .agents
             .iter()
             .find(|a| a.name == declared)
-            .map(|a| self.worker.blank_reply_fields(&a.worker_kind))
-            .unwrap_or_default();
+            .map_or_default(|a| self.worker.blank_reply_fields(&a.worker_kind));
         Sent {
             end,
             elapsed,
@@ -508,8 +507,7 @@ impl Interpreter<'_> {
         let carveouts = ctx.backing_store.read_only.clone();
         let read_only_paths = mount
             .as_ref()
-            .map(|mount| mount.read_only.clone())
-            .unwrap_or_default();
+            .map_or_default(|mount| mount.read_only.clone());
         let task = WorkerTask {
             run_token: ctx.run_token.as_str().to_owned(),
             extra_env: ctx.extra_env.clone(),

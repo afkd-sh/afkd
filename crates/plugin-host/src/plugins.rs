@@ -747,8 +747,7 @@ fn skills_in(dir: &Path) -> Vec<String> {
 /// The final component of `path`.
 fn file_name_of(path: &Path) -> String {
     path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|name| name.to_string_lossy().into_owned())
 }
 
 /// Folds a multi-line complaint onto one line: `toml`'s three-line rendering loses its caret
@@ -1815,8 +1814,7 @@ settings = ["port"]
                 ConfigError::PluginManifest { path, .. } => path
                     .parent()
                     .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|n| n.to_string_lossy().into_owned()),
                 other => panic!("unexpected fault: {other:?}"),
             })
             .collect();

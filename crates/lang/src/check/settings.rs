@@ -1366,8 +1366,7 @@ impl<'a> Checker<'a> {
         let reply = def
             .ret
             .as_ref()
-            .map(|ret| format!("[{}]", self.text(file, ret.span)))
-            .unwrap_or_default();
+            .map_or_default(|ret| format!("[{}]", self.text(file, ret.span)));
         let settings = found.as_ref().map(|found| &found.schema.settings);
         // A body's `tools` is a kind's own tools, which its call gives in `allow`.
         let takes_allow = settings.is_some_and(|schema| schema.key("allow").is_some());
@@ -1444,8 +1443,7 @@ impl<'a> Checker<'a> {
         let block = format!("{}({})", DefKind::Agent.as_str(), kind_text(kind));
         let reply = callee
             .reply
-            .map(|reply| format!(" -> {}", self.text(file, reply.span)))
-            .unwrap_or_default();
+            .map_or_default(|reply| format!(" -> {}", self.text(file, reply.span)));
         let settings: Vec<String> = callee
             .args
             .iter()
