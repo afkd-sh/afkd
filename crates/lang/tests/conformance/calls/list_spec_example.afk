@@ -1,0 +1,24 @@
+// case: check
+// spec: 14.24
+import "std:io"
+import "std:list"
+
+Card :: struct { title: str, labels: list[str] }
+
+label :: proc(mut card: Card, text: str) {
+  list.push(mut card.labels, text)
+}
+
+main :: proc(args: list[str]) {
+  mut problems: list[str] = [ ]
+  list.push(mut problems, "subject ends in a full stop")
+  list.push(mut problems, "本文 ✓")
+  base := [ "docs", "bug" ]
+  everything := list.concat(base, problems)
+  mut card := Card{ title: "crash on start — 起動", labels: base }
+  label(mut card, "urgent")
+  for p in everything {
+    io.println(p)
+  }
+  io.println("#{len(card.labels)} labels on #{card.title}")
+}

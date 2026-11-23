@@ -128,6 +128,8 @@ pub fn call_with_procs_at_load(
         (Some("str"), _) => str(name, args),
         (Some("fn"), "partial") => Some(Ok(partial(args)?)),
         (Some("fn"), _) => higher::higher(name, args, host, call),
+        // `list.push` changes a variable, so it never runs at load and the guard above ends it.
+        (Some("list"), "concat") => concat(args),
         _ => None,
     }
 }
@@ -275,6 +277,17 @@ fn slice(args: Args<'_>) -> Option<Value> {
         }
         _ => return None,
     })
+}
+
+/// `list.concat(a, b)` (§14.24): a new list of the items of `a`, then those of `b`.
+fn concat(args: Args<'_>) -> Given {
+    match bind(args, ["a", "b"])? {
+        [Some(Value::List(mut items)), Some(Value::List(more))] => {
+            items.extend(more);
+            Some(Ok(Value::List(items)))
+        }
+        _ => None,
+    }
 }
 
 /// `fn.partial(p, name=value, …)` (§8.6): proc `p` with each parameter written after it set

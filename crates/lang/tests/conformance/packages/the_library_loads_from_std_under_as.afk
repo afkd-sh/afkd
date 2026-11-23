@@ -1,6 +1,6 @@
 // case: check
 // spec: 12.5, 14
-// Each of the library's eighteen packages loads from its `std:` path under an `as` name,
+// Each of the library's nineteen packages loads from its `std:` path under an `as` name,
 // which reads the package's functions and names its types as its own name would.
 import "std:bool" as flag
 import "std:csv" as sheet
@@ -12,6 +12,7 @@ import "std:git" as repo
 import "std:int" as whole
 import "std:io" as term
 import "std:json" as js
+import "std:list" as lists
 import "std:math" as num
 import "std:net" as web
 import "std:os" as host
@@ -63,6 +64,7 @@ main :: proc() {
   term.println(repo.rev_parse("HEAD") ?? "")
   term.println("#{chance.int(1, 7)} #{chance.float()} #{chance.uuid_v4()}")
   term.println(text.join(each.map([ n, 7 ], whole.to_str), " — "))
+  term.println(text.join(lists.concat([ "日本" ], [ text.upper(dir) ]), " — "))
   errors := Errors{
     files: nil,
     repo:  nil,

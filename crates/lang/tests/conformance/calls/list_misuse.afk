@@ -1,0 +1,22 @@
+// case: fail
+// spec: 3.7, 6.7, 14.24
+// `list.push` takes the item as an assignment to the list's item type, so an int does not
+// enter a `list[str]` and a `str?` does not either; `list.concat` takes two lists of one type.
+// `xs` is a `mut` parameter, so it is passed with `mut`, and only a `mut` name takes it;
+// nothing else of `list` takes `mut`. `push` is a statement, `concat` of two empty lists
+// names no type, and `list.pushh` is a misspelt member.
+import "std:list"
+
+go :: proc(names: list[str], ints: list[int], maybe: str?) {
+  mut problems := [ "a" ]
+  fixed := [ "a" ]
+  list.push(mut problems, 3) // error: expected str, found int // note: parameter x of list.push takes a str
+  list.push(mut problems, maybe) // error: expected str, found str? // note: parameter x of list.push takes a str
+  _ = list.concat(names, ints) // error: expected list[str], found list[int] // note: parameter b of list.concat takes a list[str]
+  list.push(problems, "x") // error: xs of list.push is mut, so the call changes it // hint: write list.push(mut problems, …)
+  _ = list.concat(mut problems, names) // error: a of list.concat is not mut // hint: drop the mut
+  list.push(mut fixed, "x") // error: `fixed` is not mut // hint: declare it mut fixed := …
+  n := list.push(mut problems, "x") // error: list.push returns nothing, so it is a statement only // hint: call it on a line of its own
+  _ = list.concat([ ], [ ]) // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
+  list.pushh(problems, "x") // error: std namespace list has no member "pushh" // hint: did you mean "push"?
+}

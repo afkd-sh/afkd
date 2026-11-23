@@ -369,6 +369,13 @@ fn cases() -> Vec<(&'static str, Row)> {
                 })),
             ]),
         ),
+        // `list` (§14.24): `concat` joins two lists and leaves both as they were.
+        (
+            "list.concat",
+            args([texts(&["日本 ✓", "a"]), texts(&["", "日本"])]),
+        ),
+        ("list.concat", args([texts(&[]), texts(&["日本 ✓"])])),
+        ("list.concat", args([texts(&["日本 ✓"]), texts(&[])])),
     ]
 }
 

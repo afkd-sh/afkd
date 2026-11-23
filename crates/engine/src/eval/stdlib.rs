@@ -1,8 +1,8 @@
 //! The std namespaces (reference §14.3, §14.4, §14.6, §14.7, §14.8-§14.20) and `float`,
 //! `int`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values`
-//! (§14.2): each over the seam or the interpreter's leaf that does it, its outcome a value,
-//! or a result of a value or `nil` and a package's error; and the agent packages' `session`
-//! (§7.5), which
+//! (§14.2), and `list.concat` (§14.24): each over the seam or the interpreter's leaf that
+//! does it, its outcome a value, or a result of a value or `nil` and a package's error; and
+//! the agent packages' `session` (§7.5), which
 //! only makes a value. `time.now` reads both clocks, and it, the other `time` calls but
 //! `time.sleep`, `json.decode` and `json.encode`, `afkd.get_capacity` in a daemon's run,
 //! `afkd.is_stopping`, which reads the run's stop token, `io.read_line`, which asks the
@@ -590,7 +590,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
-    /// `None`, that `sh`, `exec`, `len` and `delete_key` aside.
+    /// `None`, that `sh`, `exec`, `len`, `delete_key` and `list.push` aside.
     pub(super) fn std(
         &self,
         frame: &mut Frame,
@@ -756,6 +756,13 @@ impl Evaluator<'_, '_> {
             (Some("fn"), "map" | "filter" | "any" | "all" | "find" | "sort_by" | "compose") => {
                 self.higher(frame, name, args, ctx)
             }
+            (Some("list"), "concat") => match self.bind(frame, args, ["a", "b"], ctx)? {
+                [Some(Val::List(mut items)), Some(Val::List(more))] => {
+                    items.extend(more);
+                    Ok(Val::List(items))
+                }
+                _ => Err(frame.fault("list.concat takes two lists")),
+            },
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -1607,6 +1614,7 @@ fn std_section(ns: Option<&str>, name: &str) -> &'static str {
         (Some("str"), _) => "14.19",
         (Some("rnd"), _) => "14.20",
         (Some("fn"), _) => "14.21",
+        (Some("list"), _) => "14.24",
         _ => "14",
     }
 }
@@ -1686,6 +1694,7 @@ mod tests {
             "str",
             "rnd",
             "fn",
+            "list",
         ] {
             assert!(
                 read.get(package).is_some_and(|rows| *rows > 0),

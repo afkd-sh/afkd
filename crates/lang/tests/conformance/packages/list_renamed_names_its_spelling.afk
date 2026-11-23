@@ -1,0 +1,15 @@
+// case: fail
+// spec: 12.5, 14.24
+// Under `as`, the std hint for a bare `push` names the file's own spelling of `std:list`,
+// though `std:git` holds a `push` too, and the default name is no longer bound.
+import "afkd"; import "svc:manual"; import "std:git"; import "std:list" as lists
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    mut names := [ "a" ]
+    push(names, "日本") // error: unknown name "push" // hint: did you mean "lists.push()"?
+    list.push(names, "b") // error: unknown name "list" // hint: this file imports "std:list" as lists: write lists.push
+    lists.push(mut names, "✓")
+    $ echo #{len(names)}
+  }
+}

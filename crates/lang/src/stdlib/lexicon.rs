@@ -167,8 +167,9 @@ fn section<'a>(
 /// float`, one that takes a type in brackets writes `[T]` after its name and returns `T`, an
 /// agent's session, which replies as the agent it was given does, writes `[T]` on both,
 /// `fn.partial`, which sets parameters of its proc by name, writes `param=value, …` and a
-/// `proc(…)`, and an `fn` function writes its list, procs and return in their letters,
-/// `list[T]`, `proc(x: T) -> U`, `T?`.
+/// `proc(…)`, an `fn` function writes its list, procs and return in their letters,
+/// `list[T]`, `proc(x: T) -> U`, `T?`, and a parameter the caller passes `mut` writes `mut `
+/// before its name: `list.push(mut xs: list[T], x: T)`.
 fn written(f: &StdFn) -> String {
     // `fn.partial` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
@@ -208,12 +209,17 @@ fn written(f: &StdFn) -> String {
     text
 }
 
-/// A parameter as a signature writes it: `~` before a named-only one, no type for one that
-/// takes several kinds of value but an `fn` function's list and procs, written in their
-/// letters, and a default written `name := value`, as `afkd fmt` prints one whose type is the
-/// default's, else `name: T = value`, as for `nil`, `{ }` or `.normal`.
+/// A parameter as a signature writes it: `~` before a named-only one, `mut ` before one the
+/// caller passes its variable to, no type for one that takes several kinds of value but a
+/// `list` or `fn` function's list, item and procs, written in their letters, and a default
+/// written `name := value`, as `afkd fmt` prints one whose type is the default's, else
+/// `name: T = value`, as for `nil`, `{ }` or `.normal`.
 fn written_param(f: &StdFn, p: &StdParam) -> String {
-    let mark = if p.named_only { "~" } else { "" };
+    let mark = match (p.named_only, p.mutable) {
+        (true, _) => "~",
+        (false, true) => "mut ",
+        (false, false) => "",
+    };
     let name = p.name;
     if let Some(ty) = p.ty.higher_written() {
         return format!("{mark}{name}: {ty}");
@@ -413,6 +419,14 @@ mod tests {
         assert_eq!(
             written_as(Some("git"), "clone"),
             "git.clone(url: str, dir: str) -> result[nil, git.Error]"
+        );
+        assert_eq!(
+            written_as(Some("list"), "push"),
+            "list.push(mut xs: list[T], x: T)"
+        );
+        assert_eq!(
+            written_as(Some("list"), "concat"),
+            "list.concat(a: list[T], b: list[T]) -> list[T]"
         );
         assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\") -> !");
         assert_eq!(

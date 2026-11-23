@@ -1,0 +1,62 @@
+// case: run
+// spec: 2.12, 3.7, 14.24
+// `list.push` adds an item at the end of the caller's variable, as a `mut` argument changes it:
+// a `mut` local, a field of one (`mut card.labels`), a field of an item (`mut cards[0].labels`)
+// and a proc's own `mut` parameter, which it passes on with `mut`. The item is typed as the
+// list's item, so a `.member` takes the list's enum. `list.concat` gives a new list of the
+// first list's items and then the second's, and an empty `[ ]` on either side takes the other's
+// type; both inputs are left as they were.
+import "afkd"; import "svc:manual"
+import "std:list"
+
+Level :: enum { low, high }
+
+Card :: struct { id: str, labels: list[str] }
+
+note :: proc(mut xs: list[str], x: str) {
+  list.push(mut xs, "#{x} ✓")
+}
+
+note_twice :: proc(mut xs: list[str], x: str) {
+  note(mut xs, x)
+  note(mut xs, "再 #{x}")
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    mut labels := [ "a" ]
+    list.push(mut labels, "日本")
+    list.push(mut labels, "ünï")
+    $ echo #{len(labels)} #{labels[1]} #{labels[2]}
+
+    mut card := Card{ id: "c-1", labels: [ ] }
+    list.push(mut card.labels, "first — 日本")
+    $ echo #{card.id} #{card.labels[0]}
+
+    mut cards := [ Card{ id: "x", labels: [ ] }, Card{ id: "y", labels: [ "b" ] } ]
+    list.push(mut cards[0].labels, "deep")
+    list.push(mut cards[1].labels, "deeper")
+    $ echo #{len(cards[0].labels)} #{cards[0].labels[0]} #{len(cards[1].labels)} #{cards[1].labels[1]}
+
+    mut notes: list[str] = [ ]
+    note_twice(mut notes, "日本")
+    $ echo #{len(notes)} #{notes[0]} #{notes[1]}
+
+    mut levels: list[Level] = [ .low ]
+    list.push(mut levels, .high)
+    $ echo #{len(levels)} #{levels[1] == .high}
+
+    base := [ "日本", "✓" ]
+    more := [ "ünï" ]
+    joined := list.concat(base, more)
+    $ echo #{len(joined)} #{joined[2]} #{len(base)} #{len(more)}
+
+    left := list.concat([ ], more)
+    right := list.concat(more, [ ])
+    $ echo #{len(left)} #{left[0]} #{len(right)} #{right[0]} #{len(more)}
+
+    mut grown := list.concat([ "start" ], [ "日本 ✓" ])
+    list.push(mut grown, "end")
+    $ echo #{len(grown)} #{grown[1]} #{grown[2]}
+  }
+}

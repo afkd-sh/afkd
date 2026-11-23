@@ -7606,13 +7606,15 @@ impl<'a> Checker<'a> {
         let mut misspelt: HashSet<usize> = HashSet::new();
         // `contains`'s list (§6.7): its item type, which the item is typed against, or the
         // empty `[ ]` that takes its item type from the item. Only a signature with an item
-        // defers its `[ ]`.
+        // or a second list typed from the first (`list.push`, `list.concat`) defers its `[ ]`.
         let mut item: Option<Type> = None;
         // `has_key`'s and `delete_key`'s map (§6.7): its key type, which the key is typed
         // against, so a `.member` key takes the map's enum.
         let mut key: Option<Type> = None;
         let mut deferred: Option<&'a Arg> = None;
-        let has_item = params.iter().any(|p| matches!(p.ty, ParamTy::Item));
+        let defers_list = params
+            .iter()
+            .any(|p| matches!(p.ty, ParamTy::Item | ParamTy::Added | ParamTy::Joined));
         let mut follows: Option<Type> = None;
         let mut collection: Option<Type> = None;
         let mut procs: Vec<(usize, Type)> = Vec::new();
@@ -7865,8 +7867,45 @@ impl<'a> Checker<'a> {
                     None if leaves_a_type_out(&arg.value) => inline.push((i, &arg.value)),
                     None => procs.push((i, self.expr(sc, &arg.value, None, pos))),
                 },
-                ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
+                ParamTy::AnyList if defers_list && is_empty_literal(&arg.value) => {
                     deferred = Some(arg);
+                }
+                ParamTy::Added => {
+                    // `x` is typed as an assignment to the list's item type, so a `str?`
+                    // does not enter a `list[str]` and a `.member` takes the list's enum.
+                    if let Some(item) = item.as_ref().filter(|t| **t != Type::Unknown) {
+                        self.expect(
+                            sc,
+                            &arg.value,
+                            item,
+                            pos,
+                            Why::Param {
+                                param,
+                                callee: shown,
+                            },
+                        );
+                    } else {
+                        // A deferred `[ ]` is typed after `x`, as nothing gives it context.
+                        let context = item.as_ref().unwrap_or(&Type::Unknown);
+                        let ty = self.expr(sc, &arg.value, Some(context), pos);
+                        if let Some(list) = deferred.take() {
+                            self.expr(sc, &list.value, Some(&Type::List(Box::new(ty))), VALUE);
+                        }
+                    }
+                }
+                // `b` is typed as the list `a` is, so a `.member` takes its enum; after an
+                // empty first `[ ]` it is read below as a list of its own.
+                ParamTy::Joined if deferred.is_none() => {
+                    if let Some(item) = item.as_ref().filter(|t| **t != Type::Unknown) {
+                        let list = Type::List(Box::new(item.clone()));
+                        let why = Why::Param {
+                            param,
+                            callee: shown,
+                        };
+                        self.expect(sc, &arg.value, &list, pos, why);
+                    } else {
+                        self.expr(sc, &arg.value, None, pos);
+                    }
                 }
                 ParamTy::Item => {
                     // A deferred `[ ]` is typed after the item, as nothing gives it context.
@@ -7897,6 +7936,7 @@ impl<'a> Checker<'a> {
                 ParamTy::Sized
                 | ParamTy::AnyMap
                 | ParamTy::AnyList
+                | ParamTy::Joined
                 | ParamTy::Ordered
                 | ParamTy::ComparableList
                 | ParamTy::Sliceable
@@ -7918,7 +7958,7 @@ impl<'a> Checker<'a> {
                             });
                             (matches!(ty, Type::List(_)) || unknown, "a list")
                         }
-                        ParamTy::ComparableList => {
+                        ParamTy::ComparableList | ParamTy::Joined => {
                             (matches!(ty, Type::List(_)) || unknown, "a list")
                         }
                         ParamTy::Ordered => (
@@ -7965,6 +8005,14 @@ impl<'a> Checker<'a> {
                             (matches!(ty, Type::Map(..)) || unknown, "a map")
                         }
                     };
+                    // An empty first `[ ]` of `list.concat` takes the type of the second list.
+                    if let (ParamTy::Joined, Some(list)) = (&param.ty, deferred.take()) {
+                        let joined = match &ty {
+                            Type::List(_) => ty.clone(),
+                            _ => Type::List(Box::new(Type::Unknown)),
+                        };
+                        self.expr(sc, &list.value, Some(&joined), VALUE);
+                    }
                     if fits {
                         // `unique` finds a repeat by `==` (§6.3).
                         if let (ParamTy::ComparableList, Type::List(item)) = (&param.ty, &ty) {

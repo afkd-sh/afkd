@@ -1069,7 +1069,7 @@ fn the_gate_holds_the_references_language_sections() {
         .map(|section| section.number.as_str())
         .collect();
     for number in [
-        "2.7", "13.5", "14.22", "18.4", "2", "4", "12", "13", "14", "15", "16", "18",
+        "2.7", "13.5", "14.22", "14.24", "18.4", "2", "4", "12", "13", "14", "15", "16", "18",
     ] {
         assert!(gated.contains(&number), "§{number} is gated");
     }

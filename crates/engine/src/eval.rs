@@ -1271,6 +1271,18 @@ impl Evaluator<'_, '_> {
         Ok(Val::Unit)
     }
 
+    /// `list.push(mut xs, x)` (§14.24): `xs` is a local, or a field or item of one; `x` is
+    /// added at the end of its list.
+    fn list_push(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
+        let [xs, x] = args else {
+            return Err(frame.fault("list.push takes a list and an item"));
+        };
+        let (root, path) = self.target(frame, &xs.value, ctx)?;
+        let x = self.eval(frame, &x.value, ctx)?;
+        frame.assign(root, &path, AssignOp::Add, Val::List(vec![x]))?;
+        Ok(Val::Unit)
+    }
+
     /// Binds a std function's arguments to its parameters `names`: positional ones in
     /// order, named ones by name, each evaluated left to right; `None` for one not
     /// passed.
@@ -1351,7 +1363,7 @@ impl Evaluator<'_, '_> {
         Ok(bound)
     }
 
-    /// The place an assignment or `delete_key` writes: its local, then each field and
+    /// The place an assignment, `delete_key` or `list.push` writes: its local, then each field and
     /// item, the index and key expressions evaluated left to right (§7.3).
     fn target<'e>(
         &self,

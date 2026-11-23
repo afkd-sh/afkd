@@ -5,7 +5,7 @@
 // files, the shell, `path.home` and the rest are not among them. Anything else is one error
 // at the call, naming what it reaches, where, and through which procs; a branch the load
 // would not take counts too.
-import "afkd"; import "std:env"; import "std:fs"; import "std:path"; import "std:time"
+import "afkd"; import "std:env"; import "std:fs"; import "std:list"; import "std:path"; import "std:time"
 import "ai:claude"
 
 builder :: agent(claude)
@@ -72,6 +72,11 @@ via_stamp :: proc() -> str {
 home :: proc() -> str {
   path.home() ?? "/root"
 }
+pushes :: proc() -> int {
+  mut xs := [ 1 ]
+  list.push(mut xs, 2)
+  len(xs)
+}
 
 A :: via_probe() // error: via_probe() cannot run at load: it reaches sh at daemon.afk:18, through via_probe -> probe // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
 B :: probe() // error: probe() cannot run at load: it reaches sh at daemon.afk:18 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
@@ -86,4 +91,5 @@ J :: calls_a_value(gate) // error: calls_a_value() cannot run at load: it reache
 K :: calls_a_slot() // error: calls_a_slot() cannot run at load: it reaches the proc value quiet.on_done at daemon.afk:60 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run the proc value quiet.on_done in a slot
 L :: untaken() // error: untaken() cannot run at load: it reaches a `$` command at daemon.afk:65 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `$` command in a slot
 M :: via_stamp() // error: via_stamp() cannot run at load: it reaches time.now at daemon.afk:49, through via_stamp -> stamp // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run time.now in a slot
+O :: pushes() // error: pushes() cannot run at load: it reaches list.push at daemon.afk:77 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run list.push in a slot
 N :: home() // error: home() cannot run at load: it reaches path.home at daemon.afk:73 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run path.home in a slot

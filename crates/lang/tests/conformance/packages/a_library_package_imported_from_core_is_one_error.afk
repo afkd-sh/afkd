@@ -19,6 +19,7 @@ import "core:re" as regex // error: unknown collection "core" // hint: write imp
 import "core:str" // error: unknown collection "core" // hint: write import "std:str"
 import "core:rnd" as chance // error: unknown collection "core" // hint: write import "std:rnd" as chance
 import "core:fn" // error: unknown collection "core" // hint: write import "std:fn"
+import "core:list" // error: unknown collection "core" // hint: write import "std:list"
 import "core:int" as whole // error: unknown collection "core" // hint: write import "std:int" as whole
 import "core:float" // error: unknown collection "core" // hint: write import "std:float"
 import "core:bool" as flag // error: unknown collection "core" // hint: write import "std:bool" as flag

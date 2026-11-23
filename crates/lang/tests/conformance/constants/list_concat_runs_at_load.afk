@@ -1,0 +1,19 @@
+// case: run
+// spec: 5.2, 14.24
+// `list.concat` runs at load: a constant joins two lists, an empty `[ ]` on either side takes
+// the other's type, and both lists keep their items. A slot reads the constants as a run does.
+import "afkd"; import "svc:manual"; import "std:list"; import "std:str"
+
+BASE_TRUST :: [ "/etc/hosts", "/etc/ssl/証明書" ]
+TRUST :: list.concat(BASE_TRUST, [ "/etc/resolv.conf" ])
+FIRST :: list.concat([ ], BASE_TRUST)
+LAST :: list.concat(BASE_TRUST, [ ])
+BOTH :: list.concat(TRUST, FIRST)
+
+echo :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{str.join(TRUST, ", ")}
+    $ echo #{len(BASE_TRUST)} #{len(TRUST)} #{len(FIRST)} #{len(LAST)} #{len(BOTH)}
+    $ echo #{str.join(FIRST, ", ")} — #{str.join(LAST, ", ")}
+  }
+}

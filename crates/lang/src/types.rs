@@ -1467,6 +1467,12 @@ pub(crate) enum ParamTy {
     /// One item of the list an `AnyList` parameter of the same call takes: `contains`'s
     /// `x`.
     Item,
+    /// The item `list.push` adds to the list its `AnyList` parameter takes (§14.24), typed as
+    /// an assignment to that list's item type, not as `Item`'s symmetric join.
+    Added,
+    /// The list `list.concat` joins to the list its `AnyList` parameter takes (§14.24), typed
+    /// as that list's type.
+    Joined,
     /// A list of strings, ints or floats: `sort`'s.
     Ordered,
     /// A list whose items compare with `==`: `unique`'s.
@@ -1518,6 +1524,8 @@ impl ParamTy {
             | Self::Key
             | Self::AnyList
             | Self::Item
+            | Self::Added
+            | Self::Joined
             | Self::Ordered
             | Self::ComparableList
             | Self::Sliceable

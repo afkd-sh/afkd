@@ -1,0 +1,25 @@
+// case: check
+// spec: 3.4, 14.19, 14.24
+// In a file that imports `std:list`, `list[str]` is still the type and `list.push` the
+// package's function, as `str` is both (14.19): a parameter, a decoded value and a `mut` local
+// are lists, and the package adds to them by name.
+import "std:io"
+import "std:json"
+import "std:list"
+
+names_of :: proc(text: str) -> list[str] {
+  json.decode[list[str]](text) ?? [ ]
+}
+
+grown :: proc(xs: list[str], x: str) -> list[str] {
+  mut copy: list[str] = xs
+  list.push(mut copy, x)
+  copy
+}
+
+main :: proc(args: list[str]) {
+  mut names := names_of("[\"日本\", \"✓\"]")
+  list.push(mut names, "ünï")
+  more := grown(names, "end")
+  io.println("#{len(names)} #{len(list.concat(names, more))}")
+}

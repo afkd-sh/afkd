@@ -54,7 +54,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`net`](#1417-net), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`net`](#1417-net), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages), [`list`](#1424-list)
 15. [Daemon configuration](#15-daemon-configuration): [the `daemon` block](#151-the-daemon-block)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -316,7 +316,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn`, `list` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str`, `list` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.24, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -1196,7 +1196,7 @@ Every value is copied on assignment and on every call. Nothing is shared between
 
 - A proc changes its caller's variable only through a parameter declared `mut` (§6.2), and the caller writes `mut` before the argument, `push(mut problems, "x")` (§3.7). A parameter that is not `mut` holds a copy; to change it, copy it into a local, `mut t := tries`, and change that.
 - A name is immutable unless it is declared `mut`, and `mut` covers the whole value: through a `mut` name its fields and items change too, at any depth (§4.3).
-- A collection changes only through the `mut` name that holds it: `m["k"] = v`, `xs[0] = v`, `xs += [ item ]`, `delete_key(m, "k")` (§4.4). A collection a call returns is a copy that no name holds, so it cannot be changed in place.
+- A collection changes only through the `mut` name that holds it: `m["k"] = v`, `xs[0] = v`, `list.push(mut xs, item)` (§14.24), `delete_key(m, "k")` (§4.4). A collection a call returns is a copy that no name holds, so it cannot be changed in place.
 - A constant never changes; copy it into a local to change the copy.
 - Handles and sessions are values too, but a copy names the same item or conversation as the original.
 
@@ -1591,7 +1591,7 @@ arg  = [ identifier '=' ] [ 'mut' ] ( expr | type )
 - **A `mut` argument.** A parameter declared `mut` is the caller's variable (§6.2), so the call writes `mut` before its argument: `push(mut problems, "x")`, or after a name, `xs=mut problems`. The argument is a name declared `mut`, or a field or an item reached through one, `mut card.labels` or `mut runs[i]`: the places an assignment may change (§4.4). The call resolves the place once, passes a copy of its value in as the parameter, and when the proc returns writes the parameter's final value back to the place, so the caller sees the change at once (§2.12). A proc that fails writes nothing back, and the failure ends the run (§4.13). A `mut` parameter is positional, so `xs=mut problems` binds as any positional parameter passed by name does, and reports it.
 - **Its type.** The place's declared type is exactly the parameter's type, not any type that fits it: a `str` variable is no `str?` one for a callee that may set it to `nil`, and a `str?` variable narrowed to `str` by a check is no `str` one (§2.6). A call that passes a variable `mut` ends every narrowing of it, as an assignment does.
 - **Once.** One call passes a variable `mut` once. Two places where one holds the other, `mut a` with `mut a.items`, are an error, and so are two items of one list, `mut xs[0]` with `mut xs[1]`, since an index is not known until the call runs. Two fields, `mut p.first` with `mut p.last`, and two variables are apart. In a `parallel` branch (§4.11) a `mut` argument that names a local declared outside the branch is an error, as assigning it is.
-- **Only procs.** A proc and a value of a proc type take `mut` arguments, an `fn.partial` one included (§6.6). The prelude's and the std packages' functions, plugins' actions and agents have no `mut` parameter, so `mut` before one of their arguments is an error, and a piped value is never `mut`: `xs |> push("x")` is `push(xs, "x")`, which fails for a `mut` parameter.
+- **Only procs.** A proc and a value of a proc type take `mut` arguments, an `fn.partial` one included (§6.6). `list.push`'s `xs` is the one `mut` parameter of the prelude's and the std packages' functions (§14.24). Plugins' actions and agents have none either, so `mut` before one of their arguments, or of any other std function's, is an error, and a piped value is never `mut`: `xs |> push("x")` is `push(xs, "x")`, which fails for a `mut` parameter.
 - **A type argument.** One call takes a type, in brackets before its arguments, as an agent's reply type is written (§7.4): `json.decode[T](text)`, whose `T` is written as §2.1 writes a type, `Row`, `list[Row]`, `map[str, int]`, `list[Row?]` or `shared.Repo` (§14.10). A type is not a value, so no call takes one among its arguments: tokens there that read as a type and not as an expression, such as `list[Row?]` and `Row?`, are `a type is not a value`. Inside `json.decode`'s brackets every word is read as a parameter's type is, whatever local, parameter, constant or proc of that name is in scope, so `json.decode[list[str]](raw)` decodes a `list[str]` beside a local named `list`, and `json.decode[n](text)` is `unknown type "n"`. `afkd fmt` prints the brackets as the type they hold.
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as the proc it holds is, `step(dir)` or `c.run(dir)`: its positional arguments in order, its `~` ones by name, and a parameter its type marks `= _` left out at will, the proc filling it with its own default when the call runs (§2.7). A positional parameter's name is the type's own, `t` in `proc(c: str, t: int = _)`, and a call that fails through a value fails with a direct call's message, the callee named as written.
@@ -1641,7 +1641,7 @@ After `push(mut problems, head)`, `problems` holds two items.
 - `a named argument takes no ~`, for `~timeout=5m`, `~pause`, `~cfg.pause` or `~pick()`. Hint: `write timeout=5m`, `write pause=pause`, `write pause=cfg.pause`, or `write name=pick()`.
 - `<name> is positional`, for a positional parameter passed by name, `cmd="cargo test"`. Hint: `pass it in its place`.
 - `<name> of <callee> is mut, so the call changes it`, at an argument written without `mut` for a `mut` parameter. Hint: the call written with it, `write push(mut problems, …)`: the callee, `…, ` for the arguments before it and `, …` for those after.
-- `<name> of <callee> is not mut`, at the `mut` before an argument whose parameter is not `mut`, and before any argument of a prelude or std function, a plugin action or an agent. Hint: `drop the mut`.
+- `<name> of <callee> is not mut`, at the `mut` before an argument whose parameter is not `mut`, and before any argument of a prelude or std function but `list.push`'s `xs`, a plugin action or an agent. Hint: `drop the mut`.
 - `` `<argument>` is not mut ``, for an argument written `mut` that is no name declared `mut`, nor a field or item of one: a loop variable, a constant, a call or a literal, as in `` `len(xs)` is not mut ``. Hint: `copy it into a local with mut copy := <argument>, and pass that`. A local, a parameter or an arm's name that is not declared `mut` gets the error and the hint of §4.4.
 - `mut <name> of <callee> is a <type>, and <argument> is a <type>`, for a place whose declared type is not the parameter's. Hint: `a mut argument has its parameter's type: pass a <type> variable`.
 - `<name> is passed mut twice`, at the second of two places of one call where one holds the other, with a note at the first. Hint: `pass it once`.
@@ -5304,6 +5304,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.trim_start`, `str.trim_end`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.sha256` | §14.19, §14.13 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
 | `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose`, `fn.partial` | §14.21 |
+| `import "std:list"` | `list` | `list.push`, `list.concat` | §14.24 |
 | `import "svc:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "svc:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "svc:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -5322,7 +5323,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **A recognised misspelling** is the unknown type it is, whose hint names the spelling to write and the import it needs: the bare `Process_Result` is `unknown type "Process_Result"`, hint `write afkd.Process_Result, and add import "afkd" at the top of the file`.
 - **`core` names no package.** `import "core"` and `import "core:daemon"`, with or without `as`, are each the unknown collection `core` at the whole import, whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other misspellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is an unknown type whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type with the hint any qualified type gets.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is the unknown collection `core`, whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
-- **The library is the `std` collection.** `import "core:fs"`, or any other of the eighteen library packages imported as `core:<name>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the nineteen library packages imported as `core:<name>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - **A service kind is a `svc` package.** `import "core:daily"`, or any other of the seven kinds imported as `core:<kind>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `svc` import in its place, `as` and all: `write import "svc:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afk
@@ -5364,14 +5365,14 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path, and `unknown collection "vendor"` for any `vendor:` path, each with this hint but the paths below, whose hint writes the import they mean. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "svc:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `unknown type "core.Run"`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the hint is `write rt.Run`.
 - `unknown collection "core"`, for `import "core"` and `import "core:daemon"`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`.
-- `unknown collection "core"`, for each of the eighteen library packages imported as `core:<name>`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- `unknown collection "core"`, for each of the nineteen library packages imported as `core:<name>`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `unknown collection "core"`, for any of the seven kinds imported as `core:<kind>`. Hint: `write import "svc:daily"`, with the import's `as` when it has one.
 - `unknown collection "vendor"`, for `import "vendor:claude"` and the same for `codex`, at the whole import. Hint: `write import "ai:claude"`, with the import's `as` when it has one, as in `write import "ai:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `unknown collection "core"`, for `import "core:schedule"` (§11.1).
@@ -5389,7 +5390,7 @@ A name that is not dotted resolves to the first of these that has it:
 - **Shadowing.** A local or a parameter never reuses a name of levels 1 and 2 in its proc or slot (§4.3). It may take a top-level name, a name the file imports or a prelude function's name, levels 3 to 5, and shadows it in its scope: there the name means the local, as a value, a callee and a dotted name's first segment, while a written type still reads the package or the import, and a primitive type's word the type. `afkd lint` warns at each read of the shadowed name in the same top-level proc or slot, its local procs included (`shadowed-name`, §16.4). A local definition reuses no name of levels 1 to 5 (§5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` or the type `shared.Step` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
-- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd` or `fn`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn` or `list`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
 **Errors**
@@ -5815,6 +5816,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, changing case and hashing | §14.19, §14.13 |
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
 | `std:fn` | `fn` | procs over lists: mapping, filtering, testing, finding and sorting by a key, and composing two procs | §14.21 |
+| `std:list` | `list` | lists: adding an item to a variable's list, and joining two lists | §14.24 |
 | `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch`, `svc:webhook` | the kind's name | a service kind each | §14.22 |
 | `ai:claude`, `ai:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
 
@@ -7460,6 +7462,62 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package claude has no value "session_open"`. Hint: `write claude.session(coder, key="notes")` (§7.5).
 - `std package claude has no value "<name>"`, with a hint naming what it declares, or `did you mean "claude.session"?`.
 - Fails the run: `claude.session: the key is empty`.
+
+### 14.24 `list`
+
+| Signature | Does | At load |
+| --- | --- | --- |
+| `list.push(mut xs: list[T], x: T)` | adds `x` at the end of the caller's `xs`, as a `mut` argument changes it (§3.7) | no |
+| `list.concat(a: list[T], b: list[T]) -> list[T]` | a new list of the items of `a`, then those of `b`; both are left as they were | yes |
+
+- **`push` changes the caller's variable** as any `mut` argument does (§3.7): `xs` is written `mut`, and is a local, or a field or an item of one, of any list type, whose item type is the `T` of the call. It is the one std parameter that takes `mut`. It is a statement, as `delete_key` is (§14.2), and gives no value.
+- **`x` is typed by the list.** `x` is typed as an assignment to the list's item type is (§2.12), so a `.member` takes the list's enum, and an item of another type is an error naming both types. A `str?` does not enter a `list[str]`. An empty `[ ]` given as `xs` takes its item type from `x`.
+- **`concat` types `b` as `a`**, so a `.member` in `b` takes the enum of `a`'s items and a list of another type is an error naming both. An empty `[ ]` on either side takes the type of the other.
+- **`concat` leaves both lists as they were** and gives a new one, `a`'s items and then `b`'s, in order. It never fails and opens no node. It runs at load (§5.2), so a constant may call it, `TRUST :: list.concat(BASE_TRUST, [ "/etc/resolv.conf" ])`; `push` does not, since it changes a variable, so a proc a constant calls that pushes is refused as one that calls `delete_key` is.
+- **`push` never fails and opens no node.** It is a step of the run as an assignment is.
+- **`list` stays the type's name** in a file that imports `std:list`: `list[str]` is the type where a type is written and `list.push` the package's function, as `str` is both (§14.19). A local named `list` shadows the package in its scope, as `str` does.
+- **`+` and `+=` still append** (§6.2, §7.3): `xs += [ x ]` and `list.push(mut xs, x)` add the same item.
+
+```afk
+import "std:io"
+import "std:list"
+
+Card :: struct { title: str, labels: list[str] }
+
+label :: proc(mut card: Card, text: str) {
+  list.push(mut card.labels, text)
+}
+
+main :: proc(args: list[str]) {
+  mut problems: list[str] = [ ]
+  list.push(mut problems, "subject ends in a full stop")
+  list.push(mut problems, "本文 ✓")
+  base := [ "docs", "bug" ]
+  everything := list.concat(base, problems)
+  mut card := Card{ title: "crash on start — 起動", labels: base }
+  label(mut card, "urgent")
+  for p in everything {
+    io.println(p)
+  }
+  io.println("#{len(card.labels)} labels on #{card.title}")
+}
+```
+
+It prints the four items of `everything`, then `3 labels on crash on start — 起動`: `base` is as it was, and `card` holds a copy of it with `urgent` added.
+
+**Errors**
+
+- `expected str, found int`, for `list.push(mut problems, 3)` onto a `list[str]`, with the note `parameter x of list.push takes a str`; the same for a `str?`.
+- `expected list[str], found list[int]`, for `list.concat(names, ints)`, with the note `parameter b of list.concat takes a list[str]`.
+- `xs of list.push is mut, so the call changes it`, for `list.push(problems, "x")`. Hint: `write list.push(mut problems, …)` (§3.7).
+- `a of list.concat is not mut`, for a `mut` before a `concat` argument. Hint: `drop the mut`.
+- A `mut` argument that is no place, or a place that is not a list, is the error `mut` gives anywhere (§3.7).
+- `list.push returns nothing, so it is a statement only`, for `n := list.push(mut xs, x)`. Hint: `call it on a line of its own`.
+- `` `fixed` is not mut ``, for `list.push(mut fixed, "x")` onto a name not declared `mut`. Hint: `declare it mut fixed := …` (§4.4).
+- `cannot infer the item type of an empty list`, for `list.concat([ ], [ ])` (§14.2).
+- `std namespace list has no member "pushh"`, whose hint is the member it is close to, `did you mean "push"?`; `list.push is a function`, for `list.push` read without a call. Hint: `call it: list.push(…)`.
+- `unknown name "push"`, for a bare `push(…)`. Hint: `did you mean "list.push()"?`, with the file's `as` name for `std:list`; the same for `concat` and `"list.concat()"?`.
+- `list is not imported in this file` (§12.5).
 
 ## 15. Daemon configuration
 

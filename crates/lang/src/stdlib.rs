@@ -105,9 +105,13 @@ enum StdTy {
     Proc,
     /// A proc value of the call's `Proc` argument, less the parameters the call sets.
     Bound,
-    /// `list[T]`: the list an `fn` function takes (§14.21), whose item type is the call's
-    /// `T`.
+    /// `list[T]`: the list an `fn` or `list` function takes (§14.21, §14.24), whose item
+    /// type is the call's `T`.
     Items,
+    /// `T`: the item `list.push` adds (§14.24), typed as the list's item type.
+    Added,
+    /// `list[T]`: the second list `list.concat` joins (§14.24), typed as the first.
+    Joined,
     /// A proc an `fn` function takes, of the shape its parameter writes (§14.21).
     Takes(Shape),
     /// `list[U]`: `fn.map`'s, of what its proc returns.
@@ -129,6 +133,8 @@ impl StdTy {
             Self::Key => ParamTy::Key,
             Self::AnyList | Self::Items => ParamTy::AnyList,
             Self::Item => ParamTy::Item,
+            Self::Added => ParamTy::Added,
+            Self::Joined => ParamTy::Joined,
             Self::Ordered => ParamTy::Ordered,
             Self::ComparableList => ParamTy::ComparableList,
             Self::Sliceable => ParamTy::Sliceable,
@@ -203,6 +209,8 @@ impl StdTy {
             | Self::Proc
             | Self::Bound
             | Self::Items
+            | Self::Added
+            | Self::Joined
             | Self::Takes(_)
             | Self::Mapped
             | Self::Found
@@ -210,11 +218,13 @@ impl StdTy {
         }
     }
 
-    /// The type a signature writes for an `fn` function's list, return or proc (§14.21),
-    /// in its letters: `list[T]`, `proc(x: T) -> U`; `None` for any other type.
+    /// The type a signature writes for an `fn` or `list` function's list, item, return or
+    /// proc (§14.21, §14.24), in its letters: `list[T]`, `T`, `proc(x: T) -> U`; `None` for
+    /// any other type.
     fn higher_written(self) -> Option<&'static str> {
         Some(match self {
-            Self::Items => "list[T]",
+            Self::Items | Self::Joined => "list[T]",
+            Self::Added => "T",
             Self::Takes(shape) => shape.written(),
             Self::Mapped => "list[U]",
             Self::Found => "T?",
@@ -284,6 +294,8 @@ impl StdError {
 struct StdParam {
     name: &'static str,
     ty: StdTy,
+    /// Whether the call's argument is the caller's variable, passed with `mut` (§3.7).
+    mutable: bool,
     named_only: bool,
     /// Its default as the language writes it, `10m`, `"failed"`, `nil`; `None` when a call
     /// must pass it.
@@ -322,7 +334,7 @@ impl StdFn {
             .map(|p| SigParam {
                 name: p.name.to_owned(),
                 ty: p.ty.param(self.agent),
-                mutable: false,
+                mutable: p.mutable,
                 named_only: p.named_only,
                 presence: if p.default.is_some() {
                     Presence::Default
@@ -449,8 +461,18 @@ const fn pos(name: &'static str, ty: StdTy) -> StdParam {
     StdParam {
         name,
         ty,
+        mutable: false,
         named_only: false,
         default: None,
+    }
+}
+
+/// A positional parameter a call passes with `mut`, so the function changes the caller's
+/// variable (§3.7).
+const fn mut_pos(name: &'static str, ty: StdTy) -> StdParam {
+    StdParam {
+        mutable: true,
+        ..pos(name, ty)
     }
 }
 
@@ -581,6 +603,9 @@ const RND: &str = "rnd";
 
 /// The std package of the functions that take or give a proc (§14.21).
 const FN: &str = "fn";
+
+/// The std package that adds to and joins lists (§14.24).
+const LIST: &str = "list";
 
 /// An `fn` function's list and the proc it calls on each item, of `shape`, named `proc`.
 const fn over_items(proc: &'static str, shape: Shape) -> [StdParam; 2] {
@@ -1767,6 +1792,21 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Bound),
         "a proc value of `p` with each parameter written after it set to a copy of its value (§6.6)",
     )),
+    // §14.24
+    fun(
+        Some(LIST),
+        "push",
+        &[mut_pos("xs", StdTy::Items), pos("x", StdTy::Added)],
+        None,
+        "adds `x` at the end of the caller's `xs`, as a `mut` argument changes it (§3.7)",
+    ),
+    loads(fun(
+        Some(LIST),
+        "concat",
+        &[pos("a", StdTy::Items), pos("b", StdTy::Joined)],
+        Some(StdTy::Same),
+        "a new list of the items of `a`, then those of `b`; both are left as they were",
+    )),
 ];
 
 /// Members no namespace has that the checker recognises as meaning another: each is the
@@ -1861,8 +1901,9 @@ pub(crate) fn namespaces_of(name: &str, agents: &'static [AgentDecl]) -> Vec<&'s
 
 /// The namespace a did-you-mean names alone for a function several namespaces hold, where a
 /// bare call means one: `sha256(…)` hashes a text, as other languages' `sha256` does, so it is
-/// `str.sha256`, not `fs.sha256`, which takes a path (§14.13).
-const MEANT: [(&str, &str); 1] = [("sha256", "str")];
+/// `str.sha256`, not `fs.sha256`, which takes a path (§14.13); and `push(…)` adds an item to
+/// a list, so it is `list.push`, not `git.push` (§14.24).
+const MEANT: [(&str, &str); 2] = [("sha256", "str"), ("push", "list")];
 
 /// The namespace [`MEANT`] gives function `name`, for a did-you-mean.
 pub(crate) fn meant_namespace(name: &str) -> Option<&'static str> {
@@ -2789,6 +2830,38 @@ mod tests {
     }
 
     #[test]
+    fn list_holds_push_and_concat() {
+        // §14.24: `push` changes the caller's list through its `mut` first parameter and
+        // runs only in a run; `concat` gives a new list and also runs at load.
+        assert_eq!(members("list", agent::fixture()), ["push", "concat"]);
+        assert_eq!(namespaces_of("push", agent::fixture()), ["git", "list"]);
+        assert_eq!(namespaces_of("concat", agent::fixture()), ["list"]);
+        assert_eq!(meant_namespace("push"), Some("list"));
+        assert_eq!(meant_namespace("concat"), None);
+        let push = lookup(Some("list"), "push").unwrap();
+        assert!(!push.at_load);
+        let sig = push.signature();
+        assert_eq!(sig.rets, []);
+        assert!(sig.params[0].mutable);
+        assert!(matches!(sig.params[0].ty, ParamTy::AnyList));
+        assert!(!sig.params[1].mutable);
+        assert!(matches!(sig.params[1].ty, ParamTy::Added));
+        let concat = lookup(Some("list"), "concat").unwrap();
+        assert!(concat.at_load);
+        let sig = concat.signature();
+        assert!(sig.params.iter().all(|p| !p.mutable));
+        assert!(matches!(sig.params[0].ty, ParamTy::AnyList));
+        assert!(matches!(sig.params[1].ty, ParamTy::Joined));
+        // No other std parameter takes `mut`.
+        let muts: Vec<_> = FUNCTIONS
+            .iter()
+            .filter(|f| f.params.iter().any(|p| p.mutable))
+            .map(|f| (f.ns, f.name))
+            .collect();
+        assert_eq!(muts, [(Some("list"), "push")]);
+    }
+
+    #[test]
     fn io_read_line_takes_an_optional_prompt_and_returns_an_optional_string() {
         let read = lookup(Some("io"), "read_line").unwrap();
         assert!(read.error.is_none());
@@ -3309,6 +3382,7 @@ mod tests {
                 "fn.sort_by",
                 "fn.compose",
                 "fn.partial",
+                "list.concat",
             ],
             "the std functions marked to run at load"
         );
