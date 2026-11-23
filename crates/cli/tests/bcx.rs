@@ -7,6 +7,9 @@
 //! sentinel file, as a run's `target/` links to its copy's cargo target. `TMPDIR` is a dir of
 //! the test's own, and a stub `df` reports its free space, so the host's never decides a result.
 //! The stub `sweep-test-daemons` only logs its arguments.
+//!
+//! `ci.yml` in the rig pins `1.99.1`, and the stub `rustc` and `cargo clippy --version` print the
+//! shapes the real ones do, so a bcx that checks its toolchain passes the other tests unchanged.
 
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -20,11 +23,39 @@ use crate::common::{copy_executable, proc_live, signal_child, write_executable};
 /// Free space the stub `df` reports by default, in KiB: 16 GB, room for a cold build.
 const ROOMY_KB: &str = "16000000";
 
-/// The stub `cargo`. It writes `debug/<subcommand>` into `CARGO_TARGET_DIR` when one is set,
+/// The pin the rig's `ci.yml` holds.
+const PIN: &str = "1.99.1";
+
+/// What the rig's stub `rustc -vV` prints by default: `rustc 1.99.1`'s own output, with a
+/// 9-character short hash on its first line and the 40-character `commit-hash`.
+const RUSTC_VV: &str = "\
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: x86_64-unknown-linux-gnu
+release: 1.99.1
+";
+
+/// What the rig's stub `cargo clippy --version` prints by default: the first 10 characters of
+/// [`RUSTC_VV`]'s `commit-hash` and its `commit-date`, as `rustc_tools_util` stamps them.
+const CLIPPY_VERSION: &str = "clippy 0.1.99 (58cf8f9c35 2026-10-13)";
+
+/// The stub `rustc`: it prints `BCX_STUB_RUSTC_VV` whatever it is asked.
+const RUSTC_STUB: &str = r#"#!/bin/sh
+printf '%s\n' "$BCX_STUB_RUSTC_VV"
+"#;
+
+/// The stub `cargo`. `clippy --version` prints `BCX_STUB_CLIPPY_VERSION` and is not logged.
+/// Any other call writes `debug/<subcommand>` into `CARGO_TARGET_DIR` when one is set,
 /// so a cleanup has real content to remove, and logs the physical target (`-` for none) and
 /// its arguments. `BCX_STUB_FAIL=<subcommand>` makes that step exit 101; `BCX_STUB_HANG`
 /// makes it record its pid and sleep in place of returning.
 const CARGO_STUB: &str = r#"#!/bin/sh
+if [ "$*" = "clippy --version" ]; then
+  printf '%s\n' "$BCX_STUB_CLIPPY_VERSION"
+  exit 0
+fi
 target=-
 if [ -n "${CARGO_TARGET_DIR-}" ]; then
   mkdir -p "$CARGO_TARGET_DIR/debug"
@@ -89,6 +120,16 @@ impl Rig {
         std::os::unix::fs::symlink(&shared, repo.join("target")).expect("link target");
         std::fs::write(shared.join("sentinel"), "warm\n").expect("write sentinel");
         write_executable(&bin.join("cargo"), CARGO_STUB);
+        write_executable(&bin.join("rustc"), RUSTC_STUB);
+        std::fs::create_dir_all(repo.join(".github/workflows")).expect("mk workflows dir");
+        std::fs::write(
+            repo.join(".github/workflows/ci.yml"),
+            format!(
+                "jobs:\n  ci:\n    steps:\n      - uses: dtolnay/rust-toolchain@master\n        \
+                 with:\n          toolchain: {PIN}\n"
+            ),
+        )
+        .expect("write ci.yml");
         write_executable(&bin.join("df"), DF_STUB);
         Self {
             _tmp: tmp,
@@ -100,9 +141,9 @@ impl Rig {
         }
     }
 
-    /// `repo/tools/bcx args…`, with the stubs first on `PATH`, free space `df_kb` and the
-    /// rig's `TMPDIR`. A cold bcx running this suite exports its own `CARGO_TARGET_DIR`, so it
-    /// is removed here.
+    /// `repo/tools/bcx args…`, with the stubs first on `PATH`, free space `df_kb`, the rig's
+    /// `TMPDIR` and the pinned toolchain's version output. A cold bcx running this suite
+    /// exports its own `CARGO_TARGET_DIR`, so it is removed here.
     fn command(&self, args: &[&str], df_kb: &str) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![self.bin.clone()];
@@ -114,6 +155,8 @@ impl Rig {
             .env("TMPDIR", &self.mem)
             .env("BCX_STUB_LOG", &self.logs)
             .env("BCX_STUB_DF_KB", df_kb)
+            .env("BCX_STUB_RUSTC_VV", RUSTC_VV)
+            .env("BCX_STUB_CLIPPY_VERSION", CLIPPY_VERSION)
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("BCX_STUB_FAIL")
             .env_remove("BCX_STUB_HANG")
@@ -514,4 +557,138 @@ fn a_warm_bcx_keeps_the_ambient_target() {
         "a warm bcx did not sweep once, bare: {:?}",
         rig.sweeps()
     );
+}
+
+/// Runs bcx with the stub toolchain's outputs overridden, and asserts it refuses at once:
+/// exit 1, a `bcx:` line on stderr holding every one of `mentions` and `clippy.toml`, no cargo
+/// step run and nothing left in `TMPDIR`.
+fn assert_refused(rig: &Rig, args: &[&str], rustc_vv: &str, clippy: &str, mentions: &[&str]) {
+    let out = rig
+        .command(args, ROOMY_KB)
+        .env("BCX_STUB_RUSTC_VV", rustc_vv)
+        .env("BCX_STUB_CLIPPY_VERSION", clippy)
+        .output()
+        .expect("run bcx");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "bcx did not refuse the toolchain:\n{}",
+        describe(&out)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("bcx: "),
+        "bcx did not say why on stderr:\n{}",
+        describe(&out)
+    );
+    for needle in mentions.iter().chain(&["clippy.toml"]) {
+        assert!(
+            stderr.contains(needle),
+            "the refusal does not mention `{needle}`:\n{}",
+            describe(&out)
+        );
+    }
+    assert_eq!(
+        rig.calls(),
+        [],
+        "bcx ran a cargo step on a refused toolchain"
+    );
+    assert_eq!(
+        listing(&rig.mem),
+        Vec::<String>::new(),
+        "a refused bcx left files in TMPDIR"
+    );
+}
+
+#[test]
+fn an_unstamped_clippy_of_the_pinned_release_passes() {
+    let rig = Rig::new();
+
+    let out = rig
+        .command(&[], ROOMY_KB)
+        .env("BCX_STUB_CLIPPY_VERSION", "clippy 0.1.99")
+        .output()
+        .expect("run bcx");
+    assert!(
+        out.status.success(),
+        "an unstamped clippy of the pin was refused:\n{}",
+        describe(&out)
+    );
+}
+
+#[test]
+fn a_rustc_of_another_release_is_refused_before_any_step() {
+    let rig = Rig::new();
+    let other = RUSTC_VV.replace("release: 1.99.1", "release: 1.100.0");
+
+    assert_refused(
+        &rig,
+        &[],
+        &other,
+        CLIPPY_VERSION,
+        &["rustc -vV", "1.100.0", PIN],
+    );
+}
+
+#[test]
+fn a_warm_bcx_with_another_rustc_is_refused_before_any_step() {
+    let rig = Rig::new();
+    let other = RUSTC_VV.replace("release: 1.99.1", "release: 1.98.0");
+
+    assert_refused(
+        &rig,
+        &["--warm"],
+        &other,
+        CLIPPY_VERSION,
+        &["rustc -vV", "1.98.0", PIN],
+    );
+}
+
+#[test]
+fn a_clippy_of_another_minor_is_refused_before_any_step() {
+    let rig = Rig::new();
+
+    assert_refused(
+        &rig,
+        &[],
+        RUSTC_VV,
+        "clippy 0.1.100 (58cf8f9c35 2026-10-13)",
+        &["cargo clippy --version", "clippy 0.1.100", PIN],
+    );
+}
+
+#[test]
+fn a_clippy_whose_hash_diverges_from_rustcs_is_refused_before_any_step() {
+    let rig = Rig::new();
+
+    // The first nine characters are rustc's short hash, the tenth is not rustc's.
+    assert_refused(
+        &rig,
+        &[],
+        RUSTC_VV,
+        "clippy 0.1.99 (58cf8f9c30 2026-10-13)",
+        &["cargo clippy --version", "58cf8f9c30", PIN],
+    );
+}
+
+#[test]
+fn a_clippy_of_another_date_is_refused_before_any_step() {
+    let rig = Rig::new();
+
+    assert_refused(
+        &rig,
+        &[],
+        RUSTC_VV,
+        "clippy 0.1.99 (58cf8f9c35 2026-10-14)",
+        &["cargo clippy --version", "2026-10-14", PIN],
+    );
+}
+
+#[test]
+fn a_ci_yml_without_one_pin_is_refused_before_any_step() {
+    let rig = Rig::new();
+    let ci = rig.repo.join(".github/workflows/ci.yml");
+    std::fs::write(&ci, "jobs:\n  ci:\n    steps:\n      - uses: x\n").expect("rewrite ci.yml");
+
+    assert_refused(&rig, &[], RUSTC_VV, CLIPPY_VERSION, &["toolchain:"]);
 }
