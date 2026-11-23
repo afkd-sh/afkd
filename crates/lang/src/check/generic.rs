@@ -3,7 +3,8 @@
 //! and returns one, or puts it in a list or a map. A call reads each type from the call's
 //! brackets, `first[int](nums)`, else from its arguments, and one that only its returns
 //! name from the declared type of the local the call goes to through `??`, as
-//! `json.decode`'s is read (§14.10). A proc passed as a value takes its types from the proc
+//! `json.decode`'s is read (§14.10), else from the type the call's value is expected to
+//! have, as in `rows: list[str] = empty()`. A proc passed as a value takes its types from the proc
 //! type it fits. Each list of types its uses give it builds it once, an instance
 //! ([`instance`](super::instance)).
 
@@ -205,8 +206,10 @@ impl<'a> Checker<'a> {
     /// `sig`, a proc's that takes type parameters, as `bound`, with the types read from its
     /// arguments (§8.7), and those types, `None` for one read from nothing. A type still
     /// unread is read from the local the call goes to through `??`, as the first return
-    /// type's value, a `result[T, E]`'s `T` or a `T?`'s `T`, stands there. One read from
-    /// neither is reported, and is `Unknown` in the returns. Each proc with type parameters
+    /// type's value, a `result[T, E]`'s `T` or a `T?`'s `T`, stands there, then, where the
+    /// call gives one value, from the type `expected` of that value, as the sole return
+    /// type stands there (§6.7). One read from none of them is reported, and is `Unknown`
+    /// in the returns. Each proc with type parameters
     /// of its own `bound` holds back is then checked against the type its parameter's makes,
     /// which it takes its types from; one whose parameter's type names a type still unread is
     /// left to that report.
@@ -217,6 +220,7 @@ impl<'a> Checker<'a> {
         bound: &Bound<'a>,
         whole: Span,
         callee: &Expr,
+        expected: Option<&Type>,
     ) -> (Vec<Type>, Vec<Option<Type>>) {
         let owner = sig.vars[0].owner;
         let mut types = bound.types.clone();
@@ -228,6 +232,12 @@ impl<'a> Checker<'a> {
                     ret => ret.non_nil(),
                 };
                 unify(value, &into, owner, &mut types);
+            }
+        }
+        // A type still unread is read from the type the one value is expected to have.
+        if let ([ret], Some(expected)) = (sig.rets.as_slice(), expected) {
+            if types.iter().any(Option::is_none) {
+                unify(ret, expected.non_nil(), owner, &mut types);
             }
         }
         let shown = self.text(sc.file, callee.span);

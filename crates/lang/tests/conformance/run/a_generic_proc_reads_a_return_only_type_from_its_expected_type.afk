@@ -1,0 +1,60 @@
+// case: run
+// spec: 6.7
+// A type parameter only a proc's returns name is read from the type its call's value is
+// expected to have, with no brackets: an annotated local, an assignment to a local and to a
+// field, a `return` and a tail value, an argument, a struct literal's field, an item of a
+// list and a value of a map, and `??` into an annotated local.
+import "afkd"; import "svc:manual"
+
+Fault :: struct { message: str }
+Seats :: struct { names: list[str], note: str? }
+
+empty[T] :: proc() -> list[T] {
+  [ ]
+}
+
+none[T] :: proc() -> T? {
+  nil
+}
+
+parse[T] :: proc(text: str) -> result[T, Fault] {
+  .err(Fault{ message: "bad #{text} — 失敗" })
+}
+
+returned :: proc(early: bool) -> list[str] {
+  if early {
+    return empty()
+  }
+  [ "Zoë" ]
+}
+
+tail :: proc() -> list[str] {
+  empty()
+}
+
+count :: proc(xs: list[str]) -> int {
+  len(xs)
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    rows: list[str] = empty()
+    r: result[int, Fault] = parse("1")
+    message := match r {
+      .ok(n) => "ok #{n}"
+      .err(e) => e.message
+    }
+    mut seen: list[int] = [ 7 ]
+    seen = empty()
+    mut card := Seats{ names: [ "夜間" ], note: "x" }
+    card.names = empty()
+    seats := Seats{ names: empty(), note: none() }
+    groups: list[list[str]] = [ empty(), [ "Zoë" ] ]
+    by: map[str, list[str]] = { "日本": empty() }
+    name: str = none() ?? "夜間"
+    $ echo #{len(rows)} #{message}
+    $ echo #{len(seen)} #{len(card.names)} #{seats.note ?? "no note"} #{len(seats.names)}
+    $ echo #{count(empty())} #{len(groups[0])} #{len(groups[1])} #{len(by["日本"] ?? [ "x" ])}
+    $ echo returned #{len(returned(true))} #{len(returned(false))} tail #{len(tail())} #{name}
+  }
+}

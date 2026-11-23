@@ -3313,7 +3313,7 @@ A proc takes type parameters in brackets after its name, so one proc works over 
 - **Declaring them.** Each is named as a type is, in `Ada_Case` (§1.5), `T`, `Item`, `Key`, and the brackets hold one or more, `pair[A, B] :: proc(…)`. Only a top-level proc with a block takes them. A local definition inside the proc reads none of them, as it captures nothing (§5.6).
 - **Inside the proc** a type parameter goes wherever a type is written: a parameter, a return, a local's annotation, `list[T]`, `map[str, T]`, `T?`, `result[T, E]`, a proc type. Its name there is the type parameter, before any type of that name. It is no map's key: `map[T, int]` is `T cannot key a map` (§2.3).
 - **What a `T` allows.** The body may do with a `T` only what every type allows: pass it, store it, return it, put it in a list or a map. A `T` fits only a `T`, so `1` returned under `-> T` is a mismatch. Arithmetic, a comparison, a field, interpolation, and what needs JSON data, `json.encode` and an agent's reply type, are load errors at the proc, whether or not anything calls it.
-- **Calling it.** A call writes the types in brackets before its arguments, `first[int](nums)`, `pair[int, str](1, "Zoë")`: one for each type parameter, in the order the proc declares them. It may leave them out where they can be read. One in a parameter's type is read off the argument passed for it, and a later argument is checked against the type read. One that only the return types name is read from the declared type of the local the value goes to through `??`, as `json.decode`'s is (§14.10): `fallback: str = none() ?? "nobody"`. No other expected type is read.
+- **Calling it.** A call writes the types in brackets before its arguments, `first[int](nums)`, `pair[int, str](1, "Zoë")`: one for each type parameter, in the order the proc declares them. It may leave them out where they can be read. One in a parameter's type is read off the argument passed for it, and a later argument is checked against the type read. One that only the return types name is read from the type the call's value is expected to have, wherever that type is known: an annotated local, `blank: list[str] = empty()`, an assignment to a local or a field of a known type, a `return` or the last value under the proc's declared return, an argument for a parameter of a known type, a field in a struct literal, and an item of a list or a value of a map of a known type. Through `??` into an annotated local it is read as `json.decode`'s is (§14.10): `fallback: str = none() ?? "nobody"`. The arguments are read first, so when they and the expected type disagree, the error is the usual mismatch at the call, `expected list[str], found list[int]`. Where nothing gives the type, `rows := empty()`, it is the error below.
 - **As a value.** Passed as a value, it takes its types from the proc type it fits: an argument for a parameter of a proc type, an annotated local, a return, a list item of a known type, and the proc an `fn` function takes (§14.21), whose parameter's type is the list's item type, `fn.map(names, wrap)`. A value read at load takes its types the same way: a struct field or list item of a known type in a constant (§5.2) or a setting, a parameter's default under its parameter's type, and a slot that names it (§10.3) under the slot's signature. `fn.partial` (§6.6), an agent's `tools` (§7.6) and a script's `main` (§18.2) take a proc whose every type is known.
 - **Built once per list of types.** A proc with type parameters is built once for each list of types its uses give it, an instance, which the run tree names by its types: `first[str]`, `shared.first[list[int]]`, and `#2` after one written alike. A use inside another such proc takes the types that proc's instance gives it. Inside an instance, `json.decode[T](text)` reads the text as the instance's `T`, so `nums: list[int] = parse(raw) ?? [ ]` with `parse[T] :: proc(text: str) -> result[T, json.Error] { json.decode[T](text) }` decodes a `list[int]`. A type that nests deeper than 32 levels or is made of more than 256 types is not built, and a load builds at most 1024 instances. A proc no use gives types is built for none, and a local definition inside one is built once, under the proc's own identity.
 
@@ -3340,17 +3340,22 @@ wrap[T] :: proc(x: T) -> list[T] {
   [ x ]
 }
 
+empty[T] :: proc() -> list[T] {
+  [ ]
+}
+
 show :: proc(names: list[str], nums: list[int]) {
   name := first(names) ?? "-"
   n := first[int](nums) ?? 0
   b, a := pair[int, str](n, name)
   fallback: str = none() ?? "nobody"
+  blank: list[str] = empty()
   wrapped := fn.map(names, wrap)
-  $ echo "#{name} #{n} #{b} #{a} #{fallback} #{len(wrapped)}"
+  $ echo "#{name} #{n} #{b} #{a} #{fallback} #{len(blank)} #{len(wrapped)}"
 }
 ```
 
-`first(names)` reads `T` as `str` off `names`, `first[int](nums)` writes it, and `none()` reads it from `fallback`'s type.
+`first(names)` reads `T` as `str` off `names`, `first[int](nums)` writes it, `none()` reads it from `fallback`'s type, and `empty()` from `blank`'s.
 
 **Errors**
 

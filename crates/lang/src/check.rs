@@ -3360,7 +3360,7 @@ impl<'a> Checker<'a> {
         let inner = strip_parens(value);
         let (rets, who, form) = match &inner.kind {
             ExprKind::Call { callee, args } => {
-                let rets = self.call(sc, inner, callee, args, VALUE);
+                let rets = self.call(sc, inner, callee, args, VALUE, None);
                 let shown = self.text(sc.file, callee.span);
                 let form = format!("{shown}(…)");
                 // An agent's reply is what its call gives, so the call names it.
@@ -3534,7 +3534,7 @@ impl<'a> Checker<'a> {
         if self.member_callee(sc, callee).is_some() {
             return vec![self.expr(sc, value, None, VALUE)];
         }
-        let rets = self.call(sc, inner, callee, args, VALUE);
+        let rets = self.call(sc, inner, callee, args, VALUE, None);
         if rets.is_empty() {
             self.returns_nothing(sc, inner, callee);
             return vec![Type::Unknown];
@@ -4072,7 +4072,7 @@ impl<'a> Checker<'a> {
                 self.result_call(sc, expr, ok, args, expected, None)
             }
             ExprKind::Call { callee, args } => {
-                let rets = self.call(sc, expr, callee, args, pos);
+                let rets = self.call(sc, expr, callee, args, pos, expected);
                 if rets.is_empty() {
                     self.returns_nothing(sc, expr, callee);
                     return Type::Unknown;
@@ -6330,8 +6330,9 @@ impl<'a> Checker<'a> {
         callee: &'a Expr,
         args: &'a [Arg],
         pos: Pos,
+        expected: Option<&Type>,
     ) -> Vec<Type> {
-        let rets = self.call_rets(sc, expr, callee, args, pos);
+        let rets = self.call_rets(sc, expr, callee, args, pos, expected);
         if rets == [Type::Never] {
             self.never_calls.insert((sc.file, expr.span));
         }
@@ -6346,6 +6347,7 @@ impl<'a> Checker<'a> {
         callee: &'a Expr,
         args: &'a [Arg],
         pos: Pos,
+        expected: Option<&Type>,
     ) -> Vec<Type> {
         // The brackets of a function that takes a type, `json.decode[T](text)`, hold its type
         // (§3.7), and a proc's hold the types of its type parameters, `first[int](xs)`
@@ -6496,7 +6498,7 @@ impl<'a> Checker<'a> {
         // A proc's type parameters are read off its arguments, or its local (§8.7).
         if !sig.vars.is_empty() {
             let types;
-            (rets, types) = self.generic_rets(sc, &sig, &bound, whole, callee);
+            (rets, types) = self.generic_rets(sc, &sig, &bound, whole, callee, expected);
             if let Some(decl) = generic {
                 self.record_generic_use(sc.file, whole, decl, &types);
             }

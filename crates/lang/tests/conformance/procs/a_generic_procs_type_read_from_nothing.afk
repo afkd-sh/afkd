@@ -1,24 +1,22 @@
 // case: fail
 // spec: 6.7
 // A type parameter read from neither the arguments nor a local the value goes to through
-// `??` is a load error at the callee, whose hint writes the brackets: a local with no type,
-// a typed local the call's value reaches without `??`, a proc named as a value where no
-// proc type is expected, two type parameters at once, and a proc passed for a parameter
-// whose type names one read from nothing. An argument that already failed gives no type to
+// `??` or the type the call's value is expected to have is a load error at the callee, whose
+// hint writes the brackets: a local with no type, a call whose value has no expected type,
+// a proc named as a value where no proc type is expected, two type parameters at once, and
+// a proc passed for a parameter whose type names one read from nothing. An argument that already failed gives no type to
 // read, and is reported only once, as itself. At load the same holds where no proc type is
 // written: a constant, an untyped parameter's default, a default whose proc type gives no
 // `T`, and a slot whose signature gives none or two, each with a hint of its own. A slot whose
 // signature names a type already reported reads no type, and is reported only as itself.
 import "afkd"; import "svc:manual"; import "std:io"
 
-Fault :: struct { message: str }
-
 none[T] :: proc() -> T? {
   nil
 }
 
-parse[T] :: proc(text: str) -> result[T, Fault] {
-  .err(Fault{ message: text })
+empty[T] :: proc() -> list[T] {
+  [ ]
 }
 
 first[T] :: proc(xs: list[T]) -> T? {
@@ -87,12 +85,12 @@ staging :: Target {
 
 report :: proc() {
   rows := none() ?? [ ] // error: cannot tell which type T of none is // hint: write it in brackets, none[str](…), or give the local the value goes to through ?? a type
-  r: result[int, Fault] = parse("1") // error: cannot tell which type T of parse is // hint: write it in brackets, parse[str](…)
+  rows2 := empty() // error: cannot tell which type T of empty is // hint: write it in brackets, empty[str](…), or give the local the value goes to through ?? a type
   f := first // error: cannot tell which type T of first is // hint: pass first where a proc type is expected, as in fn.map(names, first), or give the local a proc type
   c := convert() // error: cannot tell which types A and B of convert are // hint: write them in brackets, convert[str, str](…)
   e := first([ ]) ?? 0 // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
   z := first(nope) ?? 0 // error: unknown name "nope"
   o := only(same) // error: cannot tell which type T of only is // hint: write it in brackets, only[str](…)
   a := apply(same, nope) // error: unknown name "nope"
-  io.println("#{len(rows)} #{e} #{z} #{o} #{a}")
+  io.println("#{len(rows)} #{len(rows2)} #{e} #{z} #{o} #{a}")
 }

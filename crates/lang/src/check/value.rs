@@ -173,7 +173,10 @@ impl<'a> Checker<'a> {
             ExprKind::Call { callee, args }
                 if built_result(inner).is_none() && self.member_callee(sc, callee).is_none() =>
             {
-                let rets = self.unpathed(sc, |this, sc| this.call(sc, inner, callee, args, VALUE));
+                let want = expected.map(|(ty, _)| ty);
+                let rets = self.unpathed(sc, |this, sc| {
+                    this.call(sc, inner, callee, args, VALUE, want)
+                });
                 if rets.is_empty() {
                     return Gives::Nothing;
                 }

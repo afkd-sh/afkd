@@ -1,0 +1,23 @@
+// case: fail
+// spec: 6.7
+// A type read from the type a call's value is expected to have is checked against the rest
+// of the call: arguments are read first, so one that disagrees is the usual mismatch at the
+// call, as is a value whose type does not fit the expected one, in a local's annotation and
+// in a struct literal's field.
+import "afkd"; import "svc:manual"
+
+Seats :: struct { names: list[str], note: str? }
+
+wrap[T] :: proc(x: T) -> list[T] {
+  [ x ]
+}
+
+none[T] :: proc() -> T? {
+  nil
+}
+
+report :: proc() {
+  rows: list[str] = wrap(1) // error: expected list[str], found list[int] // note: local rows is declared here
+  n: int = none() // error: expected int, found int?
+  seats := Seats{ names: wrap(3), note: nil } // error: expected list[str], found list[int]
+}
