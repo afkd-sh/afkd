@@ -13,13 +13,17 @@
 //!
 //! This binds only to the public surface — `afkd_app::{load, validate,
 //! validate_report, service_plan}` and the re-exported config types — so the corpus
-//! stays an independent integration test.
+//! stays an independent integration test, but for one test, which also loads a config it
+//! writes to a temp dir and composes its lowered sandboxes through
+//! `afkd_sandbox::compose`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use afkd_app::afkd_lang::{Config, ConfigError, Sandbox, SettingsValue};
+use afkd_app::afkd_lang::{Config, ConfigError, Sandbox, SettingsValue, SCRATCH_BIND};
 use afkd_app::{load, service_plan, validate, validate_report, ProviderRegistry};
+use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
+use afkd_sandbox::{compose, FsMode, ResolvedPolicy};
 
 /// The three breadth families every positive case is tagged with.
 const FAMILIES: [&str; 3] = ["clock", "structural", "watch"];
@@ -31,10 +35,6 @@ const FAMILIES: [&str; 3] = ["clock", "structural", "watch"];
 const REGISTERED_TRIGGER_KINDS: [&str; 6] = [
     "interval", "daily", "hourly", "fswatch", "webhook", "manual",
 ];
-
-/// The bind the lowering adds to every sandbox's `read_write` after what was written
-/// (reference §8.1), which a case never lists.
-const SCRATCH_BIND: &str = "@{run:scratch_dir}";
 
 /// The file a case's header lives in, and the entry its load starts from.
 const ENTRY: &str = "daemon.afk";
@@ -503,4 +503,122 @@ fn config_corpus_invalid_fixtures_are_rejected() {
         let (name, header) = read_case(&case_dir);
         run_invalid_case(&case_dir, &header, &name);
     }
+}
+
+// --- A nested sandbox that names no path -------------------------------------
+
+/// The grant `compose` makes over the sandboxes `names` of `config`, outermost first, as
+/// lowering left them, with `work` the work dir and `scratch` the run's scratch dir.
+fn composed(config: &Config, names: &[&str], work: &Path, scratch: &Path) -> ResolvedPolicy {
+    let stack = SandboxStack(
+        names
+            .iter()
+            .map(|name| SandboxPolicy::new(find_sandbox(config, name, "nested").policy.clone()))
+            .collect(),
+    );
+    let dirs =
+        SpawnDirs::new(Some(work.to_path_buf()), Vec::new()).with_context(BTreeMap::from([(
+            "scratch_dir".to_owned(),
+            scratch.display().to_string(),
+        )]));
+    compose(&stack, &dirs)
+        .expect("a well-formed stack composes")
+        .expect("a non-empty stack composes to a policy")
+}
+
+/// A grant entry.
+fn granted(path: &str, mode: FsMode) -> (PathBuf, FsMode) {
+    (PathBuf::from(path), mode)
+}
+
+#[test]
+fn a_nested_sandbox_naming_no_path_keeps_the_outer_paths() {
+    let home = tempfile::TempDir::new().expect("a temp dir");
+    let entry_file = home.path().join(ENTRY);
+    std::fs::write(
+        &entry_file,
+        r#"import "afkd"
+import "svc:manual"
+
+repo_like :: sandbox {
+  network    "index.crates.io:443"
+  read_only  "/usr/", "/etc/ssl/"
+  read_write "/srv/リポ"
+}
+
+offline :: sandbox {
+  network [ ]
+}
+
+narrow :: sandbox {
+  read_write "/srv/リポ/target"
+}
+
+nested :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    with sandbox(repo_like) {
+      with sandbox(offline) {
+        $ true
+      }
+      with sandbox(narrow) {
+        $ true
+      }
+    }
+    with sandbox(offline) {
+      $ true
+    }
+  }
+}
+"#,
+    )
+    .expect("the config is written");
+    let config = load(&entry_file, &ProviderRegistry::builtin()).expect("the config loads");
+
+    let work = Path::new("/work/リポ");
+    let scratch = Path::new("/run/afkd/scratch/nested");
+    let scratch_rw = granted("/run/afkd/scratch/nested", FsMode::ReadWrite);
+    let work_rw = granted("/work/リポ", FsMode::ReadWrite);
+    let grant = |names: &[&str]| -> BTreeSet<(PathBuf, FsMode)> {
+        composed(&config, names, work, scratch)
+            .fs
+            .into_iter()
+            .collect()
+    };
+
+    // An inner sandbox that names no path keeps the outer one's, and only narrows the network.
+    assert_eq!(
+        grant(&["repo_like", "offline"]),
+        BTreeSet::from([
+            granted("/usr", FsMode::ReadOnly),
+            granted("/etc/ssl", FsMode::ReadOnly),
+            granted("/srv/リポ", FsMode::ReadWrite),
+            scratch_rw.clone(),
+            work_rw.clone(),
+        ]),
+        "[repo_like, offline] keeps the paths of repo_like"
+    );
+    assert!(
+        composed(&config, &["repo_like", "offline"], work, scratch)
+            .network
+            .reaches_nothing(),
+        "offline reaches no network"
+    );
+
+    // One that names its own path is still met with the outer's.
+    assert_eq!(
+        grant(&["repo_like", "narrow"]),
+        BTreeSet::from([
+            granted("/srv/リポ/target", FsMode::ReadWrite),
+            scratch_rw.clone(),
+            work_rw.clone(),
+        ]),
+        "[repo_like, narrow] is met"
+    );
+
+    // With no level naming a path, the grant is the scratch dir and the work dir.
+    assert_eq!(
+        grant(&["offline"]),
+        BTreeSet::from([scratch_rw, work_rw]),
+        "[offline] alone grants the scratch dir"
+    );
 }

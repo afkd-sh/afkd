@@ -10,6 +10,12 @@ use std::collections::BTreeMap;
 /// scratch dir through `@{run:scratch_dir}` instead.
 pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
 
+/// The run's scratch dir as a path in a sandbox's `read_write`: the literal lowering adds
+/// to every sandbox (§10.1) and the composer binds late. Lowered text may not hold a
+/// `@{run:` reference otherwise, so this literal in a lowered level is always lowering's
+/// own bind, which does not count as the level naming a path.
+pub const SCRATCH_BIND: &str = "@{run:scratch_dir}";
+
 /// The keys of the run context a `@{run:KEY}` reference may name at a late-binding
 /// position: `scratch_dir` and `name`, its last component. Here because the late bind is a
 /// cross-crate contract: the interpreter, the runner and the sandbox composer all bind

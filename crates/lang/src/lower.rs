@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use crate::agent::AgentDecl;
 use crate::ast::KindForm;
+use crate::env::SCRATCH_BIND;
 use crate::ir::{self, Kind};
 use crate::model::{
     each_copies, instance_name, Agent, BindSetting, Config, Copies, EnvBinding, Instances,
@@ -46,9 +47,6 @@ impl std::error::Error for LowerError {}
 
 /// The opening of a run reference, which lowered text must not hold literally.
 const RUN_REF: &str = "@{run:";
-
-/// The run's scratch dir, which the runtime binds into every sandbox (§10.1).
-const SCRATCH_BIND: &str = "@{run:scratch_dir}";
 
 /// The key a `per_item` session is kept under: the claimed item's thread (§9.4).
 const ITEM_SESSION: &str = "@{run:thread}";

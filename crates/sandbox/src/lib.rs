@@ -404,9 +404,14 @@ struct LevelPolicy {
     /// The level's `network` entries, or `None` if it did not set the axis; `network []`
     /// is `Some` of none.
     network: Option<Vec<NetworkEntry>>,
-    /// The level's declared fs prefixes, or `None` if it set no fs line, so it inherits.
-    /// Lifted for a spawn, its `@{run:KEY}` paths are already bound, so they are concrete.
+    /// The level's declared fs prefixes, or `None` if it names no path, so it inherits. The
+    /// scratch bind lowering adds to every sandbox alone is not naming a path. Lifted for a
+    /// spawn, its `@{run:KEY}` paths are already bound, so they are concrete.
     fs: Option<Vec<(PathBuf, FsMode)>>,
+    /// The scratch paths a level that names no path binds, read-write, bound like any run
+    /// path so an unresolvable one fails closed. Empty for a level that names a path, whose
+    /// `fs` already holds its scratch bind. [`meet_fs`] grants them when no level sets `fs`.
+    scratch: Vec<PathBuf>,
     /// The level's `env` names, or `None` if it did not set the axis; `env []` is `Some`
     /// of none.
     env: Option<Vec<String>>,
@@ -435,20 +440,25 @@ impl LevelPolicy {
         let memory = size(tree, KEY_MEMORY)?;
         let swap = size(tree, KEY_SWAP)?;
 
-        // A level sets fs iff it declared a line; within it the most specific declared prefix
-        // wins. Its run paths are bound last, so any intent fault outranks a missing run key.
-        let fs = if ro.is_empty() && rw.is_empty() {
-            None
+        // A level sets fs iff it names a path: a `read_only` line, or a `read_write` one
+        // other than the scratch bind lowering adds to every sandbox, which alone is not
+        // naming one, so a level that has only it inherits the paths of the level it is in.
+        // Within a naming level the most specific declared prefix wins. The scratch bind is
+        // told before binding, while it is still the literal. Run paths are bound last, so
+        // any intent fault outranks a missing run key.
+        let names_a_path = !ro.is_empty() || rw.iter().any(|path| path != afkd_lang::SCRATCH_BIND);
+        let ro = bind_run_paths(ro, context)?;
+        let rw = bind_run_paths(rw, context)?;
+        let (fs, scratch) = if names_a_path {
+            (Some(resolve_level_fs(&ro, &rw)), Vec::new())
         } else {
-            Some(resolve_level_fs(
-                &bind_run_paths(ro, context)?,
-                &bind_run_paths(rw, context)?,
-            ))
+            (None, rw.into_iter().map(PathBuf::from).collect())
         };
 
         Ok(Self {
             network,
             fs,
+            scratch,
             env,
             memory,
             swap,
@@ -585,11 +595,21 @@ fn meet_ceiling(levels: &[LevelPolicy], axis: impl Fn(&LevelPolicy) -> Option<u6
 }
 
 /// The filesystem meet: the pointwise meet of the access functions of the levels that set
-/// the axis. With none set the grant is empty, leaving only the structural dirs. Otherwise
-/// each declared prefix of any level is a candidate, kept at the min of every level's
-/// access there, where "none" under any level drops it: disjoint grants leave nothing.
+/// the axis, which are those that name a path; the scratch bind alone is not naming one, so
+/// a level with only it inherits. With none set the grant is the scratch paths such levels
+/// bind, read-write, and the structural dirs. Otherwise each declared prefix of any level
+/// is a candidate, kept at the min of every level's access there, where "none" under any
+/// level drops it: disjoint grants leave nothing. Every lowered level that names a path also
+/// holds the scratch bind, so the scratch dir survives the meet.
 fn meet_fs(levels: &[LevelPolicy]) -> BTreeMap<PathBuf, FsMode> {
     let set: Vec<&[(PathBuf, FsMode)]> = levels.iter().filter_map(|l| l.fs.as_deref()).collect();
+    if set.is_empty() {
+        return levels
+            .iter()
+            .flat_map(|l| l.scratch.iter())
+            .map(|path| (path.clone(), FsMode::ReadWrite))
+            .collect();
+    }
 
     // The union of every declared prefix across the levels that set fs.
     let candidates: BTreeSet<&PathBuf> = set
@@ -1062,14 +1082,26 @@ mod tests {
             ),
             (
                 "a run path under a concrete parent grant keeps its mode",
-                vec![rw(runs), rw("@{run:scratch_dir}")],
+                vec![
+                    rw(runs),
+                    attach(vec![
+                        ("read_only", scalar("/usr"), 1),
+                        ("read_write", scalar("@{run:scratch_dir}"), 2),
+                    ]),
+                ],
                 in_runs(),
                 &[],
                 vec![(run_dir, Rw)],
             ),
             (
                 "a run path meets the same dir named by its value",
-                vec![rw("@{run:scratch_dir}"), rw(run_dir)],
+                vec![
+                    attach(vec![
+                        ("read_only", scalar("/usr"), 1),
+                        ("read_write", scalar("@{run:scratch_dir}"), 2),
+                    ]),
+                    rw(run_dir),
+                ],
                 in_runs(),
                 &[],
                 vec![(run_dir, Rw)],
@@ -1090,6 +1122,58 @@ mod tests {
                 in_runs(),
                 &[],
                 vec![(run_dir, Rw)],
+            ),
+            // Lowering binds the scratch dir into every sandbox; that bind alone is not a
+            // level naming a path, so the level inherits the paths of the one it is in.
+            (
+                "a level naming only the scratch dir inherits the outer's paths",
+                vec![
+                    attach(vec![
+                        ("read_only", scalar("/usr"), 1),
+                        ("read_write", scalar("/repo"), 2),
+                        ("read_write", scalar("@{run:scratch_dir}"), 3),
+                    ]),
+                    attach(vec![
+                        ("network", list(&[]), 1),
+                        ("read_write", scalar("@{run:scratch_dir}"), 2),
+                    ]),
+                ],
+                dirs(None, &[], &[], &[("scratch_dir", scratch)]),
+                &[&[]],
+                vec![(scratch, Rw), ("/repo", Rw), ("/usr", Ro)],
+            ),
+            (
+                "every level naming only the scratch dir grants just that dir",
+                vec![
+                    attach(vec![
+                        ("network", list(&["*:443"]), 1),
+                        ("read_write", scalar("@{run:scratch_dir}"), 2),
+                    ]),
+                    attach(vec![
+                        ("network", list(&[]), 1),
+                        ("read_write", scalar("@{run:scratch_dir}"), 2),
+                    ]),
+                ],
+                dirs(None, &[], &[], &[("scratch_dir", scratch)]),
+                &[&[], &["*:443"]],
+                vec![(scratch, Rw)],
+            ),
+            (
+                "a level naming its own path beside the scratch dir is still met",
+                vec![
+                    attach(vec![
+                        ("read_only", scalar("/usr"), 1),
+                        ("read_write", scalar("/repo"), 2),
+                        ("read_write", scalar("@{run:scratch_dir}"), 3),
+                    ]),
+                    attach(vec![
+                        ("read_write", scalar("/repo/target"), 1),
+                        ("read_write", scalar("@{run:scratch_dir}"), 2),
+                    ]),
+                ],
+                dirs(None, &[], &[], &[("scratch_dir", scratch)]),
+                &[],
+                vec![(scratch, Rw), ("/repo/target", Rw)],
             ),
         ];
         for (label, levels, dirs, network, fs) in cases {

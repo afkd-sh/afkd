@@ -187,8 +187,6 @@ fn a_sandbox_passes_only_the_variables_it_names() {
     let work = home.path().join("work — 作業");
     std::fs::create_dir_all(&work).expect("mk work");
     assert_eq!(std::env::var_os("AFKD_E2E_UNSET"), None, "nothing sets it");
-    // `inner` binds the paths `outer` does: every sandbox also binds the run's scratch dir,
-    // so one that named no path would meet the outer's down to that dir alone.
     let config = format!(
         r#"import "afkd"; import "svc:interval"
 
@@ -216,10 +214,8 @@ outer :: sandbox {{
 }}
 
 inner :: sandbox {{
-  network    []
-  read_only  JAIL_RO
-  read_write WORK
-  env        [ "PATH", "AFKD_E2E_INNER_ONLY" ]
+  network []
+  env       [ "PATH", "AFKD_E2E_INNER_ONLY" ]
 }}
 
 printer :: service(interval) {{
@@ -322,6 +318,180 @@ printer :: service(interval) {{
         );
         assert_eq!(got, expected, "{file}");
     }
+}
+
+/// Whether a sandbox with a network list can start here, which a service's own sandbox
+/// needs for every line it confines, the guard and the marker included. Mirrors
+/// `e2e_sandbox_network::can_run`: skips loudly when this run is itself inside a sandbox
+/// with a list, or when the launcher cannot raise its walls.
+fn can_list() -> bool {
+    if std::env::var_os("AFKD_SANDBOX_PROXY").is_some() {
+        eprintln!(
+            "SKIP e2e_service_sandbox listed: this run is inside a sandbox with a network \
+             list, where a nested one fails closed by design."
+        );
+        return false;
+    }
+    let check = std::process::Command::new(env!("CARGO_BIN_EXE_afkd"))
+        .args(["sandbox-net", "--check"])
+        .output()
+        .expect("the afkd binary runs");
+    if !check.status.success() {
+        eprintln!(
+            "SKIP e2e_service_sandbox listed: the launcher cannot raise its walls here: {}",
+            String::from_utf8_lossy(&check.stderr).trim()
+        );
+        return false;
+    }
+    true
+}
+
+/// A home with a work dir and, beside it, a read-only file holding unicode text that
+/// neither the work dir nor the run's scratch dir holds: only a sandbox that binds the
+/// file's dir reaches it. Returns the home, the work dir, the file's dir and the file.
+fn home_with_an_outer_only_file() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let home = tempfile::TempDir::new().expect("home dir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    let work = home.path().join("work — 作業");
+    std::fs::create_dir_all(&work).expect("mk work");
+    let outer = home.path().join("outer only — 外側");
+    std::fs::create_dir_all(&outer).expect("mk the outer dir");
+    let file = outer.join("note — メモ.txt");
+    std::fs::write(&file, OUTER_NOTE).expect("write the note");
+    (home, work, outer, file)
+}
+
+/// What the file only the outer sandbox binds holds.
+const OUTER_NOTE: &str = "外側だけが束ねる — only the outer sandbox binds this\n";
+
+/// A sandbox nested in another that names no path keeps the outer one's paths, as one that
+/// sets no `env` keeps the outer one's names: the inner line runs a program under `/usr`
+/// and reads a file only the outer binds, though the inner one only sets `network [ ]`.
+#[test]
+fn a_nested_sandbox_naming_no_path_keeps_the_outer_paths() {
+    if !can_confine() {
+        return;
+    }
+    let (home, work, outer, file) = home_with_an_outer_only_file();
+    let config = format!(
+        r#"import "afkd"; import "svc:interval"
+
+WORK :: "{work}"
+
+repo_like :: sandbox {{
+  network    "index.crates.io:443"
+  read_only  [ "/usr", "/etc/ssl", "{outer}" ]
+  read_write WORK
+}}
+
+offline :: sandbox {{
+  network [ ]
+}}
+
+reader :: service(interval) {{
+  every    200ms
+  work_dir WORK
+
+  on_run proc(run: afkd.Run) {{
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        with sandbox(repo_like) {{
+          with sandbox(offline) {{
+            $ /usr/bin/cat '{file}' > nested.out
+          }}
+        }}
+        $ touch done.marker
+      }}
+      .err(_) => {{ }}
+    }}
+  }}
+}}
+"#,
+        work = work.display(),
+        outer = outer.display(),
+        file = file.display(),
+    );
+    std::fs::write(config_dir(home.path()).join("daemon.afk"), &config).expect("write config");
+
+    let out = run_observing(home.path(), "work — 作業/done.marker");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("nested.out")).expect("the inner line read the file"),
+        OUTER_NOTE
+    );
+}
+
+/// The reference's nested example (§8.2) runs as written but for `cargo`, which is not
+/// under `/usr` on every host: `repo_jail` is the service's sandbox and `no_network` nests
+/// in it, naming no path, so the inner line still finds the program under `/usr` and the
+/// file only `repo_jail` binds.
+#[test]
+fn the_reference_nested_sandbox_example_runs() {
+    if !can_confine() || !can_list() {
+        return;
+    }
+    let (home, work, outer, file) = home_with_an_outer_only_file();
+    let config = format!(
+        r#"import "afkd"; import "svc:interval"
+
+WORK :: "{work}"
+
+repo_jail :: sandbox {{
+  network    "static.crates.io:443", "index.crates.io:443"
+  read_write WORK
+  read_only  "/usr/", "/etc/ssl/", "{outer}"
+  env        "HOME", "PATH"
+}}
+
+no_network :: sandbox {{
+  network [ ]
+}}
+
+ship :: service(interval) {{
+  every    200ms
+  work_dir WORK
+  sandbox  repo_jail
+
+  on_run proc(run: afkd.Run) {{
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        with sandbox(no_network) {{
+          $ /usr/bin/cat '{file}' > offline.out
+        }}
+        $ touch done.marker
+      }}
+      .err(_) => {{ }}
+    }}
+  }}
+}}
+"#,
+        work = work.display(),
+        outer = outer.display(),
+        file = file.display(),
+    );
+    std::fs::write(config_dir(home.path()).join("daemon.afk"), &config).expect("write config");
+
+    let out = run_observing(home.path(), "work — 作業/done.marker");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("offline.out")).expect("the inner line read the file"),
+        OUTER_NOTE
+    );
 }
 
 // ── Booted (gated on `bwrap` on PATH): empty bodies mint nothing ─────────────
