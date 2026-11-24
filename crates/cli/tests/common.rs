@@ -55,7 +55,7 @@
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -465,33 +465,207 @@ impl PtyMaster {
 /// the columns to render every list cell in full, and its child reads that geometry
 /// back through crossterm's `size()`. `None` opens a null window — retained as the
 /// seam's neutral default. Callers are [`spawn_captured_sized`] (the TUI on the slave),
-/// [`run_with_stderr_on_pty`] (only stderr on it) and `e2e_script.rs`'s typed
-/// `io.read_line` (only stdin on it).
+/// [`run_with_stderr_on_pty`] (only stderr on it), `e2e_script.rs`'s typed
+/// `io.read_line` (only stdin on it) and `cli.rs`'s tty-stdout runs.
+///
+/// **Both ends are close-on-exec from the moment they exist.** `openpty` leaves them
+/// inheritable, so a child another test spawns while this process holds the slave (a daemon,
+/// or a stand-in sleeping out its 600 s) would inherit it, and the master would see neither
+/// end-of-file nor `EIO` until that child exits. Setting the flag with `fcntl` afterwards
+/// leaves a window for exactly that spawn, so the master is opened with `O_CLOEXEC` and the
+/// slave is taken from it with `TIOCGPTPEER`, which takes open flags too. A child's own
+/// stdio is a `dup2` of the slave, which does not carry the flag, so handing the slave to a
+/// child through `Stdio` still works.
 pub(crate) fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
-    let mut master_fd: libc::c_int = -1;
-    let mut slave_fd: libc::c_int = -1;
-    let ws_ptr = winsize
-        .as_ref()
-        .map_or(std::ptr::null(), std::ptr::from_ref::<libc::winsize>);
-    // SAFETY: `master_fd` and `slave_fd` are live, writable `c_int`s, the name and termios
-    // pointers are null, which `openpty` accepts, and `ws_ptr` is null or points into
-    // `winsize`, which outlives the call.
-    let rc = unsafe {
-        libc::openpty(
-            &raw mut master_fd,
-            &raw mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            ws_ptr,
+    // SAFETY: `posix_openpt` takes only flags and makes a new fd or fails.
+    let master_fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    assert!(
+        master_fd >= 0,
+        "posix_openpt failed: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: `posix_openpt` just handed us a fresh, exclusively-owned fd.
+    let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
+    // SAFETY: `master` is an open pty master, and `grantpt` takes no pointer.
+    let rc = unsafe { libc::grantpt(master.as_raw_fd()) };
+    assert_eq!(rc, 0, "grantpt failed: {}", std::io::Error::last_os_error());
+    // SAFETY: `master` is an open pty master, and `unlockpt` takes no pointer.
+    let rc = unsafe { libc::unlockpt(master.as_raw_fd()) };
+    assert_eq!(
+        rc,
+        0,
+        "unlockpt failed: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: `TIOCGPTPEER` on a pty master takes open flags as its argument, no pointer, and
+    // makes a new fd for the slave or fails.
+    let slave_fd = unsafe {
+        libc::ioctl(
+            master.as_raw_fd(),
+            libc::TIOCGPTPEER,
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
         )
     };
-    assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
-    // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
-    unsafe {
-        (
-            OwnedFd::from_raw_fd(master_fd),
-            OwnedFd::from_raw_fd(slave_fd),
-        )
+    assert!(
+        slave_fd >= 0,
+        "TIOCGPTPEER failed: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: `TIOCGPTPEER` just handed us a fresh, exclusively-owned fd.
+    let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
+    if let Some(winsize) = winsize {
+        // SAFETY: `winsize` is a live `libc::winsize`, which `TIOCSWINSZ` only reads, and
+        // `master` holds the master open across the call.
+        let rc = unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &raw const winsize) };
+        assert_eq!(
+            rc,
+            0,
+            "TIOCSWINSZ failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    (master, slave)
+}
+
+/// A pidfd for `child`, which must still be unreaped so its pid cannot have been reused:
+/// readable once the child has exited. Linux-only, like the rest of this suite.
+pub(crate) fn pidfd(child: &Child) -> OwnedFd {
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: `pidfd_open` takes a pid and a flags word, no pointer, and makes a new fd or
+    // fails.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    assert!(
+        fd >= 0,
+        "pidfd_open({pid}) failed: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: `pidfd_open` just handed us a fresh, exclusively-owned fd.
+    unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) }
+}
+
+/// How long [`drain_exited_pty`] waits for the next byte before it calls the master drained.
+pub(crate) const PTY_DRAIN_IDLE: Duration = Duration::from_secs(1);
+
+/// The most [`drain_exited_pty`] reads in all, from its start, however steadily bytes arrive.
+pub(crate) const PTY_DRAIN_CAP: Duration = Duration::from_secs(5);
+
+/// Polls `fds` until one is ready, or until `deadline` (`None` waits for ever), retrying on
+/// `EINTR`; the number of ready fds, `0` on the deadline.
+fn poll_until(fds: &mut [libc::pollfd], deadline: Option<Instant>) -> usize {
+    loop {
+        let timeout_ms = deadline.map_or(-1, |at| {
+            // Round up, so a sub-millisecond rest does not spin.
+            let rest = at.saturating_duration_since(Instant::now());
+            rest.as_millis().min(i32::MAX as u128 - 1) as libc::c_int + 1
+        });
+        // SAFETY: `fds` is a live, writable slice of exactly `fds.len()` `pollfd`s.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        if rc >= 0 {
+            return rc as usize;
+        }
+        let err = std::io::Error::last_os_error();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(libc::EINTR),
+            "poll on a pty failed: {err}"
+        );
+    }
+}
+
+/// One read of `master` into `buf`, retrying on `EINTR`; `0` at end-of-file or `EIO`, which
+/// is how Linux spells the last slave holder having gone.
+fn read_master(master: BorrowedFd<'_>, buf: &mut [u8]) -> usize {
+    loop {
+        // SAFETY: `buf` is a live, writable slice of `buf.len()` bytes, and `master` holds the
+        // master open across the call.
+        let n = unsafe {
+            libc::read(
+                master.as_raw_fd(),
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                buf.len(),
+            )
+        };
+        if n >= 0 {
+            return n as usize;
+        }
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EIO) => return 0,
+            Some(libc::EINTR) => {}
+            _ => panic!("read from pty master failed: {err}"),
+        }
+    }
+}
+
+/// Reads `master`, handing each chunk to `on_bytes`, until the child whose pidfd is `child`
+/// has exited and the master is drained ([`drain_exited_pty`]), or until the master itself
+/// ends (end-of-file or `EIO`, once every slave holder is gone).
+///
+/// The master's own end is not enough to wait for: it comes only once *every* holder of the
+/// slave is gone, and a process the child's test did not mean to involve may hold it. The
+/// child's exit is what the reader waits for, so such a holder delays the read by
+/// [`PTY_DRAIN_IDLE`] + [`PTY_DRAIN_CAP`] at most.
+pub(crate) fn read_pty_until_exit(
+    master: BorrowedFd<'_>,
+    child: BorrowedFd<'_>,
+    mut on_bytes: impl FnMut(&[u8]),
+) {
+    let mut buf = [0u8; 4096];
+    loop {
+        let mut fds = [
+            libc::pollfd {
+                fd: master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: child.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        poll_until(&mut fds, None);
+        // The pidfd first: a stray holder that keeps the master readable must not keep the
+        // read from handing off to the bounded drain, which still reads what the child left.
+        if fds[1].revents != 0 {
+            return drain_exited_pty(master, on_bytes);
+        }
+        if fds[0].revents != 0 {
+            let n = read_master(master, &mut buf);
+            if n == 0 {
+                return;
+            }
+            on_bytes(&buf[..n]);
+        }
+    }
+}
+
+/// Reads what is left on `master` of a child that has exited, handing each chunk to
+/// `on_bytes`. It ends at end-of-file or `EIO` (every slave holder gone), when nothing
+/// arrives for [`PTY_DRAIN_IDLE`], or [`PTY_DRAIN_CAP`] after it started, whichever is first:
+/// a stray holder of the slave, which would keep the master from ending, delays the read by
+/// no more than [`PTY_DRAIN_IDLE`] + [`PTY_DRAIN_CAP`] past the child's exit.
+pub(crate) fn drain_exited_pty(master: BorrowedFd<'_>, mut on_bytes: impl FnMut(&[u8])) {
+    let cap = Instant::now() + PTY_DRAIN_CAP;
+    let mut buf = [0u8; 4096];
+    loop {
+        let now = Instant::now();
+        if now >= cap {
+            return;
+        }
+        let mut fds = [libc::pollfd {
+            fd: master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        if poll_until(&mut fds, Some((now + PTY_DRAIN_IDLE).min(cap))) == 0 {
+            return;
+        }
+        let n = read_master(master, &mut buf);
+        if n == 0 {
+            return;
+        }
+        on_bytes(&buf[..n]);
     }
 }
 
@@ -513,16 +687,17 @@ const CAPTURE_COLS: u16 = 100;
 /// redraw signal, never a fixed settle sleep.
 pub(crate) struct CapturedTui {
     /// The `afkd top` client, guarded so a panicking capture test does not leak it (and
-    /// its blocked reader thread). Its `Drop` kills+reaps the client, which closes the
-    /// slave fds so the master read hits `EIO` and the `_reader` thread ends.
+    /// its blocked reader thread). Its `Drop` kills+reaps the client, after which the
+    /// `_reader` thread's read is bounded ([`read_pty_until_exit`]) and the thread ends.
     child: Daemon,
     /// The write end of the PTY master (keystrokes to the TUI).
     master: PtyMaster,
     /// The reconstructed screen, updated by the reader thread on every redraw, and the
     /// terminal's answers to the background queries it saw.
     parser: Arc<Mutex<vt100::Parser<Answering>>>,
-    /// The drain thread; ends on its own when the child's slave fds close at exit
-    /// (Linux returns `EIO` on the master then), so no explicit join is needed.
+    /// The drain thread; ends on its own within [`PTY_DRAIN_IDLE`] + [`PTY_DRAIN_CAP`] of the
+    /// child's exit (sooner when its slave fds close and the master reads `EIO`), so no
+    /// explicit join is needed.
     _reader: JoinHandle<()>,
 }
 
@@ -900,8 +1075,11 @@ pub(crate) fn spawn_captured_late(
         .stderr(Stdio::piped());
     arm_pdeathsig(&mut cmd);
     let child = cmd.spawn().expect("spawn afkd");
+    // Open it while the child is unreaped, so its pid cannot have been reused; the reader
+    // thread owns it, as the child itself is reaped by the guard in `CapturedTui`.
+    let exited = pidfd(&child);
     // Both slave handles were moved into the child; the parent now holds neither, so the
-    // child is the sole slave owner and the master reads `EIO` once it exits.
+    // child is the sole slave owner this process makes and the master reads `EIO` once it exits.
 
     // Two independent master handles: one drives the reader thread (reads), the struct
     // keeps the other for `send` (writes). The two directions of a pty are independent,
@@ -924,32 +1102,19 @@ pub(crate) fn spawn_captured_late(
     )));
     let reader_parser = Arc::clone(&parser);
     let reader = std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        loop {
-            // SAFETY: `buf` is a live, writable array of `buf.len()` bytes, and `read_master` holds
-            // the master open across the call.
-            let n = unsafe {
-                libc::read(
-                    read_master.as_raw_fd(),
-                    buf.as_mut_ptr().cast::<libc::c_void>(),
-                    buf.len(),
-                )
-            };
-            // `n <= 0` is EOF or `EIO` (Linux, once the child's slave fds close at exit):
-            // either way the child is gone, so drop the drainer and end the thread.
-            if n <= 0 {
-                break;
-            }
+        // The read ends on `EIO` (the child's slave fds closed at exit) or once the child has
+        // exited and the master is drained, so the thread is gone shortly after the child.
+        read_pty_until_exit(read_master.as_fd(), exited.as_fd(), |bytes| {
             let due = {
                 let mut parser = reader_parser.lock().expect("parser mutex");
-                parser.process(&buf[..n as usize]);
+                parser.process(bytes);
                 parser.callbacks_mut().take_due()
             };
             // Answered at once, outside the lock: the child waits only so long for it.
             if !due.is_empty() {
                 answer_master.write_all(&due);
             }
-        }
+        });
     });
     CapturedTui {
         child: Daemon::new(child),
@@ -979,8 +1144,10 @@ pub(crate) struct PtyRun {
 /// stdin is null, `HOME` is pinned to `dir` as [`run_subcommand_args`] pins it, no `TERM` or
 /// `NO_COLOR` reaches the child, and the PTY is sized like [`spawn_captured`]'s. The master is
 /// drained on its own thread for the whole run — a child writing into a full PTY buffer would
-/// otherwise block — until the slave's last holder exits (`EIO`). The child is bounded at 60 s:
-/// a miss kills it and fails the test rather than hanging the binary.
+/// otherwise block — until the slave's last holder exits (`EIO`) or the child has exited and
+/// the master is drained ([`read_pty_until_exit`]), so a process that inherited the slave
+/// delays the read by [`PTY_DRAIN_IDLE`] + [`PTY_DRAIN_CAP`] at most. The child is bounded at
+/// 60 s: a miss kills it and fails the test rather than hanging the binary.
 ///
 /// The terminal translates `\n` to `\r\n`, so assert on [`PtyRun::screen`]; reach for
 /// [`PtyRun::raw`] only to see that a redraw happened at all.
@@ -1015,8 +1182,10 @@ pub(crate) fn run_with_stderr_on_pty_with_env(
         .stderr(Stdio::from(slave));
     arm_pdeathsig(&mut cmd);
     let mut child = cmd.spawn().expect("spawn afkd");
+    // Open it while the child is unreaped, so its pid cannot have been reused.
+    let exited = pidfd(&child);
     // The `Command` still owns the parent's slave handle; dropping it leaves the child the
-    // sole holder, so the master reads `EIO` once the child exits.
+    // sole holder this process makes, so the master reads `EIO` once the child exits.
     drop(cmd);
 
     let mut stdout = child.stdout.take().expect("piped stdout");
@@ -1027,23 +1196,11 @@ pub(crate) fn run_with_stderr_on_pty_with_env(
     });
     let pty_reader = std::thread::spawn(move || {
         let mut raw = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            // SAFETY: `buf` is a live, writable array of `buf.len()` bytes, and `master` holds
-            // the master open across the call.
-            let n = unsafe {
-                libc::read(
-                    master.as_raw_fd(),
-                    buf.as_mut_ptr().cast::<libc::c_void>(),
-                    buf.len(),
-                )
-            };
-            // EOF or `EIO`: the slave's last holder is gone.
-            if n <= 0 {
-                break;
-            }
-            raw.extend_from_slice(&buf[..n as usize]);
-        }
+        // The read ends on `EIO`, or once the child has exited and the master is drained,
+        // whoever else still holds the slave.
+        read_pty_until_exit(master.as_fd(), exited.as_fd(), |bytes| {
+            raw.extend_from_slice(bytes);
+        });
         raw
     });
 

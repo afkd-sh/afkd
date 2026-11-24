@@ -19,7 +19,7 @@
 
 use assert_cmd::Command;
 use predicates::prelude::*;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
@@ -1253,7 +1253,7 @@ fn trace_on_a_missing_run_exits_1_naming_the_state_dir() {
 // `is_terminal()`. The locks below: a redirect is plain whatever `TERM` says (and
 // byte-identical either way), a real terminal still gets colour, `NO_COLOR` still
 // suppresses it there, and the two streams are decided independently. The pty tests
-// reuse the [`PtyMaster`]/`openpty` scaffolding of the run-mode section below —
+// reuse the [`PtyMaster`] scaffolding of the run-mode section below and `common::open_pty` —
 // they want a tty-shaped fd, not a *controlling* terminal, so no `pre_exec` hook.
 
 /// An ESC byte: the presence of any is the presence of an ANSI escape sequence.
@@ -1320,36 +1320,10 @@ fn piped_output_is_byte_identical_with_and_without_term() {
 /// The parent's copy of the slave fd is dropped with the `Command`, so a post-exit drain
 /// of the master reaches end-of-stream instead of blocking forever.
 fn spawn_validate_with_stdout_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (Daemon, PtyMaster) {
-    let mut master_fd: libc::c_int = -1;
-    let mut slave_fd: libc::c_int = -1;
-    // SAFETY: `master_fd` and `slave_fd` are live, writable `c_int`s, and the name, termios
-    // and winsize pointers are null, which `openpty` accepts.
-    let rc = unsafe {
-        libc::openpty(
-            &raw mut master_fd,
-            &raw mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
-    // `openpty` leaves both fds inheritable, so a child another test spawns meanwhile, a
-    // daemon or a stand-in sleeping out its 600 s, would hold the slave open and the master
-    // would see no end-of-stream until it exits. Close-on-exec keeps them out of every exec;
-    // the child's stdout is a `dup2` of the slave, which does not carry the flag.
-    for fd in [master_fd, slave_fd] {
-        // SAFETY: `fd` is open and ours, and `F_SETFD` takes an int, not a pointer.
-        let rc = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        assert_eq!(rc, 0, "fcntl failed: {}", std::io::Error::last_os_error());
-    }
-    // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
-    let (master, slave) = unsafe {
-        (
-            OwnedFd::from_raw_fd(master_fd),
-            OwnedFd::from_raw_fd(slave_fd),
-        )
-    };
+    // Both ends are close-on-exec from the start, so a child another test spawns meanwhile
+    // never holds the slave open; the child's stdout is a `dup2` of it, which does not carry
+    // the flag.
+    let (master, slave) = common::open_pty(None);
     let mut cmd = StdCommand::new(bin_path());
     cmd.current_dir(home.path())
         .env("HOME", home.path())
@@ -1553,37 +1527,15 @@ struct PtyMaster {
 }
 
 impl PtyMaster {
-    /// Drains the master to end-of-stream and returns the bytes the child wrote to its
-    /// slave. Once the last slave fd is closed a Linux master read yields the buffered
-    /// bytes and *then* fails with `EIO` rather than returning `0`, so both spell
-    /// end-of-stream here (the hazard `spawn_pty` in `tests/common.rs` documents). Call it
-    /// only after the child has exited and the parent's slave copy is dropped.
+    /// Drains the master and returns the bytes the child wrote to its slave, through
+    /// [`common::drain_exited_pty`]. Once the last slave fd is closed a Linux master read
+    /// yields the buffered bytes and *then* fails with `EIO` rather than returning `0`, and
+    /// both end the drain. A process that still holds the slave cannot keep it waiting past
+    /// the helper's bound, so call it only after the child has exited.
     fn read_all(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            // SAFETY: `buf` is a live, writable array of `buf.len()` bytes, and `self.fd` holds
-            // the master open across the call.
-            let n = unsafe {
-                libc::read(
-                    self.fd.as_raw_fd(),
-                    buf.as_mut_ptr().cast::<libc::c_void>(),
-                    buf.len(),
-                )
-            };
-            if n == 0 {
-                return out;
-            }
-            if n < 0 {
-                let err = std::io::Error::last_os_error();
-                return match err.raw_os_error() {
-                    Some(libc::EIO) => out,
-                    Some(libc::EINTR) => continue,
-                    _ => panic!("read from pty master failed: {err}"),
-                };
-            }
-            out.extend_from_slice(&buf[..n as usize]);
-        }
+        common::drain_exited_pty(self.fd.as_fd(), |bytes| out.extend_from_slice(bytes));
+        out
     }
 }
 

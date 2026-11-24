@@ -4,6 +4,7 @@
 //! temp `TMPDIR`, so the scratch dirs it mints are this test's to read.
 
 use std::fmt::Write as _;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -1973,18 +1974,20 @@ impl Place {
     fn run_typing(&self, cwd: &Path, script: &Path, typed: &[u8]) -> Output {
         let (master, slave) = open_pty(None);
         let mut keyboard = std::fs::File::from(master);
-        let mut echo = keyboard.try_clone().expect("dup the pty master");
-        // The terminal echoes what is typed; draining it keeps its buffer from ever filling.
-        std::thread::spawn(move || {
-            let mut sink = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut echo, &mut sink);
-        });
+        let echo = keyboard.try_clone().expect("dup the pty master");
         let child = self
             .command(cwd, &[script.to_str().expect("a UTF-8 script path")], &[])
             .stdin(Stdio::from(slave))
             .spawn()
             .expect("spawn the script");
+        // Open it while the child is unreaped, so its pid cannot have been reused.
+        let exited = pidfd(&child);
         let child = Daemon::new(child);
+        // The terminal echoes what is typed; draining it keeps its buffer from ever filling,
+        // until the script has exited, whoever else holds the slave.
+        std::thread::spawn(move || {
+            read_pty_until_exit(echo.as_fd(), exited.as_fd(), |_| {});
+        });
         std::io::Write::write_all(&mut keyboard, typed).expect("type on the terminal");
         wait_or_kill(child, BUDGET)
     }

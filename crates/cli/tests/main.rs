@@ -75,6 +75,7 @@ mod no_pgrep_wait_hook;
 mod no_private_repo_links;
 mod no_record_citations_in_comments;
 mod no_retired_words;
+mod pty_read;
 mod release_tool;
 mod security_ledger_surfaces;
 mod source_conventions;
