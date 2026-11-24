@@ -386,13 +386,13 @@ fn a_kind_without_a_reply_refuses_brackets() {
 #[test]
 fn the_tools_note_names_the_declared_kinds() {
     let src = config(
-        "/// Says hello.\np :: proc(name: str) -> str { \"hi #{name}\" }\n\
+        "/// Says hello.\n///\n/// Parameters:\n///   name : Whom to greet.\n///\n/// Returns the greeting.\np :: proc(name: str) -> str { \"hi #{name}\" }\n\
          b :: agent(stub) { tools p }\n",
         "",
     );
     assert_eq!(
         error(&src),
-        "daemon.afk:8:20: error: agent(stub) takes no tools\n\
+        "daemon.afk:13:20: error: agent(stub) takes no tools\n\
          b :: agent(stub) { tools p }\n                   \
          ^^^^^\n  \
          note: only a mock agent calls procs as tools\n  \

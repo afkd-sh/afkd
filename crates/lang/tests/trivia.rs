@@ -820,17 +820,16 @@ fn comments_change_nothing_after_parsing() {
     assert_eq!(ir_blanked, ir);
 }
 
-/// Two `///` lines, wide and unicode, the second an `@param` line, which only a proc reads
-/// as a tag.
+/// Two `///` lines, wide and unicode.
 const DOC: &str = "\
 /// Where 日本 ✓ jobs run, however ｗｉｄｅ this line is, and how long it goes on.
-/// @param name is text here, and so is this line.
+/// A second line, 日本 ✓, as ｗｉｄｅ as the first, and so is this line.
 ";
 
 /// What [`DOC`] describes.
 const DOC_TEXT: &str =
     "Where 日本 ✓ jobs run, however ｗｉｄｅ this line is, and how long it goes on.\n\
-@param name is text here, and so is this line.";
+A second line, 日本 ✓, as ｗｉｄｅ as the first, and so is this line.";
 
 /// The declaration `src` makes named `name`, top-level or in a proc's block, after
 /// asserting `src` parses without a diagnostic.
@@ -898,11 +897,40 @@ fn a_constant_takes_a_description() {
 }
 
 #[test]
+fn a_proc_takes_its_summary_as_its_description() {
+    assert_described_top_and_local("", "run :: proc() { }", "run");
+    let described = "\
+/// Where 日本 ✓ jobs run, however ｗｉｄｅ this line is,
+/// and how long it goes on.
+///
+/// Parameters:
+///   host : The host, ｗｉｄｅ as it is,
+///          and 日本 ✓.
+///
+/// Returns the 日本 ✓ jobs.
+run :: proc(host: str) -> int { 1 }
+";
+    let summary = "Where 日本 ✓ jobs run, however ｗｉｄｅ this line is,\nand how long it goes on.";
+    assert_eq!(
+        description_of(described, "run").as_deref(),
+        Some(summary),
+        "at the top level"
+    );
+    let local = format!("holder :: proc() {{\n{}}}\n", indented(described));
+    assert_eq!(
+        description_of(&local, "run").as_deref(),
+        Some(summary),
+        "in a proc's block"
+    );
+    assert_eq!(description_of("run :: proc() { }\n", "run"), None);
+}
+
+#[test]
 fn a_schema_and_its_fields_and_slots_take_descriptions() {
     let schema = "\
 Target :: schema {
   /// The host.
-  /// @param kept as text
+  /// 日本 ✓ kept as text, ｗｉｄｅ as it is.
   host: str,
   // not a description
   retries := 3,
@@ -925,7 +953,10 @@ Target :: schema {
             .collect()
     };
     let expected = [
-        ("host", Some("The host.\n@param kept as text")),
+        (
+            "host",
+            Some("The host.\n日本 ✓ kept as text, ｗｉｄｅ as it is."),
+        ),
         ("retries", None),
         ("on_done", Some("What runs when it is done.")),
         ("plain", None),

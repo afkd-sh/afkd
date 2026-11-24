@@ -12,8 +12,11 @@ import "@test/kanban"
 Verdict :: struct { pass: bool, notes: str }
 
 /// Checks one file.
-/// @param path The file — 一つ.
-/// @return What the check found.
+///
+/// Parameters:
+///   path : The file — 一つ.
+///
+/// Returns what the check found.
 run_check :: proc(path: str) -> str {
   "checked #{path}"
 }

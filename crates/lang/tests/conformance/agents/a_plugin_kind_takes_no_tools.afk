@@ -6,8 +6,11 @@ import "afkd"; import "svc:manual"
 import "@test/scribe"
 
 /// Runs one make target.
-/// @param name The make target.
-/// @return Whether it passed.
+///
+/// Parameters:
+///   name : The make target.
+///
+/// Returns whether it passed.
 run_check :: proc(name: str) -> bool {
   name == "lint"
 }

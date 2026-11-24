@@ -1270,36 +1270,46 @@ const TOOL_PROCS: &str = r#"
 Row :: struct { name: str, count: int }
 
 /// Files a row and echoes it.
-/// @param row The row.
-/// @param tag A tag for it.
-/// @param loud Whether to shout it.
-/// @return The row, counted once more.
+///
+/// Parameters:
+///   row  : The row.
+///   tag  : A tag for it.
+///   loud : Whether to shout it.
+///
+/// Returns the row, counted once more.
 file_row :: proc(row: Row, tag := "none", ~loud := false) -> Row {
   $ echo #{row.name} #{tag} #{loud}
   Row{ name: row.name, count: row.count + 1 }
 }
 
 /// Refuses, always.
-/// @param why What to say.
+///
+/// Parameters:
+///   why : What to say.
 refuse :: proc(why: str) {
   fail("no make: #{why}")
 }
 
 /// Says a word about a card.
-/// @param word The word.
+///
+/// Parameters:
+///   card : The card.
+///   word : The word.
 say :: proc(card: str, word: str) {
   $ echo #{card} #{word}
 }
 
 /// Waits on the slow check.
-/// @return Done.
+///
+/// Returns done.
 slow :: proc() -> str {
   $ sleep 900
   "done"
 }
 
 /// Runs a check under a short timeout.
-/// @return What it printed.
+///
+/// Returns what it printed.
 bounded :: proc() -> str {
   match exec([ "sleep", "900" ], timeout=1s) {
     .ok(r) => r.stdout
@@ -1338,7 +1348,10 @@ wait :: proc(word: str) -> duration {
 }
 
 /// Says a word about a card.
-/// @param word The word.
+///
+/// Parameters:
+///   card : The card.
+///   word : The word.
 say :: proc(card: str, word: str) {
   $ echo #{card} #{word}
 }
@@ -1677,21 +1690,25 @@ impl Harness {
 /// Tool procs that show where they run, wait an hour, refuse, and lint and test.
 const SERVED: &str = r#"
 /// Shows where it runs.
-/// @return What it printed.
+///
+/// Returns what it printed.
 locate :: proc() -> str {
   $ pwd
   (exec([ "pwd" ]) ?? fail("no output")).stdout
 }
 
 /// Waits an hour.
-/// @return Done.
+///
+/// Returns done.
 hold :: proc() -> str {
   time.sleep(1h)
   "done"
 }
 
 /// Refuses, always.
-/// @param why What to say.
+///
+/// Parameters:
+///   why : What to say.
 refuse :: proc(why: str) {
   fail("no make: #{why}")
 }
@@ -1867,7 +1884,8 @@ const QUEUED: &str = r#"
 build :: queue
 
 /// Builds once the build queue lets it.
-/// @return What it built.
+///
+/// Returns what it built.
 queued :: proc() -> str {
   with queue(build) {
     $ echo building
@@ -2151,16 +2169,22 @@ const PROJECT_TOOLS: &str = r#"
 Project :: struct { name: str, tools: list[proc(target: str) -> str] }
 
 /// Lints a target — 目標.
-/// @param target What to lint — 目標.
-/// @return What it found.
+///
+/// Parameters:
+///   target : What to lint — 目標.
+///
+/// Returns what it found.
 lint :: proc(target: str) -> str {
   "linted #{target}"
 }
 
 /// Builds a target.
-/// @param target What to build.
-/// @param jobs How many jobs to run at once.
-/// @return What it built.
+///
+/// Parameters:
+///   target : What to build.
+///   jobs   : How many jobs to run at once.
+///
+/// Returns what it built.
 build :: proc(target: str, jobs: int) -> str {
   "built #{target} with #{jobs}"
 }
@@ -2228,7 +2252,7 @@ fn an_agents_tools_are_any_list_of_procs() {
         .collect();
     let lint = serde_json::json!({
         "name": "lint",
-        "description": "Lints a target — 目標.\n\nReturns: What it found.",
+        "description": "Lints a target — 目標.\n\nReturns what it found.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2240,7 +2264,7 @@ fn an_agents_tools_are_any_list_of_procs() {
     });
     let build = serde_json::json!({
         "name": "build",
-        "description": "Builds a target.\n\nReturns: What it built.",
+        "description": "Builds a target.\n\nReturns what it built.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2308,9 +2332,12 @@ size :: proc(text: str) -> int {
 }
 
 /// Scales a number.
-/// @param by The factor.
-/// @param n The number.
-/// @return The number, scaled.
+///
+/// Parameters:
+///   by : The factor.
+///   n  : The number.
+///
+/// Returns the number, scaled.
 scale :: proc(by: int, n: int) -> int {
   by * n
 }
@@ -4620,17 +4647,17 @@ fn an_inline_proc_call_is_a_workflow_node_named_for_what_holds_it() {
         from("starting"),
         [
             "starting(\"ö\")",
-            "starting::proc@15(\"önsker\")",
-            "starting::proc@15(\"ärger\")"
+            "starting::proc@20(\"önsker\")",
+            "starting::proc@20(\"ärger\")"
         ]
     );
     // `keep`, made in `kept`, is called by hand twice and then by `fn.filter` on each word.
-    let kept = from("kept::proc@21");
+    let kept = from("kept::proc@32");
     assert_eq!(kept.len(), 7);
-    assert_eq!(kept[0], "kept::proc@21(\"ärger\")");
+    assert_eq!(kept[0], "kept::proc@32(\"ärger\")");
     // One written in a service's slot is named for the slot, `on_run`: the four passed to
     // `fn.filter` and `fn.map` on five words each, the struct field's two calls and `double`.
-    assert!(workflows.contains(&"on_run::proc@45(21)".to_owned()));
+    assert!(workflows.contains(&"on_run::proc@56(21)".to_owned()));
     assert_eq!(from("on_run::proc@").len(), 4 * 5 + 2 + 1);
 }
 
@@ -4847,6 +4874,9 @@ site :: service(manual) {
 }
 
 /// Builds the release, then stops before the line it never reaches.
+///
+/// Parameters:
+///   r : The run it builds for.
 build :: proc(r: afkd.Run) {
   $ echo #{r.id} 'ビルド ✓'
   sh("pwd")
@@ -4889,6 +4919,8 @@ import "std:os"
 HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
+///
+/// Returns the repo's dir and its cache's.
 repo_dirs :: proc() -> list[str] {
   mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
@@ -4898,6 +4930,8 @@ repo_dirs :: proc() -> list[str] {
 }
 
 /// The repo itself.
+///
+/// Returns its dir.
 app_dir :: proc() -> str {
   repo_dirs()[0]
 }

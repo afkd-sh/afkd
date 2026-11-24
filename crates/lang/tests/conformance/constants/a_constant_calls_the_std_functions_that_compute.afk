@@ -25,11 +25,18 @@ WRONG  :: float.from_str("x — 日本")
 SHOWN  :: int.to_str(8080)
 
 /// Whether `pattern` matches `x`, false for a pattern that is invalid.
+///
+/// Parameters:
+///   pattern : The pattern to match.
+///
+/// Returns whether it matches.
 matches :: proc(pattern: str) -> bool {
   re.match(pattern, "x") ?? false
 }
 
 /// What a call of each package's functions gives, its errors read too.
+///
+/// Returns what they gave, written out.
 worked_out :: proc() -> str {
   words := str.split("日本 ✓,blog,web-ui", ",")
   joined := str.join(reverse(words), "|")
@@ -56,6 +63,11 @@ worked_out :: proc() -> str {
 }
 
 /// Hello to `name`, upper case by default.
+///
+/// Parameters:
+///   name : Whom to greet.
+///
+/// Returns the greeting.
 greet :: proc(name := str.upper("ada")) -> str {
   "hello #{name}"
 }

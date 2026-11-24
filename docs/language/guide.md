@@ -1079,8 +1079,11 @@ REPO :: "/home/you/src/app"
 Check :: struct { name: str, ok: bool, log: str }
 
 /// Runs one cargo command and says whether it passed, with its output.
-/// @param name The cargo command, such as test or clippy.
-/// @return Whether it passed, and what it printed.
+///
+/// Parameters:
+///   name : The cargo command, such as test or clippy.
+///
+/// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
   match exec([ "cargo", name ], timeout=30m) {
     .ok(r) => Check{ name, ok: true, log: r.stdout + r.stderr }
@@ -1108,7 +1111,7 @@ repair :: service(manual) {
 ```
 
 - **`tools` hands the agent procs.** `fixer` may call `run_check` whenever it likes, with the arguments it picks, and reads what it returns. The agent decides, and your own code does the work: `fixer` has no `Bash`, yet it runs the checks.
-- **A tool says what it takes and gives.** The `///` lines above the proc are the tool's description, `@param name …` says what a parameter is, and `@return …` what the proc returns. The agent reads them, so a proc in `tools` must have all three, and its parameters and return must be JSON data: strings, numbers, booleans, enums, structs, and lists, maps or optionals of them.
+- **A tool says what it takes and gives.** The `///` lines above the proc are the tool's description: a summary, then a `Parameters:` block with an item `name : text` for each parameter, then a last paragraph that starts with `Returns` and says what the proc gives back. The agent reads them, so a proc in `tools` must have all three, and its parameters and return must be JSON data: strings, numbers, booleans, enums, structs, and lists, maps or optionals of them.
 - **A tool call runs as your code.** `run_check` runs in `repair`'s `work_dir`, with its environment and sandbox, as if `on_run` had called it. A call that fails hands the agent its message, and the agent goes on.
 - **An `fn.partial` hides a parameter.** `tools=[ fn.partial(comment, card=card) ]` hands the agent a tool of `comment`'s other parameters, and the card it comments on is yours to set. Kept in a local, a parameter or a field first, it is the same tool: `note := fn.partial(comment, card=card)` and `tools=[ note ]` hand the agent what `tools=[ fn.partial(comment, card=card) ]` does, and so does a whole list, `tools=project.tools`.
 - **`tools` takes any list of procs.** A list written in place, a local, a parameter, a field or a call's result: each proc in it is a tool of its own name, description and parameters. A proc that is no tool, one with no description, fails the call and tells you which.
@@ -1122,8 +1125,11 @@ Build_Run :: struct { target: str, ok: bool }
 Project :: struct { name: str, tools: list[proc(worktree_dir: str) -> Build_Run] }
 
 /// Builds the project in a worktree.
-/// @param worktree_dir The worktree to build in.
-/// @return How the build went.
+///
+/// Parameters:
+///   worktree_dir : The worktree to build in.
+///
+/// Returns how the build went.
 build :: proc(worktree_dir: str) -> Build_Run {
   Build_Run{ target: worktree_dir, ok: true }
 }
@@ -2260,7 +2266,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 26 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).

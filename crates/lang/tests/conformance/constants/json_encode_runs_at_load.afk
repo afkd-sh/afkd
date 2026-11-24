@@ -23,6 +23,12 @@ FLOATS  :: json.encode([ 690.0, 0.1 + 0.2 ])
 QUOTED  :: json.encode("say \"hi\"\ttab / ✓")
 
 /// The text of `r`, indented when `indent` is set.
+///
+/// Parameters:
+///   r      : The row to encode.
+///   indent : Whether to indent the text.
+///
+/// Returns the JSON text.
 written :: proc(r: Row, indent: bool) -> str {
   json.encode(r, indent=indent)
 }

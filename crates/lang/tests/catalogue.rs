@@ -2039,7 +2039,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_tool_takes_no_mut_parameter",
             "a tool's proc takes no mut parameter, and push has xs",
-            "import \"ai:claude\"\n\n/// Adds a name.\n/// @param xs The names — 名前.\n/// @param x The name.\npush :: proc(mut xs: list[str], x: str) {\n  xs = [ x ]\n}\n\nfixer :: agent(claude) { tools push }\n",
+            "import \"ai:claude\"\n\n/// Adds a name.\n///\n/// Parameters:\n///   xs : The names — 名前.\n///   x  : The name.\npush :: proc(mut xs: list[str], x: str) {\n  xs = [ x ]\n}\n\nfixer :: agent(claude) { tools push }\n",
         ),
         main_case(
             "check/parallel_max",
@@ -2471,29 +2471,29 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names the argument to pass"),
         main_case(
-            "check/doc_tag_names_no_parameter",
-            "@param \"nmae\" names no parameter of run_check",
-            "/// Runs one make target — 日本.\n/// @param nmae The target.\nrun_check :: proc(name: str) { }\n",
+            "check/doc_item_names_no_parameter",
+            "\"nmae\" in the Parameters block names no parameter of run_check",
+            "/// Runs one make target — 日本.\n///\n/// Parameters:\n///   nmae : The target.\n///   name : The target.\nrun_check :: proc(name: str) { }\n",
         ),
         main_case(
-            "check/doc_tag_written_twice",
-            "@param \"name\" is written twice for run_check",
-            "/// Runs one make target.\n/// @param name The target.\n/// @param name Again.\nrun_check :: proc(name: str) { }\n",
+            "check/doc_item_written_twice",
+            "\"name\" has two items in the Parameters block of run_check",
+            "/// Runs one make target.\n///\n/// Parameters:\n///   name : The target.\n///   name : Again.\nrun_check :: proc(name: str) { }\n",
         ),
         main_case(
-            "check/doc_return_on_nothing",
-            "@return on greet, which returns nothing",
-            "/// Says hello.\n/// @return Nothing.\ngreet :: proc() { }\n",
+            "check/doc_item_without_text",
+            "the item for x in the Parameters block of textless has no text",
+            "/// Ticks.\n///\n/// Parameters:\n///   x :\ntextless :: proc(x: int) { }\n",
         ),
         main_case(
-            "check/doc_tag_unknown",
-            "unknown tag @returns on count",
-            "/// Counts.\n/// @returns The count.\ncount :: proc() -> int { 3 }\n",
+            "check/doc_line_is_no_item",
+            "an item of the Parameters block of run_check is a name, a colon and its text",
+            "/// Runs one make target — 日本.\n///\n/// Parameters:\n///   name : The target.\n///   a line with no colon\nrun_check :: proc(name: str) { }\n",
         ),
         main_case(
-            "check/doc_tag_without_text",
-            "@param on tick needs a parameter's name and its text",
-            "/// Ticks.\n/// @param\ntick :: proc(n: int) { }\n",
+            "check/proc_description_has_each_part",
+            "the description of run_check has no item for dir",
+            "/// Runs one make target — 日本.\n///\n/// Parameters:\n///   name : The target.\n///\n/// Returns whether they match.\nrun_check :: proc(name: str, dir: str) -> bool { name == dir }\n",
         ),
         main_case(
             "check/fn_partial_takes_a_proc",
@@ -2548,7 +2548,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tools_string_among_procs",
             "an agent's own tools go in allow",
-            "import \"ai:claude\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: agent(claude) { tools run_check, \"Read\" }\n",
+            "import \"ai:claude\"\n\n/// Runs one make target.\n///\n/// Parameters:\n///   name : The make target — lint or test.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: agent(claude) { tools run_check, \"Read\" }\n",
         ),
         main_case(
             "check/tools_take_procs",
@@ -2585,37 +2585,37 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tools_share_no_name",
             "tools holds two tools named run_check",
-            "import \"ai:claude\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: agent(claude) { tools run_check, run_check }\n",
+            "import \"ai:claude\"\n\n/// Runs one make target.\n///\n/// Parameters:\n///   name : The make target — lint or test.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: agent(claude) { tools run_check, run_check }\n",
         ),
         main_case(
             "check/tool_has_a_description",
             "tool run_check has no /// description",
-            "import \"ai:claude\"\n\n/// @param name The make target.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: agent(claude) { tools run_check }\n",
+            "import \"ai:claude\"\n\n///\n/// Parameters:\n///   name : The make target.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: agent(claude) { tools run_check }\n",
         ),
         main_case(
             "check/tool_has_each_param",
-            "tool run_check has no @param for name",
-            "import \"ai:claude\"\n\n/// Runs one make target — 日本.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: agent(claude) { tools run_check }\n",
+            "tool run_check has no Parameters item for name",
+            "import \"ai:claude\"\n\nfixer :: agent(claude) { tools run_check }\n\n/// Runs one make target — 日本.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n",
         ),
         main_case(
             "check/tool_has_its_return",
-            "tool run_check returns bool and has no @return",
-            "import \"ai:claude\"\n\n/// Runs one make target.\n/// @param name The make target.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\nfixer :: agent(claude) { tools run_check }\n",
+            "tool run_check returns bool and has no Returns paragraph",
+            "import \"ai:claude\"\n\nfixer :: agent(claude) { tools run_check }\n\n/// Runs one make target.\n///\n/// Parameters:\n///   name : The make target.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n",
         ),
         main_case(
             "check/tool_takes_json_data",
             "tool file_row takes row, and Row.when is a duration, which has no JSON form",
-            "import \"ai:claude\"\n\nRow :: struct { name: str, when: duration }\n\n/// Files a row.\n/// @param row The row — 行.\nfile_row :: proc(row: Row) { }\n\nfixer :: agent(claude) { tools file_row }\n",
+            "import \"ai:claude\"\n\nRow :: struct { name: str, when: duration }\n\n/// Files a row.\n///\n/// Parameters:\n///   row : The row — 行.\nfile_row :: proc(row: Row) { }\n\nfixer :: agent(claude) { tools file_row }\n",
         ),
         main_case(
             "check/tool_returns_json_data",
             "tool split returns (str, str), which has no JSON form",
-            "import \"ai:claude\"\n\n/// Splits a line.\n/// @param line The line — 行.\n/// @return Its halves.\nsplit :: proc(line: str) -> (str, str) {\n  return line, line\n}\n\nfixer :: agent(claude) { tools split }\n",
+            "import \"ai:claude\"\n\n/// Splits a line.\n///\n/// Parameters:\n///   line : The line — 行.\n///\n/// Returns its halves.\nsplit :: proc(line: str) -> (str, str) {\n  return line, line\n}\n\nfixer :: agent(claude) { tools split }\n",
         ),
         main_case(
             "check/plugin_kind_takes_no_tools",
             "scribe.agent takes no tools",
-            "import \"@test/scribe\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\ngo :: proc() {\n  writer :: scribe.agent(model=\"scribe-2\", tools=[ run_check ])\n  _ = writer(\"draft — 下書き\")\n}\n",
+            "import \"@test/scribe\"\n\n/// Runs one make target.\n///\n/// Parameters:\n///   name : The make target — lint or test.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\ngo :: proc() {\n  writer :: scribe.agent(model=\"scribe-2\", tools=[ run_check ])\n  _ = writer(\"draft — 下書き\")\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -4021,7 +4021,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 506;
+const SITES: usize = 507;
 
 #[test]
 fn the_catalogue_covers_every_site() {

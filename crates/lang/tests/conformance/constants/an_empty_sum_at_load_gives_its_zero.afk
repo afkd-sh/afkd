@@ -11,17 +11,26 @@ Cents :: int
 Costs :: list[float]
 
 /// Nothing spent yet.
+///
+/// Returns the total spent.
 total :: proc() -> int {
   xs: list[int] = [ ]
   math.sum(xs)
 }
 
 /// What the costs `xs` add up to.
+///
+/// Parameters:
+///   xs : The costs.
+///
+/// Returns their sum.
 added :: proc(xs: list[float]) -> float {
   math.sum(xs)
 }
 
 /// No costs.
+///
+/// Returns an empty list.
 none :: proc() -> list[float] {
   [ ]
 }
@@ -29,6 +38,8 @@ none :: proc() -> list[float] {
 NO_COSTS :: none()
 
 /// Each way an empty list is bound, summed.
+///
+/// Returns the sums, written out.
 sums :: proc() -> str {
   cents: list[Cents] = [ ]
   costs: Costs = [ ]

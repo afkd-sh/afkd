@@ -987,7 +987,7 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
         .expect("run uname -n");
     let host = String::from_utf8_lossy(&host.stdout).trim().to_owned();
     let dir = dir_with_config(
-        "import \"std:os\"\n\n/// Where this machine keeps the repo.\nrepo_dir :: proc() -> str {\n  \
+        "import \"std:os\"\n\n/// Where this machine keeps the repo.\n///\n/// Returns its dir.\nrepo_dir :: proc() -> str {\n  \
          fail(\"no repo on #{os.hostname()} — 日本 ✓\")\n}\n\nDIR :: repo_dir()\n",
     );
     let (stdout, stderr, code) = validate(dir.path());
@@ -1049,7 +1049,7 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
         .expect("run uname -n");
     let host = String::from_utf8_lossy(&host.stdout).trim().to_owned();
     let dir = dir_with_config(&main(&format!(
-        "import \"std:os\"\n\n/// Where this machine keeps the site.\n\
+        "import \"std:os\"\n\n/// Where this machine keeps the site.\n///\n/// Returns its dir.\n\
          site_dir :: proc() -> str {{\n  \
          fail(\"no work dir on #{{os.hostname()}} — 日本 ✓\")\n}}\n\n{}",
         service(
@@ -1078,7 +1078,7 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
     );
 
     let dir = dir_with_config(&main(&format!(
-        "import \"std:os\"\n\n/// Where this machine keeps the site.\n\
+        "import \"std:os\"\n\n/// Where this machine keeps the site.\n///\n/// Returns its dir.\n\
          site_dir :: proc() -> str {{\n  \"/srv/#{{os.hostname()}}\"\n}}\n\n\
          jail :: sandbox {{\n  read_write \"/srv/日本 ✓\"\n}}\n\n{}",
         service(

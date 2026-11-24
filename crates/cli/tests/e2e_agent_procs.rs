@@ -269,8 +269,12 @@ const PROCS: &str = r##"
 Check :: struct { name: str, ok: bool, log: str }
 
 /// Runs one check and says whether it passed — 日本 ✓.
-/// @param name The check to run, such as lint.
-/// @return Whether it passed, and what it printed.
+///
+/// Parameters:
+///   name : The check to run,
+///          such as lint.
+///
+/// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
   match exec([ "printf", "checked %s", name ]) {
     .ok(r) => Check{ name, ok: true, log: r.stdout }
@@ -279,14 +283,19 @@ run_check :: proc(name: str) -> Check {
 }
 
 /// Refuses, always.
-/// @param why What to say.
+///
+/// Parameters:
+///   why : What to say.
 refuse :: proc(why: str) {
   fail("no make: #{why}")
 }
 
 /// Asks an agent of its own.
-/// @param question What to ask it.
-/// @return Its answer.
+///
+/// Parameters:
+///   question : What to ask it.
+///
+/// Returns its answer.
 ask :: proc(question: str) -> str {
   inner := claude.agent[str](timeout=1m)
   match inner(question) {
@@ -296,8 +305,12 @@ ask :: proc(question: str) -> str {
 }
 
 /// Says a word about the card.
-/// @param text What to say about it.
-/// @return The card, and the text.
+///
+/// Parameters:
+///   card : The card.
+///   text : What to say about it.
+///
+/// Returns the card, and the text.
 comment :: proc(card: str, text: str) -> str {
   "#{card}: #{text}"
 }
@@ -365,7 +378,7 @@ const DAEMON_IMPORTS: &str =
      import \"std:fn\"\n";
 
 /// Asserts what the served agent's `calls NAME` got back: each tool's description, its
-/// parameters' texts and its `@return` text in the list, a bound parameter left out; the
+/// parameters' texts and its `Returns` paragraph in the list, a bound parameter left out; the
 /// check's struct as `json.encode` writes it; the refusal's reason as a tool error; the
 /// inner agent's answer; and the bound card as it was when `fn.partial` ran.
 #[track_caller]
@@ -393,7 +406,7 @@ fn assert_served(place: &Place, name: &str, file: &str, source: &Path) {
         tools[0],
         json!({
             "name": "run_check",
-            "description": "Runs one check and says whether it passed — 日本 ✓.\n\nReturns: Whether it passed, and what it printed.",
+            "description": "Runs one check and says whether it passed — 日本 ✓.\n\nReturns whether it passed, and what it printed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -403,7 +416,7 @@ fn assert_served(place: &Place, name: &str, file: &str, source: &Path) {
                 "additionalProperties": false,
             },
         }),
-        "a tool's description, @param and @return texts"
+        "a tool's summary and Returns paragraph, and an item's wrapped lines on one line"
     );
     assert_eq!(
         tools[1]["description"], "Refuses, always.",
@@ -498,32 +511,45 @@ fn a_service_serves_its_tools() {
 /// and a constant that scales by ten.
 const HELD_PROCS: &str = r##"
 /// Adds two whole numbers — 足し算.
-/// @param x The first number.
-/// @param y The second number, 二.
-/// @return The sum.
+///
+/// Parameters:
+///   x : The first number.
+///   y : The second number,
+///       二.
+///
+/// Returns the sum.
 add :: proc(x: int, y: int) -> int {
   x + y
 }
 
 /// Scales a number.
-/// @param by The factor.
-/// @param n The number to scale — 数.
-/// @return The number, scaled.
+///
+/// Parameters:
+///   by : The factor.
+///   n  : The number to scale — 数.
+///
+/// Returns the number, scaled.
 scale :: proc(by: int, n: int) -> int {
   by * n
 }
 
 /// Doubles a number.
-/// @param n The number to double.
-/// @return Twice the number.
+///
+/// Parameters:
+///   n : The number to double.
+///
+/// Returns twice the number.
 double :: proc(n: int) -> int {
   n * 2
 }
 
 /// Greets someone.
-/// @param greeting What to say first.
-/// @param name Whom to greet — 名前.
-/// @return The greeting.
+///
+/// Parameters:
+///   greeting : What to say first.
+///   name     : Whom to greet — 名前.
+///
+/// Returns the greeting.
 greet :: proc(greeting: str, name: str) -> str {
   "#{greeting}, #{name}"
 }
@@ -583,7 +609,7 @@ fn a_name_that_holds_a_known_proc_serves_its_tool() {
         tools[0],
         json!({
             "name": "add",
-            "description": "Adds two whole numbers — 足し算.\n\nReturns: The sum.",
+            "description": "Adds two whole numbers — 足し算.\n\nReturns the sum.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -693,7 +719,7 @@ fn a_block_agents_tools_are_served() {
 
 /// A tool `whoami` answering `word`.
 fn whoami(word: &str) -> String {
-    format!("/// Says whose tools these are.\n/// @return Whose.\nwhoami :: proc() -> str {{\n  \"{word}\"\n}}\n")
+    format!("/// Says whose tools these are.\n///\n/// Returns whose.\nwhoami :: proc() -> str {{\n  \"{word}\"\n}}\n")
 }
 
 /// The calls of an agent that waits a moment, so the other one's server is open too, then
@@ -860,7 +886,8 @@ fn a_daemon_whose_binary_was_replaced_still_reaches_its_tools() {
 /// jail, and one that writes inside it.
 const JAILED_PROCS: &str = r#"
 /// Answers.
-/// @return A word.
+///
+/// Returns a word.
 answer :: proc() -> str {
   "from inside — 内"
 }
@@ -964,7 +991,8 @@ fn a_sandboxed_agent_with_network_off_reaches_its_tools() {
 /// A tool that prints its working directory and `TOOL_ENV`.
 const WHERE: &str = r#"
 /// Says where it runs.
-/// @return Its working directory and TOOL_ENV.
+///
+/// Returns its working directory and TOOL_ENV.
 where_am_i :: proc() -> str {
   (exec([ "sh", "-c", "pwd; printf %s \"$TOOL_ENV\"" ]) ?? fail("no output")).stdout
 }
@@ -1024,7 +1052,8 @@ fn a_tool_proc_past_its_own_timeout_answers_with_its_message() {
     let place = Place::new();
     let procs = r#"
 /// Runs a check that takes too long.
-/// @return What it printed.
+///
+/// Returns what it printed.
 bounded :: proc() -> str {
   r := match exec([ "sleep", "5" ], timeout=300ms) {
     .ok(p) => p
@@ -1034,7 +1063,8 @@ bounded :: proc() -> str {
 }
 
 /// Answers.
-/// @return A word.
+///
+/// Returns a word.
 quick :: proc() -> str {
   "still here"
 }
@@ -1083,7 +1113,8 @@ fn the_agents_timeout_stops_a_running_tool() {
     let place = Place::new();
     let procs = r#"
 /// Holds on a minute.
-/// @return Never.
+///
+/// Returns never.
 hold :: proc() -> str {
   (exec([ "sh", "-c", "echo $$ > hold.pid; exec sleep 60" ]) ?? fail("no output")).stdout
 }
@@ -1133,7 +1164,8 @@ build :: queue
 
 /// Holds the build queue until the waiting call's progress has reached the agent. Its own
 /// progress quotes this command, so the pattern is one its text does not match.
-/// @return Told.
+///
+/// Returns told.
 hold_until_told :: proc() -> str {
   with queue(build) {
     $ touch holding
@@ -1143,7 +1175,8 @@ hold_until_told :: proc() -> str {
 }
 
 /// Builds once the build queue lets it.
-/// @return What it built.
+///
+/// Returns what it built.
 queued :: proc() -> str {
   with queue(build) {
     $ true
@@ -1214,7 +1247,8 @@ const CANCEL_PROCS: &str = r#"
 build :: queue
 
 /// Holds the build queue under a shell and a sleep that both ignore SIGTERM.
-/// @return Held.
+///
+/// Returns held.
 hold :: proc() -> str {
   with queue(build) {
     $ trap '' TERM; sleep 120 & echo $! > sleeper.pid; echo $$ > hold.pid; wait
@@ -1223,7 +1257,8 @@ hold :: proc() -> str {
 }
 
 /// Builds once the build queue lets it.
-/// @return What it built.
+///
+/// Returns what it built.
 queued :: proc() -> str {
   with queue(build) {
     $ touch queued.ran
@@ -1232,7 +1267,8 @@ queued :: proc() -> str {
 }
 
 /// Takes the build queue and says whether the held shell and its sleep are gone.
-/// @return What it saw.
+///
+/// Returns what it saw.
 check_gone :: proc() -> str {
   seen := with queue(build) {
     (sh("sh gone.sh") ?? fail("no output")).stdout

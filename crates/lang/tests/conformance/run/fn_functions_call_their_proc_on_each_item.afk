@@ -10,6 +10,11 @@ import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "s
 
 Card :: struct { title: str, age: int, rank: float }
 
+///
+/// Parameters:
+///   c : The card.
+///
+/// Returns its title.
 said :: proc(c: Card) -> str {
   $ echo reading #{c.title}
   c.title
@@ -24,6 +29,11 @@ young :: proc(c: Card) -> bool { c.age < 5 }
 shout :: proc(s: str) -> str { str.upper(s) }
 
 /// Fails on any card, so a call of it is one too many.
+///
+/// Parameters:
+///   c : The card.
+///
+/// Returns nothing, for it fails first.
 never :: proc(c: Card) -> bool {
   fail("called on #{c.title}")
 }
@@ -54,4 +64,9 @@ site :: service(manual) {
 }
 
 /// Whether the card has a title.
+///
+/// Parameters:
+///   c : The card.
+///
+/// Returns true if it has one.
 title_set :: proc(c: Card) -> bool { len(c.title) > 0 }

@@ -18,6 +18,11 @@ MISSED :: time.to_unix(time.parse("31.02.1970 — 日本", "%d.%m.%Y") ?? time.f
 
 /// The calculators called inside a proc at load, over its parameter: the time, its weekday, and
 /// the next day in a layout.
+///
+/// Parameters:
+///   seconds : The moment, in seconds since the epoch.
+///
+/// Returns the three, spelt out.
 describe :: proc(seconds: int) -> str {
   t := time.from_unix(seconds)
   next := time.add(t, 24h)

@@ -7,6 +7,9 @@ import "afkd"; import "svc:manual"; import "svc:fswatch"
 import "@test/kanban"; import "deploy"
 
 /// Builds the release and runs the tests.
+///
+/// Parameters:
+///   run : The run.
 build :: proc(run: afkd.Run) {
   $ cargo build --release
   $ cargo test --offline

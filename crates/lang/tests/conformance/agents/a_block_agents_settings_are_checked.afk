@@ -15,8 +15,11 @@ CODEX_EFFORT :: codex.Effort.minimal
 READS :: [ "Read", "Grep — 日本" ]
 
 /// Runs one make target.
-/// @param name The make target — lint or test.
-/// @return Whether it passed.
+///
+/// Parameters:
+///   name : The make target — lint or test.
+///
+/// Returns whether it passed.
 run_check :: proc(name: str) -> bool {
   name == "lint"
 }

@@ -9,6 +9,9 @@ site :: service(manual) {
 }
 
 /// Builds, on the host the staging target picks.
+///
+/// Parameters:
+///   r : The run.
 build :: proc(r: afkd.Run) {
   $ echo "building — ビルド"
   host := staging.pick([ "a.example", "b.example" ])

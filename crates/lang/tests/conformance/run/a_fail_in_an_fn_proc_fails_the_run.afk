@@ -5,6 +5,11 @@
 import "afkd"; import "svc:manual"; import "std:fn"
 
 /// The length of `name`, which must not be empty.
+///
+/// Parameters:
+///   name : The name to measure.
+///
+/// Returns its length.
 size :: proc(name: str) -> int {
   if name == "" {
     fail("an empty name — 空")

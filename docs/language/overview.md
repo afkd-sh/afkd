@@ -1665,7 +1665,7 @@ Full rules: [sessions](reference.md#75-sessions).
 
 ### Procs as tools
 
-`tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description, `@param <name> <text>` describes a parameter and `@return <text>` the value, and its parameters and return are JSON data. `fn.partial` sets a parameter the agent should not see.
+`tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description: a summary, then a `Parameters:` block with an item `name : text` for each parameter, then a last paragraph that starts with `Returns` and describes the value. Its parameters and return are JSON data. `fn.partial` sets a parameter the agent should not see.
 
 ```afk
 import "ai:claude"
@@ -1674,8 +1674,11 @@ import "std:io"
 import "svc:manual"
 
 /// Runs one make target and says whether it passed.
-/// @param target The make target, such as lint or test.
-/// @return Whether it passed.
+///
+/// Parameters:
+///   target : The make target, such as lint or test.
+///
+/// Returns whether it passed.
 make :: proc(target: str) -> bool {
   match exec([ "make", target ], timeout=10m) {
     .ok(_) => true
@@ -1684,7 +1687,10 @@ make :: proc(target: str) -> bool {
 }
 
 /// Notes a finding in the run's report.
-/// @param text The finding, in a sentence.
+///
+/// Parameters:
+///   report : The report file.
+///   text   : The finding, in a sentence.
 note :: proc(report: str, text: str) {
   $ printf '%s\n' #{text} >> #{report}
 }

@@ -13,6 +13,8 @@ Tier :: enum { small, large }
 HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
+///
+/// Returns the repo's dir and its cache's.
 repo_dirs :: proc() -> list[str] {
   mut root := env.get("REPO_DIR") ?? "#{HOME}/src/日本 ✓"
   if os.hostname() == "afkd-docs" {
@@ -22,11 +24,22 @@ repo_dirs :: proc() -> list[str] {
 }
 
 /// Each dir past `cutoff` characters is large.
+///
+/// Parameters:
+///   dir    : The dir to size.
+///   cutoff : How many characters make a dir large.
+///
+/// Returns its tier.
 size_of :: proc(dir: str, cutoff := 9) -> Tier {
   if len(dir) > cutoff { .large } else { .small }
 }
 
 /// Each dir with its tier's word, in order.
+///
+/// Parameters:
+///   dirs : The dirs to label.
+///
+/// Returns the labelled dirs.
 labelled :: proc(dirs: list[str]) -> list[str] {
   mut out: list[str] = [ ]
   for i, dir in dirs {
@@ -40,6 +53,11 @@ labelled :: proc(dirs: list[str]) -> list[str] {
 }
 
 /// A port read from `text`, or why there is none.
+///
+/// Parameters:
+///   text : The text to read.
+///
+/// Returns the port, or why there is none.
 parse_port :: proc(text: str) -> result[int, str] {
   if text == "" {
     return .err("no port")
@@ -48,6 +66,8 @@ parse_port :: proc(text: str) -> result[int, str] {
 }
 
 /// What the operators, `len`, `contains`, `has_key` and a result give.
+///
+/// Returns what they gave, written out.
 worked_out :: proc() -> str {
   mut total := 0
   for n in 1..<5 {

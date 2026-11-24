@@ -115,20 +115,21 @@ block_comment = '/*' { block_comment | any character } '*/'
 - Neither is a comment inside a string, or on the part of a `$` line that belongs to the shell (§4.10). There, `//` and `/*` are the text the shell gets.
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
 - `///` lines directly above any declaration are its description: a constant, a struct, an enum, a type alias, a schema, a schema instance, a queue, a sandbox, an agent, a service or a proc, top-level or local (§5.6). So are those above a struct field, a schema field or slot, and an enum's member. A typed agent's JSON schema carries a struct's, an enum's, a field's and a member's description (§7.4), and an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
-- `///` lines directly above a proc, top-level or local, are read the same way, and in them a line that starts with `@` and a word of ASCII letters, then a space or the end of the line, is a tag, as Javadoc writes one: `@param <name> <text>` says what a parameter is, and `@return <text>` what the proc returns. A line after a tag that is no tag continues it, and the lines before the first tag, less the empty lines that end them, are the proc's description, so `/// @local/inbox/triage` is text. The checker holds every proc's tags to its signature, below, and an agent is handed a proc in its `tools` with its description and tags (§7.6). Every other description takes no tags: its `@param` line is text.
-- `///` lines at the very top of a file, before its first import or declaration and with a blank line after them, are the file's description. It is read as a declaration's is, and takes no tags: an `@param` line is text. A run of `///` lines opens the comments that lead the file's first import or declaration, with no blank line inside it, and the blank line comes before the next comment or before that import or declaration. Without that blank line the lines read as they do otherwise: above a declaration they are its description, above an import a plain comment. A `//` line right after them, or a `////` line, means no description. `afkd fmt` keeps the block at the top with one blank line after it.
+- `///` lines directly above a proc, top-level or local, are read the same way and take one fixed plain-text form, in this order. The **summary** is one or more lines, up to the first blank `///` line, and is the proc's description. After a blank `///` line a line `Parameters:` opens the block of **items**, one for each parameter, indented two spaces and written `name : text`, with no bullet and no backticks: an item that wraps goes on in lines indented deeper than two spaces, and the lines join to the item's text with single spaces. When the proc returns a value, a blank `///` line and a last paragraph that starts with the word `Returns` say what it gives back, as it is written. A proc with no parameters has no `Parameters:` block, and one that returns nothing or `!` has no `Returns` paragraph. Any spaces before an item's colon are fine, so `name: text` reads as `name : text` does, and colons may be lined up by hand. A paragraph that is none of these is plain text. The checker holds every proc's items to its signature, below, and the `proc-description` lint (§16.4) asks every described proc for each part that applies. An agent is handed a proc in its `tools` with its summary, its `Returns` paragraph and each item's text (§7.6). No line is a Javadoc tag: a word after an `@` is plain text, in a proc's description as in any other.
+- A line in the block at exactly two spaces starts an item, so a wrapped line put there that itself starts with a word and a colon, such as `Default: 30 when nil.`, is an item of its own, and the checker reports `Default` as naming no parameter. Indented deeper it goes on with the item above it, colon and all.
+- `///` lines at the very top of a file, before its first import or declaration and with a blank line after them, are the file's description. It is read as a declaration's is, and takes no block: a `Parameters:` line is text. A run of `///` lines opens the comments that lead the file's first import or declaration, with no blank line inside it, and the blank line comes before the next comment or before that import or declaration. Without that blank line the lines read as they do otherwise: above a declaration they are its description, above an import a plain comment. A `//` line right after them, or a `////` line, means no description. `afkd fmt` keeps the block at the top with one blank line after it.
 - A `////` line is a plain comment, and so is `///` above a statement, an import, a setting or the `daemon` block: it describes nothing, except the file's description above.
 
 <!-- validate: decl -->
 ```afk
 /// How many builds run at once — 同時実行数.
-/// @param is text here, not a tag.
+/// A second line of text here.
 MAX_BUILDS :: 4
 ```
 
 ```afk
 /// The nightly jobs of this config — 夜間ジョブ.
-/// @param is text here, not a tag.
+/// A second line of text here.
 
 import "svc:daily"
 
@@ -164,11 +165,14 @@ nightly :: service(daily) {
 <!-- validate: decl -->
 ```afk
 /// Runs one make target and says whether it passed — 日本 ✓.
+/// Mail from @local/inbox/triage is read the same way.
 ///
-/// @param name The make target, such as lint or test.
-/// @param dir Where to run it,
-///   relative to the work dir.
-/// @return Whether it passed.
+/// Parameters:
+///   name : The make target, such as lint or test.
+///   dir  : Where to run it,
+///          relative to the work dir.
+///
+/// Returns whether it passed.
 run_check :: proc(name: str, dir := ".") -> bool {
   match exec([ "make", "-C", dir, name ]) {
     .ok(_) => true
@@ -181,11 +185,10 @@ run_check :: proc(name: str, dir := ".") -> bool {
 
 - `unterminated block comment`, at a `/*` that no `*/` closes. Hint: ``close it with `*/`; block comments nest, so every `/*` needs one``.
 - `` `#` does not start a comment ``. Hint: ``use `//` ``.
-- `@param "nmae" names no parameter of run_check`, at the tag's line, as each tag error is. Hint: `did you mean "name"?`, else `its parameters are name and dir`, and for a proc without any, `run_check takes no parameters: drop the @param line`.
-- `@param "name" is written twice for run_check`, and `@return is written twice for run_check`. Hint: `keep one`.
-- `@return on greet, which returns nothing`. Hint: `drop the @return line, or declare what it returns: -> T`.
-- `unknown tag @returns on run_check`. Hint: `write @return`, the nearest tag, else `a proc's /// lines take @param <name> <text> and @return <text>`.
-- `@param on run_check needs a parameter's name and its text`, and `@return on run_check needs its text`. Hint: `write /// @param name <what it is>`, and `write /// @return <what it gives>`.
+- `"nmae" in the Parameters block names no parameter of run_check`, at the item's line, as each of these errors is, a `_` parameter taking no item. Hint: `did you mean "name"?`, else `its parameters are name and dir`, and for a proc without any, `run_check takes no parameters: drop the Parameters block`.
+- `"name" has two items in the Parameters block of run_check`. Hint: `keep one`.
+- `the item for x in the Parameters block of run_check has no text`. Hint: `write ///   x : <what it is>`.
+- `an item of the Parameters block of run_check is a name, a colon and its text`, at a line of the block that is no item and goes on none: one indented one space, a two-space line with no name and colon, or a deeper line with no item above it. Hint: `write ///   name : <what it is>, or indent a wrapped line deeper than two spaces`.
 
 ### 1.3 Statements and separators
 
@@ -1756,7 +1759,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that review
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 26 rules over 1 file
 ```
 
 **Errors**
@@ -2569,6 +2572,8 @@ import "std:os"
 HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
+///
+/// Returns the repo's dir and its cache dir.
 repo_dirs :: proc() -> list[str] {
   mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
@@ -2702,6 +2707,8 @@ import "std:os"
 HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
+///
+/// Returns the repo's dir and its cache dir.
 repo_dirs :: proc() -> list[str] {
   mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
@@ -3043,6 +3050,8 @@ die :: proc(msg: str) -> ! {
 Target :: enum { staging, production }
 
 /// The wait between tries: longer on the shared build host.
+///
+/// Returns the pause to wait.
 default_pause :: proc() -> duration {
   if os.hostname() == "build-01" { 30s } else { 5s }
 }
@@ -3891,8 +3900,11 @@ import "svc:manual"
 Check :: struct { name: str, ok: bool, log: str }
 
 /// Runs one make target and says whether it passed, with its output.
-/// @param name The make target, such as lint or test.
-/// @return Whether it passed, and what it printed.
+///
+/// Parameters:
+///   name : The make target, such as lint or test.
+///
+/// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
   match exec([ "make", name ], timeout=10m) {
     .ok(r) => Check{ name, ok: true, log: r.stdout + r.stderr }
@@ -3918,10 +3930,10 @@ fix_ci :: service(manual) {
 
 - **What it takes.** `tools` is any expression of a list of procs, in a call and in an agent's definition: a list written in place, a local, a parameter, a field such as `project.tools`, a constant or a call's result. So a config lets each project name its own tools, as `tools=project.tools` below does. A proc value carries its tool wherever it goes, through locals, parameters, fields, lists, maps and returns, so a tool's name, description and parameters are its proc's declaration's, however the list was made. In a list written in place each item is a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), an `fn.partial` of one (§6.6), or a name that holds one: a constant, top-level, a local definition or a package's (§5.2), or a local nothing assigns again after it is declared (§4.3, §4.4), whose value is such a proc, `fn.partial` or name. With `add_one := fn.partial(add, x=1)`, `tools=[ add_one ]` is the tool `tools=[ fn.partial(add, x=1) ]` is. Any other item of a proc type in a list written in place, a parameter, a loop variable, a name a `match` arm binds, a local assigned again, a field or a list or map item read off one of them, or a call's result, holds a proc the load does not know, and so does a list given as a value. A proc with a named-only parameter is taken as any proc value is (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `tools` is that setting, of the manifest's type, as any other it declares (§7.2).
 - **A tool's name** is its proc's, as declared: `run_check`, and `ship` for `deploy.ship`. Two tools of one name in one list are an error.
-- **Its description** is the proc's description (§1.2), then a blank line and `Returns: ` with its `@return` text, for a proc that returns a value.
-- **Its input** is a JSON object of the proc's parameters, in order, but those an `fn.partial` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its `@param` text, joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
+- **Its description** is the proc's summary (§1.2), then, for a proc that returns a value, a blank line and its `Returns` paragraph as it is written. The summary and the paragraph keep their line breaks, and no other paragraph is part of it.
+- **Its input** is a JSON object of the proc's parameters, in order, but those an `fn.partial` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its item's text of the `Parameters:` block, wrapped lines joined by single spaces, and joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
 - **Its result** is the proc's value, written as `json.encode` writes it (§14.10). A proc that returns nothing answers with nothing.
-- **A tool is described.** A proc in `tools` has a description, an `@param` for each parameter the agent sets and an `@return` when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. A proc that returns several values has no JSON form. A parameter an `fn.partial` sets needs neither an `@param` nor a JSON form, so `fn.partial(comment, card=card)` hands the agent a tool of `text` alone, whatever type `card` has.
+- **A tool is described.** A proc in `tools` has a summary, an item of its `Parameters:` block for each parameter the agent sets and a `Returns` paragraph when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. A proc that returns several values has no JSON form. A parameter an `fn.partial` sets needs neither an item for the tool nor a JSON form, though the `proc-description` lint (§16.4) asks for one, so `fn.partial(comment, card=card)` hands the agent a tool of `text` alone, whatever type `card` has.
 - **No `mut` parameter.** The agent calls a tool with values it picks and holds no variable of its own for the tool to change, so a proc with a `mut` parameter (§6.2) is no tool: `a tool's proc takes no mut parameter, and push has xs`. Hint: `drop the mut, and return what the proc changes`. A local that a call passes `mut` (§3.7) is assigned again, so a name that holds a proc is followed no further and its proc is found as the run goes.
 - **Naming a proc there is no call.** The agent decides whether to call it, so naming it in `tools` is neither a call of the proc nor a use of it as a value in the call graph (§6.3). A tool may make an agent with itself among its tools, and a tool's call counts toward §6.3's depth limit on from the calls open where the agent was called.
 - **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6), a list given as a value among them, `tools KIT`, once every proc is built. A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. An `fn.partial` a name holds bound its values when its constant or local was set, so they are the values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
@@ -3933,7 +3945,10 @@ import "std:fn"
 import "@acme/kanban"
 
 /// Posts a comment on the card.
-/// @param text The comment, in markdown.
+///
+/// Parameters:
+///   card : The card to comment on.
+///   text : The comment, in markdown.
 comment :: proc(card: kanban.Card, text: str) {
   match kanban.comment(card, text) {
     .ok(_) => { }
@@ -3974,16 +3989,22 @@ Build_Run :: struct { target: str, ok: bool }
 Project :: struct { name: str, tools: list[proc(worktree_dir: str) -> Build_Run] }
 
 /// Builds the project in a worktree.
-/// @param worktree_dir The worktree to build in.
-/// @return How the build went.
+///
+/// Parameters:
+///   worktree_dir : The worktree to build in.
+///
+/// Returns how the build went.
 build :: proc(worktree_dir: str) -> Build_Run {
   Build_Run{ target: worktree_dir, ok: true }
 }
 
 /// Lints the project in a worktree.
-/// @param target What to lint.
-/// @param worktree_dir The worktree to lint in.
-/// @return How the lint went.
+///
+/// Parameters:
+///   target       : What to lint.
+///   worktree_dir : The worktree to lint in.
+///
+/// Returns how the lint went.
 lint :: proc(target: str, worktree_dir: str) -> Build_Run {
   Build_Run{ target, ok: true }
 }
@@ -4029,8 +4050,8 @@ At run time:
 - `a tool of project.tools takes pause, a duration, which has no JSON form`, and `a tool of step returns Row, and Row.when is a duration, which has no JSON form`, for an item of a proc type the load does not know, or a list given as a value, whose proc type takes or returns what is no JSON data. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`, and for a return `a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `tools holds two tools named run_check`. Hint: `a tool is known by its proc's name: keep one`.
 - `tool run_check has no /// description`. Hint: `describe it in /// lines directly above run_check :: proc(…)`.
-- `tool run_check has no @param for name`. Hint: `add /// @param name <what it is> above run_check`.
-- `tool run_check returns Check and has no @return`. Hint: `add /// @return <what it gives> above run_check`.
+- `tool run_check has no Parameters item for name`. Hint: `add ///   name : <what it is> under /// Parameters: above run_check`.
+- `tool run_check returns Check and has no Returns paragraph`. Hint: `end the /// lines above run_check with /// Returns <what it gives>.`
 - `tool ask takes critic, a claude.Agent, which has no JSON form`, and `tool file_row takes row, and Row.when is a duration, which has no JSON form`. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(ask, critic=critic) sets it for the agent`.
 - `tool helper returns a claude.Agent, which has no JSON form`, and `tool split returns (str, str), which has no JSON form`. Hint: `a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - Each `tool …` error of a name that holds the proc is at the name, with the note `add_one holds add, declared here (daemon.afk:7)`.
@@ -4467,6 +4488,9 @@ import "afkd"
 import "svc:manual"
 
 /// Builds the release and runs the tests.
+///
+/// Parameters:
+///   run : The run being built.
 build :: proc(run: afkd.Run) {
   $ cargo build --release
   $ cargo test --offline
@@ -5344,6 +5368,11 @@ fs :: proc(path: str) -> bool {
 }
 
 /// Whether the run's scratch directory holds the ready marker.
+///
+/// Parameters:
+///   run : The run whose scratch directory is looked in.
+///
+/// Returns whether the marker is there.
 ready :: proc(run: rt.Run) -> bool {
   fs("#{run.scratch_dir}/ready — 準備")
 }
@@ -7647,6 +7676,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `shadowed-name` | `<name> here is <what>, and a <role> of this <proc or slot> shadows it`, at each read of a name that means a top-level name of the package, an import or a prelude function, `<what>` being `a top-level name of this package`, `the imported package`, `the imported plugin`, `the std package` or `the prelude function`, where the same top-level proc or slot, its local procs included, declares a local, a loop variable or a parameter of that name: before it, after its block, inside a local proc, or as a written type's package. The note is `the <role> <name> is here (daemon.afk:5)` and the hint `rename the <role>, so <name> means one thing in this <proc or slot>` | §12.6 |
 | `unused-mut` | `` `<name>` is mut but never changed ``, at the `mut` and the name of a local, a parameter or a name a `match` arm binds that nothing changes, with the hint `drop the mut` | §4.3, §4.14, §6.2 |
 | `proc-reads-no-locals` | `<name> reads nothing of the code around it, so name it with ::`, at the local's name of a `name := proc(…) { … }` that is not `mut`, has no written type and whose proc has every parameter's type written and reads no local or parameter of the code around it, no `self` and no type parameter of its proc, with the hint `name :: <the proc as written>`, or `name :: <its header> { … }` when it spans lines. One passed as an argument, returned or put in a field is not reported | §6.4 |
+| `proc-description` | `the description of <proc> has no item for <parameter>`, `<proc> returns <type>, and its description has no Returns paragraph`, `the Returns paragraph of <proc> is not its description's last`, `the Returns paragraph of <proc> has no blank /// line before it` and `Parameters: of <proc> has no blank /// line before it`, at the name of a top-level or local `::` proc that has a description, with a hint that writes the missing item or paragraph. A proc with no description, a type parameter and a proc that returns nothing or `!` are not held to the part that does not apply | §1.2 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
 | `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal an `sh` call's command is made of, the whole argument or joined by `+` (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of the same way that is given one, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line or `exec` list that runs the same, or names the safe form | §4.10, §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |

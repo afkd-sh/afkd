@@ -8,26 +8,39 @@ import "afkd"; import "svc:manual"
 import "std:env"
 
 /// A path relative to wherever the daemon starts.
+///
+/// Returns that path.
 relative :: proc() -> str {
   "src/日本"
 }
 
 /// The dirs a jail binds, one of them relative.
+///
+/// Returns the dirs.
 mixed_dirs :: proc() -> list[str] {
   [ "/srv/app", "cache/✓" ]
 }
 
 /// One lane per host in a fleet too large for a queue.
+///
+/// Returns how many hosts the fleet has.
 fleet :: proc() -> int {
   99
 }
 
 /// The port the site listens on, which is no path.
+///
+/// Returns the port.
 port :: proc() -> int {
   8080
 }
 
 /// The repo, off the dirs the jail binds.
+///
+/// Parameters:
+///   root : The dir the repo is taken off.
+///
+/// Returns the repo's path.
 elsewhere :: proc(root: str) -> str {
   "#{root}/../outside — 日本"
 }
@@ -67,6 +80,11 @@ outside :: service(manual) {
 }
 
 /// A dir picked off a value.
+///
+/// Parameters:
+///   from : The value the dir is picked off.
+///
+/// Returns the dir.
 pick :: proc(from: str) -> str {
   "/srv/#{from}"
 }

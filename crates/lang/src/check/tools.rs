@@ -552,9 +552,10 @@ impl<'a> Checker<'a> {
     }
 
     /// The tool proc `decl` is with the parameters `params` left for the agent, returning
-    /// `rets`, named at `at` (§9.8): it has a description, an `@param` for each parameter the
-    /// agent sets and an `@return` when it returns a value, and each of them is JSON data.
-    /// The faults of a proc that falls short, in the order the load reports them.
+    /// `rets`, named at `at` (§9.8): it has a summary, an item of its `Parameters:` block for
+    /// each parameter the agent sets and a `Returns` paragraph when it returns a value, and
+    /// each of them is JSON data. The faults of a proc that falls short, in the order the load
+    /// reports them.
     fn tool_of(
         &self,
         at: Span,
@@ -566,7 +567,7 @@ impl<'a> Checker<'a> {
         let doc = self
             .sites
             .get(&key(decl))
-            .map_or_default(|site| ProcDoc::read(site.trivia, name));
+            .map_or_default(|site| ProcDoc::read(site.trivia));
         let mut faults = Vec::new();
         // The agent calls it with values, and no variable of its own to change.
         let by_reference: Vec<&str> = params
@@ -586,7 +587,7 @@ impl<'a> Checker<'a> {
                 .hint("drop the mut, and return what the proc changes"),
             );
         }
-        if doc.description.is_none() {
+        if doc.summary.is_none() {
             faults.push(
                 Diagnostic::error(at, format!("tool {name} has no /// description")).hint(format!(
                     "describe it in /// lines directly above {name} :: proc(…)"
@@ -598,25 +599,36 @@ impl<'a> Checker<'a> {
             let text = doc
                 .params
                 .iter()
-                .find(|tag| tag.name == param.name)
-                .map(|tag| tag.tag.text.clone());
+                .find(|item| item.name == param.name)
+                .map(|item| item.text.clone());
             if text.is_none() {
                 faults.push(
-                    Diagnostic::error(at, format!("tool {name} has no @param for {}", param.name))
-                        .hint(format!(
-                            "add /// @param {} <what it is> above {name}",
-                            param.name
-                        )),
+                    Diagnostic::error(
+                        at,
+                        format!("tool {name} has no Parameters item for {}", param.name),
+                    )
+                    .hint(format!(
+                        "add ///   {} : <what it is> under /// Parameters: above {name}",
+                        param.name
+                    )),
                 );
             }
             documented.push((param.name.as_str(), param.ty.ty(), text));
         }
-        let returns = doc.returns.first().map(|tag| tag.text.as_str());
+        let returns = doc
+            .returns
+            .as_ref()
+            .map(|paragraph| paragraph.text.as_str());
         if returns.is_none() && !rets.is_empty() {
             let rets = show_types(rets);
             faults.push(
-                Diagnostic::error(at, format!("tool {name} returns {rets} and has no @return"))
-                    .hint(format!("add /// @return <what it gives> above {name}")),
+                Diagnostic::error(
+                    at,
+                    format!("tool {name} returns {rets} and has no Returns paragraph"),
+                )
+                .hint(format!(
+                    "end the /// lines above {name} with /// Returns <what it gives>."
+                )),
             );
         }
         let shapes = self.tool_shapes(at, name, &documented, rets);
@@ -627,9 +639,9 @@ impl<'a> Checker<'a> {
             Ok(shapes) if faults.is_empty() => shapes,
             _ => return Err(faults),
         };
-        let mut description = doc.description.unwrap_or_default();
+        let mut description = doc.summary.unwrap_or_default();
         if let (Some(text), false) = (returns, rets.is_empty()) {
-            description.push_str("\n\nReturns: ");
+            description.push_str("\n\n");
             description.push_str(text);
         }
         Ok(ToolDef {

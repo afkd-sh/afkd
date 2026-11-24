@@ -244,6 +244,17 @@ fn cases() -> Vec<Case> {
                        the code around it, so name it with ::",
         },
         Case {
+            rule: "proc-description",
+            // A described proc with an item for `host` and none for `tag`, in unicode text.
+            tree: entry(main(&format!(
+                "/// Deploys a tag — 日本 ✓.\n///\n/// Parameters:\n///   host : Where it goes — 本番.\n\
+                 deploy :: proc(tag: str, host: str) {{\n  $ echo \"デプロイ #{{tag}} #{{host}}\"\n}}\n\n{}",
+                manual("    deploy(\"v1.4 — リリース\", \"本番\")\n")
+            ))),
+            headline: "daemon.afk:7:1: warning: proc-description: the description of deploy has \
+                       no item for tag",
+        },
+        Case {
             rule: "scratch-dir-bound",
             tree: entry(main(&format!(
                 "jail :: sandbox {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",
@@ -808,6 +819,45 @@ fn the_newest_claude_models_lint_clean() {
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert_eq!(stderr, "", "no finding");
     assert_eq!(stdout, verdict(dir.path(), "no findings", "1 file"));
+}
+
+#[test]
+fn every_example_lints_clean() {
+    // Each gallery lesson and the tour, linted by its entry file under the docs' check
+    // environment, has no `proc-description` finding: a described proc in an example has an
+    // item for each parameter and a `Returns` paragraph when it returns a value. The tour's
+    // `agents/agents.afk` has two findings of other rules from before this rule, a long line
+    // and a skill no plugin of this test installs, which are the follow-up's to fix, so the
+    // assertion holds to this rule alone.
+    let mut entries: Vec<std::path::PathBuf> =
+        std::fs::read_dir(Path::new(EXAMPLES).join("gallery"))
+            .expect("read the gallery")
+            .map(|lesson| lesson.expect("a lesson").path().join("daemon.afk"))
+            .filter(|entry| entry.is_file())
+            .collect();
+    entries.push(Path::new(EXAMPLES).join("tour/daemon.afk"));
+    entries.sort();
+    assert!(
+        entries.len() >= 26,
+        "the walk found only {} examples, so it is broken",
+        entries.len()
+    );
+    let dir = dir_with_config("");
+    let secrets = doc_secret_env();
+    for entry in &entries {
+        let shown = entry.display().to_string();
+        let out = run_subcommand_args_with_env(dir.path(), &["lint", &shown], &secrets);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let found: Vec<&str> = headlines(&stderr)
+            .into_iter()
+            .filter(|line| line.contains(": warning: proc-description: "))
+            .collect();
+        assert!(
+            found.is_empty() && matches!(out.status.code(), Some(0 | 1)),
+            "{shown}: a shipped example's description is not complete.\n{stdout}{stderr}"
+        );
+    }
 }
 
 #[test]

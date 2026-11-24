@@ -1320,6 +1320,8 @@ fn a_default_and_a_local_constant_hold_what_a_proc_gave() {
         r##"import "std:env"; import "std:os"
 
 /// This machine, and the repo it keeps.
+///
+/// Returns the host's name and the repo's dir, joined by a colon.
 host_repo :: proc() -> str {
   "#{os.hostname()}:#{env.get("REPO_DIR") ?? "/srv/app"}"
 }
@@ -1485,6 +1487,9 @@ ship :: service(manual) {
 }
 
 /// Builds the release, declared after the service that names it.
+///
+/// Parameters:
+///   r : The run it builds for.
 build :: proc(r: afkd.Run) {
   for step in [ "build", "test — 試験" ] {
     $ cargo #{step} --offline #{r.id}
@@ -3008,8 +3013,11 @@ fn a_block_agent_and_a_call_agent_with_the_same_settings_are_the_same_agent() {
 Verdict :: struct {{ ok: bool, notes: str }}
 
 /// Runs one make target.
-/// @param name The make target — lint or test.
-/// @return Whether it passed.
+///
+/// Parameters:
+///   name : The make target — lint or test.
+///
+/// Returns whether it passed.
 run_check :: proc(name: str) -> bool {{
   name == "lint"
 }}

@@ -1,6 +1,10 @@
 import "afkd"; import "@test/kanban"
 
 /// Publishes what changed.
+///
+/// Parameters:
+///   r       : The run.
+///   changed : The paths that changed.
 publish :: proc(r: afkd.Run, changed: list[str]) {
   for path in changed {
     $ echo "#{r.id} published #{path} — 公開"
@@ -8,6 +12,9 @@ publish :: proc(r: afkd.Run, changed: list[str]) {
 }
 
 /// Moves a claimed card into progress.
+///
+/// Parameters:
+///   c : The card.
 claim :: proc(c: kanban.Card) {
   _ = kanban.move_to(c, "進行中 🚧", at=.top)
 }

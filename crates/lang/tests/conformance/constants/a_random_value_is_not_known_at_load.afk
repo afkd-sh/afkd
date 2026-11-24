@@ -10,13 +10,18 @@ F  :: rnd.float() // error: rnd.float() cannot run at load: its value is only kn
 ID :: "run-#{rnd.uuid_v4()}" // error: rnd.uuid_v4() cannot run at load: its value is only known at run time // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.uuid_v4 in a slot
 
 /// A die's face.
+///
+/// Returns the face.
 roll :: proc() -> int {
   rnd.int(1, 7)
 }
 
-FACE :: roll() // error: roll() cannot run at load: it reaches rnd.int at daemon.afk:14 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run rnd.int in a slot
+FACE :: roll() // error: roll() cannot run at load: it reaches rnd.int at daemon.afk:16 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run rnd.int in a slot
 
 /// Waits a while, by default a random one.
+///
+/// Parameters:
+///   seconds : How long to wait.
 pause :: proc(seconds := rnd.int(0, 3)) { // error: rnd.int() cannot run at load: its value is only known at run time // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.int in a slot
   $ sleep #{seconds}
 }

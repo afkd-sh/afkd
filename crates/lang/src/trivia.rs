@@ -63,7 +63,8 @@ pub(crate) fn attach_settings(body: &mut Body, src: &str, tokens: &[Token], comm
 enum Described<'t> {
     /// The plain text of the `///` lines, [`Trivia::description`].
     Plain(&'t mut Option<String>),
-    /// The lines before a proc's first tag, [`proc_description`].
+    /// The summary of a proc's `///` lines, the lines before its first blank line,
+    /// [`proc_description`]: its parameters and what it returns are no part of it.
     Proc(&'t mut Option<String>),
 }
 

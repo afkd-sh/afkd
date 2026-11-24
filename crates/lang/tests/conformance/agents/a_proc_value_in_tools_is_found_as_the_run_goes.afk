@@ -12,23 +12,31 @@ import "std:fn"; import "std:int"
 import "ai:claude"
 
 /// Adds two whole numbers.
-/// @param x The first number — 一.
-/// @return The sum.
-add :: proc(x: int, y: int) -> int {
+///
+/// Parameters:
+///   x : The first number — 一.
+///
+/// Returns the sum.
+add :: proc(x: int, y: int) -> int { // warning: the description of add has no item for y
   x + y
 }
 
 /// Scales a number.
-/// @param by The factor.
-/// @param n The number — 数.
-/// @return The number, scaled.
+///
+/// Parameters:
+///   by : The factor.
+///   n  : The number — 数.
+///
+/// Returns the number, scaled.
 scale :: proc(by: int, n: int) -> int {
   by * n
 }
 
 /// Waits on a tag before the build goes on.
-/// @param tag The tag — タグ.
-/// @param pause How long to wait.
+///
+/// Parameters:
+///   tag   : The tag — タグ.
+///   pause : How long to wait.
 wait_on :: proc(tag: str, pause: duration) {
   _ = tag
   _ = pause
@@ -118,8 +126,8 @@ kept :: proc(big: bool) {
   }
   _ = helper("Ten.", tools=[ tenfold ])
   add_two := fn.partial(add, x=2)
-  _ = helper("Two.", tools=[ add_two ]) // error: tool add has no @param for y // note: add_two holds add, declared here // hint: add /// @param y <what it is> above add
-  _ = helper("One.", tools=[ ADD_ONE ]) // error: tool add has no @param for y // note: ADD_ONE holds add, declared here // hint: add /// @param y <what it is> above add
+  _ = helper("Two.", tools=[ add_two ]) // error: tool add has no Parameters item for y // note: add_two holds add, declared here // hint: add ///   y : <what it is> under /// Parameters: above add
+  _ = helper("One.", tools=[ ADD_ONE ]) // error: tool add has no Parameters item for y // note: ADD_ONE holds add, declared here // hint: add ///   y : <what it is> under /// Parameters: above add
   waiting := fn.partial(wait_on, tag="build")
   _ = helper("Wait.", tools=[ waiting ]) // error: tool wait_on takes pause, a duration, which has no JSON form // note: waiting holds wait_on, declared here // hint: a tool's parameters are JSON data
   twice := scale

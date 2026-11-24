@@ -3361,3 +3361,100 @@ fn dsl_is_found_whole_in_any_case_and_never_inside_a_name() {
         "a line holding the word twice is reported once"
     );
 }
+
+/// The two Javadoc tags a proc's `///` lines took before they took a `Parameters:` block and a
+/// `Returns` paragraph (§1.2): a line that writes one is plain text now, so nothing writes them.
+const RETIRED_TAGS: &[&str] = &["@param", "@return"];
+
+/// The tracked paths the tag sweep does not read: this file, which spells the tags to forbid
+/// them.
+const TAG_EXEMPT: &[&str] = &["crates/cli/tests/no_retired_words.rs"];
+
+/// The lines of `text`, the file `path`, that write a retired tag, as `(line, trimmed text)`.
+/// The spec's §22 is not read: its decision records keep what was true when each was written.
+fn tag_lines(path: &str, text: &str) -> Vec<(usize, String)> {
+    let mut decisions = false;
+    let mut found = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if path == SPEC && line.starts_with("## ") {
+            decisions = line.starts_with("## 22.");
+        }
+        if !decisions && RETIRED_TAGS.iter().any(|tag| line.contains(tag)) {
+            found.push((index + 1, line.trim().to_owned()));
+        }
+    }
+    found
+}
+
+#[test]
+fn no_param_or_return_tag_anywhere() {
+    let root = Path::new(REPO_ROOT);
+    let files = tracked();
+    let (mut read, mut found) = (BTreeSet::new(), Vec::new());
+    for path in files.iter().filter(|path| {
+        [".afk", ".md", ".rs", ".txt"]
+            .iter()
+            .any(|ext| path.ends_with(ext))
+            && !TAG_EXEMPT.contains(&path.as_str())
+    }) {
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        for (line, text) in tag_lines(path, &text) {
+            found.push(format!("{path}:{line}: {text}"));
+        }
+        read.insert(path.as_str());
+    }
+    assert!(
+        read.len() > 1000,
+        "only {} files read — the walk is not reaching the tree",
+        read.len()
+    );
+    for path in [
+        "docs/lang-v2.md",
+        "docs/language/reference.md",
+        "llms.txt",
+        "crates/lang/src/doc.rs",
+        "examples/gallery/30-procs-as-tools/daemon.afk",
+    ] {
+        assert!(
+            read.contains(path),
+            "{path} was not read — is it still tracked?"
+        );
+    }
+    assert!(
+        found.is_empty(),
+        "a proc's description has a `Parameters:` block and a `Returns` paragraph, and no \
+         `@param` or `@return` tag; only the spec's §22, the decision records, keeps them:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_retired_tag_is_found_anywhere_but_in_the_decision_records() {
+    // The probe: the scan is not vacuous, and it passes over §22 and nowhere else.
+    let line = "/// @param name The make target.";
+    for path in ["examples/a.afk", "docs/language/guide.md", SPEC] {
+        assert_eq!(
+            tag_lines(path, line),
+            [(1, line.to_owned())],
+            "{path} writes a tag"
+        );
+    }
+    let spec = "## 21. Checklist\n\n@return in the checklist\n\n## 22. Decisions\n\n\
+                | 211 | `@param` and `@return` |\n\n## 23. Parked\n\n@param again\n";
+    assert_eq!(
+        tag_lines(SPEC, spec),
+        [
+            (3, "@return in the checklist".to_owned()),
+            (11, "@param again".to_owned())
+        ]
+    );
+    assert_eq!(
+        tag_lines("docs/language/guide.md", "/// Returns it.\n"),
+        [] as [(usize, String); 0]
+    );
+}

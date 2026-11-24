@@ -18,11 +18,11 @@ pub(crate) const TOOLS: &str = "tools";
 pub struct ToolDef {
     /// Its name: the proc's, as declared, `run_check`.
     pub name: String,
-    /// What it does: the proc's description, then a blank line and `Returns: ` with its
-    /// `@return` text when it returns a value.
+    /// What it does: the proc's summary, then a blank line and its `Returns` paragraph as
+    /// written when it returns a value.
     pub description: String,
     /// What it takes: a struct of the proc's parameters an `fn.partial` does not set, in order,
-    /// each described by its `@param` text.
+    /// each described by its item of the `Parameters:` block, wrapped lines joined.
     pub input: ReplyShape,
     /// Whether the agent must give each field of [`input`](Self::input)'s struct, in
     /// order: a positional parameter always, a named-only one when it has no default.
@@ -138,8 +138,10 @@ mod tests {
     fn a_tools_schema_is_its_parameters_each_described_as_a_field() {
         // Every JSON type a parameter takes, a defaulted positional one required as every
         // positional one is, a named-only one required without a default and optional with
-        // one; each `@param` text on its property, joined with a described enum's or
-        // struct's own as a struct field's is, continuation lines and unicode kept.
+        // one; each item's text on its property, a wrapped line joined to it by a space and
+        // `name: text` read as `name : text` is, joined with a described enum's or struct's
+        // own as a struct field's is, and unicode kept; the description is the summary, a
+        // blank line and the `Returns` paragraph.
         let src = r#"import "ai:claude"
 
 /// How sure a finding is.
@@ -156,18 +158,21 @@ Build :: enum {
 Tree :: struct { name: str, kids: list[Tree] }
 
 /// Files a finding about the code.
-///   It is kept until the next run.
-/// @param path Where, from the repo root — 日本.
-/// @param level How sure.
-/// @param build The build
-///   it was seen in.
-/// @param tree The directory.
-/// @param scores Scores by file, per run.
-/// @param note A note, if any.
-/// @param line Which line.
-/// @param reviewer Who looks next.
-/// @param urgent Whether it jumps the queue ✓.
-/// @return The finding's id.
+/// It is kept until the next run.
+///
+/// Parameters:
+///   path     : Where, from the repo root — 日本.
+///   level: How sure.
+///   build    : The build
+///              it was seen in.
+///   tree     : The directory.
+///   scores   : Scores by file, per run.
+///   note     : A note, if any.
+///   line     : Which line.
+///   reviewer : Who looks next.
+///   urgent   : Whether it jumps the queue ✓.
+///
+/// Returns the finding's id.
 file_finding :: proc(
   path: str,
   level: Level,
@@ -194,9 +199,9 @@ finder :: agent(claude) { tools file_finding }
         );
         assert_eq!(
             tool.def.description,
-            "Files a finding about the code.\n  It is kept until the next run.\n\n\
-             Returns: The finding's id.",
-            "the description ends with the @return text"
+            "Files a finding about the code.\nIt is kept until the next run.\n\n\
+             Returns the finding's id.",
+            "the description is the summary, a blank line and the Returns paragraph"
         );
         assert_eq!(
             tool.proc,
@@ -213,7 +218,7 @@ finder :: agent(claude) { tools file_finding }
                     "enum": ["low", "high"],
                     "description": "How sure.\n\nHow sure a finding is.",
                 },
-                "build": {"$ref": "#/$defs/Build", "description": "The build\n  it was seen in."},
+                "build": {"$ref": "#/$defs/Build", "description": "The build it was seen in."},
                 "tree": {"$ref": "#/$defs/Tree", "description": "The directory."},
                 "scores": {
                     "type": "array",
@@ -264,15 +269,17 @@ finder :: agent(claude) { tools file_finding }
     fn a_bound_parameter_is_no_part_of_the_tool() {
         // A constant agent's tool of an `fn.partial`: the parameter it sets is left out of the
         // input, and the value it is bound to rides with the proc; a proc that returns
-        // nothing has no `@return` text and no shape to write a value in.
+        // nothing has no `Returns` paragraph and no shape to write a value in.
         let src = r#"import "ai:codex"
 import "std:fn"
 
 GREETING :: "hello — こんにちは"
 
 /// Says a line to the log.
-/// @param text What to say.
-/// @param loud Whether to shout it.
+///
+/// Parameters:
+///   text : What to say.
+///   loud : Whether to shout it.
 say :: proc(text: str, loud: bool) { }
 
 greeter :: agent(codex) { tools fn.partial(say, text=GREETING) }
@@ -317,13 +324,17 @@ import "std:fn"
 GREETING :: "hello — こんにちは"
 
 /// Says a line to the log.
-/// @param text What to say.
-/// @param loud Whether to shout it.
+///
+/// Parameters:
+///   text : What to say.
+///   loud : Whether to shout it.
 say :: proc(text: str, loud: bool) { }
 
 /// Warns about a line — 警告.
-/// @param text What to warn of.
-/// @param loud Whether to shout it.
+///
+/// Parameters:
+///   text : What to warn of.
+///   loud : Whether to shout it.
 warn :: proc(text: str, loud: bool) { }
 
 Job :: struct { name: str, step: proc(loud: bool) }
@@ -392,9 +403,12 @@ go :: proc() {
         let kit = r#"import "std:fn"
 
 /// Labels a line of the log — ログ.
-/// @param kind What the line is about.
-/// @param line The line, as printed.
-/// @return The line, labelled.
+///
+/// Parameters:
+///   kind : What the line is about.
+///   line : The line, as printed.
+///
+/// Returns the line, labelled.
 label :: proc(kind: str, line: str) -> str {
   "[#{kind}] #{line}"
 }
@@ -408,8 +422,10 @@ import "kit"
 GREETING :: "hello — こんにちは"
 
 /// Says a line to the log.
-/// @param text What to say.
-/// @param loud Whether to shout it ✓.
+///
+/// Parameters:
+///   text : What to say.
+///   loud : Whether to shout it ✓.
 say :: proc(text: str, loud: bool) { }
 
 SAY_HELLO :: fn.partial(say, text=GREETING)

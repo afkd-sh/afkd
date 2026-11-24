@@ -8,16 +8,18 @@
 //
 // A proc is a tool by its signature and its `///` lines:
 //
-//   * the tool's name is the proc's, and its description the `///` text above it;
-//   * `@param <name> <text>` says what a parameter is, and `@return <text>` what the
-//     proc gives back;
+//   * the tool's name is the proc's, and its description the summary above it, the `///`
+//     lines before the first blank one;
+//   * a `Parameters:` block gives each parameter an item, `name : text`, and a last
+//     paragraph that starts with `Returns` says what the proc gives back;
 //   * its parameters and its return are JSON data: str, int, float, bool, an enum, a
 //     struct, or a list, map or optional of them.
 //
-// `afkd validate` refuses a tool with no description, a parameter with no `@param` and a
-// value with no `@return`. `fn.partial(p, name=value)` sets a parameter the agent should
-// not see: here the report file, which is the run's to choose. Kept in a constant, or in a
-// local nothing assigns again, as `report_to` is below, it is the same tool.
+// `afkd validate` refuses a tool with no description, a parameter with no item and a
+// value with no `Returns` paragraph, and `afkd lint` asks every described proc for them.
+// `fn.partial(p, name=value)` sets a parameter the agent should not see: here the report
+// file, which is the run's to choose. Kept in a constant, or in a local nothing assigns
+// again, as `report_to` is below, it is the same tool.
 //
 // The process that runs the agent serves its tools, the daemon here or `afkd FILE` for a
 // script, one server per call, so two agents never reach each other's. A proc that fails
@@ -32,8 +34,11 @@ import "svc:manual"
 Check :: struct { name: str, ok: bool, log: str }
 
 /// Runs one make target and says whether it passed, with its output.
-/// @param target The make target, such as lint or test.
-/// @return Whether it passed, and what it printed.
+///
+/// Parameters:
+///   target : The make target, such as lint or test.
+///
+/// Returns whether it passed, and what it printed.
 run_check :: proc(target: str) -> Check {
   match exec([ "make", target ], timeout=10m) {
     .ok(r) => Check{ name: target, ok: true, log: r.stdout + r.stderr }
@@ -42,8 +47,11 @@ run_check :: proc(target: str) -> Check {
 }
 
 /// Asks a read-only agent a question about the repo.
-/// @param question What to find out, in a sentence.
-/// @return The answer, or why there is none.
+///
+/// Parameters:
+///   question : What to find out, in a sentence.
+///
+/// Returns the answer, or why there is none.
 ask_explorer :: proc(question: str) -> str {
   explorer := claude.agent[str](model="sonnet", allow=[ "Read", "Grep" ])
   match explorer(question) {
@@ -53,7 +61,10 @@ ask_explorer :: proc(question: str) -> str {
 }
 
 /// Adds one line to the report.
-/// @param line What to report, in a sentence.
+///
+/// Parameters:
+///   file : The report file.
+///   line : What to report, in a sentence.
 report :: proc(file: str, line: str) {
   $ printf '%s\n' #{line} >> #{file}
 }

@@ -11,12 +11,19 @@ STAGES :: [ "build", "test", "ship" ]
 SITES  :: { blog: 1, "web-ui": 2 }
 
 /// This machine, and its user's home.
+///
+/// Returns the machine's name.
 host_name :: proc() -> str {
   home := env.get("HOME") ?? "/root"
   "#{os.hostname()}:#{home}"
 }
 
 /// Each dir with its place, in order.
+///
+/// Parameters:
+///   dirs : The dirs to label.
+///
+/// Returns the labelled dirs.
 labelled :: proc(dirs: list[str]) -> list[str] {
   mut out: list[str] = [ ]
   for i, dir in dirs {
@@ -26,6 +33,12 @@ labelled :: proc(dirs: list[str]) -> list[str] {
 }
 
 /// A greeting from `name`, sent `tries` times.
+///
+/// Parameters:
+///   name  : Who greets.
+///   tries : How many times it is sent.
+///
+/// Returns the greeting.
 greet :: proc(name := host_name(), ~tries := len(STAGES)) -> str {
   "#{name} x#{tries}"
 }

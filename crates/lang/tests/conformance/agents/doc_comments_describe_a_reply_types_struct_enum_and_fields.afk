@@ -38,6 +38,11 @@ auditor :: agent(claude) -> list[Finding] { model "sonnet" }
 counter :: agent(codex) -> map[str, Finding]
 
 /// Reads the findings a file holds.
+///
+/// Parameters:
+///   text : The saved report, as JSON.
+///
+/// Returns how many rows it holds.
 read :: proc(text: str) -> int {
   /// One row of a saved report.
   Row :: struct {

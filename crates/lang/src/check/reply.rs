@@ -286,9 +286,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The input and the answer of tool `tool`, at `at` (§9.8): a struct named after it of
-    /// `params`, each a parameter the agent sets with its type and its `@param` text, and
-    /// the shape of what it returns, `rets`. Each is JSON data, as a reply is (§7.4); a part
-    /// that is not is an error at `at`, and a part already reported is none.
+    /// `params`, each a parameter the agent sets with its type and its `Parameters:` item's
+    /// text, and the shape of what it returns, `rets`. Each is JSON data, as a reply is
+    /// (§7.4); a part that is not is an error at `at`, and a part already reported is none.
     pub(super) fn tool_shapes(
         &self,
         at: Span,

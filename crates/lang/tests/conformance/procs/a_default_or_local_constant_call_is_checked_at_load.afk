@@ -14,11 +14,15 @@ probe :: proc() -> str {
 }
 
 /// The work root, which the environment must name.
+///
+/// Returns the work root.
 work_root :: proc() -> str {
   env.get("WORK_ROOT_日本") ?? fail("WORK_ROOT_日本 is unset on this host ✓")
 }
 
 /// How many stages there are.
+///
+/// Returns the count.
 stage_count :: proc() -> int {
   3
 }
@@ -38,7 +42,7 @@ back :: proc() -> int {
 dated :: proc(~stamp := sh("date")) { // error: sh() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call sh in a slot
 }
 
-titled :: proc(title: str = stage_count()) -> str { // error: expected str, found int // note: parameter title is declared here (daemon.afk:41) // hint: interpolate it: "#{stage_count()}"
+titled :: proc(title: str = stage_count()) -> str { // error: expected str, found int // note: parameter title is declared here (daemon.afk:45) // hint: interpolate it: "#{stage_count()}"
   title
 }
 

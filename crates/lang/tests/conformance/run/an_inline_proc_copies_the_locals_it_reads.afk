@@ -11,11 +11,22 @@ import "afkd"; import "svc:manual"; import "std:fn"; import "std:str"
 Matcher :: struct { name: str, test: proc(text: str) -> bool }
 
 /// A test for the words that start with `prefix`.
+///
+/// Parameters:
+///   prefix : What a word must start with.
+///
+/// Returns the test.
 starting :: proc(prefix: str) -> proc(text: str) -> bool {
   proc(text: str) -> bool { str.starts_with(text, prefix) }
 }
 
 /// The words longer than `min` that start with the prefix it has when `keep` is made.
+///
+/// Parameters:
+///   words : The words to pick from.
+///   min   : The length a word must pass.
+///
+/// Returns the words kept.
 kept :: proc(words: list[str], min: int) -> list[str] {
   mut prefix := "är"
   keep := proc(n: str) -> bool { str.starts_with(n, prefix) && len(n) > min }

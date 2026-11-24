@@ -2192,7 +2192,7 @@ impl<'a> Checker<'a> {
         {
             self.written_type_faults(sc.file, ty);
         }
-        self.doc_tags(sc.file, decl, proc);
+        self.doc_items(sc.file, decl, proc);
         let sig = self.proc_sig(decl);
         let code = Code::Proc {
             decl,
@@ -2439,19 +2439,41 @@ impl<'a> Checker<'a> {
         Type::Proc(Arc::new(ProcSig { params, rets }))
     }
 
-    /// The tags of proc `decl`'s `///` lines (§2.2), declared in `file`: each as written,
-    /// against the parameters it declares and whether it returns a value.
-    fn doc_tags(&mut self, file: FileId, decl: &'a ast::Decl, proc: &Proc) {
+    /// The items of proc `decl`'s `///` lines (§1.2), declared in `file`: the `Parameters`
+    /// block held to the parameters it declares, a `_` left out, each fault an error at its
+    /// line. A described proc is also held to the lint's form: an item for each parameter and
+    /// a `Returns` paragraph when it returns a value, each part missing a warning at its name.
+    fn doc_items(&mut self, file: FileId, decl: &'a ast::Decl, proc: &Proc) {
         let Some(site) = self.sites.get(&key(decl)) else {
             return;
         };
         let name = &decl.name.name;
-        let params: Vec<&str> = proc.params.iter().map(|p| p.name.name.as_str()).collect();
-        let doc = ProcDoc::read(site.trivia, name);
-        for fault in doc.faults(name, &params, !proc.rets.is_empty()) {
+        let params: Vec<&str> = proc
+            .params
+            .iter()
+            .map(|p| p.name.name.as_str())
+            .filter(|param| *param != "_")
+            .collect();
+        let doc = ProcDoc::read(site.trivia);
+        for fault in doc.faults(name, &params) {
             self.push(
                 file,
                 Diagnostic::error(fault.span, fault.message).hint(fault.hint),
+            );
+        }
+        if !doc.described {
+            return;
+        }
+        let sig = self.proc_sig(decl);
+        let returns = match sig.rets.as_slice() {
+            [] | [Type::Never] => None,
+            rets => Some(show_types(rets)),
+        };
+        for finding in doc.findings(name, &params, returns.as_deref()) {
+            self.push(
+                file,
+                Diagnostic::warning(Lint::ProcDescription, decl.name.span, finding.message)
+                    .hint(finding.hint),
             );
         }
     }

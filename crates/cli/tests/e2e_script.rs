@@ -756,6 +756,11 @@ STAMP :: time.format(time.from_unix(0), "%H:%M %Z")
 DAY :: time.weekday(time.from_unix(-1))
 
 /// The time a second names, and its weekday, as text.
+///
+/// Parameters:
+///   seconds : The second, counted from the epoch.
+///
+/// Returns the time and the weekday.
 describe :: proc(seconds: int) -> str {
   t := time.from_unix(seconds)
   "#{t} #{time.weekday(t)}"

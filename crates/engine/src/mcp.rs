@@ -194,7 +194,7 @@ mod tests {
     fn run_check() -> ToolDef {
         ToolDef {
             name: "run_check".into(),
-            description: "Runs one make target — 日本.\n\nReturns: Whether it passed.".into(),
+            description: "Runs one make target — 日本.\n\nReturns whether it passed.".into(),
             input: ReplyShape {
                 shown: "run_check".into(),
                 root: Shape::Struct(0),
@@ -298,7 +298,7 @@ mod tests {
                 "id": "list-1",
                 "result": {"tools": [{
                     "name": "run_check",
-                    "description": "Runs one make target — 日本.\n\nReturns: Whether it passed.",
+                    "description": "Runs one make target — 日本.\n\nReturns whether it passed.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {

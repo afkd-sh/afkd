@@ -86,6 +86,11 @@ fn secret_job(name: &str, read: SecretRead) -> String {
     let (helper, secret) = match read {
         SecretRead::Proc => (
             r##"/// Reads the environment variable `name`, failing when it is unset.
+///
+/// Parameters:
+///   name : The variable to read.
+///
+/// Returns its value.
 required_env :: proc(name: str) -> str {
   env.get(name) ?? fail("#{name} is unset")
 }

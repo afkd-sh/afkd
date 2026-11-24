@@ -13,6 +13,11 @@ app_jail :: sandbox {
 }
 
 /// A path under the run's dir, by default the one the call names.
+///
+/// Parameters:
+///   dir : The path.
+///
+/// Returns the path.
 under :: proc(dir := path.abs("x")) -> str { // error: path.abs() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call path.abs in a slot
   dir
 }

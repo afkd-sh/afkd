@@ -8,13 +8,18 @@ import "afkd"; import "svc:manual"
 STOPPING :: afkd.is_stopping() // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
 
 /// Whether a stop is draining the run.
+///
+/// Returns true while a stop is draining it.
 draining :: proc() -> bool {
   afkd.is_stopping()
 }
 
-READ :: draining() // error: draining() cannot run at load: it reaches afkd.is_stopping at daemon.afk:12 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run afkd.is_stopping in a slot
+READ :: draining() // error: draining() cannot run at load: it reaches afkd.is_stopping at daemon.afk:14 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run afkd.is_stopping in a slot
 
 /// Says whether the run was drained, by default read when it is called.
+///
+/// Parameters:
+///   drained : Whether the run was drained.
 report :: proc(drained := afkd.is_stopping()) { // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
   $ echo drained: #{drained}
 }

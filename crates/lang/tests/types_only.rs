@@ -49,6 +49,8 @@ STAMP :: time.format(time.from_unix(0), "%F %Z")
 N :: count()
 
 /// Counts, and fails.
+///
+/// Returns the count, which it never gets to.
 count :: proc() -> int {
   fail("counted")
 }

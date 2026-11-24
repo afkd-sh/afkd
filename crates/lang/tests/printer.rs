@@ -519,8 +519,8 @@ fn assert_format_keeps_description(before: &str, after: &str, description: &str)
 
 #[test]
 fn a_files_description_stays_at_the_top_with_one_blank_line_after_it() {
-    let description = "Daily jobs, 日本 ✓.\n@param is text here.";
-    let block = "/// Daily jobs, 日本 ✓.\n/// @param is text here.\n";
+    let description = "Daily jobs, 日本 ✓.\nA second line of text here.";
+    let block = "/// Daily jobs, 日本 ✓.\n/// A second line of text here.\n";
 
     // Two blank lines after the block, and imports out of order.
     let before = format!("{block}\n\nimport \"std:fs\"\nimport \"apps\"\n\nA :: 1\n");
@@ -539,6 +539,55 @@ fn a_files_description_stays_at_the_top_with_one_blank_line_after_it() {
     let before = format!("{block}\n\n/// A is one.\nA :: 1\n");
     let after = format!("{block}\n/// A is one.\nA :: 1\n");
     assert_format_keeps_description(&before, &after, description);
+}
+
+#[test]
+fn a_procs_description_is_formatted_as_it_is_written() {
+    // A wrapped item, a colon lined up by hand, `name: text` with no space before the colon,
+    // a deeper `Default:` line and wide text: `afkd fmt` neither moves a colon nor wraps a
+    // line, so the file comes back byte for byte.
+    let src = "\
+/// Fetches a page over HTTP — 日本 ✓, however ｗｉｄｅ this summary line is and how long it goes on.
+/// A second summary line.
+///
+/// Parameters:
+///   url: The address to fetch.
+///   timeout   : How long to wait for an answer, in seconds, before giving up,
+///               and 日本 ✓ besides.
+///               Default: 30 when nil.
+///   retries:How many times to try again.
+///
+/// Returns the page's body.
+fetch :: proc(url: str, timeout: int?, ~retries := 1) -> result[str, str] {
+  _ = timeout
+  _ = retries
+  .ok(url)
+}
+
+/// Posts a comment on the card.
+///
+/// Parameters:
+///   card : The card to comment on.
+///   text : The comment, in markdown.
+comment :: proc(card: str, text: str) {
+  $ echo \"#{card}: #{text}\"
+}
+
+holder :: proc() {
+  /// Reads a line.
+  ///
+  /// Parameters:
+  ///   line :   The line,
+  ///      however it wraps.
+  ///
+  /// Returns it.
+  read :: proc(line: str) -> str {
+    line
+  }
+  _ = read(\"x\")
+}
+";
+    assert_format(src, src);
 }
 
 #[test]

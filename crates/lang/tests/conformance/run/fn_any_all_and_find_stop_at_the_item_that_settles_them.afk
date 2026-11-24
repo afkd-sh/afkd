@@ -6,6 +6,11 @@
 import "afkd"; import "svc:manual"; import "std:fn"
 
 /// Whether `n` is above 1, said as it is checked; past 3 it fails.
+///
+/// Parameters:
+///   n : The number to check.
+///
+/// Returns whether it is above 1.
 check :: proc(n: int) -> bool {
   $ echo checked #{n}
   if n > 3 {

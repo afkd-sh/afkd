@@ -298,9 +298,9 @@ fn stdin_keeps_a_files_description_at_the_top_with_one_blank_line_after_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let messy =
-        "/// Daily jobs, 日本 ✓.\n/// @param is text here.\n\n\n\nimport \"svc:daily\"\n\nA :: 1\n";
+        "/// Daily jobs, 日本 ✓.\n/// A second line of text here.\n\n\n\nimport \"svc:daily\"\n\nA :: 1\n";
     let canonical =
-        "/// Daily jobs, 日本 ✓.\n/// @param is text here.\n\nimport \"svc:daily\"\n\nA :: 1\n";
+        "/// Daily jobs, 日本 ✓.\n/// A second line of text here.\n\nimport \"svc:daily\"\n\nA :: 1\n";
     let (code, out, err) = afkd_stdin(root, &["-"], messy);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), canonical, ""));
     let (code, out, err) = afkd_stdin(root, &["-"], canonical);

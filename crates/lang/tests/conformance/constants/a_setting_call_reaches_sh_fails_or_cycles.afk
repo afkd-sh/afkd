@@ -13,16 +13,22 @@ probe :: proc() -> str {
 }
 
 /// The dirs this host keeps, which asks the shell.
+///
+/// Returns the dirs.
 host_dirs :: proc() -> list[str] {
   [ probe() ]
 }
 
 /// The work dir, which the environment must name.
+///
+/// Returns the work dir.
 work_root :: proc() -> str {
   env.get("WORK_ROOT_日本") ?? fail("WORK_ROOT_日本 is unset on this host ✓")
 }
 
 /// The repo and its cache, beside the jail that binds them.
+///
+/// Returns the repo's dir and its cache's.
 repo_dirs :: proc() -> list[str] {
   jail := repo_jail
   [ "/srv/app", "/srv/app/.cache" ]
@@ -34,6 +40,8 @@ name_of :: proc() -> str {
 }
 
 /// The ship service's work dir, described through another proc.
+///
+/// Returns the work dir's description.
 describe :: proc() -> str {
   name_of()
 }

@@ -15,15 +15,21 @@ Bad_File :: struct { path: str, reason: str }
 EFFORT :: claude.Effort.high
 
 /// Runs one make target.
-/// @param name The make target — lint or test.
-/// @return Whether it passed.
+///
+/// Parameters:
+///   name : The make target — lint or test.
+///
+/// Returns whether it passed.
 run_check :: proc(name: str) -> bool {
   name == "lint"
 }
 
 /// Counts the words of a line.
-/// @param line The line — 一行.
-/// @return How many words it has.
+///
+/// Parameters:
+///   line : The line — 一行.
+///
+/// Returns how many words it has.
 count_words :: proc(line: str) -> int {
   len(line)
 }

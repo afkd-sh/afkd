@@ -156,6 +156,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "A proc written inline after `:=` reads a local or parameter of the code around it.",
     ),
     load_rule(
+        Lint::ProcDescription,
+        "A described proc has an item for each parameter and a Returns paragraph when it returns a value, in order.",
+    ),
+    load_rule(
         Lint::ScratchDirBound,
         "No sandbox lists the run's scratch dir, which every sandbox binds.",
     ),
@@ -612,15 +616,15 @@ mod tests {
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 25 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 26 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 25 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 26 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 25 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 26 rules over 2 files"
         );
     }
 

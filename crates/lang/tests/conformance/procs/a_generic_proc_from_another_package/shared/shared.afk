@@ -1,4 +1,9 @@
 /// The first item of `xs`, or nil when it is empty.
+///
+/// Parameters:
+///   xs : The list to read.
+///
+/// Returns the first item, or nil.
 first[T] :: proc(xs: list[T]) -> T? {
   for x in xs {
     return x
@@ -7,6 +12,11 @@ first[T] :: proc(xs: list[T]) -> T? {
 }
 
 /// `x` alone in a list.
+///
+/// Parameters:
+///   x : The item.
+///
+/// Returns the list.
 wrap[T] :: proc(x: T) -> list[T] {
   [ x ]
 }

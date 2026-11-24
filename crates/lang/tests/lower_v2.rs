@@ -289,6 +289,8 @@ import "std:os"
 HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
+///
+/// Returns the repo's dir and its cache's.
 repo_dirs :: proc() -> list[str] {
   mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
@@ -350,6 +352,8 @@ HOME  :: env.get("HOME") ?? "/root"
 LANES :: [ "build", "test" ]
 
 /// The repo and its cache, where this machine keeps them.
+///
+/// Returns the repo's dir and its cache's.
 repo_dirs :: proc() -> list[str] {
   mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
@@ -359,11 +363,18 @@ repo_dirs :: proc() -> list[str] {
 }
 
 /// The repo itself.
+///
+/// Returns its dir.
 app_dir :: proc() -> str {
   repo_dirs()[0]
 }
 
 /// One lane per stage, and one more on the build host.
+///
+/// Parameters:
+///   names : The stages.
+///
+/// Returns how many lanes to open.
 lanes_here :: proc(names: list[str]) -> int {
   if os.hostname() == "build-01" {
     return len(names) + 1
@@ -450,6 +461,11 @@ USER  :: env.get("USER") ?? "afkd"
 LANES :: [ "build", "test", "deploy" ]
 
 /// Hello to `name`, upper case by default.
+///
+/// Parameters:
+///   name : Whom to greet.
+///
+/// Returns the greeting.
 greet :: proc(name := str.upper("ada — 日本")) -> str {
   "hello #{name}"
 }

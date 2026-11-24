@@ -157,7 +157,9 @@ fn a_tool_call_counts_on_from_the_send_that_made_it() {
 /// `reach`, a tool that calls `leaf`, which echoes its word.
 const TOOL_DEPTH: &str = r#"
 /// Reaches a word down.
-/// @param word The word.
+///
+/// Parameters:
+///   word : The word.
 reach :: proc(word: str) {
   leaf(word)
 }

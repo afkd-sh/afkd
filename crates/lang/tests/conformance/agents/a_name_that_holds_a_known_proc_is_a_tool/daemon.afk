@@ -11,24 +11,33 @@ import "std:fn"
 import "kit"
 
 /// Adds two whole numbers — 足し算.
-/// @param x The first number.
-/// @param y The second number.
-/// @return The sum.
+///
+/// Parameters:
+///   x : The first number.
+///   y : The second number.
+///
+/// Returns the sum.
 add :: proc(x: int, y: int) -> int {
   x + y
 }
 
 /// Scales a number.
-/// @param by The factor — 倍.
-/// @param n The number.
-/// @return The number, scaled.
+///
+/// Parameters:
+///   by : The factor — 倍.
+///   n  : The number.
+///
+/// Returns the number, scaled.
 scale :: proc(by: int, n: int) -> int {
   by * n
 }
 
 /// Doubles a number.
-/// @param n The number.
-/// @return Twice the number.
+///
+/// Parameters:
+///   n : The number.
+///
+/// Returns twice the number.
 double :: proc(n: int) -> int {
   n * 2
 }

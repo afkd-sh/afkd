@@ -325,6 +325,9 @@ const NAMED_SLOT: &str = r#"import "afkd"; import "svc:manual"; import "ai:claud
 g :: agent(claude) { model "opus" }
 
 /// Builds the release and asks for a review.
+///
+/// Parameters:
+///   run : The run it builds for.
 build :: proc(run: afkd.Run) {
   $ cargo build --release
   _ = g("review the build — 日本語 ✓")

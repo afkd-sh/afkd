@@ -395,11 +395,11 @@ claude its own spelling.
 
 `tools=[ run_check, fn.partial(comment, card=card) ]` hands the agent procs it may call, and so
 does any other list of procs, a local, a parameter, a field as `tools=project.tools` or a call's
-result: each proc's `///` lines are its description, `@param <name> <text>` describes a
-parameter and `@return <text>` what it gives, and its parameters and return are JSON data. The
-process that runs the agent serves them, script or daemon, one server per call, as
-`mcp__afkd__<name>`: a call runs as the caller's code, in its work dir, env and sandbox, and a
-failing one answers the agent with its message.
+result: each proc's `///` lines are its description, a summary, then a `Parameters:` block of
+`name : text` items and a last paragraph that starts with `Returns`, and its parameters and
+return are JSON data. The process that runs the agent serves them, script or daemon, one server
+per call, as `mcp__afkd__<name>`: a call runs as the caller's code, in its work dir, env and
+sandbox, and a failing one answers the agent with its message.
 
 An argument not valid for the kind is an error with a did-you-mean, and every argument is
 passed by name. The old `name :: agent(claude) { … }` form is a load error whose hint

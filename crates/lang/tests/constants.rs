@@ -321,6 +321,8 @@ fn a_proc_at_load_reads_a_std_errors_field() {
         r##"import "std:int"
 
 /// Why the text is no int.
+///
+/// Returns the error's message.
 why :: proc() -> str {
   match int.from_str("x — 日本") {
     .ok(n) => "#{n}"

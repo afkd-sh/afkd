@@ -6,6 +6,12 @@
 import "afkd"; import "std:fs"; import "std:time"; import "svc:manual"
 
 /// Whether `path` appears within `tries` tries 30s apart; `false` once a stop drains the run.
+///
+/// Parameters:
+///   path  : The path to wait for.
+///   tries : How many times to look.
+///
+/// Returns whether the path appeared.
 poll :: proc(path: str, tries := 10) -> bool {
   for _ in 0..<tries {
     if afkd.is_stopping() {

@@ -1,0 +1,107 @@
+// case: fail
+// spec: 1.2, 16.4
+// A described proc, top-level or local, has an item for each parameter and a `Returns`
+// paragraph when it returns a value, and each one missing is the `proc-description` warning
+// at the proc's name. So is a `Returns` paragraph that is not the last, and a missing blank
+// line before `Parameters:` or `Returns`. An undescribed proc and a proc that returns
+// nothing or `!` are not held to a `Returns` paragraph.
+import "afkd"; import "svc:manual"
+
+/// Takes two things, and says one.
+///
+/// Parameters:
+///   first : The first.
+///
+/// Returns what it says.
+missing_item :: proc(first: str, second: int) -> str { // warning: the description of missing_item has no item for second // hint: add ///   second : <what it is> to its Parameters block
+  "#{first} #{second}"
+}
+
+/// Takes a thing, and gives nothing back — 日本 ✓.
+missing_block :: proc(thing: str) { // warning: the description of missing_block has no item for thing // hint: add a blank ///, then /// Parameters: and ///   thing : <what it is>, after its summary
+  _ = thing
+}
+
+/// Gives a count.
+missing_returns :: proc() -> int { // warning: missing_returns returns int, and its description has no Returns paragraph // hint: end it with a blank /// and /// Returns <what it gives>.
+  1
+}
+
+/// Splits a line in two.
+///
+/// Parameters:
+///   line : The line.
+split :: proc(line: str) -> (str, str) { // warning: split returns (str, str), and its description has no Returns paragraph
+  return line, line
+}
+
+/// Says whether a thing is so.
+///
+/// Returns whether it is so.
+///
+/// Parameters:
+///   thing : The thing.
+returns_first :: proc(thing: str) -> bool { // warning: the Returns paragraph of returns_first is not its description's last // hint: put it last, after the Parameters block
+  thing == "so"
+}
+
+/// Says whether a thing is so.
+///
+/// Returns whether it is so.
+///
+/// A note after it.
+returns_then_a_note :: proc() -> bool { // warning: the Returns paragraph of returns_then_a_note is not its description's last
+  true
+}
+
+/// Says a thing.
+/// Parameters:
+///   thing : The thing.
+no_blank_before_block :: proc(thing: str) { // warning: Parameters: of no_blank_before_block has no blank /// line before it // hint: add a /// line above it
+  _ = thing
+}
+
+/// Gives a thing.
+/// Returns the thing.
+no_blank_before_returns :: proc() -> str { // warning: the Returns paragraph of no_blank_before_returns has no blank /// line before it // hint: add a /// line above it
+  "thing"
+}
+
+/// Gives nothing back and takes nothing, so it needs no block and no paragraph.
+whole :: proc() { }
+
+undescribed :: proc(a: int, b: int) -> int {
+  a + b
+}
+
+/// Never comes back.
+///
+/// Parameters:
+///   why : What it fails with.
+dies :: proc(why: str) -> ! {
+  fail(why)
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    /// Lints, strictly or not.
+    ///
+    /// Returns whether it passed.
+    local_missing :: proc(strict: bool) -> bool { // warning: the description of local_missing has no item for strict // hint: add a blank ///, then /// Parameters: and ///   strict : <what it is>, after its summary
+      !strict
+    }
+    /// Lints, and says so.
+    ///
+    /// Parameters:
+    ///   strict : Whether a warning fails it.
+    local_complete :: proc(strict: bool) -> bool { // warning: local_complete returns bool, and its description has no Returns paragraph
+      !strict
+    }
+    whole()
+    left, right := split("b")
+    $ echo "#{missing_item("a", 1)} #{missing_returns()} #{left} #{right} #{returns_first("so")}"
+    $ echo "#{returns_then_a_note()} #{no_blank_before_returns()} #{undescribed(1, 2)}"
+    missing_block("c"); no_blank_before_block("d")
+    if local_missing(true) || local_complete(false) { dies("done") }
+  }
+}

@@ -418,13 +418,14 @@ mod tests {
     fn a_proc_an_agent_calls_as_a_tool_is_reached() {
         let config = load_src(&format!(
             "{}; import \"ai:claude\"; import \"std:io\"; import \"std:fn\"\n\n\
-             /// Lints.\n/// @return Whether it passed.\n\
+             /// Lints.\n///\n/// Returns whether it passed.\n\
              lint :: proc() -> bool {{\n  return deep()\n}}\n\n\
              deep :: proc() -> bool {{\n  return true\n}}\n\n\
-             /// Tests one target — 日本.\n/// @param name The target.\n\
-             /// @return Whether it passed.\n\
+             /// Tests one target — 日本.\n///\n/// Parameters:\n///   name : The target.\n///\n\
+             /// Returns whether it passed.\n\
              verify :: proc(name: str) -> bool {{\n  return name == \"all\"\n}}\n\n\
-             /// Says a word.\n/// @param word The word.\n\
+             /// Says a word.\n///\n/// Parameters:\n///   card : The card.\n\
+             ///   word : The word.\n\
              say :: proc(card: str, word: str) {{\n  io.println(card + word)\n}}\n\n\
              unused :: proc() {{\n  io.println(\"never\")\n}}\n\n\
              coder :: agent(claude) {{ tools lint }}\n\n\

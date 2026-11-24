@@ -1777,7 +1777,7 @@ daemon.afk:9:25: error: fn.partial cannot set mut xs
                         ^^
   hint: a mut parameter is the caller's variable: pass it mut where the value is called
 == check/a_tool_takes_no_mut_parameter ==
-daemon.afk:10:32: error: a tool's proc takes no mut parameter, and push has xs
+daemon.afk:12:32: error: a tool's proc takes no mut parameter, and push has xs
 fixer :: agent(claude) { tools push }
                                ^^^^
   hint: drop the mut, and return what the proc changes
@@ -2211,31 +2211,31 @@ daemon.afk:5:3: error: missing argument target of deploy
   deploy()
   ^^^^^^^^
   note: deploy is declared here (daemon.afk:1)
-== check/doc_tag_names_no_parameter ==
-daemon.afk:2:1: error: @param "nmae" names no parameter of run_check
-/// @param nmae The target.
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
+== check/doc_item_names_no_parameter ==
+daemon.afk:4:1: error: "nmae" in the Parameters block names no parameter of run_check
+///   nmae : The target.
+^^^^^^^^^^^^^^^^^^^^^^^^
   hint: did you mean "name"?
-== check/doc_tag_written_twice ==
-daemon.afk:3:1: error: @param "name" is written twice for run_check
-/// @param name Again.
-^^^^^^^^^^^^^^^^^^^^^^
+== check/doc_item_written_twice ==
+daemon.afk:5:1: error: "name" has two items in the Parameters block of run_check
+///   name : Again.
+^^^^^^^^^^^^^^^^^^^
   hint: keep one
-== check/doc_return_on_nothing ==
-daemon.afk:2:1: error: @return on greet, which returns nothing
-/// @return Nothing.
-^^^^^^^^^^^^^^^^^^^^
-  hint: drop the @return line, or declare what it returns: -> T
-== check/doc_tag_unknown ==
-daemon.afk:2:1: error: unknown tag @returns on count
-/// @returns The count.
-^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write @return
-== check/doc_tag_without_text ==
-daemon.afk:2:1: error: @param on tick needs a parameter's name and its text
-/// @param
-^^^^^^^^^^
-  hint: write /// @param name <what it is>
+== check/doc_item_without_text ==
+daemon.afk:4:1: error: the item for x in the Parameters block of textless has no text
+///   x :
+^^^^^^^^^
+  hint: write ///   x : <what it is>
+== check/doc_line_is_no_item ==
+daemon.afk:5:1: error: an item of the Parameters block of run_check is a name, a colon and its text
+///   a line with no colon
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write ///   name : <what it is>, or indent a wrapped line deeper than two spaces
+== check/proc_description_has_each_part ==
+daemon.afk:7:1: warning: the description of run_check has no item for dir
+run_check :: proc(name: str, dir: str) -> bool { name == dir }
+^^^^^^^^^
+  hint: add ///   dir : <what it is> to its Parameters block
 == check/fn_partial_takes_a_proc ==
 daemon.afk:4:19: error: fn.partial's first argument is a proc, and 3 is an int
   f := fn.partial(3)
@@ -2289,7 +2289,7 @@ fixer :: agent(claude) { tools "Read", "Grep — 日本" }
                          ^^^^^
   hint: write allow "Read", "Grep — 日本"
 == check/tools_string_among_procs ==
-daemon.afk:8:43: error: an agent's own tools go in allow
+daemon.afk:11:43: error: an agent's own tools go in allow
 fixer :: agent(claude) { tools run_check, "Read" }
                                           ^^^^^^
   hint: write allow "Read"
@@ -2323,37 +2323,45 @@ daemon.afk:7:32: error: tool undescribed has no /// description
 fixer :: agent(claude) { tools KIT }
                                ^^^
 == check/tools_share_no_name ==
-daemon.afk:8:43: error: tools holds two tools named run_check
+daemon.afk:11:43: error: tools holds two tools named run_check
 fixer :: agent(claude) { tools run_check, run_check }
                                           ^^^^^^^^^
   hint: a tool is known by its proc's name: keep one
 == check/tool_has_a_description ==
-daemon.afk:7:32: error: tool run_check has no /// description
+daemon.afk:10:32: error: tool run_check has no /// description
 fixer :: agent(claude) { tools run_check }
                                ^^^^^^^^^
   hint: describe it in /// lines directly above run_check :: proc(…)
 == check/tool_has_each_param ==
-daemon.afk:7:32: error: tool run_check has no @param for name
+daemon.afk:3:32: error: tool run_check has no Parameters item for name
 fixer :: agent(claude) { tools run_check }
                                ^^^^^^^^^
-  hint: add /// @param name <what it is> above run_check
+  hint: add ///   name : <what it is> under /// Parameters: above run_check
+daemon.afk:8:1: warning: the description of run_check has no item for name
+run_check :: proc(name: str) -> bool { name == "lint" }
+^^^^^^^^^
+  hint: add a blank ///, then /// Parameters: and ///   name : <what it is>, after its summary
 == check/tool_has_its_return ==
-daemon.afk:7:32: error: tool run_check returns bool and has no @return
+daemon.afk:3:32: error: tool run_check returns bool and has no Returns paragraph
 fixer :: agent(claude) { tools run_check }
                                ^^^^^^^^^
-  hint: add /// @return <what it gives> above run_check
+  hint: end the /// lines above run_check with /// Returns <what it gives>.
+daemon.afk:9:1: warning: run_check returns bool, and its description has no Returns paragraph
+run_check :: proc(name: str) -> bool { name == "lint" }
+^^^^^^^^^
+  hint: end it with a blank /// and /// Returns <what it gives>.
 == check/tool_takes_json_data ==
-daemon.afk:9:32: error: tool file_row takes row, and Row.when is a duration, which has no JSON form
+daemon.afk:11:32: error: tool file_row takes row, and Row.when is a duration, which has no JSON form
 fixer :: agent(claude) { tools file_row }
                                ^^^^^^^^
   hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(file_row, row=row) sets it for the agent
 == check/tool_returns_json_data ==
-daemon.afk:10:32: error: tool split returns (str, str), which has no JSON form
+daemon.afk:13:32: error: tool split returns (str, str), which has no JSON form
 fixer :: agent(claude) { tools split }
                                ^^^^^
   hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/plugin_kind_takes_no_tools ==
-daemon.afk:9:44: error: scribe.agent takes no tools
+daemon.afk:12:44: error: scribe.agent takes no tools
   writer :: scribe.agent(model="scribe-2", tools=[ run_check ])
                                            ^^^^^
   note: only a claude or codex agent calls procs as tools

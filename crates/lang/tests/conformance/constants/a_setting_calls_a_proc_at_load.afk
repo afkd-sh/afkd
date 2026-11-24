@@ -11,6 +11,8 @@ HOME  :: env.get("HOME") ?? "/root"
 LANES :: [ "build", "test", "ship" ]
 
 /// The repo and its cache, where this machine keeps them.
+///
+/// Returns the repo's dir and its cache's.
 repo_dirs :: proc() -> list[str] {
   mut root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
@@ -20,11 +22,18 @@ repo_dirs :: proc() -> list[str] {
 }
 
 /// The repo itself.
+///
+/// Returns the repo's dir.
 app_dir :: proc() -> str {
   repo_dirs()[0]
 }
 
 /// The gap between polls: `elsewhere` off the build host.
+///
+/// Parameters:
+///   elsewhere : The gap off the build host.
+///
+/// Returns the gap.
 poll_gap :: proc(elsewhere: duration) -> duration {
   if os.hostname() == "build-01" {
     return 1m
@@ -33,6 +42,11 @@ poll_gap :: proc(elsewhere: duration) -> duration {
 }
 
 /// The tools a jail reads, by platform.
+///
+/// Parameters:
+///   extra : One more dir to read.
+///
+/// Returns the dirs.
 tool_dirs :: proc(extra: str) -> list[str] {
   [ "/usr/", "/etc/ssl/", extra ]
 }

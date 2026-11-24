@@ -8,8 +8,10 @@ import "std:fn"; import "std:list"
 import "ai:claude"
 
 /// Adds a name to a list.
-/// @param xs The names.
-/// @param x The name to add.
+///
+/// Parameters:
+///   xs : The names.
+///   x  : The name to add.
 push :: proc(mut xs: list[str], x: str) {
   list.push(mut xs, x)
 }
@@ -26,7 +28,7 @@ fits :: proc(f: proc(mut xs: list[str], x: str), g: proc(xs: list[str], x: str) 
 
 passes :: proc() {
   fits(push, count)
-  fits(count, push) // error: expected proc(mut xs: list[str], x: str), found proc(xs: list[str], x: str) -> int // note: parameter f of fits is declared here (daemon.afk:21) // error: expected proc(xs: list[str], x: str) -> int, found proc(mut xs: list[str], x: str) // note: parameter g of fits is declared here (daemon.afk:21)
+  fits(count, push) // error: expected proc(mut xs: list[str], x: str), found proc(xs: list[str], x: str) -> int // note: parameter f of fits is declared here (daemon.afk:23) // error: expected proc(xs: list[str], x: str) -> int, found proc(mut xs: list[str], x: str) // note: parameter g of fits is declared here (daemon.afk:23)
   names := [ "a" ]
   bound := fn.partial(push, x="b")
   _ = bound

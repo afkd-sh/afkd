@@ -1,0 +1,139 @@
+// case: check
+// spec: 1.2
+// The `///` lines directly above a proc, top-level or local, are its description: a summary
+// of one or more lines, then after a blank line a `Parameters:` block with an item
+// `name : text` at two spaces for each parameter, a named-only one included, a line that
+// wraps indented deeper, and after a blank line a last paragraph that starts with `Returns`.
+// A colon with no space before it reads the same, and a wrapped line that itself starts with
+// a word and a colon, `Default: 30 when nil.`, goes on with its item when it is indented
+// deeper. A proc with no parameters has no block, one that returns nothing or `!` has no
+// `Returns` paragraph, and a type parameter and an undescribed proc need no item. A struct's `///` text is plain text, whatever its lines start with.
+import "afkd"; import "svc:manual"
+
+/// Parameters: and Returns mean nothing here, a struct takes no block — 日本 ✓.
+Card :: struct {
+  /// Returns is text too.
+  title: str,
+  done: bool,
+}
+
+/// Runs one make target.
+///
+/// Parameters:
+///   name : The make target, such as lint or test.
+///
+/// Returns true if it passed.
+run_check :: proc(name: str) -> bool {
+  name == "lint"
+}
+
+/// Converts one webm to an mp4, h264 and aac.
+///
+/// Parameters:
+///   src : The webm file to convert.
+///   dst : The mp4 file to write, removed again when ffmpeg fails.
+///
+/// Returns why ffmpeg failed.
+convert_webm_to_mp4 :: proc(src: str, dst: str) -> result[nil, str] {
+  if src == dst {
+    return .err("same file — 同じ")
+  }
+  .ok(nil)
+}
+
+/// Converts every webm under a folder to an mp4 beside it, one at a time,
+/// skipping those that already have one and removing each webm once done.
+/// A video that fails ends up in the errors and the rest are still converted.
+///
+/// Parameters:
+///   root : The folder to search, subfolders included, as an absolute path
+///          or one relative to the daemon's working directory.
+///
+/// Returns how many were converted and what failed.
+convert_all_webms_to_mp4 :: proc(root: str) -> (int, list[str]) {
+  return 1, [ root ]
+}
+
+/// Fetches a page over HTTP.
+///
+/// Parameters:
+///   url: The address to fetch.
+///   timeout: How long to wait for an answer, in seconds, before giving up.
+///
+/// Returns the page's body.
+fetch :: proc(url: str, timeout: int?) -> result[str, str] {
+  _ = timeout
+  .ok(url)
+}
+
+/// Fetches a page over HTTP, and waits as long as it is told.
+///
+/// Parameters:
+///   url     : The address to fetch.
+///   timeout : How long to wait for an answer, in seconds, before giving up.
+///             Default: 30 when nil.
+///   retries : How many times to try again, one by default.
+///
+/// Returns the page's body.
+fetch_waiting :: proc(url: str, timeout: int?, ~retries := 1) -> result[str, str] {
+  _ = timeout
+  _ = retries
+  .ok(url)
+}
+
+/// Posts a comment on the card.
+///
+/// Parameters:
+///   card : The card to comment on.
+///   text : The comment, in markdown.
+comment :: proc(card: Card, text: str) {
+  $ echo "#{card.title}: #{text}"
+}
+
+/// Reads the machine's free memory from /proc/meminfo.
+///
+/// Returns the free memory in bytes.
+free_memory :: proc() -> int {
+  1_024
+}
+
+/// Prints the daemon's version and exits.
+print_version :: proc() -> ! {
+  fail("version 1")
+}
+
+/// Gives back what it is given — 日本 ✓.
+///
+/// Parameters:
+///   value : Whatever it is given.
+///
+/// Returns the same value.
+keep[T] :: proc(value: T) -> T {
+  value
+}
+
+undescribed :: proc(a: int, b: int) -> int {
+  a + b
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    /// Lints the site.
+    ///
+    /// Parameters:
+    ///   strict : Whether a warning fails it.
+    ///
+    /// Returns whether it passed.
+    lint :: proc(strict: bool) -> bool {
+      run_check("lint") && !strict
+    }
+    if lint(false) {
+      comment(Card{ title: "ünï", done: true }, "linted")
+    }
+    $ echo "#{free_memory()} #{keep(undescribed(1, 2))}"
+    _ = fetch("https://example.com/", nil)
+    _ = fetch_waiting("https://example.com/", 30, retries=2)
+    _ = convert_webm_to_mp4("a.webm", "a.mp4")
+    _ = convert_all_webms_to_mp4("/videos")
+  }
+}
