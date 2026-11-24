@@ -434,12 +434,12 @@ A `type` is one of:
 | `int`, `float`, `bool`, `str` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
 | `time` | a `time.Time`, `time.now()`: a parameter's, a field's or a reply field's, never a setting's; it crosses the wire as an integer of unix milliseconds, read to the whole second, and has no `default` |
-| `enum` | one of `values`, written bare or with its dot in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
+| `enum` | one of `values`, written bare in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
 | `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, or one of your enums or structs |
 | `map[str, T]` | `{ key: v }` of `T`, a scalar or one of your enums, keyed by `str` |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 | `afkd.Run`, `afkd.Run?` | the run its slot was passed, `run`: an action's or a withable's parameter's only, never a setting's, a field's or a `returns`, and with no `default` ([The run a call is made in](#the-run-a-call-is-made-in)) |
-| an enum's name, `Priority` | one of its members: a bare word or `.urgent` in a setting, `priority urgent`, and `.urgent` in code; a `default` is the member's name, `"normal"` |
+| an enum's name, `Priority` | one of its members: a bare word in a setting, `priority urgent`, and `.urgent` in code; a `default` is the member's name, `"normal"` |
 | a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
 | `T?`, `int?`, `Card?` | a value of `T` or `nil`, which crosses the wire as `null`; a `default` is a value of `T`, and a settings file that writes `nil` for a `[config]` setting sends `null` in its place |
 
@@ -1838,8 +1838,8 @@ watch :: service(interval) {
 
 Where no type says which enum a member is of, a config writes it in full,
 `desk.Priority.urgent`, in a constant too. A setting of your enum takes the bare word, as an
-`enum` setting's does, `priority urgent`, or any value of it code writes: `priority .urgent`,
-`desk.Priority.urgent` or a constant. A string your plugin sends that is no member of
+`enum` setting's does, `priority urgent`, or the member in full, `desk.Priority.urgent`, or
+a constant; `priority .urgent` is an error. A string your plugin sends that is no member of
 its enum is a malformed reply, as a value of another type is.
 
 #### A struct

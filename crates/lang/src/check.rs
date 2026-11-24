@@ -1543,8 +1543,8 @@ impl<'a> Checker<'a> {
 
     /// A setting's value with no schema to check it against: typed for its own
     /// consistency, and code walked as a slot of no service's. Why no schema checks it is
-    /// already reported, so no type is expected of it: a word written as code writes it,
-    /// `.auto`, is not reported again as a member of no enum.
+    /// already reported, so no type is expected of it: a dotted word, `.auto`, is not
+    /// reported again as a member of no enum.
     fn untyped(
         &mut self,
         sc: &mut Scope<'a>,

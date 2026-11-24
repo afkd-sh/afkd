@@ -1,7 +1,7 @@
 // case: check
 // spec: 5.1, 5.6, 7.1, 7.2, 7.3, 7.6
 // A constant agent is declared as a block with its kind in parentheses, as a service is: its
-// settings are written as any body's, a word bare or as code writes it, a list bare, and its
+// settings are written as any body's, a word bare, a list bare, and its
 // reply type follows `->`. Without a body every setting is its default. In a proc's block an
 // agent may also be made by a call, and a local always is; a call to a block agent sets its
 // own timeout, model and effort.
@@ -47,7 +47,7 @@ finder :: agent(claude) -> list[Bad_File] {
 notes :: agent(claude) { model "sonnet" }
 quick :: agent(claude)
 careful :: agent(claude) {
-  effort .high
+  effort high
   tools  run_check
 }
 steady :: agent(claude) { effort EFFORT; timeout 2h }

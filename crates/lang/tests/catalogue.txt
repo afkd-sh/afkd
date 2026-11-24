@@ -2934,6 +2934,11 @@ daemon.afk:3:13: error: keep_runs has no value "urgent"
             ^^^^^^
   hint: write one of its words, such as keep_runs always
   note: keep_runs takes always or on_fail
+== settings/a_dotted_member_is_no_setting_value ==
+daemon.afk:3:13: error: .always is no setting value
+  keep_runs .always
+            ^^^^^^^
+  hint: write always
 == settings/quoted_enum_word ==
 daemon.afk:3:13: error: always is a bare word here
   keep_runs "always"

@@ -1,8 +1,9 @@
 // case: check
 // spec: 7.1, 7.2, 7.3, 5.2, 5.6
 // A call makes an agent: `claude.agent(…)` and `codex.agent(…)`, its settings named
-// arguments and its reply type in brackets. An enum setting takes its member, `.high`, or a
-// `claude.Effort` a constant or a parameter holds; a list setting takes a list. Declared
+// arguments and its reply type in brackets. The call is code: an enum setting takes
+// `.high` or a `claude.Effort` a constant or a parameter holds, and an agent block
+// takes the bare word. A list setting takes a list. Declared
 // with `::` it is a constant, at the top level or in a block, and is passed, called and
 // given to `claude.session` as any agent is.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"

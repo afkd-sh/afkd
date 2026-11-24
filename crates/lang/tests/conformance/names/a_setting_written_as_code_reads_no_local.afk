@@ -1,7 +1,7 @@
 // case: check
 // spec: 12.6, 5.3, 5.5, 16.4
-// A setting written as code writes it reads no local: `.canary` is a member, not a name,
-// and `Stage.stable` and a constant are read where the setting stands, outside every proc
+// A setting reads no local: the bare word `canary` is a member, not a name, and
+// `Stage.stable` and a constant are read where the setting stands, outside every proc
 // and slot. So a slot of the same instance whose locals are named like the setting's words,
 // and a proc whose local agent is written `effort=.high` beside a local `high`, warn of
 // nothing.
@@ -18,7 +18,7 @@ Target :: schema {
 LIVE :: Stage.canary
 
 canary_lane :: Target {
-  pinned  .canary
+  pinned  canary
   order   [ Stage.stable, LIVE ]
   on_ship proc(name: str) {
     canary := "#{name} — 日本"

@@ -861,7 +861,7 @@ service's `Last activity`.
 ceiling of an **elastic pool**: the service starts with one copy, starts the next whenever no
 copy is idle, and stops an idle copy after **10 minutes** while another is idle, never going
 past its N. An `each(LIST)` is no pool: it runs one fixed copy per string of its list. It takes
-one of three forms, each written bare or with a dot, as `.n(2)`:
+one of three forms, each written bare, as `n(2)`:
 
 | Form                           | Runs |
 |--------------------------------|------|

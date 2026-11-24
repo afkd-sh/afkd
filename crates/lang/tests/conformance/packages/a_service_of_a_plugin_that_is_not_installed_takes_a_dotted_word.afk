@@ -1,8 +1,8 @@
 // case: fail
 // spec: 2.4, 13.1
 // A service whose plugin is not installed has no schema to type its settings, which the import
-// already reports: a form written as code writes it, `.n(2)`, is taken as the bare `n(2)` is,
-// not reported again as a member of no enum.
+// already reports: with no schema a setting is unchecked, so a dotted form, `.n(2)`, which a
+// schema would refuse, adds nothing beside the import's error, as the bare `n(2)` adds none.
 import "afkd"
 import "@zz/board" // error: plugin "@zz/board" is not installed // hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
 

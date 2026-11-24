@@ -157,9 +157,12 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         // A declared enum's value of another type is pointed at its members, as a setting
         // writes them, where the two types call for no hint of their own.
         let shown = self.checker.text(self.sc.file, expr.span);
-        let hint = match mismatch_hint(shown, expr, want, found, false) {
-            Some(_) => None,
-            None => schema::members_hint(want),
+        let hint = match schema::carrying_hint(expr, want, found) {
+            Some(hint) => Some(hint),
+            None => match mismatch_hint(shown, expr, want, found, false) {
+                Some(_) => None,
+                None => schema::members_hint(want),
+            },
         };
         self.checker
             .mismatch_hinted(self.sc, expr, want, found, &why, hint);
@@ -364,9 +367,13 @@ impl<'a> CheckerCx<'_, 'a> {
     /// value that is no level.
     fn retired_priority(&self, service: Service<'a>, setting: &'a Setting) -> Diagnostic {
         let level = match &setting.value {
-            SettingValue::Expr(value) => schema::written_word(value)
-                .and_then(QueuePriority::from_word)
-                .map(|level| format!(".{}", level.word())),
+            // A level is a retired setting's word, however it was written.
+            SettingValue::Expr(value) => match &value.kind {
+                ExprKind::EnumValue(member) => Some(member.name.as_str()),
+                _ => schema::written_word(value),
+            }
+            .and_then(QueuePriority::from_word)
+            .map(|level| format!(".{}", level.word())),
             _ => None,
         };
         let mut args = Vec::new();
@@ -609,11 +616,11 @@ fn unread(field: &ast::SchemaField) -> bool {
 }
 
 /// What a schema field of type `ty` takes in an instance's body: a list's items as
-/// their type takes them, an enum's members as words, bare or as code writes them, when
-/// none carries values, the enum keeping its type so any other value of it is typed as code
-/// types it (§4.3, §5.2), a map keyed by such an enum its members as keys, a `list[T]?`,
-/// `map[K, T]?` or enum `E?` as nil or what the non-optional type takes (§5.11), anything
-/// else as a value of the type.
+/// their type takes them, an enum's members as bare words when none carries values, the
+/// enum keeping its type so the member in full or a constant of it is typed as code types
+/// it, and a carrying enum is set in full (§4.3, §5.2, §5.3), a map keyed by such an enum its
+/// members as keys, a `list[T]?`, `map[K, T]?` or enum `E?` as nil or what the non-optional
+/// type takes (§5.11), anything else as a value of the type.
 fn field_value_type(ty: &Type) -> ValueType {
     match ty {
         Type::List(item) => ValueType::list(field_value_type(item)),
@@ -658,7 +665,7 @@ fn strings_written(value: &SettingValue) -> bool {
     }
 }
 
-/// Whether `expr` is word `word` as a setting writes it, bare or `.word` (§5.2).
+/// Whether `expr` is word `word` as a setting writes it, bare (§5.2, §5.3).
 fn is_word(expr: &Expr, word: &str) -> bool {
     schema::written_word(expr) == Some(word)
 }

@@ -482,7 +482,7 @@ release :: service(manual) {
 }
 ```
 
-afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.high`, and in a setting either way, bare, `keep_runs on_fail`, or as code writes them, `keep_runs .on_fail`.
+afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.high`, and in a setting as the bare word only, `keep_runs on_fail`: `keep_runs .on_fail` is an error.
 
 A member may carry values, each member its own: `failed(str, int)` declares their types in order, `.failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
 

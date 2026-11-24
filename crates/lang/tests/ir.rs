@@ -2501,9 +2501,9 @@ fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
 }
 
 #[test]
-fn a_settings_file_reads_a_word_written_as_code_writes_it_as_its_bare_word() {
-    // A companion's word key, a list of words and a lone word, each written `.word`, read as
-    // their bare spellings do (§5.2, §16.4): words all.
+fn a_settings_file_reads_a_bare_word_as_a_word() {
+    // A companion's word key, a list of words and a lone word, each written bare, read as
+    // words (§5.2, §16.4), and a bare list or lone word as the bracketed list.
     let read = |file: &str| {
         let dir = config_dir(&[("daemon.afk", "\n"), ("plugins/@examples/web_ui.afk", file)]);
         let installed = [companion(dir.path(), "@examples/web_ui")];
@@ -2512,42 +2512,44 @@ fn a_settings_file_reads_a_word_written_as_code_writes_it_as_its_bare_word() {
         program.companions[0].settings.clone()
     };
     let token = "token  env.get(\"WEB_UI_TOKEN\") ?? \"\"\n";
-    for (bare, coded) in [
+    for (bare, bracketed) in [
         (
             "theme  dark\npanels board, runs\n",
-            "theme  .dark\npanels [ .board, .runs ]\n",
+            "theme  dark\npanels [ board, runs ]\n",
         ),
-        ("theme  light\npanels log\n", "theme  .light\npanels .log\n"),
+        (
+            "theme  light\npanels log\n",
+            "theme  light\npanels [ log ]\n",
+        ),
     ] {
         assert_eq!(
-            read(&format!("{token}{coded}")),
+            read(&format!("{token}{bracketed}")),
             read(&format!("{token}{bare}")),
-            "{coded}"
+            "{bracketed}"
         );
     }
-    let coded = read(&format!("{token}theme  .dark\npanels [ .board, .runs ]\n"));
-    assert_eq!(coded.get("theme"), Some(&SettingValue::Word("dark".into())));
+    let words = read(&format!("{token}theme  dark\npanels [ board, runs ]\n"));
+    assert_eq!(words.get("theme"), Some(&SettingValue::Word("dark".into())));
     assert_eq!(
-        coded.get("panels"),
+        words.get("panels"),
         Some(&SettingValue::List(vec![
             SettingValue::Word("board".into()),
             SettingValue::Word("runs".into()),
         ]))
     );
     assert_eq!(
-        read(&format!("{token}panels .log\n")).get("panels"),
+        read(&format!("{token}panels log\n")).get("panels"),
         Some(&SettingValue::List(vec![SettingValue::Word("log".into())]))
     );
 }
 
 #[test]
-fn a_provider_config_file_reads_each_word_written_as_code_writes_it_as_its_bare_word() {
+fn a_provider_config_file_reads_each_bare_word_as_a_word() {
     // The conformance case's provider `@local/opt` takes its enum's members in an optional
-    // key, an `enum?`, an optional list and a map (§5.2, §16.4). Each line written as code
-    // writes it builds the settings its bare spelling builds, and a word reads as a word, a
-    // list of them as a list of words, and a map's entry as the member's name.
-    const CASE: &str =
-        "tests/conformance/config_files/a_provider_config_file_takes_its_words_as_code_writes_them";
+    // key, an `enum?`, an optional list and a map (§5.2, §16.4). A word reads as a word, a
+    // list of them as a list of words, bare or in brackets, and a map's entry as the member's
+    // name.
+    const CASE: &str = "tests/conformance/config_files/a_provider_config_file_takes_no_dotted_word";
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(CASE);
     let read = |path: &str| {
         fs::read_to_string(root.join(path)).unwrap_or_else(|err| panic!("{path}: {err}"))
@@ -2571,20 +2573,15 @@ fn a_provider_config_file_reads_each_word_written_as_code_writes_it_as_its_bare_
         };
         program.provider_configs[0].settings.clone()
     };
-    for (bare, coded) in [
-        ("floor high\n", "floor .high\n"),
-        ("mode fast\n", "mode .fast\n"),
-        ("level high\n", "level .high\n"),
-        ("level high, low\n", "level .high, .low\n"),
-        ("level [ high, low ]\n", "level [ .high, .low ]\n"),
-        ("level high, low\n", "level [ .high, .low ]\n"),
-        ("weights { web: urgent }\n", "weights { web: .urgent }\n"),
+    for (bare, bracketed) in [
+        ("level high\n", "level [ high ]\n"),
+        ("level high, low\n", "level [ high, low ]\n"),
     ] {
-        assert_eq!(settings(coded), settings(bare), "{coded}");
+        assert_eq!(settings(bracketed), settings(bare), "{bracketed}");
     }
     let word = |w: &str| SettingValue::Word(w.into());
     let file = settings(
-        "floor   .high\nmode    .fast\nlevel   [ .high, .low ]\nweights { web: .urgent, \"docs — 日本\": .low }\n",
+        "floor   high\nmode    fast\nlevel   [ high, low ]\nweights { web: urgent, \"docs — 日本\": low }\n",
     );
     assert_eq!(file.get("floor"), Some(&word("high")));
     assert_eq!(file.get("mode"), Some(&word("fast")));
@@ -2602,17 +2599,17 @@ fn a_provider_config_file_reads_each_word_written_as_code_writes_it_as_its_bare_
     );
     // A lone member of the optional list is the list of it.
     assert_eq!(
-        settings("level .high\n").get("level"),
+        settings("level high\n").get("level"),
         Some(&SettingValue::List(vec![word("high")]))
     );
 }
 
 #[test]
-fn a_plugin_kinds_setting_builds_each_bare_word_as_its_dotted_spelling() {
+fn a_plugin_kinds_setting_builds_each_bare_word_as_a_word() {
     // The conformance case's trigger kind `probe.check` takes its enum's members in an
     // optional key, an `enum?`, an optional list and a map (§5.2, §16.3). Each line written
-    // with bare words builds the settings its dotted spelling builds: a word as a word, a
-    // list of them, lone or not, as a list of words, and a map's entry as the member's name.
+    // with bare words builds a word as a word, a list of them, lone or not, bare or in
+    // brackets, as a list of words, and a map's entry as the member's name.
     const CASE: &str = "tests/conformance/services/a_plugin_kinds_setting_takes_its_words_bare";
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(CASE)
@@ -2636,19 +2633,11 @@ fn a_plugin_kinds_setting_builds_each_bare_word_as_its_dotted_spelling() {
         };
         program.services[0].settings.clone()
     };
-    for (bare, dotted) in [
-        ("  floor high", "  floor .high"),
-        ("  mode fast", "  mode .fast"),
-        ("  level high", "  level .high"),
-        ("  level high, low", "  level .high, .low"),
-        ("  level [ high, low ]", "  level [ .high, .low ]"),
-        ("  level high, low", "  level [ .high, .low ]"),
-        (
-            "  weights { web: urgent, \"docs — 日本\": low }",
-            "  weights { web: .urgent, \"docs — 日本\": .low }",
-        ),
+    for (bare, bracketed) in [
+        ("  level high", "  level [ high ]"),
+        ("  level high, low", "  level [ high, low ]"),
     ] {
-        assert_eq!(settings(dotted), settings(bare), "{bare}");
+        assert_eq!(settings(bracketed), settings(bare), "{bare}");
     }
     let word = |w: &str| SettingValue::Word(w.into());
     let all = settings(
@@ -2685,7 +2674,8 @@ fn a_plugin_kinds_setting_builds_each_bare_word_as_its_dotted_spelling() {
 
 /// What every row of `a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling`
 /// declares above the definition it sets: a constant, a proc and a struct for each value code
-/// writes in place of a setting's own spelling.
+/// writes in place of a setting's own spelling, and a queue named `mon`, which a bare `day mon`
+/// is never.
 const SPELLED_HEADER: &str = r#"import "afkd"; import "std:env"; import "std:time"
 import "svc:manual"; import "svc:fswatch"; import "svc:daily"; import "svc:hourly"; import "svc:monthly"
 import "svc:interval"; import "@test/tracker"
@@ -2713,14 +2703,15 @@ work_days :: proc() -> list[time.Weekday] {
 }
 
 heavy :: queue
+mon   :: queue
 "#;
 
 #[test]
 fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
-    // Each row sets one key of one definition, `@` in its body, in a setting's own spelling
-    // and in each way code writes the same value. Every tree differs from the first in that
-    // line alone, so the definition's settings and the lowered config are equal when the two
-    // mean the same (§4.3, §5.2).
+    // Each row sets one key of one definition, `@` in its body, in a setting's bare spelling
+    // and in each other way a setting takes the same value. Every tree differs from the first
+    // in that line alone, so the definition's settings and the lowered config are equal when
+    // the two mean the same (§4.3, §5.2).
     let manual =
         "site :: service(manual) {\n  @\n  queue heavy\n  on_run proc(run: afkd.Run) { }\n}\n";
     let fswatch = "site :: service(fswatch) {\n  paths \"src\"\n  @\n  on_run proc(run: afkd.Run, changes: list[str]) { }\n}\n";
@@ -2734,55 +2725,34 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
     let interval = "site :: service(interval) {\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
     let tracker = "site :: service(tracker) {\n  team \"ENG — 開発\"\n  @\n  on_run proc(run, workspace, issue) { }\n}\n";
     let queue = "lane :: queue {\n  @\n}\nsite :: service(manual) {\n  queue lane\n  on_run proc(run: afkd.Run) { }\n}\n";
-    let rows: [(&str, &str, &str, &[&str]); 24] = [
-        (
-            "afkd's word",
-            manual,
-            "keep_runs on_fail",
-            &["keep_runs .on_fail"],
-        ),
-        (
-            "afkd's word",
-            manual,
-            "keep_runs always",
-            &["keep_runs .always"],
-        ),
-        (
-            "an instances form",
-            manual,
-            "instances n(1)",
-            &["instances .n(1)"],
-        ),
+    let rows: [(&str, &str, &str, &[&str]); 21] = [
         (
             "an instances form of each machine",
             manual,
             "instances on({\"*\": n(2), \"delta-*\": n(1)})",
-            &[
-                "instances .on({\"*\": .n(2), \"delta-*\": .n(1)})",
-                "instances on({\"*\": n(CAP), \"delta-*\": n(1)})",
-            ],
+            &["instances on({\"*\": n(CAP), \"delta-*\": n(1)})"],
         ),
         (
             "an instances form of a count",
             manual,
             "instances n(2)",
-            &["instances .n(2)", "instances n(CAP)"],
+            &["instances n(CAP)"],
         ),
         (
             "a list of afkd's words",
             fswatch,
             "events create, modify",
-            &["events [ .create, .modify ]"],
+            &["events [ create, modify ]"],
         ),
-        ("a lone word of a list", daily, "day mon", &["day .mon"]),
+        ("a lone word of a list", daily, "day mon", &["day [ mon ]"]),
         (
             "a list of time.Weekday",
             daily,
             "day mon, fri",
             &[
-                "day .mon, .fri",
+                "day [ mon, fri ]",
                 "day time.Weekday.mon, FRI",
-                "day [ .mon, time.Weekday.fri ]",
+                "day [ mon, time.Weekday.fri ]",
                 "day DAYS",
                 "day work_days()",
             ],
@@ -2797,20 +2767,19 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
             "an hourly list of time.Weekday",
             hourly,
             "day mon, fri",
-            &["day DAYS", "day [ .mon, FRI ]"],
+            &["day DAYS", "day [ mon, FRI ]"],
         ),
         (
             "words beside values",
             monthly,
             "day 1, first_mon, last",
-            &["day [ 1, .first_mon, .last ]"],
+            &["day [ 1, first_mon, last ]"],
         ),
         (
             "a plugin enum's member",
             tracker,
             "min_priority urgent",
             &[
-                "min_priority .urgent",
                 "min_priority tracker.Priority.urgent",
                 "min_priority PRIO",
                 "min_priority top_priority()",
@@ -2820,13 +2789,13 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
             "a list of a plugin enum",
             tracker,
             "only urgent, high",
-            &["only [ .urgent, tracker.Priority.high ]", "only PRIOS"],
+            &["only [ urgent, tracker.Priority.high ]", "only PRIOS"],
         ),
         (
             "a lone member of a list",
             tracker,
             "only urgent",
-            &["only PRIO", "only .urgent"],
+            &["only PRIO", "only [ urgent ]"],
         ),
         (
             "a list in brackets",
@@ -2900,10 +2869,10 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
             assert_eq!(coded_config, config, "{kind}: {line} lowers as {bare}");
         }
     }
-    // Written as code writes it, a word is a word, and a list of them a list of words.
+    // Written in full or as a constant holds it, a word is a word, and a list of them a list
+    // of words.
     let word = |word: &str| SettingValue::Word(word.into());
     for (body, line, key, value) in [
-        (manual, "keep_runs .always", "keep_runs", word("always")),
         (
             tracker,
             "min_priority tracker.Priority.urgent",

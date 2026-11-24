@@ -881,7 +881,7 @@ in flight from `$TMPDIR/afkd/runs/` as well as the kept runs; a remote `afkd run
 | after a success | kept                        | deleted                                  |
 | after a fault   | kept                        | **moved** to `runs/<identity>/<run id>/` |
 
-**`instances`.** It takes one of three forms, bare or with a dot: `n(N)` is an elastic pool
+**`instances`.** It takes one of three forms, written bare: `n(N)` is an elastic pool
 of up to N copies in the whole configuration; `each(LIST)` is one fixed copy per string of
 `LIST`, a `list[str]` known at load, where a string may stand twice and each time is a copy of
 its own, and `run.instance` is that string (`instances` gives the strings no meaning of its

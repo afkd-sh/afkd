@@ -3209,10 +3209,10 @@ main = true
 
     #[test]
     fn a_kinds_bare_word_reaches_the_plugin_as_its_name() {
-        // A trigger kind's setting (reference §2.4, §11.9): a word written bare or as code
-        // writes it, in an optional key, an `enum?`, an optional list and a map's entries, is
-        // sent as the member's name, both in the `hello` the kind's plugin gets and as
-        // `typed_settings` types the kind's keys, and a lone item of the list as a list of one.
+        // A trigger kind's setting (reference §2.4, §11.9): a word written bare, in an optional
+        // key, an `enum?`, an optional list and a map's entries, is sent as the member's name,
+        // both in the `hello` the kind's plugin gets and as `typed_settings` types the kind's
+        // keys, and a lone item of the list as a list of one.
         const MANIFEST: &str = include_str!(
             "../../lang/tests/conformance/services/a_plugin_kinds_setting_takes_its_words_bare/plugins/@local/probe/afkd-plugin.toml"
         );
@@ -3259,13 +3259,13 @@ main = true
         });
         for lines in [
             "  floor high\n  mode fast\n  level high, low\n  weights { web: urgent, \"docs — 日本\": low }",
-            "  floor .high\n  mode .fast\n  level [ .high, .low ]\n  weights { web: .urgent, \"docs — 日本\": .low }",
+            "  floor high\n  mode fast\n  level [ high, low ]\n  weights { web: urgent, \"docs — 日本\": low }",
         ] {
             let (hello, typed) = sent(lines);
             assert_eq!(hello, both, "hello: {lines}");
             assert_eq!(typed, both, "typed: {lines}");
         }
-        for lines in ["  level high", "  level .high", "  level [ high ]"] {
+        for lines in ["  level high", "  level [ high ]"] {
             let (hello, typed) = sent(lines);
             assert_eq!(
                 hello["level"],

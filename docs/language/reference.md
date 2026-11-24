@@ -638,8 +638,8 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body takes the bare word, `keep_runs on_fail`, or the member as code writes it, `keep_runs .on_fail`, and both load to the same value; so does a member of a config's own enum in a schema instance's settings (§5.5).
-- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above: `.urgent` where its type is known and `desk.Priority.urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority high`, or any value of it as code writes it, `min_priority .high`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.urgent` beside `Prio :: desk.Priority` (§2.14).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body takes the bare word, `keep_runs on_fail`, and only that: `keep_runs .on_fail` is an error (§5.3). So does a member of a config's own enum in a schema instance's settings (§5.5).
+- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above: `.urgent` where its type is known and `desk.Priority.urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority high`, or the member in full or a constant of it, `min_priority desk.Priority.high`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.urgent` beside `Prio :: desk.Priority` (§2.14).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
 **Members that carry values.** A member may declare the types of values it carries, in order: `failed(str, int)`.
@@ -650,7 +650,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
 - **Text and keys.** An enum with a member that carries values does not interpolate and keys no map; match it first and use what an arm reads. It is still a list item.
 - **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
-- **Settings.** An enum of plain members is set in a schema instance's settings bare, `stage canary`, or as code writes it, `stage .canary`, `stage Stage.canary` or a constant of it (§5.5). One with a member that carries values is set only as code writes it, `.running(2)` or `.queued`.
+- **Settings.** An enum of plain members is set in a schema instance's settings bare, `stage canary`, or as `stage Stage.canary` or a constant of it (§5.5); `stage .canary` is an error. One with a member that carries values has no bare word and is set in full, `Build.running(2)` or `Build.queued`, or as a constant of it; its `.running(2)` or `.queued` is an error, as every setting's `.member` is (§5.3).
 - **`ok` and `err`.** A member named `ok` or `err` carries no values: `.ok(…)` and `.err(…)` build a result (§2.13), wherever they stand. A plain `ok` member, as in `Verdict :: enum { ok, no }`, is an ordinary member, written `.ok`.
 
 <!-- validate: decl -->
@@ -725,7 +725,8 @@ release :: service(kanban) {
 - `member "<member>" is declared twice`, with a note at the first. Hint: `delete one`.
 - `cannot tell which enum .<member> belongs to`. Hint: `write it in full: Target.staging`, or, when several enums have the member, `write it in full, as in Http.get or Method.get`. For a local, `t := .staging`, the hint writes the local with its type: `write t: Target = .staging`, or `write it with its enum, as in y: Http = .get or y: Method = .get`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := .high` is `write effort: claude.Effort = .high` and `day := .fri` is `write day: time.Weekday = .fri`.
 - `<Enum> has no member "<member>"`. Hint: `did you mean Target.staging?`, or `its members are Target.staging and Target.production`, for a member written in full; for a bare `.member` they are `did you mean .staging?` and `its members are .staging and .production`.
-- `expected Target, found str`, for a string where the enum goes. Hint: `write .staging`.
+- `.queued is no setting value`, for `.queued` or `.running(2)` written as the value of a setting of an enum with a member that carries values, which has no bare word. Hint: `write Build.queued`, or `write Build.running(2)`, the member in full with its values as written. A dotted word the enum lacks is `Build has no member "stagng"`, hinted in full, `did you mean Build.queued?` or `its members are Build.queued and Build.running`.
+- `expected Target, found str`, for a string where the enum goes. Hint: `write .staging`. For a setting of an enum with a member that carries values, the hint writes the member in full: `write Build.queued` for `"queued"`, and `its members are Build.queued and Build.running` for a string that names none.
 - `expected str, found Target`. Hint: `interpolate it: "#{t}"`.
 - `cannot compare Target with str`. Hint: `write .production`. Between two enums it is `cannot compare Target with Http`, hint `compare values of one type`.
 - `cannot order Target`. Hint: `enum values are not ordered: compare them with == or !=`.
@@ -2624,16 +2625,16 @@ The bodies of a queue, a sandbox, a service, an agent and a schema instance are 
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
-- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member as code writes it, `.high` or `Stage.canary`, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
-- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, or as code writes it, `keep_runs .always`. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member either way, `stage canary` or `stage .canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A quoted word is an error, and `afkd fmt` keeps a member as it is written.
-- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`. A word among them may be written as code writes it, `events .create, .modify`.
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
+- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, and only so: `keep_runs .on_fail` is an error. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day mon` is `time.Weekday.mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values has no bare word and is set in full, `state Build.queued` (§2.4).
+- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`, `events create, modify`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
   - A line that ends in `,` carries the list onto the next line (§1.3), so a long list is one item per line.
   - The empty list keeps its brackets: `ignore [ ]`.
   - Brackets stay legal, and `afkd fmt` drops them, writing one item per line under the first when the list does not fit on one.
   - Only a setting drops them. In code and in a constant, a list literal keeps its brackets.
-- **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, as a bare word or as code writes it.
+- **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, as a bare word, `{ web: canary }`, the member in full or a constant.
 - **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run) { … }`. Or it takes the name of a proc of its type: `on_run build` (§10.3).
 - **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
 - `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
@@ -2664,7 +2665,7 @@ docs :: service(fswatch) {
 }
 ```
 
-A word written as code writes it loads to what its bare spelling does, and a schema's enum field takes a member in full or a constant of it too:
+A word is written bare, and a schema's enum field takes a member in full or a constant of it too, each loading to what the bare word does:
 
 ```afk
 import "svc:fswatch"
@@ -2679,7 +2680,7 @@ Target :: schema {
 LIVE :: Stage.canary
 
 staging :: Target {
-  stage .canary
+  stage canary
   order Stage.stable, LIVE
 }
 
@@ -2687,9 +2688,9 @@ heavy :: queue { capacity 2 }
 
 docs :: service(fswatch) {
   paths     "docs"
-  events    .create, .modify
+  events    create, modify
   queue     heavy(priority=.high)
-  keep_runs .always
+  keep_runs always
 
   on_run proc(run, changes) {
     $ ./build-docs.sh #{len(changes)} #{staging.stage}
@@ -2731,6 +2732,7 @@ repo_jail :: sandbox {
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of canary or stable`.
 - `<key> has no value "<word>"`, with the note `keep_runs takes always or on_fail`. Hint: `did you mean "always"?`, or `write one of its words, such as keep_runs always`.
+- `.<word> is no setting value`, for a word a key takes written with its dot, as `keep_runs .on_fail`, `stage .canary`, a `monthly` day token `.fifth_mon` or an `instances` form `.n(2)`, in a whole value, a list item or a map entry. Hint: `write on_fail`, `write n(2)`, the word or form without its dot. A dotted word the key lacks is `<key> has no value "<word>"`, as for a bare one. An enum with a member that carries values is set in full (§2.4), and its hint writes the member so: `write Build.queued`.
 - `<key> takes a bare word`, for a value of a key of afkd's or a plugin's words that is no word: no type names those words, so no constant or call holds one. Hint: `write one of always or on_fail`.
 - `<word> is a bare word here`, for a quoted word. Hint: `write always, without quotes`.
 - `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: jail :: sandbox { … }` where the key takes a definition.
@@ -2805,7 +2807,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 **Filling one in.**
 
 - `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
-- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member bare, `stage stable`, or as code writes it, `.stable`, `Stage.stable` or a constant of it, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set as code writes it, `.running(2)` or `.queued`.
+- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member as the bare word, `stage stable`, or as `Stage.stable` or a constant of it, and so does an item of a list of it or an entry of a map of it; `stage .stable` is an error. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set in full, `Build.running(2)` or `Build.queued`.
 - A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
 - A slot is written as a service's slot is (§10.3), naming the schema's parameters: `on_done proc() { … }`, `pick proc(hosts) { … }`. Every parameter is named in order, the names are free, and `_` skips one. A parameter's type may be left out, and is then the schema's; one that is written must be the schema's. The return type is the schema's and is not written again.
 - Or a slot names a proc of the slot's whole type, its return type included: `pick first_host`, with `first_host :: proc(hosts: list[str]) -> str`. The parameter names are free, as in §10.3.
@@ -4588,7 +4590,7 @@ Under a tracker trigger each attempt is a run of its own, so an item that fails 
 
 ### 10.6 Instances
 
-`instances` takes one of three forms, each written bare or with a dot as a word is (§5.2). An `n(N)` count is the ceiling of an elastic pool: the service starts with one copy, starts the next whenever none is idle, and stops an idle copy after 10 minutes while another is idle, never going past its N. N is an `int` from 1 to 10 known at load, a constant included. An `each(LIST)` is no pool: it is one fixed copy per string of its list. A service with no `instances` is `n(1)`.
+`instances` takes one of three forms, each written bare, as a word is (§5.2): `.n(2)` is no setting value (§5.3). An `n(N)` count is the ceiling of an elastic pool: the service starts with one copy, starts the next whenever none is idle, and stops an idle copy after 10 minutes while another is idle, never going past its N. N is an `int` from 1 to 10 known at load, a constant included. An `each(LIST)` is no pool: it is one fixed copy per string of its list. A service with no `instances` is `n(1)`.
 
 - **`n(N)`** runs a pool of up to N copies in the whole configuration.
 - **`each(LIST)`** runs one copy per string of `LIST`, a `list[str]` known at load, `keys(ACCOUNTS)` of a constant map included, with 1 to 10 strings. An element may stand more than once, and each time it does is a copy of its own with the same `run.instance`, so `each(["a", "a", "b"])` is two copies on `"a"` and one on `"b"`. `instances` gives the strings no meaning of its own: the config reads them, such as to pick the account a copy runs on.
@@ -4676,6 +4678,7 @@ for i in 0..<3 {
 - `expected list[str], found map[str, int]`, and `expected list[str], found list[int]`, for an `each` of a value that is not a `list[str]`.
 - `on takes a map from a machine pattern to n(N) or each(LIST)`, for `on` of a value that is not a map literal, and for an entry of it that is neither.
 - `on names at least one machine pattern`, for `on({})`, and `a machine pattern is not empty`, for an entry whose key is `""`.
+- `.n is no setting value`, and likewise `.each` and `.on`, for a form written with its dot, in the value or in an entry of `on`. Hint: `write n(2)`, the form as written without its dot, `n(…)` over several lines.
 - `instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})`, for any other value. Hint, for a bare count such as `instances 3`: `write n(N) for a pool of up to N copies`.
 - Warning: `a pool of up to 3 copies behind service(manual) adds runs, not capacity`, with the note `a pool grows with claimed work, and service(manual) claims nothing`. The count is the pool's N, or the largest above 1 of an `on`'s `n(N)` entries; `n(1)` and `each(LIST)` are no pool.
 - Warning: `a pool of up to 3 copies on a lane of capacity 1 never grows`, with the note `queue "lane" (daemon.afk:3) admits one run at a time`. Hint: `give the lane more capacity, or write instances n(1)`.
@@ -4812,7 +4815,7 @@ inbox_sync :: service(interval) {
 | `catch_up` | `bool` | `false` | make up one time missed while afkd was down |
 
 - `at` times are 24-hour, `"02:30"`, `"17:05"`.
-- **`day`** holds `time.Weekday` members (§14.8), written bare, `day mon, fri`, or as code writes them, `.fri` or `time.Weekday.fri`, or a constant or a call at load that gives one or a list of them (§5.3). So code compares the day it reads with the setting's own with `==`, as the second example does.
+- **`day`** holds `time.Weekday` members (§14.8), written bare, `day mon, fri`, as `time.Weekday.fri`, or as a constant or a call at load that gives one or a list of them (§5.3). A bare `mon` is the weekday even beside a queue or other definition named `mon`. So code compares the day it reads with the setting's own with `==`, as the second example does.
 - **`catch_up`.** Without it, a time that passes while afkd is down is skipped. With it, one missed time runs once when afkd is back, however many passed.
 - `timezone` names a zone such as `"Europe/Oslo"` or `"Asia/Tokyo"`, in any case: `"asia/tokyo"` is
   Tokyo too. A name afkd's zone database does not know is an error.
@@ -4867,8 +4870,8 @@ timesheets :: service(hourly) {
 **Errors**
 
 - `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, at the setting's line.
-- `day has no value "mnday"`, for `day mnday` or `day .mnday`, with the note `day takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as day mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
-- `expected time.Weekday, found int`, for `day [ .mon, LIMIT ]` with `LIMIT :: 3`, with the note `setting "day" takes a list[time.Weekday]`. Hint: `write one of mon, tue, wed, thu, fri, sat or sun`. A lone value of another type is `expected list[time.Weekday], found Weekday`, for `day OURS` with `OURS :: Weekday.fri` of a config's own `Weekday`, which is another enum.
+- `day has no value "mnday"`, for `day mnday`, or `day .mnday`, a dotted word that is no member, with the note `day takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as day mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
+- `expected time.Weekday, found int`, for `day [ mon, LIMIT ]` with `LIMIT :: 3`, with the note `setting "day" takes a list[time.Weekday]`. Hint: `write one of mon, tue, wed, thu, fri, sat or sun`. A lone value of another type is `expected list[time.Weekday], found Weekday`, for `day OURS` with `OURS :: Weekday.fri` of a config's own `Weekday`, which is another enum.
 - `time.Weekday has no member "mnday"`, for `day time.Weekday.mnday`. Hint: `its members are time.Weekday.mon, time.Weekday.tue, time.Weekday.wed, time.Weekday.thu, time.Weekday.fri, time.Weekday.sat and time.Weekday.sun`.
 - `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
 - `unknown timezone "Europe/Olso"`. Hint: `did you mean "Europe/Oslo"?`. A name with no zone near it, `"Mars/Olympus"`, has the hint `write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone`.
@@ -4921,7 +4924,7 @@ A day token is:
 - `last`, the month's last day;
 - `<ordinal>_<weekday>`, where the ordinal is `first`, `second`, `third`, `fourth`, `fifth` or `last`, and the weekday is `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun` or `weekday`, a day from Monday to Friday: `first_mon`, `last_fri`, `last_weekday`.
 
-A month without the day is skipped, never moved to its last day: day `31` skips the months of 30 days and February, and `fifth_mon` the months with four Mondays. Each is a warning whose hint gives `last` and `last_<weekday>` for the end of every month.
+A token is a bare word, as every setting's word is: `.fifth_mon` is no setting value (§5.3). A month without the day is skipped, never moved to its last day: day `31` skips the months of 30 days and February, and `fifth_mon` the months with four Mondays. Each is a warning whose hint gives `last` and `last_<weekday>` for the end of every month.
 
 ```afk
 import "svc:monthly"
@@ -4941,6 +4944,7 @@ reconcile :: service(monthly) {
 
 - `day must be 1 to 31 or <the day words>, not 32`, for an int out of range.
 - `day has no value "first_funday"`, with a note listing the words. Hint: `write one of its words, such as day last`.
+- `.fifth_mon is no setting value`, for a token written with its dot. Hint: `write fifth_mon`.
 - `` Invalid monthly setting `at`: `6pm` is not a `HH:MM` time ``.
 - Warning: `day 31 never runs in a month shorter than 31 days`, and the same for days 29 and 30, with the note `such a month is skipped, not shifted to its last day`. Hint: `use last or a last_<weekday> token for the end of every month`.
 - Warning: `fifth_fri never runs in a month with only four Fridays`, with the same note and hint.
@@ -5501,7 +5505,7 @@ A provider's manifest declares, with types, everything a config can name of it:
 | actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the type its `returns` names: a handle type or a list of one, or any type a parameter takes but `enum` | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
-| enums | `<leaf>.<Enum>`, a member `.member` where its type is known and `<leaf>.<Enum>.<member>` elsewhere | `desk.Priority`, `desk.Priority.urgent` | §2.4 |
+| enums | `<leaf>.<Enum>`, a member `.member` in code where its type is known and `<leaf>.<Enum>.<member>` elsewhere, the bare word in a setting | `desk.Priority`, `desk.Priority.urgent`, `min_priority urgent` | §2.4, §5.3 |
 | structs | `<leaf>.<Struct>`, built `<leaf>.<Struct>{ … }` with its fields' defaults | `helpdesk.Account{ token: KEY }` | §2.5 |
 | its error type | `<leaf>.Error`, which its actions return and its worker kinds' calls give as their `.err` | `kanban.Error` | §2.9 |
 | skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
@@ -5773,7 +5777,7 @@ log_lines 500
 ```
 
 - **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afk` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file. A configuration a joined machine runs reads the file among its own files, `plugins/@examples/web_ui.afk` from its root, and never the machine's.
-- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5). The fallback is a literal, or a `fail(…)` that fails the load when the variable is unset, for a value the plugin cannot do without: `token env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")` (§5.2).
+- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5). The fallback is a literal, or a `fail(…)` that fails the load when the variable is unset, for a value the plugin cannot do without: `token env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")` (§5.2). A key of an enum takes its member as the bare word, `theme dark`, as a setting does (§5.3): `theme .dark` is `.dark is no setting value`, hint `write dark`.
 - **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result: a companion at start and on every reload, a provider in each request that starts it for one action or withable (§13.5, §13.8). A reload's changed file reaches a provider's next call. A key written `nil` reaches the plugin as `null`, its default not filled in; a key left out takes its default, or is not sent when it has none.
 - **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.
 - **Ignored files.** A file for a plugin that is not installed, for a conf pack, or for a companion or provider with no config schema, is a warning, and nothing reads it.

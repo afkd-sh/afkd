@@ -3184,6 +3184,11 @@ fn cases() -> Vec<Case> {
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs urgent\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
+            "settings/a_dotted_member_is_no_setting_value",
+            ".always is no setting value",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs .always\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
             "settings/quoted_enum_word",
             "always is a bare word here",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs \"always\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
@@ -4026,7 +4031,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 508;
+const SITES: usize = 509;
 
 #[test]
 fn the_catalogue_covers_every_site() {

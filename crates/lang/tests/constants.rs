@@ -779,10 +779,10 @@ daemon.afk:13:12: error: may has no value "redd"
 }
 
 #[test]
-fn a_dotted_member_is_its_word_whole_as_a_list_item_and_as_a_map_entry() {
-    // A `.word` is the member its bare word is (§4.3, §5.2): as a whole value, as an item of a
-    // list beside a bare one, and as the value of a map entry, an optional item's and an
-    // optional map's included, its key quoted or not.
+fn a_bare_word_is_its_member_whole_as_a_list_item_and_as_a_map_entry() {
+    // A bare word is the member it names (§4.3, §5.2): as a whole value, as an item of a list,
+    // and as the value of a map entry, an optional item's and an optional map's included, its
+    // key quoted or not.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"
@@ -798,12 +798,12 @@ Batch :: schema {
 }
 
 big :: Batch {
-  one  .red
-  days .red, green
-  dot  { a: green, b: .red }
-  opt  { a: .green }
-  may  { a: .red }
-  q    { "x-y — 日本": .red }
+  one  red
+  days red, green
+  dot  { a: green, b: red }
+  opt  { a: green }
+  may  { a: red }
+  q    { "x-y — 日本": red }
 }
 
 ONE  :: big.one
@@ -832,8 +832,8 @@ Q    :: big.q
 fn only_an_enum_of_plain_members_hints_its_members_under_a_mismatch() {
     // A value of another type where a member goes is the mismatch, hinted with the members a
     // setting writes bare only where the enum's members carry nothing (§5.2). A field of an
-    // enum with a member that carries values takes code's spelling alone, so its mismatch,
-    // through a constant or written in place, has no such hint.
+    // enum with a member that carries values is set in full, so its mismatch, through a
+    // constant or written in place, has no such hint.
     let dir = config_dir(&[(
         "daemon.afk",
         r"
@@ -956,14 +956,14 @@ daemon.afk:21:17: error: q has no value "blue"
 }
 
 #[test]
-fn an_instance_set_as_code_writes_it_holds_what_its_bare_words_hold() {
-    // One schema filled four ways (§4.3, §5.2, §5.11): `bare` in a setting's own spelling,
-    // `dotted` with each member as `.member`, `full` as `Stage.member`, and `named` through
-    // constants. Each field of the last three holds what `bare`'s does.
+fn an_instance_set_in_full_holds_what_its_bare_words_hold() {
+    // One schema filled three ways (§4.3, §5.2, §5.11): `bare` with each member as its word,
+    // `full` as `Stage.member`, and `named` through constants. Each field of the last two
+    // holds what `bare`'s does.
     const FIELDS: [&str; 11] = [
         "stage", "hue", "order", "one", "by", "repo", "note", "retries", "wait", "name", "tags",
     ];
-    const SPELLINGS: [&str; 3] = ["dotted", "full", "named"];
+    const SPELLINGS: [&str; 2] = ["full", "named"];
     let mut src = r#"
 Stage :: enum { canary, stable }
 
@@ -1008,20 +1008,6 @@ bare :: Target {
   wait    5m
   name    "名前 ✓"
   tags    "a — α", "b"
-}
-
-dotted :: Target {
-  stage   .canary
-  hue     .canary
-  order   .canary, .stable
-  one     .canary
-  by      { web: .canary, "docs — 日本": .stable }
-  repo    Repo{ name: "web — ウェブ", stage: .canary }
-  note    "note — 日本"
-  retries 3
-  wait    5m
-  name    "名前 ✓"
-  tags    [ "a — α", "b" ]
 }
 
 full :: Target {
@@ -1084,12 +1070,12 @@ fn a_field_typed_with_a_plugins_enum_holds_its_bare_word_as_the_member() {
     // A field of a provider plugin's enum takes its members bare as a field of a config's own
     // enum does (§4.3, §16.3): the enum written as the type, through an alias, as a list's item,
     // lone or not, as a map's value and as an optional, and a `name := default` field whose
-    // default is the enum's member or a list of one. `bare` holds each member's name, `dotted`
-    // and `full` hold what `bare` does, and a misspelt word is the checker's one error per key.
+    // default is the enum's member or a list of one. `bare` holds each member's name, `full`
+    // holds what `bare` does, and a misspelt word is the checker's one error per key.
     const FIELDS: [&str; 8] = [
         "prio", "ranks", "one", "by", "maybe", "alias", "floor", "lanes",
     ];
-    const SPELLINGS: [&str; 2] = ["dotted", "full"];
+    const SPELLINGS: [&str; 1] = ["full"];
     const SCHEMA: &str = r#"import "@test/tracker"
 
 Rank :: tracker.Priority
@@ -1116,17 +1102,6 @@ bare :: Target {
   alias high
   floor low
   lanes urgent, low
-}
-
-dotted :: Target {
-  prio  .high
-  ranks .urgent, .low
-  one   .high
-  by    { web: .normal, "docs — 日本": .low }
-  maybe .urgent
-  alias .high
-  floor .low
-  lanes .urgent, .low
 }
 
 full :: Target {

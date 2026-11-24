@@ -1232,13 +1232,13 @@ impl<'a> Builder<'a> {
     }
 
     /// `expr`, a setting's value or an item of one, as a key of type `ty` takes it: a
-    /// word, bare or as code writes it, stays a word where `ty` takes one (§5.2, §17.1), an
+    /// bare word stays a word where `ty` takes one (§5.2, §17.1), an
     /// optional key's value is read as the type it holds, a map literal of words holds each
     /// word as its name, any other value of an enum is folded to the member it is, a sandbox
     /// or queue is a reference, an `instances` form is its form, and anything else is
     /// evaluated.
     fn typed(&mut self, cx: &mut Cx<'_>, ty: &ValueType, expr: &ast::Expr) -> SettingValue {
-        // A word, bare or `.word`, is a word. A key that takes a value or words, such as a
+        // A bare word is a word. A key that takes a value or words, such as a
         // monthly `day`, reads only a written one so: a quoted word, a constant holding it or
         // an `env.get(…)` reading it is a string (§13.4).
         if let Some(word) = schema::setting_word(ty, expr) {

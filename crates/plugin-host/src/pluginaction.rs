@@ -686,15 +686,15 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_files_word_reaches_the_plugin_as_its_name_however_it_is_written() {
-        // A provider's settings file (reference §2.4, §13.9): a word written bare or as code
-        // writes it, in an optional key, an `enum?`, an optional list and a map's entries,
-        // is sent as the member's name, and a lone item of the list as a list of one.
+    fn a_settings_files_word_reaches_the_plugin_as_its_name_however_it_is_listed() {
+        // A provider's settings file (reference §2.4, §13.9): a bare word, in an optional key,
+        // an `enum?`, an optional list and a map's entries, is sent as the member's name, and
+        // a lone item of the list as a list of one.
         const DAEMON: &str = include_str!(
-            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_its_words_as_code_writes_them/daemon.afk"
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_no_dotted_word/daemon.afk"
         );
         const MANIFEST: &str = include_str!(
-            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_its_words_as_code_writes_them/plugins/@local/opt/afkd-plugin.toml"
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_no_dotted_word/plugins/@local/opt/afkd-plugin.toml"
         );
         let sent = |file: &str| sent_settings(DAEMON, MANIFEST, file);
         let both = json!({
@@ -705,11 +705,11 @@ mod tests {
         });
         for file in [
             "floor high\nmode fast\nlevel high, low\nweights { web: urgent, \"docs — 日本\": low }\n",
-            "floor .high\nmode .fast\nlevel [ .high, .low ]\nweights { web: .urgent, \"docs — 日本\": .low }\n",
+            "floor high\nmode fast\nlevel [ high, low ]\nweights { web: urgent, \"docs — 日本\": low }\n",
         ] {
             assert_eq!(sent(file), both, "{file}");
         }
-        for file in ["level high\n", "level .high\n", "level [ high ]\n"] {
+        for file in ["level high\n", "level [ high ]\n"] {
             assert_eq!(sent(file)["level"], json!(["high"]), "{file}");
         }
     }

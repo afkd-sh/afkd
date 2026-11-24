@@ -2,8 +2,7 @@
 // spec: 5.3, 9.1, 9.2, 11.2
 // A setting's value that does not fit says what fits: a quoted number, a constant of
 // another type, a missing required setting, a keep_runs that is not a word, and a queue or
-// sandbox name nothing declares each hint their fix. A word written as code writes it,
-// `.always`, fits.
+// sandbox name nothing declares each hint their fix. A bare word, `always`, fits.
 import "afkd"; import "svc:interval"; import "svc:manual"
 
 heavy :: queue { capacity "4"; size 2 } // error: expected int, found str // note: setting "capacity" takes an int // hint: write 4 without quotes // error: unknown setting "size" for queue // hint: its settings are capacity
@@ -23,9 +22,9 @@ ranked :: service(manual) {
   }
 }
 
-dotted :: service(manual) {
+worded :: service(manual) {
   queue     heavy
-  keep_runs .always
+  keep_runs always
   on_run proc(run: afkd.Run) {
     $ echo "#{run.id}"
   }

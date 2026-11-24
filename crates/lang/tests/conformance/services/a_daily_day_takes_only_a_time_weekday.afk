@@ -3,7 +3,8 @@
 // A `daily` or `hourly` service's `day` takes only `time.Weekday`'s members: a config's own
 // enum of the same members is another type, and an int is no weekday, each the mismatch any
 // typed setting gives, hinted with the members. A dotted word that is no member is the error
-// its bare word gives, and a member in full that the enum lacks is the enum's error.
+// its bare word gives (a dotted member is no setting value at all), and a member in full that
+// the enum lacks is the enum's error.
 import "afkd"; import "std:time"; import "svc:daily"; import "svc:hourly"
 
 Weekday :: enum { mon, tue, wed, thu, fri, sat, sun }
@@ -13,7 +14,7 @@ LIMIT :: 3
 
 payroll :: service(daily) {
   at  "16:00"
-  day OURS // error: expected list[time.Weekday], found Weekday // note: setting "day" takes a list[time.Weekday] // note: "OURS" is a Weekday, declared here (daemon.afk:11)
+  day OURS // error: expected list[time.Weekday], found Weekday // note: setting "day" takes a list[time.Weekday] // note: "OURS" is a Weekday, declared here (daemon.afk:12)
   on_run proc(run: afkd.Run) {
     $ ./run-payroll.sh --team 経理
   }
@@ -21,7 +22,7 @@ payroll :: service(daily) {
 
 timesheets :: service(hourly) {
   at  ":00"
-  day [ .mon, LIMIT ] // error: expected time.Weekday, found int // note: setting "day" takes a list[time.Weekday] // note: "LIMIT" is an int, declared here (daemon.afk:12) // hint: write one of mon, tue, wed, thu, fri, sat or sun
+  day [ mon, LIMIT ] // error: expected time.Weekday, found int // note: setting "day" takes a list[time.Weekday] // note: "LIMIT" is an int, declared here (daemon.afk:13) // hint: write one of mon, tue, wed, thu, fri, sat or sun
   on_run proc(run: afkd.Run) {
     $ ./sync-timesheets.sh
   }

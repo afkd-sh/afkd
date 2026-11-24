@@ -1,8 +1,8 @@
 // case: check
 // spec: 11.3, 11.4, 14.8, 2.4
 // A `daily` or `hourly` service's `day` takes `time.Weekday`, the enum `time.weekday` returns:
-// written bare, as code writes it, `.fri` or `time.Weekday.fri`, or a constant or a call at
-// load that gives one or a list of them, mixed, with brackets or without. Code reads the day
+// written bare, `fri`, as `time.Weekday.fri`, or as a constant or a call at load that gives
+// one or a list of them, mixed, with brackets or without. Code reads the day
 // with `time.weekday` and compares it with `==` against the constant the setting names.
 import "afkd"; import "std:time"; import "svc:daily"; import "svc:hourly"
 
@@ -38,7 +38,7 @@ backups :: service(daily) {
 
 standup :: service(daily) {
   at  "09:15"
-  day [ .thu, time.Weekday.fri ]
+  day [ time.Weekday.thu, time.Weekday.fri ]
   on_run proc(run: afkd.Run) {
     $ echo "standup — 朝会"
   }
@@ -46,7 +46,7 @@ standup :: service(daily) {
 
 timesheets :: service(hourly) {
   at  ":00"
-  day mon, .tue, time.Weekday.wed, PAYDAY
+  day mon, time.Weekday.tue, time.Weekday.wed, PAYDAY
   on_run proc(run: afkd.Run) {
     $ ./sync-timesheets.sh
   }

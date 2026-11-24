@@ -1,5 +1,0 @@
-// ~/.config/afkd/plugins/@local/opt.afk
-floor   .high
-mode    .fast
-level   [ .high, .low ]
-weights { web: .urgent, "docs — 日本": .low }

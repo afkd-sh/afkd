@@ -1,11 +1,11 @@
 // case: fail
 // spec: 5.3, 2.4, 5.5
-// A field of a config's own enum written as code writes it is judged as code judges it: a
+// A field of a config's own enum written in full, `Stage.canary`, is judged as code judges it: a
 // member the enum lacks, in full, is the enum's error, and a value of another type is the
 // mismatch any typed setting gives, in a list or a map too, hinted with the enum's members.
 // A dotted word the enum lacks is the error its bare word gives, and a quoted member is still
-// pointed at its bare word. A field of an enum whose member carries values takes only code's
-// spelling, so its mismatch names no bare members.
+// pointed at its bare word. A field of an enum whose member carries values is set in full, so
+// its mismatch names no bare members, and its hint writes a member in full, never with a dot.
 Stage :: enum { canary, stable }
 Rollout :: enum { canary, rolled }
 
@@ -26,7 +26,7 @@ typo :: Target {
 
 foreign :: Target {
   stage Rollout.canary // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // hint: write one of canary or stable
-  order [ .canary, Rollout.rolled ] // error: expected Stage, found Rollout // note: setting "order" takes a list[Stage] // hint: write one of canary or stable
+  order [ canary, Rollout.rolled ] // error: expected Stage, found Rollout // note: setting "order" takes a list[Stage] // hint: write one of canary or stable
   by    WORDS // error: expected map[str, Stage], found map[str, str] // note: setting "by" takes a map[str, Stage] // note: "WORDS" is a map[str, str], declared here (daemon.afk:19)
 }
 
@@ -50,4 +50,12 @@ Job :: schema {
 
 nightly :: Job {
   state 3 // error: expected Build, found int // note: setting "state" takes a Build
+}
+
+named_member :: Job {
+  state "queued" // error: expected Build, found str // note: setting "state" takes a Build // hint: write Build.queued
+}
+
+unnamed_member :: Job {
+  state "foo" // error: expected Build, found str // note: setting "state" takes a Build // hint: its members are Build.queued and Build.running
 }

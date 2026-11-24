@@ -1,8 +1,8 @@
 // case: run
 // spec: 5.5, 2.4
-// An instance whose enum fields are set as code writes them runs as one set with their bare
-// words: a member, a list of them and a map of them hold the same values, and each field of
-// the two compares equal.
+// An instance whose enum fields are set with the member in full, `Stage.canary`, or a
+// constant that holds one runs as one set with their bare words: a member, a list of them and
+// a map of them hold the same values, and each field of the two compares equal.
 import "afkd"; import "svc:manual"
 
 Stage :: enum { canary, stable }
@@ -23,8 +23,8 @@ bare :: Target {
 
 coded :: Target {
   stage LIVE
-  order [ .stable, Stage.canary ]
-  by    { web: Stage.stable, "docs — 日本": .canary }
+  order [ Stage.stable, LIVE ]
+  by    { web: Stage.stable, "docs — 日本": Stage.canary }
 }
 
 site :: service(manual) {

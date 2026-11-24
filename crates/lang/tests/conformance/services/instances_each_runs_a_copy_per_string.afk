@@ -2,8 +2,8 @@
 // spec: 10.6
 // `each(LIST)` runs one fixed copy per string of a `list[str]` known at load, no pool: the
 // copies are named by their place in the list, a string standing twice is two copies, and
-// `run.instance` is the copy's string. It is a form of `instances` itself, bare or as code
-// writes it, and a value of `on({…})`. The list holds 1 to 10 strings.
+// `run.instance` is the copy's string. It is a form of `instances` itself and a value of
+// `on({…})`. The list holds 1 to 10 strings.
 import "afkd"; import "svc:manual"
 
 M :: {"a": 1, "b": 2}
@@ -16,7 +16,7 @@ accounts :: service(manual) {
 }
 
 solo :: service(manual) {
-  instances .each(["solo"])
+  instances each(["solo"])
   on_run proc(run: afkd.Run) {
     $ echo "単独 #{run.instance}"
   }

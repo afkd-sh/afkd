@@ -5,8 +5,9 @@
 // its definitions as `agents.<name>`.
 //
 // A call makes an agent: `claude.agent(…)` or `codex.agent(…)`, its kind imported from
-// its agent package, and every setting a named argument. A word is an enum's member,
-// `.high`, and a list a list. Every setting is optional; the defaults are shown in
+// its agent package, and every setting a named argument. A call is code, so it writes an
+// enum's member with a dot, `effort=.high`; an agent block's setting writes it bare,
+// `effort high`. A list is a list. Every setting is optional; the defaults are shown in
 // comments.
 
 import "ai:claude"
@@ -46,12 +47,12 @@ reviewer :: agent(claude) {
 }
 
 // The second worker kind. codex takes `model` (forwarded verbatim), its OWN `effort`
-// scale, `codex.Effort` (`.minimal` is legal, `.max` is not), and afkd's `timeout`,
+// scale, `codex.Effort` (`minimal` is legal, `max` is not), and afkd's `timeout`,
 // `skills` and `session`. It has no tool-permission settings; passing one is a load
 // error.
 codexer :: agent(codex) {
   timeout 20m
   model   "gpt-5.1-codex"
-  effort  high   // .minimal, .low, .medium, .high or .xhigh
-  session shared // one durable conversation for this agent (default: .fresh)
+  effort  high   // minimal, low, medium, high or xhigh
+  session shared // one durable conversation for this agent (default: fresh)
 }

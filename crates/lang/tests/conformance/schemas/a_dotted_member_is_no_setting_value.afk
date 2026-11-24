@@ -1,0 +1,93 @@
+// case: fail
+// spec: 5.3, 2.4, 5.5, 10.6, 11.5
+// A setting takes an enum's member as the bare word only: `.member` is no setting value, in a
+// service, an agent block, a plugin's setting and a schema instance alike, as a whole value, a
+// list item or a map entry, and the hint writes the bare word. The `instances` forms and a
+// `monthly` day token lose the dot the same way. An enum whose member carries values has no
+// bare word, so its member is written in full, and its hint writes it so; a dotted word the
+// enum lacks is the enum's own `has no member` error. Code keeps `.member`.
+import "afkd"; import "svc:manual"; import "svc:daily"; import "svc:monthly"
+import "ai:claude"
+import "@test/tracker"
+
+Stage :: enum { canary, stable }
+Build :: enum { queued, running(int) }
+
+Target :: schema {
+  stage:  Stage,
+  order:  list[Stage],
+  by:     map[str, Stage],
+  state:  Build,
+  batch:  list[Build],
+  lone:   list[Build]?,
+  maybe:  Build?,
+}
+
+Job :: schema {
+  state: Build,
+}
+
+dotted :: Target {
+  stage  .canary // error: .canary is no setting value // hint: write canary
+  order  .canary, stable // error: .canary is no setting value // hint: write canary
+  by     { web: .stable } // error: .stable is no setting value // hint: write stable
+  state  .queued // error: .queued is no setting value // hint: write Build.queued
+  batch  [ Build.queued, .running(2) ] // error: .running is no setting value // hint: write Build.running(2)
+  lone   .queued // error: .queued is no setting value // hint: write Build.queued
+  maybe  .queued // error: .queued is no setting value // hint: write Build.queued
+}
+
+running :: Job {
+  state .running(2) // error: .running is no setting value // hint: write Build.running(2)
+}
+
+Solo :: schema {
+  builds: list[Build],
+}
+
+alone :: Solo {
+  builds .queued // error: .queued is no setting value // hint: write Build.queued
+}
+
+missing :: Job {
+  state .nomember // error: Build has no member "nomember" // hint: its members are Build.queued and Build.running
+}
+
+reviewer :: agent(claude) {
+  effort .high // error: .high is no setting value // hint: write high
+}
+
+triage :: service(tracker) {
+  team         "ENG"
+  min_priority .urgent // error: .urgent is no setting value // hint: write urgent
+  on_run proc(run, workspace, issue) { }
+}
+
+nightly :: service(manual) {
+  keep_runs .on_fail // error: .on_fail is no setting value // hint: write on_fail
+  on_run proc(run: afkd.Run) {
+    $ echo "夜 #{reviewer("review") ?? ""}"
+  }
+}
+
+pooled :: service(manual) {
+  instances .n(2) // error: .n is no setting value // hint: write n(2)
+  on_run proc(run: afkd.Run) { }
+}
+
+by_machine :: service(manual) {
+  instances on({"*": .n(1)}) // error: .n is no setting value // hint: write n(1)
+  on_run proc(run: afkd.Run) { }
+}
+
+weekly :: service(daily) {
+  at  "09:00"
+  day .fri // error: .fri is no setting value // hint: write fri
+  on_run proc(run: afkd.Run) { }
+}
+
+monthly_report :: service(monthly) {
+  at  "09:00"
+  day [ 1, .fifth_mon ] // error: .fifth_mon is no setting value // hint: write fifth_mon
+  on_run proc(run: afkd.Run) { }
+}

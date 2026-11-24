@@ -1,0 +1,90 @@
+// case: check
+// spec: 2.4, 5.3, 5.5, 13.3
+// A setting of an enum takes its member as the bare word, `keep_runs on_fail`, wherever the
+// enum comes from: afkd's words in a service and an agent block, a plugin's enum, and a
+// config's own enum in a schema instance. It takes any other value of the enum as code types
+// it too: the member in full, `Stage.canary`, a constant that holds one, or a list constant of
+// them for a list field. A list field takes them mixed, with brackets or without, and a map
+// field's entries take them either way too.
+import "afkd"; import "svc:manual"; import "svc:fswatch"; import "ai:claude"
+import "@test/tracker"
+
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  stage: Stage,
+  order: list[Stage],
+  one:   list[Stage],
+  by:    map[str, Stage],
+}
+
+THOROUGH :: claude.Effort.high
+URGENT   :: tracker.Priority.urgent
+LIVE     :: Stage.canary
+LANES    :: [ Stage.stable, LIVE ]
+BY       :: { web: Stage.canary, "docs — 日本": Stage.stable }
+
+reviewer :: agent(claude) {
+  effort          high
+  permission_mode plan
+  session         fresh
+}
+
+careful :: agent(claude) {
+  effort THOROUGH
+}
+
+nightly :: service(manual) {
+  keep_runs on_fail
+  on_run proc(run: afkd.Run) {
+    $ echo "#{reviewer("review") ?? ""} #{careful("review") ?? ""}"
+  }
+}
+
+watcher :: service(fswatch) {
+  paths  "src"
+  events create, modify
+  on_run proc(run: afkd.Run, changes: list[str]) { }
+}
+
+triage :: service(tracker) {
+  team         "ENG"
+  min_priority urgent
+  only         urgent, high
+  on_run proc(run, workspace, issue) { }
+}
+
+full :: service(tracker) {
+  team         "OPS"
+  min_priority tracker.Priority.urgent
+  only         [ tracker.Priority.urgent, high ]
+  on_run proc(run, workspace, issue) { }
+}
+
+held :: service(tracker) {
+  team         "QA"
+  min_priority URGENT
+  only         URGENT
+  on_run proc(run, workspace, issue) { }
+}
+
+staging :: Target {
+  stage canary
+  order canary, stable
+  one   canary
+  by    { web: canary, docs: stable }
+}
+
+canary_lane :: Target {
+  stage Stage.canary
+  order [ Stage.canary, LIVE ]
+  one   LIVE
+  by    BY
+}
+
+stable_lane :: Target {
+  stage LIVE
+  order LANES
+  one   stable
+  by    { "web — 日本": Stage.stable, docs: LIVE }
+}

@@ -3858,9 +3858,9 @@ go :: proc() {
 
 #[test]
 fn fmt_keeps_a_settings_member_as_written() {
-    // A member in a setting keeps the spelling it is written in (§5.2): fmt reads no types,
-    // and a member of an enum whose members carry values has no bare spelling. A list of
-    // them drops its brackets as any settings list does.
+    // A member in a setting keeps the spelling it is written in, bare or in full (§5.2,
+    // §5.3): fmt reads no types, and a member of an enum whose members carry values has no
+    // bare spelling. A list of them drops its brackets as any settings list does.
     let before = r#"import "afkd"
 import "svc:fswatch"
 
@@ -3873,13 +3873,13 @@ Target :: schema {
 
 staging :: Target {
   stage Stage.canary
-  order [ .canary, Stage.stable ]
+  order [ canary, Stage.stable ]
 }
 
 docs :: service(fswatch) {
   paths     "docs — 日本"
-  keep_runs .always
-  events    [ .create, .modify ]
+  keep_runs always
+  events    [ create, modify ]
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
@@ -3898,13 +3898,13 @@ Target :: schema {
 
 staging :: Target {
   stage Stage.canary
-  order .canary, Stage.stable
+  order canary, Stage.stable
 }
 
 docs :: service(fswatch) {
   paths     "docs — 日本"
-  keep_runs .always
-  events    .create, .modify
+  keep_runs always
+  events    create, modify
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs

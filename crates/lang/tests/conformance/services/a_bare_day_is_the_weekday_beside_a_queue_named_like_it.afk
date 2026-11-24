@@ -1,0 +1,25 @@
+// case: check
+// spec: 11.3, 5.3, 14.8
+// In a setting of an enum a bare word is always the enum's member, whatever else is in scope
+// by that name: with a queue `mon` declared, `day mon` is `time.Weekday.mon` and `queue mon`
+// is still the queue. Code reads `.mon` as the weekday as well.
+import "afkd"; import "std:time"; import "svc:daily"; import "svc:manual"
+
+mon :: queue { capacity 1 }
+
+standup :: service(daily) {
+  at  "09:15"
+  day mon
+  on_run proc(run: afkd.Run) {
+    if time.weekday(time.now()) == .mon {
+      $ echo "週の始まり — standup"
+    }
+  }
+}
+
+batch :: service(manual) {
+  queue mon
+  on_run proc(run: afkd.Run) {
+    $ echo "月 — #{run.id}"
+  }
+}

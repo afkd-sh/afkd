@@ -1,6 +1,6 @@
 // case: fail
 // spec: 10.6
-// `instances` takes three forms, each bare or as code writes it, and every `n` count is the
+// `instances` takes three forms, each written bare, and every `n` count is the
 // ceiling of an elastic pool: `n(N)` is a pool of up to N copies in the whole configuration,
 // `each(LIST)` is one fixed copy per string (`instances_each_runs_a_copy_per_string.afk`), and
 // `on({"<pattern>": n(N) or each(LIST), …})` gives each machine a pattern matches a pool of up
@@ -21,13 +21,6 @@ shared :: service(manual) {
   instances n(3) // warning: a pool of up to 3 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
   on_run proc(run: afkd.Run) {
     $ echo "共有 $AFKD_INSTANCE"
-  }
-}
-
-dotted :: service(manual) {
-  instances .n(2) // warning: a pool of up to 2 copies behind service(manual) adds runs, not capacity // note: a pool grows with claimed work, and service(manual) claims nothing
-  on_run proc(run: afkd.Run) {
-    $ echo "点 $AFKD_INSTANCE"
   }
 }
 
@@ -52,8 +45,8 @@ by_name :: service(manual) {
   }
 }
 
-dotted_by_name :: service(manual) {
-  instances .on({"alpha-*": .n(1)})
+one_by_name :: service(manual) {
+  instances on({"alpha-*": n(1)})
   on_run proc(run: afkd.Run) {
     $ echo "点名"
   }
