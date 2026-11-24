@@ -538,8 +538,16 @@ fn status_settles(home: &Path, want: &[(&str, &str)]) -> Result<(), Vec<(String,
 }
 
 /// The `cloud` block of the daemon's `status.json` under `home`, `None` when it has none.
+///
+/// Waits for the daemon's first write of the file, which can come after its socket appears, and
+/// never takes a missing file for a missing block.
 fn cloud_block(home: &Path) -> Option<serde_json::Value> {
-    let text = fs::read_to_string(state_dir(home).join("status.json")).expect("read status.json");
+    let path = state_dir(home).join("status.json");
+    assert!(
+        wait_for(&path, BUDGET),
+        "the daemon never wrote status.json"
+    );
+    let text = fs::read_to_string(&path).expect("read status.json");
     let status: serde_json::Value = serde_json::from_str(&text).expect("status.json parses");
     status.get("cloud").cloned()
 }
@@ -840,6 +848,36 @@ fn a_machine_that_cannot_reach_its_server_says_it_is_waiting_and_runs_nothing() 
     assert_eq!(status_settles(home.path(), &[]), Ok(()));
     std::thread::sleep(QUIET);
     assert_eq!(ticks(home.path()), 0, "a waiting machine ran its files");
+    drain(daemon);
+}
+
+#[test]
+fn the_cloud_helpers_wait_for_a_daemon_slow_to_write_its_status() {
+    use std::os::unix::fs::FileTypeExt as _;
+
+    let home = home_with_files();
+    let gone = closed_server();
+    plant_membership(home.path(), &gone);
+    // A socket path that exists before the daemon binds makes `start_daemon` return before
+    // `status.json` is written; the daemon removes this file when it binds the real socket.
+    fs::write(socket_path(home.path()), "").expect("plant a file at the socket path");
+
+    let daemon = start_daemon(home.path());
+    let block = cloud_settles(home.path(), |block| {
+        block
+            .as_ref()
+            .is_some_and(|block| block["link"] == "waiting")
+    })
+    .expect("the link never waited")
+    .expect("a cloud block");
+    assert_eq!(block["server"], gone.as_str(), "{block}");
+    let kind = fs::metadata(socket_path(home.path()))
+        .expect("the socket path exists")
+        .file_type();
+    assert!(
+        kind.is_socket(),
+        "the daemon never replaced the planted file"
+    );
     drain(daemon);
 }
 

@@ -3227,11 +3227,18 @@ fn start_daemon_indexed(home: &Path, index: &str) -> Daemon {
 }
 
 /// The `cloud` block of the daemon's `status.json` under `home`.
+///
+/// Waits for the daemon's first write of the file, so a missing file is never read as a settled
+/// `null` block. The write is atomic: once the file exists it parses.
 fn cloud_block(home: &Path) -> serde_json::Value {
-    fs::read_to_string(state_dir(home).join("status.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .map_or_default(|status| status["cloud"].clone())
+    let path = state_dir(home).join("status.json");
+    assert!(
+        wait_for(&path, BUDGET),
+        "the daemon never wrote status.json"
+    );
+    let text = fs::read_to_string(&path).expect("read status.json");
+    let status: serde_json::Value = serde_json::from_str(&text).expect("status.json parses");
+    status["cloud"].clone()
 }
 
 /// The version the installed plugin `name`'s manifest under `home` declares.
