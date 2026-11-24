@@ -806,6 +806,12 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
     );
     let at_restart = ticks(&ticks_file);
     let daemon = spawn_headless_from(&exe, home.path(), &[], &[]);
+    // Read the exe only after the first tick: a tick shows the pid runs afkd, as for the
+    // first daemon.
+    assert!(
+        ticks_pass(&ticks_file, at_restart),
+        "the service carries on under the new binary"
+    );
     assert_eq!(
         exe_of(daemon.id()),
         path,
@@ -815,10 +821,6 @@ fn a_daemon_carries_on_with_its_services_after_the_update() {
         std::fs::read(&exe).unwrap(),
         served,
         "which holds the new release"
-    );
-    assert!(
-        ticks_pass(&ticks_file, at_restart),
-        "the service carries on under the new binary"
     );
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, Duration::from_secs(30));
