@@ -2093,6 +2093,11 @@ fn cases() -> Vec<Case> {
         )
         .tests(),
         main_case(
+            "check/inspect_outside_a_test",
+            "inspect is only for tests",
+            "go :: proc(names: list[str]) {\n  inspect(names)\n}\n",
+        ),
+        main_case(
             "check/condition_not_a_bool",
             "a condition is a bool, found str",
             "go :: proc(name: str) {\n  if name {\n    $ echo #{name}\n  }\n}\n",
@@ -4021,7 +4026,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 507;
+const SITES: usize = 508;
 
 #[test]
 fn the_catalogue_covers_every_site() {

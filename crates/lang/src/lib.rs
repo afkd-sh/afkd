@@ -94,10 +94,12 @@ pub use printer::{droppable_returns, fmt_markers, format, format_settings, Forma
 pub use reply::{
     ReplyEnum, ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, ShapeMember, REPLY_KEY,
 };
-pub use report::{Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome};
+pub use report::{
+    Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome, WantEdit,
+};
 pub use resolve::{
     is_inline_proc, is_reserved_word, reserved_words, resolve, written_name, Declared, Evaluation,
-    FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, TestRan, TestStop,
+    FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, Snapshot, TestRan, TestStop,
 };
 pub use schema::{
     CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,
@@ -114,6 +116,7 @@ pub use triggers::{
     DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
     WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS, WEEKDAY_TOKENS,
 };
+pub use wants::write_wants;
 
 pub mod agent;
 pub mod ast;
@@ -123,12 +126,14 @@ pub mod consts;
 pub mod csv;
 pub mod diag;
 mod doc;
+mod doctest;
 pub mod dollar;
 pub mod fence;
 pub mod float;
 pub mod fmt;
 mod frames;
 pub mod highlight;
+mod inspected;
 pub mod ir;
 pub mod json;
 pub mod lexer;
@@ -151,6 +156,7 @@ mod suggest;
 pub mod tool;
 mod trivia;
 pub mod types;
+mod wants;
 
 // The runtime config model and its load keep the bar they were written to: no
 // `expect` outside tests; the workspace's `unwrap_used` holds the rest.

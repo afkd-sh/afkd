@@ -209,3 +209,209 @@ fn validate_and_the_daemon_skip_a_broken_test_file_and_a_test_that_shells_out() 
     assert!(stderr.contains("daemon_test.afk:1:"), "{stderr}");
     assert!(!stdout.contains("passed"), "no test runs: {stdout}");
 }
+
+/// The entry file of the snapshot tree: a service, and a test for each kind of value, a passing
+/// one and a failing one, a missing `want` and a stale one.
+const SNAP_MAIN: &str = r#"import "afkd"
+import "svc:manual"
+import "shared"
+
+hello :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ true
+  }
+}
+
+test "a string passes" {
+  inspect("日本 \"x\"", want="\"日本 \\\"x\\\"\"")
+}
+
+test "a list fails" {
+  inspect([ "a", "b" ], want="[ \"a\" ]")
+}
+
+test "a map has no want yet" {
+  inspect({ b: 2, a: 1 })
+}
+
+test "a struct is stale" {
+  inspect(shared.Commit_Message{ subject: "fix: x", body: "" }, want="stale")
+}
+"#;
+
+/// Package `shared`: a struct, and a proc whose description holds an example of each kind.
+const SNAP_COMMITS: &str = r#"import "std:str"
+
+Commit_Message :: struct {
+  subject: str,
+  body: str,
+}
+
+/// Whether the first line of `message` is `type: subject`.
+///
+/// ```afk test
+/// inspect(check_conventional_commit("fix: x"))
+/// inspect(check_conventional_commit("nope"), want="true")
+/// ```
+///
+/// Parameters:
+///   message : the commit message
+///
+/// Returns whether it is conventional.
+check_conventional_commit :: proc(message: str) -> bool {
+  lines := str.lines(message)
+  if len(lines) == 0 {
+    return false
+  }
+  str.contains(lines[0], ": ")
+}
+"#;
+
+/// Its test file: a struct of its own package, and a list handed in by a pipe.
+const SNAP_COMMITS_TEST: &str = r#"test "the own struct is written bare" {
+  inspect(Commit_Message{ subject: "fix: y", body: "b" })
+}
+
+test "a piped list" {
+  [ 1, 2 ] |> inspect
+}
+"#;
+
+/// A home holding the three snapshot files, written as they are.
+fn snapshot_home() -> tempfile::TempDir {
+    let dir = dir_with_config(SNAP_MAIN);
+    write_sibling(dir.path(), "shared/commits.afk", SNAP_COMMITS);
+    write_sibling(dir.path(), "shared/commits_test.afk", SNAP_COMMITS_TEST);
+    dir
+}
+
+/// `afkd fmt --check` over the config directory of `home`: its exit code and its stdout.
+fn fmt_check(home: &Path) -> (Option<i32>, String) {
+    let config = config_dir(home);
+    let out = run_subcommand_args(home, &["fmt", "--check", config.to_str().expect("UTF-8")]);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn a_run_shows_both_texts_of_a_mismatch_and_says_a_missing_want_is_missing() {
+    let dir = snapshot_home();
+    let (code, stdout, stderr) = afkd_test(dir.path(), &[]);
+    assert_eq!((code, stderr.as_str()), (Some(1), ""), "stdout=\n{stdout}");
+    let daemon = std::fs::read_to_string(daemon_afk(dir.path())).expect("read daemon.afk");
+    let at = |needle: &str| line_of(&daemon, needle);
+    let want = format!(
+        "ok   main    a string passes\n\
+         FAIL main    a list fails: inspect got [ \"a\", \"b\" ], want [ \"a\" ] (daemon.afk:{})\n\
+         FAIL main    a map has no want yet: inspect has no want yet, run afkd test --update (daemon.afk:{})\n\
+         FAIL main    a struct is stale: inspect got shared.Commit_Message{{ subject: \"fix: x\", body: \"\" }}, want stale (daemon.afk:{})\n",
+        at("inspect([ \"a\", \"b\" ]"),
+        at("inspect({ b: 2"),
+        at("inspect(shared.Commit_Message"),
+    );
+    assert!(stdout.starts_with(&want), "{stdout}");
+    let fence = line_of(SNAP_COMMITS, "/// ```afk test");
+    let first = line_of(
+        SNAP_COMMITS,
+        "/// inspect(check_conventional_commit(\"fix: x\"))",
+    );
+    let reason = "inspect has no want yet, run afkd test --update";
+    for line in [
+        format!(
+            "FAIL shared  check_conventional_commit (commits.afk:{fence}): {reason} (commits.afk:{first})"
+        ),
+        format!("FAIL shared  the own struct is written bare: {reason} (commits_test.afk:2)"),
+        format!("FAIL shared  a piped list: {reason} (commits_test.afk:6)"),
+    ] {
+        assert!(stdout.contains(&line), "{line}\nin\n{stdout}");
+    }
+}
+
+#[test]
+fn update_writes_every_want_and_nothing_else_and_the_files_then_pass_and_stay_formatted() {
+    let dir = snapshot_home();
+    // The files start formatted, so afterwards only the wants can have moved them.
+    assert_eq!(fmt_check(dir.path()), (Some(0), String::new()));
+
+    let (code, stdout, stderr) = afkd_test(dir.path(), &["--update"]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "stdout=\n{stdout}");
+    let config = config_dir(dir.path());
+    let shown = |file: &str| config.join(file).display().to_string();
+    assert!(stdout.contains("7 passed, 0 failed\n"), "{stdout}");
+    assert!(
+        stdout.ends_with(&format!(
+            "updated {}: 3 want(s)\nupdated {}: 2 want(s)\nupdated {}: 2 want(s)\n",
+            shown("daemon.afk"),
+            shown("shared/commits.afk"),
+            shown("shared/commits_test.afk"),
+        )),
+        "{stdout}"
+    );
+
+    let read = |file: &str| std::fs::read_to_string(config.join(file)).expect("read");
+    let main = SNAP_MAIN
+        .replace(
+            "inspect([ \"a\", \"b\" ], want=\"[ \\\"a\\\" ]\")",
+            "inspect([ \"a\", \"b\" ], want=\"[ \\\"a\\\", \\\"b\\\" ]\")",
+        )
+        .replace(
+            "inspect({ b: 2, a: 1 })",
+            "inspect({ b: 2, a: 1 }, want=\"{ a: 1, b: 2 }\")",
+        )
+        .replace(
+            "inspect(shared.Commit_Message{ subject: \"fix: x\", body: \"\" }, want=\"stale\")",
+            "inspect(\n    shared.Commit_Message{ subject: \"fix: x\", body: \"\" },\n    want=\"shared.Commit_Message{ subject: \\\"fix: x\\\", body: \\\"\\\" }\",\n  )",
+        );
+    assert_eq!(read("daemon.afk"), main);
+    let commits = SNAP_COMMITS
+        .replace(
+            "/// inspect(check_conventional_commit(\"fix: x\"))",
+            "/// inspect(check_conventional_commit(\"fix: x\"), want=\"true\")",
+        )
+        .replace("(\"nope\"), want=\"true\")", "(\"nope\"), want=\"false\")");
+    assert_eq!(read("shared/commits.afk"), commits);
+    let test_file = SNAP_COMMITS_TEST
+        .replace(
+            "inspect(Commit_Message{ subject: \"fix: y\", body: \"b\" })",
+            "inspect(\n    Commit_Message{ subject: \"fix: y\", body: \"b\" },\n    want=\"Commit_Message{ subject: \\\"fix: y\\\", body: \\\"b\\\" }\",\n  )",
+        )
+        .replace(
+            "[ 1, 2 ] |> inspect",
+            "[ 1, 2 ] |> inspect(want=\"[ 1, 2 ]\")",
+        );
+    assert_eq!(read("shared/commits_test.afk"), test_file);
+
+    // Written, they hold: a run passes, and the files are still as `afkd fmt` writes them.
+    let (code, stdout, stderr) = afkd_test(dir.path(), &[]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "stdout=\n{stdout}");
+    assert!(stdout.ends_with("7 passed, 0 failed\n"), "{stdout}");
+    assert_eq!(fmt_check(dir.path()), (Some(0), String::new()));
+    // Nothing is left to update.
+    let (code, stdout, _) = afkd_test(dir.path(), &["--update"]);
+    assert_eq!(code, Some(0));
+    assert!(!stdout.contains("updated"), "{stdout}");
+}
+
+#[test]
+fn update_belongs_to_test_and_the_help_says_so() {
+    let dir = snapshot_home();
+    let out = run_subcommand_args(dir.path(), &["fmt", "--update"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--update"), "{stderr}");
+
+    let help = run_subcommand_args(dir.path(), &["--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    let row = help
+        .lines()
+        .find(|line| line.trim_start().starts_with("--update  "))
+        .unwrap_or_else(|| panic!("`afkd --help` has a `--update` row:\n{help}"));
+    assert!(
+        row.trim()
+            .strip_prefix("--update")
+            .is_some_and(|desc| desc.trim_start().starts_with("With test:")),
+        "the row names the command it belongs to: {row}"
+    );
+}

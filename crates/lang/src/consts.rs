@@ -1463,6 +1463,8 @@ impl<'p> Resolver<'p, '_> {
                     Some(Value::Member { name, values })
                 }
                 None if cx.calls != Calls::Nothing => self.load_call(cx, span, callee, args, None),
+                // The checker's: `inspect` is only for tests.
+                None if self.is_inspect(cx, callee) => None,
                 None => self.not_load_time(cx, span, "a call"),
             },
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
@@ -1753,6 +1755,18 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// Whether `callee` is the prelude's `inspect`, which only a test may call (§3.8).
+    fn is_inspect(&mut self, cx: Cx, callee: &Expr) -> bool {
+        matches!(
+            &callee.kind,
+            ExprKind::Name(name) if name == "inspect"
+                && matches!(
+                    self.lookup_at(cx.file, name, callee.span),
+                    Some(Target::Prelude("inspect"))
+                )
+        )
+    }
+
     /// `env.get(name)` (§14.6): the variable, read as it is evaluated, which in a
     /// constant is at load; `nil` when it is unset. A check that only types reads none.
     fn env_get(&mut self, cx: Cx, args: &'p [Arg]) -> Option<Value> {
@@ -1795,6 +1809,8 @@ impl<'p> Resolver<'p, '_> {
                     self.agent_arg(file, local, &arg.value);
                 }
             }
+            // The checker's: `inspect` is only for tests.
+            ExprKind::Call { callee, .. } if self.is_inspect(cx, callee) => {}
             ExprKind::Call { .. } => {
                 self.not_load_time(cx, expr.span, "a call");
             }

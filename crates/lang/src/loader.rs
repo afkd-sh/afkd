@@ -12,7 +12,9 @@ use crate::consts::Zone;
 use crate::error::ConfigError;
 use crate::lower::{lower, LowerError};
 use crate::model::Config;
-use crate::report::{Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome};
+use crate::report::{
+    Finding, ImportEdge, LintFinding, LoadOutcome, TestFailure, TestOutcome, WantEdit,
+};
 use crate::{
     CheckOptions, Diagnostic, Evaluation, FileDiagnostic, FileId, InstalledPlugin, LoadOptions,
     LoadedFile, Program, ResolveOptions, Resolved, Schemas, Severity, SourceFile, Span, Tests,
@@ -208,6 +210,7 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
     }
     if outcome.errors.is_empty() {
         outcome.tests = paths.tests(&resolved);
+        outcome.wants = paths.wants(&resolved);
     }
     outcome
 }
@@ -323,6 +326,21 @@ impl Paths<'_> {
                         line: source.position(stop.span.start).line,
                     }
                 }),
+            })
+            .collect()
+    }
+
+    /// What each `inspect` of the tests the load updated wrote that its `want` does not say
+    /// (§3.8), in the order they ran, each in the file it is written in.
+    fn wants(&self, resolved: &Resolved<'_>) -> Vec<WantEdit> {
+        resolved
+            .snapshots
+            .iter()
+            .map(|snapshot| WantEdit {
+                file: self.path(snapshot.file),
+                call: snapshot.call,
+                want: snapshot.want,
+                text: snapshot.text.clone(),
             })
             .collect()
     }

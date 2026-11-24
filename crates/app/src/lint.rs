@@ -160,10 +160,11 @@ mod tests {
     /// (reference §19.4).
     fn lint(root: &Path) -> Vec<LintFinding> {
         let providers = ProviderRegistry::builtin();
-        let (report, ran) =
+        let (report, ran, wants) =
             crate::validate_report_as(root, &providers, Reading::Tests(Tests::Check));
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert!(ran.is_empty(), "lint runs no test: {ran:?}");
+        assert!(wants.is_empty(), "lint writes no want: {wants:?}");
         lint_files(root, &report, &providers).unwrap()
     }
 

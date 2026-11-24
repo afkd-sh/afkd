@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use afkd_lang::{
     load_v2, load_v2_from, AgentDecl, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome,
-    PluginSchema, Schemas, Tests, Tree, V2Options,
+    PluginSchema, Schemas, Span, Tests, Tree, V2Options, WantEdit,
 };
 
 use crate::support;
@@ -1041,6 +1041,38 @@ fn the_outcome_lists_each_test_with_its_failures_file_and_line_in_its_packages_t
     let (_dir, run) = load_tests(&broken, Tests::Run(&[]));
     assert!(!run.errors.is_empty());
     assert_eq!(run.tests, Vec::new());
+}
+
+#[test]
+fn the_outcome_carries_the_wants_an_update_found_and_none_when_the_load_has_an_error() {
+    let src = "test \"t\" {\n  inspect([ 1 ])\n  inspect(\"a\", want=\"old\")\n}\n";
+    let (dir, updated) = load_tests(&[("daemon.afk", src)], Tests::Update(&[]));
+    assert!(updated.errors.is_empty(), "{:?}", updated.errors);
+    assert_eq!(
+        updated.wants,
+        [
+            WantEdit {
+                file: dir.path().join("daemon.afk"),
+                call: Span::new(13, 27),
+                want: None,
+                text: "[ 1 ]".to_owned(),
+            },
+            WantEdit {
+                file: dir.path().join("daemon.afk"),
+                call: Span::new(30, 54),
+                want: Some(Span::new(48, 53)),
+                text: "\"a\"".to_owned(),
+            },
+        ]
+    );
+    // `Run` fails the tests and records nothing.
+    let (_dir, run) = load_tests(&[("daemon.afk", src)], Tests::Run(&[]));
+    assert_eq!(run.wants, Vec::new());
+    // A load with an error runs nothing, so it finds no want.
+    let broken = format!("{src}\nx :: (\n");
+    let (_dir, run) = load_tests(&[("daemon.afk", &broken)], Tests::Update(&[]));
+    assert!(!run.errors.is_empty());
+    assert_eq!(run.wants, Vec::new());
 }
 
 #[test]

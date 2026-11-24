@@ -27,6 +27,7 @@ use crate::diag::{Diagnostic, Lint, Severity, Span};
 use crate::doc::ProcDoc;
 use crate::endpoint::daemon_endpoint;
 use crate::frames::{Frames, Named};
+use crate::inspected::Inspected;
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::model::MAX_QUEUE_WEIGHT;
@@ -133,6 +134,9 @@ pub struct Checked {
     /// what tells the IR builder, which has no types, whether its body's last expression is
     /// returned, as the types it reads from the type it fits leave it no `->` to count.
     pub(crate) inline_returns: HashMap<(FileId, Span), usize>,
+    /// The shape of the type each `inspect` of a test is passed (§3.8), by file and the call's
+    /// span: what tells the writer a `str` that is a member from one that is not.
+    pub(crate) inspected: Inspected,
 }
 
 /// What [`check`] needs besides the program.
@@ -377,6 +381,8 @@ struct Checker<'a> {
     float_sums: HashSet<(FileId, Span)>,
     /// Each `??` whose left side is a `result[T, E]`, by file and span.
     result_fallbacks: HashSet<(FileId, Span)>,
+    /// The shape of the type each `inspect` is passed, by file and the call's span.
+    inspected: Inspected,
     /// Each `fail(…)` on the right of `??` in a constant's own value, by file and span: it
     /// runs at load, failing the load when the left side gives no value (§5.2), so it is
     /// checked as a call where any other `fail(…)` there is the evaluator's to refuse.
@@ -866,6 +872,9 @@ struct Bound<'a> {
     follows: Option<Type>,
     /// The type of the list, map or string a prelude call was passed (§14.1).
     collection: Option<Type>,
+    /// The type the argument each parameter of a fixed type got is, by the parameter's index,
+    /// where it was typed: what `inspect`'s `x` is.
+    typed: Vec<Option<Type>>,
     /// The type each proc an `fn` call was passed got, by its parameter's index (§14.21).
     procs: Vec<(usize, Type)>,
     /// Each proc that takes type parameters an `fn` call was passed by its name, by its
@@ -962,6 +971,7 @@ impl<'a> Checker<'a> {
             agent_calls: HashSet::new(),
             never_calls: HashSet::new(),
             float_sums: HashSet::new(),
+            inspected: Inspected::default(),
             result_fallbacks: HashSet::new(),
             load_fallback_fails: HashSet::new(),
             agent_replies: HashMap::new(),
@@ -2834,6 +2844,18 @@ impl<'a> Checker<'a> {
     fn local_key(&self, file: FileId, decl: &ast::Decl) -> Option<(FileId, usize)> {
         let local = self.resolved.local(file, decl)?;
         Some((local.file, decl.name.span.start))
+    }
+
+    /// The name and type of each field of struct type `ty`, in declaration order; `None` when
+    /// `ty` is not a struct.
+    fn field_types_of(&self, ty: &Type) -> Option<Vec<(String, Type)>> {
+        let fields = self.struct_fields(ty)?;
+        Some(
+            fields
+                .iter()
+                .map(|(name, ty, _, _)| ((*name).to_owned(), ty.clone()))
+                .collect(),
+        )
     }
 
     /// The fields of struct type `ty`, in declaration order, each typed in the
@@ -6639,6 +6661,24 @@ impl<'a> Checker<'a> {
             self.stray_muts(sc, args);
             return vec![self.member_build(sc, expr, callee, built, args, None)];
         }
+        // `inspect` writes a test's own value into its test (§3.8): anywhere else it is the one
+        // error, and the load evaluator, which reports no other, stays silent.
+        if self.is_inspect(sc, callee) && !matches!(sc.code, Code::Test) {
+            self.push(
+                sc.file,
+                Diagnostic::error(callee.span, "inspect is only for tests")
+                    .hint("call inspect in a test block"),
+            );
+            if sc.site != Site::Code {
+                // Where a value goes, the one error is all there is to say.
+                return vec![Type::Unknown];
+            }
+            self.stray_muts(sc, args);
+            for arg in args {
+                self.expr(sc, &arg.value, None, VALUE);
+            }
+            return Vec::new();
+        }
         match sc.site {
             // `env.get(…)` reads when it is evaluated, which in a constant or a default
             // is at load (§14.6).
@@ -6763,6 +6803,14 @@ impl<'a> Checker<'a> {
         };
         let shown = self.text(sc.file, callee.span);
         let bound = self.bind(sc, expr.span, &sig, args, shown, words);
+        // What an `inspect` of a test is passed is typed, so the writer knows its members.
+        if let Some(ty) = bound.typed.first().and_then(Option::as_ref) {
+            if self.is_inspect(sc, callee) {
+                let mut inspected = std::mem::take(&mut self.inspected);
+                inspected.record((sc.file, expr.span), ty, &|ty| self.field_types_of(ty));
+                self.inspected = inspected;
+            }
+        }
         // A setting a call to an agent sets for itself takes its key's rules (§9.3).
         if let Some(found) = &agent {
             for (param, arg) in sig.params.iter().zip(&bound.args).skip(1) {
@@ -6873,6 +6921,19 @@ impl<'a> Checker<'a> {
     fn is_env_get(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
         self.std_callee(sc, callee)
             .is_some_and(|f| f.ns == Some("env") && f.name == "get")
+    }
+
+    /// Whether `callee` is the prelude's `inspect`, which a local of that name hides.
+    fn is_inspect(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
+        let ExprKind::Name(name) = &callee.kind else {
+            return false;
+        };
+        name == "inspect"
+            && sc.local(name).is_none()
+            && matches!(
+                self.lookup(sc.file, name, callee.span),
+                Some(Target::Prelude("inspect"))
+            )
     }
 
     /// Whether `callee` runs at load where a constant or a parameter's default calls it
@@ -7682,6 +7743,7 @@ impl<'a> Checker<'a> {
             .any(|p| matches!(p.ty, ParamTy::Item | ParamTy::Added | ParamTy::Joined));
         let mut follows: Option<Type> = None;
         let mut collection: Option<Type> = None;
+        let mut arg_types: Vec<Option<Type>> = vec![None; params.len()];
         let mut procs: Vec<(usize, Type)> = Vec::new();
         let mut generic: Vec<(usize, &'a ast::Decl)> = Vec::new();
         let mut inline: Vec<(usize, &'a Expr)> = Vec::new();
@@ -7897,6 +7959,7 @@ impl<'a> Checker<'a> {
                             callee: shown,
                         },
                     );
+                    arg_types[i] = Some(got.clone());
                     if let (Type::Agent(_, any), Type::Agent(_, value)) = (ty, got) {
                         if **any == Type::Unknown {
                             follows = Some(*value);
@@ -8172,6 +8235,7 @@ impl<'a> Checker<'a> {
             args: bound,
             follows,
             collection,
+            typed: arg_types,
             procs,
             generic,
             inline,
@@ -9069,6 +9133,7 @@ impl<'a> Checker<'a> {
             proc_instances: self.proc_instances,
             secret_places: self.secret_places,
             inline_returns: self.inline_returns,
+            inspected: self.inspected,
         }
     }
 }

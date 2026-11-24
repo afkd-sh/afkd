@@ -118,6 +118,8 @@ enum StdTy {
     Mapped,
     /// `T?`: `fn.find`'s, one item of the call's list or `nil`.
     Found,
+    /// `T`: a value of any type, `inspect`'s `x` (§3.8).
+    Value,
     /// `proc(x: A) -> C`: `fn.compose`'s, from its first proc's parameter to its second's
     /// return.
     Composed,
@@ -214,6 +216,7 @@ impl StdTy {
             | Self::Takes(_)
             | Self::Mapped
             | Self::Found
+            | Self::Value
             | Self::Composed => Type::Unknown,
         }
     }
@@ -224,7 +227,7 @@ impl StdTy {
     fn higher_written(self) -> Option<&'static str> {
         Some(match self {
             Self::Items | Self::Joined => "list[T]",
-            Self::Added => "T",
+            Self::Added | Self::Value => "T",
             Self::Takes(shape) => shape.written(),
             Self::Mapped => "list[U]",
             Self::Found => "T?",
@@ -779,6 +782,17 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Never),
         "ends the run with a fault (§4.9); it never returns",
     )),
+    fun(
+        None,
+        "inspect",
+        &[
+            pos("x", StdTy::Value),
+            named_default("want", StdTy::OptStr, "nil"),
+        ],
+        None,
+        "in a test, fails it unless `x` written as source is `want`; `afkd test --update` writes \
+         `want` (§3.8)",
+    ),
     // §14.2
     StdFn {
         error: Some(StdError::Of("fs")),
@@ -2086,6 +2100,25 @@ mod tests {
         assert_eq!(fail.params[0].presence, Presence::Default);
         assert_eq!(fail.rets, [Type::Never]);
         assert_eq!(namespaces_of("fail", agent::fixture()), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn inspect_takes_any_value_and_a_named_want_and_does_not_run_at_load() {
+        let inspect = lookup(None, "inspect").unwrap();
+        let sig = inspect.signature();
+        assert_eq!(sig.params.len(), 2);
+        assert_eq!(sig.params[0].name, "x");
+        assert!(!sig.params[0].named_only);
+        assert_eq!(sig.params[0].presence, Presence::Required);
+        assert!(matches!(sig.params[0].ty, ParamTy::Is(Type::Unknown)));
+        assert_eq!(sig.params[1].name, "want");
+        assert!(sig.params[1].named_only);
+        assert_eq!(sig.params[1].presence, Presence::Default);
+        assert!(
+            matches!(&sig.params[1].ty, ParamTy::Is(ty) if *ty == Type::optional(Type::String))
+        );
+        assert_eq!(sig.rets, Vec::<Type>::new());
+        assert!(!inspect.at_load);
     }
 
     #[test]

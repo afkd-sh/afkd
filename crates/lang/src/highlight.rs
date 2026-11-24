@@ -244,7 +244,7 @@ fn word_role(
         "list" | "map" | "result" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
         "fs" | "git" | "env" | "int" | "float" | "sh" | "exec" | "len" | "delete_key"
         | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
-        | "fail" => Role::Identity,
+        | "fail" | "inspect" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         // A member after a `.` is a package's own: `claude.agent(…)`.

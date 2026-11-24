@@ -15,6 +15,7 @@ mod fixtures;
 mod fuzz;
 mod habits;
 mod highlight;
+mod inspect;
 mod ir;
 mod lint_fmt;
 mod load_v2;

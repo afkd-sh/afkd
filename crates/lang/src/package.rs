@@ -16,6 +16,7 @@ use crate::agent::{self, AgentDecl};
 use crate::ast::{self, ImportKind, Item};
 use crate::collection::{self, PackageRef};
 use crate::diag::{Diagnostic, Lint, Severity, SourceFile, Span};
+use crate::doctest;
 use crate::lexer::is_identifier;
 use crate::naming::{is_package_name, Case};
 use crate::parser::{parse, parse_settings, Parsed};
@@ -108,6 +109,10 @@ pub enum Tests<'a> {
     /// Loads them as `Check` does and runs every test whose name contains one of the names,
     /// or every test for an empty list: `afkd test`.
     Run(&'a [String]),
+    /// Runs the tests `Run` does, and an `inspect` whose `want` is missing or differs records
+    /// what it wrote ([`Snapshot`](crate::Snapshot)) in place of failing the test: `afkd test
+    /// --update`.
+    Update(&'a [String]),
 }
 
 /// A file [`load`] read, as an index into [`Program::sources`].
@@ -1369,6 +1374,14 @@ impl<'a> Loader<'a> {
                     .files
                     .iter_mut()
                     .for_each(|file| drop_tests(&mut file.parsed));
+            } else {
+                // The examples in the descriptions are tests of their package (§19.1).
+                for file in &mut found.files {
+                    let relative = file.path.strip_prefix(&found.dir).unwrap_or(&file.path);
+                    let shown = relative.to_string_lossy().replace('\\', "/");
+                    let source = self.sources[file.id.0].text();
+                    add_examples(source, &shown, &mut file.parsed, self.opts.agents);
+                }
             }
             // What a package file sees leaves out what its test files declare (§3.8).
             let tops = top_level_names(&found.files, false);
@@ -1622,6 +1635,37 @@ fn top_level_names(files: &[Candidate], with_tests: bool) -> HashSet<String> {
             Item::Daemon(_) | Item::Test(_) => None,
         })
         .collect()
+}
+
+/// Adds a test to `parsed`, a file read from `src` and shown as `file`, for each ```` ```afk
+/// test ```` example in the description of a top-level declaration (§19.1), before the
+/// declaration, so the tests stay in source order. The test is named for the declaration and
+/// the line of the example's opening fence, `is_conventional (commits.afk:62)`, and the
+/// diagnostics of its syntax are the file's.
+pub(crate) fn add_examples(
+    src: &str,
+    file: &str,
+    parsed: &mut Parsed,
+    agents: &'static [AgentDecl],
+) {
+    let items = std::mem::take(&mut parsed.file.items);
+    let mut with = Vec::with_capacity(items.len());
+    for item in items {
+        if let Item::Decl(decl) = &item {
+            for example in doctest::examples(src, decl.trivia.doc_lines()) {
+                let mut read = parse(&example.masked, agents);
+                parsed.diagnostics.append(&mut read.diagnostics);
+                for item in read.file.items {
+                    if let Item::Test(mut test) = item {
+                        test.name = format!("{} ({file}:{})", decl.name.name, example.line);
+                        with.push(Item::Test(test));
+                    }
+                }
+            }
+        }
+        with.push(item);
+    }
+    parsed.file.items = with;
 }
 
 /// Drops the test blocks of a parsed file, and the diagnostics inside them: a load that

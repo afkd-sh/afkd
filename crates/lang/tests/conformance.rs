@@ -208,6 +208,12 @@ const EXEMPT: &[(&str, Need, &str)] = &[
         "what `afkd test` runs, prints and exits is the CLI's, which crates/cli/tests/e2e_test.rs \
          holds, while a case loads as every other command does, with no test",
     ),
+    (
+        "19.5",
+        Need::Both,
+        "a snapshot and an example test are read, run and written only by loads that read tests, \
+         `afkd test`'s, which a case's is not; tests/inspect.rs and the CLI's e2e_test.rs hold them",
+    ),
 ];
 
 /// Whether the gate holds `section` to cases: a numbered heading of the reference with text

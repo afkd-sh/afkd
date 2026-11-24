@@ -314,7 +314,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `test` |
 | Definition kinds | `agent` `sandbox` `queue` `service` |
-| Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
+| Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `inspect` |
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
@@ -5877,6 +5877,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) | yes |
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ | yes |
 | `fail(reason := "failed") -> !` | ends the run with a fault (§4.9); it never returns | yes |
+| `inspect(x: T, ~want: str? = nil)` | in a test, fails it unless `x` written as source, on one line, is `want`; a statement only (§19.5) | no |
 | `.ok(value) -> result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) | no |
 | `.err(error) -> result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) | no |
 
@@ -5959,6 +5960,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - `missing argument from of slice`, and `to is named-only` for `slice(names, 0, 2)` with the hint `pass it by name: to=2` (§3.7).
 - `unknown name "revers"`. Hint: `did you mean "reverse"?`, and the same for each prelude function.
 - `prelude function "sh" is not a value` (§3.7).
+- `inspect is only for tests`, for an `inspect(…)` anywhere but directly in the body of a test: a proc, a constant, a setting, a parameter's default or a proc written inline (§19.5). Hint: `call inspect in a test block`. A proc's call is the one error, whatever its arguments are.
 - Warning: `this sh command duplicates fs.make_dir`, and the same for each std function. Hint: `call fs.make_dir(…), which needs no shell`. For an `exec` list, `this exec command duplicates fs.make_dir`, with the hint `call fs.make_dir(…) instead`.
 - Fails the run: `exec's command list is empty`, `sh's timeout cannot be negative`, `exec's timeout cannot be negative`, and `int: <x> is outside the 64-bit integer range` (§2.2).
 
@@ -8036,7 +8038,7 @@ test_block = 'test' string_lit block
 
 ### 19.3 What a test may do
 
-- A test body runs as the proc a constant calls runs at load (§5.2): it may compute from constants, top-level procs and the std functions that run at load, and call `fail(…)`.
+- A test body runs as the proc a constant calls runs at load (§5.2): it may compute from constants, top-level procs and the std functions that run at load, and call `fail(…)` and `inspect(…)` (§19.5).
 - Any other thing it reaches is a load error, wherever tests are loaded: `sh`, `exec`, a `$` line, an agent or a session, a `with`, a `parallel`, a local definition, the proc value of a parameter and any std call that does not run at load.
 - The test is checked as a proc's body is (§4, §6), so a type error, an unused value and a call of an unknown name are reported as in a proc. A generic proc a test calls (§6.7) builds no instance of its own: the program's instances are the package files' alone.
 
@@ -8052,3 +8054,27 @@ test_block = 'test' string_lit block
 - It prints a line a test: `ok   <package>  <name>` for a pass and `FAIL <package>  <name>: <reason> (<file>:<line>)` for a failure, the package column as wide as the widest shown, `main` for package main, the file relative to the test's package directory when it is in it, and the reason as written when it spans lines. Then it prints `<n> passed, <m> failed`.
 - It exits 0 when every selected test passes, none selected included, and 1 when a test fails, or the load does: a configuration that does not load prints `afkd validate`'s card and runs no test. It takes no target and no `--log-format`.
 - Every other load skips test files and drops test blocks (§12.3), so a test file that does not load never breaks a configuration, the daemon and `afkd validate` among them. `afkd lint` reads test files and test blocks and runs none, `afkd fmt` formats them as any `.afk` file, and the highlighter paints `test` as a keyword where a string follows it.
+- `afkd test --update` runs the tests as above, and writes the wants its `inspect` calls found into their files (§19.5). It prints `updated <file>: <n> want(s)` for each file it wrote, after the totals, and exits as a run does, 1 more when a file cannot be written. It belongs to `test` alone: beside any other command it is unrecognised input.
+
+### 19.5 Snapshots and example tests
+
+A test compares a value with what it should be by writing the value out as source, and `afkd test --update` writes what the test expects in.
+
+```afk
+test "a subject is split" {
+  parts := [ "fix", "tidy up" ]
+  inspect(parts, want="[ \"fix\", \"tidy up\" ]")
+}
+```
+
+- **`inspect(x, want="…")`** writes `x` as afk source on one line, the form a constant of the value is written in (§5.8): `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`, `.failed("red", 101)`. Two changes are made to it: a member that carries no values is written `.name`, and a struct the configuration declares lists its fields in declaration order, `Commit_Message{ subject: "fix: x", body: "" }`, under the name the test's package writes it, bare in the package that declares it and `pkg.Name` in any other. The test fails at the `inspect` unless that text is `want`.
+- **A statement only.** `inspect` returns nothing, and only a test may call it, directly in its own body, in a loop or an `if` of it too: a proc, one only tests call and one in a test file included, a constant, a setting, a parameter's default and a proc written inline are refused, as one call site there could hand it a different value each time. It is a reserved prelude word (§1.6) that a local or a parameter may shadow.
+- **Failing.** A text that is not `want` fails the test at the `inspect`, with the reason `inspect got <text>, want <want>`. A call with no `want`, or a `want=nil`, fails it with `inspect has no want yet, run afkd test --update`.
+- **`--update`.** Each `inspect` of a test that passes whose `want` is missing or is not what it wrote records its text in place of failing, so its test passes, and the text is written into the file after the run: the value of its `want` argument is replaced by a string literal, or `want="…"` is added after the last argument written inside the parentheses, which a call piped into, `x |> inspect`, takes as `x |> inspect(want="…")`. A call reached twice in one test, in a loop, is held to the text it wrote the first time and fails the test with `inspect got <text>, want <the first text>` when it writes another. A test that fails, or stops before its end, records nothing, and neither does a load that finds an error.
+- **What changes.** When the statement that holds the call stands alone on its lines, with no comment on them, those lines are laid out as `afkd fmt` prints them, so a formatted file stays formatted. Otherwise only the `want`'s text changes, or `want="…"` is added; and no other byte of the file does.
+- **Example tests.** A fenced block written ```` ```afk test ```` in the `///` description of a top-level declaration (§1.2) is a test of its package: its lines, with their `///` taken off, are the body of a test, named `<declaration> (<file>:<line>)`, the file relative to its package's directory and the line the opening fence's, as in `check_conventional_commit (commits.afk:62)`. It sees what any test in that file sees (§19.2), and a block left open ends with its description. A syntax error in it, and a failure, are at their own lines of the comment, and `--update` fills in its `inspect`s there, changing only the text of a `want`, never a line's layout. A fenced block of any other kind in a description, ```` ```afk ````, is shown and not run. Only a load that reads tests builds these tests.
+
+**Errors**
+
+- `inspect is only for tests`, at an `inspect(…)` that is not directly in a test's body: a proc, a constant, a setting, a parameter's default or a proc written inline. Hint: `call inspect in a test block`.
+- A test that fails reports `inspect got <text>, want <want>` or `inspect has no want yet, run afkd test --update`, at the file and line of the call, as any failure is (§19.4).

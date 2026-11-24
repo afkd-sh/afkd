@@ -220,7 +220,8 @@ pub fn collecting(path: &Path, plugins: &Plugins, agents: &'static [AgentDecl]) 
 
 /// [`collecting`] with the test files and test blocks read as `tests` says (reference §19):
 /// `afkd lint` checks them with [`Tests::Check`], and `afkd test` runs them with
-/// [`Tests::Run`], whose outcomes are [`LoadOutcome::tests`]. Every other load skips them.
+/// [`Tests::Run`], whose outcomes are [`LoadOutcome::tests`]; `afkd test --update` runs them
+/// with [`Tests::Update`], which also finds [`LoadOutcome::wants`]. Every other load skips them.
 #[must_use]
 pub fn collecting_tests(
     path: &Path,

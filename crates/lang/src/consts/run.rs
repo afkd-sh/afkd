@@ -19,10 +19,10 @@ use crate::ast::{
 use crate::check::strip_parens;
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
-use crate::package::FileId;
+use crate::package::{FileId, Tests};
 use crate::parser::{result_member, MAX_DEPTH, OK_MEMBER};
 use crate::resolve::{
-    flatten, identity, member_key, member_span, Resolver, Target, TestRan, TestStop,
+    flatten, identity, member_key, member_span, Resolver, Snapshot, Target, TestRan, TestStop,
 };
 use crate::stdlib::{self, StdFn};
 
@@ -34,6 +34,7 @@ use super::{
 };
 
 mod higher;
+mod inspect;
 
 /// The most steps the procs a load calls run in all (§5.2).
 const MAX_LOAD_STEPS: usize = 1_000_000;
@@ -615,6 +616,8 @@ impl<'p> Resolver<'p, '_> {
                 self.push(cx.file, fail_outside_a_fallback(span));
                 return None;
             }
+            // The checker's: `inspect` is only for tests.
+            Callee::Builtin("inspect") => return None,
             _ if cx.setting => {
                 if let Some(name) = self.local_proc(cx.file, callee) {
                     self.push(cx.file, local_proc_at_load(span, name));
@@ -844,6 +847,9 @@ impl<'p> Resolver<'p, '_> {
         };
         match (target, members.as_slice()) {
             (Some(Target::Prelude("fail")), []) => Callee::Builtin("fail"),
+            // Only a test runs it, so nothing at load does, and the checker reports one that
+            // is not in a test.
+            (Some(Target::Prelude("inspect")), []) => Callee::Builtin("inspect"),
             (Some(Target::Prelude(p)), []) => match stdlib::lookup(None, p) {
                 Some(f) if f.at_load => Callee::Std(*f),
                 Some(_) => Callee::NotAtLoad(p.to_owned(), false),
@@ -1311,12 +1317,19 @@ impl<'p> Resolver<'p, '_> {
         memo.nesting = 0;
         memo.charge = Charge::default();
         memo.failed_at = None;
+        let snapshots = self.snapshots.len();
+        self.reached.clear();
         let out = self.at_top(|this| {
             let mut frame = Frame::new(file, false);
             this.run_block(&mut frame, &test.body, false)
         });
         let memo = &mut self.memo;
         (memo.steps, memo.nesting, memo.reads, memo.charge) = saved;
+        // A test that does not pass writes nothing: what it recorded before it stopped is
+        // not the whole of what it would write.
+        if !matches!(out, Ok(_) | Err(Stop::Return(_))) {
+            self.snapshots.truncate(snapshots);
+        }
         let failure = match out {
             Ok(_) | Err(Stop::Return(_)) => None,
             Err(Stop::Stuck | Stop::Break | Stop::Continue) => return,
@@ -1788,7 +1801,7 @@ impl<'p> Resolver<'p, '_> {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 self.nest()?;
-                let out = self.run_call(frame, callee, args);
+                let out = self.run_call(frame, expr.span, callee, args);
                 self.memo.nesting -= 1;
                 out
             }
@@ -1908,7 +1921,7 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             ExprKind::Call { callee, args } => {
-                let mut values = self.run_call(frame, callee, args)?;
+                let mut values = self.run_call(frame, expr.span, callee, args)?;
                 match values.len() {
                     1 => values.pop().ok_or(Stop::Stuck),
                     _ => Err(Stop::Stuck),
@@ -2095,10 +2108,11 @@ impl<'p> Resolver<'p, '_> {
         })
     }
 
-    /// The values `callee(args)` gives in `frame`.
+    /// The values `callee(args)`, the call at `at`, gives in `frame`.
     fn run_call(
         &mut self,
         frame: &mut Frame<'p>,
+        at: Span,
         callee: &'p Expr,
         args: &'p [Arg],
     ) -> Flow<Vec<Value>> {
@@ -2128,6 +2142,10 @@ impl<'p> Resolver<'p, '_> {
                     passed.push((name, self.run_expr(frame, &arg.value)?));
                 }
                 self.std_call(None, "fail", passed)?
+            }
+            Callee::Builtin("inspect") => {
+                self.run_inspect(frame, at, args)?;
+                return Ok(Vec::new());
             }
             Callee::Builtin("partial") => {
                 let (first, rest) = args.split_first().ok_or(Stop::Stuck)?;
@@ -2194,6 +2212,64 @@ impl<'p> Resolver<'p, '_> {
             }
         };
         Ok(vec![value])
+    }
+
+    /// `inspect(x, want=…)`, the call at `at` (§3.8): writes `x` as source, on one line, and
+    /// fails the test unless that is `want`, or when it has none. Under [`Tests::Update`] it
+    /// records what it wrote where `want` is missing or differs, and fails only a call it
+    /// reached before in the test that wrote something else. Only a test runs it.
+    fn run_inspect(&mut self, frame: &mut Frame<'p>, at: Span, args: &'p [Arg]) -> Flow<()> {
+        if self.in_test.is_none() {
+            return Err(Stop::Stuck);
+        }
+        let (mut value, mut want) = (None, None);
+        for arg in args {
+            match arg.name.as_ref().map(|name| name.name.as_str()) {
+                Some("want") if want.is_none() => want = Some(arg),
+                Some("x") | None if value.is_none() => value = Some(arg),
+                // Arguments that do not bind are the checker's.
+                _ => return Err(Stop::Stuck),
+            }
+        }
+        let value = value.ok_or(Stop::Stuck)?;
+        let value = self.run_expr(frame, &value.value)?;
+        self.measured(&value)?;
+        let wanted = match want {
+            None => None,
+            Some(arg) => match self.run_expr(frame, &arg.value)? {
+                Value::Str(text) => Some(text),
+                Value::Nil => None,
+                _ => return Err(Stop::Stuck),
+            },
+        };
+        let text = self.inspect_text(&value, (frame.file, at));
+        if matches!(self.opts.tests, Tests::Update(_)) {
+            let site = (frame.file, at);
+            if let Some(first) = self.reached.get(&site) {
+                return if *first == text {
+                    Ok(())
+                } else {
+                    Err(Stop::Fail(format!("inspect got {text}, want {first}")))
+                };
+            }
+            self.reached.insert(site, text.clone());
+            if wanted.as_deref() != Some(text.as_str()) {
+                self.snapshots.push(Snapshot {
+                    file: frame.file,
+                    call: at,
+                    want: want.map(|arg| arg.value.span),
+                    text,
+                });
+            }
+            return Ok(());
+        }
+        match wanted {
+            Some(want) if want == text => Ok(()),
+            Some(want) => Err(Stop::Fail(format!("inspect got {text}, want {want}"))),
+            None => Err(Stop::Fail(
+                "inspect has no want yet, run afkd test --update".to_owned(),
+            )),
+        }
     }
 
     /// What std function `name` of `ns` gives for `passed`, through its twin: a fault stops

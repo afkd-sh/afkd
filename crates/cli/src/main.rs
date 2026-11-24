@@ -165,7 +165,11 @@ fn run() -> Result<Outcome> {
         Route::Validate { path, target, json } => validate_mode(path, target, json),
         Route::Doctor { path, target, json } => doctor_mode(path, target, json),
         Route::Lint { path, json } => lint_mode(path, json),
-        Route::Test { path, names } => test_mode(path, &names),
+        Route::Test {
+            path,
+            names,
+            update,
+        } => test_mode(path, &names, update),
         Route::Status { target } => Ok(status_mode(target)),
         // These verbs' one fallible pre-flight is resolving the socket path; its HOME-unset
         // `DefaultConfigPathError` propagates to `main`'s banner.
@@ -747,10 +751,19 @@ fn lint_mode(path: Option<String>, json: bool) -> Result<Outcome> {
 /// The `afkd test` mode: load the config at `path`, every loaded package's test files too, and
 /// run each test whose name holds one of `names`, or every test when there are none (exit 0
 /// when each selected test passes, none selected included; 1 when one fails or the config does
-/// not load). A config that does not load gets `validate`'s card alone, and no test runs.
-fn test_mode(path: Option<String>, names: &[String]) -> Result<Outcome> {
+/// not load). A config that does not load gets `validate`'s card alone, and no test runs. With
+/// `update`, the tests run as `Run` runs them but an `inspect` whose `want` is missing or differs
+/// records what it wrote, and once the totals are printed each such `want` is written into its
+/// file, one `updated <file>: <n> want(s)` line a file; a file that cannot be written is a fault
+/// (exit 1).
+fn test_mode(path: Option<String>, names: &[String], update: bool) -> Result<Outcome> {
     let path = resolve_config_path(path)?;
-    let (ran, _providers) = afkd_app::test_report_installed(&path, Tests::Run(names));
+    let tests = if update {
+        Tests::Update(names)
+    } else {
+        Tests::Run(names)
+    };
+    let (ran, _providers) = afkd_app::test_report_installed(&path, tests);
     if !ran.report.errors.is_empty() {
         render::validate_report(
             &path.display().to_string(),
@@ -761,6 +774,15 @@ fn test_mode(path: Option<String>, names: &[String]) -> Result<Outcome> {
         return Ok(Outcome::Failure);
     }
     let failed = render::test_report(&ran.tests);
+    if update {
+        match afkd_app::update_wants(&ran.wants) {
+            Ok(written) => render::wants_written(&written),
+            Err(message) => {
+                render::fault("afkd test", message);
+                return Ok(Outcome::Failure);
+            }
+        }
+    }
     Ok(verdict(failed == 0))
 }
 

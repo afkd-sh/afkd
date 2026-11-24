@@ -40,7 +40,7 @@ use afkd_engine::worker::Worker;
 use afkd_lang::ir;
 use afkd_lang::{
     instance_base, name_segment, Agent, Config, ConfigError, Finding, LoadOutcome, Sandbox,
-    Service, SettingsTree, SettingsValue, TestOutcome, Tests,
+    Service, SettingsTree, SettingsValue, TestOutcome, Tests, WantEdit,
 };
 use afkd_plugin_host::configload::{self, Reading};
 use afkd_plugin_host::plugins::PluginsRoot;
@@ -285,13 +285,14 @@ pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> 
     validate_report_as(path.as_ref(), providers, Reading::Daemon).0
 }
 
-/// [`validate_report`], the entry file read as `reading` says (reference §18, §19), and the
-/// outcome of each test a [`Reading::Tests`] load ran, kept only when the report has no error.
+/// [`validate_report`], the entry file read as `reading` says (reference §18, §19), the
+/// outcome of each test a [`Reading::Tests`] load ran, and the wants a load that updates found,
+/// each kept only when the report has no error.
 fn validate_report_as(
     path: &Path,
     providers: &ProviderRegistry,
     reading: Reading<'_>,
-) -> (ValidationReport, Vec<TestOutcome>) {
+) -> (ValidationReport, Vec<TestOutcome>, Vec<WantEdit>) {
     let outcome: LoadOutcome = match reading {
         Reading::Daemon => configload::collecting(path, &providers.plugins, agents()),
         Reading::ByHand => configload::collecting_script(path, &providers.plugins, agents()),
@@ -308,15 +309,15 @@ fn validate_report_as(
             stopped_early: outcome.stopped_early,
             files: outcome.files,
         };
-        return (report, Vec::new());
+        return (report, Vec::new(), Vec::new());
     }
 
     let config = outcome.config.unwrap_or_default();
     let errors = collect_wiring_errors(providers, &config, path);
-    let tests = if errors.is_empty() {
-        outcome.tests
+    let (tests, wants) = if errors.is_empty() {
+        (outcome.tests, outcome.wants)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let report = ValidationReport {
         errors,
@@ -324,7 +325,7 @@ fn validate_report_as(
         stopped_early: false,
         files: outcome.files,
     };
-    (report, tests)
+    (report, tests, wants)
 }
 
 /// The whole local `validate` surface, discovery included: the four surfaces that ask
@@ -350,13 +351,17 @@ pub struct TestReport {
     /// The tests the load ran, in load order: empty unless it ran some ([`Tests::Run`]) and the
     /// report holds no error.
     pub tests: Vec<TestOutcome>,
+    /// The wants an `inspect` of the tests wrote that its call does not say, in the order the
+    /// tests ran: empty unless the load updated ([`Tests::Update`]) and the report holds no
+    /// error. [`update_wants`] writes them.
+    pub wants: Vec<WantEdit>,
 }
 
 /// The `afkd test` and `afkd lint` surface (reference §19.4): [`validate_report_installed`]
 /// with the test files and test blocks loaded as `tests` says, and run when it is
-/// [`Tests::Run`]. The manifest faults are spliced and the wiring pass runs as `validate` does,
-/// so a configuration that does not validate has no test run. The registry comes back for the
-/// caller's next step.
+/// [`Tests::Run`] or [`Tests::Update`]. The manifest faults are spliced and the wiring pass runs
+/// as `validate` does, so a configuration that does not validate has no test run. The registry
+/// comes back for the caller's next step.
 pub fn test_report_installed(
     path: impl AsRef<Path>,
     tests: Tests<'_>,
@@ -371,15 +376,57 @@ pub(crate) fn test_report_from_root(
     tests: Tests<'_>,
 ) -> (TestReport, ProviderRegistry) {
     let (providers, manifest_faults) = ProviderRegistry::from_root(root);
-    let (mut report, ran) = validate_report_as(path, &providers, Reading::Tests(tests));
+    let (mut report, ran, found) = validate_report_as(path, &providers, Reading::Tests(tests));
     splice_manifest_faults(&mut report, manifest_faults);
     // A manifest fault is an error, which keeps no outcome.
-    let tests = if report.errors.is_empty() {
-        ran
+    let (tests, wants) = if report.errors.is_empty() {
+        (ran, found)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
-    (TestReport { report, tests }, providers)
+    (
+        TestReport {
+            report,
+            tests,
+            wants,
+        },
+        providers,
+    )
+}
+
+/// Writes each of `wants`, the wants of [`TestReport::wants`], into the file it is of, as
+/// `afkd test --update` does (reference §19.5): the files are read, each changed as
+/// [`afkd_lang::write_wants`] says, and written back. Returns each file written and how many
+/// wants it took, in the order of their first want; a file whose text would not change is not
+/// written.
+///
+/// # Errors
+///
+/// A one-line message naming the first file that could not be read or written.
+pub fn update_wants(wants: &[WantEdit]) -> Result<Vec<(PathBuf, usize)>, String> {
+    let mut files: Vec<&Path> = Vec::new();
+    for want in wants {
+        if !files.contains(&want.file.as_path()) {
+            files.push(&want.file);
+        }
+    }
+    let mut written = Vec::new();
+    for file in files {
+        let edits: Vec<WantEdit> = wants
+            .iter()
+            .filter(|want| want.file == file)
+            .cloned()
+            .collect();
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let updated = afkd_lang::write_wants(&text, &edits, agents());
+        if updated != text {
+            std::fs::write(file, updated)
+                .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            written.push((file.to_path_buf(), edits.len()));
+        }
+    }
+    Ok(written)
 }
 
 /// [`validate_report_installed`] over the plugins under `root`, the entry file read as
@@ -390,7 +437,7 @@ pub(crate) fn validate_from_root(
     reading: Reading<'_>,
 ) -> (ValidationReport, ProviderRegistry) {
     let (providers, manifest_faults) = ProviderRegistry::from_root(root);
-    let (mut report, _) = validate_report_as(path, &providers, reading);
+    let (mut report, _, _) = validate_report_as(path, &providers, reading);
     splice_manifest_faults(&mut report, manifest_faults);
     (report, providers)
 }
@@ -2154,6 +2201,54 @@ mod tests {
         let (report, _) =
             validate_from_root(&tests.path().join("daemon.afk"), &root, Reading::Daemon);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn update_wants_rewrites_the_file_with_a_want_and_leaves_every_other_untouched() {
+        let main = format!(
+            "{}\n\nhello :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo 日本\n  }}\n}}\n\ntest \"snapshot\" {{\n  inspect( [ \"日本\", \"b\" ] )\n}}\n",
+            testconfig::kind_imports("manual")
+        );
+        let (dir, entry) =
+            write_tree(&[("daemon.afk", main.as_str()), ("other.afk", "X   ::   1\n")]);
+        let plugins = tempfile::tempdir().unwrap();
+        let root = PluginsRoot::at(plugins.path());
+
+        // `Run` fails the test and keeps no want.
+        let (ran, _) = test_report_from_root(&entry, &root, Tests::Run(&[]));
+        assert!(ran.report.errors.is_empty(), "{:?}", ran.report.errors);
+        assert!(ran.tests[0].failure.is_some());
+        assert_eq!(ran.wants, Vec::new());
+
+        let (updated, _) = test_report_from_root(&entry, &root, Tests::Update(&[]));
+        assert!(
+            updated.report.errors.is_empty(),
+            "{:?}",
+            updated.report.errors
+        );
+        assert!(updated.tests[0].failure.is_none());
+        assert_eq!(updated.wants.len(), 1);
+        let written = update_wants(&updated.wants).unwrap();
+        assert_eq!(written, [(dir.path().join("daemon.afk"), 1)]);
+        let text = std::fs::read_to_string(&entry).unwrap();
+        assert_eq!(
+            text,
+            main.replace(
+                "inspect( [ \"日本\", \"b\" ] )",
+                "inspect([ \"日本\", \"b\" ], want=\"[ \\\"日本\\\", \\\"b\\\" ]\")"
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("other.afk")).unwrap(),
+            "X   ::   1\n"
+        );
+
+        // Written, the want holds: nothing more to update, and the test passes.
+        let (again, _) = test_report_from_root(&entry, &root, Tests::Update(&[]));
+        assert_eq!(again.wants, Vec::new());
+        assert_eq!(update_wants(&again.wants), Ok(Vec::new()));
+        let (ran, _) = test_report_from_root(&entry, &root, Tests::Run(&[]));
+        assert!(ran.tests[0].failure.is_none(), "{:?}", ran.tests);
     }
 
     #[test]

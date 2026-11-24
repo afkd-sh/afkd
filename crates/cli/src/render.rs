@@ -259,6 +259,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "With fmt: change nothing; list what would change and exit 1.",
         ),
         (
+            "--update",
+            "With test: write each inspect's missing or changed want into its file.",
+        ),
+        (
             "--key KEY",
             "With cloud join: join with an organization's key, no browser.",
         ),
@@ -826,6 +830,22 @@ pub(crate) fn test_lines(tests: &[TestOutcome]) -> Vec<String> {
     let failed = tests.iter().filter(|test| test.failure.is_some()).count();
     lines.push(format!("{} passed, {failed} failed", tests.len() - failed));
     lines
+}
+
+/// Prints a line for each file `afkd test --update` wrote wants into.
+pub(crate) fn wants_written(written: &[(PathBuf, usize)]) {
+    for line in wants_lines(written) {
+        stdout::line(line);
+    }
+}
+
+/// The lines [`wants_written`] prints: `updated <file>: <n> want(s)`, a file each, in the order
+/// of their first want.
+pub(crate) fn wants_lines(written: &[(PathBuf, usize)]) -> Vec<String> {
+    written
+        .iter()
+        .map(|(file, wants)| format!("updated {}: {wants} want(s)", file.display()))
+        .collect()
 }
 
 /// Prints the `afkd status` report, composed in `afkd-app`, to stdout.
@@ -1583,6 +1603,22 @@ mod tests {
         );
         // Nothing selected is no failure, and says so.
         assert_eq!(test_lines(&[]), ["0 passed, 0 failed"]);
+    }
+
+    #[test]
+    fn a_wants_line_names_its_file_and_how_many_wants_it_took() {
+        let written = [
+            (PathBuf::from("shared/commits.afk"), 1),
+            (PathBuf::from("媒体/commits_test.afk"), 12),
+        ];
+        assert_eq!(
+            wants_lines(&written),
+            [
+                "updated shared/commits.afk: 1 want(s)",
+                "updated 媒体/commits_test.afk: 12 want(s)",
+            ]
+        );
+        assert_eq!(wants_lines(&[]), Vec::<String>::new());
     }
 
     #[test]

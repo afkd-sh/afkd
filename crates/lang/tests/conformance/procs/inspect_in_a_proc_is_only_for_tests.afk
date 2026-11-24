@@ -1,0 +1,17 @@
+// case: fail
+// spec: 14.2
+// `inspect` writes a value into the test that calls it, so a proc cannot call it, not even
+// one only a test calls: one call site there could hand it many values. It is the one error
+// at the call, and the arguments of a call in code are still read.
+check :: proc(words: list[str]) {
+  inspect(words, want="[ \"a\", \"日本\" ]") // error: inspect is only for tests // hint: call inspect in a test block
+}
+
+plain :: proc(n: int) -> int {
+  inspect(n) // error: inspect is only for tests // hint: call inspect in a test block
+  n
+}
+
+piped :: proc(n: int) {
+  n |> inspect() // error: inspect is only for tests // hint: call inspect in a test block
+}

@@ -1,0 +1,20 @@
+// case: fail
+// spec: 14.2, 6.2, 5.3
+// A parameter's default and a setting run their calls at load, where no test runs: `inspect`
+// in either is the one error that it is only for tests.
+import "afkd"; import "svc:manual"
+
+tag :: proc(t := inspect("日本")) -> str { // error: inspect is only for tests // hint: call inspect in a test block
+  t
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    box :: sandbox {
+      read_only inspect("/srv/日本 ✓") // error: inspect is only for tests // hint: call inspect in a test block
+    }
+    with sandbox(box) {
+      $ echo #{tag()}
+    }
+  }
+}

@@ -1607,6 +1607,20 @@ pub(crate) fn load_dir_tests(dir: &Path, tests: afkd_lang::Tests<'_>) -> Program
 /// resolver's, then the checker's, in the §18.1 text form, and how each test that ran ended:
 /// `pkg name: ok`, or `pkg name: FAIL reason (file:line)`, the file as the load prints it.
 pub(crate) fn typecheck_tests(dir: &Path, tests: afkd_lang::Tests<'_>) -> (String, Vec<String>) {
+    let (report, ended, _) = typecheck_snapshots(dir, tests);
+    (report, ended)
+}
+
+/// What an `inspect` of a test that ran wrote that its `want` did not say, as a test reads it:
+/// the file as the load prints it, the call's line, the source text of its `want` value, and
+/// what it wrote.
+pub(crate) type Snap = (String, usize, Option<String>, String);
+
+/// [`typecheck_tests`], and the snapshots a load that updates records (§3.8).
+pub(crate) fn typecheck_snapshots(
+    dir: &Path,
+    tests: afkd_lang::Tests<'_>,
+) -> (String, Vec<String>, Vec<Snap>) {
     let program = load_dir_tests(dir, tests);
     let env = env_of(&[]);
     let mut resolve_opts = with_env(&[], &env);
@@ -1641,7 +1655,23 @@ pub(crate) fn typecheck_tests(dir: &Path, tests: afkd_lang::Tests<'_>) -> (Strin
             }
         })
         .collect();
-    (report, ended)
+    let snapshots = resolved
+        .snapshots
+        .iter()
+        .map(|snapshot| {
+            let source = program.source(snapshot.file);
+            let want = snapshot
+                .want
+                .map(|span| source.text()[span.start..span.end].to_owned());
+            (
+                source.path().to_owned(),
+                source.position(snapshot.call.start).line,
+                want,
+                snapshot.text.clone(),
+            )
+        })
+        .collect();
+    (report, ended, snapshots)
 }
 
 /// The IR of `dir`'s config loaded as `tests` says (§3.8), or every error in the §18.1 text

@@ -27,6 +27,16 @@ pub(super) fn file(file: &File, src: &str) -> String {
     Printer::new(src).file(file)
 }
 
+/// The canonical text of `stmt`, a statement written in `src` at column `indent` of a block,
+/// as its lines print there: its first line indented too.
+pub(super) fn statement(stmt: &Stmt, src: &str, indent: usize) -> String {
+    let mut printer = Printer::new(src);
+    printer.indent = indent;
+    printer.item_end = stmt.span.end;
+    let doc = printer.stmt(stmt);
+    format!("{}{}", " ".repeat(indent), render(&doc, indent))
+}
+
 /// How printing package file `file`, read from `src`, reads its markers.
 pub(super) fn reading(file: &File, src: &str) -> Reading {
     let mut printer = Printer::new(src);

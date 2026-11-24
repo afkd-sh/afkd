@@ -478,6 +478,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
                 "int",
                 "float",
                 "fail",
+                "inspect",
             ],
         ),
     ] {
@@ -5927,6 +5928,7 @@ fn every_option_the_cli_pages_name_is_accepted() {
     const COMMAND_SCOPED_FLAGS: &[(&str, &[&str], Option<&str>)] = &[
         ("--abandon", &["stop"], None),
         ("--check", &["fmt"], None),
+        ("--update", &["test"], None),
         ("--yes", &["self-uninstall"], None),
         ("--config", &["self-uninstall"], None),
         ("--dry-run", &["self-uninstall"], None),

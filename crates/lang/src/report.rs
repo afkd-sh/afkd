@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::diag::Lint;
+use crate::diag::{Lint, Span};
 use crate::error::ConfigError;
 use crate::model::Config;
 
@@ -88,6 +88,24 @@ pub struct LoadOutcome {
     /// The tests the load ran (§3.8), in load order. Empty unless the load ran them
     /// ([`Tests::Run`](crate::Tests::Run)) and found no error.
     pub tests: Vec<TestOutcome>,
+    /// What each `inspect` of the tests a load updated
+    /// ([`Tests::Update`](crate::Tests::Update)) wrote that its `want` does not say, in the
+    /// order they ran (§3.8). Empty unless the load found no error.
+    pub wants: Vec<WantEdit>,
+}
+
+/// One `want` that `afkd test --update` writes into a file (§3.8): an `inspect` whose `want` is
+/// missing or differs from what it wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WantEdit {
+    /// The file the call is written in, as the load's findings name it.
+    pub file: PathBuf,
+    /// The `inspect` call, as the span of its expression in `file`.
+    pub call: Span,
+    /// The value of its `want` argument, when the call writes one.
+    pub want: Option<Span>,
+    /// What the value is written as, on one line.
+    pub text: String,
 }
 
 /// How one test a load ran ended (§3.8).

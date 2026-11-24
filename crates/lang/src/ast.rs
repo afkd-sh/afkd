@@ -846,6 +846,16 @@ pub struct Block {
     pub end: Trivia,
 }
 
+impl Block {
+    /// Hands `visit` each statement of the block and every one nested in them, in source
+    /// order, as [`Stmt::each`] does.
+    pub(crate) fn each<'a>(&'a self, visit: &mut impl FnMut(&'a Stmt)) {
+        for stmt in &self.stmts {
+            stmt.each(visit);
+        }
+    }
+}
+
 /// One statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stmt {
@@ -899,6 +909,41 @@ impl Stmt {
             StmtKind::Break | StmtKind::Continue | StmtKind::Block(_) | StmtKind::Decl(_) => {
                 Vec::new()
             }
+        }
+    }
+
+    /// Hands `visit` this statement, then every statement nested in its blocks and arms, in
+    /// source order. A proc written inline in an expression is not entered.
+    pub(crate) fn each<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
+        visit(self);
+        match &self.kind {
+            StmtKind::If(stmt) => stmt.each(visit),
+            StmtKind::Match(stmt) => {
+                for arm in &stmt.arms {
+                    arm.body.each(visit);
+                }
+            }
+            StmtKind::For(stmt) => stmt.body.each(visit),
+            StmtKind::Parallel {
+                body: ParallelBody::For(stmt),
+                ..
+            } => stmt.body.each(visit),
+            StmtKind::Parallel {
+                body: ParallelBody::Block(block),
+                ..
+            }
+            | StmtKind::With { body: block, .. }
+            | StmtKind::Block(block) => block.each(visit),
+            StmtKind::Let { .. }
+            | StmtKind::LetMany { .. }
+            | StmtKind::Assign { .. }
+            | StmtKind::AssignMany { .. }
+            | StmtKind::Return(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Expr(_)
+            | StmtKind::Shell(_)
+            | StmtKind::Decl(_) => {}
         }
     }
 
@@ -1057,6 +1102,16 @@ pub struct IfStmt {
 }
 
 impl IfStmt {
+    /// Hands `visit` each statement in its blocks and every one nested in them.
+    fn each<'a>(&'a self, visit: &mut impl FnMut(&'a Stmt)) {
+        self.then.each(visit);
+        match &self.else_ {
+            Some(Else::If(next)) => next.each(visit),
+            Some(Else::Block(block)) => block.each(visit),
+            None => {}
+        }
+    }
+
     /// The conditions of its chain, in order.
     fn conds(&self) -> Vec<&Expr> {
         let mut conds = vec![&self.cond];

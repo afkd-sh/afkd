@@ -27,7 +27,7 @@ run; this page is the reference.
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
 | `afkd lint [PATH]` | an optional config path | `validate`, then the lint rules over the config and every file it loads. Local files only. |
-| `afkd test [PATH] [NAME…]` | an optional config path, then optional test names | Runs the tests of the config's packages, its `test "name" { … }` blocks and `_test.afk` files, or those whose name holds a `NAME`. Prints a line a test, then the totals. Local files only. |
+| `afkd test [PATH] [NAME…]` | an optional config path, then optional test names | Runs the tests of the config's packages, its `test "name" { … }` blocks and `_test.afk` files, or those whose name holds a `NAME`. Prints a line a test, then the totals; with `--update`, also writes each `inspect`'s missing or changed `want` into its file. Local files only. |
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
 | `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
@@ -486,6 +486,48 @@ none selected included, and `1` when a test fails or the config does not load: a
 config that does not load gets `validate`'s card and its verdict, and no test runs.
 `2` is a usage error. Tests read this host's files only, so an `@host` target and
 `--log-format` are usage refusals.
+
+A test compares a value with what it should be by writing the value out as source,
+`inspect(x, want="…")`. `inspect` writes `x` as afk source on one line, `[ "a", "b" ]`, or
+`Commit_Message{ subject: "fix: x", body: "" }` for a struct, its fields in the order the
+struct declares them and its name as the test's package writes it, and the test fails
+when that text is not `want`, showing both:
+
+```text
+FAIL shared  rejects a full stop: inspect got [ "a" ], want [ "a", "b" ] (commits_test.afk:12)
+```
+
+An `inspect` with no `want` fails its test, `inspect has no want yet, run afkd test
+--update`. Only a test may call `inspect`, directly in its own body: anywhere else it is a
+load error, `inspect is only for tests`.
+
+`--update` writes the wants in. Each `inspect` of a passing test whose `want` is missing
+or is not what it wrote has that `want` written into its file in place, and its test
+passes. After the totals, one line a file says how many wants it took, and the exit
+codes are the run's: `0` when every selected test passes, `1` when one fails, and `1`
+when a file cannot be written.
+
+```text
+ok   shared  rejects a full stop
+1 passed, 0 failed
+updated shared/commits_test.afk: 1 want(s)
+```
+
+A test that fails, or stops before its end, writes nothing, and neither does a config
+that does not load. A call reached twice, in a loop, must write the same text each time,
+or its test fails. When the statement that holds the call stands alone on its
+lines, with no comment on them, those lines are laid out as `afkd fmt` prints them;
+otherwise only the `want`'s text changes, or `want="…"` is added after the call's last
+argument. Nothing else in the file changes. Run `afkd fmt --check` afterwards, as for
+any file.
+
+A fenced block written ```` ```afk test ```` in the `///` description of a top-level
+declaration is a test of its package too, named for the declaration and the line of its
+opening fence, `check_conventional_commit (commits.afk:62)`. It sees what a test in that
+file sees, and `afkd test` runs it with the rest. A failure names the line of the comment
+that failed, and `--update` fills in its `inspect`s there, changing only the `want`'s
+text: a line in a comment is never laid out again. A block left open ends with its comment.
+Other fenced blocks in a description are shown and not run.
 
 ### `afkd status` — is a daemon running?
 
@@ -2168,6 +2210,7 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
+| `--update` | `afkd test` only | Writes each `inspect`'s missing or changed `want` into its file, and prints a line for each file it wrote: [`afkd test`](#afkd-test-path-name--run-a-configs-tests). Anywhere in the arguments; beside any other command it is unrecognised input. |
 | `--key KEY` | `afkd cloud join` only | Joins with the organization's join key, from its Join keys page, with no browser: [`afkd cloud join --key KEY`](#afkd-cloud--join-this-machine-to-an-organization). Anywhere in the arguments; with no key, given twice, or beside any other command it is unrecognised input. |
 | `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `--nightly`, `--stable` | `afkd self-update` only | Moves afkd to the newest release of that channel: the nightly built from every master push, or the newest stable release. One of the two at most. Anywhere in the arguments; beside any other command they are unrecognised input. |
@@ -2175,7 +2218,7 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 | `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
 `--managed` is run-only, `--log-format` belongs to the run, a script, `validate`, `doctor`
-and `lint`, `-v` to a script, `--check` to `fmt`, `--key` to `cloud join`, `--yes`, `--config` and `--dry-run` to
+and `lint`, `-v` to a script, `--check` to `fmt`, `--update` to `test`, `--key` to `cloud join`, `--yes`, `--config` and `--dry-run` to
 `self-uninstall`, and `--nightly` and `--stable` to `self-update`:
 given alongside any other command word they are unrecognised input, refused by name. Any unknown switch, or a switch given a value it does not take (`--managed=1`), is refused the same way,
 even when the rest of the invocation is valid:

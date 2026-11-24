@@ -17,10 +17,12 @@ use crate::ast::{
     Member, ParallelBody, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart,
     TypeKind,
 };
+use crate::check::{check, CheckOptions};
 use crate::collection::{self, PackageRef, StdBindings, StdFix, StdFixKey, StdType};
 use crate::consts::{LoadSite, Memo, ReadBudget, Size, Value, Zone};
 use crate::diag::{Diagnostic, Lint, Severity, Span};
 use crate::frames::{Folded, Frames, Named};
+use crate::inspected::Inspected;
 use crate::naming;
 use crate::package::{
     is_main, leaf, settle, test_file_holds, FileDiagnostic, FileId, InstalledPlugin, LoadedFile,
@@ -40,7 +42,7 @@ use alias::AliasEnds;
 mod alias;
 
 /// The prelude words (§14.1), its functions.
-pub(crate) const PRELUDE: [&str; 17] = [
+pub(crate) const PRELUDE: [&str; 18] = [
     "sh",
     "exec",
     "sandbox",
@@ -58,6 +60,7 @@ pub(crate) const PRELUDE: [&str; 17] = [
     "int",
     "float",
     "fail",
+    "inspect",
 ];
 
 /// The boolean literals, which a did-you-mean for an unknown name offers (§2.6).
@@ -65,7 +68,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 41] = [
+const RESERVED: [&str; 42] = [
     "package",
     "import",
     "proc",
@@ -107,6 +110,7 @@ const RESERVED: [&str; 41] = [
     "int",
     "float",
     "fail",
+    "inspect",
 ];
 
 /// Whether a bare word in a type position names a primitive type (§5.1).
@@ -254,6 +258,23 @@ pub struct Resolved<'p> {
     /// The tests [`Tests::Run`] ran, in load order: empty unless the options ran them, and the
     /// load computed and reported no error.
     pub tests: Vec<TestRan>,
+    /// What each `inspect` of the tests [`Tests::Update`] ran wrote that its `want` does not
+    /// say, in the order they ran; none of a test that did not pass.
+    pub snapshots: Vec<Snapshot>,
+}
+
+/// What an `inspect` wrote that its call's `want` does not say (§3.8), for `afkd test
+/// --update` to put in the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The file the call is written in.
+    pub file: FileId,
+    /// The call.
+    pub call: Span,
+    /// The value of its `want` argument, when the call writes one.
+    pub want: Option<Span>,
+    /// The value as `inspect` writes it, on one line.
+    pub text: String,
 }
 
 /// One test [`resolve`] ran (§3.8).
@@ -391,7 +412,40 @@ pub struct ImportedPlugin {
 /// Resolves every name of `program`, and evaluates its constants.
 #[must_use]
 pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions<'_>) -> Resolved<'p> {
+    let running = matches!(opts.tests, Tests::Run(_) | Tests::Update(_));
+    if !(running && opts.evaluation.computes() && !program.has_errors()) {
+        return resolve_with(program, opts, Inspected::default());
+    }
+    // What an `inspect` writes of a member depends on its value's type (§3.8), which only the
+    // checker knows, so the load is checked once without running its tests, and then run.
+    let typing = ResolveOptions {
+        installed: opts.installed,
+        schemas: opts.schemas,
+        env: opts.env,
+        hostname: opts.hostname,
+        zone: opts.zone,
+        evaluation: opts.evaluation,
+        tests: Tests::Check,
+    };
+    let typed = resolve_with(program, &typing, Inspected::default());
+    let check_opts = CheckOptions {
+        installed: opts.installed,
+        schemas: opts.schemas,
+        env: opts.env,
+        evaluation: opts.evaluation,
+    };
+    let checked = check(program, &typed, &check_opts);
+    resolve_with(program, opts, checked.inspected)
+}
+
+/// [`resolve`], with the shape of what each `inspect` is passed.
+fn resolve_with<'p>(
+    program: &'p Program,
+    opts: &ResolveOptions<'_>,
+    inspected: Inspected,
+) -> Resolved<'p> {
     let mut resolver = Resolver::new(program, opts);
+    resolver.inspected = inspected;
     for package in program.packages.values() {
         for file in &package.files {
             resolver.bind_imports(file);
@@ -403,7 +457,7 @@ pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions<'_>) -> Resolved<
     resolver.walk_all();
     resolver.check_tests();
     // Tests run on a load that computes its constants and found no error, the loader's included.
-    if let Tests::Run(names) = opts.tests {
+    if let Tests::Run(names) | Tests::Update(names) = opts.tests {
         if opts.evaluation.computes() && !program.has_errors() && resolver.errors() == 0 {
             resolver.run_tests(names);
         }
@@ -811,6 +865,14 @@ pub(crate) struct Resolver<'p, 'o> {
     pub(crate) in_test: Option<&'p str>,
     /// The tests run so far.
     pub(crate) tests: Vec<TestRan>,
+    /// The snapshots the passing tests run so far wrote, and the running test's so far.
+    pub(crate) snapshots: Vec<Snapshot>,
+    /// What each `inspect` the running test reached wrote, by file and the call's span, which
+    /// a call reached again must write too.
+    pub(crate) reached: HashMap<(FileId, Span), String>,
+    /// The shape of what each `inspect` is passed, from the checker, so a `str` that is an
+    /// enum's member is written as one (§3.8). Empty where the load was not checked first.
+    pub(crate) inspected: Inspected,
 }
 
 impl<'p, 'o> Resolver<'p, 'o> {
@@ -861,6 +923,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 .collect(),
             in_test: None,
             tests: Vec::new(),
+            snapshots: Vec::new(),
+            reached: HashMap::new(),
+            inspected: Inspected::default(),
         }
     }
 
@@ -4299,6 +4364,7 @@ impl<'p> Resolver<'p, '_> {
             namespace_roots: self.namespace_roots,
             alias_ends: self.alias_ends,
             tests: self.tests,
+            snapshots: self.snapshots,
         }
     }
 }

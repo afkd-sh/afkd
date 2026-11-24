@@ -3257,7 +3257,9 @@ Within a package, give each concern a file of its own, as chapter 12 does with `
 
 A package's tests sit beside the code they test: a `test` block, `test "rejects a full stop" { … }`, in a file of the package, or in a `_test.afk` file next to it, such as `checks_test.afk` beside `checks.afk`, which sees every name of the package and holds tests, procs and constants only. `afkd test` runs them and prints a line a test; every other command skips them, so a test file that does not load never breaks the config.
 
-Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages), [tests](reference.md#19-tests).
+A test that compares a value writes it out with `inspect(value, want="…")`, which fails the test unless the value written as source is `want`, and `afkd test --update` writes the `want` of each `inspect` that has none, or a stale one, into the file. A fenced block written ```` ```afk test ```` in the `///` description of a proc is a test too, so the example it shows is run.
+
+Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages), [tests](reference.md#19-tests), [snapshots](reference.md#195-snapshots-and-example-tests).
 
 ### 13.5 A struct, a map or a schema
 

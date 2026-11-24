@@ -1,0 +1,10 @@
+// case: fail
+// spec: 14.2, 5.2
+// A constant's value is known at load and a test is not run there, so `inspect` in one is
+// the one error that it is only for tests, and the load's own "known at load" error is not
+// added to it.
+SNAPSHOT :: inspect("日本") // error: inspect is only for tests // hint: call inspect in a test block
+
+local_use :: proc() {
+  LOCAL :: inspect(1) // error: inspect is only for tests // hint: call inspect in a test block
+}

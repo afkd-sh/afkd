@@ -9,6 +9,7 @@
 use std::fmt;
 
 use crate::agent::AgentDecl;
+use crate::ast::{Item, StmtKind};
 use crate::diag::{Diagnostic, Lint, Span};
 use crate::lexer::lex;
 use crate::parser::{parse, parse_settings};
@@ -71,6 +72,42 @@ pub fn format(src: &str, agents: &'static [AgentDecl]) -> Result<String, FormatE
     }
     same_comments(src, &out)?;
     Ok(out)
+}
+
+/// The lines of the expression statement of a test block in package file `src` that starts at
+/// `at.start`, as [`fn@format`] prints them: the first line indented as the statement is, and
+/// no line break after the last. `None` when `src` does not parse, when no such statement is
+/// in a test, and when it is between a `// fmt: off` and its `// fmt: on`, whose lines `format`
+/// keeps as written.
+#[must_use]
+pub(crate) fn format_stmt(src: &str, at: Span, agents: &'static [AgentDecl]) -> Option<String> {
+    let parsed = parse(src, agents);
+    if !parsed.diagnostics.is_empty() {
+        return None;
+    }
+    let mut file = parsed.file;
+    canon::apply(&mut file, &Markers::new(src));
+    let mut found = None;
+    for item in &file.items {
+        if let Item::Test(test) = item {
+            test.body.each(&mut |stmt| {
+                let is_it = stmt.span.start == at.start && matches!(stmt.kind, StmtKind::Expr(_));
+                if is_it && found.is_none() {
+                    found = Some(stmt);
+                }
+            });
+        }
+    }
+    let stmt = found?;
+    if print::reading(&file, src)
+        .kept
+        .iter()
+        .any(|kept| kept.contains(&at.start))
+    {
+        return None;
+    }
+    let line = src[..at.start].rfind('\n').map_or(0, |at| at + 1);
+    Some(print::statement(stmt, src, at.start - line))
 }
 
 /// Where each `return` [`fn@format`] drops from package file `src` is written: one that

@@ -67,6 +67,9 @@ pub(crate) enum Route {
         path: Option<String>,
         /// Every other value, each a name a selected test's name holds; empty runs every test.
         names: Vec<String>,
+        /// Whether `--update` was given: write each `inspect`'s missing or changed `want` into
+        /// its file.
+        update: bool,
     },
     /// A daemon's status: the local snapshot, or the named daemon's.
     Status {
@@ -329,6 +332,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut dry_run_seen = false;
     let mut nightly_seen = false;
     let mut stable_seen = false;
+    let mut update_seen = false;
     // `-v` or `--verbose`, always refused here, since a script's options never reach this.
     let mut verbose_seen = false;
     let mut unrecognized: Vec<String> = Vec::new();
@@ -418,6 +422,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             Long("dry-run") => dry_run_seen |= bare(&mut parser, "--dry-run", &mut unrecognized),
             Long("nightly") => nightly_seen |= bare(&mut parser, "--nightly", &mut unrecognized),
             Long("stable") => stable_seen |= bare(&mut parser, "--stable", &mut unrecognized),
+            Long("update") => update_seen |= bare(&mut parser, "--update", &mut unrecognized),
             Value(val) => {
                 let word = val.to_string_lossy().into_owned();
                 // A target is an address or a DNS name and can never hold a `/`, while
@@ -479,6 +484,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let check = check_seen && command == Some(Command::Fmt);
     if check_seen && !check {
         unrecognized.push("--check".to_owned());
+    }
+    // `--update` belongs to `test` alone, refused by the flag name anywhere else.
+    let update = update_seen && command == Some(Command::Test);
+    if update_seen && !update {
+        unrecognized.push("--update".to_owned());
     }
     // `--yes`, `--config` and `--dry-run` belong to `self-uninstall` alone, refused by name
     // anywhere else.
@@ -686,6 +696,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             Ok(Route::Test {
                 path,
                 names: gathered,
+                update,
             })
         }
         Some(Command::Status) => Ok(Route::Status { target }),
@@ -928,6 +939,15 @@ mod tests {
         Route::Test {
             path: owned(path),
             names: names.iter().map(ToString::to_string).collect(),
+            update: false,
+        }
+    }
+
+    fn updating(path: Option<&str>, names: &[&str]) -> Route {
+        Route::Test {
+            path: owned(path),
+            names: names.iter().map(ToString::to_string).collect(),
+            update: true,
         }
     }
 
@@ -1150,6 +1170,13 @@ mod tests {
                 testing(None, &["rejects", "x.afk"]),
             ),
             (&["test", "日本 語"], testing(None, &["日本 語"])),
+            // `--update` is position-free beside `test`.
+            (&["test", "--update"], updating(None, &[])),
+            (&["--update", "test"], updating(None, &[])),
+            (
+                &["test", "x.afk", "--update", "a"],
+                updating(Some("x.afk"), &["a"]),
+            ),
             (&["test", "-h"], Route::Help),
             // The target is position-free (ADR-0079) and its sigil is stripped before the app
             // sees it, over the spellings that break an address parser: a bracketed IPv6 with
@@ -1522,6 +1549,13 @@ mod tests {
             (&["--check"], refused(&["--check"])),
             (&["status", "--check"], refused(&["--check"])),
             (&["--check", "lint"], refused(&["--check"])),
+            // `--update` belongs to `test`, whatever the other command or none.
+            (&["fmt", "--update"], refused(&["--update"])),
+            (&["--update", "fmt", "a.afk"], refused(&["--update"])),
+            (&["--update"], refused(&["--update"])),
+            (&["update", "--update"], refused(&["--update"])),
+            (&["lint", "--update"], refused(&["--update"])),
+            (&["test", "--update=1"], refused(&["--update=1"])),
             (&["--yes"], refused(&["--yes"])),
             (&["fmt", "--config"], refused(&["--config"])),
             (&["uninstall", "x", "--dry-run"], refused(&["--dry-run"])),

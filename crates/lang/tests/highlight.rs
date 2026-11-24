@@ -80,6 +80,7 @@ nightly :: service(kanban.board) {
     if reply.verdict == .blocked { return false }
     seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
     first := slice(sort(keys({ b: 2 })), 0, to=1)
+    inspect(first)
     x := self.name ?? "1.5"
     ratio := 0.92
     return true
@@ -167,6 +168,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("slice", 0, Identity),
         ("sort", 0, Identity),
         ("keys", 0, Identity),
+        ("inspect", 0, Identity),
         ("time", 0, Identity),
         ("sleep", 0, Plain),
         ("1s", 0, Literal),

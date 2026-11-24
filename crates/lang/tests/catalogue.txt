@@ -1831,6 +1831,11 @@ daemon.afk:2:10: error: a test returns no value
   return 1
          ^
   hint: a test passes when its body ends: write `return` alone, or `fail(reason)` to fail it
+== check/inspect_outside_a_test ==
+daemon.afk:2:3: error: inspect is only for tests
+  inspect(names)
+  ^^^^^^^
+  hint: call inspect in a test block
 == check/condition_not_a_bool ==
 daemon.afk:2:6: error: a condition is a bool, found str
   if name {

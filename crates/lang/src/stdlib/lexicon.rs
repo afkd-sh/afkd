@@ -430,6 +430,10 @@ mod tests {
         );
         assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\") -> !");
         assert_eq!(
+            written_as(None, "inspect"),
+            "inspect(x: T, ~want: str? = nil)"
+        );
+        assert_eq!(
             written_as(None, "queue"),
             "queue(q: afkd.Queue, ~priority: afkd.Priority = .normal, ~weight := 1) -> afkd.Scope"
         );
