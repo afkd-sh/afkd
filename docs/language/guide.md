@@ -2353,9 +2353,9 @@ for row in rows {
 }
 ```
 
-- `json.decode[Page]` reads the whole answer as a `Page`. Each object is read as its struct, every key it holds a field, and `items` as a list of `Row`s in order. An answer with no rows gives an empty `items`, so nothing is sent.
+- `json.decode[Page]` reads the whole answer as a `Page`. Each object is read as its struct by the struct's own fields, a key it holds that the struct does not declare being skipped, and `items` as a list of `Row`s in order. An answer with no rows gives an empty `items`, so nothing is sent.
 - `afkd.is_stopping()` ends the loop when a stop drains the run (section 5.2). The rows left are still missing at the API, so the next run's request finds them.
-- The `.err` arm runs when the answer cannot be read as a `Page`: text that is not JSON, a row whose `id` is missing or not a string, as in `items[1].id is missing, not a string`, or a key the struct does not declare, as in `items[0].note is not a field of Row`. A field typed `str?` is `nil` where the answer leaves it out or writes `null`.
+- The `.err` arm runs when the answer cannot be read as a `Page`: text that is not JSON, a row whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. A key the struct does not declare is skipped, not an error. A field typed `str?` is `nil` where the answer leaves it out or writes `null`.
 - The type goes in brackets after `json.decode`, or comes from a typed local when the decode is the left side of its `??`: an answer that is a bare array of rows reads as `rows: list[Row] = json.decode(page.stdout) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `items[1].id`.
 
 Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [pipes](reference.md#38-pipes), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).

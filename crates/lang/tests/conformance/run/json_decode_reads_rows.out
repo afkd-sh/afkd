@@ -6,7 +6,7 @@ high
 2 Zoë 🦀
 true
 path=[1].name [1].name is missing, not a string
-path=[0].size [0].size is not a field of Row
+1
 path=[0].seats [0].seats is 1.5, not an int
 path=[0].level [0].level is "huge", not one of "low", "high"
 path=[0].tags["日本"] [0].tags["日本"] is a string, not an int

@@ -1,9 +1,9 @@
 // case: run
 // spec: 14.10
 // json.decode reads a whole text as a type: a list of structs looped over, a map, an enum, an
-// optional at the root and in a field, and, for a text that falls short, an `.err` of an error
-// whose path says where and whose message says why. Without brackets it reads the type the
-// local it goes to through `??` declares.
+// optional at the root and in a field, a key its struct has no field for skipped, and, for a
+// text that falls short, an `.err` of an error whose path says where and whose message says
+// why. Without brackets it reads the type the local it goes to through `??` declares.
 import "afkd"; import "svc:manual"; import "std:json"
 
 Level :: enum { low, high }

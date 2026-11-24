@@ -9,6 +9,8 @@
 //!   which recurses, reads it. A duplicated object key keeps its last value.
 //! - **A value that does not fit** is an error naming where it stands and both what it is
 //!   and what its type needs: `items[0].id is a number, not a string`.
+//! - **A key a struct has no field for** is skipped by `decode`, at every depth, and a
+//!   misfit in a typed reply and in a tool call's arguments, whose schema names every key.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -99,9 +101,9 @@ fn shown(at: &[Step]) -> String {
 /// A typed agent's reply `text` (§9.3) read as `shape`: the value under [`REPLY_KEY`]
 /// of the object the reply is, or the message of where it falls short. All or nothing:
 /// the first misfit is the error, and no part of the value is kept. An extra key on a
-/// struct is a misfit, a missing or `null` optional is `nil`, a struct is a map that
-/// holds each of its fields, and an enum's member that carries values is an object of its
-/// one key.
+/// struct is still a misfit, as the schema sent to the model names every key; a missing or
+/// `null` optional is `nil`, a struct is a map that holds each of its fields, and an enum's
+/// member that carries values is an object of its one key.
 pub(super) fn reply(text: &str, shape: &ReplyShape) -> Result<Val, String> {
     if text.len() > MAX_TEXT {
         return Err(format!(
@@ -115,9 +117,12 @@ pub(super) fn reply(text: &str, shape: &ReplyShape) -> Result<Val, String> {
         return Err(misfit(is_not(&[], kind(&document), "an object")));
     };
     let mut at = vec![Step::Key(REPLY_KEY.to_owned())];
-    Typed { shape }
-        .decode(members.get(REPLY_KEY), &shape.root, &mut at)
-        .map_err(misfit)
+    Typed {
+        shape,
+        unknown: UnknownKey::Refuse,
+    }
+    .decode(members.get(REPLY_KEY), &shape.root, &mut at)
+    .map_err(misfit)
 }
 
 /// Where and why a text does not decode into a type (§14.10).
@@ -131,32 +136,36 @@ pub(super) struct Misfit {
 }
 
 /// `json.decode[T](text)` (§14.10): the whole of `text` read as `shape`, as a typed reply's
-/// value is, with no object around it: all or nothing, an extra key on a struct a misfit,
-/// and a missing or `null` optional `nil`, at the root too. Within [`MAX_TEXT`] and
-/// [`MAX_DEPTH`].
+/// value is, with no object around it: all or nothing, an extra key on a struct skipped at
+/// every depth, and a missing or `null` optional `nil`, at the root too. Within [`MAX_TEXT`]
+/// and [`MAX_DEPTH`].
 pub(super) fn decode(text: &str, shape: &ReplyShape) -> Result<Val, Misfit> {
     let document = document(text).map_err(|message| Misfit {
         path: String::new(),
         message,
     })?;
     let mut at = Vec::new();
-    Typed { shape }
-        .decode(Some(&document), &shape.root, &mut at)
-        .map_err(|message| Misfit {
-            path: if at.is_empty() {
-                String::new()
-            } else {
-                shown(&at)
-            },
-            message,
-        })
+    Typed {
+        shape,
+        unknown: UnknownKey::Skip,
+    }
+    .decode(Some(&document), &shape.root, &mut at)
+    .map_err(|message| Misfit {
+        path: if at.is_empty() {
+            String::new()
+        } else {
+            shown(&at)
+        },
+        message,
+    })
 }
 
 /// A tool call's `arguments` (§9.8), the object an agent sent, read as the parameters of
 /// `input`, the struct of those the tool takes: each key a parameter, its value read as the
-/// parameter's type as `json.decode` reads a struct's field, all or nothing. A parameter
-/// `required` marks must be there, unless it is a `T?`; one it does not is left out, for the
-/// call to give its default. No arguments at all, or `null`, are an empty object.
+/// parameter's type as `json.decode` reads a struct's field, all or nothing; an extra key, at
+/// any depth, is a misfit, as in a typed reply. A parameter `required` marks must be there,
+/// unless it is a `T?`; one it does not is left out, for the call to give its default. No
+/// arguments at all, or `null`, are an empty object.
 pub(super) fn arguments(
     arguments: &Value,
     input: &ReplyShape,
@@ -184,7 +193,10 @@ pub(super) fn arguments(
             declared.name
         ));
     }
-    let typed = Typed { shape: input };
+    let typed = Typed {
+        shape: input,
+        unknown: UnknownKey::Refuse,
+    };
     let mut values = BTreeMap::new();
     for (field, required) in declared.fields.iter().zip(required) {
         let value = members.get(&field.name);
@@ -201,9 +213,21 @@ pub(super) fn arguments(
     Ok(values)
 }
 
+/// What a walk does with a key an object holds that its struct has no field for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnknownKey {
+    /// It is a misfit: a typed reply and a tool call's arguments are read against a schema
+    /// that names every key, so an extra one means the model got it wrong.
+    Refuse,
+    /// It is left unread, at every depth: `json.decode` takes the fields a struct names.
+    Skip,
+}
+
 /// A walk of a reply's value against its shape.
 struct Typed<'s> {
     shape: &'s ReplyShape,
+    /// What a key a struct has no field for is.
+    unknown: UnknownKey,
 }
 
 impl Typed<'_> {
@@ -348,7 +372,7 @@ impl Typed<'_> {
     }
 
     /// The object `members`, found at `at`, as struct `i` of the shape: each field, and
-    /// no other key.
+    /// under `Refuse` no other key.
     fn fields(
         &self,
         i: usize,
@@ -356,12 +380,14 @@ impl Typed<'_> {
         at: &mut Vec<Step>,
     ) -> Result<Val, String> {
         let declared = &self.shape.structs[i];
-        if let Some(extra) = members
-            .keys()
-            .find(|key| !declared.fields.iter().any(|field| field.name == **key))
-        {
-            at.push(Step::Key(extra.clone()));
-            return Err(format!("{} is not a field of {}", shown(at), declared.name));
+        if self.unknown == UnknownKey::Refuse {
+            if let Some(extra) = members
+                .keys()
+                .find(|key| !declared.fields.iter().any(|field| field.name == **key))
+            {
+                at.push(Step::Key(extra.clone()));
+                return Err(format!("{} is not a field of {}", shown(at), declared.name));
+            }
         }
         let mut fields = BTreeMap::new();
         for field in &declared.fields {
@@ -663,16 +689,26 @@ mod tests {
         );
         let report = decoding(Shape::Struct(0));
         let with = |key: &str| format!(r#"{{"level":"low","files":[],"counts":{{}},{key}:1}}"#);
+        // `decode` skips a key the struct has no field for, however it is written.
+        let fields = map(&[
+            ("level", s("low")),
+            ("files", Val::List(vec![])),
+            ("tree", Val::Nil),
+            ("counts", map(&[])),
+        ]);
+        for key in [r#""say \"hi\"\\""#, r#""""#] {
+            assert_eq!(decode(&with(key), &report), Ok(fields.clone()), "{key}");
+        }
+        // A reply refuses it, and its path quotes the key.
+        let in_reply = |key: &str| format!(r#"{{"value":{}}}"#, with(key));
+        let misfit = |why: &str| format!("the reply does not fit Report: {why}");
         assert_eq!(
-            decode(&with(r#""say \"hi\"\\""#), &report),
-            Err(misfit(
-                r#"["say \"hi\"\\"]"#,
-                r#"["say \"hi\"\\"] is not a field of Report"#
-            ))
+            reply(&in_reply(r#""say \"hi\"\\""#), &self::report()),
+            Err(misfit(r#"value["say \"hi\"\\"] is not a field of Report"#))
         );
         assert_eq!(
-            decode(&with(r#""""#), &report),
-            Err(misfit(r#"[""]"#, r#"[""] is not a field of Report"#))
+            reply(&in_reply(r#""""#), &self::report()),
+            Err(misfit(r#"value[""] is not a field of Report"#))
         );
     }
 
@@ -1148,6 +1184,150 @@ mod tests {
     }
 
     #[test]
+    fn decode_skips_the_keys_a_struct_has_no_field_for() {
+        // `Release :: struct { tag_name: str }`.
+        let release = ReplyShape {
+            shown: "Release".into(),
+            root: Shape::Struct(0),
+            structs: vec![ReplyStruct {
+                name: "Release".into(),
+                def: "Release".into(),
+                fields: vec![ShapeField {
+                    name: "tag_name".into(),
+                    shape: Shape::String,
+                    description: None,
+                }],
+                description: None,
+            }],
+            enums: Vec::new(),
+        };
+        let tag = map(&[("tag_name", s("v1.2.0"))]);
+        for extra in [
+            r#""name":"Release 1.2""#,
+            r#""id":7"#,
+            r#""author":{"login":"a","tag_name":1}"#,
+            r#""assets":[{"size":3},[]]"#,
+            r#""body":null"#,
+            r#""日本":true"#,
+        ] {
+            let text = format!(r#"{{{extra},"tag_name":"v1.2.0"}}"#);
+            assert_eq!(decode(&text, &release), Ok(tag.clone()), "{text}");
+        }
+        assert_eq!(
+            decode(r#"{"id":7,"draft":false}"#, &release),
+            Err(misfit("tag_name", "tag_name is missing, not a string"))
+        );
+        for (text, why) in [
+            (
+                r#"{"tag_name":3,"id":7}"#,
+                "tag_name is a number, not a string",
+            ),
+            (
+                r#"{"tag_name":null,"id":7}"#,
+                "tag_name is null, not a string",
+            ),
+        ] {
+            assert_eq!(
+                decode(text, &release),
+                Err(misfit("tag_name", why)),
+                "{text}"
+            );
+        }
+
+        // An extra key in a nested struct, in a struct inside a list and in one inside a map.
+        let report = decoding(Shape::Struct(0));
+        let tree = map(&[
+            ("name", s("r")),
+            (
+                "kids",
+                Val::List(vec![map(&[("name", s("k")), ("kids", Val::List(vec![]))])]),
+            ),
+        ]);
+        assert_eq!(
+            decode(
+                r#"{"level":"low","files":[],"counts":{},"x":1,"tree":{"name":"r","y":[1],
+                "kids":[{"name":"k","kids":[],"z":{"w":null}}]}}"#,
+                &report
+            ),
+            Ok(map(&[
+                ("level", s("low")),
+                ("files", Val::List(vec![])),
+                ("tree", tree),
+                ("counts", map(&[])),
+            ]))
+        );
+        let file = map(&[
+            ("path", s("a")),
+            ("score", f(1.0)),
+            ("ok", Val::Bool(true)),
+            ("lines", map(&[("n", Val::Int(2))])),
+        ]);
+        let text = r#"{"path":"a","score":1,"ok":true,"lines":{"n":2},"size":3}"#;
+        let list = decoding(Shape::List(Box::new(Shape::Struct(1))));
+        assert_eq!(
+            decode(&format!("[{text}]"), &list),
+            Ok(Val::List(vec![file.clone()]))
+        );
+        let by_name = decoding(Shape::Map(
+            Box::new(Shape::String),
+            Box::new(Shape::Struct(1)),
+        ));
+        assert_eq!(
+            decode(&format!(r#"{{"a":{text}}}"#), &by_name),
+            Ok(map(&[("a", file)]))
+        );
+        // A skipped key's value is not read, but a field's still is.
+        assert_eq!(
+            decode(
+                r#"[{"path":"a","score":1,"ok":true,"lines":{"n":2.5},"size":3}]"#,
+                &list
+            ),
+            Err(misfit(
+                r#"[0].lines["n"]"#,
+                r#"[0].lines["n"] is 2.5, not an int"#
+            ))
+        );
+
+        // A map takes every key, and a member that carries values only its own places.
+        let ints = decoding(Shape::Map(Box::new(Shape::String), Box::new(Shape::Int)));
+        assert_eq!(
+            decode(r#"{"a":1,"b":2}"#, &ints),
+            Ok(map(&[("a", Val::Int(1)), ("b", Val::Int(2))]))
+        );
+        let build = ReplyShape {
+            root: Shape::Tagged(0),
+            ..builds()
+        };
+        assert_eq!(
+            decode(r#"{"failed":{"0":"red","1":101,"2":true}}"#, &build),
+            Err(misfit(
+                "failed.2",
+                "failed.2 is not a value of Build.failed"
+            ))
+        );
+        assert_eq!(
+            decode(r#"{"running":2,"queued":1}"#, &build),
+            Err(misfit(
+                "",
+                "the document holds 2 keys, not one member of Build"
+            ))
+        );
+    }
+
+    #[test]
+    fn arguments_refuse_a_key_a_nested_struct_has_no_field_for() {
+        let input = report();
+        let given: Value = serde_json::from_str(
+            r#"{"level":"low","counts":{},"files":[{"path":"a","score":1,"ok":true,"lines":{},"size":3}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            arguments(&given, &input, &[true; 4]),
+            Err("files[0].size is not a field of Bad_File".to_owned())
+        );
+    }
+
+    #[test]
     fn decode_says_where_a_text_falls_short() {
         let file = r#"{"path":"a","score":1,"ok":true,"lines":{}}"#;
         let list = decoding(Shape::List(Box::new(Shape::Struct(1))));
@@ -1155,10 +1335,6 @@ mod tests {
             (
                 format!(r#"[{file},{{"score":1,"ok":true,"lines":{{}}}}]"#),
                 misfit("[1].path", "[1].path is missing, not a string"),
-            ),
-            (
-                r#"[{"path":"a","score":1,"ok":true,"lines":{},"size":3}]"#.into(),
-                misfit("[0].size", "[0].size is not a field of Bad_File"),
             ),
             (
                 r#"[{"path":null,"score":1,"ok":true,"lines":{}}]"#.into(),
@@ -1203,6 +1379,19 @@ mod tests {
         for (text, want) in rows {
             assert_eq!(decode(&text, &list), Err(want), "{text}");
         }
+        // A key the struct has no field for is not a misfit: `decode` skips it.
+        assert_eq!(
+            decode(
+                r#"[{"path":"a","score":1,"ok":true,"lines":{},"size":3}]"#,
+                &list
+            ),
+            Ok(Val::List(vec![map(&[
+                ("path", s("a")),
+                ("score", f(1.0)),
+                ("ok", Val::Bool(true)),
+                ("lines", map(&[])),
+            ])]))
+        );
         let report = decoding(Shape::Struct(0));
         assert_eq!(
             decode(r#"{"level":"huge","files":[],"counts":{}}"#, &report),

@@ -1,0 +1,4 @@
+v1.2.0
+afkd-linux.tar.gz
+afkd-macos.tar.gz
+path=tag_name tag_name is missing, not a string

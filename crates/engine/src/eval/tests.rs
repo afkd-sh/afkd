@@ -1446,8 +1446,8 @@ fn a_tool_call_runs_its_proc_on_the_arguments_the_agent_sent() {
 
 #[test]
 fn arguments_that_do_not_fit_answer_the_agent_and_run_nothing() {
-    // All or nothing, as `json.decode` reads a struct: an extra key, a value of the wrong
-    // type, a missing required parameter and arguments that are no object.
+    // All or nothing: an extra key, which a tool call refuses where `json.decode` skips it, a
+    // value of the wrong type, a missing required parameter and arguments that are no object.
     let h = Harness::new("$ echo ready", TOOL_PROCS);
     let interp = h.interp(&h.commands);
     let evaluator = Evaluator {
