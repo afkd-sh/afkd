@@ -1798,7 +1798,8 @@ $ echo after"#,
 fn the_agents_timeout_stops_its_tool_calls() {
     // The agent runs past its 1s timeout while its tool call waits an hour: the send is cut
     // short, the agent's group killed, and the tool call stopped, its group terminated,
-    // before the send returns.
+    // before the send returns. The tool call is terminated even if it returns on the stop
+    // before the send ends.
     let h = Harness::new(
         r#"match waiter("wait") {
   .ok(v) => $ echo #{v}

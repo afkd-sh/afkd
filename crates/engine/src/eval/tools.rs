@@ -241,7 +241,8 @@ impl Interpreter<'_> {
     /// thread of its own, each tool call run on one under a run token of its own, beneath the
     /// send's node in `ctx`. When the agent ends, for any reason, its tool calls still running
     /// are stopped and their processes terminated, and every connection is closed, before
-    /// this returns.
+    /// this returns. Every tool call still running when the agent ends has its processes
+    /// terminated, even one that returns on the stop.
     pub(super) fn run_serving(
         &self,
         task: &WorkerTask,
@@ -278,12 +279,14 @@ impl Interpreter<'_> {
             });
             let outcome = self.run_within_deadline(task, timeout, ctx.run_token.as_str());
             ended.store(true, Ordering::Release);
-            stop.stop();
+            // The tokens are taken before the stop, so a call the stop wakes cannot leave
+            // `in_flight` unterminated: it cannot remove its token before this takes it.
             let running = {
                 let mut in_flight = lock(&in_flight);
                 in_flight.ended = true;
                 std::mem::take(&mut in_flight.tokens)
             };
+            stop.stop();
             // One thread per ladder, so a call that ignores SIGTERM does not hold back the
             // next one's.
             for token in running {
