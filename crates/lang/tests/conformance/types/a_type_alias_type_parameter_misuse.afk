@@ -5,8 +5,8 @@
 // bare, brackets after a filled-in alias, an alias that reaches itself, one with type
 // parameters in a block or not in Ada_Case, brackets after an alias of a struct that takes
 // none, brackets of another count on a literal through an alias, a literal whose fields give one type parameter two types, a value that misses an
-// alias written with its types, named as written, and an agent type's reply type that is a
-// type parameter, which is no data a reply can be read into.
+// alias written with its types or a literal through one that leaves a field out, named as written,
+// and an agent type's reply type that is a type parameter, which is no data a reply can be read into.
 import "ai:claude"
 
 Box[T] :: struct { value: T, seen: list[T] }
@@ -58,5 +58,6 @@ make :: proc() -> int {
   many := Int_Pair[int, str]{ first: 1, second: "x" } // error: Int_Pair takes 1 type in its brackets, found 2 // hint: write one type for each of B, in order
   dup := Dup{ first: 1, second: "x" } // error: expected int, found str // note: field second of Pair[T, T] is declared here (daemon.afk:14)
   slot: Slot[int] = "s" // error: expected Slot[int], found str // note: local slot is declared here (daemon.afk:60) // note: Slot[T] is Box[T] (daemon.afk:18)
+  part := Slot[int]{ value: 1 } // error: Slot is missing field "seen" // note: Slot[T] is Box[T] (daemon.afk:18) // hint: add seen: … to the literal; struct fields have no defaults
   0
 }

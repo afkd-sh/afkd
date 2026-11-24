@@ -128,6 +128,13 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Type `ty`, named by the head `name` of a struct literal written in `file`, as a message
+    /// names it ([`Self::shown_name`]). Built where a message needs it, not for each literal.
+    pub(super) fn literal_shown(&self, file: FileId, name: &ast::QName, ty: &Type) -> ShownName {
+        let written = self.resolved.decl_written(self.program, file, name);
+        self.shown_name(file, name.span, written.map(|(_, decl)| decl), ty)
+    }
+
     /// `ty`, written in `file`, as written, when it names an alias; `None` when it names
     /// none, as the checked type shows it then. Each alias it names is pushed to `aliases`
     /// once, with how it is written.

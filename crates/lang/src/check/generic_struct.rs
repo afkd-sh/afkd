@@ -360,41 +360,40 @@ impl<'a> Checker<'a> {
         ty: &Type,
         expected: Option<&Type>,
     ) -> Option<(Reading, Type)> {
-        let (decl, declared) = if let Some((decl, file)) = self.generic_struct(sc.file, name) {
-            let Type::Struct {
-                pkg, name, local, ..
-            } = ty
-            else {
-                return None;
-            };
-            let declared = Type::Struct {
-                pkg: pkg.clone(),
-                name: name.clone(),
-                local: *local,
-                args: type_vars(file, decl).into_iter().map(Type::Var).collect(),
-            };
-            (decl, declared)
-        } else if let Some((decl, alias, _)) = self.generic_alias(sc.file, name) {
-            let declared = self.alias_type(decl, alias);
-            if !matches!(declared, Type::Struct { .. }) {
-                return None;
-            }
-            (decl, declared)
-        } else {
-            if let (Some(first), Some(last), Type::Struct { .. } | Type::PluginStruct { .. }) =
-                (written.first(), written.last(), ty)
-            {
-                let shown = self.text(sc.file, name.span);
-                let brackets = Span::new(first.span.start, last.span.end);
-                self.push(
-                    sc.file,
-                    Diagnostic::error(brackets, format!("{shown} takes no type in brackets"))
-                        .hint(format!("drop the brackets: {shown}{{ … }}")),
-                );
-            }
-            return None;
+        // The declaration is looked up once, where `generic_struct` and then `generic_alias`
+        // would each look it up again.
+        let found = self
+            .type_decl_named(sc.file, name)
+            .and_then(|decl| Some((decl, self.decl_file(sc.file, decl)?)));
+        let (decl, file, declared) = match found {
+            Some((decl, file)) => match &decl.value {
+                ast::DeclValue::Struct(of) if !of.type_params.is_empty() => {
+                    let Type::Struct {
+                        pkg, name, local, ..
+                    } = ty
+                    else {
+                        return None;
+                    };
+                    let declared = Type::Struct {
+                        pkg: pkg.clone(),
+                        name: name.clone(),
+                        local: *local,
+                        args: type_vars(file, decl).into_iter().map(Type::Var).collect(),
+                    };
+                    (decl, file, declared)
+                }
+                ast::DeclValue::Alias(alias) if !alias.type_params.is_empty() => {
+                    let declared = self.alias_type(decl, alias);
+                    if !matches!(declared, Type::Struct { .. }) {
+                        return None;
+                    }
+                    (decl, file, declared)
+                }
+                _ => return self.literal_without_types(sc, name, written, ty),
+            },
+            None => return self.literal_without_types(sc, name, written, ty),
         };
-        let owner = (self.decl_file(sc.file, decl)?, decl.name.span.start);
+        let owner = (file, decl.name.span.start);
         let params: Vec<&str> = decl.type_params().iter().map(|p| p.name.as_str()).collect();
         let shown = self.text(sc.file, name.span);
         let mut types = self
@@ -410,6 +409,29 @@ impl<'a> Checker<'a> {
             }
         }
         Some((Reading { owner, types }, declared))
+    }
+
+    /// A literal of `ty`, the struct `name` names in `sc`, that takes no type parameters: the
+    /// brackets written after it, if any, are reported. Always `None`.
+    fn literal_without_types(
+        &mut self,
+        sc: &Scope<'a>,
+        name: &QName,
+        written: &[ast::Type],
+        ty: &Type,
+    ) -> Option<(Reading, Type)> {
+        if let (Some(first), Some(last), Type::Struct { .. } | Type::PluginStruct { .. }) =
+            (written.first(), written.last(), ty)
+        {
+            let shown = self.text(sc.file, name.span);
+            let brackets = Span::new(first.span.start, last.span.end);
+            self.push(
+                sc.file,
+                Diagnostic::error(brackets, format!("{shown} takes no type in brackets"))
+                    .hint(format!("drop the brackets: {shown}{{ … }}")),
+            );
+        }
+        None
     }
 
     /// The types `written` in a literal's brackets after `shown`, which takes the type

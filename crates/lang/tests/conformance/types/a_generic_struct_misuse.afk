@@ -5,7 +5,8 @@
 // of a struct that takes none or of another count, a struct that holds itself with types
 // that grow, one that reaches another with a type past the bound an instance's types keep,
 // one declared in a block, a type parameter not in Ada_Case, and a struct's types matched
-// loosely, which would let a proc that takes a list[int] be handed nil.
+// loosely, which would let a proc that takes a list[int] be handed nil, and a literal that
+// leaves a field out, which names the struct as declared, Box[T], not as read, Box[int].
 Box[T] :: struct { value: T, seen: list[T] }
 
 Row :: struct { name: str }
@@ -49,6 +50,7 @@ make :: proc() -> int {
   empty := Box{ value: nil, seen: [ ] } // error: cannot tell which type T of Box is // hint: write it in brackets, Box[str]{ … }, or give the local it goes to a type
   row := Row[int]{ name: "日本" } // error: Row takes no type in brackets // hint: drop the brackets: Row{ … }
   many := Box[int, str]{ value: 1, seen: [ ] } // error: Box takes 1 type in its brackets, found 2 // hint: write one type for each of T, in order
+  short := Box[int]{ value: 1 } // error: Box[T] is missing field "seen" // hint: add seen: … to the literal; struct fields have no defaults
   local :: proc() {
     Inner[T] :: struct { x: T } // error: a struct with type parameters is declared at the top level // hint: move Inner to the top level of the file
   }

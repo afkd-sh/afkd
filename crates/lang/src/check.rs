@@ -4668,9 +4668,6 @@ impl<'a> Checker<'a> {
         if let Type::PluginStruct { .. } = ty {
             return self.plugin_struct_lit(sc, name, fields, ty);
         }
-        // A literal written through an alias names the alias, with a note on what it is (§5.12).
-        let written = self.resolved.decl_written(self.program, sc.file, name);
-        let shown = self.shown_name(sc.file, name.span, written.map(|(_, decl)| decl), &ty);
         let Some(declared) = self.struct_fields(&ty) else {
             let hint = match ty {
                 // Unknown, which the resolver reports.
@@ -4684,6 +4681,9 @@ impl<'a> Checker<'a> {
                 _ => Some("built-in values come from slot parameters and calls"),
             };
             if let Some(hint) = hint {
+                // A literal written through an alias names the alias, with a note on what it
+                // is (§5.12).
+                let shown = self.literal_shown(sc.file, name, &ty);
                 let diag = Diagnostic::error(
                     expr.span,
                     format!(
@@ -4709,15 +4709,20 @@ impl<'a> Checker<'a> {
             is_empty_literal(&field.value)
                 || matches!(strip_parens(&field.value).kind, ExprKind::Nil)
         };
-        let mut fields: Vec<&FieldInit> = fields.iter().collect();
-        if reading.is_some() {
-            fields.sort_by_key(|field| gives_nothing(field));
-        }
-        for field in fields {
+        // Only a struct that reads its types orders its fields, so any other literal, the
+        // most common, allocates nothing here.
+        let order: Option<Vec<usize>> = reading.is_some().then(|| {
+            let mut order: Vec<usize> = (0..fields.len()).collect();
+            order.sort_by_key(|&at| gives_nothing(&fields[at]));
+            order
+        });
+        for at in 0..fields.len() {
+            let field = &fields[order.as_ref().map_or(at, |order| order[at])];
             let field_name = field.name.name.as_str();
             let Some(index) = declared.iter().position(|(name, ..)| *name == field_name) else {
                 let names: Vec<&str> = declared.iter().map(|(name, ..)| *name).collect();
                 misspelt.extend(nearest(field_name, &names));
+                let shown = self.literal_shown(sc.file, name, &ty);
                 let diag = no_field(field.name.span, &shown, field_name, &names);
                 self.push(sc.file, shown.noted(diag));
                 self.expr(sc, &field.value, None, VALUE);
@@ -4765,16 +4770,18 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if let Some(reading) = reading {
-            ty = self.literal_type(sc, name, &ty, reading);
-        }
         let missing: Vec<&str> = declared
             .iter()
             .zip(&set)
             .filter(|((name, ..), at)| at.is_none() && !misspelt.contains(name))
             .map(|((name, ..), _)| *name)
             .collect();
-        if !missing.is_empty() {
+        // Named as declared, before the reading, `Box[T]` and not `Box[int]`.
+        let shown = (!missing.is_empty()).then(|| self.literal_shown(sc.file, name, &ty));
+        if let Some(reading) = reading {
+            ty = self.literal_type(sc, name, &ty, reading);
+        }
+        if let Some(shown) = shown {
             let noun = if missing.len() == 1 {
                 "field"
             } else {
