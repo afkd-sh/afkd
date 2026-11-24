@@ -2017,11 +2017,18 @@ pub(crate) fn bwrap_available() -> bool {
 /// `live_bwrap_confinement.rs` guards). Non-panicking — it returns a bool and does not use
 /// `run_observing`'s asserts, so a denied-userns host degrades to a loud skip, not a failure.
 pub(crate) fn sandbox_confinement_usable() -> bool {
+    sandbox_confinement_usable_within(Duration::from_secs(5))
+}
+
+/// [`sandbox_confinement_usable`] with `budget` for the marker to appear, for a caller that
+/// probes on a host the full suite loads, where five seconds can run out on a host that
+/// confines fine.
+pub(crate) fn sandbox_confinement_usable_within(budget: Duration) -> bool {
     let dir = dir_with_config("");
     std::fs::write(daemon_afk(dir.path()), confinement_probe_config(dir.path()))
         .expect("write the probe config");
     let child = spawn_headless(dir.path(), &[]);
-    let appeared = wait_for(&dir.path().join(DONE), Duration::from_secs(5));
+    let appeared = wait_for(&dir.path().join(DONE), budget);
     signal_child(&child, libc::SIGINT);
     let _ = wait_or_kill(child, Duration::from_secs(10));
     appeared
