@@ -2,7 +2,7 @@
 // spec: 2.5
 // A struct literal builds a value: constants hold one and read its fields, compare
 // it, list it and build another package's, and a local copy changes field by field.
-import "afkd"; import "svc:daily"
+import "afkd"; import "svc:daily"; import "std:list"
 import "shared"
 
 MASTER :: "master"
@@ -27,7 +27,7 @@ site :: service(daily) {
   work_dir AFKD_REPO.path
   on_run proc(run: afkd.Run) {
     mut local := AFKD_REPO
-    local.checks += [ "cargo doc" ]
+    list.push(mut local.checks, "cargo doc")
     $ echo #{local.path} #{ORIGIN.url} #{MIRROR}
   }
 }

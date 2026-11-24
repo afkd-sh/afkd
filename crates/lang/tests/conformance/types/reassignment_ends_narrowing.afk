@@ -1,7 +1,7 @@
 // case: fail
 // spec: 2.6, 4.4
 // `x = …` ends it from there on, a loop that assigns `n` ends it in the whole loop, and
-// `n += 1` keeps it; a field written through a narrowed local is fine, and one through
+// reading `n + 1` keeps it; a field written through a narrowed local is fine, and one through
 // an unchecked one is the nil error, not "read-only".
 import "std:fs"
 Box :: struct { label: str }
@@ -21,7 +21,7 @@ again :: proc(mut x: str?, mut n: int?, mut box: Box?) {
   if n == nil {
     return
   }
-  n += 1
+  $ echo #{n + 1}
   $ echo #{n}
   for i in 0..<3 {
     // error-next: cannot interpolate an int? // hint: n may be nil: #{n ?? "…"}, or check it first: if n != nil { … }

@@ -1515,12 +1515,17 @@ impl<'p> Resolver<'p, '_> {
                 Ok(())
             }
             StmtKind::Assign { target, op, value } => {
+                // An `<op>=` is an error the checker reports, so no program that checked
+                // clean holds one.
+                if *op != AssignOp::Set {
+                    return Err(Stop::Stuck);
+                }
                 if target.is_discard() {
                     return self.run_expr(frame, value).map(drop);
                 }
                 let (root, path) = self.run_place(frame, target)?;
                 let value = self.run_expr(frame, value)?;
-                self.assign(frame, root, &path, *op, value)
+                self.assign(frame, root, &path, value)
             }
             // The targets' indexes first, then the value, as a single assignment.
             StmtKind::AssignMany { targets, value } => {
@@ -1538,7 +1543,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 for (place, value) in places.into_iter().zip(values) {
                     if let Some((root, path)) = place {
-                        self.assign(frame, root, &path, AssignOp::Set, value)?;
+                        self.assign(frame, root, &path, value)?;
                     }
                 }
                 Ok(())
@@ -1736,14 +1741,13 @@ impl<'p> Resolver<'p, '_> {
         Ok(value.clone())
     }
 
-    /// `root` and `path` `op` `value` (§7.3), as the engine assigns: `=` sets a map's key
+    /// `root` and `path` `=` `value` (§4.4), as the engine assigns: it sets a map's key
     /// whether it is there or not, and the local is measured again.
     fn assign(
         &mut self,
         frame: &mut Frame<'p>,
         root: &str,
         path: &[Step],
-        op: AssignOp,
         value: Value,
     ) -> Flow<()> {
         // A constant, or a name that is no local, is the checker's.
@@ -1753,7 +1757,7 @@ impl<'p> Resolver<'p, '_> {
             let last = i + 1 == path.len();
             slot = match (step, slot) {
                 (Step::Key(key), Value::Map(entries)) => {
-                    if last && op == AssignOp::Set && !entries.contains_key(key) {
+                    if last && !entries.contains_key(key) {
                         entries.insert(key.clone(), Value::Nil);
                     }
                     entries
@@ -1773,17 +1777,7 @@ impl<'p> Resolver<'p, '_> {
                 _ => return Err(Stop::Stuck),
             };
         }
-        *slot = match op {
-            AssignOp::Set => value,
-            AssignOp::Add | AssignOp::Sub => {
-                let op = match op {
-                    AssignOp::Sub => BinaryOp::Sub,
-                    _ => BinaryOp::Add,
-                };
-                let old = std::mem::replace(slot, Value::Nil);
-                op_value(apply_binary(op, old, value))?
-            }
-        };
+        *slot = value;
         let local = frame.get_mut(root).ok_or(Stop::Stuck)?;
         local.size = self.measured(&local.value)?;
         Ok(())
@@ -2189,7 +2183,7 @@ impl<'p> Resolver<'p, '_> {
                 // A call that stops writes nothing back, as the run it stands for fails.
                 for (at, value) in changed {
                     if let Some((root, path)) = &places[at] {
-                        self.assign(frame, root, path, AssignOp::Set, value)?;
+                        self.assign(frame, root, path, value)?;
                     }
                 }
                 return Ok(values);

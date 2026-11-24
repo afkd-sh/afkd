@@ -2341,16 +2341,15 @@ pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> 
 }
 
 /// `lhs op rhs` (§6.1-§6.3), `??` aside. `Ok(None)` is a pairing of the wrong types,
-/// which is the checker's. The engine's evaluator applies the same function to data at
-/// run time, so the two cannot disagree; it joins two lists itself, item by item, since
-/// a run-time list may hold what is not data.
+/// which is the checker's, two lists included (§3.2). The engine's evaluator applies the
+/// same function to data at run time, so the two cannot disagree.
 ///
 /// # Errors
 ///
 /// Returns [`OpFault::DivZero`] for a division by zero, and [`OpFault::Overflow`] when the result
 /// does not fit.
 pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value>, OpFault> {
-    use Value::{Bool, Duration, Float, Int, List, Str};
+    use Value::{Bool, Duration, Float, Int, Str};
     let value = match (op, lhs, rhs) {
         (BinaryOp::Add, Int(a), Int(b)) => return checked(a.checked_add(b), Int),
         (BinaryOp::Sub, Int(a), Int(b)) => return checked(a.checked_sub(b), Int),
@@ -2365,10 +2364,6 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
         // `0.0 / 0.0` too: a float is never NaN.
         (BinaryOp::Div, Float(_), Float(b)) if b.get() == 0.0 => return Err(OpFault::DivZero),
         (BinaryOp::Div, Float(a), Float(b)) => return float_op(a.get() / b.get()),
-        (BinaryOp::Add, List(mut a), List(b)) => {
-            a.extend(b);
-            List(a)
-        }
         (BinaryOp::Add, Str(mut a), Str(b)) => {
             a.push_str(&b);
             Str(a)
@@ -3028,6 +3023,11 @@ mod tests {
             (BinaryOp::Add, text("n="), Value::Int(3)),
             (BinaryOp::Add, Value::Int(3), text("x")),
             (BinaryOp::Add, Value::List(vec![text("a")]), text("b")),
+            (
+                BinaryOp::Add,
+                Value::List(vec![text("a")]),
+                Value::List(vec![text("b")]),
+            ),
             (BinaryOp::Add, text("a"), Value::Nil),
         ];
         for (op, lhs, rhs) in refused {

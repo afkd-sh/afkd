@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.3, 4.4, 4.14, 6.2
-// A name changes only when it is declared `mut`: `=`, `+=`, `-=`, a destructuring `=`, a field
+// A name changes only when it is declared `mut`: `=`, a destructuring `=`, a field
 // or an item target and `delete_key` on one that is not are each an error at the target. Its
 // hint declares a local `mut` with `x := …`, sends a parameter to a local it is copied into,
 // and gives the arm's place for a name an arm binds.
@@ -18,8 +18,8 @@ local :: proc() {
   xs := [ 1, 2 ]
   m := { k: 1 }
   n = 1 // error: `n` is not mut // hint: declare it mut n := …
-  n += 2 // error: `n` is not mut // hint: declare it mut n := …
-  n -= 1 // error: `n` is not mut // hint: declare it mut n := …
+  n = n + 2 // error: `n` is not mut // hint: declare it mut n := …
+  n = n - 1 // error: `n` is not mut // hint: declare it mut n := …
   a, b = pair() // error: `a` is not mut // hint: declare it mut a := … // error: `b` is not mut // hint: declare it mut b := …
   s.x = 3 // error: `s` is not mut // hint: declare it mut s := …
   xs[0] = 4 // error: `xs` is not mut // hint: declare it mut xs := …
@@ -30,8 +30,8 @@ local :: proc() {
 
 count :: proc(n: int, total: int, ~step: int = 1) {
   n = 1 // error: `n` is not mut // hint: copy it into a local with mut copy := n, and change that
-  total += 2 // error: `total` is not mut // hint: copy it into a local with mut copy := total, and change that
-  step -= 1 // error: `step` is not mut // hint: copy it into a local with mut copy := step, and change that
+  total = total + 2 // error: `total` is not mut // hint: copy it into a local with mut copy := total, and change that
+  step = step - 1 // error: `step` is not mut // hint: copy it into a local with mut copy := step, and change that
   $ echo #{n} #{total} #{step} 日本
 }
 
@@ -50,7 +50,7 @@ swap :: proc(a: int, b: int) {
 
 arm :: proc(r: result[int, str]) {
   match r {
-    .ok(v) => v += 1 // error: `v` is not mut // hint: write mut before it where the arm binds it: mut v
+    .ok(v) => v = v + 1 // error: `v` is not mut // hint: write mut before it where the arm binds it: mut v
     .err(_) => { }
   }
 }

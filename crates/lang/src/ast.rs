@@ -3,6 +3,7 @@
 //! still built, with [`ExprKind::Error`] standing in, and the comments and blank lines
 //! between nodes ride as [`Trivia`] for the printer.
 
+use std::fmt;
 use std::mem;
 
 use crate::diag::Span;
@@ -963,12 +964,12 @@ pub enum StmtKind {
         /// The multi-value call.
         value: Expr,
     },
-    /// `target = value`, `+=`, `-=`, where `target` is a name followed by fields and
-    /// indexes.
+    /// `target = value`, where `target` is a name followed by fields and indexes. A
+    /// `target += value` or any other `<op>=` is read only to report it (reference §4.4).
     Assign {
         /// What is assigned.
         target: Expr,
-        /// `=`, `+=` or `-=`.
+        /// `=`, or the operator written before it.
         op: AssignOp,
         /// The new value.
         value: Expr,
@@ -1022,20 +1023,21 @@ pub enum StmtKind {
 pub enum AssignOp {
     /// `=`
     Set,
-    /// `+=`
-    Add,
-    /// `-=`
-    Sub,
+    /// `+=`, `-=`, `*=`, `/=`, `&&=`, `||=` or `??=`: not in the language, read only so the
+    /// checker can say so at the operator.
+    Compound {
+        /// The operator before the `=`.
+        op: BinaryOp,
+        /// The whole operator, `=` included.
+        span: Span,
+    },
 }
 
-impl AssignOp {
-    /// The operator's spelling.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
+impl fmt::Display for AssignOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Set => "=",
-            Self::Add => "+=",
-            Self::Sub => "-=",
+            Self::Set => f.write_str("="),
+            Self::Compound { op, .. } => write!(f, "{}=", op.as_str()),
         }
     }
 }

@@ -1,5 +1,6 @@
 //! Every token kind (reference §1), with the span each one carries.
 
+use afkd_lang::ast::BinaryOp;
 use afkd_lang::{
     lex, Diagnostic, DurationUnit, Float, Keyword, LabelKind, Segment, SourceFile, Span, Token,
     TokenKind,
@@ -99,11 +100,11 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 9:28 Float(1000.25) "1_000.25"
 9:36 Newline "\n"
 10:3 Ident(x) "x"
-10:5 PlusEq "+="
+10:5 OpEq(Add) "+="
 10:8 Int(1) "1"
 10:9 Semi ";"
 10:11 Ident(x) "x"
-10:13 MinusEq "-="
+10:13 OpEq(Sub) "-="
 10:16 Int(1) "1"
 10:18 Pipe "|"
 10:20 Int(1) "1"
@@ -268,8 +269,7 @@ fn name(kind: &TokenKind) -> &'static str {
         TokenKind::ShellOptions(_) => "ShellOptions",
         TokenKind::ColonColon => "ColonColon",
         TokenKind::ColonEq => "ColonEq",
-        TokenKind::PlusEq => "PlusEq",
-        TokenKind::MinusEq => "MinusEq",
+        TokenKind::OpEq(_) => "OpEq",
         TokenKind::Arrow => "Arrow",
         TokenKind::LArrow => "LArrow",
         TokenKind::FatArrow => "FatArrow",
@@ -310,7 +310,7 @@ fn name(kind: &TokenKind) -> &'static str {
 }
 
 /// Every name `name` can return, in its order.
-const ALL_NAMES: [&str; 49] = [
+const ALL_NAMES: [&str; 48] = [
     "Ident",
     "Kw",
     "Int",
@@ -322,8 +322,7 @@ const ALL_NAMES: [&str; 49] = [
     "ShellOptions",
     "ColonColon",
     "ColonEq",
-    "PlusEq",
-    "MinusEq",
+    "OpEq",
     "Arrow",
     "LArrow",
     "FatArrow",
@@ -534,14 +533,53 @@ fn compound_durations_lex_as_one_token_in_their_smallest_unit() {
 }
 
 #[test]
+fn an_operator_before_an_equals_is_one_token() {
+    let x = || TokenKind::Ident("x".to_owned());
+    for (op, spelling) in [
+        (BinaryOp::Add, "+="),
+        (BinaryOp::Sub, "-="),
+        (BinaryOp::Mul, "*="),
+        (BinaryOp::Div, "/="),
+        (BinaryOp::And, "&&="),
+        (BinaryOp::Or, "||="),
+        (BinaryOp::Coalesce, "??="),
+    ] {
+        let src = format!("x {spelling} 1");
+        let lexed = lex(&src);
+        assert!(lexed.diagnostics.is_empty(), "{src}");
+        assert_eq!(
+            lexed
+                .tokens
+                .iter()
+                .map(|t| t.kind.clone())
+                .collect::<Vec<_>>(),
+            [x(), TokenKind::OpEq(op), TokenKind::Int(1), TokenKind::Eof],
+            "{src}"
+        );
+        assert_eq!(
+            lexed.tokens[1].span,
+            Span::new(2, 2 + spelling.len()),
+            "{src}"
+        );
+    }
+}
+
+#[test]
 fn the_longest_operator_wins() {
     use TokenKind::*;
     let x = || Ident("x".to_owned());
     assert_eq!(support::kinds("x<-1"), [x(), LArrow, Int(1), Eof]);
+    assert_eq!(
+        support::kinds("x&&y"),
+        [x(), AndAnd, Ident("y".into()), Eof]
+    );
     assert_eq!(support::kinds("x < -1"), [x(), Lt, Minus, Int(1), Eof]);
     assert_eq!(support::kinds("x<=-1"), [x(), Le, Minus, Int(1), Eof]);
     assert_eq!(support::kinds("x->y"), [x(), Arrow, Ident("y".into()), Eof]);
-    assert_eq!(support::kinds("x-=1"), [x(), MinusEq, Int(1), Eof]);
+    assert_eq!(
+        support::kinds("x-=1"),
+        [x(), OpEq(BinaryOp::Sub), Int(1), Eof]
+    );
     assert_eq!(support::kinds("x::=1"), [x(), ColonColon, Eq, Int(1), Eof]);
     assert_eq!(support::kinds("x!==1"), [x(), BangEq, Eq, Int(1), Eof]);
     assert_eq!(

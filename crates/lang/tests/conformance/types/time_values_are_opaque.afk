@@ -13,7 +13,7 @@ clock :: service(manual) {
     a := time.since(5) // error: expected time.Time, found int // note: parameter t of time.since takes a time.Time
     b := time.to_unix("日本 — ✓") // error: expected time.Time, found str // note: parameter t of time.to_unix takes a time.Time
     c := t.year // error: time.Time has no field "year" // hint: a field is read off a struct, a handle, a map or an afkd value
-    d := t + 1s // error: cannot apply + to time.Time and duration // hint: + takes two ints, two floats, two durations, two strings or two lists
+    d := t + 1s // error: cannot apply + to time.Time and duration // hint: + takes two ints, two floats, two durations or two strings
     e := t < 5 // error: cannot compare time.Time with int // hint: compare values of one type
     f := time.Time // error: time.Time is a type, not a value // hint: write it where a type goes, as in p: time.Time
     g := time.unix(0) // error: std namespace time has no member "unix" // hint: its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse

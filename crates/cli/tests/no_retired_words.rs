@@ -43,6 +43,13 @@
 //! agent's call replaced (§3.7), in its code, strings or comments, but for the lines of
 //! the one case that pins the arrow's error ([`ARROW_CASE`]).
 //!
+//! So is the compound assignment: no `.afk` file and no fenced example of the spec or the
+//! language pages writes `+=`, `-=` or any other operator before `=`, which `x = x + v`,
+//! `list.push(mut xs, item)` and `list.concat(a, b)` replaced (§4.4). It is read as the
+//! lexer reads it, so one in a comment or a string is no code, but for the lines of a case
+//! whose marker, or the `error-next:` marker above it, expects the error
+//! ([`compound_assignments`]).
+//!
 //! So are the retired result words: no manual page and no `.afk` file writes `Ok(` or
 //! `Err(`, which a result's members `.ok(…)` and `.err(…)` replaced (§2.13), but for the
 //! lines of the one case that pins their errors ([`RESULT_WORD_CASE`]).
@@ -90,6 +97,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+
+use afkd_lang::{lex, TokenKind};
 
 /// The repository root, reached from this crate the way the `llms.txt` contract
 /// reaches it.
@@ -1073,6 +1082,135 @@ fn an_arrow_is_found_in_code_and_comments_and_allowed_only_where_the_case_expect
     );
     // The same lines in any other file are found, markers and all.
     assert_eq!(arrows("x/y.afk", case).0.len(), 5);
+}
+
+/// The lines of the `.afk` code `text`, read from the file at `path`, that write an operator
+/// before `=`, as `path:line: text`. They are read as the lexer reads them
+/// ([`TokenKind::OpEq`]), so a `+=` in a comment or a string is none. A line is exempt where
+/// its own `// error:` marker, or an `// error-next:` marker on the line above, expects the
+/// error: the cases that pin it.
+fn compound_assignments(path: &str, text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = Vec::new();
+    for token in lex(text).tokens {
+        if !matches!(token.kind, TokenKind::OpEq(_)) {
+            continue;
+        }
+        let index = text[..token.span.start].matches('\n').count();
+        let line = lines[index];
+        let expected = line.contains("// error:")
+            || index
+                .checked_sub(1)
+                .is_some_and(|above| lines[above].contains("// error-next:"));
+        let entry = format!("{path}:{}: {}", index + 1, line.trim());
+        if !expected && !found.contains(&entry) {
+            found.push(entry);
+        }
+    }
+    found
+}
+
+/// The bodies of the fences of the Markdown `text` that hold afk code, those whose info string
+/// is empty, `afk`, `afk fragment` or `conf`, as the number of lines before the body, and the
+/// body.
+fn afk_fences(text: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let (mut open, mut start, mut body) = (None::<(char, usize, bool)>, 0, String::new());
+    for (index, line) in text.lines().enumerate() {
+        match (open, fence(line)) {
+            (None, Some((mark, run))) => {
+                let info = line.trim_start().trim_start_matches(mark).trim();
+                let holds = matches!(info, "" | "afk" | "afk fragment" | "conf");
+                (open, start) = (Some((mark, run, holds)), index + 1);
+                body.clear();
+            }
+            (Some((mark, run, holds)), Some((closing, len))) if closing == mark && len >= run => {
+                if holds {
+                    found.push((start, std::mem::take(&mut body)));
+                }
+                open = None;
+            }
+            (Some(_), _) => {
+                body.push_str(line);
+                body.push('\n');
+            }
+            (None, None) => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn no_afk_file_or_language_example_writes_a_compound_assignment() {
+    let root = Path::new(REPO_ROOT);
+    let (mut configs, mut fences, mut found) = (0, 0, Vec::new());
+    for path in tracked() {
+        let is_afk = Path::new(&path).extension().is_some_and(|ext| ext == "afk");
+        let is_page = path == SPEC
+            || (path.starts_with("docs/language/")
+                && Path::new(&path).extension().is_some_and(|ext| ext == "md"));
+        if !is_afk && !is_page {
+            continue;
+        }
+        let text = match std::fs::read_to_string(root.join(&path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        if is_afk {
+            configs += 1;
+            found.extend(compound_assignments(&path, &text));
+        } else {
+            for (before, body) in afk_fences(&text) {
+                fences += 1;
+                // Blank lines keep the fence's own line numbers.
+                let padded = format!("{}{body}", "\n".repeat(before));
+                found.extend(compound_assignments(&path, &padded));
+            }
+        }
+    }
+    assert!(
+        configs > 1000 && fences > 300,
+        "only {configs} .afk files and {fences} fences read — the walk is not reaching the tree"
+    );
+    assert!(
+        found.is_empty(),
+        "there is no `+=`: write `x = x + v`, `list.push(mut xs, item)` or `list.concat(a, b)` \
+         (§4.4):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_compound_assignment_is_found_in_code_and_exempt_only_where_its_error_is_marked() {
+    let text = "n := 0\nn += 1\nm *= 2 // error: there is no *=\n// error-next: there is no -=\n\
+                k -= 1\nxs ??= [ ]\n// n += 1 in a comment\ns := \"a += b\"\nb &&= c\n";
+    assert_eq!(
+        compound_assignments("x/y.afk", text),
+        [
+            "x/y.afk:2: n += 1",
+            "x/y.afk:6: xs ??= [ ]",
+            "x/y.afk:9: b &&= c"
+        ]
+    );
+    // Only a line that is the marker's own, or the one under an `error-next:`, is exempt.
+    let text = "// error-next: there is no +=\n// a comment\nn += 1\nm -= 1 // hint: x\n";
+    assert_eq!(
+        compound_assignments("x/y.afk", text),
+        ["x/y.afk:3: n += 1", "x/y.afk:4: m -= 1 // hint: x"]
+    );
+    let page = "x\n```afk\nn += 1\n```\n```text\nm += 1\n```\n```\nk += 1\n```\n````conf\n\
+                ```\nj -= 1\n````\n```afk fragment\n```\n```toml\n```\n";
+    assert_eq!(
+        afk_fences(page),
+        [
+            (2, "n += 1\n".to_owned()),
+            (8, "k += 1\n".to_owned()),
+            (11, "```\nj -= 1\n".to_owned()),
+            (15, String::new()),
+        ]
+    );
 }
 
 /// The [`RESULT_WORDS`] `line` writes, each once, in their order.

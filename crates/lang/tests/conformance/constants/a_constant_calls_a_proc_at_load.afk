@@ -6,7 +6,7 @@
 // /home/you, and its machine is afkd-docs. SUMMARY is worked out at load and worked_out() in
 // the run, and the last line prints both, so the two agree.
 import "afkd"; import "svc:manual"
-import "std:env"; import "std:os"
+import "std:env"; import "std:list"; import "std:os"
 
 Tier :: enum { small, large }
 
@@ -34,7 +34,7 @@ labelled :: proc(dirs: list[str]) -> list[str] {
       .small => "small"
       .large => "large"
     }
-    out += [ "#{i}:#{dir}:#{word}" ]
+    out = list.concat(out, [ "#{i}:#{dir}:#{word}" ])
   }
   out
 }
@@ -51,7 +51,7 @@ parse_port :: proc(text: str) -> result[int, str] {
 worked_out :: proc() -> str {
   mut total := 0
   for n in 1..<5 {
-    total += n
+    total = total + n
   }
   wait := 90s + 30m
   ratio := 0.1 + 0.2

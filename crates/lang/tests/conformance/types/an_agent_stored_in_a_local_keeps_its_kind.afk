@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.8, 4.3
-import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"; import "std:list"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -18,7 +18,7 @@ site :: service(manual) {
     mut m := { x: builder }
     m["y"] = reviewer // error: expected claude.Agent, found codex.Agent
     mut l := [builder]
-    l += [reviewer] // error: expected claude.Agent, found codex.Agent
+    list.push(mut l, reviewer) // error: expected claude.Agent, found codex.Agent
     _ = builder("go")
     $ echo "#{builder.cost} #{len(m)} #{len(l)}"
   }

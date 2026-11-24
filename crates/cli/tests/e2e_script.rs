@@ -204,11 +204,12 @@ fn bool_reads_flags_through_a_script() {
         r##"import "std:bool"
 import "std:io"
 import "std:json"
+import "std:list"
 import "std:str"
 
 apply :: proc(xs: list[bool], f: proc(b: bool) -> str) -> list[str] {
   mut out: list[str] = []
-  for x in xs { out = out + [f(x)] }
+  for x in xs { list.push(mut out, f(x)) }
   out
 }
 
@@ -221,7 +222,7 @@ main :: proc(args: list[str]) {
       .err(e) => strict = e.message
     }
     lenient := bool.parse_str(a)
-    flags = flags + [lenient ?? false]
+    list.push(mut flags, lenient ?? false)
     io.println("#{json.encode(a)}: #{strict} | nil #{lenient == nil} ?? #{lenient ?? false}")
   }
   io.println(str.join(apply(flags, bool.to_str), ","))
@@ -972,7 +973,7 @@ fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
     let place = Place::new();
     let path = place.write(
         "tries.afk",
-        "main :: proc(args: list[str]) {\n  tries := 0\n  tries += 1\n  args += [ \"x\" ]\n  \
+        "main :: proc(args: list[str]) {\n  tries := 0\n  tries = tries + 1\n  args = [ \"x\" ]\n  \
          $ echo försök #{tries} #{len(args)} 日本 ✓\n}\n",
     );
     let path = path.to_str().unwrap();
@@ -994,13 +995,43 @@ fn a_local_changed_without_mut_fails_to_load_with_its_fix() {
 }
 
 #[test]
+fn a_script_with_a_compound_assignment_or_a_list_plus_fails_to_load_with_its_fix() {
+    // There is no `+=`, and `+` joins no lists: a script that writes either never runs, and the
+    // script route and `afkd validate` print the same card, one error at each, with the
+    // assignment written out, the push of a lone item and the call that joins two lists.
+    let place = Place::new();
+    let path = place.write(
+        "grow.afk",
+        "main :: proc(args: list[str]) {\n  mut n := 0\n  mut xs: list[str] = [ ]\n  n += 1\n  \
+         xs += [ \"日本 ✓\" ]\n  ys := xs + xs\n  $ echo alla körda #{n} #{len(ys)}\n}\n",
+    );
+    let path = path.to_str().unwrap();
+    let run = place.run(&[path, "3"]);
+    let validate = place.run(&["validate", path]);
+    let card = the_card_validate_prints(&run, &validate, "grow.afk");
+    assert!(card.contains("error: there is no +="), "{card}");
+    assert!(card.contains("hint: write n = n + 1"), "{card}");
+    assert!(
+        card.contains("hint: write list.push(mut xs, \"日本 ✓\")"),
+        "{card}"
+    );
+    assert!(card.contains("error: + takes no lists"), "{card}");
+    assert!(card.contains("hint: write list.concat(xs, xs)"), "{card}");
+    assert!(
+        card.contains("invalid — 3 errors"),
+        "one error for each: {card}"
+    );
+    assert!(!card.contains("alla körda"), "the script never ran: {card}");
+}
+
+#[test]
 fn a_script_passes_a_variable_to_a_mut_parameter_and_prints_what_it_became() {
     // A `mut` parameter is the variable its caller passes with `mut`: `main` hands its list to
     // a proc that appends to it, and sees the append once the call returns.
     let place = Place::new();
     let path = place.write(
         "names.afk",
-        "add :: proc(mut names: list[str], name: str) {\n  names += [ name ]\n}\n\n\
+        "import \"std:list\"\n\nadd :: proc(mut names: list[str], name: str) {\n  list.push(mut names, name)\n}\n\n\
          main :: proc(args: list[str]) {\n  mut names := args\n  add(mut names, \"日本 ✓\")\n  \
          for n in names {\n    $ printf '%s\\n' #{n}\n  }\n}\n",
     );
@@ -1018,7 +1049,7 @@ fn a_script_that_passes_a_mut_parameter_a_plain_variable_fails_to_load_with_its_
     let place = Place::new();
     let path = place.write(
         "plain.afk",
-        "add :: proc(mut names: list[str], name: str) {\n  names += [ name ]\n}\n\n\
+        "import \"std:list\"\n\nadd :: proc(mut names: list[str], name: str) {\n  list.push(mut names, name)\n}\n\n\
          main :: proc(args: list[str]) {\n  mut names := args\n  add(names, \"日本 ✓\")\n  \
          $ echo #{len(names)}\n}\n",
     );
@@ -2258,14 +2289,14 @@ fn math_totals_and_rounds_through_a_script() {
     let script = place.write(
         "ledger — 日本.afk",
         r#"import "std:int"
-import "std:io"
+import "std:io"; import "std:list"
 import "std:math"
 
 main :: proc(args: list[str]) {
   mut oere: list[int] = []
   for arg in args {
     match int.from_str(arg) {
-      .ok(n) => oere += [ n ]
+      .ok(n) => list.push(mut oere, n)
       .err(_) => fail("not öre: #{arg}")
     }
   }
@@ -2427,7 +2458,7 @@ fn csv_totals_a_price_list_through_a_script() {
         r##"import "std:csv"
 import "std:fs"
 import "std:int"
-import "std:io"
+import "std:io"; import "std:list"
 
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
@@ -2447,13 +2478,13 @@ main :: proc(args: list[str]) {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
       .ok(oere) => {
-        total += oere
-        report += [ [ name, int.to_str(oere) ] ]
+        total = total + oere
+        list.push(mut report, [ name, int.to_str(oere) ])
       }
       .err(nan) => fail("#{name}: #{nan.message}")
     }
   }
-  report += [ [ "totalt ✓", "#{total}" ] ]
+  list.push(mut report, [ "totalt ✓", "#{total}" ])
   io.print(csv.encode(report))
 }
 "##,
@@ -2791,7 +2822,7 @@ fn json_encode_writes_rows_through_a_script() {
         "skriv — 日本.afk",
         r##"import "std:fs"
 import "std:io"
-import "std:json"
+import "std:json"; import "std:list"
 
 Level :: enum { low, high }
 
@@ -2808,7 +2839,7 @@ main :: proc(args: list[str]) {
   for row in rows {
     mut copy := row
     copy.price = row.price * 2.0
-    raised += [ copy ]
+    list.push(mut raised, copy)
   }
   io.println(json.encode(raised))
   io.println(json.encode(raised[0], indent=true))

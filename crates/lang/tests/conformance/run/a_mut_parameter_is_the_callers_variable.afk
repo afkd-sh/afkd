@@ -8,16 +8,16 @@
 // `mut`, and an early `return` still gives the change back. A parameter that is not `mut` is
 // a copy.
 import "afkd"; import "svc:manual"
-import "std:fn"
+import "std:fn"; import "std:list"
 
 Card :: struct { id: str, labels: list[str] }
 
 push :: proc(mut xs: list[str], x: str) {
-  xs += [ x ]
+  list.push(mut xs, x)
 }
 
 push_tagged :: proc(mut xs: list[str], tag: str, x: str) {
-  xs += [ "#{tag} #{x}" ]
+  list.push(mut xs, "#{tag} #{x}")
 }
 
 push_once :: proc(mut xs: list[str], x: str) -> bool {
@@ -38,7 +38,7 @@ count :: proc(mut tally: map[str, int], key: str) {
 
 shrunk :: proc(xs: list[str]) -> int {
   mut copy := xs
-  copy += [ "gone" ]
+  list.push(mut copy, "gone")
   len(copy)
 }
 

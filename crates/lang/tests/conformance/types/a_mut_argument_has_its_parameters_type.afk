@@ -4,8 +4,10 @@
 // parameter's type exactly, not any type that fits it: a `str` variable is no `str?` one for a
 // callee that may set it to `nil`, and a `str?` variable that a check narrowed to `str` is no
 // `str` one. A proc that takes a type parameter reads it from the variable.
+import "std:list"
+
 upper :: proc(mut s: str) {
-  s += "!"
+  s = s + "!"
 }
 
 clear :: proc(mut s: str?) {
@@ -13,7 +15,7 @@ clear :: proc(mut s: str?) {
 }
 
 add[T] :: proc(mut xs: list[T], x: T) {
-  xs += [ x ]
+  list.push(mut xs, x)
 }
 
 Box :: struct { labels: list[str] }

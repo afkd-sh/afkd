@@ -1,6 +1,6 @@
 // case: run
 // spec: 4.3, 4.4, 4.14, 6.2
-// A name declared `mut` changes, and `mut` covers the whole value: `=`, `+=`, `-=`, a
+// A name declared `mut` changes, and `mut` covers the whole value: `=`, a
 // destructuring `=`, a field, an item and `delete_key` change it, a field of a field and an
 // item of an item through it too, and so does a name an arm binds. A proc changes what it is
 // passed through a local it copies it into, `mut t := tries`.
@@ -24,8 +24,8 @@ lookup :: proc(word: str) -> result[int, str] {
 wait :: proc(tries: int, ~pause := 5s) -> (int, duration) {
   mut t := tries
   mut p := pause
-  t += 1
-  p -= 1s
+  t = t + 1
+  p = p - 1s
   return t, p
 }
 
@@ -39,8 +39,8 @@ site :: service(manual) {
     mut xs := [ 1, 2 ]
     mut m := { k: 1, gone: 2 }
     n = 5
-    label += " ✓"
-    left -= 3s
+    label = label + " ✓"
+    left = left - 3s
     a, b = flip(a, b)
     s.x = 3
     xs[0] = 9
@@ -56,7 +56,7 @@ site :: service(manual) {
 
     match lookup("日本語") {
       .ok(mut v) => {
-        v += 1
+        v = v + 1
         $ echo arm #{v}
       }
       .err(_) => { }

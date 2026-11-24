@@ -146,7 +146,6 @@ fn stmt_refs(
         | ir::StmtKind::Expr(value) => expr_refs(value, config, refs, seen_workflows),
         ir::StmtKind::Assign {
             target,
-            op: _,
             value,
             secret: _,
         } => {

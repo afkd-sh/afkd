@@ -306,7 +306,7 @@ Full rules: [literals](reference.md#17-literals), [lists and maps](reference.md#
 
 ## Locals and constants
 
-A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local. A name is immutable unless it is declared `mut`: `mut name := value` declares one that `=` assigns again and `+=` and `-=` update in place, and a change to a name without the `mut` is a load error, `` `name` is not mut ``. A local may not reuse a name already in scope, so nothing is ever shadowed.
+A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local. A name is immutable unless it is declared `mut`: `mut name := value` declares one that `=` assigns again, `attempt = attempt + 1`, and a change to a name without the `mut` is a load error, `` `name` is not mut ``. A local may not reuse a name already in scope, so nothing is ever shadowed.
 
 ```afk
 import "svc:manual"
@@ -326,7 +326,7 @@ deploy :: service(manual) {
         .ok(_) => return
         .err(_) => { }
       }
-      attempt += 1
+      attempt = attempt + 1
       target = "#{TARGET}-#{attempt}"
     }
     fail("no target took the deploy")
@@ -371,13 +371,14 @@ Full rules: [inference and annotation](reference.md#211-inference-and-annotation
 
 ### Value semantics
 
-Every value is copied when it is assigned and when it is passed, so nothing is shared between two names. A proc changes its caller's variable only through a parameter declared `mut`, which the caller passes with `mut`, `note(mut steps)`: the call copies the variable in and, when it returns, copies the parameter's final value back out. A collection is changed through the `mut` name that holds it, and `mut` covers the whole value, its fields and items at any depth: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `xs += [ ... ]` to append and `xs[i] =` to replace.
+Every value is copied when it is assigned and when it is passed, so nothing is shared between two names. A proc changes its caller's variable only through a parameter declared `mut`, which the caller passes with `mut`, `note(mut steps)`: the call copies the variable in and, when it returns, copies the parameter's final value back out. A collection is changed through the `mut` name that holds it, and `mut` covers the whole value, its fields and items at any depth: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `list.push(mut xs, item)` to append and `xs[i] =` to replace.
 
 ```afk
+import "std:list"
 import "svc:manual"
 
 note :: proc(mut steps: list[str]) {
-  steps += [ "bench" ]
+  list.push(mut steps, "bench")
   $ echo #{len(steps)} steps in the caller's list
 }
 
@@ -385,7 +386,7 @@ tidy :: service(manual) {
   on_run proc(run) {
     a := [ "fmt", "clippy" ]
     mut b := a
-    b += [ "test" ]
+    list.push(mut b, "test")
     b[0] = "fmt --check"
     note(mut b)
 
@@ -982,7 +983,7 @@ count_failures :: proc(checks: list[str]) -> int {
   for check in checks {
     match sh(check, timeout=20m) {
       .ok(_) => { }
-      .err(_) => failed += 1
+      .err(_) => failed = failed + 1
     }
   }
   failed

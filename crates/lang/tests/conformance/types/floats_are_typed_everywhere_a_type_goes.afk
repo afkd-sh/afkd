@@ -1,6 +1,6 @@
 // case: check
 // spec: 2.1, 2
-
+import "std:list"
 
 Ratio :: struct { value: float, parts: list[float] }
 
@@ -17,9 +17,9 @@ floats :: proc(n: int, x: float, xs: list[float], ~m: map[str, float]) {
   d := scale(x, by = 0.5)
   e := float(n) + x
   f := int(x) + n
-  r := Ratio{ value: x, parts: xs + [ 0.25 ] }
+  r := Ratio{ value: x, parts: list.concat(xs, [ 0.25 ]) }
   mut y := x
-  y += 1.5
-  y -= 0.5
+  y = y + 1.5
+  y = y - 0.5
   $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0]} #{m["k"] ?? 0.0} #{LIMITS["hard"] ?? 0.0}
 }

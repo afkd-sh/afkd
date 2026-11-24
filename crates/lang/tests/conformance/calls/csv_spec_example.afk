@@ -4,6 +4,7 @@ import "std:csv"
 import "std:fs"
 import "std:int"
 import "std:io"
+import "std:list"
 
 main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
@@ -14,7 +15,7 @@ main :: proc(args: list[str]) {
   }
   gone := csv.decode_rows(fs.read_file("utgått.csv") ?? "") ?? [ ]
   mut skip: list[str] = [ ]
-  for row in gone { skip += [ row[0] ] }
+  for row in gone { list.push(mut skip, row[0]) }
   mut report := [ [ "vara", "öre" ] ]
   mut total := 0
   for row in prices {
@@ -22,13 +23,13 @@ main :: proc(args: list[str]) {
     match int.from_str(row["öre"] ?? "") {
       .ok(oere) => {
         if !contains(skip, name) {
-          total += oere
-          report += [ [ name, "#{oere}" ] ]
+          total = total + oere
+          list.push(mut report, [ name, "#{oere}" ])
         }
       }
       .err(nan) => fail("#{name}: #{nan.message}")
     }
   }
-  report += [ [ "totalt", "#{total}" ] ]
+  list.push(mut report, [ "totalt", "#{total}" ])
   io.print(csv.encode(report))
 }

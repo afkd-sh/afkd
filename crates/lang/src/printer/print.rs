@@ -846,7 +846,7 @@ impl<'s> Printer<'s> {
             }
             StmtKind::Assign { target, op, value } => Doc::Concat(vec![
                 self.expr(target),
-                Doc::text(format!(" {} ", op.as_str())),
+                Doc::text(format!(" {op} ")),
                 self.expr(value),
             ]),
             StmtKind::AssignMany { targets, value } => {

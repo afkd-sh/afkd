@@ -4,14 +4,14 @@
 // type only when the two mark the same parameters, either way round. `fn.partial` cannot set
 // a `mut` parameter, since a call through its value passes the variable, a proc with one is
 // no tool for an agent, and a script's `main` takes none.
-import "std:fn"
+import "std:fn"; import "std:list"
 import "ai:claude"
 
 /// Adds a name to a list.
 /// @param xs The names.
 /// @param x The name to add.
 push :: proc(mut xs: list[str], x: str) {
-  xs += [ x ]
+  list.push(mut xs, x)
 }
 
 count :: proc(xs: list[str], x: str) -> int {
@@ -34,7 +34,7 @@ passes :: proc() {
 }
 
 main :: proc(mut args: list[str]) { // error: a script's main takes () or (args: list[str]) // hint: write main :: proc(args: list[str])
-  args += [ "x" ]
+  list.push(mut args, "x")
 }
 
 helper :: agent(claude) { tools push } // error: a tool's proc takes no mut parameter, and push has xs // hint: drop the mut, and return what the proc changes

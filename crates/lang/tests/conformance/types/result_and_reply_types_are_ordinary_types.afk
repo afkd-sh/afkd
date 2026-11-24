@@ -44,11 +44,11 @@ tally :: proc(runs: list[Ran], made: map[str, result[nil, fs.Error]]) -> int {
   mut n := 0
   for ran in runs {
     if check(ran.result) && len(ran.replies) > 0 {
-      n += len(ran.replies[0] ?? "")
+      n = n + len(ran.replies[0] ?? "")
     }
     last := ran.last
     if last != nil {
-      n += len(last ?? "")
+      n = n + len(last ?? "")
     }
   }
   n + len(made)

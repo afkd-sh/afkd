@@ -3089,8 +3089,10 @@ impl<'s> Parser<'s> {
         let op = match self.peek_kind() {
             TokenKind::ColonEq => None,
             TokenKind::Eq => Some(AssignOp::Set),
-            TokenKind::PlusEq => Some(AssignOp::Add),
-            TokenKind::MinusEq => Some(AssignOp::Sub),
+            TokenKind::OpEq(op) => Some(AssignOp::Compound {
+                op: *op,
+                span: self.peek().span,
+            }),
             _ => {
                 self.stray_mut(mutable, MUT_ON_ASSIGNMENT);
                 return Ok(StmtKind::Expr(target));
@@ -3462,8 +3464,7 @@ impl<'s> Parser<'s> {
                 | TokenKind::Colon
                 | TokenKind::Comma
                 | TokenKind::Dot
-                | TokenKind::PlusEq
-                | TokenKind::MinusEq
+                | TokenKind::OpEq(_)
         )
     }
 
@@ -5122,8 +5123,7 @@ fn continues_statement(kind: &TokenKind) -> bool {
             | TokenKind::LBracket
             | TokenKind::LArrow
             | TokenKind::Eq
-            | TokenKind::PlusEq
-            | TokenKind::MinusEq
+            | TokenKind::OpEq(_)
             | TokenKind::ColonEq
     )
 }

@@ -875,17 +875,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "parse/a_mut_parameter_is_positional",
             "a mut parameter is positional",
-            "push :: proc(mut ~xs: list[str]) {\n  xs += [ \"日本\" ]\n}\n",
+            "push :: proc(mut ~xs: list[str]) {\n  xs = [ \"日本\" ]\n}\n",
         ),
         main_case(
             "parse/a_mut_parameter_takes_no_default",
             "a mut parameter takes no default",
-            "push :: proc(mut xs: list[str] = [ ]) {\n  xs += [ \"日本\" ]\n}\n",
+            "push :: proc(mut xs: list[str] = [ ]) {\n  xs = [ \"日本\" ]\n}\n",
         ),
         main_case(
             "parse/a_mut_parameter_takes_no_untyped_default",
             "a mut parameter takes no default",
-            "push :: proc(mut xs := [ \"日本\" ]) {\n  xs += [ \"x\" ]\n}\n",
+            "push :: proc(mut xs := [ \"日本\" ]) {\n  xs = [ \"x\" ]\n}\n",
         ),
         main_case(
             "parse/a_mut_proc_type_parameter_is_positional",
@@ -1479,12 +1479,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/local_not_mut",
             "`tries` is not mut",
-            "go :: proc() {\n  tries := 0\n  tries += 1\n  $ echo #{tries}\n}\n",
+            "go :: proc() {\n  tries := 0\n  tries = tries + 1\n  $ echo #{tries}\n}\n",
         ),
         main_case(
             "resolve/parameter_not_mut",
             "`tries` is not mut",
-            "go :: proc(~tries: int = 3) {\n  tries -= 1\n  $ echo #{tries}\n}\n",
+            "go :: proc(~tries: int = 3) {\n  tries = tries - 1\n  $ echo #{tries}\n}\n",
         ),
         main_case(
             "resolve/unused_mut",
@@ -1494,7 +1494,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/a_mut_argument_is_no_variable",
             "`len([ 1 ])` is not mut",
-            "bump :: proc(mut n: int) {\n  n += 1\n}\n\ngo :: proc() {\n  bump(mut len([ 1 ]))\n}\n",
+            "bump :: proc(mut n: int) {\n  n = n + 1\n}\n\ngo :: proc() {\n  bump(mut len([ 1 ]))\n}\n",
         ),
         main_case(
             "resolve/unknown_kind",
@@ -1741,7 +1741,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/load_steps",
             "ran past the load's 1000000 steps",
-            "spin :: proc() -> int {\n  mut n := 0\n  for _ in 0..<2000000 {\n    n += 1\n  }\n  n\n}\n\nN :: spin()\n",
+            "spin :: proc() -> int {\n  mut n := 0\n  for _ in 0..<2000000 {\n    n = n + 1\n  }\n  n\n}\n\nN :: spin()\n",
         ),
         main_case("consts/load_nesting", "nests deeper than 256 at load", &proc_chain),
         main_case(
@@ -1992,9 +1992,14 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  mut total := 0\n  parallel {\n    total = 1\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "check/compound_assignment",
-            "+= needs",
-            "go :: proc() {\n  mut done := false\n  done += true\n}\n",
+            "check/there_is_no_compound_assignment",
+            "there is no +=",
+            "go :: proc() {\n  mut n := 0\n  n += 1\n  $ echo #{n}\n}\n",
+        ),
+        main_case(
+            "check/plus_takes_no_lists",
+            "+ takes no lists",
+            "go :: proc() {\n  xs := [ \"日本\" ] + [ \"✓\" ]\n  $ echo #{len(xs)}\n}\n",
         ),
         main_case(
             "check/read_only_fields",
@@ -2004,7 +2009,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_mut_parameter_takes_its_argument_with_mut",
             "xs of push is mut, so the call changes it",
-            "push :: proc(mut xs: list[str], x: str) {\n  xs += [ x ]\n}\n\ngo :: proc() {\n  mut problems := [ \"日本\" ]\n  problems += [ \"y\" ]\n  push(problems, \"x\")\n}\n",
+            "push :: proc(mut xs: list[str], x: str) {\n  xs = [ x ]\n}\n\ngo :: proc() {\n  mut problems := [ \"日本\" ]\n  problems = [ \"y\" ]\n  push(problems, \"x\")\n}\n",
         ),
         main_case(
             "check/a_mut_argument_needs_a_mut_parameter",
@@ -2019,7 +2024,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_variable_is_passed_mut_once",
             "a is passed mut twice",
-            "pair :: proc(mut x: list[str], mut y: list[str]) {\n  x += y\n  y = [ ]\n}\n\ngo :: proc() {\n  mut a := [ \"日本\" ]\n  pair(mut a, mut a)\n}\n",
+            "pair :: proc(mut x: list[str], mut y: list[str]) {\n  x = y\n  y = [ ]\n}\n\ngo :: proc() {\n  mut a := [ \"日本\" ]\n  pair(mut a, mut a)\n}\n",
         ),
         main_case(
             "check/mut_to_a_callee_with_no_mut_parameter",
@@ -2029,12 +2034,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/fn_partial_cannot_set_a_mut_parameter",
             "fn.partial cannot set mut xs",
-            "import \"std:fn\"\n\npush :: proc(mut xs: list[str], x: str) {\n  xs += [ x ]\n}\n\ngo :: proc() {\n  names := [ \"日本\" ]\n  f := fn.partial(push, xs=names)\n}\n",
+            "import \"std:fn\"\n\npush :: proc(mut xs: list[str], x: str) {\n  xs = [ x ]\n}\n\ngo :: proc() {\n  names := [ \"日本\" ]\n  f := fn.partial(push, xs=names)\n}\n",
         ),
         main_case(
             "check/a_tool_takes_no_mut_parameter",
             "a tool's proc takes no mut parameter, and push has xs",
-            "import \"ai:claude\"\n\n/// Adds a name.\n/// @param xs The names — 名前.\n/// @param x The name.\npush :: proc(mut xs: list[str], x: str) {\n  xs += [ x ]\n}\n\nfixer :: agent(claude) { tools push }\n",
+            "import \"ai:claude\"\n\n/// Adds a name.\n/// @param xs The names — 名前.\n/// @param x The name.\npush :: proc(mut xs: list[str], x: str) {\n  xs = [ x ]\n}\n\nfixer :: agent(claude) { tools push }\n",
         ),
         main_case(
             "check/parallel_max",
@@ -4016,7 +4021,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 505;
+const SITES: usize = 506;
 
 #[test]
 fn the_catalogue_covers_every_site() {

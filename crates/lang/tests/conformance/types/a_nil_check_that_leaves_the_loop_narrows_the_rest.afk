@@ -10,7 +10,7 @@ measure :: proc(names: list[str?]) -> int {
     if name == nil {
       continue
     }
-    total += len(name)
+    total = total + len(name)
   }
   for name in names {
     if name == nil {

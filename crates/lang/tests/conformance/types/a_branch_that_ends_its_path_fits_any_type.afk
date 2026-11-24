@@ -37,7 +37,7 @@ tally :: proc(counts: list[str]) -> int {
       .ok(v) => v
       .err(_) => continue
     }
-    total += n
+    total = total + n
   }
   total
 }

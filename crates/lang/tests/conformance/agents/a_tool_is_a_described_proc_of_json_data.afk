@@ -82,7 +82,7 @@ swap_procs :: proc(mut a: proc(name: str) -> str, mut b: proc(name: str) -> str)
 /// @param b The second.
 /// @return The sum.
 sums :: proc(mut a: int, b: int) -> int {
-  a += b
+  a = a + b
   a
 }
 

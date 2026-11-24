@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use afkd_lang::ast::{AssignOp, BinaryOp};
-
-use super::value::{binary, Val};
+use super::value::Val;
 use super::Fault;
 
 /// The fault of reading slot parameter `name`, which the run did not pass: a trigger
@@ -108,36 +106,38 @@ impl Frame {
         self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
 
-    /// Applies `op value` to the place `root` then `path` (§7.3): `=` replaces, and
-    /// sets a missing map key; `+=` adds an int, float or duration, or appends a list
-    /// or a string; `-=` subtracts.
+    /// Sets the place `root` then `path` to `value` (§4.4), adding a missing map key.
     pub(crate) fn assign(
         &mut self,
         root: &str,
         path: &[PathStep],
-        op: AssignOp,
         value: Val,
     ) -> Result<(), Fault> {
+        *self.place(root, path, true)? = value;
+        Ok(())
+    }
+
+    /// Adds `item` at the end of the list at `root` then `path` (§14.24): a missing key and
+    /// an index out of range fault as a read of them does, and so does a place that holds
+    /// no list.
+    pub(crate) fn push_item(
+        &mut self,
+        root: &str,
+        path: &[PathStep],
+        item: Val,
+    ) -> Result<(), Fault> {
         let (file, line) = (self.file.clone(), self.line);
-        let slot = self.place(root, path, op == AssignOp::Set)?;
-        let result = match (op, slot, value) {
-            (AssignOp::Set, slot, value) => {
-                *slot = value;
+        match self.place(root, path, false)? {
+            Val::List(items) => {
+                items.push(item);
                 Ok(())
             }
-            (AssignOp::Add, Val::List(items), Val::List(more)) => {
-                items.extend(more);
-                Ok(())
-            }
-            (op, slot, value) => {
-                let op = match op {
-                    AssignOp::Sub => BinaryOp::Sub,
-                    _ => BinaryOp::Add,
-                };
-                binary(op, slot, &value).map(|sum| *slot = sum)
-            }
-        };
-        result.map_err(|message| located(&file, line, message))
+            other => Err(located(
+                &file,
+                line,
+                format!("list.push takes a list, not {}", other.describe()),
+            )),
+        }
     }
 
     /// A copy of the value at `root` then `path`, which a call's `mut` argument passes in
@@ -185,7 +185,7 @@ impl Frame {
     }
 
     /// The value at `root` then `path`, to be written. With `insert`, a missing map
-    /// key at the last step is added, for `=` to fill.
+    /// key at the last step is added, for [`assign`](Self::assign) to fill.
     fn place(&mut self, root: &str, path: &[PathStep], insert: bool) -> Result<&mut Val, Fault> {
         let Self {
             file,
@@ -314,17 +314,16 @@ mod tests {
         }
     }
 
-    /// A `Set` inserts a missing last key, but a missing middle key, a negative or
-    /// past-the-end index, and an `Add` to a missing key each fault, located.
+    /// An assignment inserts a missing last key, but a missing middle key and a negative or
+    /// past-the-end index each fault, located.
     #[test]
     fn a_path_write_faults_where_it_cannot_land() {
-        type Row = (Val, Vec<PathStep>, AssignOp, Result<Val, &'static str>);
+        type Row = (Val, Vec<PathStep>, Result<Val, &'static str>);
         let map = || Val::Map(BTreeMap::new());
         let rows: Vec<Row> = vec![
             (
                 map(),
                 vec![PathStep::Key("web-ui — 画面".into())],
-                AssignOp::Set,
                 Ok(Val::Map(BTreeMap::from([(
                     "web-ui — 画面".into(),
                     Val::Int(1),
@@ -333,35 +332,66 @@ mod tests {
             (
                 map(),
                 vec![PathStep::Field("a".into()), PathStep::Field("b".into())],
-                AssignOp::Set,
                 Err("daemon.afk:4: no key \"a\""),
-            ),
-            (
-                map(),
-                vec![PathStep::Field("n".into())],
-                AssignOp::Add,
-                Err("daemon.afk:4: no key \"n\""),
             ),
             (
                 Val::List(vec![Val::Int(1)]),
                 vec![PathStep::Index(-1)],
-                AssignOp::Set,
                 Err("daemon.afk:4: index -1 is out of range for a list of 1 item"),
             ),
             (
                 Val::List(vec![Val::Int(1)]),
                 vec![PathStep::Index(1)],
-                AssignOp::Set,
                 Err("daemon.afk:4: index 1 is out of range for a list of 1 item"),
             ),
         ];
-        for (value, path, op, expected) in rows {
+        for (value, path, expected) in rows {
             let mut frame = frame_with("v", value);
             let got = frame
-                .assign("v", &path, op, Val::Int(1))
+                .assign("v", &path, Val::Int(1))
                 .map(|()| frame.get("v").cloned().unwrap())
                 .map_err(|fault| fault.reason);
             assert_eq!(got, expected.map_err(str::to_owned), "{path:?}");
         }
+    }
+
+    /// A push adds to the end of a list, but faults, located, at a missing key, an index
+    /// out of range and a place that holds no list: it never inserts the key.
+    #[test]
+    fn a_push_faults_where_there_is_no_list() {
+        let mut frame = frame_with(
+            "m",
+            Val::Map(BTreeMap::from([(
+                "日本".into(),
+                Val::List(vec![Val::Int(1)]),
+            )])),
+        );
+        let list = [PathStep::Key("日本".into())];
+        frame.push_item("m", &list, Val::Int(2)).unwrap();
+        assert_eq!(
+            frame.read("m", &list).unwrap(),
+            Val::List(vec![Val::Int(1), Val::Int(2)])
+        );
+        let rows: [(Vec<PathStep>, &str); 3] = [
+            (
+                vec![PathStep::Field("n".into())],
+                "daemon.afk:4: no key \"n\"",
+            ),
+            (
+                [list.to_vec(), vec![PathStep::Index(2)]].concat(),
+                "daemon.afk:4: index 2 is out of range for a list of 2 items",
+            ),
+            (
+                [list.to_vec(), vec![PathStep::Index(0)]].concat(),
+                "daemon.afk:4: list.push takes a list, not an int",
+            ),
+        ];
+        for (path, expected) in rows {
+            let got = frame
+                .push_item("m", &path, Val::Int(3))
+                .map_err(|fault| fault.reason);
+            assert_eq!(got, Err(expected.to_owned()), "{path:?}");
+        }
+        assert_eq!(frame.stored("m", &[PathStep::Field("n".into())]), None);
     }
 }

@@ -1,13 +1,13 @@
 // case: run
-// spec: 4.4
-// `+=` on a map key that is not there fails the run, as every other `+=` does.
-import "afkd"; import "svc:manual"
+// spec: 14.24
+// `list.push` onto a map key that is not there fails the run, and adds no key.
+import "afkd"; import "svc:manual"; import "std:list"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    mut m := { a: "x" }
+    mut m := { a: [ "x" ] }
     k := "gone"
-    m[k] += "y"
+    list.push(mut m[k], "y")
     $ echo after
   }
 }

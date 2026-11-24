@@ -31,7 +31,7 @@ ship :: proc(names: list[str], counts: map[str, int], sites: list[Site], ~title:
   }
   mut total := 0
   for n in values(counts) {
-    total += n
+    total = total + n
   }
   firsts: list[Site] = slice(unique(sites), 0, to=2)
   low: float = math.sum(sort([ 2.5, -0.0 ]))

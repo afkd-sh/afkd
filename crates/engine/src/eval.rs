@@ -10,7 +10,7 @@ use std::time::Duration;
 
 pub use afkd_lang::stdcore::MAX_TEXT;
 
-use afkd_lang::ast::{AssignOp, DefKind};
+use afkd_lang::ast::DefKind;
 use afkd_lang::consts;
 use afkd_lang::ir::{self, Arg, Iter, Pattern, ShellLine, ShellPart, StmtKind};
 use afkd_lang::{written_name, Agent, Queue, Secrets, Value, Workflow};
@@ -339,7 +339,7 @@ type Changed = Vec<(String, Vec<PathStep>, Val)>;
 /// call that returned (§6.6).
 fn write_back(frame: &mut Frame, changed: Changed) -> Result<(), Fault> {
     for (root, path, value) in changed {
-        frame.assign(&root, &path, AssignOp::Set, value)?;
+        frame.assign(&root, &path, value)?;
     }
     Ok(())
 }
@@ -540,13 +540,12 @@ impl Evaluator<'_, '_> {
             }
             StmtKind::Assign {
                 target,
-                op,
                 value,
                 secret,
             } => {
                 let (root, path) = self.target(frame, target, ctx)?;
                 let value = self.eval(frame, value, ctx)?;
-                frame.assign(root, &path, *op, value)?;
+                frame.assign(root, &path, value)?;
                 if *secret {
                     mask_stored(frame, root, &path, ctx);
                 }
@@ -571,7 +570,7 @@ impl Evaluator<'_, '_> {
                     .zip(secret)
                 {
                     if let Some((root, path)) = place {
-                        frame.assign(root, &path, AssignOp::Set, value)?;
+                        frame.assign(root, &path, value)?;
                         if *secret {
                             mask_stored(frame, root, &path, ctx);
                         }
@@ -1279,7 +1278,7 @@ impl Evaluator<'_, '_> {
         };
         let (root, path) = self.target(frame, &xs.value, ctx)?;
         let x = self.eval(frame, &x.value, ctx)?;
-        frame.assign(root, &path, AssignOp::Add, Val::List(vec![x]))?;
+        frame.push_item(root, &path, x)?;
         Ok(Val::Unit)
     }
 

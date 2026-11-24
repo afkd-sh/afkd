@@ -4,7 +4,7 @@
 // name, typed as any field value is, and bare and written fields mix in any order, on one
 // line or over lines. A `{` after a type's name opens the literal however it is spaced,
 // while `if ok { … }` after a value stays a block.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"
 
 Check :: struct { name: str, ok: bool, log: str }
 
@@ -39,7 +39,7 @@ either_order :: proc(name: str, ok: bool) -> Check {
 uploads :: proc(paths: list[str]) -> list[Upload] {
   mut out: list[Upload] = [ ]
   for path in paths {
-    out += [ Upload { path, size: 3 } ]
+    list.push(mut out, Upload { path, size: 3 })
   }
   out
 }

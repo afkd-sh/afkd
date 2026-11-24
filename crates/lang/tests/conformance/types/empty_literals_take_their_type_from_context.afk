@@ -1,16 +1,16 @@
 // case: fail
 // spec: 2.3, 2.11
-import "std:env"
+import "std:env"; import "std:list"
 
 NONE :: { } // error: cannot infer the value type of an empty map // hint: write it where its type is known, such as an argument or an assignment to a typed local
 
 collect :: proc(mut xs: list[str], ~seen: map[str, int] = { }, ~extra := [ ]) { // error: cannot infer the item type of an empty list // hint: write `extra: T = default`
   x := [ ] // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
   xs = [ ]
-  xs += [ ]
+  xs = list.concat(xs, [ ])
   n := len([ ]) // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
   m := env.vars({ }) // error: an afkd.Scope is valid only directly after with // hint: enter it: with env.vars({ }) { … }
-  y := xs + [ ]
+  y := list.concat([ ], xs)
   z := [ ] + [ ] // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
   w := { } == { "日本": 1 } || { a: 1 } != { } || [ ] == [ "ü" ]
   sh("true", env={ }) // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)

@@ -80,7 +80,7 @@ test "divides by zero" {
 test "loops past the steps" {
   mut n := 0
   for i in 0..<2000000 {
-    n += i
+    n = n + i
   }
 }
 
@@ -371,7 +371,7 @@ fn a_run_gives_pass_and_fail_with_the_innermost_statements_file_and_line() {
             ),
             format!(
                 "shared loops past the steps: FAIL ran past the load's 1000000 steps (shared/commits_test.afk:{})",
-                in_test("n += i")
+                in_test("n = n + i")
             ),
             "shared passes after the loop: ok".to_owned(),
         ]

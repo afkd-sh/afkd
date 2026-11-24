@@ -1202,12 +1202,12 @@ daemon.afk:3:5: error: "path" is already declared
   hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
 == resolve/local_not_mut ==
 daemon.afk:3:3: error: `tries` is not mut
-  tries += 1
+  tries = tries + 1
   ^^^^^
   hint: declare it mut tries := …
 == resolve/parameter_not_mut ==
 daemon.afk:2:3: error: `tries` is not mut
-  tries -= 1
+  tries = tries - 1
   ^^^^^
   hint: copy it into a local with mut copy := tries, and change that
 == resolve/unused_mut ==
@@ -1730,11 +1730,16 @@ daemon.afk:4:5: error: a parallel branch cannot assign total, declared outside i
     ^^^^^
   note: total is declared here (daemon.afk:2)
   hint: declare a local in the branch with :=, or assign after the parallel
-== check/compound_assignment ==
-daemon.afk:3:3: error: += needs an int, float, duration, str or list, found bool
-  done += true
-  ^^^^
-  hint: use = to replace the value
+== check/there_is_no_compound_assignment ==
+daemon.afk:3:5: error: there is no +=
+  n += 1
+    ^^
+  hint: write n = n + 1
+== check/plus_takes_no_lists ==
+daemon.afk:2:18: error: + takes no lists
+  xs := [ "日本" ] + [ "✓" ]
+                   ^
+  hint: write list.concat([ "日本" ], [ "✓" ])
 == check/read_only_fields ==
 daemon.afk:3:3: error: fields of afkd.Run are read-only
   r.id = "x"
@@ -1995,7 +2000,7 @@ daemon.afk:2:12: error: cannot apply + to str and int
 daemon.afk:2:8: error: cannot apply + to int and duration
   t := n + d
        ^^^^^
-  hint: + takes two ints, two floats, two durations, two strings or two lists
+  hint: + takes two ints, two floats, two durations or two strings
 == check/cannot_compare ==
 daemon.afk:2:11: error: cannot compare int with str
   same := n == name

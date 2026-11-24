@@ -2,7 +2,7 @@
 // spec: 2.12, 4.4
 // Every value is copied, so a collection a call returns is a copy no name holds: it
 // changes only through the name that holds it.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"
 
 make :: proc() -> map[str, str] {
   return { "日本": "✓" }
@@ -16,10 +16,10 @@ mutate :: service(manual) {
   on_run proc(run: afkd.Run) {
     make()["k"] = "v" // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
     items()[0] = "z" // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
-    items() += [ "c" ] // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
+    items() = [ "c" ] // error: cannot assign to this expression // hint: `m["k"] = v`, `xs[i] = v`
     mut held := items()
     held[0] = "z"
-    held += [ "c" ]
+    list.push(mut held, "c")
     $ echo #{len(held)}
   }
 }

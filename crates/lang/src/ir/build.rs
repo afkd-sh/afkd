@@ -1952,9 +1952,8 @@ impl<'a> Builder<'a> {
                 op: AssignOp::Set,
                 value,
             } if target.is_discard() => StmtKind::Discard(self.expr(cx, value)),
-            ast::StmtKind::Assign { target, op, value } => StmtKind::Assign {
+            ast::StmtKind::Assign { target, value, .. } => StmtKind::Assign {
                 target: self.expr(cx, target),
-                op: *op,
                 value: self.expr(cx, value),
                 secret: self.secret_places.contains(&(cx.file, target.span)),
             },

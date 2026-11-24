@@ -8,22 +8,22 @@ Box :: struct { items: list[str], name: str }
 Duo :: struct { first: str, last: str }
 
 pair :: proc(mut a: list[str], mut b: list[str]) {
-  a += b
+  a = b
   b = [ ]
 }
 
 both :: proc(mut a: Box, mut b: list[str]) {
   a.name = "x"
-  b += a.items
+  b = a.items
 }
 
 inside :: proc(mut a: list[str], mut b: Box) {
-  a += b.items
+  a = b.items
   b.name = "y"
 }
 
 names :: proc(mut a: str, mut b: str) {
-  a += b
+  a = a + b
   b = ""
 }
 

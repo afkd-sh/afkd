@@ -58,7 +58,7 @@ reads :: proc(mut m: map[str, str], ports: map[str, int], cfg: Cfg, ~line: str) 
   v := env[cm.name] // error: std namespace env is not a value // hint: write env.get(cm.name) // error: a map key is read with brackets // hint: write cm["name"]
   w := mk(m.a).name // error: a map key is read with brackets // hint: write m["a"]
   m.b = "v" // error: a map key is read with brackets // hint: write m["b"] = "v"
-  m.n += "x" // error: a map key is read with brackets // hint: write m["n"] += "x"
+  m.n = line // error: a map key is read with brackets // hint: write m["n"] = line
   mut grid := { row: [ 1, 2 ] }
   grid.row[1] = 5 // error: a map key is read with brackets // hint: write grid["row"][1] = 5
   mut head := ""

@@ -1,7 +1,7 @@
 // case: run
 // spec: 3.2, 4.4
-// `+` joins two strings and `+=` appends, on a local, a copy of a parameter and a map or list
-// item.
+// `+` joins two strings and `x = x + v` appends, on a local, a copy of a parameter and a map
+// or list item.
 // `URL` is folded at load and `BASE + "/api"` at run time, by the one operator, so they
 // agree. A `+` in a `$` line is shell text.
 import "afkd"; import "svc:manual"
@@ -11,15 +11,15 @@ site :: service(manual) {
     first := "Zoë"
     last := "日本 🦀"
     mut full := first + " " + last
-    full += ""
+    full = full + ""
     label := tag(full, 2)
     mut m := { k: "a" }
     key := "web-ui"
     m[key] = "b"
-    m["k"] += "1"
-    m[key] += "2"
+    m["k"] = (m["k"] ?? "") + "1"
+    m[key] = (m[key] ?? "") + "2"
     mut xs := [ "x", "y" ]
-    xs[1] += "🦀"
+    xs[1] = xs[1] + "🦀"
     $ printf '[%s]\n' #{full} #{label} #{m["k"] ?? "?"} #{m[key] ?? "?"} #{xs[1]} #{URL} #{BASE + "/api"} #{"a" + first == "aZoë"}
     $ echo #{first} + #{last}
   }
@@ -30,6 +30,6 @@ URL  :: BASE + "/api"
 
 tag :: proc(name: str, n: int) -> str {
   mut tagged := name
-  tagged += " (#{n})"
+  tagged = tagged + " (#{n})"
   tagged + "\n✓"
 }

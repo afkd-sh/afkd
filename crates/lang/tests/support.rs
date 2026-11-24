@@ -440,7 +440,7 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Assign { target, op, value } => line(
             out,
             depth,
-            &format!("{} {} {}", expr(target), op.as_str(), expr(value)),
+            &format!("{} {op} {}", expr(target), expr(value)),
         ),
         StmtKind::AssignMany { targets, value } => {
             let targets: Vec<String> = targets.iter().map(expr).collect();

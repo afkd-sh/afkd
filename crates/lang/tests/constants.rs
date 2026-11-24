@@ -32,6 +32,7 @@ fn constants_evaluate() {
         (
             "daemon.afk",
             r##"import "std:env"
+import "std:list"
 import "shared"
 import "@test/notes"
 
@@ -45,7 +46,7 @@ PROMPT :: `
   日本語 🦀 #{N}
   ##{literal}
   `
-LIST   :: [ 1 ] + [ 2, 3 ]
+LIST   :: list.concat([ 1 ], [ 2, 3 ])
 SITES  :: {
   blog:     { dir: "/srv/blog", port: 8080 },
   "web-ui": { dir: "/srv/ui", port: 8081 },
@@ -344,10 +345,12 @@ fn a_proc_at_load_changes_the_variable_it_is_passed_mut() {
     let dir = config_dir(&[(
         "daemon.afk",
         r##"
+import "std:list"
+
 Card :: struct { id: str, labels: list[str] }
 
 push :: proc(mut xs: list[str], x: str) {
-  xs += [ x ]
+  xs = list.concat(xs, [ x ])
 }
 
 retitle :: proc(mut card: Card, id: str) {
@@ -499,9 +502,12 @@ fn an_instance_field_written_as_a_list_keeps_it_and_a_lone_item_is_a_list_of_it(
     // `list[list[int]]` field written as a constant once came back a level deeper than
     // its type, and a four-deep one three levels deeper.
     let main = r#"
+import "std:list"
+
 A2   :: [ [ 1, 2 ], [ ] ]
 A4   :: [ [ [ [ 1 ] ], [ ] ], [ ] ]
 TAGS :: [ "日本 ✓", "b" ]
+SUMMED :: list.concat(A2, [ [ 3 ] ])
 
 Batch :: schema {
   pairs:   list[list[int]],
@@ -516,7 +522,7 @@ Batch :: schema {
 big :: Batch {
   pairs   A2
   maybe   A2
-  summed  A2 + [ [ 3 ] ]
+  summed  SUMMED
   deep    A4
   wrapped [ 1 ]
   one     "日本 ✓"

@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::fmt::Write as _;
 
+use crate::ast::BinaryOp;
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::parser::{nesting_too_deep, MAX_DEPTH};
@@ -55,10 +56,9 @@ pub enum TokenKind {
     ColonColon,
     /// `:=`
     ColonEq,
-    /// `+=`
-    PlusEq,
-    /// `-=`
-    MinusEq,
+    /// An operator written before `=` (`+=`, `-=`, `*=`, `/=`, `&&=`, `||=`, `??=`), read
+    /// only to report it (reference §4.4).
+    OpEq(BinaryOp),
     /// `->`
     Arrow,
     /// `<-`, read only to report an arrow written for an agent's call (§3.7).
@@ -1247,21 +1247,24 @@ impl<'a> Lexer<'a> {
             (b':', Some(b':')) => (TokenKind::ColonColon, 2),
             (b':', Some(b'=')) => (TokenKind::ColonEq, 2),
             (b':', _) => (TokenKind::Colon, 1),
-            (b'+', Some(b'=')) => (TokenKind::PlusEq, 2),
+            (b'+', Some(b'=')) => (TokenKind::OpEq(BinaryOp::Add), 2),
             (b'+', _) => (TokenKind::Plus, 1),
             (b'-', Some(b'>')) => (TokenKind::Arrow, 2),
-            (b'-', Some(b'=')) => (TokenKind::MinusEq, 2),
+            (b'-', Some(b'=')) => (TokenKind::OpEq(BinaryOp::Sub), 2),
             (b'-', _) => (TokenKind::Minus, 1),
             (b'<', Some(b'-')) => (TokenKind::LArrow, 2),
             (b'<', Some(b'=')) => (TokenKind::Le, 2),
             (b'<', _) => (TokenKind::Lt, 1),
             (b'>', Some(b'=')) => (TokenKind::Ge, 2),
             (b'>', _) => (TokenKind::Gt, 1),
+            (b'?', Some(b'?')) if self.at("??=") => (TokenKind::OpEq(BinaryOp::Coalesce), 3),
             (b'?', Some(b'?')) => (TokenKind::QuestionQuestion, 2),
             (b'?', _) => (TokenKind::Question, 1),
             (b'!', Some(b'=')) => (TokenKind::BangEq, 2),
             (b'!', _) => (TokenKind::Bang, 1),
+            (b'&', Some(b'&')) if self.at("&&=") => (TokenKind::OpEq(BinaryOp::And), 3),
             (b'&', Some(b'&')) => (TokenKind::AndAnd, 2),
+            (b'|', Some(b'|')) if self.at("||=") => (TokenKind::OpEq(BinaryOp::Or), 3),
             (b'|', Some(b'|')) => (TokenKind::OrOr, 2),
             (b'|', Some(b'>')) => {
                 // A line starting with `|>` continues the line before (§2.3); the comment
@@ -1292,7 +1295,9 @@ impl<'a> Lexer<'a> {
             }
             (b'.', _) => (TokenKind::Dot, 1),
             (b'~', _) => (TokenKind::Tilde, 1),
+            (b'*', Some(b'=')) => (TokenKind::OpEq(BinaryOp::Mul), 2),
             (b'*', _) => (TokenKind::Star, 1),
+            (b'/', Some(b'=')) => (TokenKind::OpEq(BinaryOp::Div), 2),
             (b'/', _) => (TokenKind::Slash, 1),
             (b',', _) => (TokenKind::Comma, 1),
             (b';', _) => {

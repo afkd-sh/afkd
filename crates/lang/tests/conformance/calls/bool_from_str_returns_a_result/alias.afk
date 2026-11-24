@@ -1,4 +1,5 @@
 import "std:bool" as flag
+import "std:list"
 
 first :: proc(lines: list[str]) -> (bool, flag.Error?) {
   mut last: flag.Error? = nil
@@ -15,7 +16,7 @@ lenient :: proc(lines: list[str]) -> list[bool] {
   mut out: list[bool] = []
   for line in lines {
     on: bool? = flag.parse_str(line)
-    if on != nil { out = out + [on] }
+    if on != nil { list.push(mut out, on) }
   }
   out
 }

@@ -2,13 +2,13 @@
 // spec: 2.12
 // A list is copied on assignment and on a call: growing the copy, or the parameter,
 // leaves the original as it was.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     a := [ 1, 2 ]
     mut b := a
-    b += [ 3 ]
+    list.push(mut b, 3)
     $ echo #{len(a)} #{len(b)}
     xs := [ 1 ]
     grow(xs)
@@ -18,6 +18,6 @@ site :: service(manual) {
 
 grow :: proc(items: list[int]) {
   mut more := items
-  more += [ 9 ]
+  list.push(mut more, 9)
   $ echo #{len(more)}
 }

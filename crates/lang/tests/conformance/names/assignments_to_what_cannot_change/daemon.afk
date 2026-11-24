@@ -13,11 +13,11 @@ deploy :: proc(mut target: str) {
   for repo in [ "blog" ] {
     REPO = "/x" // error: cannot assign to constant "REPO" // hint: constants are immutable; copy it into a local with mut copy := <name>, and change that
     SITES["blog"] = "/x" // error: cannot assign to constant "SITES" // hint: constants are immutable; copy it into a local with mut copy := <name>, and change that
-    GIT_WRITES += [ "Bash(git reset *)" ] // error: cannot assign to constant "GIT_WRITES" // hint: constants are immutable; copy it into a local with mut copy := <name>, and change that
+    GIT_WRITES = [ "Bash(git reset *)" ] // error: cannot assign to constant "GIT_WRITES" // hint: constants are immutable; copy it into a local with mut copy := <name>, and change that
     builder = 1 // error: cannot assign to agent "builder" // hint: definitions are fixed at load
     gate = 1 // error: cannot assign to proc "gate" // hint: definitions are fixed at load
     repo = "x" // error: cannot assign to loop variable "repo" // hint: copy it into a local with mut copy := <name>, and change that
-    for i in [ 1 ] { i += 1 } // error: cannot assign to loop variable "i" // hint: copy it into a local with mut copy := <name>, and change that
+    for i in [ 1 ] { i = i + 1 } // error: cannot assign to loop variable "i" // hint: copy it into a local with mut copy := <name>, and change that
     deploy = 1 // error: cannot assign to proc "deploy" // hint: definitions are fixed at load
     shared.X = 1 // error: cannot assign to a name of package "shared" // hint: declare a local with mut name := … and assign to that
     kanban.me = 1 // error: cannot assign to a name of plugin "kanban" // hint: declare a local with mut name := … and assign to that

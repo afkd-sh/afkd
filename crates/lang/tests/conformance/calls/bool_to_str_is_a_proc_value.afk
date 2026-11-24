@@ -3,6 +3,7 @@
 // `bool.to_str` is a value of type `proc(b: bool) -> str`: called, passed as an argument,
 // held in a local and in a struct field, and called through each.
 import "std:bool"
+import "std:list"
 
 Label :: struct {
   name: str,
@@ -11,12 +12,12 @@ Label :: struct {
 
 apply :: proc(xs: list[bool], f: proc(b: bool) -> str) -> list[str] {
   mut out: list[str] = []
-  for x in xs { out = out + [f(x)] }
+  for x in xs { list.push(mut out, f(x)) }
   out
 }
 
 flags :: proc(xs: list[bool]) -> list[str] {
   write := bool.to_str
   label := Label{ name: "dry run — 日本", show: bool.to_str }
-  apply(xs, bool.to_str) + [bool.to_str(true), write(false), label.show(true)]
+  list.concat(apply(xs, bool.to_str), [bool.to_str(true), write(false), label.show(true)])
 }

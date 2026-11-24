@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use crate::agent::AgentDecl;
-use crate::ast::{AssignOp, BinaryOp, DefKind, UnaryOp};
+use crate::ast::{BinaryOp, DefKind, UnaryOp};
 use crate::consts::Value;
 use crate::reply::ReplyShape;
 use crate::schema::Secrets;
@@ -477,16 +477,14 @@ pub enum StmtKind {
         /// The multi-value call.
         value: Expr,
     },
-    /// `target = value`, `+=`, `-=`: `target` is a local followed by fields and indexes.
+    /// `target = value`: `target` is a local followed by fields and indexes.
     Assign {
         /// What is assigned.
         target: Expr,
-        /// The operator.
-        op: AssignOp,
         /// The new value.
         value: Expr,
         /// Whether the place ends in a plugin struct's `secret` field (§16.3), so what it
-        /// stores, the whole of it after the operator, is masked from then on.
+        /// stores is masked from then on.
         secret: bool,
     },
     /// `a, b = value` (§7.3): each target as for `=`, assigned in order.

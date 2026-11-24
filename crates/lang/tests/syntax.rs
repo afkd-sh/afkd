@@ -5,7 +5,8 @@
 use std::fmt::Write as _;
 
 use afkd_lang::ast::{
-    Block, DeclValue, Expr, ExprKind, Item, SettingValue, Stmt, StmtKind, StrPart, TypeKind,
+    AssignOp, BinaryOp, Block, DeclValue, Expr, ExprKind, Item, SettingValue, Stmt, StmtKind,
+    StrPart, TypeKind,
 };
 use afkd_lang::{format, lex, parse, FormatError, SourceFile, Span};
 use proptest::prelude::*;
@@ -452,7 +453,7 @@ fn code_slot_or_body_after_an_index() {
   on_run { builds[REPO]() }
   on_done { reviewers[REPO]("review #{DIRS["日本"]}") }
   on_start { hooks[REPO].run() }
-  on_stop { counts[REPO] += 1 }
+  on_stop { counts[REPO] = counts[REPO] + 1 }
 }
 "#;
     assert_tree(
@@ -466,7 +467,7 @@ fn code_slot_or_body_after_an_index() {
   on_start {code}
     hooks[REPO].run()
   on_stop {code}
-    counts[REPO] += 1
+    counts[REPO] = (counts[REPO] + 1)
 "#,
     );
     // ... while a list followed by the end of the setting, a new line or a binary
@@ -478,11 +479,38 @@ fn code_slot_or_body_after_an_index() {
 }
 
 #[test]
+fn a_compound_assignment_parses_with_its_operator_and_span() {
+    // `<op>=` is not in the language (§4.4), but it parses, so the checker can name it.
+    let src = "p :: proc() {\n  n *= 2\n  m[k] ??= v\n}\n";
+    assert_eq!(support::parse_diagnostics(src), "");
+    let parsed = parse(src, support::agents());
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    let ops: Vec<_> = proc
+        .body
+        .stmts
+        .iter()
+        .map(|stmt| match &stmt.kind {
+            StmtKind::Assign {
+                op: AssignOp::Compound { op, span },
+                ..
+            } => (*op, &src[span.start..span.end]),
+            _ => panic!("a compound assignment"),
+        })
+        .collect();
+    assert_eq!(ops, [(BinaryOp::Mul, "*="), (BinaryOp::Coalesce, "??=")]);
+}
+
+#[test]
 fn every_statement_form() {
     let body = r#"  verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
   tries = tries - 1
-  xs += [ item ]
-  wait -= 1s
+  xs = [ item ]
+  wait = wait - 1s
   m.key = value
   xs[0] = value
   if verdict == "blocked" {
@@ -523,8 +551,8 @@ fn every_statement_form() {
         body,
         r#"verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
 tries = (tries - 1)
-xs += [item]
-wait -= 1s
+xs = [item]
+wait = (wait - 1s)
 m.key = value
 xs[0] = value
 if (verdict == "blocked")
@@ -638,7 +666,7 @@ fn mut_marks_a_local_a_destructured_name_a_parameter_and_an_arm_place() {
   a, mut b := split(plain)
   mut c, d := split(plain)
   match lookup(plain) {
-    .ok(mut v) => v += 1
+    .ok(mut v) => v = v + 1
     .err(e) => fail(e)
   }
 }
@@ -655,7 +683,7 @@ s :: service(interval) {
   mut c, d := split(plain)
   match lookup(plain)
     .ok(mut v) =>
-      v += 1
+      v = (v + 1)
     .err(e) =>
       fail(e)
 s :: service(interval)

@@ -5,7 +5,7 @@
 // a call of one, and the pipe has that call's type, so each local takes the type it is
 // annotated with. `|>` sits between `+ -` and `??`, and `!` binds tighter, and a chain trims
 // and then parses as the `match` subject it reads as.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"; import "std:str"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"; import "std:list"; import "std:str"
 
 critic :: agent(claude) { model "opus" }
 
@@ -36,7 +36,8 @@ site :: service(manual) {
     chained: str = " x " |> str.trim |> shout
     xs := [ 3, 1 ]
     ys := [ 2 ]
-    joined: list[int] = xs + ys |> sort
+    joined: list[int] = list.concat(xs, ys) |> sort
+    both: str = "a" + "b" |> shout
     n: int = "42" |> int.from_str ?? 0
     empty: bool = xs |> len == 0
     missing: bool = !(xs |> contains(5))
@@ -46,6 +47,6 @@ site :: service(manual) {
       .ok(kib) => $ echo free #{kib} KiB
       .err(_) => fail("df printed no figure: #{out}")
     }
-    $ echo #{named} #{plain} #{loud} #{trimmed} #{whole} #{stepped} #{reply} #{chained} #{len(joined)} #{n} #{empty} #{missing}
+    $ echo #{named} #{plain} #{loud} #{trimmed} #{whole} #{stepped} #{reply} #{chained} #{len(joined)} #{both} #{n} #{empty} #{missing}
   }
 }

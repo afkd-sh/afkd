@@ -5,16 +5,18 @@
 // arm's name that are not `mut`, a loop variable, a constant, a call and a literal are each an
 // error at the argument, with the hint that fixes it; so is a field or an item of a name that
 // is not `mut`, which is reported for that name.
+import "std:list"
+
 Card :: struct { id: str, labels: list[str] }
 
 LIMIT :: 3
 
 push :: proc(mut xs: list[str], x: str) {
-  xs += [ x ]
+  list.push(mut xs, x)
 }
 
 bump :: proc(mut n: int) {
-  n += 1
+  n = n + 1
 }
 
 touch :: proc(mut card: Card) {

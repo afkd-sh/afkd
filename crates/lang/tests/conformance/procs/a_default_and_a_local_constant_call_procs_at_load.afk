@@ -5,7 +5,7 @@
 // local constant's value. A check reads HOME as /home/you, and its machine is afkd-docs, so
 // every default below names both.
 import "afkd"; import "svc:manual"
-import "std:env"; import "std:os"
+import "std:env"; import "std:list"; import "std:os"
 
 STAGES :: [ "build", "test", "ship" ]
 SITES  :: { blog: 1, "web-ui": 2 }
@@ -20,7 +20,7 @@ host_name :: proc() -> str {
 labelled :: proc(dirs: list[str]) -> list[str] {
   mut out: list[str] = [ ]
   for i, dir in dirs {
-    out += [ "#{i}:#{dir}" ]
+    out = list.concat(out, [ "#{i}:#{dir}" ])
   }
   out
 }

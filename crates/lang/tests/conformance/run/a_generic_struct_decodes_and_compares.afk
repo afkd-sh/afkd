@@ -19,7 +19,7 @@ parse[T] :: proc(text: str) -> result[Box[T], json.Error] {
 count[T] :: proc(tree: Tree[T]) -> int {
   mut n := 1
   for kid in tree.kids {
-    n += count(kid)
+    n = n + count(kid)
   }
   n
 }

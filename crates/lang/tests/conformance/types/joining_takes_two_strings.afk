@@ -10,14 +10,14 @@ mixed :: proc(count: int, n: int, ok: bool, ~xs: list[str]) {
   c := count + "x" // error: cannot apply + to int and str // hint: write "#{count}x"
   d := ok + "!" // error: cannot apply + to bool and str // hint: write "#{ok}!"
   mut s := "日本"
-  s += 3 // error: expected str, found int // note: s is declared here (daemon.afk:12) // hint: write "3"
-  s += n // error: expected str, found int // note: s is declared here (daemon.afk:12) // note: "n" is an int, declared here (daemon.afk:7) // hint: interpolate it: "#{n}"
-  s -= "x" // error: -= needs an int, float or duration, found str // hint: use = to replace the value
+  s = s + 3 // error: cannot apply + to str and int // hint: write "#{s}3"
+  s = s + n // error: cannot apply + to str and int // hint: write "#{s}#{n}"
+  s = s - "x" // error: cannot apply - to str and str // hint: - takes two ints, two floats or two durations
   t := env.get("T")
   u := t + "x" // error: cannot apply + to str? and str // hint: t may be nil: check it first with if t != nil { … }, or give a fallback: t ?? …
   v := "a" - "b" // error: cannot apply - to str and str // hint: - takes two ints, two floats or two durations
   w := "a" * 2 // error: cannot apply * to str and int // hint: * takes two ints or two floats
-  y := [ "a" ] + "b" // error: cannot apply + to list[str] and str // hint: + takes two ints, two floats, two durations, two strings or two lists
-  z := xs + "b" // error: cannot apply + to list[str] and str // hint: + takes two ints, two floats, two durations, two strings or two lists
+  y := [ "a" ] + "b" // error: cannot apply + to list[str] and str // hint: + takes two ints, two floats, two durations or two strings
+  z := xs + "b" // error: cannot apply + to list[str] and str // hint: + takes two ints, two floats, two durations or two strings
   $ echo #{a} #{b} #{c} #{d} #{s} #{u} #{v} #{w} #{y} #{z}
 }

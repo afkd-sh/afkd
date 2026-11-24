@@ -11,11 +11,11 @@ const PROCS: &str = r##"
 Card :: struct { id: str, labels: list[str] }
 
 push :: proc(mut xs: list[str], x: str) {
-  xs += [ x ]
+  list.push(mut xs, x)
 }
 
 push_tagged :: proc(mut xs: list[str], tag: str, x: str) {
-  xs += [ "#{tag} #{x}" ]
+  list.push(mut xs, "#{tag} #{x}")
 }
 
 retitle :: proc(mut card: Card, id: str) {
@@ -40,7 +40,7 @@ push_once :: proc(mut xs: list[str], x: str) {
 }
 
 fail_after :: proc(mut xs: list[str]) {
-  xs += [ "partial" ]
+  list.push(mut xs, "partial")
   fail("stop — 停止")
 }
 "##;

@@ -33,7 +33,7 @@ cards :: service(kanban) {
       // error-next: cannot interpolate a kanban.Card // hint: interpolate one of its fields: #{card.<field>}
       $ echo #{card}
     }
-    n := outcome + 1 // error: cannot apply + to afkd.Outcome and int // hint: + takes two ints, two floats, two durations, two strings or two lists
+    n := outcome + 1 // error: cannot apply + to afkd.Outcome and int // hint: + takes two ints, two floats, two durations or two strings
     cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
     why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
   }

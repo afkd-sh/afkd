@@ -3,7 +3,7 @@
 // `sh` pastes a `#{…}` into its command unquoted, so each one in a string the call runs
 // warns, with the call written as the `$` line that passes it as one argument. A string
 // moved into a local still warns, at the call, with a note at the `#{…}` the local is given,
-// by `:=`, `=`, `+=` or a `+`, through other locals and rings of them. A local declared in a
+// by `:=`, `=` or a `+`, through other locals and rings of them. A local declared in a
 // nested block is not followed.
 import "afkd"
 
@@ -44,19 +44,19 @@ local :: proc(branch: str) {
 
 built :: proc(pkg: str, jobs: int) {
   mut args := "cargo test"
-  args += " -p #{pkg}"
+  args = args + " -p #{pkg}"
   _ = sh(args, timeout=30m) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:47) // hint: build it as a list for exec, which passes each item as one argument: exec([ "cargo", "test", "-p", pkg ], timeout=30m)
   mut cmd := "make"
-  cmd += " -j #{jobs}"
+  cmd = cmd + " -j #{jobs}"
   _ = sh(cmd) // warning: sh pastes #{jobs} // note: cmd is given #{jobs} here (daemon.afk:50) // hint: exec([ "make", "-j", "#{jobs}" ])
 }
 
 conditional :: proc(pkg: str, all: bool) {
   mut args := "cargo test"
   if !all {
-    args += " -p #{pkg}"
+    args = args + " -p #{pkg}"
   }
-  _ = sh(args) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:57) // hint: build args as a list, adding items with args += [ … ], and run it with exec(args), which passes each item as one argument
+  _ = sh(args) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:57) // hint: build args as a list, adding items with list.push(mut args, …), and run it with exec(args), which passes each item as one argument
 }
 
 looped :: proc(tags: list[str]) {
@@ -88,7 +88,7 @@ through :: proc(dir: str) {
 grown :: proc(t: str) {
   mut x := "make #{t}"
   x = x + " -v"
-  _ = sh(x) // warning: sh pastes #{t} // note: x is given #{t} here (daemon.afk:89) // hint: build x as a list
+  _ = sh(x) // warning: sh pastes #{t} into the command unquoted // note: x is given #{t} here (daemon.afk:89) // hint: build it as a list for exec, which passes each item as one argument: exec([ "make", t, "-v" ])
 }
 
 pair :: proc(p: str) {
@@ -113,7 +113,7 @@ nested :: proc(x: str, v: bool) {
   mut cmd := "make"
   if v {
     flag := " #{x}"
-    cmd += flag
+    cmd = cmd + flag
   }
   _ = sh(cmd)
 }
@@ -135,12 +135,12 @@ commented :: proc(dir: str) {
 
 // A command a call changes through a `mut` argument is no straight-line list of items.
 trim :: proc(mut text: str) {
-  text += " -v"
+  text = text + " -v"
 }
 
 touched :: proc(pkg: str) {
   mut cmd := "cargo test"
-  cmd += " -p #{pkg}"
+  cmd = cmd + " -p #{pkg}"
   trim(mut cmd)
-  _ = sh(cmd) // warning: sh pastes #{pkg} // note: cmd is given #{pkg} here (daemon.afk:143) // hint: build cmd as a list, adding items with cmd += [ … ], and run it with exec(cmd), which passes each item as one argument
+  _ = sh(cmd) // warning: sh pastes #{pkg} // note: cmd is given #{pkg} here (daemon.afk:143) // hint: build cmd as a list, adding items with list.push(mut cmd, …), and run it with exec(cmd), which passes each item as one argument
 }

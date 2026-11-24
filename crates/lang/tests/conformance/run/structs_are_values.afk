@@ -2,7 +2,7 @@
 // spec: 2.5
 // A struct is copied on assignment, call and return, compares by its fields, and reads
 // and writes its fields as a map's keys.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -35,6 +35,6 @@ rename :: proc(repo: Repo) {
 
 grow :: proc(repo: Repo) -> Repo {
   mut copy := repo
-  copy.checks += [ "cargo doc" ]
+  list.push(mut copy.checks, "cargo doc")
   copy
 }

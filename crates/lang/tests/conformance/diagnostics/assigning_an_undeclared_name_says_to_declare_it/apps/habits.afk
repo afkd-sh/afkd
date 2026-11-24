@@ -5,5 +5,5 @@ greet :: proc() {
   if label == "x" {
     $ echo same
   }
-  count += 1 // error: unknown name "count"
+  count[0] = 1 // error: unknown name "count"
 }

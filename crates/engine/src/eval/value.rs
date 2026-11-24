@@ -575,16 +575,12 @@ pub(crate) fn unary(op: UnaryOp, operand: &Val) -> Result<Val, String> {
 /// `lhs op rhs` at run time, `&&`, `||` and `??` aside: through the operator the
 /// constant evaluator applies when both sides are data, by [`Time::moment_cmp`] for two
 /// times, and by value for `==` and `!=` over anything else (a definition, a result).
-/// `==` and `!=` read a handle, on either path, as the item it names (§6.3). `+` joins two
-/// lists item by item, so a proc, a handle or any other item keeps its form.
+/// `==` and `!=` read a handle, on either path, as the item it names (§6.3).
 pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> {
     if let (Val::Time(l), Val::Time(r)) = (lhs, rhs) {
         if let Some(holds) = ordered(op, l.moment_cmp(r)) {
             return Ok(Val::Bool(holds));
         }
-    }
-    if let (BinaryOp::Add, Val::List(l), Val::List(r)) = (op, lhs, rhs) {
-        return Ok(Val::List(l.iter().chain(r).cloned().collect()));
     }
     let data = |val: &Val| match op {
         BinaryOp::Eq | BinaryOp::Ne => val.compared(),
@@ -773,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn binary_joins_lists_whatever_their_items() {
+    fn binary_refuses_two_lists_whatever_their_items() {
         let proc = |name: &str| Val::Proc(name.to_owned());
         let bound = Val::Bound(Box::new(BoundVal {
             proc: "notify".to_owned(),
@@ -792,19 +788,17 @@ mod tests {
         }));
         let lhs = Val::List(vec![proc("retry")]);
         let rhs = Val::List(vec![bound.clone(), check.clone(), handle.clone()]);
-        assert_eq!(
-            binary(BinaryOp::Add, &lhs, &rhs),
-            Ok(Val::List(vec![proc("retry"), bound, check, handle]))
-        );
+        let refused = Err("operator + does not apply to a list and a list".to_owned());
+        assert_eq!(binary(BinaryOp::Add, &lhs, &rhs), refused);
         let empty = Val::List(Vec::new());
-        assert_eq!(binary(BinaryOp::Add, &empty, &lhs), Ok(lhs.clone()));
+        assert_eq!(binary(BinaryOp::Add, &empty, &lhs), refused);
         assert_eq!(
             binary(
                 BinaryOp::Add,
                 &Val::List(vec![Val::Int(1)]),
                 &Val::List(texts(&["日本"]))
             ),
-            Ok(Val::List(vec![Val::Int(1), Val::Str("日本".to_owned())]))
+            refused
         );
         assert_eq!(
             binary(BinaryOp::Add, &lhs, &Val::Str("retry".to_owned())),

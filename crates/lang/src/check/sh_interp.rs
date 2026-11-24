@@ -3,15 +3,15 @@
 //! same `#{…}` on a `$` line passes it as exactly one argument. The rule warns at each `#{…}`
 //! of a string written in an `sh` call. Moving the string into a local changes nothing, so it
 //! also warns at the call for each `:=` local the call runs that is given a `#{…}`: by its
-//! `:=`, by an `=` or a `+=` anywhere in its body, or through a `+`, directly or through
-//! another such local. Parameters, fields, what a call returns and the rest are commands
-//! held as data, which is what `sh` is for, and are not followed.
+//! `:=`, by an `=` anywhere in its body, or through a `+`, directly or through another such
+//! local. Parameters, fields, what a call returns and the rest are commands held as data,
+//! which is what `sh` is for, and are not followed.
 //!
 //! The hint writes the safe form where it runs the same command: the call as a `$` line with
 //! the same options, each `#{…}` written inside shell quotes lifted out of them, since a `$`
-//! line quotes it as a word of its own; and for a local built up by `+=` in straight-line
-//! code, the `exec` list of its words. Where neither spells the same command, it names the
-//! safe form without writing it.
+//! line quotes it as a word of its own; and for a local built up by `cmd = cmd + …` in
+//! straight-line code, the `exec` list of its words. Where neither spells the same command,
+//! it names the safe form without writing it.
 //!
 //! Following a local reads one index of its body's assignments, built once per body, and
 //! each local is followed once in a load: the locals a local reaches are walked depth first
@@ -74,9 +74,9 @@ struct Assigned<'a> {
 enum Change<'a> {
     /// `name = value`.
     Set(&'a Expr),
-    /// `name += value`.
+    /// `name = name + value`.
     Add(&'a Expr),
-    /// `name -= value`, or `name` among a destructuring's targets.
+    /// `name` among a destructuring's targets, or written with an `<op>=` that is reported.
     Other,
     /// An assignment to a field or an item of it.
     Part,
@@ -132,9 +132,19 @@ impl<'a> BodyIndex<'a> {
             }
             StmtKind::Assign { target, op, value } => {
                 let change = match (&target.kind, op) {
-                    (ExprKind::Name(_), AssignOp::Set) => Change::Set(value),
-                    (ExprKind::Name(_), AssignOp::Add) => Change::Add(value),
-                    (ExprKind::Name(_), AssignOp::Sub) => Change::Other,
+                    (ExprKind::Name(name), AssignOp::Set) => match &strip_parens(value).kind {
+                        // `name = name + v` adds `v` to what the name holds.
+                        ExprKind::Binary {
+                            op: BinaryOp::Add,
+                            lhs,
+                            rhs,
+                            ..
+                        } if matches!(&strip_parens(lhs).kind, ExprKind::Name(n) if n == name) => {
+                            Change::Add(rhs)
+                        }
+                        _ => Change::Set(value),
+                    },
+                    (ExprKind::Name(_), AssignOp::Compound { .. }) => Change::Other,
                     _ => Change::Part,
                 };
                 self.assigned(target, stmt.span, change, block);
@@ -252,14 +262,14 @@ impl<'a> Found<'a> {
 enum Form {
     /// By its `:=` alone: the `$` command that runs the same, when one does.
     Fixed(Option<String>),
-    /// By its `:=` and `+=`: the items of the `exec` list that runs the same, when one
-    /// does, and where its last `+=` ends, which a call must come after for that list to
-    /// hold.
+    /// By its `:=` and `cmd = cmd + …`: the items of the `exec` list that runs the same,
+    /// when one does, and where its last such assignment ends, which a call must come after
+    /// for that list to hold.
     Built {
         items: Option<String>,
         last_add: usize,
     },
-    /// Any other way: by an `=`, a `-=` or a destructuring.
+    /// Any other way: by an `=`, a `mut` argument or a destructuring.
     Chosen,
 }
 
@@ -395,8 +405,8 @@ impl<'a> Checker<'a> {
                             list_hint(&self.written_options(sc.file, sig, bound), items)
                         }
                         Form::Built { .. } | Form::Chosen => format!(
-                            "build {name} as a list, adding items with {name} += [ … ], and run \
-                             it with exec({name}), which passes each item as one argument"
+                            "build {name} as a list, adding items with list.push(mut {name}, …), \
+                             and run it with exec({name}), which passes each item as one argument"
                         ),
                     };
                     self.interpolation_warning(sc.file, at, text, Some(note), hint);

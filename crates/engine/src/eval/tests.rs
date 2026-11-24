@@ -395,6 +395,7 @@ fn service(body: &str, rest: &str) -> String {
         ("std:str", &["str."]),
         ("std:rnd", &["rnd."]),
         ("std:fn", &["fn."]),
+        ("std:list", &["list.push", "list.concat"]),
         ("ai:claude", &["claude.", "agent(claude)"]),
         ("ai:codex", &["codex.", "agent(codex)"]),
         ("ai:quill", &["quill.", "agent(quill)"]),
@@ -2173,7 +2174,7 @@ picked :: proc() -> list[proc(target: str) -> str] {
 implement :: proc(project: Project, step: proc(target: str) -> str) {
   _ = kit("From a field.", tools=project.tools)
   mut xs := [ lint ]
-  xs = xs + [ fn.partial(build, jobs=2) ]
+  list.push(mut xs, fn.partial(build, jobs=2))
   _ = kit("From a local.", tools=xs)
   _ = kit("From a parameter.", tools=[ step ])
   _ = kit("From a call.", tools=picked())
@@ -3966,19 +3967,19 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
         },
         // A fault the evaluator raises of itself, not `fail`: the run's own.
         Row {
-            body: "mut m := { \"web-ui\": 1 }\nm[\"api\"] += 1\n$ echo never",
+            body: "mut xs := [ 1 ]\nxs[3] = 2\n$ echo never",
             rest: "",
-            at: "+=",
-            message: "no key \"api\"",
+            at: "xs[3] =",
+            message: "index 3 is out of range for a list of 1 item",
             ran: &[],
             on: None,
         },
         // The same, raised inside a proc: the proc's node closes failed, and the run holds why.
         Row {
             body: "tidy()\n$ echo never",
-            rest: "tidy :: proc() {\n  mut m := { \"web-ui\": 1 }\n  m[\"api\"] += 1\n}\n",
-            at: "+=",
-            message: "no key \"api\"",
+            rest: "tidy :: proc() {\n  mut xs := [ 1 ]\n  xs[3] = 2\n}\n",
+            at: "xs[3] =",
+            message: "index 3 is out of range for a list of 1 item",
             ran: &[],
             on: None,
         },
@@ -4646,7 +4647,7 @@ const PARITY: [&str; 24] = [
     "1h - 90m",
     "\"b\" < \"a\"",
     "\"é\" < \"z\"",
-    "[ 1 ] + [ 2 ] == [ 1, 2 ]",
+    "[ 1, 2 ] == [ 1, 2 ]",
     "[ 1, 2 ] != [ 2, 1 ]",
     "{ a: [ 1, 2 ] } == { a: [ 1, 2 ] }",
     "!(2 * 3 == 6) || 2 <= 2 && 3 > 4",
@@ -4659,7 +4660,7 @@ const PARITY: [&str; 24] = [
     "1_000_000_000.0 * 1_000_000_000_000.0",
     "1.5 < 2.0",
     "2.0 == 2.0",
-    "[ 0.5 ] + [ 1.0 ] == [ 0.5, 1.0 ]",
+    "[ 0.5, 1.0 ] == [ 0.5, 1.0 ]",
 ];
 
 #[test]
@@ -11898,8 +11899,9 @@ fn masked_run(h: &Harness, calls: &(dyn PluginCalls + Sync)) -> (Signal, String,
 #[test]
 fn a_value_assigned_to_a_secret_field_is_masked_from_then_on() {
     // A plugin struct's `secret` field (reference §13.3): its text is masked from the moment it
-    // enters the field, whichever way it enters: a constant's literal, `=`, `+=` (the whole
-    // text it stores), a nested place, and a destructuring's target. The command still gets
+    // enters the field, whichever way it enters: a constant's literal, `=`, `=` of the field's
+    // own text and more (the whole text it stores), a nested place, and a destructuring's
+    // target. The command still gets
     // the real value; only what afkd shows is masked: the trace's labels and errors, the
     // plugin's own output and the fault the plugin's refusal ends the run with. A plain local
     // assigned a text is not a secret.
@@ -11923,7 +11925,7 @@ site :: service(manual) {
     $ echo #{ws.api_key}
     ws.api_key = "tok-second-秘密"
     $ echo #{ws.api_key}
-    ws.api_key += "-tail"
+    ws.api_key = ws.api_key + "-tail"
     $ echo #{ws.api_key}
     mut wss: list[tracker.Workspace] = [ ws ]
     wss[0].api_key = "tok-third"

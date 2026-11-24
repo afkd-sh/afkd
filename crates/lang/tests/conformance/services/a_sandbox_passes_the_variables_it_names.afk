@@ -5,7 +5,7 @@
 // alone does not satisfy the rule that a sandbox sets one of network, read_only and
 // read_write, and `env []` passes none. An inner `with sandbox(…)` that sets no `env` takes
 // the outer one's names.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"
 
 REPO     :: "/home/user/Projects/リポジトリ"
 JAIL_ENV :: [ "HOME", "PATH", "LANG" ]
@@ -14,7 +14,7 @@ repo_jail :: sandbox {
   network    [ "api.anthropic.com:443", "github.com:22" ]
   read_write REPO
   read_only  "/usr", "/etc"
-  env        JAIL_ENV + [ "CLAUDE_CODE_OAUTH_TOKEN", "http_proxy", "_AFKD_LOCAL" ]
+  env        list.concat(JAIL_ENV, [ "CLAUDE_CODE_OAUTH_TOKEN", "http_proxy", "_AFKD_LOCAL" ])
 }
 
 pathed :: sandbox {

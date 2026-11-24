@@ -2,7 +2,7 @@
 // spec: 2.7, 14.9
 // `int.to_str` and `float.to_str` passed as procs, held in a local and in a struct field,
 // write each number as `#{…}` does.
-import "afkd"; import "svc:manual"; import "std:float"; import "std:int"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:float"; import "std:int"; import "std:io"; import "std:list"
 
 Label :: struct {
   name: str,
@@ -11,13 +11,13 @@ Label :: struct {
 
 apply :: proc(xs: list[int], f: proc(n: int) -> str) -> list[str] {
   mut out: list[str] = []
-  for x in xs { out = out + [f(x)] }
+  for x in xs { list.push(mut out, f(x)) }
   out
 }
 
 apply_float :: proc(xs: list[float], f: proc(x: float) -> str) -> list[str] {
   mut out: list[str] = []
-  for x in xs { out = out + [f(x)] }
+  for x in xs { list.push(mut out, f(x)) }
   out
 }
 

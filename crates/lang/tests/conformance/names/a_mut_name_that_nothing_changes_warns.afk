@@ -8,7 +8,7 @@ lookup :: proc(word: str) -> result[int, str] {
 }
 
 bump :: proc(mut n: int) {
-  n += 1
+  n = n + 1
 }
 
 passes :: proc(mut n: int) {
@@ -18,9 +18,9 @@ passes :: proc(mut n: int) {
 tally :: proc(mut tries: int, ~step := 1) { // warning: `tries` is mut but never changed // hint: drop the mut
   mut seen := 0 // warning: `seen` is mut but never changed // hint: drop the mut
   mut count := 0
-  count += 1
+  count = count + 1
   match lookup("日本 ✓") {
-    .ok(mut v) => count += v // warning: `v` is mut but never changed // hint: drop the mut
+    .ok(mut v) => count = count + v // warning: `v` is mut but never changed // hint: drop the mut
     .err(_) => { }
   }
   $ echo #{tries} #{step} #{seen} #{count}

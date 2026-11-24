@@ -2,7 +2,7 @@
 // spec: 1.8, 3.2, 2.12
 // The language reference's examples of strings, primitive types, arithmetic and value
 // semantics, each run as written, print what the reference says they print.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -46,14 +46,14 @@ arithmetic :: proc() {
   ratio := float(done) / float(total)
   eta := 4m30s - 30s + 1h
   label := "build " + "#{done}" + " of #{total} — ビルド"
-  checks := [ "cargo fmt --check" ] + [ "cargo test --workspace" ]
+  checks := list.concat([ "cargo fmt --check" ], [ "cargo test --workspace" ])
   $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 }
 
 copies :: proc() {
   sites := [ "blog", "web-ui" ]
   mut mirror := sites
-  mirror += [ "日本語サイト" ]
+  list.push(mut mirror, "日本語サイト")
   mut ports := { blog: 8789 }
   ports["web-ui"] = 8788
   delete_key(ports, "blog")

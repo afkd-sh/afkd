@@ -3,7 +3,7 @@
 // A proc called at load runs `continue` as a run does: the constant it builds and the same
 // call made in the run print the same list, the skipped items left out of both, and a
 // `continue` in an inner loop leaves the outer loop running.
-import "afkd"; import "svc:manual"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:str"
 
 LABELS :: [ "bug", "", "docs", "wip — 作業中", "", "日本語" ]
 
@@ -16,7 +16,7 @@ keep_labels :: proc(labels: list[str]) -> list[str] {
     if str.starts_with(label, "wip") {
       continue
     }
-    out += [ label ]
+    out = list.concat(out, [ label ])
   }
   out
 }
@@ -28,7 +28,7 @@ count_pairs :: proc(n: int) -> int {
       if i == j {
         continue
       }
-      count += 1
+      count = count + 1
     }
   }
   count

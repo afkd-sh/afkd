@@ -907,7 +907,7 @@ count_failures :: proc(cmds: list[str]) -> (int, str) {
     match sh(cmd, timeout=30m) {
       .ok(_) => { }
       .err(r) => {
-        failed += 1
+        failed = failed + 1
         if first == "" {
           first = cmd
         }
@@ -931,7 +931,7 @@ nightly :: service(daily) {
 }
 ```
 
-- A name is immutable unless it is declared `mut`, so `mut failed := 0` can take the `failed += 1` below, and a name that is not `mut` holds its value to the end of its block. `mut` covers the whole value: through a `mut` name its fields and items change too. A name changed without it is `` `failed` is not mut ``, hinted `declare it mut failed := …`, and a `mut` that nothing changes is a warning, `` `failed` is mut but never changed ``, from `afkd lint`. In a destructuring it stands before each name it marks, `a, mut b := f()`, and in a `match` arm before the name it binds, `.ok(mut v) => …`.
+- A name is immutable unless it is declared `mut`, so `mut failed := 0` can take the `failed = failed + 1` below, and a name that is not `mut` holds its value to the end of its block. `mut` covers the whole value: through a `mut` name its fields and items change too. A name changed without it is `` `failed` is not mut ``, hinted `declare it mut failed := …`, and a `mut` that nothing changes is a warning, `` `failed` is mut but never changed ``, from `afkd lint`. In a destructuring it stands before each name it marks, `a, mut b := f()`, and in a `match` arm before the name it binds, `.ok(mut v) => …`.
 - `-> (int, str)` declares two return values, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too.
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
@@ -1021,7 +1021,7 @@ Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](r
 REPO :: "/home/you/src/app"
 
 check :: proc(run: afkd.Run, name: str, args: list[str]) -> bool {
-  match exec([ "cargo" ] + args, timeout=30m) {
+  match exec(list.concat([ "cargo" ], args), timeout=30m) {
     .ok(_) => true
     .err(r) => match fs.write_file("#{run.scratch_dir}/#{name}.log", r.stdout + r.stderr) {
       .ok(_) => false
@@ -1387,7 +1387,7 @@ count_failures :: proc() -> int {
   for check in CHECKS {
     match sh(check.cmd, timeout=check.timeout) {
       .ok(_) => { }
-      .err(r) => failed += 1
+      .err(r) => failed = failed + 1
     }
   }
   failed
@@ -1986,7 +1986,7 @@ count_failures :: proc(run: afkd.Run) -> int {
   mut failed := 0
   for check in CHECKS {
     if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
-      failed += 1
+      failed = failed + 1
     }
   }
   failed
@@ -1995,11 +1995,11 @@ count_failures :: proc(run: afkd.Run) -> int {
 
 - `parallel for` runs each item as a branch of its own.
 - A branch reads the locals around it as they were when it started, and never assigns one. A local it declares with `:=` is its own, as `r` is.
-- So a branch hands back what it found as a file in the run's directory, read after the `parallel`. Counting in an outer local instead, with `failed += 1` inside the branch, is refused:
+- So a branch hands back what it found as a file in the run's directory, read after the `parallel`. Counting in an outer local instead, with `failed = failed + 1` inside the branch, is refused:
 
 ```text
 daemon.afk:12:9: error: a parallel branch cannot assign failed, declared outside it
-        failed += 1
+        failed = failed + 1
         ^^^^^^
   note: failed is declared here (daemon.afk:8)
   hint: declare a local in the branch with :=, or assign after the parallel
@@ -2968,11 +2968,15 @@ import "pipeline"
 ```afk
 // pipeline/agents.afk: the sandbox and the two agents
 import "ai:claude"
+import "std:list"
 
 REPO :: "/home/you/src/app"
 
 // Git commands the critic may never run.
 GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
+
+// What the critic is denied: edits, and those git commands.
+CRITIC_DENY :: list.concat([ "Edit", "Write" ], GIT_WRITES)
 
 agent_jail :: sandbox {
   network    "api.anthropic.com:443"
@@ -2997,7 +3001,7 @@ critic :: agent(claude) {
   timeout         20m
   model           "opus"
   permission_mode bypass_permissions
-  deny            [ "Edit", "Write" ] + GIT_WRITES
+  deny            CRITIC_DENY
 }
 ```
 
@@ -3180,13 +3184,13 @@ run_check :: proc(check: Check) -> bool {
 }
 
 report_add_line :: proc(report: Report, line: str) -> Report {
-  Report{ title: report.title, lines: report.lines + [ line ] }
+  Report{ title: report.title, lines: list.concat(report.lines, [ line ]) }
 }
 
 report_write :: proc(report: Report, path: str) -> result[nil, fs.Error] {
   mut text := "# #{report.title}\n"
   for line in report.lines {
-    text += "- #{line}\n"
+    text = text + "- #{line}\n"
   }
   fs.write_file(path, text)
 }
@@ -3457,7 +3461,7 @@ recheck_down_sites :: proc(down: map[str, str]) -> map[str, str] {
 write_report :: proc(down: map[str, str], run: afkd.Run) -> str {
   mut report := "#{len(down)} site(s) down:\n"
   for name, team in down {
-    report += "- #{name}: page #{team}\n"
+    report = report + "- #{name}: page #{team}\n"
   }
   path := "#{run.scratch_dir}/down.md"
   match fs.write_file(path, report) {

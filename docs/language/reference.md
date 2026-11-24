@@ -594,9 +594,9 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 - A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ staging: 1 }`, as a `.member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
 - Reading a key gives a `V?`, since the key may be missing (§2.6).
 - A literal's items, or its values, share one type: the first item's. A `.member` item takes the enum a typed context gives, or the one the first item names.
-- An empty `[ ]` or `{ }` takes its item type from where it stands: an argument, an assignment to a typed local or field, the other side of `+`. Where nothing gives it one, such as `x := [ ]`, it is an error.
+- An empty `[ ]` or `{ }` takes its item type from where it stands: an argument, as in `list.concat(xs, [ ])`, or an assignment to a typed local or field. Where nothing gives it one, such as `x := [ ]`, it is an error.
 - A list or map is copied on assignment and on every call (§2.12), and changed only through the name that holds it (§4.4).
-- Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `contains` and `has_key` look for one (§3.3), and `+` joins two lists (§3.2). `sort`, `reverse`, `slice` and `unique` give a new list from one, and `keys` and `values` list a map's keys and values in key order (§14.2).
+- Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `contains` and `has_key` look for one (§3.3), and `list.concat` joins two lists (§14.24). `sort`, `reverse`, `slice` and `unique` give a new list from one, and `keys` and `values` list a map's keys and values in key order (§14.2).
 
 <!-- validate: steps -->
 ```afk
@@ -606,7 +606,7 @@ mut served: map[str, bool] = { }
 for repo in repos {
   served[repo] = has_key(ports, repo)
 }
-repos += [ "docs" ]
+list.push(mut repos, "docs")
 $ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
 ```
 
@@ -831,7 +831,7 @@ local_repo :: proc(path: str) -> Repo {
 - **Fitting.** A `T` fits where a `T?` is expected; a `T?` does not fit where a `T` is. `nil` is a value only where a `T?` is expected (§1.7), so `x := nil` is an error: `nil` gives a local no type.
 - **Using.** Reading a field of a `T?`, indexing or iterating it, calling it, passing it for a `T`, interpolating it, and using it as an operand or a condition are errors. Check it first, or give a fallback with `??` (§3.5).
 - **Narrowing.** Inside `if x != nil { … }`, `x` is a `T`. So it is in the `else` of `if x == nil`, and in the rest of a block after `if x == nil { return }` or `{ fail(…) }` with no `else`, and in a `for` after `{ break }` or `{ continue }` (§4.7). The condition may combine checks with `&&`, `||`, `!` and parentheses: `x` is narrowed on the right of `x != nil && …`, and after `if a == nil || b == nil { return }`.
-- Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The exception is the `error` of a local or parameter that is an `afkd.Outcome`, whose fields are read-only: `outcome.error` narrows as `x` does, so `if outcome.error != nil { fail(outcome.error.message) }` checks. An item's `outcomes[0].error` does not. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. `x += 1` keeps it, and so does writing a field through it, `x.f = v`.
+- Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The exception is the `error` of a local or parameter that is an `afkd.Outcome`, whose fields are read-only: `outcome.error` narrows as `x` does, so `if outcome.error != nil { fail(outcome.error.message) }` checks. An item's `outcomes[0].error` does not. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. Writing a field through it, `x.f = v`, keeps it.
 - **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`, whatever the map is: a local's, a parameter's, a literal's or a constant's. Copying a constant into a local changes the type of no read. `env.get(name)` is a `str?`: an unset variable is `nil`, and an empty one is `""`.
 - **Keys checked at load.** A path of literal keys off a constant, `SITES["blog"]`, `shared.SITES["web-ui"]` or `REPO.labels["bug"]`, is still a `T?`, but its keys are checked at load, in code and in a setting as in a constant: a key the constant does not have is a load error, `constant map SITES has no key "shop"`, whose hint names the nearest key or lists them. That holds on the left of `??` too, so the fallback after a key the constant has is never taken. Parentheses do not change that. A computed key and a key held in a name are read at run time, `nil` when missing.
 - **Comparing.** A `T?` compares with `nil`, with a `T` and with another `T?`. `x == nil` with a plain `T` is an error, and so is `nil == nil`.
@@ -1205,7 +1205,7 @@ Every value is copied on assignment and on every call. Nothing is shared between
 ```afk
 sites := [ "blog", "web-ui" ]
 mut mirror := sites
-mirror += [ "日本語サイト" ]
+list.push(mut mirror, "日本語サイト")
 mut ports := { blog: 8789 }
 ports["web-ui"] = 8788
 delete_key(ports, "blog")
@@ -1401,7 +1401,7 @@ primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_st
 - `!` binds tighter than comparison: `!a == b` is `(!a) == b`. Write `!(a == b)`, or `a != b`. `!` applies to a whole call, so `!contains(xs, x)` needs no parentheses.
 - Comparisons do not chain: `a < b < c` is an error.
 - `+` binds tighter than `??`, and `??` tighter than comparison: `n ?? 0 + 1` is `n ?? (0 + 1)`, and `n ?? 0 > 3` is `(n ?? 0) > 3`.
-- `|>` sits between `+ -` and `??`: `a |> f |> g` is `g(f(a))`, `xs + ys |> sort` sorts the joined list, `s |> int.from_str ?? 0` falls back on the parse, and `xs |> len == 0` compares the length. `!` binds tighter, so a negated pipe is written `!(xs |> contains(x))`.
+- `|>` sits between `+ -` and `??`: `a |> f |> g` is `g(f(a))`, `n + 1 |> int.to_str` pipes the sum, `s |> int.from_str ?? 0` falls back on the parse, and `xs |> len == 0` compares the length. `!` binds tighter, so a negated pipe is written `!(xs |> contains(x))`.
 - `&&` and `||` inside the text of a `$` line or an `sh("…")` string are the shell's.
 - An `if … else`, a `match` and a `with` where a value stands are values: the value of the block that runs (§4.5, §4.14, §4.12). `x := if ok { 1 } else { 0 }` is the local `x` the chosen branch gives.
 
@@ -1422,7 +1422,7 @@ primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_st
 - `duration` takes `+` and `-` with another duration, and unary `-`. There is no `*` or `/` on durations.
 - `int` and `float` never mix: `1 + 0.5` is an error, written `float(1) + 0.5`. Nor does either mix with a duration.
 - `str + str` joins two strings: `BASE + "/api"`. Nothing else joins a string: `"n=" + 3` is an error, and interpolation, `"n=#{n}"`, is how a string is built from another type. `-`, `*` and `/` take no strings.
-- `list + list` joins two lists of the same item type into a new list.
+- `+` takes no lists: two lists are joined by `list.concat(a, b)` (§14.24).
 
 <!-- validate: steps -->
 ```afk
@@ -1432,7 +1432,7 @@ percent := done * 100 / total
 ratio := float(done) / float(total)
 eta := 4m30s - 30s + 1h
 label := "build " + "#{done}" + " of #{total} — ビルド"
-checks := [ "cargo fmt --check" ] + [ "cargo test --workspace" ]
+checks := list.concat([ "cargo fmt --check" ], [ "cargo test --workspace" ])
 $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 ```
 
@@ -1441,12 +1441,12 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 **Errors**
 
 - `cannot apply + to int and float`, and the same for `-`, `*`, `/` and the other order. The hint converts the int side: ``write `float(1) + 0.5` ``, or ``convert the int side with `float(…)` ``.
-- `cannot apply + to int and duration`, and other operands `+` does not take. Hint: `+ takes two ints, two floats, two durations, two strings or two lists`.
+- `cannot apply + to int and duration`, and other operands `+` does not take. Hint: `+ takes two ints, two floats, two durations or two strings`.
 - `cannot apply - to str and str`. Hint: `- takes two ints, two floats or two durations`.
 - `cannot apply * to duration and int`. Hint: `* takes two ints or two floats`.
 - `cannot apply - to str`, for a unary `-`. Hint: `- negates an int, float or duration`.
 - `cannot apply + to str and int`. The hint writes one interpolated string: `write "n=3"`, `write "n=#{count}"`, `write "#{count}x"`.
-- `cannot apply + to list[str] and list[int]`, and `cannot apply + to list[str] and str`, with the hint of `+`.
+- `+ takes no lists`, at the `+` of two lists of any item types. Hint: `write list.concat(a, b)`, the operands as written, as in `write list.concat(xs, [ "日本" ])`. And `cannot apply + to list[str] and str`, with the hint of `+`.
 - Fails the run on an int or float division by zero, `0.0 / 0.0` included (`division by zero`), and on a result past the 64-bit range (`integer overflow`, `float overflow`, `duration overflow`). In a constant, each of these is a load error with the same message.
 
 ### 3.3 Comparison
@@ -1618,7 +1618,7 @@ split :: proc(line: str) -> (str, str) {
 }
 
 push :: proc(mut xs: list[str], x: str) {
-  xs += [ x ]
+  list.push(mut xs, x)
 }
 
 nightly :: proc() {
@@ -1809,16 +1809,16 @@ $ echo #{verdict} #{attempts} #{reply ?? "no answer"} #{len(plan)} #{len(readme)
 ### 4.4 Assignment
 
 ```text
-assignment = place ( '=' | '+=' | '-=' ) value
+assignment = place '=' value
            | place { ',' place } '=' expr
 place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 ```
 
 - `name = value` assigns an existing local or parameter declared `mut` (§4.3, §6.2). The value has the place's type.
 - `m["k"] = v`, `m[key] = v`, `xs[i] = v` and `s.field = v` assign into a `mut` local's or parameter's collection or struct (§2.12).
-- Every change needs the `mut` of the name it is rooted at: `=`, `+=`, `-=`, a destructuring `=`, a field or item target at any depth, `delete_key(m, k)`, and a place a call passes with `mut` (§3.7), `push(mut card.labels, "x")`.
-- `+=` and `-=` work on `int`, `float` and `duration`. `+=` also appends a list to a list, `xs += [ item ]`, and a string to a string, `label += " ✓"`.
-- `m[k] += v` fails the run when `m` has no key `k`: write `m[k] = (m[k] ?? 0) + v`. A list index past the end fails the run too.
+- Every change needs the `mut` of the name it is rooted at: `=`, a destructuring `=`, a field or item target at any depth, `delete_key(m, k)`, and a place a call passes with `mut` (§3.7), `list.push(mut card.labels, "x")`.
+- `=` is the one way to give a place a value. A number or a string is changed by writing it out, `n = n + 1`, `label = label + " ✓"`, `pause = pause - 10s`. A list grows by `list.push(mut xs, item)` and joins another by `list.concat(a, b)` (§14.24). There is no `+=`, no `-=`, and no other `<op>=`: each is an error at the operator.
+- `list.push(mut m[k], x)` fails the run when `m` has no key `k`, as any place a `mut` argument names that is not there does: write `m[k] = (m[k] ?? 0) + v` to change a number there. A list index past the end fails the run too.
 - `x = nil` empties a `T?`, and ends any narrowing of `x` (§2.6).
 - `a, b = f()` assigns a multi-value call's values in order. Each target is a place, or `_`, which drops its value. The count rules of §4.3 hold.
 - `_ = expr` evaluates `expr` and drops its value, every value of a multi-value call included. It silences §4.2's warning.
@@ -1827,17 +1827,17 @@ place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 <!-- validate: steps -->
 ```afk
 mut attempts := 0
-attempts += 1
+attempts = attempts + 1
 mut label := "build"
-label += " ✓"
+label = label + " ✓"
 mut pause := 30s
-pause -= 10s
+pause = pause - 10s
 mut sites := [ "blog" ]
-sites += [ "web-ui" ]
+list.push(mut sites, "web-ui")
 sites[0] = "docs"
 mut ports := { web: 8788 }
 ports["api"] = 8789
-ports["web"] += 1
+ports["web"] = (ports["web"] ?? 0) + 1
 mut merged := false
 merged = git.is_merged("HEAD", into="origin/master") ?? false
 mut hint: str? = "retry later — 後で"
@@ -1854,10 +1854,10 @@ $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
 - `cannot assign to loop variable "<name>"`. Hint: `copy it into a local with mut copy := <name>, and change that`.
 - `cannot assign to a name of package "shared"`, and of a plugin, a std package or the prelude. Hint: `declare a local with mut name := … and assign to that`.
 - `expected str, found int`, for a value of another type, with a note at the declaration. Hint: `write "3"`, or `interpolate it: "#{n}"`.
-- `-= needs an int, float or duration, found str`. Hint: `use = to replace the value`.
+- `there is no +=`, and the same for `-=`, `*=`, `/=`, `&&=`, `||=` and `??=`, at the operator, whatever the place holds. Hint: the assignment written out, `write n = n + 1`, `write left = left - 5s`, `write label = label + " ✓"` or `write m[k] = m[k] + v`, the value in parentheses when it is itself a binary expression, `write n = n - (1 + 2)`. On a list, `xs += [ item ]` with one item written in place gets `write list.push(mut xs, item)`, and any other `xs += ys` gets `write xs = list.concat(xs, ys)`.
 - `` expected `:=` or `=` after the names, found `+=` ``. Hint: ``declare the names with `:=`, or assign them with `=` ``.
 - `cannot assign to this expression` (§2.12), and `fields of <type> are read-only` (§2.8).
-- Fails the run with `no key "<key>"` for `+=` or `-=` on a missing key, and with `index <i> is out of range for a list of <n> items`.
+- Fails the run with `no key "<key>"` for `list.push` onto a missing key, and with `index <i> is out of range for a list of <n> items`.
 
 ### 4.5 `if`
 
@@ -2114,7 +2114,7 @@ A line that starts with `$` runs the rest of the line as a shell command. It is 
 
 - **As a statement.** A `$` line on its own yields nothing. A non-zero exit, a kill by a signal, or its timeout fails the run: it is the one statement that fails the run on its command's failure (§4.13). It is bounded by `sh`'s default timeout, 10 minutes, unless its options write another.
 - **As a value.** After `:=`, `=` (`_ =` included) or `return`, a `$` command is the whole right side, and its value is the `result[afkd.Process_Result, afkd.Process_Error]` that `sh` returns (§2.8). It runs as `sh` does, with its defaults or the options it writes: stdout and stderr are captured, the output still reaches the run's log, and it is stopped after 10 minutes unless its options say otherwise. Its failure does not fail the run, as no call's does.
-- **Nowhere else.** A `$` anywhere else is an error at the `$`: in a condition, in an argument, after `+=` or `-=`, or in a statement that does not start its line, as in `a := 1; b := $ ls` or `if ok { r := $ make }`.
+- **Nowhere else.** A `$` anywhere else is an error at the `$`: in a condition, in an argument, in an operand as in `x = x + $ ls`, or in a statement that does not start its line, as in `a := 1; b := $ ls` or `if ok { r := $ make }`.
 - **The raw rest of the line.** Everything after `$ `, or after a line's options and their blanks, to the end of the line goes to `/bin/sh -c` as written, with no quotes and no escapes. `//`, `/*`, `;`, `#` and `}` there are the shell's, so a `$` command always ends its line, and no code can follow it on that line.
 - **Quoted interpolation.** `#{x}` on a `$` line inserts its value quoted for the place it stands in, so the command gets exactly the text it holds, whatever that is: spaces, a `;`, quotes, a `$(…)`, line breaks, nothing at all. Outside quotes it is shell-quoted as exactly one argument. Inside the line's own `"…"` it is text of that quoted word, with a `\` before each `$`, backtick, `"` and `\` of the value, so `$ notify "tests failed: #{e.message}"` passes one argument. Inside `'…'` it is text of that word too, with each `'` of the value written `'\''`. Where a quoted value could still run, a `#{…}` is an error: inside `$(…)`, `${…}`, `$[…]`, backticks, `$'…'` or `$"…"`; right after a `\` that escapes it, a `$`, or a `$name` inside `"…"`; after a `#` that starts a shell comment; and in or after a here-document. So is one after shell text that sh, bash and dash read differently, such as a `case` inside `$(…)`. Shell syntax the command needs, such as globs, pipes and `$VAR`, goes in the line's own text.
 - **Continuation.** A `$` line that ends in `\` continues on the next line, and the `\` and the line break reach the shell as they are. It is still one command in one shell, so a `cd` holds for its continued lines but not for the next `$` line.
@@ -2287,7 +2287,7 @@ deploy :: service(manual) {
 - a `$` line on its own (§4.10) that exits non-zero, is killed by a signal, or times out;
 - `fail(…)` (§4.9);
 - a proc whose body failed: a proc's failure reaches its caller, which cannot catch it;
-- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, a `parallel` `max` below 1, and a proc call past the depth limit (§6.3); and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `net`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
+- the run-time faults: an index out of range, `list.push` onto a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, a `parallel` `max` below 1, and a proc call past the depth limit (§6.3); and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `net`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
@@ -2357,12 +2357,12 @@ place      = [ 'mut' ] name | '_'
 - On an enum, a member written `.low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `.failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `.failed(why, _)`. Two places of one pattern bind no name twice.
 - `_` alone takes every case no arm above it names, and is the last arm.
 - Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of a local, parameter or local definition around it. Two arms may each bind the same name.
-- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `.ok(mut v) => v += 1`, lets the arm change it. `mut` before `_` binds nothing and is an error.
+- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `.ok(mut v) => v = v + 1`, lets the arm change it. `mut` before `_` binds nothing and is an error.
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
 - A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { .ok(v) => v; .err(_) => 0 }`. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `.err(e) => fail(…)` stands next to `.ok(v) => v`.
-- `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.`, `+=` or `-=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
+- `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.` or an `<op>=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
 - `afkd fmt` puts each arm on a line of its own, and keeps the comments between arms.
 
 <!-- validate: decl -->
@@ -2513,7 +2513,7 @@ A constant names a value that is known at load.
 - **A fallback that fails the load.** A `fail(…)` may stand as the right side of a `??` anywhere in the value: `GH_TOKEN :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")` is a `str`. It runs only when the left side is `nil` or a result's `.err`, and then fails the load at the `fail` with its message, as a `fail` a proc reaches at load fails it at the call. Its reason is evaluated with the rest of the value, so a name in it is checked whether or not it runs. Both sides of every other `??` in the value are evaluated too, so a fallback inside another `??`'s right side runs whenever its own left side is `nil`: chain the reads instead, `env.get("A") ?? env.get("B") ?? fail("A and B are unset")`. This is how a config requires a variable it has nothing to fall back on, such as a secret. Any other `fail(…)` in a constant is refused, since the value is evaluated whole and it would always fail the load.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
-- **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS += [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
+- **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS = [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
 - **Faults are load errors.** A division by zero, an overflow, an index out of range and a missing key of a literal key path (§3.6) fail the load where code would fail the run.
 - **Descriptions.** `///` lines directly above a constant, top-level or local, are its description (§1.2).
 
@@ -3059,7 +3059,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
 }
 
 ship :: proc(name: str, target: Target = .staging, ~into: str, ~notes: list[str] = [ ]) {
-  match exec([ "./ship.sh", name, "#{target}", into ] + notes, timeout=30m) {
+  match exec(list.concat([ "./ship.sh", name, "#{target}", into ], notes), timeout=30m) {
     .ok(_) => { }
     .err(r) => fail("ship #{name}: #{r.message}")
   }
@@ -3115,7 +3115,7 @@ build_all :: proc() -> int {
     match build(root) {
       .ok(_) => { }
       .err(e) => {
-        failed += 1
+        failed = failed + 1
         $ echo "#{root}: #{e.message}"
       }
     }
@@ -3136,7 +3136,7 @@ Tree :: struct {
 count :: proc(tree: Tree) -> int {
   mut total := 1
   for child in tree.children {
-    total += count(child)
+    total = total + count(child)
   }
   total
 }
@@ -3371,7 +3371,7 @@ claimed :: proc(card: Card) {
 }
 
 push_tagged :: proc(mut xs: list[str], tag: str, x: str) {
-  xs += [ "#{tag} #{x}" ]
+  list.push(mut xs, "#{tag} #{x}")
 }
 
 tagged :: proc() -> int {
@@ -6521,7 +6521,7 @@ main :: proc(args: list[str]) {
 - `time.Weekday is a type, not a value`, for `v := time.Weekday`. Hint: `write it where a type goes, as in p: time.Weekday`.
 - `time.Time has no field "year"`. Hint: `a field is read off a struct, a handle, a map or an afkd value`.
 - `time.Error has no field "path"`. Hint: `its fields are message`.
-- `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats, two durations, two strings or two lists`.
+- `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats, two durations or two strings`.
 - `std namespace time has no member "<name>"`. Hint: the member it is close to, `did you mean "from_unix"?` for `time.fromunix`, or else `its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse`, as for `time.unix` and `time.strftime`.
 - `time.format is a function`, for `time.format` read without a call. Hint: `call it: time.format(…)`.
 - `unknown name "today"`, for a bare `today()`. Hint: `did you mean "time.today()"?`.
@@ -7065,6 +7065,7 @@ import "std:csv"
 import "std:fs"
 import "std:int"
 import "std:io"
+import "std:list"
 
 main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
@@ -7075,7 +7076,7 @@ main :: proc(args: list[str]) {
   }
   gone := csv.decode_rows(fs.read_file("utgått.csv") ?? "") ?? [ ]
   mut skip: list[str] = [ ]
-  for row in gone { skip += [ row[0] ] }
+  for row in gone { list.push(mut skip, row[0]) }
   mut report := [ [ "vara", "öre" ] ]
   mut total := 0
   for row in prices {
@@ -7083,14 +7084,14 @@ main :: proc(args: list[str]) {
     match int.from_str(row["öre"] ?? "") {
       .ok(oere) => {
         if !contains(skip, name) {
-          total += oere
-          report += [ [ name, "#{oere}" ] ]
+          total = total + oere
+          list.push(mut report, [ name, "#{oere}" ])
         }
       }
       .err(nan) => fail("#{name}: #{nan.message}")
     }
   }
-  report += [ [ "totalt", "#{total}" ] ]
+  list.push(mut report, [ "totalt", "#{total}" ])
   io.print(csv.encode(report))
 }
 ```
@@ -7476,9 +7477,9 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - **`x` is typed by the list.** `x` is typed as an assignment to the list's item type is (§2.12), so a `.member` takes the list's enum, and an item of another type is an error naming both types. A `str?` does not enter a `list[str]`. An empty `[ ]` given as `xs` takes its item type from `x`.
 - **`concat` types `b` as `a`**, so a `.member` in `b` takes the enum of `a`'s items and a list of another type is an error naming both. An empty `[ ]` on either side takes the type of the other.
 - **`concat` leaves both lists as they were** and gives a new one, `a`'s items and then `b`'s, in order. It never fails and opens no node. It runs at load (§5.2), so a constant may call it, `TRUST :: list.concat(BASE_TRUST, [ "/etc/resolv.conf" ])`; `push` does not, since it changes a variable, so a proc a constant calls that pushes is refused as one that calls `delete_key` is.
-- **`push` never fails and opens no node.** It is a step of the run as an assignment is.
+- **`push` fails only where its place is not there**: `list.push(mut m[k], x)` on a key `m` lacks, or a list index past the end, fails the run (§4.4, §4.13), and no key is added. It opens no node. It is a step of the run as an assignment is.
 - **`list` stays the type's name** in a file that imports `std:list`: `list[str]` is the type where a type is written and `list.push` the package's function, as `str` is both (§14.19). A local named `list` shadows the package in its scope, as `str` does.
-- **`+` and `+=` still append** (§6.2, §7.3): `xs += [ x ]` and `list.push(mut xs, x)` add the same item.
+- **`+` and `+=` join no lists** (§3.2, §4.4): `list.push` and `list.concat` are the one way to grow and join a list, and `xs + ys` and `xs += [ x ]` are load errors whose hints write them.
 
 ```afk
 import "std:io"

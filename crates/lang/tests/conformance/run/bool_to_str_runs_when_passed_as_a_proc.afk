@@ -2,7 +2,7 @@
 // spec: 2.7, 14.9
 // `bool.to_str` called, passed as a proc, held in a local and in a struct field, writes each
 // bool as `#{…}` does.
-import "afkd"; import "svc:manual"; import "std:bool"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:bool"; import "std:io"; import "std:list"
 
 Label :: struct {
   name: str,
@@ -11,7 +11,7 @@ Label :: struct {
 
 apply :: proc(xs: list[bool], f: proc(b: bool) -> str) -> list[str] {
   mut out: list[str] = []
-  for x in xs { out = out + [f(x)] }
+  for x in xs { list.push(mut out, f(x)) }
   out
 }
 

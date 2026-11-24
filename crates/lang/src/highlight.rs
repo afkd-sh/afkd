@@ -185,8 +185,7 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
         TokenKind::ColonEq => Paint::Role(Role::Operator),
         // The plain operators and the punctuation are the ink by design; a `.` that opens
         // an enum value is painted over by the enum pass.
-        TokenKind::PlusEq
-        | TokenKind::MinusEq
+        TokenKind::OpEq(_)
         | TokenKind::Bang
         | TokenKind::AndAnd
         | TokenKind::OrOr

@@ -8,7 +8,7 @@
 // of the other in both directions, so `retry` fits a `Step` and a `list[str]` a `Paths`. An
 // alias of a struct builds it and one of an enum names its members, in code and constants.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"
-import "std:time"
+import "std:time"; import "std:list"
 import "@test/kanban"
 
 /// One step of a check: a command, tried until it passes.
@@ -92,7 +92,7 @@ step_of :: proc(job: Job, mood: Mood) -> Step {
 }
 
 paths_of :: proc(names: list[Text], sets: map[str, Paths]) -> Paths {
-  names + (sets["src"] ?? [ ])
+  list.concat(names, sets["src"] ?? [ ])
 }
 
 listed :: proc(dirs: Paths) -> Outcome {
@@ -147,7 +147,7 @@ maybe :: proc(step: Step?, dirs: Paths?) -> bool {
 steps :: proc(jobs: list[Job], moods: map[str, Mood], held: list[Card_Of], ~places: map[str, Place]) -> list[Step] {
   mut out: list[Step] = [ ]
   for job in jobs {
-    out += [ job.step ]
+    list.push(mut out, job.step)
   }
   $ echo "#{len(moods)} #{len(held)} #{len(places)}"
   out
@@ -160,7 +160,7 @@ site :: service(manual) {
     first := first_dir([ "x" ])
     job := job_of("test", retry)
     mood := Mood.yes
-    picked := steps(CHECKS + [ job ], MOODS, [ ], places={ staging: staging })
+    picked := steps(list.concat(CHECKS, [ job ]), MOODS, [ ], places={ staging: staging })
     ok := maybe(retry, nil) && maybe(nil, [ "a" ]) && apply(try_step)
     decoded := json.decode[Paths]("[\"a\"]") ?? [ ]
     verdict := asked(judge)

@@ -5,7 +5,7 @@
 spin :: proc(n: int) -> int {
   mut total := 0
   for _ in 0..<n {
-    total += 1
+    total = total + 1
   }
   total
 }

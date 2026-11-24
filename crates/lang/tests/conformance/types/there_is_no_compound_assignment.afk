@@ -1,0 +1,47 @@
+// case: fail
+// spec: 4.4
+// There is no `+=`, `-=`, `*=` or `/=`, and no other `<op>=`: each is one error at the operator,
+// whatever its place holds, and its hint writes the assignment out. A value that is itself a
+// binary expression is written in parentheses. On a list, `xs += [ item ]` with one item written
+// in place gets `list.push`, and any other `xs += ys` gets `list.concat`.
+numbers :: proc(mut n: int, mut pause: duration) {
+  n += 1 // error: there is no += // hint: write n = n + 1
+  n -= 1 // error: there is no -= // hint: write n = n - 1
+  n *= 2 // error: there is no *= // hint: write n = n * 2
+  n /= 2 // error: there is no /= // hint: write n = n / 2
+  n -= 1 + 2 // error: there is no -= // hint: write n = n - (1 + 2)
+  pause += 5s // error: there is no += // hint: write pause = pause + 5s
+  pause -= 5s // error: there is no -= // hint: write pause = pause - 5s
+  pause *= 2 // error: there is no *= // hint: write pause = pause * 2
+  pause /= 2 // error: there is no /= // hint: write pause = pause / 2
+  $ echo #{n} #{pause}
+}
+
+texts :: proc(mut label: str, mut hint: str?) {
+  label += " ✓" // error: there is no += // hint: write label = label + " ✓"
+  label -= "x" // error: there is no -= // hint: write label = label - "x"
+  label *= 2 // error: there is no *= // hint: write label = label * 2
+  label /= 2 // error: there is no /= // hint: write label = label / 2
+  hint ??= "日本" // error: there is no ??= // hint: write hint = hint ?? "日本"
+  $ echo #{label} #{hint ?? ""}
+}
+
+lists :: proc(mut xs: list[str], ys: list[str]) {
+  xs -= ys // error: there is no -= // hint: write xs = xs - ys
+  xs *= 2 // error: there is no *= // hint: write xs = xs * 2
+  xs /= 2 // error: there is no /= // hint: write xs = xs / 2
+  xs += [ "日本 ✓" ] // error: there is no += // hint: write list.push(mut xs, "日本 ✓")
+  xs += ys // error: there is no += // hint: write xs = list.concat(xs, ys)
+  xs += [ "a", "b" ] // error: there is no += // hint: write xs = list.concat(xs, [ "a", "b" ])
+  $ echo #{len(xs)}
+}
+
+maps :: proc(mut m: map[str, int], mut flag: bool) {
+  m["k"] += 1 // error: there is no += // hint: write m["k"] = m["k"] + 1
+  m["k"] -= 1 // error: there is no -= // hint: write m["k"] = m["k"] - 1
+  m["k"] *= 2 // error: there is no *= // hint: write m["k"] = m["k"] * 2
+  m["k"] /= 2 // error: there is no /= // hint: write m["k"] = m["k"] / 2
+  flag &&= true // error: there is no &&= // hint: write flag = flag && true
+  flag ||= false // error: there is no ||= // hint: write flag = flag || false
+  $ echo #{len(m)} #{flag}
+}

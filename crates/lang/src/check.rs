@@ -3631,50 +3631,39 @@ impl<'a> Checker<'a> {
 
     fn assign(&mut self, sc: &mut Scope<'a>, target: &'a Expr, op: ast::AssignOp, value: &'a Expr) {
         let value_text = self.text(sc.file, value.span);
-        let (mut ty, declared) = self.assigned_place(sc, target, |shown| {
-            format!("write {shown} {} {}", op.as_str(), snippet(value_text))
+        let (ty, declared) = self.assigned_place(sc, target, |shown| match op {
+            ast::AssignOp::Set => format!("write {shown} = {}", snippet(value_text)),
+            ast::AssignOp::Compound { op, .. } => {
+                format!("write {}", written_out(&shown, op, value, value_text))
+            }
         });
-        match (&target.kind, op) {
-            // `x = v` may put `nil` back: `x` is its declared `T?` from here on.
-            (ExprKind::Name(name), ast::AssignOp::Set) => {
-                self.expect_assigned(sc, value, &ty, declared);
-                sc.kill(name);
-                return;
-            }
-            // `x += v` keeps a narrowed `x` a `T`.
-            (ExprKind::Name(name), _) => ty = sc.local_read(name).unwrap_or(ty),
-            _ => {}
-        }
-        let takes = match op {
-            ast::AssignOp::Set => true,
-            ast::AssignOp::Add => matches!(
-                ty,
-                Type::Int
-                    | Type::Float
-                    | Type::Duration
-                    | Type::String
-                    | Type::List(_)
-                    | Type::Unknown
-            ),
-            ast::AssignOp::Sub => {
-                matches!(ty, Type::Int | Type::Float | Type::Duration | Type::Unknown)
-            }
-        };
-        if takes {
+        let ast::AssignOp::Compound { op: binary, span } = op else {
             self.expect_assigned(sc, value, &ty, declared);
+            if let ExprKind::Name(name) = &target.kind {
+                // `x = v` may put `nil` back: `x` is its declared `T?` from here on.
+                sc.kill(name);
+            }
             return;
-        }
-        let needs = match op {
-            ast::AssignOp::Add => "an int, float, duration, str or list",
-            _ => "an int, float or duration",
+        };
+        // §4.4: a name changes by `=` alone. A list's hint is `list.push` for one item
+        // written in place and `list.concat` for the rest.
+        let place = snippet(self.text(sc.file, target.span));
+        let hint = match (&ty, binary, &value.unparen().kind) {
+            (Type::List(_), BinaryOp::Add, ExprKind::List(items)) if items.len() == 1 => {
+                let item = snippet(self.text(sc.file, items[0].span));
+                format!("write list.push(mut {place}, {item})")
+            }
+            (Type::List(_), BinaryOp::Add, _) => {
+                format!(
+                    "write {place} = list.concat({place}, {})",
+                    snippet(value_text)
+                )
+            }
+            _ => format!("write {}", written_out(&place, binary, value, value_text)),
         };
         self.push(
             sc.file,
-            Diagnostic::error(
-                target.span,
-                format!("{} needs {needs}, found {ty}", op.as_str()),
-            )
-            .hint("use = to replace the value"),
+            Diagnostic::error(span, format!("there is no {op}")).hint(hint),
         );
         self.expr(sc, value, None, VALUE);
     }
@@ -5315,13 +5304,27 @@ impl<'a> Checker<'a> {
                 let ty = match (op, &l, &r) {
                     (_, Type::Unknown, _) | (_, _, Type::Unknown) => Some(Type::Unknown),
                     (_, Type::Never, ty) | (_, ty, Type::Never) => Some(ty.clone()),
+                    // §3.2: a list changes by `list.push` and `list.concat`, never by `+`.
+                    (Add, Type::List(_), Type::List(_)) => {
+                        let at = match &expr.kind {
+                            ExprKind::Binary { op_span, .. } => *op_span,
+                            _ => expr.span,
+                        };
+                        let hint = format!(
+                            "write list.concat({}, {})",
+                            snippet(self.text(sc.file, lhs.span)),
+                            snippet(self.text(sc.file, rhs.span))
+                        );
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(at, "+ takes no lists").hint(hint),
+                        );
+                        Some(Type::Unknown)
+                    }
                     (_, Type::Int, Type::Int) => Some(Type::Int),
                     (_, Type::Float, Type::Float) => Some(Type::Float),
                     (Add | Sub, Type::Duration, Type::Duration) => Some(Type::Duration),
                     (Add, Type::String, Type::String) => Some(Type::String),
-                    (Add, Type::List(a), Type::List(b)) => {
-                        a.join(b).map(|item| Type::List(Box::new(item)))
-                    }
                     _ => None,
                 };
                 ty.unwrap_or_else(|| {
@@ -5342,7 +5345,7 @@ impl<'a> Checker<'a> {
                         hint
                     } else {
                         let takes = match op {
-                            Add => "two ints, two floats, two durations, two strings or two lists",
+                            Add => "two ints, two floats, two durations or two strings",
                             Sub => "two ints, two floats or two durations",
                             _ => "two ints or two floats",
                         };
@@ -7983,6 +7986,16 @@ impl<'a> Checker<'a> {
                 | ParamTy::Number
                 | ParamTy::Numbers => {
                     let ty = self.expr(sc, &arg.value, None, pos);
+                    // A map's item passed `mut`, `list.push(mut m[k], x)`, is read as a `V?`
+                    // but is the place the call writes, a `V` (§3.7, §14.24).
+                    let ty = match (&param.ty, &place) {
+                        (ParamTy::AnyList, Some(written))
+                            if ty.is_optional() && !written.is_optional() =>
+                        {
+                            written.clone()
+                        }
+                        _ => ty,
+                    };
                     let unknown = matches!(ty, Type::Never | Type::Unknown);
                     let (fits, wanted) = match param.ty {
                         ParamTy::Sized => (
@@ -9300,6 +9313,18 @@ fn assigned_why<'a>(file: FileId, declared: Option<(&str, Span)>) -> Why<'a> {
         },
         None => Why::Plain,
     }
+}
+
+/// `place = place op value`, which `place op= value` is written out as (§4.4): the value in
+/// parentheses when it is itself a binary expression.
+fn written_out(place: &str, op: BinaryOp, value: &Expr, value_text: &str) -> String {
+    let shown = snippet(value_text);
+    let shown = if matches!(value.kind, ExprKind::Binary { .. }) {
+        format!("({shown})")
+    } else {
+        shown
+    };
+    format!("{place} = {place} {} {shown}", op.as_str())
 }
 
 /// Whether `value`, passed where a proc is, is a proc written inline that leaves a type out,

@@ -5,8 +5,10 @@
 // error at the argument, its hint writing the call as it should be, and the same holds for a
 // call through a proc value, one by name, a piped value, which is never `mut`, and a std
 // function, which takes no `mut` argument but `list.push`'s (14.24).
+import "std:list"
+
 push :: proc(mut xs: list[str], x: str) {
-  xs += [ x ]
+  list.push(mut xs, x)
 }
 
 swap :: proc(mut a: int, mut b: int) {

@@ -3,7 +3,7 @@
 
 // A `mut` argument of an outer local changes it, so it is the error assigning it is.
 bump :: proc(mut n: int) {
-  n += 1
+  n = n + 1
 }
 
 fanout :: proc(xs: list[str], mut total: int) {
@@ -18,11 +18,11 @@ fanout :: proc(xs: list[str], mut total: int) {
       mine = 4
       bump(mut mine)
     }
-    total += 1 // error: a parallel branch cannot assign total, declared outside it // note: total is declared here (daemon.afk:9) // hint: declare a local in the branch with :=, or assign after the parallel
+    total = total + 1 // error: a parallel branch cannot assign total, declared outside it // note: total is declared here (daemon.afk:9) // hint: declare a local in the branch with :=, or assign after the parallel
     bump(mut total) // error: a parallel branch cannot assign total, declared outside it // note: total is declared here (daemon.afk:9) // hint: declare a local in the branch with :=, or assign after the parallel
   }
   parallel(max=2) for x in xs {
-    count += 1 // error: a parallel branch cannot assign count, declared outside it // note: count is declared here (daemon.afk:10) // hint: declare a local in the branch with :=, or assign after the parallel
+    count = count + 1 // error: a parallel branch cannot assign count, declared outside it // note: count is declared here (daemon.afk:10) // hint: declare a local in the branch with :=, or assign after the parallel
     bump(mut count) // error: a parallel branch cannot assign count, declared outside it // note: count is declared here (daemon.afk:10) // hint: declare a local in the branch with :=, or assign after the parallel
     mut n := len(x)
     n = 0

@@ -5,6 +5,7 @@
 // holds like any result (§5.4). Every call but `clone` takes the checkout it acts on as `repo`,
 // a str, a `str?` or `nil`.
 import "std:git"
+import "std:list"
 
 ship :: proc(branch: str, notes: list[str]) -> str {
   mut sha := ""
@@ -41,7 +42,7 @@ ship :: proc(branch: str, notes: list[str]) -> str {
     .err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
   }
   if !clean {
-    match git.add([ "a — 日本.md", "." ] + notes) {
+    match git.add(list.concat([ "a — 日本.md", "." ], notes)) {
       .ok(_) => { }
       .err(staged) => fail(staged.message)
     }

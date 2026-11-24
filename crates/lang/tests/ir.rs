@@ -1803,7 +1803,8 @@ site :: service(manual) {
 #[test]
 fn an_assignment_to_a_secret_field_is_marked_to_mask_what_it_stores() {
     // Each place that ends in a plugin struct's `secret` field marks its statement (§16.3):
-    // `=`, `+=`, a nested place and a destructuring's target; a field that is not secret and
+    // `=` of a plain value and of one read from the field, a nested place and a
+    // destructuring's target; a field that is not secret and
     // a plain local are not marked.
     let program = tracker_ir_of(
         r#"import "afkd"; import "svc:manual"
@@ -1817,7 +1818,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut ws := tracker.Workspace{ api_key: "tok-first" }
     ws.api_key = "tok-second-秘密"
-    ws.api_key += "-tail"
+    ws.api_key = ws.api_key + "-tail"
     mut wss: list[tracker.Workspace] = [ ws ]
     wss[0].api_key = "tok-third"
     mut n := 0

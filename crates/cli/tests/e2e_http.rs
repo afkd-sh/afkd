@@ -45,7 +45,7 @@ fn an_http_call_sends_only_where_the_sandbox_network_lets_it() {
     let server = Loopback::builder().route("GET", "/ping", 200, PONG).start();
     let url = format!("{}/ping", server.base_url());
     let dir = dir_with_config(&format!(
-        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:net"
+        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:list"; import "std:net"
 
 URL :: "{url}"
 
@@ -78,15 +78,15 @@ caller :: service(interval) {{
       .err(_) => {{
         mut lines: list[str] = [ ]
         with sandbox(off_box) {{
-          lines += [ ping() ]
+          list.push(mut lines, ping())
         }}
         with sandbox(other_port) {{
-          lines += [ ping() ]
+          list.push(mut lines, ping())
         }}
         with sandbox(local) {{
-          lines += [ ping() ]
+          list.push(mut lines, ping())
         }}
-        lines += [ ping() ]
+        list.push(mut lines, ping())
         mut out := ""
         for line in lines {{
           out = out + line + "\n"

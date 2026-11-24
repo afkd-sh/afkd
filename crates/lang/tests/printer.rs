@@ -1302,11 +1302,11 @@ fn operators_and_commas_get_one_space() {
 add :: proc(a:int,b:int)->int {
   mut x:=a+b*2
   x=x-1
-  x+=1
+  x=x+1
   y := reviewer("Look again.")
   reviewer("Done?")
   if a==b&&!ok||(d??e)!=f { break }
-  for i in 0..<n { x-=i }
+  for i in 0..<n { x=x-i }
   add(a,b)
 }
 "#;
@@ -1315,11 +1315,11 @@ add :: proc(a:int,b:int)->int {
 add :: proc(a: int, b: int) -> int {
   mut x := a + b * 2
   x = x - 1
-  x += 1
+  x = x + 1
   y := reviewer("Look again.")
   reviewer("Done?")
   if a == b && !ok || (d ?? e) != f { break }
-  for i in 0..<n { x -= i }
+  for i in 0..<n { x = x - i }
   add(a, b)
 }
 "#;
@@ -1375,7 +1375,7 @@ fn mut_stays_on_a_local_a_destructured_name_a_parameter_and_an_arm_place() {
   mut hint:str?=nil
   a,mut  b:=split("日本 x")
   match lookup(a) {
-    .ok( mut v )=>v+=1
+    .ok( mut v )=>v=v+1
     .err(e)=>fail(e)
   }
   $ echo #{tries} #{pause}
@@ -1390,7 +1390,7 @@ site::service(manual) {
   mut hint: str? = nil
   a, mut b := split("日本 x")
   match lookup(a) {
-    .ok(mut v) => v += 1
+    .ok(mut v) => v = v + 1
     .err(e) => fail(e)
   }
   $ echo #{tries} #{pause}
@@ -1411,7 +1411,7 @@ fn mut_stays_on_a_call_s_argument_and_a_proc_type_s_parameter() {
     let before = r#"Hook::struct{run:proc(mut  xs:list[str],x:str)}
 
 push::proc(mut xs:list[str],x:str) {
-  xs+=[x]
+  list.push(mut xs,x)
 }
 
 go::proc(f:proc(mut  xs:list[str],~tag:str=_)->int) {
@@ -1427,7 +1427,7 @@ go::proc(f:proc(mut  xs:list[str],~tag:str=_)->int) {
     let after = r#"Hook :: struct { run: proc(mut xs: list[str], x: str) }
 
 push :: proc(mut xs: list[str], x: str) {
-  xs += [ x ]
+  list.push(mut xs, x)
 }
 
 go :: proc(f: proc(mut xs: list[str], ~tag: str = _) -> int) {
@@ -2716,7 +2716,7 @@ fn sh_inside_an_expression_stays_a_call() {
   out := (sh("make") ?? fail("no make")).stdout
   rs := [ sh("make a"), sh("make b") ]
   head, tail := split((sh("ls") ?? fail("no ls")).stdout)
-  total += len((sh("wc -l") ?? fail("no wc")).stdout)
+  total = total + len((sh("wc -l") ?? fail("no wc")).stdout)
   len((sh("make") ?? fail("no make")).stdout)
 }
 "#;

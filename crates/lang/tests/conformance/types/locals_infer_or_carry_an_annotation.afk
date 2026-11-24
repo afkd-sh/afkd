@@ -21,7 +21,7 @@ pick :: proc(name: str, tries := TRIES, target: Target = .staging, ~hint: str? =
   mut maybe: str? = nil
   if hint != nil { maybe = hint }
   if len(items) > 0 && ratio > 1.0 || !(len(seen) == 0) {
-    label += " ✓"
+    label = label + " ✓"
   }
   if name != "" && target == .production && pause > 1s {
     reply: result[str, claude.Error] = coder(label)

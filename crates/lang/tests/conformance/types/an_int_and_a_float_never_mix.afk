@@ -14,7 +14,7 @@ mixes :: proc(n: int, a: int, b: int, ~x: float) {
   z := int // error: prelude function "int" is not a value // hint: call it: int(…)
   zf := float // error: prelude function "float" is not a value // hint: call it: float(…)
   mut y := x
-  y += 1 // error: expected float, found int // note: y is declared here (daemon.afk:16) // hint: write 1.0
+  y = y + 1 // error: cannot apply + to float and int // hint: write `y + float(1)`
   k := (n + // error: cannot apply + to int and float // hint: convert the int side with `float(…)`
     x)
   $ echo #{p} #{q} #{r} #{s} #{t} #{u} #{v} #{w} #{z} #{zf} #{y} #{k}

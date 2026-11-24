@@ -2,7 +2,7 @@
 // spec: 2.14, 5.6
 // An alias declared in a block is a local definition: it names its type in that block and
 // the blocks inside it, a proc type's as well as a list's, and its values are the type's.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"
 
 positive :: proc(n: int) -> bool {
   n > 0
@@ -15,7 +15,7 @@ count :: proc(items: list[int], keep: proc(n: int) -> bool) -> int {
   pick: Pick = keep
   for item in items {
     if pick(item) {
-      kept += [ item ]
+      list.push(mut kept, item)
     }
   }
   len(kept)

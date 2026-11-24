@@ -3,7 +3,7 @@
 
 go :: proc() {
   x := _ // error: "_" cannot be read // hint: give the value a name to read it
-  _ += 1 // error: "_" cannot be read // hint: give the value a name to read it
+  _ = _ + 1 // error: "_" cannot be read // hint: give the value a name to read it
   _.k = "v" // error: "_" cannot be read // hint: give the value a name to read it
   // error-next: "_" cannot be read // hint: give the value a name to read it
   $ echo #{_}

@@ -1,11 +1,11 @@
 // case: run
-// spec: 3.2, 6.4
-// `+` joins two lists whatever their items are: procs, a bound proc, and structs with a
-// proc field, in code, with a constant on one side or both, nested, and through `+=`.
-// `ALL` and `ALL_JOBS` are joined at load, and code calls each of their items. Every
+// spec: 3.2, 14.24
+// `list.concat` joins two lists whatever their items are: procs, a bound proc, and structs with
+// a proc field, in code, with a constant on one side or both, nested, and with `list.push` after
+// it. `ALL` and `ALL_JOBS` are joined at load, and code calls each of their items. Every
 // item of a joined list keeps its order and is still the proc it was.
 import "afkd"; import "svc:manual"
-import "std:fn"
+import "std:fn"; import "std:list"
 
 Check :: struct { name: str, step: proc(cmd: str) -> str }
 
@@ -23,30 +23,30 @@ notify :: proc(cmd: str, ~via: str) -> str {
 
 FNS      :: [ retry ]
 JOBS     :: [ Check{ name: "a", step: retry } ]
-ALL      :: FNS + [ shout ]
-ALL_JOBS :: JOBS + [ Check{ name: "c — 日本", step: shout } ]
+ALL      :: list.concat(FNS, [ shout ])
+ALL_JOBS :: list.concat(JOBS, [ Check{ name: "c — 日本", step: shout } ])
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    mut fs := [ retry ] + [ shout ]
-    fs += [ fn.partial(notify, via="pager") ]
+    mut fs := list.concat([ retry ], [ shout ])
+    list.push(mut fs, fn.partial(notify, via="pager"))
     for f in fs {
       $ echo "code: #{f("make 🦀")}"
     }
-    checks := [ Check{ name: "x", step: retry } ] + [ Check{ name: "y", step: shout } ]
+    checks := list.concat([ Check{ name: "x", step: retry } ], [ Check{ name: "y", step: shout } ])
     for check in checks {
       $ echo "struct #{check.name}: #{check.step("test")}"
     }
-    for job in JOBS + [ Check{ name: "b", step: shout } ] {
+    for job in list.concat(JOBS, [ Check{ name: "b", step: shout } ]) {
       $ echo "constant + code #{job.name}: #{job.step("lint")}"
     }
-    for f in FNS + [ shout ] {
+    for f in list.concat(FNS, [ shout ]) {
       $ echo "constant + code: #{f("fmt")}"
     }
-    for f in FNS + FNS {
+    for f in list.concat(FNS, FNS) {
       $ echo "constant + constant: #{f("doc")}"
     }
-    nested := [ FNS ] + [ [ shout ] ]
+    nested := list.concat([ FNS ], [ [ shout ] ])
     $ echo "nested: #{nested[0][0]("one")} #{nested[1][0]("two")}"
     for f in ALL {
       $ echo "at load: #{f("build")}"
