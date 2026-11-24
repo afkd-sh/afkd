@@ -227,6 +227,7 @@ pub fn run_headless(
     // Minted before the services build, so the control socket can start first and wrap the
     // reporter `build_first` gets.
     let (control_sender, control_rx) = control_channel();
+    let control_rx = hold_starts(control_rx);
 
     // The control socket at `<state dir>/sock`, best-effort. When it binds, `observer` is a
     // broadcasting reporter that fans every engine event to attached clients while still
@@ -1254,19 +1255,34 @@ fn headless_reload(
             }
             // Only now, after the verdict that seeds each one `starting`, does an added
             // service that starts with the daemon start. A rename starts its new name beside
-            // the orphan of the old one, accepted as ADR-0028 records.
+            // the orphan of the old one, accepted as ADR-0028 records. Each `Start` is waited
+            // on, so a service that arms has armed by the time the reload returns: the machine
+            // reads the running set next, and a service whose `Start` still queued would be
+            // neither running nor stopped to it.
+            let mut arming = Vec::new();
             for name in &result.added {
                 if starting.contains(name) {
-                    control.send(ServiceControl::Start {
-                        name: name.clone(),
-                        recipe: None,
+                    let (ack, waiter) = AckWaiter::pair(&stop);
+                    control.send_request(ControlRequest {
+                        command: ServiceControl::Start {
+                            name: name.clone(),
+                            recipe: None,
+                        },
+                        ack: Some(ack),
+                        scope: ControlScope::One,
                     });
+                    arming.push(waiter);
                     log_detail(&format!("added service `{name}` (started)"));
                 } else if recipes.contains_key(name) {
                     log_detail(&format!(
                         "added service `{name}` (stopped; autostart false)"
                     ));
                 }
+            }
+            let deadline = Instant::now() + ARM_WAIT;
+            for waiter in arming {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let _ = waiter.wait(&SystemClock, &stop, Some(left));
             }
             Ok(applied)
         }
@@ -1276,6 +1292,11 @@ fn headless_reload(
 /// How long a reload waits for the supervisor to take up the restarts it sent, so its log
 /// line can say which ones wait for a run. The supervisor answers at its next dispatch.
 const ADOPT_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a reload, or a joined machine's start, waits for the supervisor to take a `Start`
+/// up: a service that arms has armed when the wait returns, and one it does not take up in time
+/// is left to arm on its own.
+const ARM_WAIT: Duration = Duration::from_secs(5);
 
 /// The connector a joined daemon opens its link with, trusting the webpki roots; `None`,
 /// said in the daemon log, when its TLS cannot be set up.
@@ -1381,10 +1402,17 @@ impl CloudDaemon for MachineSide<'_> {
     }
 
     fn start(&self, service: &str) {
-        self.control.send(ServiceControl::Start {
-            name: service.to_owned(),
-            recipe: None,
+        let stop = StopToken::new();
+        let (ack, waiter) = AckWaiter::pair(&stop);
+        self.control.send_request(ControlRequest {
+            command: ServiceControl::Start {
+                name: service.to_owned(),
+                recipe: None,
+            },
+            ack: Some(ack),
+            scope: ControlScope::One,
         });
+        let _ = waiter.wait(&SystemClock, &stop, Some(ARM_WAIT));
     }
 
     fn stop(&self, service: &str) {
@@ -1510,6 +1538,45 @@ fn delay_stop_on_request() {
 #[cfg(not(debug_assertions))]
 #[inline]
 fn delay_stop_on_request() {}
+
+/// The test affordance holding back each `Start` on its way to the supervisor, by the
+/// milliseconds it names, read only in debug builds so a release build has no seam.
+#[cfg(debug_assertions)]
+const TEST_START_DELAY_ENV: &str = "AFKD_TEST_START_DELAY_MS";
+
+/// Relays `rx` through a thread that sleeps the milliseconds [`TEST_START_DELAY_ENV`] names
+/// before it forwards each `Start`, every request in the order sent and with its ack. A reload
+/// that sends a `Start` and the configuration that drops it land within milliseconds on a
+/// loaded machine; the e2e that reads what such a drop leaves behind widens that gap with this,
+/// so it is there on every run. `rx` as is when the variable is not set.
+#[cfg(debug_assertions)]
+fn hold_starts(rx: mpsc::Receiver<ControlRequest>) -> mpsc::Receiver<ControlRequest> {
+    let Some(delay) = std::env::var(TEST_START_DELAY_ENV)
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+    else {
+        return rx;
+    };
+    let (tx, held) = mpsc::channel();
+    thread::spawn(move || {
+        for request in rx {
+            if matches!(request.command, ServiceControl::Start { .. }) {
+                thread::sleep(Duration::from_millis(delay));
+            }
+            if tx.send(request).is_err() {
+                break;
+            }
+        }
+    });
+    held
+}
+
+/// A release build has no test seam, so a `Start` is never held back.
+#[cfg(not(debug_assertions))]
+#[inline]
+fn hold_starts(rx: mpsc::Receiver<ControlRequest>) -> mpsc::Receiver<ControlRequest> {
+    rx
+}
 
 /// The test affordance driving the time a joined machine's link has been down by, naming a file
 /// that holds the milliseconds to add to the machine's clock, read only in debug builds so a
@@ -3377,6 +3444,8 @@ mod tests {
             Arc::new(NoDialer),
         ));
         let (control, control_rx) = control_channel();
+        // Answered, so no `Start` the reload waits on is left to wait out its bound.
+        let control_rx = answering(control_rx, |_| {});
         let mut cor = ConfigOfRecord::default();
         let _ = headless_reload(
             ConfigSource::Files(&path),
@@ -3401,7 +3470,7 @@ mod tests {
         drop(control);
         control_rx
             .into_iter()
-            .filter_map(|req| match req.command {
+            .filter_map(|command| match command {
                 ServiceControl::Insert(recipe) => Some(*recipe),
                 _ => None,
             })
@@ -3569,16 +3638,6 @@ mod tests {
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
-        let label = |command: ServiceControl| match command {
-            ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
-            ServiceControl::Restage { name, .. } => format!("Restage:{name}"),
-            ServiceControl::Adopt { name, .. } => format!("Adopt:{name}"),
-            ServiceControl::Orphan(name) => format!("Orphan:{name}"),
-            ServiceControl::Start { name, .. } => format!("Start:{name}"),
-            ServiceControl::Stop(name) => format!("Stop:{name}"),
-            ServiceControl::Restart { name } => format!("Restart:{name}"),
-            other => format!("{other:?}"),
-        };
         let mut commands = Vec::new();
         for (_, path) in &written {
             let _ = headless_reload(
@@ -3599,17 +3658,136 @@ mod tests {
                 &test_autoscale(&reporter, &control, &daemon),
                 None,
             );
-            commands.push(through_barrier(&control, &control_rx).map(label).collect());
+            commands.push(
+                through_barrier(&control, &control_rx)
+                    .map(command_label)
+                    .collect(),
+            );
         }
         (commands, daemon_log_lines(home))
+    }
+
+    /// `command` as `Variant:name`, the recipe being opaque trait objects.
+    fn command_label(command: ServiceControl) -> String {
+        match command {
+            ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
+            ServiceControl::Restage { name, .. } => format!("Restage:{name}"),
+            ServiceControl::Adopt { name, .. } => format!("Adopt:{name}"),
+            ServiceControl::Orphan(name) => format!("Orphan:{name}"),
+            ServiceControl::Start { name, .. } => format!("Start:{name}"),
+            ServiceControl::Stop(name) => format!("Stop:{name}"),
+            ServiceControl::Restart { name } => format!("Restart:{name}"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// [`reload_chain`] with no barrier between the reloads and a supervisor slow to take each
+    /// `Start` up: it holds each one for `hold`, then arms it through the real reporter, and
+    /// only then answers it. The reloads of `news` run back to back, as a link's second
+    /// configuration lands on its first, and every command comes back in one list, in the order
+    /// sent, beside the daemon log. `old` is the config of record, none of it running.
+    fn reload_racing_its_starts(
+        old: &Tree,
+        news: &[&Tree],
+        hold: Duration,
+    ) -> (Vec<String>, Vec<String>) {
+        let written: Vec<_> = news.iter().map(|tree| write_tree(tree)).collect();
+        let home = written[0].0.path();
+        let daemon = Arc::new(DaemonLog::start(
+            home,
+            LogFormat::Console,
+            Arc::new(SystemLogClock::new()),
+        ));
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+            Arc::new(NoDialer),
+        ));
+        let (control, control_rx) = control_channel();
+        let arming = Arc::clone(&reporter);
+        let control_rx = answering(control_rx, move |command| {
+            if let ServiceControl::Start { name, .. } = command {
+                thread::sleep(hold);
+                arming.service_paused(name, false);
+                arming.service_armed(name);
+            }
+        });
+        let mut cor = ConfigOfRecord {
+            config: load_discovered(old),
+            ..ConfigOfRecord::default()
+        };
+        let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
+        for (_, path) in &written {
+            let _ = headless_reload(
+                ConfigSource::Files(path),
+                &PluginsRoot::default(),
+                None,
+                &ChildProcessGroups::new(),
+                &ActiveRuns::new(),
+                &QueueRegistry::new(),
+                &ProviderSettings::new(BTreeMap::new()),
+                &control,
+                &reporter,
+                &observer,
+                &mut cor,
+                LogFormat::Console,
+                None,
+                &daemon,
+                &test_autoscale(&reporter, &control, &daemon),
+                None,
+            );
+        }
+        let commands = through_barrier(&control, &control_rx)
+            .map(command_label)
+            .collect();
+        (commands, daemon_log_lines(home))
+    }
+
+    #[test]
+    fn a_reload_right_after_an_add_orphans_the_service_it_started() {
+        // A service a reload adds and starts is the running set's the moment that reload
+        // returns, so the reload that drops it next finds it running and orphans it: the
+        // supervisor stops it, and nothing re-arms it. Returned before its `Start` had armed,
+        // the add left the service neither running nor stopped: the next reload dropped it,
+        // forgetting its row, and the queued `Start` armed it after, listed with nothing to stop
+        // it. The supervisor here takes 300ms to arm each `Start`, so the gap is there on every
+        // run.
+        let with = main_file(
+            "import \"afkd\"; import \"svc:interval\"\n\n\
+             svc :: service(interval) {\n\
+             \x20 every 1h\n\
+             \x20 on_run proc(run: afkd.Run) {\n\
+             \x20   $ true\n\
+             \x20 }\n\
+             }\n",
+        );
+        let without = main_file("\n");
+        let (commands, log) =
+            reload_racing_its_starts(&without, &[&with, &without], Duration::from_millis(300));
+        assert!(
+            commands.iter().any(|command| command == "Orphan:svc"),
+            "the service the add armed is orphaned, not dropped: {commands:?}"
+        );
+        assert!(
+            log.iter().any(|line| line
+                .contains("service `svc` removed from config; leaving its running instance")),
+            "the log says the running instance is left: {log:?}"
+        );
+        assert!(
+            !log.iter()
+                .any(|line| line.ends_with("service `svc` removed from config")),
+            "the log does not say the service was dropped: {log:?}"
+        );
     }
 
     /// The name of the command [`through_barrier`] marks the end of a reload's commands with.
     const BARRIER: &str = "\u{0}barrier";
 
     /// Answers `rx` on a thread as the supervisor would: `act` sees each command first, then
-    /// each `Adopt` is acked `Completed`, its restart under way, and every command goes on to
-    /// the receiver returned, in the order sent. The thread ends when every sender drops.
+    /// each `Adopt` is acked `Completed`, its restart under way, and each `Start` likewise, its
+    /// arm done, and every command goes on to the receiver returned, in the order sent. The
+    /// thread ends when every sender drops.
     fn answering(
         rx: mpsc::Receiver<ControlRequest>,
         mut act: impl FnMut(&ServiceControl) + Send + 'static,
@@ -3618,7 +3796,9 @@ mod tests {
         thread::spawn(move || {
             for request in rx {
                 act(&request.command);
-                if let (ServiceControl::Adopt { .. }, Some(ack)) = (&request.command, request.ack) {
+                if let (ServiceControl::Adopt { .. } | ServiceControl::Start { .. }, Some(ack)) =
+                    (&request.command, request.ack)
+                {
                     ack.resolve(LifecycleOutcome::Completed);
                 }
                 let _ = tx.send(request.command);
@@ -3653,9 +3833,10 @@ mod tests {
             Arc::clone(&daemon),
             Arc::new(NoDialer),
         ));
-        // Held, not dropped: the apply path sends the added service's `Insert` down this
-        // channel, and this harness reads the registry rather than the commands.
-        let (control, _control_rx) = control_channel();
+        // Answered, not dropped: the apply path sends the added service's `Insert` and `Start`
+        // down this channel, and this harness reads the registry rather than the commands.
+        let (control, control_rx) = control_channel();
+        let _answered = answering(control_rx, |_| {});
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         let _ = headless_reload(
             ConfigSource::Files(&path),
@@ -3760,8 +3941,10 @@ mod tests {
             Arc::clone(daemon),
             Arc::new(NoDialer),
         ));
-        // Held, not dropped: the apply path sends each added service's `Insert` down it.
-        let (control, _control_rx) = control_channel();
+        // Answered, not dropped: the apply path sends each added service's `Insert` and
+        // `Start` down it.
+        let (control, control_rx) = control_channel();
+        let _answered = answering(control_rx, |_| {});
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         headless_reload(
             ConfigSource::Cloud {
@@ -4270,7 +4453,8 @@ mod tests {
             Arc::clone(&daemon),
             Arc::new(NoDialer),
         ));
-        let (control, _control_rx) = control_channel();
+        let (control, control_rx) = control_channel();
+        let _answered = answering(control_rx, |_| {});
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         let sock = dir.path().join("sock");
         let host = SocketHost::start(
@@ -4771,7 +4955,8 @@ mod tests {
             Arc::clone(&daemon),
             Arc::new(NoDialer),
         ));
-        let (control, _control_rx) = control_channel();
+        let (control, control_rx) = control_channel();
+        let _answered = answering(control_rx, |_| {});
         let old = load_discovered(old);
         // The daemon's own boot seed, in config order — what the registry starts as.
         let registry = sandbox_registry(&old.sandboxes);
@@ -5369,6 +5554,7 @@ mod tests {
             &[],
         )));
         let (control, control_rx) = control_channel();
+        let _answered = answering(control_rx, |_| {});
         let mut cor = ConfigOfRecord {
             config: load_discovered(&main_file("\n")),
             ..ConfigOfRecord::default()
@@ -5393,7 +5579,6 @@ mod tests {
             None,
         );
         drop(control);
-        drop(control_rx);
         let json = std::fs::read_to_string(&status_path).expect("status written");
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         v["services"]

@@ -3740,6 +3740,60 @@ fn sorted_status(home: &Path) -> Vec<String> {
     names
 }
 
+/// A configuration of one service, `solo`, which starts with the daemon: each run writes `solo`
+/// to `copies`.
+const CLOUD_SOLO: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 一つだけ
+solo :: service(interval) {
+  every    200ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo solo >> copies"
+  }
+}
+"#;
+
+#[test]
+fn a_configuration_dropped_before_its_services_armed_leaves_nothing_listed() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afk", CLOUD_SOLO)])],
+    ));
+    // Each `Start` the machine sends the supervisor is held back half a second, as one can be on
+    // a loaded machine, so the configuration is dropped before `solo` has armed on every run.
+    let daemon = start_daemon_with_env(home.path(), &[("AFKD_TEST_START_DELAY_MS", "500")]);
+    eventually_logged(home.path(), "afkd status lists develop/solo", || {
+        sorted_status(home.path()) == ["develop/solo"]
+    });
+
+    // The server sends no configuration: the share is dropped and nothing of it is listed, then
+    // or after the start that was held back has landed.
+    server.set(NO_CONFIGURATION);
+    eventually_logged(home.path(), "the machine runs nothing", || {
+        sorted_status(home.path()).is_empty()
+    });
+    let ran = lines(home.path(), "copies").len();
+    std::thread::sleep(QUIET + Duration::from_secs(1));
+    assert_eq!(
+        sorted_status(home.path()),
+        Vec::<String>::new(),
+        "a service of the dropped configuration is listed again\n{}",
+        log(home.path())
+    );
+    assert_eq!(
+        lines(home.path(), "copies").len(),
+        ran,
+        "the dropped configuration's service ran on\n{}",
+        log(home.path())
+    );
+
+    drain(daemon);
+}
+
 /// The instances of each configuration the last lines frame `server` was sent names.
 fn lined(server: &CloudLink) -> BTreeMap<String, Vec<String>> {
     let Some(last) = server.lines().pop() else {

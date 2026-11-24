@@ -179,7 +179,8 @@ pub(crate) trait Daemon {
     fn uninstall(&self, plugin: &str) -> Result<(), String>;
     /// The services armed now, a pool's copies, grown or asked for, under their own names.
     fn live(&self) -> HashSet<String>;
-    /// Arms `service`.
+    /// Arms `service`, returning once the supervisor has taken the start up or a bounded wait
+    /// has passed, so a [`live`](Self::live) read after it counts the service if it armed.
     fn start(&self, service: &str);
     /// Stops `service` and its copies gracefully: each run finishes first.
     fn stop(&self, service: &str);
@@ -1622,12 +1623,14 @@ impl Machine {
         // A configuration read again because a plugin it imports moved restarts each live
         // service, its run finishing first: the reload sees no plugin's version, so none of them
         // went stale for it. A stale one the reload restarts itself, once its run ends, and a
-        // restart sent beside it would cut that run short.
+        // restart sent beside it would cut that run short. A service the reload added is
+        // already on the recipe it built, armed by the reload, and is not restarted.
         let armed = daemon.live();
         let renewed = applied.services.iter().filter(|service| {
             self.renewed
                 .iter()
                 .any(|name| of_configuration(service, name))
+                && !applied.added.contains(*service)
                 && armed.iter().any(|live| of_family(live, service))
                 && !(under(&edited, service) && applied.stale.contains(*service))
         });
@@ -1644,11 +1647,14 @@ impl Machine {
             daemon.stop(service);
             self.leaving.insert(service.clone());
         }
-        // One that stopped and is built again before it settled is the reload's own: it was
-        // added afresh, and is not forgotten under it.
+        // One that stopped and is built again before it settled is the reload's own, and is not
+        // forgotten under it. A service the reload added afresh is the reload's own whether or
+        // not its start has armed; one it kept is still leaving only while it is live.
         let live = daemon.live();
         self.leaving.retain(|service| {
-            !applied.services.contains(service) || live.iter().any(|name| of_family(name, service))
+            !applied.services.contains(service)
+                || (!applied.added.contains(service)
+                    && live.iter().any(|name| of_family(name, service)))
         });
         // A copy the server asked for that a configuration read again did not build, since it has
         // no such pool any more, stands asked for no longer.
@@ -2798,6 +2804,32 @@ mod tests {
             ["reload configuration develop Some(\"// 監視\\n\"); keep configuration ops"]
         );
         assert!(!machine.is_pending());
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_copy_put_back_after_it_stopped_is_the_reloads_own_once_its_start_armed() {
+        let (mut machine, mut daemon) = vega_coming_up();
+        // As above, but the reload's start has armed the copy by the time the machine reads the
+        // running set: the copy it added afresh is the reload's own, live or not.
+        daemon.live = live(&["develop/builder.0", "develop/builder.1", "ops/builder"]);
+        daemon.applies = Some(Applied {
+            services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
+            autostart: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
+            added: names(&["develop/builder.1"]),
+            ..Applied::default()
+        });
+        let whole = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
+        machine.on_event(3, LinkEvent::Assignment(whole), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            ["reload configuration develop Some(\"// 監視\\n\"); keep configuration ops"]
+        );
+        assert!(!machine.is_pending(), "nothing of the copy is left leaving");
+
+        // An operator stops it: it is not started again under them.
+        daemon.live = live(&["develop/builder.0", "ops/builder"]);
         machine.settle(&mut daemon);
         assert_eq!(daemon.calls(), Vec::<String>::new());
     }
@@ -5214,6 +5246,34 @@ mod tests {
         assert_eq!(
             daemon.calls(),
             ["reload configuration develop Some(\"jobs\"); reload configuration nightly Some(\"// 夜\\n\"); reload configuration ops Some(\"jobs-2\")"]
+        );
+    }
+
+    #[test]
+    fn a_service_the_renewing_reload_added_is_not_restarted() {
+        let (mut machine, mut daemon) = updating_machine();
+        machine.on_event(3, update_call(1, "develop", "@acme/jobs"), &mut daemon);
+        daemon.calls();
+        daemon
+            .versions
+            .insert("@acme/jobs".to_owned(), "1.3.0".to_owned());
+        // The reload builds each ticker afresh and its start has armed it: it is live, on the
+        // recipe the reload built, so a restart would only cut its first run short.
+        daemon.applies = ticking().applies;
+        machine.on_updated(
+            3,
+            1,
+            Updated::Moved {
+                from: "1.2.0".to_owned(),
+                to: "1.3.0".to_owned(),
+            },
+            &mut daemon,
+        );
+        let calls = daemon.calls();
+        assert_eq!(
+            calls,
+            ["reload configuration develop Some(\"jobs\"); keep configuration nightly; reload configuration ops Some(\"jobs-2\")"],
+            "no added service is restarted: {calls:?}"
         );
     }
 
