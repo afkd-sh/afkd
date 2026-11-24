@@ -49,6 +49,8 @@ pub enum NodeKind {
     Queue,
     /// A `with queue(…)` block's wait for a place on a lane, opened only when it waits.
     QueueWait,
+    /// A `with unqueue(…)` block, which gives back the run's place on a lane for its extent.
+    Unqueue,
     /// A guard decision.
     Guard,
     /// A `parallel` block.

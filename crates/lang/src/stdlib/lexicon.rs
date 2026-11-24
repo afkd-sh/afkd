@@ -437,6 +437,10 @@ mod tests {
             written_as(None, "queue"),
             "queue(q: afkd.Queue, ~priority: afkd.Priority = .normal, ~weight := 1) -> afkd.Scope"
         );
+        assert_eq!(
+            written_as(None, "unqueue"),
+            "unqueue(q: afkd.Queue) -> afkd.Scope"
+        );
         assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");
         assert_eq!(
             written_as(Some("json"), "decode"),

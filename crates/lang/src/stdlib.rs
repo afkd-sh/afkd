@@ -686,6 +686,14 @@ static FUNCTIONS: &[StdFn] = &[
         "a withable: runs its block on one place of lane `q`, at its `priority=` and \
          `weight=` (§9.4)",
     ),
+    fun(
+        None,
+        "unqueue",
+        &[pos("q", StdTy::Queue)],
+        Some(StdTy::Scope),
+        "a withable: gives back the run's place on lane `q` for its block, and takes it again \
+         after (§9.4)",
+    ),
     loads(fun(
         None,
         "len",

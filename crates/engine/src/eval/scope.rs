@@ -1,10 +1,12 @@
 //! `with` (reference §4.12): a block run inside a scope, set up before it and torn down
 //! after it however it ends.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
@@ -19,7 +21,7 @@ use super::value::Val;
 use super::{expected, millis, vars, Ctl, Evaluator, Fault, Interpreter};
 use crate::clock::WaitOutcome;
 use crate::context::RunContext;
-use crate::queue::Place;
+use crate::queue::{HeldPlace, Place};
 use crate::signal::Signal;
 use crate::trace::{NodeKind, NodeStatus};
 use crate::worktree::Worktree;
@@ -34,6 +36,8 @@ pub(super) enum Withable {
     /// `queue(q, ~priority, ~weight)`: the lane's identity, and the place the block takes on
     /// it.
     Queue { lane: String, place: Place },
+    /// `unqueue(q)`: the lane's identity, whose place the block gives back.
+    Unqueue { lane: String },
     /// `git.worktree(rev, ~repo)`: the revision the worktree is cut from, and the checkout it
     /// is cut in as the call wrote it, `None` for the run's own, with the call's arguments as
     /// written.
@@ -149,6 +153,9 @@ impl Evaluator<'_, '_> {
                 | Withable::Lock { .. }
                 | Withable::Plugin { .. }
         );
+        // The scope whose end waits for something, which a stop can cut after the block ran.
+        let retakes = matches!(withable, Withable::Unqueue { .. });
+        let at = frame.line;
         let mut ran = None;
         let run = |inner: &RunContext| {
             let result = body(self, frame, inner);
@@ -164,6 +171,7 @@ impl Evaluator<'_, '_> {
         let signal = match withable {
             Withable::Sandbox(name) => self.seams.in_sandbox(&name, ctx, run),
             Withable::Queue { lane, place } => self.seams.in_queue(&lane, place, ctx, run),
+            Withable::Unqueue { lane } => self.seams.in_unqueue(&lane, ctx, run),
             Withable::Worktree { rev, repo, written } => {
                 self.seams
                     .in_worktree(&rev, repo.as_deref(), &written, ctx, run)
@@ -180,6 +188,15 @@ impl Evaluator<'_, '_> {
             } => self.in_plugin_scope(&install, &withable, args, &written, ctx, run),
         };
         match (ran, signal) {
+            // A place that could not be taken again after the block fails the run, unless the
+            // block failed on its own, whose fault stands.
+            (Some(result), Signal::Fault(reason))
+                if retakes && !matches!(&result, Err(fault) if fault.unwinds.is_none()) =>
+            {
+                // At the `with`, not at the last statement the block ran.
+                frame.line = at;
+                Err(frame.fault(reason))
+            }
             (Some(result), _) => result,
             (None, Signal::Fault(reason)) => {
                 let fault = frame.fault(reason);
@@ -218,6 +235,16 @@ impl Evaluator<'_, '_> {
                 let lane = ctx.qualified(&lane);
                 let place = place(frame, &lane, priority, weight)?;
                 Ok(Withable::Queue { lane, place })
+            }
+            Callee::Std {
+                ns: None,
+                name: "unqueue",
+            } => {
+                let [queue] = self.bind(frame, args, ["q"], ctx)?;
+                let lane = def(frame, queue, DefKind::Queue)?;
+                Ok(Withable::Unqueue {
+                    lane: ctx.qualified(&lane),
+                })
             }
             Callee::Std {
                 ns: Some("git"),
@@ -415,8 +442,40 @@ impl Interpreter<'_> {
         // A copy spends its service's share, as the service's own runs on the lane do.
         let member = ctx.service.as_deref().unwrap_or_default();
         let member = afkd_lang::instance_base(member).unwrap_or(member);
-        let mut wait = None;
-        let guard = slot.acquire_notifying(member, place, &ctx.stop, || {
+        let guard = self.lane_wait(lane, ctx, |announce| {
+            slot.acquire_notifying(member, place, &ctx.stop, announce)
+        });
+        // Held to the end of this call, so the place is given back however `body` ends.
+        let Some(_place) = guard else {
+            return Signal::Fault(format!("stopped while waiting on queue {lane}"));
+        };
+        let node = (NodeKind::Queue, lane.to_owned(), String::new());
+        self.traced(Some(node), ctx, |ctx| {
+            ctx.report.step_entered(&format!("queue {lane}"));
+            // Taken by this thread, which the guard above is held on.
+            // A retake of it is cut by this scope's own stop alone, not a tool call's under it,
+            // and a cut one cancels that stop. It is a child of the run's, so the cancel ends
+            // the body and no more: the run's own token is never cancelled by it.
+            let scope_stop = ctx.stop.child();
+            let held = HeldPlace::new(Arc::clone(&slot), member, place, scope_stop.clone());
+            Flow::of(body(&ctx.with_lane_held(held).with_stop(scope_stop)))
+        })
+        .0
+        .signal
+    }
+
+    /// Runs `take`, a wait for a place on `lane`, which calls the function it is given once if
+    /// it has to wait: a `QueueWait` node under the context's node and the wait announced to
+    /// the reporter until `take` returns. The node closes `Killed` when `take` gives `None`,
+    /// a stop that cut the wait, and `Ok` otherwise. Gives what `take` gave.
+    fn lane_wait<T>(
+        &self,
+        lane: &str,
+        ctx: &RunContext,
+        take: impl FnOnce(&dyn Fn()) -> Option<T>,
+    ) -> Option<T> {
+        let wait = Cell::new(None);
+        let announce = || {
             let id = ctx.trace.opened(
                 ctx.trace_node,
                 NodeKind::QueueWait,
@@ -424,10 +483,11 @@ impl Interpreter<'_> {
                 String::new(),
             );
             ctx.report.run_queue_waiting(lane);
-            wait = Some((id, self.clock.now()));
-        });
-        if let Some((id, started)) = wait {
-            let status = match guard {
+            wait.set(Some((id, self.clock.now())));
+        };
+        let taken = take(&announce);
+        if let Some((id, started)) = wait.get() {
+            let status = match taken {
                 Some(_) => NodeStatus::Ok,
                 None => NodeStatus::Killed,
             };
@@ -443,14 +503,56 @@ impl Interpreter<'_> {
             );
             ctx.report.run_queue_entered();
         }
-        // Held to the end of this call, so the place is given back however `body` ends.
-        let Some(_place) = guard else {
-            return Signal::Fault(format!("stopped while waiting on queue {lane}"));
+        taken
+    }
+
+    /// Runs `body` with the run's place on the lane `lane` given back, for `with unqueue(q)`
+    /// (reference §4.12): an `Unqueue` node around `body`, and after it the wait for the
+    /// place again, at the place's own level and weight, which is the node's last child, a
+    /// `QueueWait` when it has to wait. The next waiter on the lane goes meanwhile.
+    ///
+    /// A script has no lanes, so there `body` only runs. A run that holds no place on the lane
+    /// fails at the `with`, and so does one in a `parallel` branch of a place held outside it,
+    /// since the other branches still run on it; `body` is not run in either. A stop that
+    /// cuts the wait for the place again fails the run with `stopped while waiting on queue
+    /// <lane>`, unless `body` failed, whose fault stands.
+    pub(super) fn in_unqueue(
+        &self,
+        lane: &str,
+        ctx: &RunContext,
+        body: impl FnOnce(&RunContext) -> Signal,
+    ) -> Signal {
+        if self.lanes.is_none() {
+            return body(ctx);
+        }
+        let Some(held) = ctx.held_place(lane) else {
+            return Signal::Fault(format!("unqueue({lane}): the run holds no place on it"));
         };
-        let node = (NodeKind::Queue, lane.to_owned(), String::new());
+        if held.shared {
+            return Signal::Fault(format!(
+                "unqueue({lane}): the other branches run on this place"
+            ));
+        }
+        let place = held.place.clone();
+        let node = (NodeKind::Unqueue, lane.to_owned(), String::new());
         self.traced(Some(node), ctx, |ctx| {
-            ctx.report.step_entered(&format!("queue {lane}"));
-            Flow::of(body(&ctx.with_lane_held(lane)))
+            ctx.report.step_entered(&format!("unqueue {lane}"));
+            place.step_aside();
+            let signal = body(&ctx.without_lane(lane));
+            // Cut by the place's own stop, the run's, not by `ctx.stop`: a tool call's stop
+            // ends the call, and the run must not go on without the place it left behind.
+            let back = self.lane_wait(lane, ctx, |announce| {
+                place.step_back(announce).then_some(())
+            });
+            match (signal, back) {
+                // The block's own fault stands over a stop that cut the wait.
+                (Signal::Fault(fault), _) => Flow::of(Signal::Fault(fault)),
+                (signal, Some(())) => Flow::of(signal),
+                (_, None) => {
+                    let fault = format!("stopped while waiting on queue {lane}");
+                    Flow::of(Signal::Fault(fault.clone())).failing(fault)
+                }
+            }
         })
         .0
         .signal
@@ -758,6 +860,23 @@ mod tests {
             Signal::Fault("queue(heavy) has no lanes outside the daemon".into())
         );
         assert!(p.commands.seen().is_empty(), "the block ran off the lane");
+    }
+
+    /// A script has no lanes, so an `unqueue` there only runs its block, with no node.
+    #[test]
+    fn an_unqueue_scope_without_lanes_only_runs_its_block() {
+        let (c, rec) = traced_ctx();
+        let p = Parts::new();
+        let signal = p
+            .interp()
+            .in_unqueue("heavy", &c, |inner| run(&p, "x", inner));
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["x"]);
+        assert!(rec
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty());
     }
 
     // ---- with fs.temp_dir and fs.lock ----------------------------------------

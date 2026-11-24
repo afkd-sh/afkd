@@ -50,7 +50,7 @@ use crate::log::LogStream;
 use crate::logclock::EpochLogClock;
 use crate::payload::{Item, Payload, WebhookRequest};
 use crate::process::ProcessGroups;
-use crate::queue::{Lane, Place, QueueRegistry, QueueSlot, QueuedRunner, STRIDE};
+use crate::queue::{HeldPlace, Lane, Place, QueueRegistry, QueueSlot, QueuedRunner, STRIDE};
 use crate::report::ReportHandle;
 use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
@@ -11752,8 +11752,14 @@ fn a_lane_the_run_holds_takes_no_second_place() {
     let h = lane_run("with queue(heavy) {\n  $ echo in\n}\n$ echo out", 1);
     let lane = h.lane("heavy");
     let probe = LaneProbe::new(Arc::clone(&lane));
-    let ctx = h.ctx().with_lane_held("heavy");
     let held = lane.hold();
+    let ctx = h.ctx();
+    let ctx = ctx.with_lane_held(HeldPlace::new(
+        Arc::clone(&lane),
+        "site",
+        Place::default(),
+        ctx.stop.clone(),
+    ));
     let signal = std::thread::scope(|scope| {
         let run = scope.spawn(|| h.run_over(&probe, &ctx));
         settle_or_cut(&ctx.stop, || run.is_finished());
@@ -11861,6 +11867,570 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
     ctx.stop.wind_down();
     assert_eq!(h.run_over(&probe, &ctx), Signal::Proceed);
     assert_eq!(probe.seen()[1], ("echo inside".to_owned(), 1));
+}
+
+// --- §9.4 `with unqueue(q)` -------------------------------------------------------------
+
+/// Runs `h`'s `site` in `ctx` over `commands` on the calling thread as a service's run on
+/// `lane` is run: its place taken here, as its `QueuedRunner` takes it, and stamped on the
+/// context for the body, which gives it back and takes it again for this thread.
+fn on_service_place(
+    h: &Harness,
+    lane: &Arc<QueueSlot>,
+    commands: &(dyn CommandRunner + Sync),
+    ctx: &RunContext,
+) -> Signal {
+    let _place = lane
+        .acquire("site", Place::default(), &StopToken::new())
+        .expect("a free lane");
+    // As `ServiceRunner::run_in` stamps it: under a child of the run's stop, which a cut
+    // retake cancels, so the cancel stays in the run.
+    let run_stop = ctx.stop.child();
+    let held = HeldPlace::new(Arc::clone(lane), "site", Place::default(), run_stop.clone());
+    h.run_over(commands, &ctx.with_lane_held(held).with_stop(run_stop))
+}
+
+/// A [`LaneProbe`] that parks at the `$` line `at`, once it has said it is there, until the
+/// test releases it: the run stands inside its block while the test takes the lane it gave
+/// back.
+struct GatedProbe {
+    probe: LaneProbe,
+    at: &'static str,
+    reached: AtomicBool,
+    release: AtomicBool,
+}
+
+impl GatedProbe {
+    fn new(lane: &Arc<QueueSlot>, at: &'static str) -> Self {
+        Self {
+            probe: LaneProbe::new(Arc::clone(lane)),
+            at,
+            reached: AtomicBool::new(false),
+            release: AtomicBool::new(false),
+        }
+    }
+
+    /// Lets the parked line go on.
+    fn release(&self) {
+        self.release.store(true, Ordering::SeqCst);
+    }
+
+    /// Spins until the run is at the line, cutting `stop` past the bound.
+    fn reached(&self, stop: &StopToken) {
+        settle_or_cut(stop, || self.reached.load(Ordering::SeqCst));
+    }
+}
+
+impl CommandRunner for GatedProbe {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
+        let outcome = self.probe.run(cmd, timeout, ctx);
+        if cmd == self.at {
+            self.reached.store(true, Ordering::SeqCst);
+            let deadline = Instant::now() + GATE_BOUND;
+            while !self.release.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        outcome
+    }
+
+    fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
+        self.probe.run_shell(req, ctx)
+    }
+
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()> {
+        self.probe.print(stream, text, ctx)
+    }
+}
+
+/// How `h`'s lane events read, in the order they came: the run queued on a lane, and in.
+fn lane_events(h: &Harness) -> Vec<String> {
+    h.reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("run_queue"))
+        .collect()
+}
+
+#[test]
+fn an_unqueue_gives_back_the_services_place_for_its_block_and_takes_it_again() {
+    // The service's place is free inside the block, so the lane's count reads 0 there and
+    // 1 on both sides of it, and the block's steps hang under an `Unqueue` node. The lane
+    // was free, so the place is taken again with no wait.
+    let h = lane_run(
+        "$ echo before\nwith unqueue(heavy) {\n  $ echo inside\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    assert_eq!(
+        on_service_place(&h, &lane, &probe, &h.ctx()),
+        Signal::Proceed
+    );
+    assert_eq!(
+        probe.seen(),
+        [
+            ("echo before".to_owned(), 1),
+            ("echo inside".to_owned(), 0),
+            ("echo after".to_owned(), 1),
+        ]
+    );
+    let (unqueue, parent, kind) = h.node("heavy");
+    assert_eq!((parent, kind), (None, NodeKind::Unqueue));
+    assert_eq!(h.node("echo inside").1, Some(unqueue));
+    assert_eq!(h.closed("heavy").0, NodeStatus::Ok);
+    assert!(
+        !h.opened()
+            .iter()
+            .any(|(.., kind, _)| matches!(kind, NodeKind::Queue | NodeKind::QueueWait)),
+        "{:?}",
+        h.opened()
+    );
+    assert_eq!(lane_events(&h), [] as [String; 0]);
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn an_unqueue_gives_back_a_blocks_place_in_a_called_proc_and_on_every_exit() {
+    // A `with queue` block's place is given back the same way, by an `unqueue` in a proc the
+    // block calls, and when the `unqueue` block is left by a `return` or a `break`: the
+    // place is taken again as the block ends, so the code after it holds it.
+    let h = Harness::new(
+        "with queue(heavy) {\n  $ echo in\n  gap()\n  $ echo back\n}\n\
+         leave()\n\
+         for i in [ 1, 2 ] {\n  with queue(heavy) {\n    with unqueue(heavy) {\n      $ echo loop #{i}\n      break\n    }\n  }\n}\n\
+         $ echo done",
+        "heavy :: queue { capacity 1 }\n\
+         gap :: proc() {\n  with unqueue(heavy) {\n    $ echo out\n  }\n}\n\
+         leave :: proc() {\n  with queue(heavy) {\n    with unqueue(heavy) {\n      $ echo returned\n      return\n    }\n  }\n  $ echo never\n}\n",
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    assert_eq!(h.run_over(&probe, &h.ctx()), Signal::Proceed);
+    assert_eq!(
+        probe.seen(),
+        [
+            ("echo in".to_owned(), 1),
+            ("echo out".to_owned(), 0),
+            ("echo back".to_owned(), 1),
+            ("echo returned".to_owned(), 0),
+            ("echo loop '1'".to_owned(), 0),
+            ("echo done".to_owned(), 0),
+        ]
+    );
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn a_block_on_the_same_lane_inside_an_unqueue_takes_a_place_of_its_own() {
+    // Inside the block the run holds no place on the lane, so a `with queue` there takes
+    // one, as a `Queue` node says, and gives it back at its end, before the block's own
+    // place is taken again.
+    let h = lane_run(
+        "with unqueue(heavy) {\n  with queue(heavy) {\n    $ echo nested\n  }\n  $ echo between\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    assert_eq!(
+        on_service_place(&h, &lane, &probe, &h.ctx()),
+        Signal::Proceed
+    );
+    assert_eq!(
+        probe.seen(),
+        [
+            ("echo nested".to_owned(), 1),
+            ("echo between".to_owned(), 0),
+            ("echo after".to_owned(), 1),
+        ]
+    );
+    let (unqueue, ..) = h.node("heavy");
+    let queue = h
+        .opened()
+        .into_iter()
+        .find(|(.., kind, _)| *kind == NodeKind::Queue)
+        .expect("the block took a place of its own");
+    assert_eq!(queue.1, Some(unqueue));
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn a_contended_retake_waits_in_the_unqueue_node_and_reports_the_wait() {
+    // The place the run gave back goes to the next in line, here the test, so the run queues
+    // for it again once its block ends: a `QueueWait` node as the `Unqueue` node's last
+    // child, the run reported queued on the lane and in again when it is taken.
+    let h = lane_run(
+        "$ echo before\nwith unqueue(heavy) {\n  $ echo inside\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = GatedProbe::new(&lane, "echo inside");
+    let ctx = h.ctx();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| on_service_place(&h, &lane, &probe, &ctx));
+        probe.reached(&ctx.stop);
+        let other = lane.hold();
+        probe.release();
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        assert_eq!(
+            h.reporter.snapshot().last().unwrap(),
+            "run_queued:site:heavy"
+        );
+        drop(other);
+        run.join().unwrap()
+    });
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        probe.probe.seen(),
+        [
+            ("echo before".to_owned(), 1),
+            ("echo inside".to_owned(), 0),
+            ("echo after".to_owned(), 1),
+        ]
+    );
+    assert_eq!(
+        lane_events(&h),
+        ["run_queued:site:heavy", "run_queue_entered:site"]
+    );
+    let opened = h.opened();
+    let (unqueue, ..) = h.node("heavy");
+    let wait = opened
+        .iter()
+        .position(|(.., kind, _)| *kind == NodeKind::QueueWait)
+        .expect("the retake waited");
+    assert_eq!(opened[wait].1, Some(unqueue));
+    let inside = opened
+        .iter()
+        .position(|(.., label)| label == "echo inside")
+        .expect("the block ran");
+    assert!(inside < wait, "the wait opened before the block ran");
+    assert_eq!(
+        opened
+            .iter()
+            .rposition(|(_, parent, ..)| *parent == Some(unqueue)),
+        Some(wait),
+        "the wait is not the node's last child"
+    );
+    assert_eq!(h.closed("heavy").0, NodeStatus::Ok);
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn a_stop_during_the_retake_fails_the_run_and_leaves_the_lane_whole() {
+    // A stop that cuts the wait for the place again fails the run at the `with`, the wait
+    // closed killed. The service's guard drops after, and gives back a place it no longer
+    // holds: the lane is left with the test's place alone, and then none.
+    let h = lane_run(
+        "$ echo before\nwith unqueue(heavy) {\n  $ echo inside\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = GatedProbe::new(&lane, "echo inside");
+    let ctx = h.ctx();
+    let (signal, other) = std::thread::scope(|scope| {
+        let run = scope.spawn(|| on_service_place(&h, &lane, &probe, &ctx));
+        probe.reached(&ctx.stop);
+        let other = lane.hold();
+        probe.release();
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        ctx.stop.wind_down();
+        (run.join().unwrap(), other)
+    });
+    assert_eq!(
+        signal,
+        h.fault(
+            "with unqueue(heavy)",
+            "stopped while waiting on queue heavy"
+        )
+    );
+    assert_eq!(
+        probe.probe.seen(),
+        [("echo before".to_owned(), 1), ("echo inside".to_owned(), 0)]
+    );
+    assert_eq!((lane.held(), lane.waiting()), (1, 0));
+    // The drain winds the run's token down and never cancels it: what runs after the run
+    // under that token, an `on_stop`, is not cut at its first statement.
+    assert!(ctx.stop.is_stopped());
+    assert!(
+        !ctx.stop.is_cancelled(),
+        "a cut retake cancelled the run's token"
+    );
+    drop(other);
+    assert_eq!(lane.held(), 0);
+    let wait = kinds_id(&h, NodeKind::QueueWait);
+    let closed = h.events().into_iter().find_map(|ev| match ev {
+        TraceEvent::Closed { id, status, .. } if id == wait => Some(status),
+        _ => None,
+    });
+    assert_eq!(closed, Some(NodeStatus::Killed));
+    assert_eq!(h.closed("heavy").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_blocks_own_fault_stands_over_a_stop_that_cuts_the_retake() {
+    let h = lane_run(
+        "with unqueue(heavy) {\n  $ echo inside\n  fail(\"boom\")\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = GatedProbe::new(&lane, "echo inside");
+    let ctx = h.ctx();
+    let (signal, other) = std::thread::scope(|scope| {
+        let run = scope.spawn(|| on_service_place(&h, &lane, &probe, &ctx));
+        probe.reached(&ctx.stop);
+        let other = lane.hold();
+        probe.release();
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        ctx.stop.wind_down();
+        (run.join().unwrap(), other)
+    });
+    assert_eq!(signal, h.fault("fail(", "boom"));
+    drop(other);
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn a_drain_that_cuts_a_blocks_retake_winds_the_runs_token_down_and_never_cancels_it() {
+    // The block's place is the run's own `with queue`, so the retake's cancel stays under
+    // the block: the token the run was given, which `on_stop` runs under after a drain,
+    // is wound down and not cancelled.
+    let h = lane_run(
+        "$ echo before\nwith queue(heavy) {\n  with unqueue(heavy) {\n    $ echo inside\n  }\n  $ echo never\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = GatedProbe::new(&lane, "echo inside");
+    let ctx = h.ctx();
+    let (signal, other) = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&probe, &ctx));
+        probe.reached(&ctx.stop);
+        let other = lane.hold();
+        probe.release();
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        ctx.stop.wind_down();
+        (run.join().unwrap(), other)
+    });
+    assert_eq!(
+        signal,
+        h.fault(
+            "with unqueue(heavy)",
+            "stopped while waiting on queue heavy"
+        )
+    );
+    assert!(ctx.stop.is_stopped());
+    assert!(
+        !ctx.stop.is_cancelled(),
+        "a cut retake cancelled the run's token"
+    );
+    assert_eq!(
+        probe.probe.seen(),
+        [("echo before".to_owned(), 0), ("echo inside".to_owned(), 0)]
+    );
+    drop(other);
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+/// A tool proc that gives the service's place on `heavy` back while it runs, and an agent
+/// that may call it.
+const AWAY: &str = r#"
+heavy :: queue { capacity 1 }
+
+/// Runs away from the lane.
+///
+/// Returns what it did.
+away :: proc() -> str {
+  with unqueue(heavy) {
+    $ echo away
+  }
+  "back"
+}
+
+caller :: agent(claude) { tools away }
+"#;
+
+/// A service's run on `heavy` whose agent calls a tool that gives the run's place back, and
+/// whose retake waits on a lane the test holds. The call is cancelled by the CLI while it
+/// waits when `cancel`; the agent ends while it waits either way. Neither may cut the retake:
+/// the run goes on only once it holds the place again.
+fn a_retake_in_a_tool_call_waits_for_the_place(cancel: bool) {
+    let h = Harness::new(
+        "match caller(\"go\") {\n  .ok(_) => $ echo done\n  .err(e) => fail(e.message)\n}",
+        AWAY,
+    );
+    let lane = h.lane("heavy");
+    let probe = GatedProbe::new(&lane, "echo away");
+    let mut script = calling("away", &serde_json::json!({}));
+    if cancel {
+        script.extend(["#gate".to_owned(), cancelling(1)]);
+    }
+    let waiting = Arc::clone(&lane);
+    let host = FakeToolHost::new(script).with_gate(move || waiting.waiting() == 1);
+    let ends = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let ends = Arc::clone(&ends);
+        ToolCallingWorker::new(move |_| ends.load(Ordering::SeqCst), "ok")
+    };
+    let ctx = h.ctx();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            // The service's place, taken here as its runner takes it.
+            let _place = lane
+                .acquire("site", Place::default(), &StopToken::new())
+                .expect("a free lane");
+            let run_stop = ctx.stop.child();
+            let held = HeldPlace::new(
+                Arc::clone(&lane),
+                "site",
+                Place::default(),
+                run_stop.clone(),
+            );
+            h.interp_of(&worker, &probe, &h.process)
+                .with_tools(&host)
+                .run(
+                    &Harness::slot(h.service("site").on_trigger.as_ref()),
+                    &ctx.with_lane_held(held).with_stop(run_stop),
+                )
+                .outcome
+        });
+        // The tool is in its block, with the place given back: the test takes it.
+        probe.reached(&ctx.stop);
+        let other = lane.hold();
+        probe.release();
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        if cancel {
+            // The cancel stopped the call, which the retake is on the thread of.
+            settle_or_cut(&ctx.stop, || !h.process.terminated_groups().is_empty());
+        }
+        std::thread::sleep(crate::sync::STOP_POLL * 3);
+        assert_eq!(lane.waiting(), 1, "the retake gave up on the call's stop");
+        assert!(!run.is_finished());
+        // The agent ends: its calls are stopped, and the run still waits for its place.
+        ends.store(true, Ordering::SeqCst);
+        std::thread::sleep(crate::sync::STOP_POLL * 3);
+        assert_eq!(lane.waiting(), 1, "the retake gave up when the agent ended");
+        assert!(!run.is_finished(), "the run went on without its place");
+        drop(other);
+        run.join().unwrap()
+    });
+    assert_eq!(signal, Signal::Proceed);
+    // The run's own step after the agent holds the place again.
+    assert_eq!(
+        probe.probe.seen(),
+        [("echo away".to_owned(), 0), ("echo done".to_owned(), 1)]
+    );
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn a_tool_calls_retake_outlives_the_calls_cancel() {
+    a_retake_in_a_tool_call_waits_for_the_place(true);
+}
+
+#[test]
+fn a_tool_calls_retake_outlives_the_agents_end() {
+    a_retake_in_a_tool_call_waits_for_the_place(false);
+}
+
+#[test]
+fn nested_unqueues_on_two_lanes_take_the_inner_lane_back_first() {
+    // The blocks end innermost first, so the lane given back last is taken again first: the
+    // test holds both lanes, frees `gpu`, and only then does the run queue on `heavy`.
+    let h = Harness::new(
+        "with queue(gpu) {\n  with unqueue(heavy) {\n    with unqueue(gpu) {\n      $ echo inside\n    }\n    $ echo middle\n  }\n  $ echo back\n}\n$ echo after",
+        "heavy :: queue { capacity 1 }\ngpu :: queue { capacity 1 }\n",
+    );
+    let (heavy, gpu) = (h.lane("heavy"), h.lane("gpu"));
+    let probe = GatedProbe::new(&heavy, "echo inside");
+    let ctx = h.ctx();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| on_service_place(&h, &heavy, &probe, &ctx));
+        probe.reached(&ctx.stop);
+        let (other_heavy, other_gpu) = (heavy.hold(), gpu.hold());
+        probe.release();
+        settle_or_cut(&ctx.stop, || gpu.waiting() == 1);
+        assert_eq!(heavy.waiting(), 0, "the outer lane was asked for first");
+        drop(other_gpu);
+        settle_or_cut(&ctx.stop, || heavy.waiting() == 1);
+        assert_eq!(gpu.held(), 1, "the inner lane is not held again");
+        drop(other_heavy);
+        run.join().unwrap()
+    });
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        lane_events(&h),
+        [
+            "run_queued:site:gpu",
+            "run_queue_entered:site",
+            "run_queued:site:heavy",
+            "run_queue_entered:site",
+        ]
+    );
+    assert_eq!(
+        probe.probe.seen(),
+        [
+            ("echo inside".to_owned(), 0),
+            // The one place on `heavy` out is the test's, which it still holds.
+            ("echo middle".to_owned(), 1),
+            ("echo back".to_owned(), 1),
+            ("echo after".to_owned(), 1),
+        ]
+    );
+    assert_eq!((heavy.held(), gpu.held()), (0, 0));
+}
+
+#[test]
+fn an_unqueue_of_a_lane_the_run_holds_no_place_on_fails_and_runs_nothing() {
+    let h = lane_run("with unqueue(heavy) {\n  $ echo never\n}", 1);
+    let probe = LaneProbe::new(h.lane("heavy"));
+    assert_eq!(
+        h.run_over(&probe, &h.ctx()),
+        h.fault(
+            "with unqueue(heavy)",
+            "unqueue(heavy): the run holds no place on it"
+        )
+    );
+    assert_eq!(probe.seen(), []);
+}
+
+#[test]
+fn an_unqueue_in_a_branch_of_a_place_held_outside_fails_and_runs_nothing() {
+    // The other branches still run on the place, so no branch may give it back.
+    let h = lane_run(
+        "with queue(heavy) {\n  parallel {\n    with unqueue(heavy) {\n      $ echo never\n    }\n    $ echo other\n  }\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    assert_eq!(
+        h.run_over(&probe, &h.ctx()),
+        h.fault(
+            "with unqueue(heavy)",
+            "unqueue(heavy): the other branches run on this place"
+        )
+    );
+    assert!(
+        !probe.seen().iter().any(|(cmd, _)| cmd == "echo never"),
+        "{:?}",
+        probe.seen()
+    );
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn an_unqueue_inside_a_branch_of_its_own_place_runs() {
+    // A place taken inside the branch is the branch's own, so it can give it back.
+    let h = lane_run(
+        "parallel {\n  with queue(heavy) {\n    with unqueue(heavy) {\n      $ echo out\n    }\n    $ echo back\n  }\n}",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    assert_eq!(h.run_over(&probe, &h.ctx()), Signal::Proceed);
+    assert_eq!(
+        probe.seen(),
+        [("echo out".to_owned(), 0), ("echo back".to_owned(), 1)]
+    );
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
 }
 
 // --- §16.3: a plugin's enums and structs, and its secrets ------------------------------

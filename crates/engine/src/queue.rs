@@ -30,7 +30,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 use afkd_lang::QueuePriority;
@@ -179,16 +179,32 @@ impl QueueSlot {
         stop: &StopToken,
         on_wait: impl FnOnce(),
     ) -> Option<QueueGuard<'_>> {
-        let mut state = lock(&self.state);
+        let state = lock(&self.state);
         let me = std::thread::current().id();
         if state.holders.contains(&me) {
             return Some(QueueGuard::reentrant());
         }
+        let spent = self.wait_for_grant(state, member, place, stop, on_wait, me)?;
+        Some(QueueGuard::held(self, me, member, spent))
+    }
+
+    /// Waits in the line at `place` for `member` until the lane grants a slot to `owner`, and
+    /// returns what the grant spent, or `None` when `stop` won first. `state` is the slot's
+    /// lock, taken by the caller, which has checked that `owner` holds nothing.
+    fn wait_for_grant<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, SlotState>,
+        member: &str,
+        place: Place,
+        stop: &StopToken,
+        on_wait: impl FnOnce(),
+        owner: ThreadId,
+    ) -> Option<u64> {
         let ticket = take_ticket(&mut state, member, place);
         let mut notify = Some(on_wait);
         loop {
             if is_next(&state, ticket) {
-                let spent = grant(&mut state, ticket, me);
+                let spent = grant(&mut state, ticket, owner);
                 // Past capacity 1 a grant can leave a slot free with waiters parked as not
                 // best and nothing to wake them; wake the line so the cascade runs at once.
                 let cascade = state.held < state.capacity && !state.waiting.is_empty();
@@ -196,7 +212,7 @@ impl QueueSlot {
                 if cascade {
                     self.woken.notify_all();
                 }
-                return Some(QueueGuard::held(self, me, member, spent));
+                return Some(spent);
             }
             if stop.is_stopped() {
                 // Nothing else will ever remove this waiter, and someone else is now best.
@@ -289,11 +305,16 @@ impl QueueSlot {
     /// `notify_all`, because the wake condition is per-ticket and a `notify_one` may wake a
     /// waiter that is not best. The granted thread is released rather than the dropping one,
     /// since a guard may cross threads and would otherwise leave a phantom holder.
+    ///
+    /// Does nothing when `thread` no longer holds a place, which is the case for a guard whose
+    /// place a [`HeldPlace`] gave back and could not take again, so the place is never
+    /// released twice.
     fn release(&self, thread: ThreadId) {
         {
             let mut state = lock(&self.state);
-            state.held -= 1;
-            state.holders.remove(&thread);
+            if state.holders.remove(&thread) {
+                state.held -= 1;
+            }
         }
         self.woken.notify_all();
     }
@@ -455,6 +476,102 @@ impl Drop for QueueGuard<'_> {
         if let Some(held) = &self.slot {
             held.slot.release(held.thread);
         }
+    }
+}
+
+/// A place a run holds on a lane, as a handle the interpreter can give back for an
+/// `unqueue` block and take again after it, while the guard that holds it stays on the stack
+/// of whoever took it. Cloning shares the handle and its count of open blocks.
+///
+/// The place belongs to the thread that took it ([`HeldPlace::new`] runs on that thread), so
+/// a retake from another thread, a tool call's, grants the slot to that owner again, and the
+/// guard's drop releases it as it would have.
+///
+/// A retake is cut only by the stop of the scope that took the place, the run's own, never
+/// by the stop of the thread that asks: a tool call that is cancelled, or whose agent ended,
+/// still waits until the owner holds the place again, so the run never goes on without it.
+#[derive(Clone, Debug)]
+pub struct HeldPlace {
+    slot: Arc<QueueSlot>,
+    member: String,
+    place: Place,
+    /// The thread the guard was granted to.
+    owner: ThreadId,
+    /// The stop of the scope the place was taken in, the only one that cuts a retake.
+    stop: StopToken,
+    /// How many `unqueue` blocks are open on this place. Held across a retake, so a block
+    /// that opens meanwhile waits for it rather than giving back a place not yet held.
+    aside: Arc<Mutex<usize>>,
+}
+
+impl HeldPlace {
+    /// `member`'s place at `place` on `slot`, held by the calling thread, whose retake is cut
+    /// by `stop` alone. A retake that is cut cancels `stop`, so it must be the run's own
+    /// child of the scope's token, which the run then also runs under: never a token that
+    /// others share, a drain winds those down and never cancels them.
+    pub fn new(
+        slot: Arc<QueueSlot>,
+        member: impl Into<String>,
+        place: Place,
+        stop: StopToken,
+    ) -> Self {
+        Self {
+            slot,
+            member: member.into(),
+            place,
+            owner: std::thread::current().id(),
+            stop,
+            aside: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    /// The lane's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.slot.name()
+    }
+
+    /// Opens an `unqueue` block: gives the place back when it is the first one open, which
+    /// lets the next waiter go.
+    pub fn step_aside(&self) {
+        let mut open = lock(&self.aside);
+        *open += 1;
+        if *open == 1 {
+            self.slot.release(self.owner);
+        }
+    }
+
+    /// Closes an `unqueue` block: when it is the last one open, waits in the line at the
+    /// place's own level, member and weight until the owner holds the place again, calling
+    /// `on_wait` once if it has to wait. Returns `false` only when the place's own stop won
+    /// the wait, in which case the place is not held; that stop is then cancelled, so a run
+    /// whose tool call lost the place ends at its next statement and does not go on without
+    /// it.
+    pub fn step_back(&self, on_wait: impl FnOnce()) -> bool {
+        let mut open = lock(&self.aside);
+        *open = open.saturating_sub(1);
+        if *open > 0 {
+            return true;
+        }
+        let state = lock(&self.slot.state);
+        if state.holders.contains(&self.owner) {
+            return true;
+        }
+        let back = self
+            .slot
+            .wait_for_grant(
+                state,
+                &self.member,
+                self.place,
+                &self.stop,
+                on_wait,
+                self.owner,
+            )
+            .is_some();
+        if !back {
+            self.stop.stop();
+        }
+        back
     }
 }
 
@@ -2026,5 +2143,128 @@ mod tests {
         // A lane not minted yet is minted at its declared capacity, asked or not.
         registry.apply_capacity_where(&[declared("ops/fresh", 4)], |_| false);
         assert_eq!(capacity("ops/fresh"), Some(4));
+    }
+
+    /// A place taken by the calling thread, with the guard that holds it, whose retake is cut
+    /// by `stop`. The place is the member `m`'s, which the lane has not seen, so its pass
+    /// shows what a retake spent.
+    fn held_here<'a>(slot: &'a Arc<QueueSlot>, stop: &StopToken) -> (HeldPlace, QueueGuard<'a>) {
+        let guard = slot.hold();
+        (
+            HeldPlace::new(Arc::clone(slot), "m", Place::default(), stop.clone()),
+            guard,
+        )
+    }
+
+    #[test]
+    fn a_step_aside_lets_a_waiter_in() {
+        let slot = QueueSlot::new("heavy");
+        let (place, guard) = held_here(&slot, &StopToken::new());
+        thread::scope(|scope| {
+            let waiter = {
+                let slot = Arc::clone(&slot);
+                scope.spawn(move || {
+                    slot.acquire("w", Place::default(), &StopToken::new())
+                        .is_some()
+                })
+            };
+            wait_until(|| queued(&slot) == 1);
+            place.step_aside();
+            assert!(waiter.join().unwrap(), "the waiter never got the place");
+        });
+        assert_eq!(slot.held(), 0);
+        drop(guard);
+        assert_eq!(slot.held(), 0, "the guard released a place it gave back");
+    }
+
+    #[test]
+    fn a_step_back_from_another_thread_regains_the_place_for_the_owner() {
+        let slot = QueueSlot::new("heavy");
+        let (place, guard) = held_here(&slot, &StopToken::new());
+        place.step_aside();
+        assert_eq!(slot.held(), 0);
+        thread::scope(|scope| {
+            let back = scope.spawn(|| place.step_back(|| {}));
+            assert!(back.join().unwrap(), "the free lane was not retaken");
+        });
+        assert_eq!(slot.held(), 1, "the place is not held again");
+        assert_eq!(slot.pass("m"), Some(STRIDE), "the retake is at the member");
+        drop(guard);
+        assert_eq!(slot.held(), 0, "the original guard left the place held");
+    }
+
+    #[test]
+    fn a_step_back_cut_by_a_stop_leaves_nothing_held_and_no_underflow() {
+        let slot = QueueSlot::new("heavy");
+        let stop = StopToken::new();
+        let (place, guard) = held_here(&slot, &stop);
+        place.step_aside();
+        let other = held_elsewhere(&slot);
+        thread::scope(|scope| {
+            let back = scope.spawn(|| place.step_back(|| {}));
+            wait_until(|| queued(&slot) == 1);
+            stop.stop();
+            assert!(!back.join().unwrap(), "a stopped retake took the place");
+        });
+        assert_eq!(queued(&slot), 0);
+        drop(other);
+        assert_eq!(slot.held(), 0);
+        drop(guard);
+        assert_eq!(slot.held(), 0, "the guard released a place it never retook");
+    }
+
+    /// A retake asked from another thread is cut by the place's own stop and by nothing else:
+    /// the asking thread's stop, a tool call's, cannot be the place's, and a cut retake
+    /// cancels the place's stop so the run does not go on without the place.
+    #[test]
+    fn a_step_back_is_cut_by_the_places_stop_alone_and_cancels_it() {
+        let slot = QueueSlot::new("heavy");
+        let run = StopToken::new();
+        let (place, guard) = held_here(&slot, &run);
+        place.step_aside();
+        let other = held_elsewhere(&slot);
+        // The stop of the thread that asks: flipped, and not the place's.
+        let call = run.child();
+        thread::scope(|scope| {
+            let back = scope.spawn(|| place.step_back(|| {}));
+            wait_until(|| queued(&slot) == 1);
+            call.stop();
+            // Still waiting on the lane after the call's stop, with the place not held.
+            thread::sleep(STOP_POLL * 3);
+            assert_eq!(queued(&slot), 1, "the call's stop cut the retake");
+            assert!(!run.is_stopped());
+            drop(other);
+            assert!(back.join().unwrap(), "the freed lane was not retaken");
+        });
+        assert_eq!(slot.held(), 1);
+        drop(guard);
+        assert_eq!(slot.held(), 0);
+
+        // Cut by the place's stop, the retake cancels it.
+        let run = StopToken::new();
+        let (place, guard) = held_here(&slot, &run);
+        place.step_aside();
+        let other = held_elsewhere(&slot);
+        run.wind_down();
+        assert!(!place.step_back(|| {}));
+        assert!(run.is_cancelled(), "a lost place left the run going on");
+        drop(other);
+        drop(guard);
+        assert_eq!(slot.held(), 0);
+    }
+
+    #[test]
+    fn nested_step_asides_give_back_and_retake_once() {
+        let slot = QueueSlot::new("heavy");
+        let (place, guard) = held_here(&slot, &StopToken::new());
+        place.step_aside();
+        place.step_aside();
+        assert_eq!(slot.held(), 0);
+        assert!(place.step_back(|| {}));
+        assert_eq!(slot.held(), 0, "the inner end retook the place");
+        assert!(place.step_back(|| {}));
+        assert_eq!(slot.held(), 1, "the last end did not retake the place");
+        drop(guard);
+        assert_eq!(slot.held(), 0);
     }
 }

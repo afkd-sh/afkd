@@ -18,6 +18,7 @@ use crate::control::ControlHandle;
 use crate::inbox::Inbox;
 use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream, MaskedSink};
 use crate::payload::Payload;
+use crate::queue::HeldPlace;
 use crate::report::ReportHandle;
 use crate::sandbox::{SandboxPolicy, SandboxStack};
 use crate::secret::Mask;
@@ -65,6 +66,16 @@ impl std::fmt::Display for RunToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// A place a run holds on a lane, as its context carries it.
+#[derive(Debug, Clone)]
+pub struct HeldLane {
+    /// The place, which an `unqueue` block gives back and takes again.
+    pub place: HeldPlace,
+    /// Whether the place came in through a `parallel` branch: the other branches run on it
+    /// too, so none may give it back.
+    pub shared: bool,
 }
 
 /// The context every step threads through: where it runs, the per-run scratch directory,
@@ -132,10 +143,10 @@ pub struct RunContext {
     /// that the run has met. Clones share it, so one registered anywhere in the run is masked
     /// everywhere from then on.
     pub mask: Mask,
-    /// The lanes this run holds a place on, by identity: its service's own lane while it runs
-    /// `on_run`, and every enclosing `with queue(…)` block's. A block on one of them takes no
-    /// second place; a `parallel` branch's context is a clone, so it holds them too.
-    pub lanes_held: Vec<String>,
+    /// The places this run holds on lanes: its service's own place while it runs `on_run`,
+    /// and every enclosing `with queue(…)` block's. A block on one of them takes no second
+    /// place; a `parallel` branch's context holds them too, marked shared.
+    pub lanes_held: Vec<HeldLane>,
     /// The files this run holds an `fs.lock` on, each as its path resolved, through every
     /// enclosing `with fs.lock(…)` block. A block on one of them takes no second lock; a
     /// `parallel` branch's context is a clone, so it holds them too.
@@ -307,12 +318,15 @@ impl RunContext {
         self
     }
 
-    /// A copy of this context holding a place on the lane `lane`, so a `with queue(…)` on it
+    /// A copy of this context holding the place `place`, so a `with queue(…)` on its lane
     /// inside goes straight through.
     #[must_use]
-    pub fn with_lane_held(&self, lane: &str) -> Self {
+    pub fn with_lane_held(&self, place: HeldPlace) -> Self {
         let mut lanes_held = self.lanes_held.clone();
-        lanes_held.push(lane.to_owned());
+        lanes_held.push(HeldLane {
+            place,
+            shared: false,
+        });
         Self {
             lanes_held,
             ..self.clone()
@@ -322,7 +336,44 @@ impl RunContext {
     /// Whether this run already holds a place on the lane `lane`.
     #[must_use]
     pub fn holds_lane(&self, lane: &str) -> bool {
-        self.lanes_held.iter().any(|held| held == lane)
+        self.lanes_held.iter().any(|held| held.place.name() == lane)
+    }
+
+    /// The innermost entry for the place this run holds on the lane `lane`, or `None`.
+    #[must_use]
+    pub fn held_place(&self, lane: &str) -> Option<&HeldLane> {
+        self.lanes_held
+            .iter()
+            .rev()
+            .find(|held| held.place.name() == lane)
+    }
+
+    /// A copy of this context inside an `unqueue` block on the lane `lane`: its innermost
+    /// place on it is given back, so the run holds none there.
+    #[must_use]
+    pub fn without_lane(&self, lane: &str) -> Self {
+        let mut lanes_held = self.lanes_held.clone();
+        if let Some(at) = lanes_held
+            .iter()
+            .rposition(|held| held.place.name() == lane)
+        {
+            lanes_held.remove(at);
+        }
+        Self {
+            lanes_held,
+            ..self.clone()
+        }
+    }
+
+    /// A copy of this context for a `parallel` branch: every place it inherits is marked
+    /// shared, since the other branches run on it too.
+    #[must_use]
+    pub(crate) fn in_branch(&self) -> Self {
+        let mut branch = self.clone();
+        for held in &mut branch.lanes_held {
+            held.shared = true;
+        }
+        branch
     }
 
     /// A copy of this context holding the `fs.lock` on the file `path`, so a

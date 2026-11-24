@@ -1,0 +1,15 @@
+// case: check
+// spec: 9.4, 4.12
+// An `unqueue` names its lane as a `queue` does, also one another package declares, reached
+// through the package as any of its members is.
+import "afkd"; import "svc:manual"
+import "ops"
+
+deploy :: service(manual) {
+  queue ops.heavy
+  on_run proc(run: afkd.Run) {
+    with unqueue(ops.heavy) {
+      $ ./wait.sh "本番 🚀"
+    }
+  }
+}

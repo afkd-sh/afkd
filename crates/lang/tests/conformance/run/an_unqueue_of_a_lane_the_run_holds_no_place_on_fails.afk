@@ -1,0 +1,18 @@
+// case: run
+// spec: 9.4, 4.12
+// An `unqueue` of a lane the run holds no place on where it stands fails the run, its block
+// not run: the run's place is on no lane here, and the `with queue` before it has ended.
+import "afkd"; import "svc:manual"
+
+heavy :: queue
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    with queue(heavy) {
+      $ echo "before ✓"
+    }
+    with unqueue(heavy) {
+      $ echo never
+    }
+  }
+}

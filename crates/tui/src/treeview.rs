@@ -896,6 +896,7 @@ pub fn kind_glyph(kind: NodeKind) -> &'static str {
         NodeKind::Worktree => "🌿",
         NodeKind::Queue => "🚦",
         NodeKind::QueueWait => "⏳",
+        NodeKind::Unqueue => "⏏\u{fe0e}",
         NodeKind::Guard => "⊘\u{fe0e}",
         NodeKind::Parallel => "∥\u{fe0e}",
         NodeKind::Repeat => "🌀",
@@ -1281,6 +1282,7 @@ mod tests {
             NodeKind::Worktree,
             NodeKind::Queue,
             NodeKind::QueueWait,
+            NodeKind::Unqueue,
             NodeKind::Guard,
             NodeKind::Parallel,
             NodeKind::Repeat,
@@ -1315,6 +1317,9 @@ mod tests {
         // The lane's two glyphs are width-2 emoji too, the held place and its wait.
         assert_eq!(kind_glyph(NodeKind::Queue), "🚦");
         assert_eq!(kind_glyph(NodeKind::QueueWait), "⏳");
+        // The block that gives a place back is the eject symbol in text presentation, with
+        // no red in it, as the style guide asks.
+        assert_eq!(kind_glyph(NodeKind::Unqueue), "⏏\u{fe0e}");
         // A request is the globe, width-2 as well, and a call out of the run's own process,
         // a `git.*` call or a plugin's, the plug.
         assert_eq!(kind_glyph(NodeKind::Http), "🌐");
@@ -1646,6 +1651,7 @@ mod tests {
             NodeKind::Worktree,
             NodeKind::Queue,
             NodeKind::QueueWait,
+            NodeKind::Unqueue,
             NodeKind::Guard,
             NodeKind::Parallel,
             NodeKind::Repeat,

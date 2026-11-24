@@ -314,7 +314,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `test` |
 | Definition kinds | `agent` `sandbox` `queue` `service` |
-| Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `inspect` |
+| Prelude | `sh` `exec` `unqueue` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `inspect` |
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
@@ -2233,7 +2233,7 @@ with_stmt = 'with' expr block
 `with` runs a block inside a scope: its setup runs before the block, and its teardown after it, always.
 
 - `with` takes exactly one expression of type `afkd.Scope`, then a block. An `afkd.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
-- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
+- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); the prelude's `unqueue(q)`, which gives back the run's place on lane `q` for the block and takes it again after (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
 - Teardown runs when the block ends for any reason: success, `return`, `break`, `continue`, `fail(…)`, a failure of the run, a timeout or a stop.
 - A `with` where a value stands is a value: its block's value (§4.1), given once its teardown has run. `version := with git.worktree("origin/master") { fs.read_file("VERSION") ?? "" }` reads the file inside the worktree, and the worktree is gone by the time `version` holds it.
 - Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
@@ -2266,7 +2266,7 @@ deploy :: service(manual) {
 
 **Errors**
 
-- `with takes an afkd.Scope, found <type>`. Hint: `with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)`.
+- `with takes an afkd.Scope, found <type>`. Hint: `with enters a scope, such as sandbox(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)`.
 - `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }`.
 - `` expected `{`, found `,` ``, for two scopes after one `with`: nest them instead.
 - `expected afkd.Sandbox, found str`, and the like, for a withable's argument of the wrong type.
@@ -4250,7 +4250,7 @@ frozen :: queue { capacity 0 }
   - `weight=`, an `int` from 1 to 1000, 1 by default.
 
   A bare `queue heavy` is `.normal` at weight 1. The call runs nothing: it only names the place, and a lane is called nowhere else.
-- **What counts.** Every run of a service on the lane holds one of its places while it runs, and so does every `with queue(…)` block on it (§9.4). `on_start` and `on_stop` never take their service's lane.
+- **What counts.** Every run of a service on the lane holds one of its places while it runs, and so does every `with queue(…)` block on it (§9.4). `on_start` and `on_stop` never take their service's lane. A run inside `with unqueue(…)` holds no place on that lane for the block (§9.4).
 - **Who goes next.** When a place frees, the highest level waiting goes next, always: nothing is preempted, so a `.low` service may wait as long as higher ones keep arriving, and no weight lifts a waiter over a higher level.
 - **The share within a level.** Of the waiters at one level, the lane is shared by weight. Each service keeps a pass, how much of the lane it has had: every turn adds 1/weight of a stride to it, and the waiter with the lowest pass goes next, of equal passes the one that arrived first. Two services that both keep waiting, one at weight 99 and one at 1, get the lane 99 times out of 100.
 - **No banked turns.** A service that joins the line again after time away is lifted to the pass its level last granted at, so its time away banks no turns. A block on a lane its run already holds takes no turn (§9.4). A beat of a trigger that claims work takes the lane before it polls, and gives its turn back when it claims nothing, so a tracker service that polls often spends its weight on work, not on empty checks.
@@ -4346,9 +4346,57 @@ nightly :: service(daily) {
 
 `./fetch.sh` and `./report.sh` run off the lane; only `./build.sh` waits for, and takes, one of `heavy`'s two places.
 
+**Giving a place back**
+
+`with unqueue(q) { … }` gives the run's place on lane `q` back for one block, and takes it again after, so a run that waits a long time on something that needs none of its places on the lane lets the next run in line go meanwhile.
+
+- **What it gives back.** The one place the run holds on `q` where the block stands, whether its service's (§9.2) or an enclosing `with queue(…)` block's, also when the `unqueue` is in a proc the block calls, directly or through others. The next waiter on the lane goes.
+- **The retake.** When the block ends, by its end, a `return`, a `break` or a fault caught around it, the run waits for the place again, ordered as the place was first taken: a service's at its service's place and pass, a block's at its own call's place (§9.2). The run goes on once it holds it again. Two places given back by nested `unqueue` blocks are taken back as each block ends, innermost first. If the block failed, its fault stands.
+- **The wait.** The wait for the place again is a lane wait as above: a `⏳` node in the run tree, inside the `unqueue` node, `queued` on the lane in `afkd status` and `afkd top`. A stop or a drain during it fails the run with `stopped while waiting on queue <lane>`.
+- **Inside the block.** The run holds no place on the lane, so a `with queue(…)` on the same lane there waits for a place of its own.
+- **Scripts.** A script has no lanes, so there the block only runs.
+
+```afk
+import "ai:claude"
+import "svc:manual"
+
+agents :: queue { capacity 1 }
+builds :: queue { capacity 2 }
+
+/// Builds the release binary, once the builds' lane has a place for it.
+build :: proc() {
+  // the place on agents is free from here until the build is done
+  with unqueue(agents) {
+    with queue(builds) {
+      $ cargo build --release
+    }
+  }
+}
+
+implementer :: agent(claude) {
+  model "opus"
+  tools build
+}
+
+implement :: service(manual) {
+  queue agents
+
+  on_run proc(run) {
+    match implementer("Make the change, and build it with the tool — 完了したら教えて") {
+      .ok(_) => $ ./report.sh "完了 ✓"
+      .err(e) => fail("no change: #{e.message}")
+    }
+  }
+}
+```
+
+The run holds its place on the agents' lane while its agent works, and the agent's tool call waits for and runs on the builds' lane, which needs none of the agents' place, so another run of the agents' lane goes meanwhile. The tool call runs on the run's own place: the retake after the block waits until the run holds the place again, even if the agent ends or the CLI cancels the call meanwhile, and only a stop of the run itself cuts it. `./report.sh` runs once the place on `agents` is held again.
+
 **Errors**
 
 - `expected afkd.Queue, found afkd.Sandbox`, with the note `parameter q of queue takes an afkd.Queue`.
+- `unqueue(<lane>): the run holds no place on it`, the run's fault when it holds no place on the lane where the `unqueue` stands.
+- `unqueue(<lane>): the other branches run on this place`, the run's fault when the `unqueue` is in a `parallel` branch of a place the run held outside the `parallel`, since the other branches still run on it.
 - `an afkd.Scope is valid only directly after with` (§4.12).
 - `every run of service "<name>" runs inside queue(<lane>)`, at the service's name (§4.12). Hint: `write queue <lane> on the service, which puts every run on the lane`.
 - `stopped while waiting on queue <lane>`, the run's fault when a stop ends the wait.
@@ -5872,6 +5920,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
 | `sandbox(s: afkd.Sandbox) -> afkd.Scope` | a withable: confines its block to `s` (§8.2) | no |
 | `queue(q: afkd.Queue, ~priority: afkd.Priority = .normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
+| `unqueue(q: afkd.Queue) -> afkd.Scope` | a withable: gives back the run's place on lane `q` for its block, and takes it again after (§9.4) | no |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
 | `delete_key(m, key)` | removes `key` from a map that a local holds (§4.4); a statement only | no |
 | `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) | yes |
@@ -7799,7 +7848,7 @@ deploy :: service(manual) {
 - **Teardown.** Every open `with` scope tears down when its block ends, for any reason: success, `return`, `break`, `continue`, `fail(…)`, a fault, a timeout or a stop. Nested scopes tear down innermost first (§4.12).
 - **Deferred actions.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)` are queued, and sent when the slot's code ends, whether it ended well or not (§14.6). A proc has no service of its own, so a call in a proc on the service that runs it is sent when the slot that called the proc ends.
 - **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `afkd.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and an `afkd.*` call's wait, return at once. `afkd.is_stopping()` is `true` from then on (§14.7), so a loop can end its work instead of running its remaining iterations back to back. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
-- **Lane waits.** A `with queue(…)` block waiting for its place is a wait too: a stop or a drain ends it, and the run fails at the `with` with `stopped while waiting on queue <lane>`, its block not run (§9.4).
+- **Lane waits.** A `with queue(…)` block waiting for its place is a wait too: a stop or a drain ends it, and the run fails at the `with` with `stopped while waiting on queue <lane>`, its block not run (§9.4). So is the wait for a place a `with unqueue(…)` block gave back, which fails the run with the same fault once the block has ended.
 - **Cutting a run.** Only `afkd stop --abandon`, on a service that is already stopping, and a second interrupt during a quit cut a run short. An abandon kills the run's process groups, and the run fails with `stopped` at its next statement.
 - **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. An agent call that runs past its agent's `timeout` is an `.err`, `timed out after 20m` (§7.3).
 
@@ -7856,6 +7905,7 @@ Each run records a tree of what it did, one node per the steps below, each label
 | `with fs.temp_dir()` and `with fs.lock(…)` | `fs.temp_dir()` and the directory it made after it, or `fs.lock("build.lock")` |
 | `with` a plugin's scope | a `🔌` call node, `kanban.lock({…})`, holding the block, closed after the teardown |
 | `with queue(…)`, `🚦`, and its wait for a place, `⏳`, opened only when it waits | the lane |
+| `with unqueue(…)`, `⏏︎`, holding the block's nodes and, last, the `⏳` wait for the place again when it waits | the lane |
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines, and a request's the size of the body it got back.

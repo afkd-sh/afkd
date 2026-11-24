@@ -1682,7 +1682,7 @@ daemon.afk:4:13: error: "on_done" is a slot of Target, called rather than read
 daemon.afk:2:8: error: with takes an afkd.Scope, found result[afkd.Process_Result, afkd.Process_Error]
   with sh("make") {
        ^^^^^^^^^^
-  hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
+  hint: with enters a scope, such as sandbox(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
 == check/break_leaves_a_branch ==
 daemon.afk:4:7: error: break cannot leave a parallel branch
       break

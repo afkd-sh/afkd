@@ -1,0 +1,1 @@
+heavy :: queue { capacity 2 }

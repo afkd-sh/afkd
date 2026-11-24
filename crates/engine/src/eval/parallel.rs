@@ -121,7 +121,7 @@ impl Evaluator<'_, '_> {
                     };
                     let token = ctx.next_branch_token();
                     let branch_ctx = ctx
-                        .clone()
+                        .in_branch()
                         .with_stop(stop.clone())
                         .with_run_token(token.clone());
                     let node = ctx.trace.opened(

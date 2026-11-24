@@ -1,0 +1,22 @@
+// case: run
+// spec: 9.4, 4.12
+// An `unqueue` in a `parallel` branch of a place the run held outside the `parallel` fails
+// the run, its block not run, since the other branches still run on that place.
+import "afkd"; import "svc:manual"
+
+heavy :: queue
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    with queue(heavy) {
+      $ echo "held 重い"
+      parallel(max=1) {
+        with unqueue(heavy) {
+          $ echo never
+        }
+        $ echo "never either"
+      }
+    }
+    $ echo "never after"
+  }
+}

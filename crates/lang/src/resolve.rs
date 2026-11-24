@@ -42,11 +42,12 @@ use alias::AliasEnds;
 mod alias;
 
 /// The prelude words (§14.1), its functions.
-pub(crate) const PRELUDE: [&str; 18] = [
+pub(crate) const PRELUDE: [&str; 19] = [
     "sh",
     "exec",
     "sandbox",
     "queue",
+    "unqueue",
     "len",
     "delete_key",
     "has_key",
@@ -68,7 +69,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 42] = [
+const RESERVED: [&str; 43] = [
     "package",
     "import",
     "proc",
@@ -94,6 +95,7 @@ const RESERVED: [&str; 42] = [
     "agent",
     "sandbox",
     "queue",
+    "unqueue",
     "service",
     "sh",
     "exec",

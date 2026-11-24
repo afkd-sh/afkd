@@ -81,6 +81,7 @@ fn prints(kind: NodeKind) -> bool {
         NodeKind::Sandbox
             | NodeKind::Queue
             | NodeKind::QueueWait
+            | NodeKind::Unqueue
             | NodeKind::Parallel
             | NodeKind::Repeat
             | NodeKind::Guard

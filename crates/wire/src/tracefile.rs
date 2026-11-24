@@ -276,6 +276,7 @@ fn kind_from_str(kind: &str) -> NodeKind {
         "worktree" => NodeKind::Worktree,
         "queue" => NodeKind::Queue,
         "queue_wait" => NodeKind::QueueWait,
+        "unqueue" => NodeKind::Unqueue,
         "guard" => NodeKind::Guard,
         "parallel" => NodeKind::Parallel,
         "repeat" => NodeKind::Repeat,
@@ -419,6 +420,13 @@ mod tests {
             opened_line(4, "3", "cmd", "./build.sh"),
             closed_line(4, "ok", 120),
             closed_line(3, "ok", 0),
+            // A block that gave its place back, holding its step and its wait to take it again.
+            opened_line(5, "null", "unqueue", "ops.重い-heavy"),
+            opened_line(6, "5", "cmd", "./wait.sh"),
+            closed_line(6, "ok", 80),
+            opened_line(7, "5", "queue_wait", "ops.重い-heavy"),
+            closed_line(7, "ok", 5),
+            closed_line(5, "ok", 90),
         ]
         .join("\n");
         std::fs::write(&path, body).expect("write trace");
@@ -436,12 +444,18 @@ mod tests {
                 NodeKind::Cmd,
                 NodeKind::QueueWait,
                 NodeKind::Queue,
-                NodeKind::Cmd
+                NodeKind::Cmd,
+                NodeKind::Unqueue,
+                NodeKind::Cmd,
+                NodeKind::QueueWait,
             ]
         );
         let lines = render_run_tree(&path.display().to_string(), WIDTH)
             .expect("a well-formed trace renders");
-        assert_eq!(lines, ["main", "  $ ./fetch.sh", "  $ ./build.sh"]);
+        assert_eq!(
+            lines,
+            ["main", "  $ ./fetch.sh", "  $ ./build.sh", "  $ ./wait.sh"]
+        );
     }
 
     #[test]

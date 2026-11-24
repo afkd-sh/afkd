@@ -1,0 +1,23 @@
+// case: run
+// spec: 9.4, 4.12
+// Inside an `unqueue` the run holds no place on the lane, so a `with queue` there takes one of
+// its own, and the place is taken again as the `unqueue` ends. The lane has one place, so the
+// inner block would wait for ever if the outer place were not given back.
+import "afkd"; import "svc:manual"
+
+heavy :: queue { capacity 1 }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    with queue(heavy) {
+      $ echo "outer ✓"
+      with unqueue(heavy) {
+        with queue(heavy) {
+          $ echo "inner 重い"
+        }
+      }
+      $ echo "outer again"
+    }
+    $ echo done
+  }
+}

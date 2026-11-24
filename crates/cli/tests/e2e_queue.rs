@@ -927,3 +927,268 @@ fn get_capacity_reads_the_declared_the_set_and_the_reset_capacity() {
 
     drain(daemon);
 }
+
+// --- `with unqueue(…)`: a block that gives its place back --------------------------------------
+
+/// Polls `afkd status` until the line of `service` holds `needle`, up to [`BUDGET`].
+fn wait_for_status(dir: &std::path::Path, service: &str, needle: &str) -> bool {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        let (_, out, _) = afkd(dir, &["status"]);
+        if out
+            .lines()
+            .any(|line| line.contains(service) && line.contains(needle))
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The lane `agents`, of one place, with a service `first` on it that gives its place back for a
+/// sleep of two seconds, and a service `second` on it that runs while it sleeps.
+const SERVICE_LANE: &str = r#"import "afkd"; import "svc:manual"
+
+agents :: queue { capacity 1 }
+
+first :: service(manual) {
+  queue agents
+  on_run proc(run: afkd.Run) {
+    $ touch first_in.marker
+    with unqueue(agents) {
+      $ touch inside.marker
+      $ sleep 2
+    }
+    $ if [ -f second_done.marker ]; then touch ordered.marker; fi
+    $ touch first_done.marker
+  }
+}
+
+second :: service(manual) {
+  queue agents
+  on_run proc(run: afkd.Run) {
+    $ touch second.marker
+    $ touch second_done.marker
+  }
+}
+"#;
+
+/// The card's first case: a run on the lane of one gives its service's place back for a block
+/// that sleeps, and another service's run on the lane starts and ends in that sleep, before the
+/// first goes on. Its marker is written only if the second's was there when the block ended.
+#[test]
+fn an_unqueue_gives_a_services_place_to_the_next_run_on_the_lane() {
+    let (dir, daemon) = daemon_with(SERVICE_LANE, &[]);
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "first"]);
+    assert_eq!(code, Some(0), "the first run was accepted; stderr=\n{err}");
+    assert!(
+        wait_for(&dir.path().join("inside.marker"), BUDGET),
+        "the first run never entered its block; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "second"]);
+    assert_eq!(code, Some(0), "the second run was accepted; stderr=\n{err}");
+    assert!(
+        wait_for(&dir.path().join("first_done.marker"), BUDGET),
+        "the first run never went on; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        dir.path().join("second_done.marker").exists(),
+        "the second run did not run on the place the first gave back"
+    );
+    assert!(
+        dir.path().join("ordered.marker").exists(),
+        "the second run had not ended before the first went on; log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+/// The lane `gpu`, of one place, taken by a block of `taker`, a run on no lane, which gives that
+/// place back for a sleep, and a service `other` on `gpu` that runs while it sleeps.
+const BLOCK_LANE: &str = r#"import "afkd"; import "svc:manual"
+
+gpu :: queue { capacity 1 }
+
+taker :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ touch before.marker
+    with queue(gpu) {
+      $ touch held.marker
+      with unqueue(gpu) {
+        $ touch inside.marker
+        $ sleep 2
+      }
+      $ if [ -f other_done.marker ]; then touch ordered.marker; fi
+    }
+    $ touch taker_done.marker
+  }
+}
+
+other :: service(manual) {
+  queue gpu
+  on_run proc(run: afkd.Run) {
+    $ touch other.marker
+    $ touch other_done.marker
+  }
+}
+"#;
+
+/// The same for a place a `with queue(gpu)` block took, in a run on no lane of its own.
+#[test]
+fn an_unqueue_gives_a_blocks_place_to_a_run_of_a_service_on_the_lane() {
+    let (dir, daemon) = daemon_with(BLOCK_LANE, &[]);
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "taker"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the taker's run was accepted; stderr=\n{err}"
+    );
+    assert!(
+        wait_for(&dir.path().join("inside.marker"), BUDGET),
+        "the taker never entered its unqueue block; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "other"]);
+    assert_eq!(code, Some(0), "the other run was accepted; stderr=\n{err}");
+    assert!(
+        wait_for(&dir.path().join("taker_done.marker"), BUDGET),
+        "the taker never went on; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        dir.path().join("other_done.marker").exists(),
+        "the other run did not run on the place the block gave back"
+    );
+    assert!(
+        dir.path().join("ordered.marker").exists(),
+        "the other run had not ended before the taker went on; log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+/// A run on `agents` in a `with queue(gpu)` block that gives both places back, `agents` outside
+/// and `gpu` inside it, and two lane-mates that hold each lane until a marker lets them go.
+const NESTED_LANES: &str = r#"import "afkd"; import "svc:manual"
+
+agents :: queue { capacity 1 }
+gpu :: queue { capacity 1 }
+
+nester :: service(manual) {
+  queue agents
+  on_run proc(run: afkd.Run) {
+    with queue(gpu) {
+      with unqueue(agents) {
+        with unqueue(gpu) {
+          $ touch inside.marker
+          $ for _ in $(seq 200); do [ -f work.marker ] && break; sleep 0.05; done
+        }
+        $ touch middle.marker
+      }
+      $ touch back.marker
+    }
+    $ touch done.marker
+  }
+}
+
+gpu_mate :: service(manual) {
+  queue gpu
+  on_run proc(run: afkd.Run) {
+    $ touch gpu_mate.marker
+    $ for _ in $(seq 200); do [ -f gpu_release.marker ] && break; sleep 0.05; done
+  }
+}
+
+agents_mate :: service(manual) {
+  queue agents
+  on_run proc(run: afkd.Run) {
+    $ touch agents_mate.marker
+    $ for _ in $(seq 200); do [ -f agents_release.marker ] && break; sleep 0.05; done
+  }
+}
+"#;
+
+/// Two places given back by nested blocks are taken back as each block ends, innermost first.
+/// Lane-mates hold both lanes while the run's inner block ends: it queues on `gpu`, and on
+/// `agents` only once it holds `gpu` again, which a retake in the other order would not show.
+#[test]
+fn nested_unqueues_take_their_places_back_innermost_first() {
+    let (dir, daemon) = daemon_with(NESTED_LANES, &[]);
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "nester"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the nester's run was accepted; stderr=\n{err}"
+    );
+    assert!(
+        wait_for(&dir.path().join("inside.marker"), BUDGET),
+        "the nester never entered its blocks; log=\n{}",
+        log(dir.path())
+    );
+    // Both lanes are free, so each lane-mate takes the place the run gave back.
+    for mate in ["gpu_mate", "agents_mate"] {
+        let (code, _, err) = afkd(dir.path(), &["run", mate]);
+        assert_eq!(code, Some(0), "{mate}'s run was accepted; stderr=\n{err}");
+        assert!(
+            wait_for(&dir.path().join(format!("{mate}.marker")), BUDGET),
+            "{mate} never took its lane; log=\n{}",
+            log(dir.path())
+        );
+    }
+
+    // The inner block ends: the run queues on `gpu` first, and has gone on nowhere.
+    std::fs::write(dir.path().join("work.marker"), "").unwrap();
+    assert!(
+        wait_for_status(dir.path(), "nester", "[queue gpu]"),
+        "the run did not queue on the inner lane first; log=\n{}",
+        log(dir.path())
+    );
+    assert!(!dir.path().join("middle.marker").exists());
+
+    // `gpu` freed, the run holds it, goes on to the end of the outer block and queues on
+    // `agents` for its place there.
+    std::fs::write(dir.path().join("gpu_release.marker"), "").unwrap();
+    assert!(
+        wait_for(&dir.path().join("middle.marker"), BUDGET),
+        "the run never took `gpu` again; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        wait_for_status(dir.path(), "nester", "[queue agents]"),
+        "the run did not queue on the outer lane next; log=\n{}",
+        log(dir.path())
+    );
+    assert!(!dir.path().join("back.marker").exists());
+
+    std::fs::write(dir.path().join("agents_release.marker"), "").unwrap();
+    assert!(
+        wait_for(&dir.path().join("done.marker"), BUDGET),
+        "the run never took `agents` again; log=\n{}",
+        log(dir.path())
+    );
+    assert!(dir.path().join("back.marker").exists());
+
+    drain(daemon);
+}

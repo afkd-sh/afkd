@@ -881,6 +881,8 @@ pub enum NodeKind {
     Queue,
     /// A `with queue(…)` block's wait for a place on a lane.
     QueueWait,
+    /// A `with unqueue(…)` block, which gives back the run's place on a lane.
+    Unqueue,
     /// An `if` guard decision.
     Guard,
     /// An `in_parallel` block.
@@ -1356,6 +1358,7 @@ mod tests {
         for (kind, tag) in [
             (NodeKind::Queue, r#""queue""#),
             (NodeKind::QueueWait, r#""queue_wait""#),
+            (NodeKind::Unqueue, r#""unqueue""#),
             (NodeKind::Call, r#""call""#),
         ] {
             let wire = serde_json::to_string(&kind).unwrap();

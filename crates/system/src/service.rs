@@ -19,7 +19,7 @@ use afkd_engine::filesystem::FileSystem;
 use afkd_engine::log::{JsonlTraceSink, MaskedSink, RunFileLog, RunFileTee};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::narrate::Narration;
-use afkd_engine::queue::{Lane, QueueRegistry};
+use afkd_engine::queue::{HeldPlace, Lane, QueueRegistry};
 use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
@@ -637,8 +637,22 @@ impl ServiceRunner {
             Err(msg) => return RunFacts::of(Signal::Fault(msg)),
         };
         // Stamped on the derived context: the `PerRunSubdir` arm rebuilds it from scratch.
+        // The place is the run's own thread's: the `QueuedRunner` above took it here, and an
+        // `unqueue` block gives it back and takes it again for that thread.
+        // A retake that is cut cancels the place's stop, so it is a child of the run's: the
+        // cancel ends this run and never the token the trigger loop and `cleanup` share, which
+        // a drain only winds down.
         let ctx = match (&self.lane, on_lane) {
-            (Some(lane), true) => ctx.with_lane_held(lane.name()),
+            (Some(lane), true) => {
+                let run_stop = ctx.stop.child();
+                ctx.with_lane_held(HeldPlace::new(
+                    Arc::clone(lane.slot()),
+                    lane.member(),
+                    lane.place(),
+                    run_stop.clone(),
+                ))
+                .with_stop(run_stop)
+            }
             _ => ctx,
         };
         // Captured before the guards so the reap can find it after they drop.
