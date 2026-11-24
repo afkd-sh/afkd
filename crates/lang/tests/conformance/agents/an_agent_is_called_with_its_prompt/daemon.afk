@@ -31,7 +31,7 @@ site :: service(manual) {
     n: int = reviewer("count the files") ?? 0
     verdict := writer("judge it ✓") ?? fail("no verdict")
     scored: int = review.critic("score it") ?? 0
-    local :: claude.agent(model="haiku")
+    local :: agent(claude) { model "haiku" }
     l := local(``
       Read the plan.
       Say what is missing.

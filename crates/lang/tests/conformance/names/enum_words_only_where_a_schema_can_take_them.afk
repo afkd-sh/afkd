@@ -14,7 +14,7 @@ nightly :: service(daily) {
   env { MODE: hihg } // error: unknown name "hihg" // hint: a string is quoted: "hihg"
   on_run proc(run: afkd.Run) { }
   on_stop proc() {
-    builder :: claude.agent(
+    builder := claude.agent(
       effort=.hihg, // error: claude.Effort has no member "hihg" // hint: did you mean .high?
     )
     gate(hihg) // error: unknown name "hihg"

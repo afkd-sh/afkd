@@ -54,7 +54,7 @@ fn bot() -> Loopback {
 }
 
 /// The config for an interval-triggered service rooted at `dir` whose `on_run` body is
-/// `body` (already indented for the slot), beside a `poster :: claude.agent()` the PATH stub
+/// `body` (already indented for the slot), beside a `poster :: agent(claude) { … }` the PATH stub
 /// stands in for, which names the `@afkd/telegram` plugin's skill.
 fn pipeline_config(dir: &Path, body: &str) -> String {
     format!(

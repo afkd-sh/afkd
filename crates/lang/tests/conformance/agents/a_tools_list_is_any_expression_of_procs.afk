@@ -2,8 +2,8 @@
 // spec: 7.6, 7.2
 // `tools` takes any expression of a list of procs, in a call and in an agent's definition: a
 // project's own tools read off a field, a list held in a local, a call's result, a constant
-// in a block, and a constant in the call that declares an agent. Each proc is a tool of its
-// own name and description, wherever the list came from.
+// in a block, and a constant in the call that makes a local agent. Each proc is a tool of
+// its own name and description, wherever the list came from.
 import "ai:claude"
 import "std:fn"
 
@@ -56,6 +56,6 @@ others :: proc(chat: claude.Session) {
   local := claude.agent(tools=xs)
   _ = local("A local agent's own.")
   _ = local("A list from a call.", tools=picked())
-  builder :: claude.agent(tools=KIT)
-  _ = builder("A constant in a declared agent.")
+  builder := claude.agent(tools=KIT)
+  _ = builder("A constant in a local agent's call.")
 }

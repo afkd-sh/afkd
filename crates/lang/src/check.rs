@@ -62,7 +62,7 @@ use instance::GenericSites;
 pub(crate) use instance::{names_proc, ProcInstances};
 use members::bare_member;
 use settings::call_sig;
-pub(crate) use settings::{find_kind, FoundKind, LOCAL_AGENT_BLOCK, TOP_LEVEL_AGENT_CALL};
+pub(crate) use settings::{find_kind, FoundKind, CONSTANT_AGENT_CALL, LOCAL_AGENT_BLOCK};
 use shown::ShownTypes;
 pub(crate) use tools::ToolsGiven;
 use value::{Gives, Joined, Want};
@@ -102,9 +102,9 @@ pub struct Checked {
     /// name: what the IR builder hands the engine to decode a reply with.
     pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
     /// Each local that a call makes an agent for, `writer := claude.agent(…)` (§9.1), by
-    /// its file and name, with the call's span: what tells the IR builder, which has no
-    /// types, the call from a proc's.
-    pub(crate) made_agents: HashMap<(FileId, Span), Span>,
+    /// its file and name, with the block that declares its settings: what tells the IR
+    /// builder, which has no types, the call from a proc's, and what a hint writes.
+    pub(crate) made_agents: HashMap<(FileId, Span), String>,
     /// The shape of the type each `json.decode` call names (§14.10), by the callee's file
     /// and span: what the IR builder hands the engine to decode the text with.
     pub(crate) decode_shapes: HashMap<(FileId, Span), ReplyShape>,
@@ -389,8 +389,9 @@ struct Checker<'a> {
     load_fallback_fails: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
-    /// Each local a call makes an agent for, by its file and name, with the call's span.
-    made_agents: HashMap<(FileId, Span), Span>,
+    /// Each local a call makes an agent for, by its file and name, with the block that
+    /// declares its settings.
+    made_agents: HashMap<(FileId, Span), String>,
     /// The shape of the type each `json.decode` call names, by the callee's file and span.
     decode_shapes: HashMap<(FileId, Span), ReplyShape>,
     /// The declared type of the local each call goes to through `??` whose callee takes a
@@ -8575,9 +8576,10 @@ impl<'a> Checker<'a> {
                     if let ExprKind::Name(name) = &strip_parens(&agent.value).kind {
                         let made = sc
                             .local(name)
-                            .and_then(|local| self.made_agents.get(&(sc.file, local.span)));
-                        if let (Some(&call), false) = (made, is_nil(&key.value)) {
-                            self.keeps_no_conversation(sc.file, name, call, key.span);
+                            .and_then(|local| self.made_agents.get(&(sc.file, local.span)))
+                            .cloned();
+                        if let (Some(block), false) = (made, is_nil(&key.value)) {
+                            self.keeps_no_conversation(sc.file, key.span, &block);
                         }
                     }
                 }

@@ -894,7 +894,7 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
         "review",
         "manual",
         "",
-        "    fast :: claude.agent(\"opus\")\n    \
+        "    fast := claude.agent(\"opus\")\n    \
          _ = reviewer(\"review the diff — 差分 ✓\", \"opus\")\n    \
          _ = reviewer(\"review the diff — 差分 ✓\", 5m)\n    \
          _ = reviewer(\"review the diff — 差分 ✓\", [ 1 ])\n",
@@ -936,7 +936,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
         "review",
         "manual",
         "",
-        "    listed :: claude.agent([ ])\n    \
+        "    listed := claude.agent([ ])\n    \
          ping([ ])\n    \
          ping({ })\n    \
          _ = reviewer(\"review the diff — 差分 ✓\", [ ])\n",
@@ -1177,7 +1177,7 @@ fn a_setting_takes_the_bare_word_and_code_keeps_its_dot() {
         "review",
         "manual",
         "",
-        "    critic :: claude.agent(model=\"sonnet\", effort=high)\n    \
+        "    critic := claude.agent(model=\"sonnet\", effort=high)\n    \
          _ = critic(\"レビュー — review ✓\")\n",
     )));
     let (stdout, stderr, code) = validate(dir.path());

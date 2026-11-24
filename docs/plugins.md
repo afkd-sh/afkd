@@ -217,7 +217,7 @@ main = true
   type = "int"
 ```
 
-A config that imports this plugin declares `reviewer :: echoer.agent()` and names the
+A config that imports this plugin declares `reviewer :: agent(echoer)` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
 a parameter that takes such an agent, and `echoer.Reply`, the reply a call to one returns
 in its `.ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the

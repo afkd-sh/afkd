@@ -4,7 +4,7 @@
 // `name=name`, and `~a.b` and `~f()` are the same error, whose hints write `b=a.b` and
 // `name=f()`. Each is bound as its hint writes it: `~pause` with a `pause` in scope reports
 // nothing more, and `~effort` or `~at` with nothing of that name in scope reports what
-// `effort=effort` would, on an agent made at load and a plugin action; `~f()` has no name to
+// `effort=effort` would, on a local agent and a plugin action; `~f()` has no name to
 // bind and is dropped.
 import "afkd"
 import "svc:manual"
@@ -23,7 +23,7 @@ pick :: proc() -> duration {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    writer :: claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // note: an enum value is written with a leading dot // hint: write one of .low, .medium, .high, .xhigh or .max
+    writer := claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // note: an enum value is written with a leading dot // hint: write one of .low, .medium, .high, .xhigh or .max
     cfg := Config{ pause: 2m, tries: 3 }
     pause := 90s
     a := deploy("café — カフェ", ~pause) // error: a named argument takes no ~ // hint: write pause=pause

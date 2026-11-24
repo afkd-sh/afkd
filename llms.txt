@@ -370,9 +370,10 @@ queues, services, triggers, plugins, the daemon and validation, each with comple
 An **agent** is a named, pre-tuned worker with a deadline, declared as a block that names
 its kind — `claude` and `codex` are compiled in, each imported from its agent package,
 `import "ai:claude"`, and a plugin can add more (§9) — whose lines are its settings:
-`reviewer :: agent(claude) { model "opus"; effort high }`. In a proc's block it may also be
-made by a call, `claude.agent(model="opus", effort=.high)`, where a word is written as an
-enum's member, `.high`, and a list as a list, `allow=[ "Bash", "Read" ]`; a local always is.
+`reviewer :: agent(claude) { model "opus"; effort high }`, at the top level and in a proc's
+block alike. A local is made by a call, `writer := claude.agent(model="opus", effort=.high)`,
+where a word is written as an enum's member, `.high`, and a list as a list,
+`allow=[ "Bash", "Read" ]`.
 
 | Argument          | Kinds         | Value                                     | Default      |
 |-------------------|---------------|-------------------------------------------|--------------|
@@ -402,15 +403,17 @@ per call, as `mcp__afkd__<name>`: a call runs as the caller's code, in its work 
 sandbox, and a failing one answers the agent with its message.
 
 An argument not valid for the kind is an error with a did-you-mean, and every argument is
-passed by name. The old `name :: agent(claude) { … }` form is a load error whose hint
-writes the call. `model` is free text: an unrecognized claude model is an `afkd lint`
-finding and is forwarded anyway, so a brand-new model works before afkd learns its name,
-and codex models are never reported.
+passed by name. `name :: claude.agent(…)`, an agent declared with `::` by its call, is a
+load error whose hint writes the block, and `x := agent(claude) { … }`, a local written as
+a block, one whose hint writes the call. `model` is free text: an unrecognized claude model
+is an `afkd lint` finding and is forwarded anyway, so a brand-new model works before afkd
+learns its name, and codex models are never reported.
 
 A local, `writer := claude.agent(model=model)`, makes the agent each time its code runs, so
 a setting can be a value the code picked, and one afkd refuses, such as a `timeout` of `0s`,
 fails the run there. A local agent keeps no conversation: a `session` other than `.fresh`,
-or a session key on it, is a load error whose hint declares it with `::`.
+or a session key on it, is a load error whose hint writes the block that declares it with
+`::`, as in `writer :: agent(claude) { model model }`.
 
 **Calls.** `reviewer(prompt)` runs the agent once with a `str` prompt, its first argument;
 a prompt over several lines is a backtick string inside the parentheses, the `)` on the
@@ -436,8 +439,9 @@ turns")`. An agent sums every call under its name, those on its sessions include
 session sums its own conversation's. Each reads `0.0`, `0` and `0s` before the first call,
 and a field the kind lacks is a load error naming the ones it has.
 
-**Typed replies.** A claude or codex agent may declare the type of its answer in brackets
-after the call's name, `finder :: claude.agent[list[Bad_File]](…)`, where the type is JSON data: a
+**Typed replies.** A claude or codex agent may declare the type of its answer after `->`,
+`finder :: agent(claude) -> list[Bad_File] { … }`, or in brackets after a local's call,
+`claude.agent[list[Bad_File]](…)`, where the type is JSON data: a
 struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
 schema of it, and a call returns `result[list[Bad_File], claude.Error]`:
 `match finder(p) { .ok(files) => for bad in files { … }; .err(e) => … }`, or

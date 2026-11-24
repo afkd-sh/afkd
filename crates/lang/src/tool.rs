@@ -315,7 +315,7 @@ greeter :: agent(codex) { tools fn.partial(say, text=GREETING) }
     #[test]
     fn a_list_given_as_a_value_is_the_tools_written_in_place() {
         // A constant list in a block, a constant's field holding an `fn.partial`, and a
-        // constant list in the call that declares a local agent: each gives the agent the
+        // constant list in a local agent's block: each gives the agent the
         // tools the same procs written in place give, the name, the description, the input
         // without the parameter bound, and the values bound alike.
         let src = r#"import "ai:codex"
@@ -348,7 +348,7 @@ listed :: agent(codex) { tools KIT }
 stepped :: agent(codex) { tools NIGHTLY.step }
 
 go :: proc() {
-  local :: codex.agent(tools=KIT)
+  local :: agent(codex) { tools KIT }
   _ = local("Go.")
 }
 "#;
@@ -391,7 +391,7 @@ go :: proc() {
         assert_eq!(
             tools(src, "go::local"),
             written,
-            "a constant list in the call that declares a local agent"
+            "a constant list in a local agent's block"
         );
     }
 

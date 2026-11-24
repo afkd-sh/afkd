@@ -4,11 +4,10 @@
 // it belongs to it, and `daemon.afk` loads it with `import "agents"`. Other files reach
 // its definitions as `agents.<name>`.
 //
-// A call makes an agent: `claude.agent(…)` or `codex.agent(…)`, its kind imported from
-// its agent package, and every setting a named argument. A call is code, so it writes an
-// enum's member with a dot, `effort=.high`; an agent block's setting writes it bare,
-// `effort high`. A list is a list. Every setting is optional; the defaults are shown in
-// comments.
+// A block declares an agent: `agent(claude) { … }` or `agent(codex) { … }`, its kind
+// imported from its agent package, and every setting a line of it. A word is written
+// bare, `high`, and a list as its items. Every setting is optional; the defaults are
+// shown in comments.
 
 import "ai:claude"
 import "ai:codex"

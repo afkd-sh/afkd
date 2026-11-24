@@ -121,7 +121,7 @@ fn a_local_definition_is_visible_in_its_whole_block_and_nested_blocks() {
 
 review :: proc(diff: str) {
   early := critic("before the declaration")
-  critic :: claude.agent(model="opus")
+  critic :: agent(claude) { model "opus" }
   if diff != "" {
     critic("nested if: #{diff}")
     for _ in 0..<2 {
@@ -133,16 +133,16 @@ review :: proc(diff: str) {
   }
   helper :: proc() {
     critic("from a local proc")
-    inner :: claude.agent(model="haiku")
+    inner :: agent(claude) { model "haiku" }
     inner("deep")
   }
   helper()
   {
-    twin :: claude.agent(model="a")
+    twin :: agent(claude) { model "a" }
     twin("one")
   }
   {
-    twin :: claude.agent(model="b")
+    twin :: agent(claude) { model "b" }
     twin("two")
   }
 }

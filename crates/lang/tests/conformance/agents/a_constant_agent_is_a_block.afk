@@ -2,9 +2,10 @@
 // spec: 5.1, 5.6, 7.1, 7.2, 7.3, 7.6
 // A constant agent is declared as a block with its kind in parentheses, as a service is: its
 // settings are written as any body's, a word bare, a list bare, and its
-// reply type follows `->`. Without a body every setting is its default. In a proc's block an
-// agent may also be made by a call, and a local always is; a call to a block agent sets its
-// own timeout, model and effort.
+// reply type follows `->`. Without a body every setting is its default. It is a block in a
+// proc's block too, with or without a reply type; a local is made by a call,
+// `writer := claude.agent(…)`. A call to a block agent sets its own timeout, model and
+// effort.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/kanban"
@@ -61,7 +62,7 @@ fast :: agent(kanban.fast) { tier large }
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     critic :: agent(claude) { model "opus" }
-    caller :: claude.agent(model="opus")
+    judge :: agent(claude) -> Bad_File? { model "opus"; effort high }
     writer := claude.agent(model="haiku")
     files: list[Bad_File] = finder("find every invalid file — 無効なファイル") ?? []
     match finder("again", model="opus", effort=.high, timeout=2h) {
@@ -74,6 +75,7 @@ site :: service(manual) {
     $ echo "#{len(files)} #{notes("n") ?? ""} #{quick("q") ?? ""} #{careful("c") ?? ""}"
     _ = scribe_agent("draft the notes — メモ")
     $ echo "#{steady("s") ?? ""} #{reviewer("r") ?? ""}"
-    $ echo "#{fast("f") ?? ""} #{critic("c") ?? ""} #{caller("c") ?? ""} #{writer("w") ?? ""}"
+    verdict := judge("judge it") ?? nil
+    $ echo "#{fast("f") ?? ""} #{critic("c") ?? ""} #{verdict == nil} #{writer("w") ?? ""}"
   }
 }

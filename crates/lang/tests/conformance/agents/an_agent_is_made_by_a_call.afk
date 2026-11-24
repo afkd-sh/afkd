@@ -3,9 +3,9 @@
 // A call makes an agent: `claude.agent(…)` and `codex.agent(…)`, its settings named
 // arguments and its reply type in brackets. The call is code: an enum setting takes
 // `.high` or a `claude.Effort` a constant or a parameter holds, and an agent block
-// takes the bare word. A list setting takes a list. Declared
-// with `::` it is a constant, at the top level or in a block, and is passed, called and
-// given to `claude.session` as any agent is.
+// takes the bare word. A list setting takes a list. `::` makes no constant by the call:
+// the call is the value of a `:=` local, which is passed, called and given to
+// `claude.session` as any agent is.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 Level :: enum { low, high }
@@ -41,7 +41,7 @@ audit :: proc(card: str) -> claude.Session[list[Bad_File]] {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    critic :: claude.agent[Level](effort=.low, model="haiku")
+    critic := claude.agent[Level](effort=.low, model="haiku")
     level: Level = critic("how bad is it?") ?? .low
     said: str = plain("hi ✓") ?? ""
     same: str = text("hi") ?? ""

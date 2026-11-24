@@ -2970,10 +2970,9 @@ fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
 }
 
 #[test]
-fn a_block_agent_and_a_call_agent_with_the_same_settings_are_the_same_agent() {
-    // The two forms of one agent in a proc's block, where both are legal, laid out line for
-    // line alike: each lowers to the agent the other does, its identity, kind, settings and
-    // their lines, reply shape and tools all equal.
+fn a_block_agent_in_a_procs_block_lowers_under_its_owner_with_its_settings_reply_and_tools() {
+    // A block agent in a proc's block lowers under `site::critic`, owned by the proc it is
+    // declared in, with its settings, its reply shape and its tools.
     let config = |inner: &str| {
         format!(
             r##"import "afkd"; import "svc:manual"; import "ai:claude"
@@ -3021,45 +3020,33 @@ site :: service(manual) {{
       skills  "review"
     }"#,
     );
-    let call = config(
-        r#"    critic :: claude.agent[Verdict](
-      model="opus — 日本",
-      effort=EFFORT,
-      permission_mode=.dont_ask,
-      allow=[ "Read", "Grep", "Bash(make *)" ],
-      session=.shared,
-      tools=[ run_check ],
-    )
-    helper :: claude.agent(
-      timeout=30m,
-      effort=.high,
-      skills=[ "review" ],
-    )"#,
-    );
-    // Each agent without the file it is in, which is a tree of its own per form.
-    let agents = |src: &str| {
-        let program = ir_of(src, &[]);
-        program
-            .agents
-            .into_iter()
-            .map(|agent| {
-                let Origin { identity, line, .. } = agent.origin;
-                (
-                    identity,
-                    line,
-                    agent.kind,
-                    agent.settings,
-                    agent.reply,
-                    agent.tools,
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let (block, call) = (agents(&block), agents(&call));
-    assert_eq!(block.len(), 2, "both agents lower: {block:?}");
-    let identities: Vec<&str> = block.iter().map(|a| a.0.as_str()).collect();
+    let program = ir_of(&block, &[]);
+    let agents: Vec<_> = program
+        .agents
+        .into_iter()
+        .map(|agent| {
+            let Origin { identity, line, .. } = agent.origin;
+            (
+                identity,
+                line,
+                agent.kind,
+                agent.settings,
+                agent.reply,
+                agent.tools,
+            )
+        })
+        .collect();
+    assert_eq!(agents.len(), 2, "both agents lower: {agents:?}");
+    let identities: Vec<&str> = agents.iter().map(|a| a.0.as_str()).collect();
     assert_eq!(identities, ["site::critic", "site::helper"]);
-    assert!(block[0].4.is_some(), "the critic replies with a Verdict");
-    assert_eq!(block[0].5.len(), 1, "the critic calls run_check as a tool");
-    assert_eq!(block, call, "a block agent is the agent its call makes");
+    assert!(agents[0].4.is_some(), "the critic replies with a Verdict");
+    assert_eq!(agents[0].5.len(), 1, "the critic calls run_check as a tool");
+    let keys = |settings: &Settings| -> Vec<String> {
+        settings.entries.iter().map(|e| e.key.clone()).collect()
+    };
+    assert_eq!(
+        keys(&agents[0].3),
+        ["model", "effort", "permission_mode", "allow", "session"]
+    );
+    assert_eq!(keys(&agents[1].3), ["timeout", "effort", "skills"]);
 }

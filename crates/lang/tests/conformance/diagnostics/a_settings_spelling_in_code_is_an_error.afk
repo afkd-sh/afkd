@@ -21,7 +21,7 @@ tidy :: proc(card: kanban.Card) {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    builder :: claude.agent(
+    builder := claude.agent(
       effort=high, // error: unknown name "high" // note: an enum value is written with a leading dot // hint: write .high
     )
     promote(canary) // error: unknown name "canary"

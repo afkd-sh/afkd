@@ -206,10 +206,10 @@ pub struct AliasDecl {
 }
 
 /// A definition: its kind, the kind argument in parentheses, and its settings. An agent is
-/// declared as a block, `agent(claude) -> T { … }`, or in a block also made by a call,
-/// `claude.agent[T](…)` (reference §7.1), whose kind, reply type and span are read off the
-/// call, which it keeps. A block written as a local's value, `x := agent(claude) { … }`, is
-/// read as a block, so it is refused once.
+/// declared as a block, `agent(claude) -> T { … }`, in every block (reference §7.1). The
+/// call `claude.agent[T](…)` is kept only so the load can refuse `name :: claude.agent(…)`:
+/// an agent declared with `::` is a block. A block written as a local's value,
+/// `x := agent(claude) { … }`, is read as a block, so it is refused once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definition {
     /// `queue`, `sandbox`, `agent` or `service`.

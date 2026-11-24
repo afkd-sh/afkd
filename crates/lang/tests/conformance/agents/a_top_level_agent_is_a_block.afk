@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.1, 7.1
-// At the top level a constant agent is its block: one made by the call is an error whose
+// An agent declared with `::` is its block: one made by the call is an error whose
 // hint writes the block, its kind in parentheses, its reply type after `->` and each named
 // argument as a setting, an enum's member as its word, a list as its items and a value over
 // more than one line as `…`. The error sits on the call's first line, its callee and
@@ -21,13 +21,13 @@ run_check :: proc(path: str) -> str {
   "checked #{path}"
 }
 
-critic :: claude.agent[Verdict](model="opus", effort=.high, timeout=30m) // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write critic :: agent(claude) -> Verdict { model "opus"; effort high; timeout 30m }
-reader :: claude.agent(allow=[ "Read", "Grep" ], deny=[ ]) // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write reader :: agent(claude) { allow "Read", "Grep"; deny [ ] }
-checker :: claude.agent(tools=[ run_check ], session=.shared) // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write checker :: agent(claude) { tools run_check; session shared }
-quick :: claude.agent() // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write quick :: agent(claude)
-fast :: kanban.fast_agent(tier=.large) // error: a top-level agent is declared as a block: agent(kanban.fast) { … } // hint: write fast :: agent(kanban.fast) { tier large }
-lister :: ai_codex.agent[list[str]](model="gpt-5.1-codex", effort=.minimal) // error: a top-level agent is declared as a block: agent(ai_codex) { … } // hint: write lister :: agent(ai_codex) -> list[str] { model "gpt-5.1-codex"; effort minimal }
-writer :: claude.agent( // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write writer :: agent(claude) { model …; allow "Read", "Bash(grep -r 日本 *)"; effort low }
+critic :: claude.agent[Verdict](model="opus", effort=.high, timeout=30m) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write critic :: agent(claude) -> Verdict { model "opus"; effort high; timeout 30m }
+reader :: claude.agent(allow=[ "Read", "Grep" ], deny=[ ]) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write reader :: agent(claude) { allow "Read", "Grep"; deny [ ] }
+checker :: claude.agent(tools=[ run_check ], session=.shared) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write checker :: agent(claude) { tools run_check; session shared }
+quick :: claude.agent() // error: an agent declared with :: is a block: agent(claude) { … } // hint: write quick :: agent(claude)
+fast :: kanban.fast_agent(tier=.large) // error: an agent declared with :: is a block: agent(kanban.fast) { … } // hint: write fast :: agent(kanban.fast) { tier large }
+lister :: ai_codex.agent[list[str]](model="gpt-5.1-codex", effort=.minimal) // error: an agent declared with :: is a block: agent(ai_codex) { … } // hint: write lister :: agent(ai_codex) -> list[str] { model "gpt-5.1-codex"; effort minimal }
+writer :: claude.agent( // error: an agent declared with :: is a block: agent(claude) { … } // hint: write writer :: agent(claude) { model …; allow "Read", "Bash(grep -r 日本 *)"; effort low }
   model=(
     "opus"
   ),

@@ -99,7 +99,7 @@ pub struct Sandbox {
     pub settings: Settings,
 }
 
-/// `name :: kind.agent(…)` (§9).
+/// `name :: agent(kind) { … }` (§9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
     /// Its name and place.

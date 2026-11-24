@@ -384,7 +384,7 @@ ship :: proc(pick: proc(repo: str) -> (int, str)?) {
   hint: write `(proc(repo: str) -> (int, str))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil
 == parser/agent_reply_brackets_hold_no_type ==
 daemon.afk:4:26: error: the brackets after claude.agent hold its reply type
-  finder :: claude.agent[1 + 2](model="sonnet")
+  finder := claude.agent[1 + 2](model="sonnet")
                          ^^^^^
   hint: write a type, as in claude.agent[list[Bad_File]](…)
 == parser/reply_type_after_an_arrow ==
@@ -2285,7 +2285,7 @@ fixer :: agent(claude) { tools READS }
   hint: write allow READS
 == check/tools_is_a_list_of_procs ==
 daemon.afk:4:31: error: tools is a list of procs, and 5 is an int
-  fixer :: claude.agent(tools=5)
+  fixer := claude.agent(tools=5)
                               ^
   hint: write tools=[ run_check, … ]
 == check/tools_listed_strings_go_in_allow ==
@@ -2367,7 +2367,7 @@ fixer :: agent(claude) { tools split }
   hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/plugin_kind_takes_no_tools ==
 daemon.afk:12:44: error: scribe.agent takes no tools
-  writer :: scribe.agent(model="scribe-2", tools=[ run_check ])
+  writer := scribe.agent(model="scribe-2", tools=[ run_check ])
                                            ^^^^^
   note: only a claude or codex agent calls procs as tools
   hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
@@ -2654,7 +2654,7 @@ daemon.afk:5:3: error: an agent's own tools go in allow
   ^^^^^
   hint: write allow "Read", "Grep — 日本"
 == check/top_level_agent_call ==
-daemon.afk:5:11: error: a top-level agent is declared as a block: agent(claude) { … }
+daemon.afk:5:11: error: an agent declared with :: is a block: agent(claude) { … }
 critic :: claude.agent[Verdict](model="opus", effort=.high, allow=[ "Read", "Grep — 日本" ])
           ^^^^^^^^^^^^^^^^^^^^^
   hint: write critic :: agent(claude) -> Verdict { model "opus"; effort high; allow "Read", "Grep — 日本" }
@@ -2663,8 +2663,8 @@ daemon.afk:6:13: error: a local agent is made by a call: claude.agent(…)
   finder := agent(claude) -> list[Bad_File] {
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.high, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
-== check/agent_call_outside_a_declaration ==
-daemon.afk:8:16: error: claude.agent(…) makes an agent only as the value of a declaration or a local
+== check/agent_call_outside_a_local ==
+daemon.afk:8:16: error: claude.agent(…) makes an agent only as the value of a := local
   return count(claude.agent(model=model))
                ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: make it on a line of its own: a := claude.agent(…)
@@ -2672,7 +2672,7 @@ daemon.afk:8:16: error: claude.agent(…) makes an agent only as the value of a 
 daemon.afk:5:35: error: a local agent cannot keep a conversation
   notes := claude.session(writer, key="#{card}/notes — メモ")
                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: declare it with ::, as in writer :: claude.agent(model=model)
+  hint: declare it with ::, as in writer :: agent(claude) { model model }
 == check/local_enum_member_names_its_enum ==
 daemon.afk:4:13: error: cannot tell which enum .high belongs to
   effort := .high
@@ -2852,7 +2852,7 @@ daemon.afk:2:3: error: unknown setting "lanes" for queue
   hint: its settings are capacity
 == settings/setting_of_the_other_kind ==
 daemon.afk:4:50: error: codex.agent has no parameter "allow"
-  reviewer :: codex.agent(model="gpt-5.1-codex", allow=[ "Bash" ])
+  reviewer := codex.agent(model="gpt-5.1-codex", allow=[ "Bash" ])
                                                  ^^^^^
   note: allow is a parameter of claude.agent
   hint: remove it, or call claude.agent(…)

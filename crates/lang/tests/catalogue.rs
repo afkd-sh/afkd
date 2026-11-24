@@ -618,7 +618,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/agent_reply_brackets_hold_no_type",
             "the brackets after claude.agent hold its reply type",
-            "import \"ai:claude\"\n\ngo :: proc() {\n  finder :: claude.agent[1 + 2](model=\"sonnet\")\n  _ = finder(\"find — 探す\")\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc() {\n  finder := claude.agent[1 + 2](model=\"sonnet\")\n  _ = finder(\"find — 探す\")\n}\n",
         ),
         main_case(
             "parser/reply_type_after_an_arrow",
@@ -2543,7 +2543,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tools_is_a_list_of_procs",
             "tools is a list of procs, and 5 is an int",
-            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  fixer :: claude.agent(tools=5)\n  return fixer(\"fix it — 直す\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  fixer := claude.agent(tools=5)\n  return fixer(\"fix it — 直す\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/tools_listed_strings_go_in_allow",
@@ -2620,7 +2620,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_kind_takes_no_tools",
             "scribe.agent takes no tools",
-            "import \"@test/scribe\"\n\n/// Runs one make target.\n///\n/// Parameters:\n///   name : The make target — lint or test.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\ngo :: proc() {\n  writer :: scribe.agent(model=\"scribe-2\", tools=[ run_check ])\n  _ = writer(\"draft — 下書き\")\n}\n",
+            "import \"@test/scribe\"\n\n/// Runs one make target.\n///\n/// Parameters:\n///   name : The make target — lint or test.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\ngo :: proc() {\n  writer := scribe.agent(model=\"scribe-2\", tools=[ run_check ])\n  _ = writer(\"draft — 下書き\")\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -2904,7 +2904,7 @@ fn cases() -> Vec<Case> {
         .installed(&[("@test/scribe", Provider)]),
         main_case(
             "check/top_level_agent_call",
-            "a top-level agent is declared as a block: agent(claude) { … }",
+            "an agent declared with :: is a block: agent(claude) { … }",
             "import \"ai:claude\"\n\nVerdict :: struct { pass: bool, notes: str }\n\ncritic :: claude.agent[Verdict](model=\"opus\", effort=.high, allow=[ \"Read\", \"Grep — 日本\" ])\n",
         ),
         main_case(
@@ -2913,8 +2913,8 @@ fn cases() -> Vec<Case> {
             "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) -> list[Bad_File] {\n    model \"sonnet\"\n    effort high\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = finder(\"find every invalid file\") ?? [ ]\n  return len(files)\n}\n",
         ),
         main_case(
-            "check/agent_call_outside_a_declaration",
-            "claude.agent(…) makes an agent only as the value of a declaration or a local",
+            "check/agent_call_outside_a_local",
+            "claude.agent(…) makes an agent only as the value of a := local",
             "import \"ai:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(a(\"count — 数える\")?? \"\")\n}\n\ngo :: proc(model: str) -> int {\n  return count(claude.agent(model=model))\n}\n",
         ),
         main_case(
@@ -3105,7 +3105,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/setting_of_the_other_kind",
             "codex.agent has no parameter \"allow\"",
-            "import \"ai:codex\"\n\ngo :: proc() -> str {\n  reviewer :: codex.agent(model=\"gpt-5.1-codex\", allow=[ \"Bash\" ])\n  return reviewer(\"review — 見直す\") ?? \"\"\n}\n",
+            "import \"ai:codex\"\n\ngo :: proc() -> str {\n  reviewer := codex.agent(model=\"gpt-5.1-codex\", allow=[ \"Bash\" ])\n  return reviewer(\"review — 見直す\") ?? \"\"\n}\n",
         ),
         main_case(
             "settings/tools_go_in_allow",
@@ -3115,7 +3115,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/disallowed_tools_go_in_deny",
             "claude.agent has no parameter \"disallowed_tools\"",
-            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  reviewer :: claude.agent(\n    disallowed_tools=[ \"Bash(git push *)\", \"WebFetch\" ],\n  )\n  return reviewer(\"review — 見直す\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  reviewer := claude.agent(\n    disallowed_tools=[ \"Bash(git push *)\", \"WebFetch\" ],\n  )\n  return reviewer(\"review — 見直す\") ?? \"\"\n}\n",
         ),
         main_case(
             "settings/allow_rule_under_bypass",

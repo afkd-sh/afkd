@@ -155,8 +155,9 @@ struct Builder<'a> {
     result_fallbacks: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
-    /// Each local a call makes an agent for, by its file and name, with the call's span.
-    made_agents: &'a HashMap<(FileId, Span), Span>,
+    /// Each local a call makes an agent for, by its file and name, with the block that declares
+    /// it with `::` (the builder reads only the key).
+    made_agents: &'a HashMap<(FileId, Span), String>,
     /// The shape of the type each `json.decode` call names, by the callee's file and span.
     decode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
     /// The shape of the value each `json.encode` call writes, by the callee's file and span.
@@ -716,10 +717,7 @@ impl<'a> Builder<'a> {
                 let Some(FoundKind { kind, schema }) = self.kind(file, decl, def) else {
                     return;
                 };
-                let (settings, tools) = match &def.call {
-                    Some(_) => self.agent_args(cx, def.args(), &schema.settings),
-                    None => self.agent_body(cx, body, &schema.settings),
-                };
+                let (settings, tools) = self.agent_body(cx, body, &schema.settings);
                 let reply = self.agent_replies.get(&(file, decl.name.span)).cloned();
                 // Its tools are resolved once every proc is built.
                 if let Some(tools) = tools {
@@ -838,45 +836,8 @@ impl<'a> Builder<'a> {
         Settings { entries }
     }
 
-    /// The settings the arguments `args` of the call that makes an agent give it (§9.2),
-    /// each folded at load and shaped by its key in `schema` as a body's value is: an enum
-    /// member is its word, and a list of them a list of words.
-    fn agent_args(
-        &mut self,
-        cx: &mut Cx<'_>,
-        args: &[ast::Arg],
-        schema: &Schema,
-    ) -> (Settings, Option<GivenTools>) {
-        let mut entries = Vec::new();
-        let mut tools = None;
-        for arg in args {
-            let Some(name) = &arg.name else {
-                self.fault(cx.file, arg.span, "an agent's settings are passed by name");
-                continue;
-            };
-            if let Some(given) = self.tool_lists.get(&(cx.file, name.span)) {
-                tools = Some(self.agent_tools(cx, &arg.value, given));
-                continue;
-            }
-            let line = self.line(cx.file, name.span);
-            let Some(key) = schema.key(&name.name) else {
-                let shown = &name.name;
-                self.fault(cx.file, name.span, format!("unknown setting \"{shown}\""));
-                continue;
-            };
-            let value = self.fold(cx, &arg.value);
-            entries.push(Setting {
-                key: name.name.clone(),
-                value: schema::shaped(&key.ty, value),
-                line,
-            });
-        }
-        (Settings { entries }, tools)
-    }
-
     /// The settings an agent's block `body` gives it (§9.1), each shaped by its key in
-    /// `schema`, and the tools its `tools` gives, as [`agent_args`](Self::agent_args) reads a
-    /// call's.
+    /// `schema`, and the tools its `tools` gives.
     fn agent_body(
         &mut self,
         cx: &mut Cx<'_>,
@@ -3114,7 +3075,7 @@ parse[T] :: proc(text: str) -> result[T, json.Error] {
   helper :: proc(s: str) -> str {
     s
   }
-  writer :: claude.agent(model="haiku")
+  writer :: agent(claude) { model "haiku" }
   made := claude.agent(model="haiku")
   said := writer("read — 日本") ?? ""
   again := made(said) ?? ""
@@ -3427,7 +3388,7 @@ label :: proc(n: str) -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     n := coder("count ✓") ?? ""
-    local :: claude.agent(model="haiku")
+    local :: agent(claude) { model "haiku" }
     l := local(`
       Read the plan.
       `

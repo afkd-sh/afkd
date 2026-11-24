@@ -47,10 +47,10 @@ use crate::types::{
 /// reads.
 pub(crate) const LOCAL_AGENT_BLOCK: &str = "a local agent is made by a call";
 
-/// How the error for a top-level constant agent written as the call, `name ::
-/// claude.agent(…)`, opens, which
+/// How the error for a constant agent written as the call, `name :: claude.agent(…)`, at
+/// the top level or in a block, opens, which
 /// [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling) reads.
-pub(crate) const TOP_LEVEL_AGENT_CALL: &str = "a top-level agent is declared as a block";
+pub(crate) const CONSTANT_AGENT_CALL: &str = "an agent declared with :: is a block";
 
 /// The body of a definition written without one: `name :: queue`.
 static EMPTY: Body = Body {
@@ -978,8 +978,9 @@ impl<'a> Checker<'a> {
     /// Agent `decl` (§9.1, §9.2): its block, or the call that makes it, its arguments, the
     /// agent's settings, bound against its kind's parameters, then the rules of each value
     /// known at load. A block written as a local's value is refused with the call to write
-    /// in its place, and nothing in it is checked more. A call at the top level is refused
-    /// with the block to write, once its kind is found, and still bound and checked.
+    /// in its place, and nothing in it is checked more. A call declared with `::`, at the top
+    /// level or in a block, is refused with the block to write, once its kind is found, and
+    /// still bound and checked.
     fn agent(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, def: &'a Definition) {
         let Some(kind) = &def.arg else {
             return;
@@ -1001,13 +1002,8 @@ impl<'a> Checker<'a> {
             return;
         };
         // A kind its file does not import is that error alone, as one not found is.
-        let local = self
-            .resolved
-            .locals
-            .defs
-            .contains_key(&(sc.file, decl.name.span.start));
-        if !local && !self.agent_kind_unimported(sc.file, kind) {
-            self.top_level_agent_call(sc.file, decl, def, kind, &found);
+        if !self.agent_kind_unimported(sc.file, kind) {
+            self.constant_agent_call(sc.file, decl, def, kind, &found);
         }
         let shown = self.text(sc.file, kind.span);
         let sig = agent_params(&found, self.program.agents);
@@ -1276,6 +1272,7 @@ impl<'a> Checker<'a> {
             }
             return Type::Unknown;
         };
+        let block = self.agent_as_block(sc.file, &name.name, &kind, &made, &found);
         let kind = self.found_agent_kind(found.kind.clone());
         let reply = self.made_reply(sc.file, name.span, &made, kind.as_ref());
         let shown = self.text(sc.file, made.callee);
@@ -1289,15 +1286,15 @@ impl<'a> Checker<'a> {
             };
             self.agent_arg_rules(sc, &found, &param.name, &arg.value);
             if param.name == "session" && !is_member(&arg.value, "fresh") {
-                self.keeps_no_conversation(sc.file, &name.name, call.span, arg.value.span);
+                self.keeps_no_conversation(sc.file, arg.value.span, &block);
             }
         }
-        self.made_agents.insert((sc.file, name.span), call.span);
+        self.made_agents.insert((sc.file, name.span), block);
         kind.map_or(Type::Unknown, |kind| Type::Agent(kind, Box::new(reply)))
     }
 
-    /// Reports `call`, a call that makes an agent where no declaration or local takes it
-    /// (§9.1): an agent is known by its name. Its arguments are typed for their own
+    /// Reports `call`, a call that makes an agent where no `:=` local takes it (§9.1): an
+    /// agent is known by its name. Its arguments are typed for their own
     /// consistency only, and it is `Unknown`, so nothing more is reported.
     pub(super) fn misplaced_agent(
         &mut self,
@@ -1310,7 +1307,7 @@ impl<'a> Checker<'a> {
             sc.file,
             Diagnostic::error(
                 call.span,
-                format!("{shown}(…) makes an agent only as the value of a declaration or a local"),
+                format!("{shown}(…) makes an agent only as the value of a := local"),
             )
             .hint(format!("make it on a line of its own: a := {shown}(…)")),
         );
@@ -1320,21 +1317,14 @@ impl<'a> Checker<'a> {
         vec![Type::Unknown]
     }
 
-    /// Reports the conversation local agent `name`, made by the call at `call` in `file`,
-    /// is asked to keep at `at`: a `session` other than `.fresh`, or a session key (§9.5).
-    /// A conversation is kept under a declared agent's name.
-    pub(super) fn keeps_no_conversation(&mut self, file: FileId, name: &str, call: Span, at: Span) {
-        let text = self.text(file, call);
-        let written = if text.contains('\n') {
-            let callee = text.split('(').next().unwrap_or(text);
-            format!("{callee}(…)")
-        } else {
-            text.to_owned()
-        };
+    /// Reports the conversation a local agent is asked to keep at `at` in `file`: a `session`
+    /// other than `.fresh`, or a session key (§9.5). A conversation is kept under a declared
+    /// agent's name, so the hint writes `block`, the block that declares the local's settings.
+    pub(super) fn keeps_no_conversation(&mut self, file: FileId, at: Span, block: &str) {
         self.push(
             file,
             Diagnostic::error(at, "a local agent cannot keep a conversation")
-                .hint(format!("declare it with ::, as in {name} :: {written}")),
+                .hint(format!("declare it with ::, as in {block}")),
         );
     }
 
@@ -1429,11 +1419,10 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// Refuses top-level agent `decl` made by its call, of `found` named `kind`, with the
-    /// block that declares it in its place: its kind in parentheses, its reply type after
-    /// `->` and each named argument as a setting, one line with the settings apart by `;`
-    /// (§9.1). The error sits on the callee and its brackets, the call's first line.
-    fn top_level_agent_call(
+    /// Refuses agent `decl` declared with `::` and made by its call, of `found` named `kind`,
+    /// at the top level or in a block, with the block that declares it in its place (§9.1).
+    /// The error sits on the callee and its brackets, the call's first line.
+    fn constant_agent_call(
         &mut self,
         file: FileId,
         decl: &'a ast::Decl,
@@ -1450,6 +1439,30 @@ impl<'a> Checker<'a> {
                 .find(']')
                 .map_or(reply.span.end, |at| reply.span.end + at + 1)
         });
+        let block = format!("{}({})", DefKind::Agent.as_str(), kind_text(kind));
+        let written = self.agent_as_block(file, &decl.name.name, kind, &callee, found);
+        self.push(
+            file,
+            Diagnostic::error(
+                Span::new(callee.callee.start, end),
+                format!("{CONSTANT_AGENT_CALL}: {block} {{ … }}"),
+            )
+            .hint(format!("write {written}")),
+        );
+    }
+
+    /// The block that declares agent `name` with the settings of `callee`, a call of `found`
+    /// named `kind`: `name :: agent(kind) -> T { k v; … }`, its reply type after `->` and each
+    /// named argument as a setting, one line with the settings apart by `;`. A call with no
+    /// named argument gives a block with no braces.
+    fn agent_as_block(
+        &self,
+        file: FileId,
+        name: &str,
+        kind: &QName,
+        callee: &AgentCallee<'_>,
+        found: &FoundKind,
+    ) -> String {
         let block = format!("{}({})", DefKind::Agent.as_str(), kind_text(kind));
         let reply = callee
             .reply
@@ -1472,14 +1485,7 @@ impl<'a> Checker<'a> {
         } else {
             format!(" {{ {} }}", settings.join("; "))
         };
-        self.push(
-            file,
-            Diagnostic::error(
-                Span::new(callee.callee.start, end),
-                format!("{TOP_LEVEL_AGENT_CALL}: {block} {{ … }}"),
-            )
-            .hint(format!("write {} :: {block}{reply}{body}", decl.name.name)),
-        );
+        format!("{name} :: {block}{reply}{body}")
     }
 
     /// The setting an agent call's argument `value` is written as, for a key of type `ty`

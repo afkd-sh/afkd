@@ -793,10 +793,10 @@ fn local_definitions_lower_under_their_hidden_identities() {
         r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
-  critic :: claude.agent(
-    model="opus",
-    effort=.high,
-  )
+  critic :: agent(claude) {
+    model  "opus"
+    effort high
+  }
   jail :: sandbox {
     network []
     read_only "/srv/日本"

@@ -63,9 +63,9 @@ This page documents afkd's features. The language they are written in has pages 
 ## Agents
 
 An **agent** is a named, pre-tuned worker with a deadline, declared as a block that names
-its kind, `agent(claude) { … }`, whose lines are its settings; in a proc's block it may
-also be made by a call, `claude.agent(…)`, and a local always is. Code calls it with a
-prompt, `critic(prompt)`.
+its kind, `agent(claude) { … }`, whose lines are its settings, at the top level and in a
+proc's block alike; a local is made by a call, `writer := claude.agent(…)`. Code calls it
+with a prompt, `critic(prompt)`.
 
 <!-- validate: decl -->
 ```conf

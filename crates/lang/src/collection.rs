@@ -452,9 +452,9 @@ pub(crate) fn agent_moved(span: Span, decl: &AgentDecl, alias: Option<&str>) -> 
 /// Whether `diagnostic` is the error for a way of writing an agent that the checker
 /// recognises but the language does not have: an import as `vendor:<kind>`, a reply type
 /// written as `-> T` inside a type, a conversation opened with `session_open`, a local agent
-/// declared as a block, `x := agent(kind) { … }`, or a top-level agent made by its call, `name
-/// :: claude.agent(…)`, `agents` declaring the agent kinds. The repo's own files and examples
-/// must give none.
+/// declared as a block, `x := agent(kind) { … }`, or an agent declared with `::` and made by
+/// its call, `name :: claude.agent(…)`, `agents` declaring the agent kinds. The repo's own
+/// files and examples must give none.
 #[must_use]
 pub fn writes_a_retired_agent_spelling(diagnostic: &Diagnostic, agents: &[AgentDecl]) -> bool {
     let session_open = format!("has no value \"{}\"", stdlib::SESSION_OPEN);
@@ -470,7 +470,7 @@ pub fn writes_a_retired_agent_spelling(diagnostic: &Diagnostic, agents: &[AgentD
                 && diagnostic.message.ends_with(&session_open))
             || [
                 crate::check::LOCAL_AGENT_BLOCK,
-                crate::check::TOP_LEVEL_AGENT_CALL,
+                crate::check::CONSTANT_AGENT_CALL,
             ]
             .iter()
             .any(|form| diagnostic.message.starts_with(&format!("{form}: "))))
@@ -1596,15 +1596,15 @@ mod tests {
                 true,
             ),
             (
-                "a top-level agent is declared as a block: agent(claude) { … }",
+                "an agent declared with :: is a block: agent(claude) { … }",
                 true,
             ),
             (
-                "a top-level agent is declared as a block: agent(kanban.fast) { … }",
+                "an agent declared with :: is a block: agent(kanban.fast) { … }",
                 true,
             ),
             ("an agent is made by a call: claude.agent(…)", false),
-            ("a top-level agent is declared as a block", false),
+            ("an agent declared with :: is a block", false),
             ("std package claude has no value \"sesion\"", false),
             ("std namespace fs has no member \"read\"", false),
             ("unknown agent package \"ai:gemini\"", false),

@@ -124,9 +124,9 @@ mutates :: agent(claude) { tools sums } // error: a tool's proc takes no mut par
 
 ci :: service(manual) {
   on_run proc(run: afkd.Run) {
-    listed :: claude.agent(tools=TOOLS) // error: an agent's own tools go in allow // hint: write allow=TOOLS
-    counted :: claude.agent(tools=5) // error: tools is a list of procs, and 5 is an int // hint: write tools=[ run_check, … ]
-    mixed :: claude.agent(
+    listed := claude.agent(tools=TOOLS) // error: an agent's own tools go in allow // hint: write allow=TOOLS
+    counted := claude.agent(tools=5) // error: tools is a list of procs, and 5 is an int // hint: write tools=[ run_check, … ]
+    mixed := claude.agent(
       tools=[
         run_check,
         "Read", // error: an agent's own tools go in allow // hint: write allow=[ "Read", "Grep" ]

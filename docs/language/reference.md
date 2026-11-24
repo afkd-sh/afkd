@@ -2438,7 +2438,7 @@ definition = expr                                         (a constant, §5.2)
            | type                                         (a type alias, §2.14)
            | 'queue' [ body ]                             (§9.1)
            | 'sandbox' [ body ]                           (§8.1)
-           | agent_call                                   (§7.1)
+           | 'agent' '(' qualified_name ')' [ '->' type ] [ body ]  (§7.1)
            | 'service' '(' qualified_name ')' [ body ]    (§10.1)
 ```
 
@@ -2452,7 +2452,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 | `Name :: schema { … }` | a schema: a settings type of the config's own | §5.4 |
 | `name :: Schema { … }` | an instance of a schema | §5.5 |
 | `Name :: type` | a type alias: a second name for the type | §2.14 |
-| `name :: agent(claude) { … }` | an agent of a worker kind, declared as a block; in a proc's block also made by a call, `claude.agent(…)` | §7.1 |
+| `name :: agent(claude) { … }` | an agent of a worker kind, declared as a block, at the top level and in a proc's block alike; a local made by a call is `name := claude.agent(…)` | §7.1 |
 | `name :: sandbox { … }` | a sandbox policy | §8.1 |
 | `name :: queue` or `name :: queue { … }` | a queue lane | §9.1 |
 | `name :: service(kind) { … }` | a service and its trigger kind | §10.1 |
@@ -2512,7 +2512,7 @@ constant = identifier '::' expr
 
 A constant names a value that is known at load.
 
-- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); an `fn.partial` of load-time values (§6.6); and the call that makes an agent in a proc's block, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn, as an agent's block's settings are (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Four kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); and an `fn.partial` of load-time values (§6.6). An agent is no call: `reviewer :: agent(claude) { … }` is a block whose settings are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
 - **A fallback that fails the load.** A `fail(…)` may stand as the right side of a `??` anywhere in the value: `GH_TOKEN :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")` is a `str`. It runs only when the left side is `nil` or a result's `.err`, and then fails the load at the `fail` with its message, as a `fail` a proc reaches at load fails it at the call. Its reason is evaluated with the rest of the value, so a name in it is checked whether or not it runs. Both sides of every other `??` in the value are evaluated too, so a fallback inside another `??`'s right side runs whenever its own left side is `nil`: chain the reads instead, `env.get("A") ?? env.get("B") ?? fail("A and B are unset")`. This is how a config requires a variable it has nothing to fall back on, such as a secret. Any other `fail(…)` in a constant is refused, since the value is evaluated whole and it would always fail the load.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
@@ -2621,7 +2621,7 @@ slot       = 'proc' '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
 slot_param = name ':' type
 ```
 
-The bodies of a queue, a sandbox, a service, an agent and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). An agent made by a call takes its settings as the call's arguments instead (§7.2).
+The bodies of a queue, a sandbox, a service, an agent and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). A local agent, made by a call as the value of a `:=` local, takes its settings as the call's arguments instead (§7.2).
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
@@ -2904,10 +2904,10 @@ deploy :: service(manual) {
 
 ### 5.6 Local definitions
 
-A constant, struct, enum, type alias, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level. An agent there is its block, `critic :: agent(claude) { … }`, as at the top level, or the call that makes it, `critic :: claude.agent(…)`. It belongs to that block. An agent made with `:=` instead is a local, made by the call alone, whose arguments are read when its code runs (§7.1).
+A constant, struct, enum, type alias, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level. An agent there is its block, `critic :: agent(claude) { … }`, as at the top level; `::` declares an agent only as a block, and the call that makes one, `critic :: claude.agent(…)`, is an error (§7.1). It belongs to that block. An agent made with `:=` instead is a local, made by the call alone, whose arguments are read when its code runs (§7.1).
 
 - **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
-- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
+- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's settings, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
 - **No shadowing.** A local definition whose name is already in scope is an error: a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports, so unlike a local (§4.3) it never shadows a top-level or imported name. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs are bound at load with `::`.** A local proc, declared `name :: proc(…) { … }`, is bound at load as a top-level one is, when no local or parameter exists. It sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4). A proc that reads those is written inline, `name := proc(…) { … }`, a value made when the code runs, which copies in what it reads (§6.4).
@@ -2931,7 +2931,10 @@ ship :: service(manual) {
 }
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
-  critic    :: claude.agent(model="opus", effort=.high)
+  critic :: agent(claude) {
+    model  "opus"
+    effort high
+  }
   MAX_TRIES :: 3
   Verdict :: enum { yes, no }
 
@@ -3475,24 +3478,25 @@ show :: proc(names: list[str], nums: list[int]) {
 ### 7.1 Making an agent
 
 ```text
-agent_decl = identifier '::' agent_call
+agent_decl = identifier '::' 'agent' '(' qualified_name ')' [ '->' type ] [ body ]
 agent_local = identifier ':=' agent_call
 agent_call = identifier '.' agent_member [ '[' type ']' ] '(' [ named_args ] ')'
 agent_member = 'agent' | identifier '_agent'
 ```
 
-An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads the result: its reply, or why it failed (§7.3). At the top level it is declared as a block, `name :: agent(claude) -> T { … }`, its kind in parentheses and its settings its lines; in a proc's block a constant agent is either the block or the call, and a local is made by the call alone. A block and a call with the same settings make the same agent.
+An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads the result: its reply, or why it failed (§7.3). `::` declares an agent as a block, `name :: agent(claude) -> T { … }`, its kind in parentheses and its settings its lines, at the top level and in any block alike (§5.6); a local is made by the call alone, `name := claude.agent(…)`.
 
-- `name :: claude.agent(model="opus")`. The call names the worker kind, and its named arguments are the agent's settings (§7.2). A call with none makes an agent of every default: `reviewer :: claude.agent()`.
-- `name :: claude.agent[T](…)` declares the type of the agent's reply, which a call returns in its `.ok` (§7.4). Without the brackets the agent replies with text, as `claude.agent[str](…)` does.
-- **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.6). Its arguments are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.6, §7.5).
+- `name :: agent(claude) { model "opus" }`. The block names the worker kind in parentheses, and its lines are the agent's settings (§5.3). A block with none makes an agent of every default: `reviewer :: agent(claude)`.
+- `name :: agent(claude) -> T { … }` declares the type of the agent's reply, which a call returns in its `.ok` (§7.4). Without it the agent replies with text, as `-> str` does.
+- `name := claude.agent(model="opus")`. The call names the worker kind, and its named arguments are the local's settings (§7.2). A call with none makes an agent of every default: `reviewer := claude.agent()`. `name := claude.agent[T](…)` declares the type of its reply, as a block's `-> T` does.
+- **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.6). Its settings are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.6, §7.5). It is a block everywhere: `critic :: claude.agent(…)` is an error, at the top level and in a proc's block alike.
 - **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `.fresh`, and a session made on it takes no key (§7.5).
-- **Only as a value it names.** The call stands only as the whole value of a declaration or a local, since an agent is known by its name: passed, returned, assigned or listed, it is an error.
+- **Only as the value of a `:=` local.** The call makes an agent only as the whole value of a `:=` local, since an agent is known by its name: passed, returned, assigned or listed, it is an error, and so is `name :: claude.agent(…)`, which is a block's to write.
 - **Compiled-in kinds.** `claude.agent(…)` comes from `import "ai:claude"` and `codex.agent(…)` from `import "ai:codex"`. A file writes the call under the name its import binds, so one that imports `"ai:claude" as claude_agent` writes `claude_agent.agent(…)`. Neither name is reserved.
 - **Plugin kinds.** A plugin that provides worker kinds makes agents of them in the files that import it: `echoer.agent(…)` for the kind its manifest marks main, and `echoer.deep_agent(…)` for any other. How a manifest declares a kind is §13.4's.
 - **What makes an agent.** `claude.agent(…)` and `codex.agent(…)` make one, and so does a call of that shape whose leaf is an agent package or a plugin the file imports, or a name nothing binds, which is an unknown kind. Where the leaf is a declaration of the file's package, a package, a conf pack, a std package that provides no agent kind, a parameter or a local, the call is a call like any other: declared with `::`, it is a constant (§5.2), so `K :: team.new_agent()` is an error, since a constant cannot hold a call, and so is `K :: TEAM.agent()` where the package declares a constant `TEAM`.
 - An agent's name is `lower_snake`.
-- **Descriptions.** `///` lines directly above an agent, made by a block or by a call, are its description (§1.2).
+- **Descriptions.** `///` lines directly above an agent declared as a block are its description (§1.2).
 - An agent is a value of its kind's agent type: `claude.Agent`, `codex.Agent`, `echoer.Agent` for a plugin's main kind and `echoer.Deep_Agent` for its kind `deep` (§2.8). There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 
 ```afk
@@ -3531,12 +3535,12 @@ pick :: proc(model: str) -> str {
 - `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `plugin kanban marks no main agent kind`, for `kanban.agent(…)`. Hint: `name one of its kinds: kanban.fast_agent(…)`.
 - `kanban.pr_agent is a service kind, not an agent kind`. Hint: `declare a service of it: service(kanban.pr)`.
-- `a top-level agent is declared as a block: agent(claude) { … }`, for a top-level agent made by its call, `critic :: claude.agent[Verdict](model="opus", effort=.high)`, on the callee and its brackets. Hint: `write critic :: agent(claude) -> Verdict { model "opus"; effort high }`, the block on one line with each argument a setting: a member as its word, a list as its items, and a value over several lines as `…`. A kind the file does not import, or one not found, is that error alone.
+- `an agent declared with :: is a block: agent(claude) { … }`, for an agent declared with `::` and made by its call, at the top level or in a proc's block, `critic :: claude.agent[Verdict](model="opus", effort=.high)`, on the callee and its brackets. Hint: `write critic :: agent(claude) -> Verdict { model "opus"; effort high }`, the block on one line with each argument a setting: a member as its word, a list as its items, and a value over several lines as `…`. A kind the file does not import, or one not found, is that error alone.
 - `a local agent is made by a call: claude.agent(…)`, for an agent's block written as a local's value, `finder := agent(claude) -> list[Bad_File] { … }`. Hint: `write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, a `tools` of strings in `allow`, and a value over several lines as `…`.
 - `the brackets after claude.agent hold its reply type`, for brackets that hold no type. Hint: `write a type, as in claude.agent[list[Bad_File]](…)`.
 - `a constant must be known at load: a call is not`, for an argument such as `fs.read_file("model.txt") ?? "opus"` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
-- `claude.agent(…) makes an agent only as the value of a declaration or a local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
-- `a local agent cannot keep a conversation`, at a local's `session` other than `.fresh`. Hint, the local declared as a constant: `declare it with ::, as in writer :: claude.agent(model="opus", session=.shared)`, with `claude.agent(…)` for a call over several lines.
+- `claude.agent(…) makes an agent only as the value of a := local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
+- `a local agent cannot keep a conversation`, at a local's `session` other than `.fresh`. Hint, the local declared as a constant, the block with the local's settings: `declare it with ::, as in writer :: agent(claude) { model "opus"; session shared }`, written as the block hint above writes it.
 - Fails the run, for a local's argument known only when the call runs: `timeout must be longer than 0s`, and the refusals of `allow` and `deny` in §7.2, without their hints, a plugin kind named by its install name and kind, as in `@local/echoer.deep takes no rules in deny`.
 - `agent "<name>" is not lower_snake` (§1.5).
 
@@ -3875,7 +3879,7 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent`.
 - `expected str?, found int`, with the note `parameter key of claude.session takes a str?`.
 - `key is named-only`, for a key passed by position. Hint: `pass it by name: key="notes"` (§3.7).
-- `a local agent cannot keep a conversation`, at the key of a session made on a local agent, as in `claude.session(writer, key="notes")`. Hint: `declare it with ::, as in writer :: claude.agent(model=model)`, the local's call as written (§7.1).
+- `a local agent cannot keep a conversation`, at the key of a session made on a local agent, as in `claude.session(writer, key="notes")`. Hint: `declare it with ::, as in writer :: agent(claude) { model model }`, the block with the local's settings as written, and no `session` line added (§7.1).
 - `std package claude has no value "session_open"`, at the callee as the file names the package. Hint, the call to `session` with its key named: `write claude.session(coder, key="notes")`, with `…` for a value over several lines.
 - `plugin echoer has no sessions`, with the note `its worker kind echoer declares no session support`. Hint: `call the agent itself: <agent>(prompt), which its session setting governs`.
 - `claude.session is a function`. Hint: `call it: claude.session(…)`.

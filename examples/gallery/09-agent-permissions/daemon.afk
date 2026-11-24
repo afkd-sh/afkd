@@ -1,8 +1,8 @@
 // 09 — Agent tool permissions
 //
 // An agent is a pre-tuned worker that code calls with a prompt, as in
-// `reviewer(prompt)`. A call makes it, `claude.agent(…)`, and every setting is a named
-// argument. Two tool-permission lists scope what a claude agent may do:
+// `reviewer(prompt)`. A block declares it, `agent(claude) { … }`, and every setting is a
+// line of it. Two tool-permission lists scope what a claude agent may do:
 //   allow   what it has and may use: a tool's name gives all of it, and a rule such
 //           as "Bash(git *)" gives the tool for what the rule matches alone
 //   deny    what it may never do, names and rules, whatever allow gives

@@ -1,0 +1,43 @@
+// case: fail
+// spec: 5.6, 7.1
+// `::` declares an agent as a block in every block, a proc's, a slot's, a nested `if` and a
+// local proc's, as it does at the top level: one made by the call is an error whose hint
+// writes the block, with its reply type after `->` and each named argument as a setting. The
+// call is still bound and checked, so the agent is what it was and nothing else is
+// reported. A local whose settings the code works out is `writer := claude.agent(…)`.
+import "afkd"; import "svc:manual"; import "ai:claude"
+import "@test/kanban"
+
+Verdict :: struct { pass: bool, notes: str }
+
+review :: proc(diff: str, deep: bool) -> str {
+  critic :: claude.agent[Verdict](model="opus", effort=.high) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write critic :: agent(claude) -> Verdict { model "opus"; effort high }
+  quick :: claude.agent() // error: an agent declared with :: is a block: agent(claude) { … } // hint: write quick :: agent(claude)
+  fast :: kanban.fast_agent(tier=.large) // error: an agent declared with :: is a block: agent(kanban.fast) { … } // hint: write fast :: agent(kanban.fast) { tier large }
+  reader :: claude.agent(allow=[ "Read", "Grep" ], deny=[ ]) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write reader :: agent(claude) { allow "Read", "Grep"; deny [ ] }
+  writer :: claude.agent( // error: an agent declared with :: is a block: agent(claude) { … } // hint: write writer :: agent(claude) { model …; effort low }
+    model=(
+      "opus"
+    ),
+    effort=.low,
+  )
+  if deep {
+    nested :: claude.agent(model="haiku — 日本") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write nested :: agent(claude) { model "haiku — 日本" }
+    _ = nested("look again") ?? ""
+  }
+  inner :: proc(text: str) -> str {
+    helper :: claude.agent(effort=.low) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write helper :: agent(claude) { effort low }
+    helper(text) ?? ""
+  }
+  verdict: Verdict = critic("review #{diff}") ?? Verdict{ pass: false, notes: "" }
+  said := "#{quick("q") ?? ""} #{fast("f") ?? ""} #{reader("r") ?? ""} #{writer("w") ?? ""}"
+  "#{verdict.notes} #{said} #{inner(diff)}"
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    slotted :: claude.agent[Verdict](model="sonnet") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write slotted :: agent(claude) -> Verdict { model "sonnet" }
+    verdict: Verdict = slotted("review") ?? Verdict{ pass: false, notes: "" }
+    $ echo "#{verdict.pass} #{review("diff", true)}"
+  }
+}

@@ -5352,10 +5352,10 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
 /// The reference §5.6 example: `review` declares its agent and its bound locally.
 const REVIEW: &str = r#"
 review :: proc(run: afkd.Run, diff: str) -> bool {
-  critic :: claude.agent(
-    model="opus",
-    effort=.high,
-  )
+  critic :: agent(claude) {
+    model  "opus"
+    effort high
+  }
   MAX_TRIES :: 3
 
   for _ in 0..<MAX_TRIES {

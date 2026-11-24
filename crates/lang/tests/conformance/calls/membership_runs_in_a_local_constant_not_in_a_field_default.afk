@@ -23,7 +23,7 @@ site :: service(manual) {
     N      :: len([ 1, 2 ])
     LISTED :: contains([ "blog", "日本" ], "日本")
     HAS    :: has_key(SITES, "web-ui")
-    critic :: claude.agent(model="opus-#{len(SITES)}") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+    critic :: agent(claude) { model "opus-#{len(SITES)}" } // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
     $ echo #{N} #{LISTED} #{HAS}
   }
 }

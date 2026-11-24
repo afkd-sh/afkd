@@ -1891,8 +1891,8 @@ fn no_repo_afk_file_or_fence_writes_core() {
 #[test]
 fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
     // The agent kinds are the `ai` collection, a reply type is written in brackets, a
-    // conversation is made by `claude.session`, a local agent by its call and a top-level one
-    // as its block (reference §12.5, §7.1, §7.3, §7.5): no fence of a snippet page and no
+    // conversation is made by `claude.session`, a local agent by its call and an agent declared
+    // with `::` is a block (reference §12.5, §7.1, §7.3, §7.5): no fence of a snippet page and no
     // package file the repo ships or tests with writes the old way.
     let retired = found_in_repo(|diagnostic| {
         afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_app::agents())
@@ -1900,21 +1900,21 @@ fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
     assert!(
         retired.is_empty(),
         "{} retired agent spelling(s): write import \"ai:<kind>\", claude.Agent[T], \
-         claude.session(…), a local agent as claude.agent(…) and a top-level agent as a \
+         claude.session(…), a local agent as claude.agent(…) and an agent declared with :: as a \
          block, as each hint says:\n\n{}",
         retired.len(),
         retired.join("\n")
     );
 }
 
-/// Whether `line` declares a top-level agent by its call, `name :: claude.agent(` or
-/// `name :: kanban.fast_agent[T](`, from its first column.
-fn declares_a_top_level_agent_call(line: &str) -> bool {
+/// Whether `line` declares an agent by its call, `name :: claude.agent(` or
+/// `name :: kanban.fast_agent[T](`, at any indent: at the top level or in a block.
+fn declares_an_agent_by_call(line: &str) -> bool {
     let ident = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let Some((name, value)) = line.split_once("::") else {
         return false;
     };
-    let name = name.trim_end_matches(' ');
+    let name = name.trim_matches(' ');
     let value = value.trim_start_matches(' ');
     let Some((leaf, rest)) = value.split_once('.') else {
         return false;
@@ -1932,10 +1932,11 @@ fn declares_a_top_level_agent_call(line: &str) -> bool {
 }
 
 #[test]
-fn no_doc_or_afk_file_writes_a_top_level_agent_as_a_call() {
-    // A top-level agent is its block, `name :: agent(claude) { … }` (reference §7.1, lang-v2
-    // decision 265): no page, manual or config file in the tree, untracked ones included,
-    // declares one by its call. A text scan, so lang-v2's bare fences and a file no fence test
+fn no_doc_or_afk_file_declares_an_agent_by_call() {
+    // An agent declared with `::` is its block, `name :: agent(claude) { … }`, at the top level
+    // and in a proc's block alike (reference §5.6, §7.1, lang-v2 decision 279): no page, manual
+    // or config file in the tree, untracked ones included, declares one by its call; the call
+    // is for a `:=` local. A text scan, so lang-v2's bare fences and a file no fence test
     // parses are read too. A conformance line that pins an error is the error's case. The one
     // directory exempt by path declares constants by calls on a package's and a plugin's
     // leaves, which make no agent (§7.1, "Making an agent").
@@ -1964,12 +1965,13 @@ fn no_doc_or_afk_file_writes_a_top_level_agent_as_a_call() {
         }
     }
     assert!(
-        declares_a_top_level_agent_call("critic :: claude.agent[Verdict](model=\"opus\")")
-            && declares_a_top_level_agent_call("fast::kanban.fast_agent()")
-            && !declares_a_top_level_agent_call("critic :: agent(claude) { model \"opus\" }")
-            && !declares_a_top_level_agent_call("  inner :: claude.agent()")
-            && !declares_a_top_level_agent_call("K :: team.new_agent_list()"),
-        "the scan tells a top-level agent call apart"
+        declares_an_agent_by_call("critic :: claude.agent[Verdict](model=\"opus\")")
+            && declares_an_agent_by_call("fast::kanban.fast_agent()")
+            && declares_an_agent_by_call("  inner :: claude.agent()")
+            && !declares_an_agent_by_call("critic :: agent(claude) { model \"opus\" }")
+            && !declares_an_agent_by_call("  writer := claude.agent()")
+            && !declares_an_agent_by_call("K :: team.new_agent_list()"),
+        "the scan tells an agent declared by its call apart"
     );
     let root = PathBuf::from(REPO_ROOT);
     let mut files = Vec::new();
@@ -1988,7 +1990,7 @@ fn no_doc_or_afk_file_writes_a_top_level_agent_as_a_call() {
         let source = std::fs::read_to_string(file)
             .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
         for (at, line) in source.lines().enumerate() {
-            if declares_a_top_level_agent_call(line) && !(pins && line.contains("// error:")) {
+            if declares_an_agent_by_call(line) && !(pins && line.contains("// error:")) {
                 calls.push(format!("  {path}:{}: {line}", at + 1));
             }
         }
@@ -2000,7 +2002,8 @@ fn no_doc_or_afk_file_writes_a_top_level_agent_as_a_call() {
     );
     assert!(
         calls.is_empty(),
-        "{} top-level agent(s) made by a call: write name :: agent(<kind>) -> T {{ … }}:\n{}",
+        "{} agent(s) declared with :: and made by a call: write name :: agent(<kind>) -> T {{ … }} \
+         (reference §5.6, §7.1, lang-v2 decision 279), or a := local for a call:\n{}",
         calls.len(),
         calls.join("\n")
     );
