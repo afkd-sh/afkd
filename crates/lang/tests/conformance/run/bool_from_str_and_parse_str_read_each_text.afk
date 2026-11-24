@@ -1,15 +1,15 @@
 // case: run
 // spec: 14.9, 2.13, 2.6
 // `bool.from_str` reads only `true` and `false`, trimmed, under `match` and `??`; any other
-// text is an `.err` whose `message` is `not a bool`. `bool.parse_str` reads every flag word
+// text is an `.Err` whose `message` is `not a bool`. `bool.parse_str` reads every flag word
 // in lower, upper and mixed case, trimmed, under `??` and compared with `nil`; any other text,
 // a full-width lookalike among them, is `nil`.
 import "afkd"; import "svc:manual"; import "std:bool"; import "std:io"; import "std:json"
 
 strict :: proc(text: str) -> str {
   match bool.from_str(text) {
-    .ok(b) => "#{b}"
-    .err(e) => e.message
+    .Ok(b) => "#{b}"
+    .Err(e) => e.message
   }
 }
 

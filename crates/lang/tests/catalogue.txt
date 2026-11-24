@@ -422,11 +422,15 @@ daemon.afk:1:32: error: the values a member carries have no names
 Build :: enum { queued, failed(why: str, code: int) }
                                ^^^^^^^^
   hint: write failed(str, int)
-== parser/a_member_named_ok_carries_values ==
-daemon.afk:1:19: error: a member named ok cannot carry values
-Verdict :: enum { ok(str), refused }
+== parser/a_member_named_Ok_carries_values ==
+daemon.afk:1:19: error: a member named Ok cannot carry values
+Verdict :: enum { Ok(str), refused }
                   ^^
-  hint: .ok(…) builds a result; pick another name for the member
+  hint: .Ok(…) builds a result; pick another name for the member
+daemon.afk:1:19: error: enum member "Ok" is not lower_snake
+Verdict :: enum { Ok(str), refused }
+                  ^^
+  hint: rename it to "ok"
 == parser/a_member_with_empty_parentheses ==
 daemon.afk:1:31: error: a member's ( ) hold at least one type
 Build :: enum { queued, failed() }
@@ -559,19 +563,19 @@ daemon.afk:2:3: error: `while` is not a keyword
   hint: loops are bounded: write `for _ in 0..<n { … }`
 == parser/bar_before_a_match_arm ==
 daemon.afk:7:5: error: unexpected `|` before a match arm
-    | .ok(v) => return v
+    | .Ok(v) => return v
     ^
-  hint: write the arm without it: .ok(v) => return v
+  hint: write the arm without it: .Ok(v) => return v
 == parser/a_result_word_in_a_pattern ==
 daemon.afk:7:5: error: expected a pattern: .member, .member(…) or _, found `Ok`
     Ok(v) => return v
     ^^
-  hint: write .ok(v)
+  hint: write .Ok(v)
 == resolve/a_result_word_as_a_value ==
 daemon.afk:3:12: error: unknown name "Err"
     return Err("負 — #{n}")
            ^^^
-  hint: write .err("負 — #{n}")
+  hint: write .Err("負 — #{n}")
 == parser/parallel_argument ==
 daemon.afk:2:11: error: `parallel` takes only `max=N`
   parallel(limit=2) {
@@ -1374,12 +1378,12 @@ STAMP :: LOUD()
 daemon.afk:1:10: error: a constant must be known at load: a call is not
 STAMP :: fail("no stamp — 日本")
          ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .err: env.get("TOKEN") ?? fail("TOKEN is unset")
+  hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .Err: env.get("TOKEN") ?? fail("TOKEN is unset")
 == consts/fallback_fails_at_load ==
 daemon.afk:3:41: error: failed at load: AFKD_UNSET_TOKEN is unset — 日本 ✓
 TOKEN :: env.get("AFKD_UNSET_TOKEN") ?? fail("AFKD_UNSET_TOKEN is unset — 日本 ✓")
                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: the fail(…) after ?? runs when the left side is nil or an .err at load; set what the left side reads, or give ?? a value to fall back on
+  hint: the fail(…) after ?? runs when the left side is nil or an .Err at load; set what the left side reads, or give ?? a value to fall back on
 == consts/std_not_at_load ==
 daemon.afk:3:6: error: time.now() cannot run at load
 T :: time.now()
@@ -1555,12 +1559,12 @@ daemon.afk:3:11: error: fs.Error? has no field "ok"
 daemon.afk:5:10: error: made is always nil
       if made == nil {
          ^^^^^^^^^^^
-  hint: it is what a result[nil, E] carries on .ok: match the result, .ok(_) => …
+  hint: it is what a result[nil, E] carries on .Ok: match the result, .Ok(_) => …
 == check/ok_on_a_result ==
 daemon.afk:4:16: error: afkd.Process_Result has no field "ok"
   return built.ok
                ^^
-  hint: it is what worked: the failure is its call's .err, as in .err(e) => … e.message …
+  hint: it is what worked: the failure is its call's .Err, as in .Err(e) => … e.message …
 == check/default_not_known_at_load ==
 daemon.afk:1:22: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
 stamp :: proc(~at := fail("no stamp — 日本")) {
@@ -2040,7 +2044,7 @@ daemon.afk:2:8: error: the left side of ?? is never nil
 daemon.afk:3:17: error: float.from_str(reply) gives one result[float, float.Error], not 2 values
   ratio, err := float.from_str(reply)
                 ^^^^^^^^^^^^^^^^^^^^^
-  hint: match it: match float.from_str(reply) { .ok(ratio) => …; .err(err) => … }
+  hint: match it: match float.from_str(reply) { .Ok(ratio) => …; .Err(err) => … }
 == check/env_index ==
 daemon.afk:3:8: error: std namespace env is not a value
   h := env["HOOK_#{repo}"] ?? ""
@@ -2754,8 +2758,8 @@ daemon.afk:6:5: error: this arm never runs: _ above takes every case
     ^^^^
   hint: move _ last, or drop this arm
 == check/a_match_case_with_two_arms ==
-daemon.afk:8:5: error: .ok has two arms
-    .ok(w) => $ echo #{w}
+daemon.afk:8:5: error: .Ok has two arms
+    .Ok(w) => $ echo #{w}
     ^^^^^^
   note: the first is here (daemon.afk:7)
   hint: merge them into one arm
@@ -2783,42 +2787,42 @@ daemon.afk:2:9: error: cannot match a str
 daemon.afk:7:5: error: .low is not a pattern of a result[int, str]
     .low => $ echo 日本
     ^^^^
-  hint: its patterns are .ok(…), .err(…) and _
+  hint: its patterns are .Ok(…), .Err(…) and _
 == check/a_result_member_takes_one_value ==
-daemon.afk:2:10: error: .ok takes 1 value, found 2
-  return .ok(n, "半分")
+daemon.afk:2:10: error: .Ok takes 1 value, found 2
+  return .Ok(n, "半分")
          ^^^^^^^^^^^^^^
-  hint: write .ok(value)
+  hint: write .Ok(value)
 == check/a_result_member_names_its_value ==
 daemon.afk:2:15: error: the values a member carries have no names
-  return .err(error="半分 — 日本")
+  return .Err(error="半分 — 日本")
               ^^^^^
-  hint: drop the names: .err("半分 — 日本")
+  hint: drop the names: .Err("半分 — 日本")
 == check/a_result_member_without_its_value ==
-daemon.afk:2:10: error: result[int, str].ok takes 1 value
-  return .ok
+daemon.afk:2:10: error: result[int, str].Ok takes 1 value
+  return .Ok
          ^^^
-  hint: write .ok(…) with a value for each of ok(int)
+  hint: write .Ok(…) with a value for each of Ok(int)
 == check/ok_where_no_result_is_expected ==
-daemon.afk:2:10: error: expected int, found .ok(…)
-  return .ok(n)
+daemon.afk:2:10: error: expected int, found .Ok(…)
+  return .Ok(n)
          ^^^^^^
-  hint: .ok(…) and .err(…) build a result, which only a result[T, E] place holds
+  hint: .Ok(…) and .Err(…) build a result, which only a result[T, E] place holds
 == check/ok_with_no_error_type ==
-daemon.afk:2:12: error: .ok(3) does not say its error type
-  count := .ok(3)
+daemon.afk:2:12: error: .Ok(3) does not say its error type
+  count := .Ok(3)
            ^^^^^^
-  hint: type the local: count: result[int, E] = .ok(3), with E its error's type
+  hint: type the local: count: result[int, E] = .Ok(3), with E its error's type
 == check/err_with_no_value_type ==
-daemon.afk:2:7: error: .err("半分 — 日本") does not say its value type
-  _ = .err("半分 — 日本")
+daemon.afk:2:7: error: .Err("半分 — 日本") does not say its value type
+  _ = .Err("半分 — 日本")
       ^^^^^^^^^^^^^^^^^^^
   hint: write it where its result type is known: a return, an argument or a typed local
 == check/a_result_has_no_value_field ==
 daemon.afk:7:14: error: result[int, str] has no field "value"
   $ echo #{r.value}
              ^^^^^
-  hint: read the value with ?? or match: r ?? …, or match r { .ok(v) => …; .err(e) => … }
+  hint: read the value with ?? or match: r ?? …, or match r { .Ok(v) => …; .Err(e) => … }
 == check/a_result_never_compares ==
 daemon.afk:6:6: error: result[int, str] values cannot be compared
   if half(n) == half(2) {
@@ -3333,7 +3337,7 @@ daemon.afk:3:12: warning: password nil binds the TCP endpoint unauthenticated
 daemon.afk:3:3: warning: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used
   git.fetch("origin", "日本/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: match it, as in match git.fetch(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
+  hint: match it, as in match git.fetch(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
 == warn/sh_duplicates_std ==
 daemon.afk:2:10: warning: this sh command duplicates fs.make_dir
   _ = sh("mkdir -p /srv/キャッシュ")

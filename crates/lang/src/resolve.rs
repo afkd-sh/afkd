@@ -3396,7 +3396,7 @@ impl<'p> Resolver<'p, '_> {
             && self.lookup(w.file, "sleep").is_none()
     }
 
-    /// The word written where `callee`, a call's `.ok` or `.err`, stands when the parser read
+    /// The word written where `callee`, a call's `.Ok` or `.Err`, stands when the parser read
     /// it from [`parser::OK`] or [`parser::ERR`]; never a member written with its dot.
     fn result_word(&self, file: FileId, callee: &Expr) -> Option<&'static str> {
         parser::written_result_word(callee, self.text(file, callee.span))

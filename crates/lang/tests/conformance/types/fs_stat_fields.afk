@@ -1,13 +1,13 @@
 // case: fail
 // spec: 14.3, 2.5
 // An `fs.Stat`'s `size` is an int, its `modified` a `time.Time` and `is_file`, `is_dir` and
-// `is_link` bools; it has no other field, and it does not interpolate. It is the `.ok` value of
+// `is_link` bools; it has no other field, and it does not interpolate. It is the `.Ok` value of
 // `fs.stat`'s result, so it is read after a `match`.
 import "std:fs"; import "std:time"
 
 describe :: proc(path: str) -> str {
   match fs.stat(path) {
-    .ok(stat) => {
+    .Ok(stat) => {
       big: bool = stat.size > 1024
       when: time.Time = stat.modified
       kind: bool = stat.is_file || stat.is_dir || stat.is_link
@@ -15,6 +15,6 @@ describe :: proc(path: str) -> str {
       size: str = stat.size // error: expected str, found int // note: local size is declared here (daemon.afk:15) // hint: interpolate it: "#{stat.size}"
       "#{stat} #{big} #{when} #{kind} 日本" // error: cannot interpolate an fs.Stat // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
     }
-    .err(err) => "#{err.path} — #{err.message}"
+    .Err(err) => "#{err.path} — #{err.message}"
   }
 }

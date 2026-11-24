@@ -122,7 +122,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
-    // for _ in 0..<3 { match builder(…) { .ok(_) => { }; .err(e) => fail(…) };
+    // for _ in 0..<3 { match builder(…) { .Ok(_) => { }; .Err(e) => fail(…) };
     // match critic(…) { … }; if fs.is_file("#{run.scratch_dir}/…") { break } }
     let StmtKind::For(repeat) = &stmts[0].kind else {
         panic!("a for: {:?}", stmts[0]);
@@ -902,12 +902,12 @@ totals :: proc(oere: list[int], kronor: list[float]) {{
 
 #[test]
 fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
-    // `??` on a `result[T, E]` unwraps an `.ok` and falls back on `.err` (§5.4); on a `T?`,
+    // `??` on a `result[T, E]` unwraps an `.Ok` and falls back on `.Err` (§5.4); on a `T?`,
     // a `result[T, E]?` among them, it falls back on `nil` alone and keeps a result whole.
     let program = ir_of(
         r#"lanes :: proc(r: result[int, str], maybe: result[int, str]?, n: int?) {
   a := r ?? 0
-  b := maybe ?? .err("no lane — 車線なし")
+  b := maybe ?? .Err("no lane — 車線なし")
   c := n ?? 1
   $ echo #{a} #{b ?? 2} #{c}
 }
@@ -961,8 +961,8 @@ go :: proc(x: str, lines: list[str]) -> str {
   b := FORM1
   c := FORM2 ?? ""
   n := match FORM3 {
-    .ok(kib) => kib
-    .err(_) => 0
+    .Ok(kib) => kib
+    .Err(_) => 0
   }
   "#{a} #{b} #{c} #{n}"
 }
@@ -1657,7 +1657,7 @@ site :: service(manual) {
 #[test]
 fn a_setting_reads_a_set_variable_past_its_fail_fallback() {
     // A `fail(…)` on the right of `??` in a setting runs only when the left side gives no
-    // value: a set variable is the setting's value, a result's `.ok` its value, and an unset
+    // value: a set variable is the setting's value, a result's `.Ok` its value, and an unset
     // one fails the load at the `fail`.
     let src = r#"import "afkd"; import "std:env"; import "std:int"; import "svc:webhook"
 
@@ -2996,8 +2996,8 @@ site :: service(manual) {{
   on_run proc(run: afkd.Run) {{
 {inner}
     match critic("review the diff — 差分") {{
-      .ok(verdict) => $ echo "#{{verdict.notes}}"
-      .err(e) => fail("critic: #{{e.message}}")
+      .Ok(verdict) => $ echo "#{{verdict.notes}}"
+      .Err(e) => fail("critic: #{{e.message}}")
     }}
     $ echo "#{{helper("help") ?? ""}}"
   }}

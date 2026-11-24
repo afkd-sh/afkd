@@ -46,8 +46,8 @@ add :: proc(a: int, b: int) -> int {
   prep()
   _ = fs.write_file("notes — メモ.md", "#{a} + #{b}\n")
   match ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
-    .ok(sum) => return sum
-    .err(e) => fail(e.message)
+    .Ok(sum) => return sum
+    .Err(e) => fail(e.message)
   }
 }
 "##
@@ -130,8 +130,8 @@ fn claude_on_path(dir: &Path) -> String {
 /// then `check`.
 fn failing_steps(port: u16) -> String {
     format!(
-        "    match net.http_get(\"http://127.0.0.1:{port}/\") {{\n      .ok(_) => {{ }}\n      \
-         .err(_) => {{ }}\n    }}\n    check()\n"
+        "    match net.http_get(\"http://127.0.0.1:{port}/\") {{\n      .Ok(_) => {{ }}\n      \
+         .Err(_) => {{ }}\n    }}\n    check()\n"
     )
 }
 

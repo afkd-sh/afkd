@@ -119,10 +119,10 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f on_run.ok") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         $ touch on_run.ok; ( touch '{leak}/on_run.leak' ) 2>/dev/null || true
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 
@@ -225,7 +225,7 @@ printer :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         $ /usr/bin/env -0 > open.env
         with sandbox(bare) {{
           $ /usr/bin/env -0 > bare.env
@@ -240,7 +240,7 @@ printer :: service(interval) {{
         }}
         $ touch done.marker
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}
@@ -399,7 +399,7 @@ reader :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         with sandbox(repo_like) {{
           with sandbox(offline) {{
             $ /usr/bin/cat '{file}' > nested.out
@@ -407,7 +407,7 @@ reader :: service(interval) {{
         }}
         $ touch done.marker
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}
@@ -464,13 +464,13 @@ ship :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         with sandbox(no_network) {{
           $ /usr/bin/cat '{file}' > offline.out
         }}
         $ touch done.marker
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}
@@ -571,10 +571,10 @@ driver :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .ok(_) => {
+      .Ok(_) => {
         $ touch done.marker
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
   }
 }
@@ -655,10 +655,10 @@ driver :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .ok(_) => {
+      .Ok(_) => {
         $ touch done.marker
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
   }
 }

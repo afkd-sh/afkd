@@ -9,15 +9,15 @@ import "std:int"
 total :: proc(text: str, e: int.Error?) -> int {
   mut sure := 0
   match int.from_str(text) {
-    .ok(n) => sure = n
-    .err(err) => fail("#{text}: #{err.message}")
+    .Ok(n) => sure = n
+    .Err(err) => fail("#{text}: #{err.message}")
   }
   ratio := float.from_str(" 0.5 — 日本 ✓") ?? 0.0
   parsed: result[float, float.Error] = float.from_str(text)
   _ = int.from_str(text)
   match parsed {
-    .ok(_) => $ echo parsed
-    .err(bad) => {
+    .Ok(_) => $ echo parsed
+    .Err(bad) => {
       last: float.Error = bad
       fail(last.message)
     }
@@ -32,7 +32,7 @@ limit :: proc(text: str) -> int {
 
 fraction :: proc(text: str) -> float {
   match float.from_str(text) {
-    .ok(v) => v
-    .err(e) => fail("not a ratio: #{e.message}")
+    .Ok(v) => v
+    .Err(e) => fail("not a ratio: #{e.message}")
   }
 }

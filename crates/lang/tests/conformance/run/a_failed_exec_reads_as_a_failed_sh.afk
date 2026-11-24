@@ -11,10 +11,10 @@ site :: service(manual) {
     sh("afkd-conformance-no-such-command") // warning: never used
     exec([ "afkd-conformance-no-such-command" ]) // warning: never used
     match a {
-      .ok(_) => { }
-      .err(ae) => match b {
-        .ok(_) => { }
-        .err(be) => $ echo #{ae.code} #{ae.message} / #{be.code} #{be.message}
+      .Ok(_) => { }
+      .Err(ae) => match b {
+        .Ok(_) => { }
+        .Err(be) => $ echo #{ae.code} #{ae.message} / #{be.code} #{be.message}
       }
     }
   }

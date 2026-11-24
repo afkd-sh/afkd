@@ -13,8 +13,8 @@ tidy :: service(daily) {
   on_run proc(run: afkd.Run) {
     fs.archive("#{run.scratch_dir}/ログ")
     match std_fs.read_file("#{run.scratch_dir}/notes.md") {
-      .ok(text) => $ echo #{text}
-      .err(err) => fail("unreadable: #{err.message} (#{err.path})")
+      .Ok(text) => $ echo #{text}
+      .Err(err) => fail("unreadable: #{err.message} (#{err.path})")
     }
   }
 }

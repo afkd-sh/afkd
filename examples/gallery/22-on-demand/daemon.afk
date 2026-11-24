@@ -21,8 +21,8 @@ reindex_search :: service(manual) {
 
   on_run proc(run) {
     match maintainer("Rebuild the search index from scratch and report the new document count.") {
-      .ok(_) => { }
-      .err(e) => fail("maintainer: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("maintainer: #{e.message}")
     }
   }
 }

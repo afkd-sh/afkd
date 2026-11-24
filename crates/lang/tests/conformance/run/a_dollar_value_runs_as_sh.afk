@@ -12,10 +12,10 @@ site :: service(manual) {
     _ = $ false
     t := tests()
     match r {
-      .ok(_) => { }
-      .err(e) => match t {
-        .ok(done) => $ printf '<%s>\n' #{e.code} #{e.message} #{e.stdout} passed #{done.stdout}
-        .err(_) => fail("the tests failed")
+      .Ok(_) => { }
+      .Err(e) => match t {
+        .Ok(done) => $ printf '<%s>\n' #{e.code} #{e.message} #{e.stdout} passed #{done.stdout}
+        .Err(_) => fail("the tests failed")
       }
     }
   }

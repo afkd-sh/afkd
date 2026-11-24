@@ -37,15 +37,15 @@ afkd_selfupdate :: service(interval) {
     // the remote tip first, so a no-op poll never pulls, installs, or restarts.
     moved := $ test "$(git rev-parse HEAD)" != "$(git ls-remote origin master | cut -f1)"
     match moved {
-      .ok(_) => {
+      .Ok(_) => {
         $ git pull --ff-only
         // A cold install outlasts a `$` line's 10m, so it writes its own bound.
         match sh("cargo xtask install", timeout=1h) {
-          .ok(_) => { }
-          .err(installed) => fail("install: #{installed.message}")
+          .Ok(_) => { }
+          .Err(installed) => fail("install: #{installed.message}")
         }
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
   }
 }
@@ -60,8 +60,8 @@ afkd_selfrestart :: service(fswatch) {
   // process manager (`Restart=always`) relaunches afkd into the new binary.
   on_run proc(run, changes) {
     match afkd.quit() {
-      .ok(_) => { }
-      .err(err) => fail("afkd.quit: #{err.message}")
+      .Ok(_) => { }
+      .Err(err) => fail("afkd.quit: #{err.message}")
     }
   }
 }

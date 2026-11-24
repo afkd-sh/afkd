@@ -4,12 +4,12 @@
 // arm starts with, and the match is not read on, so nothing else is reported for it.
 
 half :: proc(n: int) -> result[int, str] {
-  .ok(n / 2)
+  .Ok(n / 2)
 }
 
 go :: proc(n: int) -> int {
   match half(n) {
     Okk(v) => return v // error: expected a pattern: .member, .member(…) or _, found `Okk` // hint: an arm is <pattern> => <statement>
-    .err(e) => fail("半分 — #{e}")
+    .Err(e) => fail("半分 — #{e}")
   }
 }

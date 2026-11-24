@@ -21,8 +21,8 @@ nightly_job :: service(interval) {
   on_run proc(run: afkd.Run) {
     $ ./scripts/build-report.sh cache
     match sh("test -f cache/report.json") {
-      .ok(_) => $ ./scripts/publish.sh cache/report.json
-      .err(_) => { }
+      .Ok(_) => $ ./scripts/publish.sh cache/report.json
+      .Err(_) => { }
     }
   }
 

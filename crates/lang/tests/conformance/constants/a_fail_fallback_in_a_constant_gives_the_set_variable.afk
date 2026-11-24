@@ -5,7 +5,7 @@
 // env: AFKD_EMPTY_TOKEN=
 // A `fail(…)` on the right of `??` in a constant runs only when the left side gives no
 // value, so a set variable is the constant's value and the load goes on. An empty variable
-// is set, a result's `.ok` is its value, and the form holds in parentheses, in a list item,
+// is set, a result's `.Ok` is its value, and the form holds in parentheses, in a list item,
 // in an interpolation and in a local constant too. Each constant is a `str` or an `int`
 // where a setting needs one: the webhook's secret and the lane's capacity.
 import "afkd"; import "std:env"; import "std:int"; import "svc:manual"; import "svc:webhook"

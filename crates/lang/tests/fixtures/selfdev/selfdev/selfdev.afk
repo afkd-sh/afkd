@@ -86,8 +86,8 @@ repo_jail :: sandbox {
 // Fresh marker state each run, and a tree that starts where master is.
 prep :: proc() {
   match git.fetch("origin", "master") {
-    .ok(_) => { }
-    .err(fetched) => fail("git fetch: #{fetched.message}")
+    .Ok(_) => { }
+    .Err(fetched) => fail("git fetch: #{fetched.message}")
   }
   $ git reset --hard
   $ git checkout -B master origin/master
@@ -101,8 +101,8 @@ Verdict :: enum { blocked, approved, rejected }
 // A prompt file's text; a missing or unreadable one fails the run.
 prompt :: proc(name: str) -> str {
   match fs.read_file("#{PROMPTS}/#{name}") {
-    .ok(text) => text
-    .err(err) => fail("cannot read #{err.path}: #{err.message}")
+    .Ok(text) => text
+    .Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
 }
 
@@ -110,14 +110,14 @@ prompt :: proc(name: str) -> str {
 gate :: proc(run: afkd.Run, phase: str, ~build: str, ~critique: str) -> Verdict {
   for _ in 0..<3 {
     match builder(prompt(build)) {
-      .ok(_) => { }
-      .err(e) => fail("builder: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("builder: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
 
     match critic(prompt(critique)) {
-      .ok(_) => { }
-      .err(e) => fail("critic: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("critic: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
@@ -145,22 +145,22 @@ implement :: proc(run: afkd.Run) {
 // Commits the approved work, then checks the fact rather than the agent's word.
 commit :: proc(run: afkd.Run) {
   match builder(prompt("40-commit.md")) {
-    .ok(_) => { }
-    .err(e) => fail("builder: #{e.message}")
+    .Ok(_) => { }
+    .Err(e) => fail("builder: #{e.message}")
   }
   if fs.is_file("#{run.scratch_dir}/commit.blocked") {
     fail("commit blocked: approval stale, real change needed - see card comment")
   }
 
   match git.fetch("origin", "master") {
-    .ok(_) => { }
-    .err(fetched) => fail("git fetch: #{fetched.message}")
+    .Ok(_) => { }
+    .Err(fetched) => fail("git fetch: #{fetched.message}")
   }
   match git.is_merged("HEAD", into="origin/master") {
-    .ok(merged) => {
+    .Ok(merged) => {
       if !merged { fail("the commit never reached origin/master - the push did not land") }
     }
-    .err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
+    .Err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
   }
 }
 
@@ -182,41 +182,41 @@ develop :: service(kanban) {
 
   on_claim proc(card: kanban.Card) {
     match kanban.add_member(card) {
-      .ok(_) => { }
-      .err(added) => fail("kanban.add_member: #{added.message}")
+      .Ok(_) => { }
+      .Err(added) => fail("kanban.add_member: #{added.message}")
     }
     match kanban.move_to(card, "In Progress", at=.top) {
-      .ok(_) => { }
-      .err(moved) => fail("kanban.move_to: #{moved.message}")
+      .Ok(_) => { }
+      .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
   }
 
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     match kanban.move_to(card, "Review", at=.top) {
-      .ok(_) => { }
-      .err(moved) => fail("kanban.move_to: #{moved.message}")
+      .Ok(_) => { }
+      .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
     match kanban.comment(card, "afkd landed this card in #{outcome.duration}.") {
-      .ok(_) => { }
-      .err(commented) => fail("kanban.comment: #{commented.message}")
+      .Ok(_) => { }
+      .Err(commented) => fail("kanban.comment: #{commented.message}")
     }
   }
 
   on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     match kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.") {
-      .ok(_) => { }
-      .err(commented) => fail("kanban.comment: #{commented.message}")
+      .Ok(_) => { }
+      .Err(commented) => fail("kanban.comment: #{commented.message}")
     }
   }
 
   on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     match kanban.move_to(card, "Backlog", at=.bottom) {
-      .ok(_) => { }
-      .err(moved) => fail("kanban.move_to: #{moved.message}")
+      .Ok(_) => { }
+      .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
     match kanban.add_label(card, "Problem") {
-      .ok(_) => { }
-      .err(labelled) => fail("kanban.add_label: #{labelled.message}")
+      .Ok(_) => { }
+      .Err(labelled) => fail("kanban.add_label: #{labelled.message}")
     }
   }
 
@@ -250,13 +250,13 @@ discusser :: agent(claude) {
 // Fetches refs in the shared checkout, read inside a throwaway worktree.
 discuss_task :: proc() {
   match git.fetch("origin", "master") {
-    .ok(_) => { }
-    .err(fetched) => fail("git fetch: #{fetched.message}")
+    .Ok(_) => { }
+    .Err(fetched) => fail("git fetch: #{fetched.message}")
   }
   with git.worktree("origin/master") {
     match discusser(DISCUSS_PROMPT) {
-      .ok(_) => { }
-      .err(e) => fail("discusser: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("discusser: #{e.message}")
     }
   }
 }

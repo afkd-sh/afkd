@@ -5,40 +5,40 @@ import "afkd"; import "std:fs"; import "std:git"; import "svc:manual"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match sh("cargo test") {
-      .ok(r) => {
+      .Ok(r) => {
         $ echo "#{r.stdout} #{r.stderr} #{r.duration}"
-        // error-next: afkd.Process_Result has no field "error" // hint: it is what worked: the failure is its call's .err, as in .err(e) => … e.message …
+        // error-next: afkd.Process_Result has no field "error" // hint: it is what worked: the failure is its call's .Err, as in .Err(e) => … e.message …
         $ echo #{r.error}
       }
-      .err(r) => {
+      .Err(r) => {
         $ echo "#{r.message} #{r.code} #{r.stdout} #{r.stderr} #{r.duration}"
         // error-next: afkd.Process_Error has no field "path" // hint: its fields are message, code, stdout, stderr and duration
         $ echo #{r.path}
       }
     }
     match fs.make_dir("out/ünï 日本") {
-      .ok(_) => { }
-      .err(d) => {
+      .Ok(_) => { }
+      .Err(d) => {
         $ echo "#{d.message} — #{d.path}"
         // error-next: fs.Error has no field "code" // hint: its fields are message and path
         $ echo #{d.code}
       }
     }
     match git.fetch("origin", "main") {
-      .ok(f) => $ echo #{f.stdout}
-      .err(f) => $ echo "#{f.message}: #{f.stderr}"
+      .Ok(f) => $ echo #{f.stdout}
+      .Err(f) => $ echo "#{f.message}: #{f.stderr}"
     }
     match afkd.reload() {
-      .ok(_) => { }
-      .err(s) => {
+      .Ok(_) => { }
+      .Err(s) => {
         $ echo "#{s.message} #{s.service}"
         // error-next: afkd.Daemon_Error has no field "path" // hint: its fields are message and service
         $ echo #{s.path}
       }
     }
     match fs.remove_file("x") {
-      .ok(_) => { }
-      .err(q) => {
+      .Ok(_) => { }
+      .Err(q) => {
         // error-next: fs.Error has no field "stdout" // hint: its fields are message and path
         $ echo #{q.stdout}
       }

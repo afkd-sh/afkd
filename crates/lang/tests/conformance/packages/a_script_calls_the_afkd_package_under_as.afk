@@ -15,8 +15,8 @@ halt :: proc(s: rt.Service, lane: str, q: rt.Queue, ~r: rt.Run, ~o: rt.Outcome, 
   _ = rt.set_capacity(lane, 2)
   _ = rt.reset_capacity("ops.重い")
   match rt.get_capacity(lane) {
-    .ok(n) => io.println("容量 #{n}")
-    .err(err) => show(err)
+    .Ok(n) => io.println("容量 #{n}")
+    .Err(err) => show(err)
   }
   io.println("#{r.id} #{o.duration} #{pr.stdout} — #{pe.message} #{pe.code} / #{e.message}")
 }
@@ -27,8 +27,8 @@ show :: proc(err: rt.Daemon_Error) {
 
 main :: proc(args: list[str]) {
   match rt.reload() {
-    .ok(_) => { }
-    .err(err) => show(err)
+    .Ok(_) => { }
+    .Err(err) => show(err)
   }
   _ = rt.quit()
 }

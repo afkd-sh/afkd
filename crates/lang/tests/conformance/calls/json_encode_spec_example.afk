@@ -20,8 +20,8 @@ catalog :: service(manual) {
     body := json.encode(row)
     posted := $ curl -fsS -X POST -H 'Content-Type: application/json' --data #{body} https://catalog.example.com/api/rows
     match posted {
-      .ok(_) => { }
-      .err(failed) => fail("catalog: #{failed.message}")
+      .Ok(_) => { }
+      .Err(failed) => fail("catalog: #{failed.message}")
     }
   }
 }

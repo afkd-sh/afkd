@@ -20,8 +20,8 @@
 //! settings file takes the bare word only, and takes `nil` for an optional key, and refuses it,
 //! with the nil hint, for any other. A `fail(…)` on the right of `??` in a constant, a setting
 //! or a plugin's settings file fails the load at the `fail` only when its variable is unset. A
-//! setting's `int.from_str(…) ?? fallback` is range-checked as the `.ok` value it loads to, and
-//! as its fallback on `.err`. The webhook lesson fails its load naming `DEPLOY_HOOK_SECRET`
+//! setting's `int.from_str(…) ?? fallback` is range-checked as the `.Ok` value it loads to, and
+//! as its fallback on `.Err`. The webhook lesson fails its load naming `DEPLOY_HOOK_SECRET`
 //! while that variable is unset. A load that a missing variable fails, through a proc a setting
 //! calls or a computed password that is `nil`, hints at setting the variable first, in the text
 //! and both JSON forms. A hook a plugin's trigger kind declares and afkd runs at no moment is
@@ -1417,7 +1417,7 @@ fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
     assert!(!stderr.contains("error: "), "{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
 
-    let hint = "hint: the fail(…) after ?? runs when the left side is nil or an .err at load; \
+    let hint = "hint: the fail(…) after ?? runs when the left side is nil or an .Err at load; \
                 set what the left side reads, or give ?? a value to fall back on";
     for (unset, failed) in [
         (
@@ -1451,8 +1451,8 @@ fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
 fn a_settings_range_check_reads_a_results_ok_value() {
     // A setting whose value is a result's `?? fallback` is checked as the value it loads to,
     // as a run's `??` gives it (reference §3.5, §9.1): an unset variable's `"99"` parses to an
-    // `.ok(99)`, out of a lane's range, and is one error at the value; a variable in range, and
-    // one that is no number, whose `.err` takes the fallback, are valid.
+    // `.Ok(99)`, out of a lane's range, and is one error at the value; a variable in range, and
+    // one that is no number, whose `.Err` takes the fallback, are valid.
     let config = "import \"std:env\"; import \"std:int\"\n\n\
                   // 夜間 — the hand lanes, off the environment\n\
                   wide :: queue { capacity \

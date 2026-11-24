@@ -45,25 +45,25 @@ implement_and_review :: service(interval) {
 
   on_run proc(run) {
     match coder("Implement the next item in TODO.md. Keep changes minimal and tested.") {
-      .ok(_) => { }
-      .err(e) => fail("coder: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("coder: #{e.message}")
     }
     match reviewer("Review the diff for correctness and clarity. Do not modify anything.") {
-      .ok(_) => { }
-      .err(e) => fail("reviewer: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("reviewer: #{e.message}")
     }
 
     // `fs.read_file` loads a prompt from a file when it runs: reach for it when the
     // prompt is long, or shared across services, so it lives in one versioned file. A
     // prompt that cannot be read stops the run here.
     match fs.read_file("prompts/summarize-release.md") {
-      .ok(prompt) => {
+      .Ok(prompt) => {
         match coder(prompt) {
-          .ok(_) => { }
-          .err(e) => fail("coder: #{e.message}")
+          .Ok(_) => { }
+          .Err(e) => fail("coder: #{e.message}")
         }
       }
-      .err(err) => fail("cannot read #{err.path}: #{err.message}")
+      .Err(err) => fail("cannot read #{err.path}: #{err.message}")
     }
   }
 }

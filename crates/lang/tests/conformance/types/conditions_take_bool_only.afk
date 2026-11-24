@@ -15,8 +15,8 @@ check :: proc(name: str, xs: list[str]) {
   if len(xs) { return } // error: a condition is a bool, found int // hint: compare it: len(xs) > 0
   if !name && xs || true { return } // error: a condition is a bool, found str // hint: compare it: name != "" // error: a condition is a bool, found list[str] // hint: test its length: len(xs) > 0
   passed := match sh("cargo test") {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
   if passed && (reply ?? "") == "yes" && !(len(xs) > 0) { return }
 }

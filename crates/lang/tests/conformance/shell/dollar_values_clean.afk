@@ -5,10 +5,10 @@ import "afkd"; import "svc:manual"
 ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
   status := $ git status --porcelain
   match status {
-    .ok(s) => {
+    .Ok(s) => {
       if s.stdout != "" { fail("dirty tree:\n#{s.stdout}") }
     }
-    .err(e) => fail("git status: #{e.message}")
+    .Err(e) => fail("git status: #{e.message}")
   }
 
   mut branch := $ git rev-parse --verify HEAD
@@ -20,8 +20,8 @@ ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match ship("web 日本") {
-      .ok(r) => $ echo #{r.stdout}
-      .err(e) => $ echo #{e.code} #{e.stdout}
+      .Ok(r) => $ echo #{r.stdout}
+      .Err(e) => $ echo #{e.code} #{e.stdout}
     }
   }
 }

@@ -15,8 +15,8 @@ site :: service(manual) {
     at := time.from_unix(1_793_379_907)
     date_check := "test \"$AT\" = \"$(date -d @1793379907 +%Y-%m-%dT%H:%M:%S%:z)\""
     same := match sh(date_check, env={ AT: "#{at}" }) {
-      .ok(_) => true
-      .err(_) => false
+      .Ok(_) => true
+      .Err(_) => false
     }
     $ echo time #{same}
   }

@@ -13,12 +13,12 @@ Upload :: struct { path: str, size: int }
 run_check :: proc(name: str) -> Check {
   r := $(timeout=10m) make #{name}
   log := match r {
-    .ok(p) => p.stdout + p.stderr
-    .err(e) => e.stdout + e.stderr
+    .Ok(p) => p.stdout + p.stderr
+    .Err(e) => e.stdout + e.stderr
   }
   passed := match r {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
   Check{ name, ok: passed, log }
 }

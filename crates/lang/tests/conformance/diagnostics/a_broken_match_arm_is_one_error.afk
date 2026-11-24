@@ -3,13 +3,13 @@
 // An arm whose pattern cannot be read is the one error: the match is not also missing a
 // case, and the arms after it are read and checked.
 lane_of :: proc(name: str) -> result[int, str] {
-  .err("no lane named #{name} — 日本")
+  .Err("no lane named #{name} — 日本")
 }
 
 route :: proc(name: str) {
   match lane_of(name) {
-    .ok(1) => $ echo one // error: expected a name to bind, or _, found `1`
-    .err(e) => fail("✗ #{e}")
+    .Ok(1) => $ echo one // error: expected a name to bind, or _, found `1`
+    .Err(e) => fail("✗ #{e}")
   }
 }
 

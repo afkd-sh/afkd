@@ -20,13 +20,13 @@ site :: service(manual) {
       `
     )
     match r {
-      .ok(reply) => $ echo "#{reply.value} #{reply.verdict} #{reply.score} #{len(reply.tags)} #{kept(reply)}"
-      .err(e) => fail(e.message)
+      .Ok(reply) => $ echo "#{reply.value} #{reply.verdict} #{reply.score} #{len(reply.tags)} #{kept(reply)}"
+      .Err(e) => fail(e.message)
     }
     t: result[str, scribe.Error] = thinker("think it over ✓")
     match t {
-      .ok(text) => $ echo "#{text}"
-      .err(e) => fail(e.message)
+      .Ok(text) => $ echo "#{text}"
+      .Err(e) => fail(e.message)
     }
     said: str = thinker("once more") ?? ""
     $ echo "#{said}"

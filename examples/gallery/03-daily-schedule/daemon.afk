@@ -38,8 +38,8 @@ standup_digest :: service(daily) {
     }
     // A call returns a result; `match` reads it here, so a failed one fails the run.
     match reviewer("Summarize what changed since #{since} and flag anything urgent.") {
-      .ok(_) => { }
-      .err(e) => fail("reviewer: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }

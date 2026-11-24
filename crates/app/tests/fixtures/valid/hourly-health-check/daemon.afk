@@ -15,8 +15,8 @@ health_check :: service(hourly) {
 
   on_run proc(run: afkd.Run) {
     match sh("./scripts/health.sh") {
-      .ok(_) => $ ./scripts/record-ok.sh
-      .err(_) => { }
+      .Ok(_) => $ ./scripts/record-ok.sh
+      .Err(_) => { }
     }
     $ ./scripts/notify.sh
   }

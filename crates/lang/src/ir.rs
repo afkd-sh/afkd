@@ -586,9 +586,9 @@ pub struct MatchArm {
 /// A match arm's pattern (§7.12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pattern {
-    /// `.ok(v)`: a result that worked, its value bound to `v`; `None` for `.ok(_)`.
+    /// `.Ok(v)`: a result that worked, its value bound to `v`; `None` for `.Ok(_)`.
     Ok(Option<String>),
-    /// `.err(e)`: a result that did not, its error bound to `e`; `None` for `.err(_)`.
+    /// `.Err(e)`: a result that did not, its error bound to `e`; `None` for `.Err(_)`.
     Err(Option<String>),
     /// `.member` or `.member(a, _)`: an enum value, by its member.
     Member {
@@ -686,17 +686,17 @@ pub enum Expr {
         /// The shape of the value's type.
         shape: Box<ReplyShape>,
     },
-    /// `.ok(value)` (§5.4): a result that worked.
+    /// `.Ok(value)` (§5.4): a result that worked.
     Ok(Box<Self>),
-    /// `.err(error)` (§5.4): a result that did not.
+    /// `.Err(error)` (§5.4): a result that did not.
     Err(Box<Self>),
-    /// `result ?? fallback` on a `result[T, E]` (§5.4): the `.ok` value, or the fallback on
-    /// `.err`. A `??` on any other left side, a `result[T, E]?` among them, is a
+    /// `result ?? fallback` on a `result[T, E]` (§5.4): the `.Ok` value, or the fallback on
+    /// `.Err`. A `??` on any other left side, a `result[T, E]?` among them, is a
     /// [`Binary`](Self::Binary) `??`, which takes the fallback on `nil` alone.
     UnwrapOr {
         /// The result.
         result: Box<Self>,
-        /// What an `.err` gives instead.
+        /// What an `.Err` gives instead.
         fallback: Box<Self>,
     },
     /// `.failed("red", 101)` in code: a member of an enum that carries values (§5.2),

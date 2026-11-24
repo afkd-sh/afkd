@@ -112,7 +112,7 @@ develop :: service(kanban) {{
 
   on_run proc(run: afkd.Run, card: kanban.Card) {{
     with git.worktree("HEAD") {{
-      match coder("carry on with the card — 続けて ✓") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+      match coder("carry on with the card — 続けて ✓") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
     }}
   }}
 }}

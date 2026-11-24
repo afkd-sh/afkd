@@ -3,12 +3,12 @@
 // A `|` before an arm, as other languages write one, is the one error; the arm is read on
 // without it, so nothing cascades.
 lane_of :: proc(name: str) -> result[int, str] {
-  .err("no lane named #{name}")
+  .Err("no lane named #{name}")
 }
 
 route :: proc(name: str) -> int {
   match lane_of(name) {
-    | .ok(lane) => lane // error: unexpected `|` before a match arm // hint: write the arm without it: .ok(lane) => lane
-    | .err(e) => fail("✗ #{e}") // error: unexpected `|` before a match arm // hint: write the arm without it: .err(e) => fail("✗ #{e}")
+    | .Ok(lane) => lane // error: unexpected `|` before a match arm // hint: write the arm without it: .Ok(lane) => lane
+    | .Err(e) => fail("✗ #{e}") // error: unexpected `|` before a match arm // hint: write the arm without it: .Err(e) => fail("✗ #{e}")
   }
 }

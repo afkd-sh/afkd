@@ -25,8 +25,8 @@ ask :: proc(a: claude.Agent, chat: claude.Session, prompt: str) -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match coder("Plan #{run.id} — 計画") {
-      .ok(plan) => $ echo "#{plan}"
-      .err(e) => fail("coder: #{e.message}")
+      .Ok(plan) => $ echo "#{plan}"
+      .Err(e) => fail("coder: #{e.message}")
     }
     n: int = reviewer("count the files") ?? 0
     verdict := writer("judge it ✓") ?? fail("no verdict")

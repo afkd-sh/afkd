@@ -72,7 +72,7 @@ impl ProcAt<'_> {
 
 /// What a call's callee is, as a proc running at load takes it.
 enum Callee<'p> {
-    /// A member it builds, by name: `.ok(…)`, `.failed(…)`, `Status.failed(…)` (§5.2).
+    /// A member it builds, by name: `.Ok(…)`, `.failed(…)`, `Status.failed(…)` (§5.2).
     Member(String),
     /// `fail` or `fn.partial`, which take arguments of their own.
     Builtin(&'static str),
@@ -1876,8 +1876,8 @@ impl<'p> Resolver<'p, '_> {
                     _ => Err(Stop::Stuck),
                 }
             }
-            // `nil` and a result's `.err` take the right side, which runs only then; a
-            // result's `.ok` gives its value (§5.4, §6.4).
+            // `nil` and a result's `.Err` take the right side, which runs only then; a
+            // result's `.Ok` gives its value (§5.4, §6.4).
             ExprKind::Binary {
                 op: BinaryOp::Coalesce,
                 lhs,
@@ -2501,7 +2501,7 @@ impl<'p> Resolver<'p, '_> {
 }
 
 /// What `pattern` binds when it takes `value`, as the engine matches (§7.12); `None` when it
-/// does not take it. A result's `.ok(v)` and `.err(e)` are members no enum declares with a
+/// does not take it. A result's `.Ok(v)` and `.Err(e)` are members no enum declares with a
 /// value.
 fn takes<'a>(pattern: &'a Pattern, value: &Value) -> Option<Vec<(&'a str, Value)>> {
     match (&pattern.kind, value) {

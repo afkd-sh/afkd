@@ -382,7 +382,7 @@ cards :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f ran.marker") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         $ touch ran.marker
         r := reviewer(``
           review the デプロイ notes
@@ -391,7 +391,7 @@ cards :: service(interval) {{
         ) ?? fail("no review")
         $ printf '%s|%s|%s|%s' #{{r.value}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}

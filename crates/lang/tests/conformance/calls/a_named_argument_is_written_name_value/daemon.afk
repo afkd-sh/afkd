@@ -34,8 +34,8 @@ pick :: proc(model: str) -> int {
     timeout=30s,
   )
   match ag("pick a number", timeout=2m, effort=effort) {
-    .ok(n) => n
-    .err(e) => fail("no number: #{e.message}")
+    .Ok(n) => n
+    .Err(e) => fail("no number: #{e.message}")
   }
 }
 
@@ -62,8 +62,8 @@ site :: service(manual) {
     }
     reason := "deployed — 完了 ✓"
     match locker.release("deploy", reason=reason) {
-      .ok(_) => { }
-      .err(err) => fail(err.message)
+      .Ok(_) => { }
+      .Err(err) => fail(err.message)
     }
     chat := claude.session(coder, key="notes 日本")
     key := "notes — メモ ✓"
@@ -82,8 +82,8 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
     match kanban.move_to(card, "In Progress — 進行中 ✓", at=.top) {
-      .ok(_) => { }
-      .err(err) => fail(err.message)
+      .Ok(_) => { }
+      .Err(err) => fail(err.message)
     }
   }
   on_run proc(run: afkd.Run, card: kanban.Card) {

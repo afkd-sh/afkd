@@ -60,8 +60,8 @@ judge :: agent(claude) -> Mood { model "opus" }
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
-      .ok(_) => return true
-      .err(_) => { }
+      .Ok(_) => return true
+      .Err(_) => { }
     }
     time.sleep(pause)
   }
@@ -97,15 +97,15 @@ paths_of :: proc(names: list[Text], sets: map[str, Paths]) -> Paths {
 
 listed :: proc(dirs: Paths) -> Outcome {
   if len(dirs) == 0 {
-    return .err("no dirs")
+    return .Err("no dirs")
   }
-  .ok(dirs)
+  .Ok(dirs)
 }
 
 said :: proc(outcome: Outcome) -> Text {
   match outcome {
-    .ok(dirs) => dirs[0]
-    .err(why) => why
+    .Ok(dirs) => dirs[0]
+    .Err(why) => why
   }
 }
 

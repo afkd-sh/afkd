@@ -255,7 +255,7 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 #[test]
 fn nil_paints_as_a_literal_as_a_results_value_type_too() {
     let src = "import \"std:fs\"\n\nmake :: proc(p: str) -> result[nil, fs.Error] {\n  \
-               .ok(nil) // 日本 ✓\n}\n";
+               .Ok(nil) // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "nil", 0), Role::Literal);
     assert_eq!(role_of(src, "nil", 1), Role::Literal);
     assert_tiles(src);
@@ -594,15 +594,15 @@ fn re_is_a_namespace_only_before_a_dot() {
 fn match_is_a_keyword_only_where_a_statement_starts() {
     // `match` before the value it matches starts a statement; before a string, `:=` or
     // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
-    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      .ok(lane) => $ echo #{lane}\n      .err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return .err(name)\n}\n";
+    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      .Ok(lane) => $ echo #{lane}\n      .Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return .Err(name)\n}\n";
     assert_eq!(role_of(src, "match", 0), Role::Plain);
     assert_eq!(role_of(src, "match", 1), Role::Structure);
     assert_eq!(role_of(src, "=>", 0), Role::Structure);
-    assert_eq!(role_of(src, "ok", 0), Role::Literal);
-    assert_eq!(role_of(src, "err", 0), Role::Literal);
+    assert_eq!(role_of(src, "Ok", 0), Role::Literal);
+    assert_eq!(role_of(src, "Err", 0), Role::Literal);
     assert_eq!(role_of(src, "match", 2), Role::Plain);
     assert_eq!(role_of(src, "result", 0), Role::Identity);
-    assert_eq!(role_of(src, "err", 1), Role::Literal);
+    assert_eq!(role_of(src, "Err", 1), Role::Literal);
     assert_tiles(src);
     let local = "go :: proc() {\n  match := 1\n  result := match\n}\n";
     assert_eq!(role_of(local, "match", 0), Role::Plain);
@@ -872,7 +872,7 @@ fn the_global_types_paint_before_a_bracket_and_a_local_named_list_elsewhere() {
     // `list`, `map` or `result` is a plain name, but before a `[`, where nothing tells an
     // index from a type, it paints as the type does.
     use Role::*;
-    let src = "lanes :: proc(names: list[str], owners: map[str, int]) -> result[int, str] {\n  list := [ \"日本\", \"Zoë\" ]\n  map := { a: 1 }\n  result := list[0]\n  return .ok(map[\"a\"] + len(result))\n}\n";
+    let src = "lanes :: proc(names: list[str], owners: map[str, int]) -> result[int, str] {\n  list := [ \"日本\", \"Zoë\" ]\n  map := { a: 1 }\n  result := list[0]\n  return .Ok(map[\"a\"] + len(result))\n}\n";
     assert_roles(
         src,
         &[

@@ -23,8 +23,8 @@ site :: service(manual) {
     _ = 5 |> critic // error: expected str, found int // note: parameter prompt of critic takes a str // hint: write "5"
     _ = critic(5) // error: expected str, found int // note: parameter prompt of critic takes a str // hint: write "5"
     p := "review the diff — レビュー"
-    p |> critic // warning: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = critic(…)
-    critic(p) // warning: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = critic(…)
+    p |> critic // warning: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = critic(…)
+    critic(p) // warning: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = critic(…)
     $ echo #{len(a)} #{len(b)} #{len(c)} #{len(d)} #{len(e)} #{len(f)}
   }
 }

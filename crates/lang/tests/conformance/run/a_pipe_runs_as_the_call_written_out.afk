@@ -17,12 +17,12 @@ tidy :: service(manual) {
     $ echo #{" ✓ x " |> str.trim} / #{str.trim(" ✓ x ")}
     lines := [ "Filesystem 1K-blocks", "  2048 \t" ]
     piped := match lines[1] |> str.trim |> int.from_str {
-      .ok(kib) => kib
-      .err(_) => -1
+      .Ok(kib) => kib
+      .Err(_) => -1
     }
     written := match int.from_str(str.trim(lines[1])) {
-      .ok(kib) => kib
-      .err(_) => -1
+      .Ok(kib) => kib
+      .Err(_) => -1
     }
     $ echo #{piped} / #{written}
     $ echo #{"7" |> int.from_str ?? 0} #{"x — 日本" |> int.from_str ?? 0} / #{int.from_str("7") ?? 0} #{int.from_str("x — 日本") ?? 0}

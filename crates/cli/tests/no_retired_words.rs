@@ -51,7 +51,7 @@
 //! ([`compound_assignments`]).
 //!
 //! So are the retired result words: no manual page and no `.afk` file writes `Ok(` or
-//! `Err(`, which a result's members `.ok(…)` and `.err(…)` replaced (§2.13), but for the
+//! `Err(`, which a result's members `.Ok(…)` and `.Err(…)` replaced (§2.13), but for the
 //! lines of the one case that pins their errors ([`RESULT_WORD_CASE`]).
 //!
 //! So is the retired std package: no manual page and no `.afk` file writes `strconv`,
@@ -83,7 +83,7 @@
 //! ([`ONE_TYPE_MAP_ALLOWED`]).
 //!
 //! So are the old reads of a failure: no manual page and no `.afk` file reads a call's
-//! failure off `nil` or `.error`, which its result's `.err`, read with `match` or `??`,
+//! failure off `nil` or `.error`, which its result's `.Err`, read with `match` or `??`,
 //! replaced (§2.13). That is an `.error` read off anything but a base named for an outcome,
 //! which keeps its `error`, and a nil comparison of a call that gives a result now
 //! ([`RESULT_CALLS`] and a plugin's actions) or of a local bound from one, but for a case's
@@ -209,7 +209,7 @@ const ARROW_CASE: &str =
     "crates/lang/tests/conformance/agents/an_agent_is_not_sent_to_with_an_arrow.afk";
 
 /// The capitalised result words, each matched case and all where a word starts: a result is
-/// built and matched with its members, `.ok(…)` and `.err(…)` (§5.4).
+/// built and matched with its members, `.Ok(…)` and `.Err(…)` (§5.4).
 const RESULT_WORDS: &[&str] = &["Ok(", "Err("];
 
 /// The one `.afk` file that writes a [`RESULT_WORDS`] word: the case that pins their errors.
@@ -217,6 +217,30 @@ const RESULT_WORDS: &[&str] = &["Ok(", "Err("];
 /// hint writes the member.
 const RESULT_WORD_CASE: &str = "crates/lang/tests/conformance/types/\
      ok_and_err_before_a_paren_get_a_hint_that_writes_the_member.afk";
+
+/// The lines that write a result's member as its declared form, `Ok(int)` and `Err(E)`, which
+/// an enum may not declare and the checker's hint writes, as `(path, fragment)`: the case that
+/// pins the enum's error, the hint that names the type a member carries, and the reference's
+/// quotes of both. Each is allowed in its own file only, and must still be there.
+const RESULT_WORD_ALLOWED: &[(&str, &str)] = &[
+    (
+        "crates/lang/tests/conformance/types/an_enum_member_named_ok_carries_no_values.afk",
+        "Verdict :: enum { Ok(int), Err(str), no }",
+    ),
+    (
+        "crates/lang/tests/conformance/types/a_result_member_carries_one_value.afk",
+        "with a value for each of Ok(int)",
+    ),
+    ("docs/language/reference.md", "for `Ok(int)`. Hint:"),
+    (
+        "docs/language/reference.md",
+        "two members that carry values, `Ok(T)` and `Err(E)`,",
+    ),
+    (
+        "docs/language/reference.md",
+        "with a value for each of Ok(int)",
+    ),
+];
 
 /// The std package path that names no package, matched whole: the parses are
 /// `int.from_str` and `float.from_str` (§14.9).
@@ -1248,12 +1272,15 @@ fn result_word_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, S
             _ => (line.as_str(), ""),
         };
         let words = result_words(code);
-        if words.is_empty() {
+        let quoted = RESULT_WORD_ALLOWED
+            .iter()
+            .any(|(allowed, fragment)| *allowed == path && line.contains(fragment));
+        if words.is_empty() || quoted {
             continue;
         }
         let expected = words.iter().all(|word| {
             let word = word.trim_end_matches('(');
-            marker.contains(&format!("hint: write .{}(", word.to_lowercase()))
+            marker.contains(&format!("hint: write .{word}("))
         });
         if path == RESULT_WORD_CASE && expected {
             pinned += 1;
@@ -1320,9 +1347,17 @@ fn no_manual_page_or_afk_file_writes_ok_or_err() {
         pinned.is_some_and(|n| n >= 10),
         "{RESULT_WORD_CASE} was not read with its ten marked lines: {pinned:?}"
     );
+    for (path, fragment) in RESULT_WORD_ALLOWED {
+        let text = std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+        assert!(
+            text.contains(fragment),
+            "allowed line {path} {fragment:?} matches no line"
+        );
+    }
     assert!(
         found.is_empty(),
-        "a result is built and matched with its members, .ok(…) and .err(…), not Ok and Err \
+        "a result is built and matched with its members, .Ok(…) and .Err(…), not Ok and Err \
          (§5.4):\n{}",
         found.join("\n")
     );
@@ -1345,14 +1380,14 @@ fn ok_and_err_are_found_whole_before_a_paren() {
     ] {
         assert!(result_words(miss).is_empty(), "{miss:?} is found");
     }
-    let page = "# Results\n\nBuild one with `Ok(3)`.\n\n```afk\nr := .err(\"x\")\n```\n";
+    let page = "# Results\n\nBuild one with `Ok(3)`.\n\n```afk\nr := .Err(\"x\")\n```\n";
     assert_eq!(
         result_word_lines("docs/concepts.md", Surface::Page, page).0,
         [(3, "Build one with `Ok(3)`.".to_owned())]
     );
     let case = "// `Ok` and `Err` before a `(` are read as members.\n\
-                a: result[int, str] = Ok(3) // error: unknown name \"Ok\" // hint: write .ok(3)\n\
-                b: result[int, str] = Err(1) // error: unknown name \"Err\" // hint: write .ok(1)\n\
+                a: result[int, str] = Ok(3) // error: unknown name \"Ok\" // hint: write .Ok(3)\n\
+                b: result[int, str] = Err(1) // error: unknown name \"Err\" // hint: write .Ok(1)\n\
                 c := Ok(2)\n";
     let (found, pinned) = result_word_lines(RESULT_WORD_CASE, Surface::Afk, case);
     assert_eq!(pinned, 1);
@@ -2825,7 +2860,7 @@ const FAILURE_READ_LINES: &[(&str, &str)] = &[
     ),
 ];
 
-/// An old read of a failure (§5.4), which a call's `.err` and a `match` replaced.
+/// An old read of a failure (§5.4), which a call's `.Err` and a `match` replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailureRead {
     /// `<x>.error`, read off anything but a base named for an outcome, `outcome…`, the name the
@@ -3149,7 +3184,7 @@ fn no_manual_page_or_afk_file_reads_a_failure_off_nil_or_error() {
     );
     assert!(
         found.is_empty(),
-        "a call's failure is its result's .err, read with match or ??, not off nil or .error \
+        "a call's failure is its result's .Err, read with match or ??, not off nil or .error \
          (§5.4):\n{}",
         found.join("\n")
     );

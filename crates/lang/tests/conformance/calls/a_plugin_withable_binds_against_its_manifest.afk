@@ -25,8 +25,8 @@ deploy :: service(manual) {
       }
     }
     match locker.release("deploy") {
-      .ok(_) => { }
-      .err(err) => fail(err.message)
+      .Ok(_) => { }
+      .Err(err) => fail(err.message)
     }
   }
 }

@@ -189,18 +189,18 @@ confined service. A service `env` naming `CODEX_HOME` overrides afkd's choice.
 `critic(prompt)` runs the agent once with the prompt, a `str`, its first argument. A prompt
 over several lines is a backtick string inside the parentheses, with the `)` on the line
 after its closing backtick. `fs.read_file(path)` reads a prompt file at run time and
-returns a result, its text or an error; `?? fail(…)` after it, or a `match` whose `.err` arm
+returns a result, its text or an error; `?? fail(…)` after it, or a `match` whose `.Err` arm
 calls `fail`, stops the run on a missing file.
 A call returns a result and never fails the run by itself: a failed or timed-out agent is
-an `.err`, so `match` it, `match critic(p) { .ok(said) => …; .err(e) => fail(e.message) }`, give
+an `.Err`, so `match` it, `match critic(p) { .Ok(said) => …; .Err(e) => fail(e.message) }`, give
 it a fallback, `critic(p) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
 `critic(prompt, model="opus")`; the next call uses the agent's own again.
 
 <!-- validate: steps -->
 ```conf
 match coder("Implement task/README.md in $AFKD_SCRATCH_DIR; try #{run.id}.") {
-  .ok(_) => { }
-  .err(e) => fail("coder: #{e.message}")
+  .Ok(_) => { }
+  .Err(e) => fail("coder: #{e.message}")
 }
 prompt := fs.read_file("docs/agents/40-commit.md") ?? fail("cannot read 40-commit.md")
 _ = builder(prompt) // a failed call ignored on purpose
@@ -217,8 +217,8 @@ if reply == "yes" {
 A call returns a result of its agent's kind: `result[str, claude.Error]` from a claude
 agent, `result[str, codex.Error]` from a codex one, and from a plugin worker kind
 `result[<leaf>.Reply, <leaf>.Error]`, its reply holding `value` and the fields its manifest
-declares, or `result[str, <leaf>.Error]` when it declares none. `.ok` holds the reply, and
-`.err` an error whose `message` says why, such as `timed out after 20m`, or `no reply`.
+declares, or `result[str, <leaf>.Error]` when it declares none. `.Ok` holds the reply, and
+`.Err` an error whose `message` says why, such as `timed out after 20m`, or `no reply`.
 
 What the agent has spent this run is read off the agent, and off a session:
 
@@ -243,9 +243,9 @@ ask :: proc(a: claude.Agent, prompt: str) -> str {
 }
 ```
 
-`.ok` holds the agent's final message, a `str`, unless the agent declares the type of
+`.Ok` holds the agent's final message, a `str`, unless the agent declares the type of
 its reply in brackets after the call's name, `claude.agent[T](…)`. afkd then hands the agent's CLI a JSON schema of the type, and
-`.ok` holds that type. A reply that does not fit is an `.err` that says where: `the reply
+`.Ok` holds that type. A reply that does not fit is an `.Err` that says where: `the reply
 does not fit list[Bad_File]: value[1].path is a number, not a string`:
 
 <!-- validate: decl -->
@@ -256,13 +256,13 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc() -> int {
   match finder("Find every invalid file in the dir.") {
-    .ok(files) => {
+    .Ok(files) => {
       for bad in files {
         $ echo #{bad.path}: #{bad.reason}
       }
       len(files)
     }
-    .err(_) => 0
+    .Err(_) => 0
   }
 }
 ```
@@ -290,13 +290,13 @@ makes one as a value, with a call of the agent kind's package:
 plan_and_build :: proc(coder: claude.Agent, key: str) {
   chat := claude.session(coder) // a new conversation, for this run
   match chat("read task/README.md and plan the change") {
-    .ok(_) => { }
-    .err(e) => fail(e.message)
+    .Ok(_) => { }
+    .Err(e) => fail(e.message)
   }
   // the same conversation
   match chat("now implement the plan") {
-    .ok(_) => { }
-    .err(e) => fail(e.message)
+    .Ok(_) => { }
+    .Err(e) => fail(e.message)
   }
   review(chat)
 
@@ -306,8 +306,8 @@ plan_and_build :: proc(coder: claude.Agent, key: str) {
 
 review :: proc(chat: claude.Session) {
   match chat("list the risks in what you just wrote") {
-    .ok(_) => { }
-    .err(e) => fail(e.message)
+    .Ok(_) => { }
+    .Err(e) => fail(e.message)
   }
 }
 ```
@@ -415,8 +415,8 @@ fix_flaky :: service(interval) {
     $ git fetch origin main
     with sandbox(repo_only) {
       match fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
-        .ok(_) => { }
-        .err(e) => fail("fixer: #{e.message}")
+        .Ok(_) => { }
+        .Err(e) => fail("fixer: #{e.message}")
       }
     }
   }
@@ -807,8 +807,8 @@ vite :: service(interval) {
 
   on_run proc(run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-      .ok(_) => { }
-      .err(_) => fail("vite stopped answering")
+      .Ok(_) => { }
+      .Err(_) => fail("vite stopped answering")
     }
   }
 
@@ -957,8 +957,8 @@ bosse :: service(manual) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
     with env.vars({ CLAUDE_CONFIG_DIR: dir }) {
       match builder("Take the next task in the queue, in English or 日本語.") {
-        .ok(_) => { }
-        .err(e) => fail("builder: #{e.message}")
+        .Ok(_) => { }
+        .Err(e) => fail("builder: #{e.message}")
       }
     }
   }
@@ -1044,8 +1044,8 @@ design :: service(manual) {
 
   on_run proc(run) {
     match architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.") {
-      .ok(_) => { }
-      .err(e) => fail("architect: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("architect: #{e.message}")
     }
     if !fs.is_file("#{run.scratch_dir}/design.md") {
       fail("the architect wrote no design in run #{run.id}")
@@ -1484,8 +1484,8 @@ coder :: agent(claude) {
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
-    .ok(_) => { }
-    .err(e) => fail("coder: #{e.message}")
+    .Ok(_) => { }
+    .Err(e) => fail("coder: #{e.message}")
   }
   $ cargo test
 }
@@ -1502,12 +1502,12 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.add_member(card) {
-      .ok(_) => { }
-      .err(added) => fail("trello.add_member: #{added.message}")
+      .Ok(_) => { }
+      .Err(added) => fail("trello.add_member: #{added.message}")
     }
     match trello.move_to(card, "In Progress", at=.top) {
-      .ok(_) => { }
-      .err(moved) => fail("trello.move_to: #{moved.message}")
+      .Ok(_) => { }
+      .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
 
@@ -1515,8 +1515,8 @@ develop :: service(trello) {
 
   on_done proc(run, card, outcome) {
     match trello.move_to(card, "Review", at=.top) {
-      .ok(_) => { }
-      .err(moved) => fail("trello.move_to: #{moved.message}")
+      .Ok(_) => { }
+      .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }

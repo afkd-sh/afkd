@@ -21,8 +21,8 @@ nightly_review :: service(daily) {
 
   on_run proc(run) {
     match shared.reviewer("Review yesterday's merged commits and flag anything risky.") {
-      .ok(_) => { }
-      .err(e) => fail("reviewer: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }

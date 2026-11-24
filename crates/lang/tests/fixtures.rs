@@ -176,7 +176,7 @@ fn the_complete_example_parses_clean() {
         .map(|p| (p.name.name.as_str(), p.ty.is_some()))
         .collect();
     assert_eq!(params, [("card", true)]);
-    // Each action's result is matched: `match kanban.….(…) { .ok(_) => { }; .err(e) => fail(…) }`.
+    // Each action's result is matched: `match kanban.….(…) { .Ok(_) => { }; .Err(e) => fail(…) }`.
     assert_eq!(on_claim.body.stmts.len(), 2);
     assert!(on_claim.body.stmts.iter().all(|stmt| matches!(
         &stmt.kind,
@@ -256,16 +256,16 @@ fn the_complete_example_reads_as_written() {
         r##"gate :: proc(run: afkd.Run, phase: str, ~build: str, ~critique: str) -> Verdict
   for _ in 0..<3
     match builder(prompt(build))
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(e) =>
+      .Err(e) =>
         fail("builder: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
       return .blocked
     match critic(prompt(critique))
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(e) =>
+      .Err(e) =>
         fail("critic: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
       return .approved
@@ -277,9 +277,9 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "prep"),
         r#"prep :: proc()
   match git.fetch("origin", "master")
-    .ok(_) =>
+    .Ok(_) =>
       {block}
-    .err(fetched) =>
+    .Err(fetched) =>
       fail("git fetch: #{fetched.message}")
   $ git reset --hard
   $ git checkout -B master origin/master
@@ -290,15 +290,15 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "discuss_task"),
         r#"discuss_task :: proc()
   match git.fetch("origin", "master")
-    .ok(_) =>
+    .Ok(_) =>
       {block}
-    .err(fetched) =>
+    .Err(fetched) =>
       fail("git fetch: #{fetched.message}")
   with git.worktree("origin/master")
     match discusser(DISCUSS_PROMPT)
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(e) =>
+      .Err(e) =>
         fail("discusser: #{e.message}")
 "#
     );
@@ -316,42 +316,42 @@ fn the_complete_example_reads_as_written() {
         hooks,
         r#"  on_claim(card: kanban.Card)
     match kanban.add_member(card)
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(added) =>
+      .Err(added) =>
         fail("kanban.add_member: #{added.message}")
     match kanban.move_to(card, "In Progress", at=.top)
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(moved) =>
+      .Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     match kanban.move_to(card, "Review", at=.top)
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(moved) =>
+      .Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
     match kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(commented) =>
+      .Err(commented) =>
         fail("kanban.comment: #{commented.message}")
   on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     match kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(commented) =>
+      .Err(commented) =>
         fail("kanban.comment: #{commented.message}")
   on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     match kanban.move_to(card, "Backlog", at=.bottom)
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(moved) =>
+      .Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
     match kanban.add_label(card, "Problem")
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(labelled) =>
+      .Err(labelled) =>
         fail("kanban.add_label: #{labelled.message}")
 "#
     );
@@ -416,14 +416,14 @@ fn the_before_and_after_example_parses_clean() {
         r##"task :: proc(run: afkd.Run)
   for _ in 0..<3
     match builder("Implement the next item in TODO.md.")
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(e) =>
+      .Err(e) =>
         fail("builder: #{e.message}")
     match critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
-      .ok(_) =>
+      .Ok(_) =>
         {block}
-      .err(e) =>
+      .Err(e) =>
         fail("critic: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/review.ok")
       break

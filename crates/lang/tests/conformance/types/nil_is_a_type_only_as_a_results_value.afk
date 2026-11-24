@@ -2,7 +2,7 @@
 // spec: 2.13
 // `nil` is a type only as a result's value type, so a result that gives nothing is written
 // `result[nil, E]`; anywhere else it is an error whose hint writes one. Such a result carries
-// `nil`, so it is built with `.ok(nil)`, not `.ok` alone.
+// `nil`, so it is built with `.Ok(nil)`, not `.Ok` alone.
 import "afkd"; import "svc:manual"
 
 Kept :: struct {
@@ -11,27 +11,27 @@ Kept :: struct {
 
 none :: proc(x: nil) { } // error: `nil` is a type only as a result's value type // hint: result[nil, fs.Error]
 many :: proc() -> list[nil] { [ ] } // error: `nil` is a type only as a result's value type
-failed :: proc() -> result[str, nil] { .ok("日本") } // error: `nil` is a type only as a result's value type
+failed :: proc() -> result[str, nil] { .Ok("日本") } // error: `nil` is a type only as a result's value type
 
 tidy :: proc() -> result[nil, str] {
-  .ok // error: result[nil, str].ok takes 1 value // hint: a result that gives nothing carries nil: write .ok(nil)
+  .Ok // error: result[nil, str].Ok takes 1 value // hint: a result that gives nothing carries nil: write .Ok(nil)
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ echo #{run.id}
     made := tidy()
-    if made { // error: a condition is a bool, found result[nil, str] // hint: match it: match made { .ok(_) => …; .err(e) => … }
+    if made { // error: a condition is a bool, found result[nil, str] // hint: match it: match made { .Ok(_) => …; .Err(e) => … }
       $ echo made
     }
     match made {
-      .ok(v) => {
-        if v == nil { // error: v is always nil // hint: it is what a result[nil, E] carries on .ok: match the result, .ok(_) => …
+      .Ok(v) => {
+        if v == nil { // error: v is always nil // hint: it is what a result[nil, E] carries on .Ok: match the result, .Ok(_) => …
           $ echo nil
         }
       }
-      .err(e) => fail(e)
+      .Err(e) => fail(e)
     }
-    t := .ok(nil) // error: .ok(nil) does not say its error type // hint: type the local: t: result[nil, E] = .ok(nil), with E its error's type
+    t := .Ok(nil) // error: .Ok(nil) does not say its error type // hint: type the local: t: result[nil, E] = .Ok(nil), with E its error's type
   }
 }

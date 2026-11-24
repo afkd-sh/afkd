@@ -241,7 +241,7 @@ UNSET [UNSET] = nil
 #[test]
 fn a_fail_fallback_gives_the_variable_where_it_is_set() {
     // A `fail(…)` on the right of `??` runs only when the left side gives no value: a set
-    // variable is the constant's value, an empty one `""`, a result's `.ok` its value, and
+    // variable is the constant's value, an empty one `""`, a result's `.Ok` its value, and
     // the form gives its value in a list item and an interpolation too. An unset one fails
     // that constant alone, and what reads it.
     let dir = config_dir(&[(
@@ -325,8 +325,8 @@ fn a_proc_at_load_reads_a_std_errors_field() {
 /// Returns the error's message.
 why :: proc() -> str {
   match int.from_str("x — 日本") {
-    .ok(n) => "#{n}"
-    .err(e) => e.message
+    .Ok(n) => "#{n}"
+    .Err(e) => e.message
   }
 }
 

@@ -94,7 +94,7 @@ impl<'a> Checker<'a> {
 
     /// What `callee` names when the call it is the callee of builds an enum's member:
     /// `.member`, or `Enum.member` or `pkg.Enum.member` of an enum the file sees. A bare
-    /// `.ok(…)` or `.err(…)` builds a result, not a member.
+    /// `.Ok(…)` or `.Err(…)` builds a result, not a member.
     pub(super) fn member_callee(&self, sc: &Scope<'a>, callee: &'a Expr) -> Option<Built<'a>> {
         if let ExprKind::EnumValue(member) = &callee.kind {
             return result_member(&member.name)
@@ -256,7 +256,7 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Reports `.ok` or `.err`, `member`, written at `span` without the value it carries,
+    /// Reports `.Ok` or `.Err`, `member`, written at `span` without the value it carries,
     /// where result type `ty` is expected, whose `member` carries a `carried`.
     pub(super) fn result_member_alone(
         &mut self,
@@ -308,7 +308,7 @@ impl<'a> Checker<'a> {
 
     /// The types the places of `pattern`, an arm of a match whose cases are `cases`, bind,
     /// one for each place written; `Unknown` where the member or its types are not known.
-    /// A result's `.ok` and `.err` each carry one value, its `T` or its `E`. A member
+    /// A result's `.Ok` and `.Err` each carry one value, its `T` or its `E`. A member
     /// pattern whose places are not one for each value the member carries is reported.
     pub(super) fn place_types(
         &mut self,
@@ -379,7 +379,7 @@ fn count_values(n: usize) -> String {
 }
 
 /// The member a build or a `.member` stands for, when `expr` is one, parentheses
-/// stripped: the member, and the build's values when it is one. `.ok(…)` and `.err(…)`
+/// stripped: the member, and the build's values when it is one. `.Ok(…)` and `.Err(…)`
 /// build a result, not a member.
 pub(super) fn bare_member(expr: &Expr) -> Option<(&Ident, Option<&[Arg]>)> {
     match &super::strip_parens(expr).kind {

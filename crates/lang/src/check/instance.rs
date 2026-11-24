@@ -19,6 +19,7 @@ use crate::ast::{self, DeclValue, SettingValue};
 use crate::consts::{BoundProc, Composed, Entries, ProcRef, Value};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
+use crate::parser::OK_MEMBER;
 use crate::reply::ReplyShape;
 use crate::types::{unify, ParamTy, ProcParam, ProcSig, Type};
 
@@ -625,9 +626,9 @@ impl<'a> Checker<'a> {
                     fields,
                 })
             }
-            // A result a proc builds at load is the member `.ok(value)` or `.err(error)`.
+            // A result a proc builds at load is the member `.Ok(value)` or `.Err(error)`.
             (Value::Member { name, values }, Type::Result(ok, err)) => {
-                let held = if name == "ok" { &**ok } else { &**err };
+                let held = if name == OK_MEMBER { &**ok } else { &**err };
                 let values = self.named_items(work, values, |_| Some(held.clone()), at)?;
                 Some(Value::Member {
                     name: name.clone(),

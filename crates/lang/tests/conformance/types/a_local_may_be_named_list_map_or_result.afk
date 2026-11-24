@@ -11,7 +11,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     list := [ "\"夜間\"", "Zoë 🦀" ]
     map := { a: 1, b: 2 }
-    result: result[int, str] = .ok(len(list))
+    result: result[int, str] = .Ok(len(list))
     rows := json.decode[list[str]]("[\"日本\", \"Zoë 🦀\"]") ?? [ ]
     counts := json.decode[map[str, int]]("{\"夜間\": 1, \"ünï\": 2}") ?? { }
     nested := json.decode[list[map[str, int]]]("[{\"🦀\": 3}]") ?? [ ]
@@ -19,8 +19,8 @@ site :: service(manual) {
     total := map["a"] ?? 0
     sizes := len(list) + len(map) + len(rows) + len(counts) + len(nested)
     match result {
-      .ok(n) => io.println("#{n + total} — #{sizes} #{night}")
-      .err(e) => io.println("✗ #{e}")
+      .Ok(n) => io.println("#{n + total} — #{sizes} #{night}")
+      .Err(e) => io.println("✗ #{e}")
     }
   }
 }

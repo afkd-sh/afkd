@@ -9,12 +9,12 @@ stars :: service(manual) {
   on_run proc(run: afkd.Run) {
     page := sh("printf '[]'") ?? fail("no page")
     match j.decode[list[shared.Repo]](page.stdout) {
-      .ok(repos) => {
+      .Ok(repos) => {
         for repo in repos {
           $ echo #{repo.url} #{repo.stars}
         }
       }
-      .err(err) => fail("#{err.path}: #{err.message}")
+      .Err(err) => fail("#{err.path}: #{err.message}")
     }
     first: shared.Repo? = j.decode[shared.Repo?](page.stdout) ?? nil
     $ echo #{first == nil}

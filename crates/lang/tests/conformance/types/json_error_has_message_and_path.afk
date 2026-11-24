@@ -12,8 +12,8 @@ catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
     page := sh("printf '%s' '{\"items\":[{\"id\":7}]}'") ?? fail("no page")
     match json.decode[Page](page.stdout) {
-      .ok(found) => $ echo #{len(found.items)}
-      .err(err) => {
+      .Ok(found) => $ echo #{len(found.items)}
+      .Err(err) => {
         $ echo "#{err.message} — #{err.path} ✓"
         // error-next: json.Error has no field "code" // hint: its fields are message and path
         $ echo #{err.code}

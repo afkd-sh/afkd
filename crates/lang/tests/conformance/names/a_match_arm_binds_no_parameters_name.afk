@@ -5,28 +5,28 @@
 // that name elsewhere in the proc, the matched value's included, warns. Two arms may each
 // bind the same name, and `_` binds nothing.
 lane_of :: proc(name: str) -> result[int, str] {
-  .err("no lane named #{name} — 日本")
+  .Err("no lane named #{name} — 日本")
 }
 
 route :: proc(name: str, x: int) -> int {
   seen := 0
   match lane_of(name) {
-    .ok(x) => x // error: "x" is already declared // note: the parameter x is here (daemon.afk:11) // hint: a local cannot reuse the name of a local, parameter or local definition around it
-    .err(_) => 0
+    .Ok(x) => x // error: "x" is already declared // note: the parameter x is here (daemon.afk:11) // hint: a local cannot reuse the name of a local, parameter or local definition around it
+    .Err(_) => 0
   }
 }
 
 again :: proc(name: str) -> int {
   seen := 0
   match lane_of(name) { // warning: lane_of here is a top-level name of this package, and a local of this proc shadows it // note: the local lane_of is here (daemon.afk:23) // hint: rename the local, so lane_of means one thing in this proc
-    .ok(seen) => seen // error: "seen" is already declared
-    .err(lane_of) => 0
+    .Ok(seen) => seen // error: "seen" is already declared
+    .Err(lane_of) => 0
   }
 }
 
 twice :: proc(name: str) -> int {
   match lane_of(name) {
-    .ok(v) => v
-    .err(v) => fail(v)
+    .Ok(v) => v
+    .Err(v) => fail(v)
   }
 }

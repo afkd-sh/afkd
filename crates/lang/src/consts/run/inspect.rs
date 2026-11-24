@@ -14,6 +14,7 @@ use crate::diag::Span;
 use crate::inspected::{Look, Node};
 use crate::lexer::is_identifier;
 use crate::package::FileId;
+use crate::parser::{ERR_MEMBER, OK_MEMBER};
 use crate::resolve::Resolver;
 
 impl Resolver<'_, '_> {
@@ -101,8 +102,8 @@ impl Resolver<'_, '_> {
                 }
                 // A result's value is its `T` or its `E`; any other member's are not typed.
                 let held = match (look, node, name.as_str()) {
-                    (Some(look), Some(Node::Result(ok, _)), "ok") => Some(look.to(*ok)),
-                    (Some(look), Some(Node::Result(_, err)), "err") => Some(look.to(*err)),
+                    (Some(look), Some(Node::Result(ok, _)), OK_MEMBER) => Some(look.to(*ok)),
+                    (Some(look), Some(Node::Result(_, err)), ERR_MEMBER) => Some(look.to(*err)),
                     _ => None,
                 };
                 out.push('(');

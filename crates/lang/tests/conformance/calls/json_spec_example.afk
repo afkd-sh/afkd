@@ -21,20 +21,20 @@ catalog :: service(manual) {
     url := "#{BASE}?missing=true&limit=50"
     page_ran := $ curl -fsS -H #{auth} #{url}
     page := match page_ran {
-      .ok(p) => p
-      .err(e) => fail("catalog: #{e.message}")
+      .Ok(p) => p
+      .Err(e) => fail("catalog: #{e.message}")
     }
     match json.decode[Page](page.stdout) {
-      .ok(found) => {
+      .Ok(found) => {
         for row in found.items {
           if afkd.is_stopping() { break }
           match researcher("Fill catalog row #{row.id}.") {
-            .ok(_) => { }
-            .err(e) => fail("researcher: #{e.message}")
+            .Ok(_) => { }
+            .Err(e) => fail("researcher: #{e.message}")
           }
         }
       }
-      .err(err) => fail("catalog: #{err.message}")
+      .Err(err) => fail("catalog: #{err.message}")
     }
   }
 }

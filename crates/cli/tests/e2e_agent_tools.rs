@@ -18,7 +18,7 @@ use crate::common::*;
 const DONE: &str = "done.marker";
 
 /// A config whose one run, in `work`, calls each agent once with a prompt of its own, and
-/// fails on any call's `.err`.
+/// fails on any call's `.Err`.
 fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "svc:interval"; import "ai:claude"
@@ -41,15 +41,15 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{
-      .ok(_) => {{
-        match named("names") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-        match ruled("a rule") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-        match two_rules("two rules") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-        match denied("denied") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-        match unbounded("no allow") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+      .Ok(_) => {{
+        match named("names") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
+        match ruled("a rule") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
+        match two_rules("two rules") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
+        match denied("denied") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
+        match unbounded("no allow") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
         $ touch {DONE}
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}

@@ -29,6 +29,6 @@ nightly :: service(daily) {
     groomer :: agent(claude) {
       session per_item // error: session=.per_item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afk:26), and service(daily) claims nothing // hint: drop session=.per_item, or use the agent only under a claiming trigger
     }
-    groomer("groom") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = groomer(…)
+    groomer("groom") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
   }
 }

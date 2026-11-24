@@ -5,8 +5,8 @@
 //! of the type, one of the wrong shape, for claude one that ran out of its retries to fit,
 //! and for codex one that opens as JSON and breaks off.
 //! The fake records the schema it was handed, from claude's `--json-schema` argument or
-//! codex's `--output-schema` file, and the service writes each item of the `.ok` value and
-//! each `.err`'s message to a file. The test reads all three back. `Bad_File` and its fields
+//! codex's `--output-schema` file, and the service writes each item of the `.Ok` value and
+//! each `.Err`'s message to a file. The test reads all three back. `Bad_File` and its fields
 //! are described by `///` lines, so the schema carries the descriptions. One more claude leg
 //! sends through a proc that takes the agent by its written type,
 //! `claude.Agent[list[Bad_File]]`.
@@ -30,7 +30,7 @@ const MISSHAPEN: &str = r#"[{"path":7,"reason":"stale","lines":{}}]"#;
 /// What a reply's value is not: prose.
 const PROSE: &str = "Here are the invalid files: src/日本.rs";
 
-/// What the `.err` of a reply in prose says.
+/// What the `.Err` of a reply in prose says.
 const PROSE_ERROR: &str = r#"prose the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs""#;
 
 /// A codex reply that opens as JSON and breaks off.
@@ -79,20 +79,20 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         for ask in [ {prompts} ] {{
           match finder(ask) {{
-            .ok(found) => {{
+            .Ok(found) => {{
               for bad in found {{
                 $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
               }}
             }}
-            .err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
+            .Err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
           }}
         }}
         $ touch done.marker
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}
@@ -305,19 +305,19 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         ask := "right"
         match relay(finder, ask) {{
-          .ok(found) => {{
+          .Ok(found) => {{
             for bad in found {{
               $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
             }}
           }}
-          .err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
+          .Err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
         }}
         $ touch done.marker
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}

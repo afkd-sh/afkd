@@ -13,5 +13,5 @@ collect :: proc(mut xs: list[str], ~seen: map[str, int] = { }, ~extra := [ ]) { 
   y := list.concat([ ], xs)
   z := [ ] + [ ] // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
   w := { } == { "日本": 1 } || { a: 1 } != { } || [ ] == [ "ü" ]
-  sh("true", env={ }) // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
+  sh("true", env={ }) // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = sh(…)
 }

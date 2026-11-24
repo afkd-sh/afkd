@@ -1,6 +1,6 @@
 // case: fail
 // spec: 13.5
-// An action whose `returns` names a value type gives a result of that type, so its `.ok` is
+// An action whose `returns` names a value type gives a result of that type, so its `.Ok` is
 // a `list[str]` where `links` returns one, and the call is not an `int`, a `str` or the list
 // itself until it is read with `match` or `??`.
 import "afkd"; import "svc:interval"

@@ -21,8 +21,8 @@ staging :: ReleaseTarget {
 
 retry :: proc(cmd: str) -> bool {
   match sh(cmd) {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }
 

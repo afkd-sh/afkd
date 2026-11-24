@@ -80,7 +80,7 @@ pub enum Value {
     },
     /// A member of an enum that carries values (§5.2), `.failed("red", 101)`: a member
     /// that carries none is its name, a [`Str`](Self::Str). A result a proc builds at load
-    /// (§5.4) is the member `.ok(value)` or `.err(error)`, which no enum declares with a
+    /// (§5.4) is the member `.Ok(value)` or `.Err(error)`, which no enum declares with a
     /// value.
     Member {
         /// The member's name.
@@ -676,14 +676,14 @@ const CONST_HINT: &str = "a constant holds literals, other constants, env.get(�
 const LOCAL_CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), \
      operators, interpolation, lists, maps and struct literals";
 
-/// What `left ?? right` gives (§6.4): `right` for `nil` and for a result's `.err`, a result's
-/// `.ok` value, and `left` itself otherwise, as a run's `??` gives.
+/// What `left ?? right` gives (§6.4): `right` for `nil` and for a result's `.Err`, a result's
+/// `.Ok` value, and `left` itself otherwise, as a run's `??` gives.
 pub(crate) fn coalesced(left: Value, right: Value) -> Value {
     coalesce_left(left).unwrap_or(right)
 }
 
-/// What `left ?? …` keeps of its left side (§6.4): a result's `.ok` value, or `left` itself;
-/// `None` for `nil` and for a result's `.err`, where the right side stands in.
+/// What `left ?? …` keeps of its left side (§6.4): a result's `.Ok` value, or `left` itself;
+/// `None` for `nil` and for a result's `.Err`, where the right side stands in.
 pub(crate) fn coalesce_left(left: Value) -> Option<Value> {
     match left {
         Value::Nil => None,
@@ -701,7 +701,7 @@ pub(crate) fn coalesce_left(left: Value) -> Option<Value> {
 /// constant evaluator, the IR builder and a settings file's check report it alike.
 pub(crate) fn fallback_failed(span: Span, reason: &str) -> Diagnostic {
     Diagnostic::error(span, format!("failed at load: {reason}")).hint(
-        "the fail(…) after ?? runs when the left side is nil or an .err at load; set what the \
+        "the fail(…) after ?? runs when the left side is nil or an .Err at load; set what the \
          left side reads, or give ?? a value to fall back on",
     )
 }
@@ -712,7 +712,7 @@ pub(crate) fn fallback_failed(span: Span, reason: &str) -> Diagnostic {
 fn fail_outside_a_fallback(span: Span) -> Diagnostic {
     Diagnostic::error(span, "a constant must be known at load: a call is not").hint(
         "in a constant's value, fail(…) runs only as the right side of ??, when the left side \
-         is nil or an .err: env.get(\"TOKEN\") ?? fail(\"TOKEN is unset\")",
+         is nil or an .Err: env.get(\"TOKEN\") ?? fail(\"TOKEN is unset\")",
     )
 }
 
@@ -1713,7 +1713,7 @@ impl<'p> Resolver<'p, '_> {
     /// (§5.2): `.member`, `Enum.member` or `pkg.Enum.member`. Whether the enum has it, and
     /// whether it carries values, is the checker's.
     fn member_call(&self, cx: Cx, callee: &Expr) -> Option<String> {
-        // `.ok(…)` and `.err(…)` build a result, which no constant holds.
+        // `.Ok(…)` and `.Err(…)` build a result, which no constant holds.
         if let ExprKind::EnumValue(member) = &callee.kind {
             return result_member(&member.name)
                 .is_none()
@@ -2435,8 +2435,8 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
 
 /// `expr`'s value at load when it is built from literals: a literal, a negated one, an
 /// interpolated string, a list or map of them, parentheses, and a `??` whose left side is
-/// known, which gives what the evaluator and the IR builder load (§6.4): a result's `.ok`
-/// value, the right side for `nil` and a result's `.err`, and the left side otherwise.
+/// known, which gives what the evaluator and the IR builder load (§6.4): a result's `.Ok`
+/// value, the right side for `nil` and a result's `.Err`, and the left side otherwise.
 /// Every other expression is `leaf`'s to value. The settings check and a settings-only file
 /// read values this way; neither reports what has no value.
 pub(crate) fn load_time_value(expr: &Expr, leaf: &dyn Fn(&Expr) -> Option<Value>) -> Option<Value> {
@@ -3108,7 +3108,7 @@ mod tests {
         }
 
         // The right side is read only when the left gives no value: a `fail(…)` there has none,
-        // so a result's `.ok` is still read past it, and `.err` and `nil` give nothing, which
+        // so a result's `.Ok` is still read past it, and `.Err` and `nil` give nothing, which
         // the IR builder reports as the load failing.
         let required = coalesce_setting(
             "capacity int.from_str(env.get(\"AFKD_HAND_LANES\") ?? \"\") \

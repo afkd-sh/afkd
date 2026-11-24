@@ -6,15 +6,15 @@
 Level :: enum { low, medium, high }
 
 lane_of :: proc(name: str) -> result[int, str] {
-  .err("no lane named #{name} — 日本")
+  .Err("no lane named #{name} — 日本")
 }
 
 route :: proc(name: str, level: Level, maybe: Level?) {
-  match lane_of(name) { // error: match does not cover .err // hint: add an arm for it: .err(e) => …, or _ => … for the rest
-    .ok(lane) => $ echo #{lane}
+  match lane_of(name) { // error: match does not cover .Err // hint: add an arm for it: .Err(e) => …, or _ => … for the rest
+    .Ok(lane) => $ echo #{lane}
   }
-  match lane_of(name) { // error: match does not cover .ok // hint: add an arm for it: .ok(v) => …, or _ => … for the rest
-    .err(e) => $ echo #{e}
+  match lane_of(name) { // error: match does not cover .Ok // hint: add an arm for it: .Ok(v) => …, or _ => … for the rest
+    .Err(e) => $ echo #{e}
   }
   match level { // error: match does not cover .medium and .high // hint: add an arm for each, or _ => … for the rest
     .low => $ echo calm
@@ -28,9 +28,9 @@ route :: proc(name: str, level: Level, maybe: Level?) {
     .low => $ echo calm // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
   }
   match lane_of(name) {
-    .ok(lane) => $ echo #{lane}
-    .ok(other) => $ echo #{other} // error: .ok has two arms // note: the first is here (daemon.afk:31) // hint: merge them into one arm
-    .err(_) => $ echo none
+    .Ok(lane) => $ echo #{lane}
+    .Ok(other) => $ echo #{other} // error: .Ok has two arms // note: the first is here (daemon.afk:31) // hint: merge them into one arm
+    .Err(_) => $ echo none
   }
   match level {
     .low => $ echo calm
@@ -38,11 +38,11 @@ route :: proc(name: str, level: Level, maybe: Level?) {
     _ => $ echo rest
   }
   match lane_of(name) {
-    .low => $ echo calm // error: .low is not a pattern of a result[int, str] // hint: its patterns are .ok(…), .err(…) and _
+    .low => $ echo calm // error: .low is not a pattern of a result[int, str] // hint: its patterns are .Ok(…), .Err(…) and _
     _ => $ echo rest
   }
   match level {
-    .err(e) => $ echo #{e} // error: Level has no member "err" // hint: its members are .low, .medium and .high
+    .Err(e) => $ echo #{e} // error: Level has no member "Err" // hint: its members are .low, .medium and .high
     _ => $ echo rest
   }
   match level {

@@ -349,8 +349,8 @@ main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
-      .ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
-      .err(e) => fail("reviewer: #{e.message}")
+      .Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+      .Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }
@@ -423,8 +423,8 @@ time, as a result read with `??` or `match`. `reviewer <- prompt` is a load erro
 `effort` for itself: `reviewer(prompt, model="opus")`. It returns a result of its kind,
 `result[str, claude.Error]` or `result[str, codex.Error]`, through a `claude.Agent`
 parameter as much as straight to the definition, and never fails the run by itself
-(reference §4.13): `match reviewer(p) { .ok(said) => …; .err(e) => fail(e.message) }`,
-`reviewer(p) ?? ""`, or `_ =` to drop it. `.ok` holds the final message, and `.err` a
+(reference §4.13): `match reviewer(p) { .Ok(said) => …; .Err(e) => fail(e.message) }`,
+`reviewer(p) ?? ""`, or `_ =` to drop it. `.Ok` holds the final message, and `.Err` a
 `claude.Error` whose `message` says why, such as `timed out after 20m`, or `no reply`.
 A plugin worker kind returns `result[acme.Reply, acme.Error]`, the reply holding `value`
 and the fields its manifest declares, or `result[str, acme.Error]` when it declares
@@ -444,8 +444,8 @@ and a field the kind lacks is a load error naming the ones it has.
 `claude.agent[list[Bad_File]](…)`, where the type is JSON data: a
 struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
 schema of it, and a call returns `result[list[Bad_File], claude.Error]`:
-`match finder(p) { .ok(files) => for bad in files { … }; .err(e) => … }`, or
-`finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `.err` whose
+`match finder(p) { .Ok(files) => for bad in files { … }; .Err(e) => … }`, or
+`finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `.Err` whose
 `message` says where: `the reply does not fit list[Bad_File]: value[1].reason
 is missing, not a string`. A proc takes or returns a typed agent as messages print it,
 `a: claude.Agent[list[Bad_File]]`, and its session as `claude.Session[T]`, codex alike;
@@ -536,8 +536,8 @@ nightly_review :: service(daily) {
     ) ?? "clean"
     if found != "clean" {
       match nightly_codex("Fix what the review found: #{found}") {
-        .ok(_) => { }
-        .err(e) => fail("nightly_codex: #{e.message}")
+        .Ok(_) => { }
+        .Err(e) => fail("nightly_codex: #{e.message}")
       }
     }
   }
@@ -668,8 +668,8 @@ fix_flaky :: service(interval) {
     for _ in 0..<3 {
       _ = fixer("Make `cargo test` pass. Keep changes minimal.")
       match sh("cargo test", timeout=20m) {
-        .ok(_) => break
-        .err(_) => { }
+        .Ok(_) => break
+        .Err(_) => { }
       }
     }
     with sandbox(offline) {
@@ -801,8 +801,8 @@ hotfix :: service(manual) {
   on_run proc(run) {
     // Hold the lane down for the swap.
     match afkd.set_capacity("heavy", 1) {
-      .ok(_) => { }
-      .err(err) => fail("afkd.set_capacity: #{err.message}")
+      .Ok(_) => { }
+      .Err(err) => fail("afkd.set_capacity: #{err.message}")
     }
     $ ./ship-hotfix.sh
     _ = afkd.reset_capacity("heavy") // and put it back
@@ -1012,8 +1012,8 @@ Target :: enum { staging, production }
 
 ship :: proc(run: afkd.Run, target: Target) {
   match architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
-    .ok(_) => { }
-    .err(e) => fail("architect: #{e.message}")
+    .Ok(_) => { }
+    .Err(e) => fail("architect: #{e.message}")
   }
   if !fs.is_file("#{run.scratch_dir}/notes.md") {
     fail("no release notes in run #{run.id}")
@@ -1289,8 +1289,8 @@ coder :: agent(claude) {
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
-    .ok(_) => { }
-    .err(e) => fail("coder: #{e.message}")
+    .Ok(_) => { }
+    .Err(e) => fail("coder: #{e.message}")
   }
   $ cargo test
 }
@@ -1307,12 +1307,12 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.add_member(card) {
-      .ok(_) => { }
-      .err(added) => fail("trello.add_member: #{added.message}")
+      .Ok(_) => { }
+      .Err(added) => fail("trello.add_member: #{added.message}")
     }
     match trello.move_to(card, "In Progress", at=.top) {
-      .ok(_) => { }
-      .err(moved) => fail("trello.move_to: #{moved.message}")
+      .Ok(_) => { }
+      .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
 
@@ -1320,8 +1320,8 @@ develop :: service(trello) {
 
   on_done proc(run, card, outcome) {
     match trello.move_to(card, "Review", at=.top) {
-      .ok(_) => { }
-      .err(moved) => fail("trello.move_to: #{moved.message}")
+      .Ok(_) => { }
+      .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
@@ -1362,7 +1362,7 @@ or `import "@acme/git" as acme_git`.
 | hooks                 | slots of a service of its kind             | `on_claim`, `on_done`       |
 | skills                | a name under its install name              | `@afkd/trello/trello`       |
 
-An action returns a `result[nil, <leaf>.Error]`, `.ok(nil)` when it was done, or, when its
+An action returns a `result[nil, <leaf>.Error]`, `.Ok(nil)` when it was done, or, when its
 manifest says what it gives back, a `result[<leaf>.<Handle>, <leaf>.Error]` of the handle
 it made or a `result[list[<leaf>.<Handle>], <leaf>.Error]` of the handles it read, or a
 `result[T, <leaf>.Error]` of any other type its manifest says it returns, a `str` or a
@@ -1561,8 +1561,8 @@ backup :: service(daily) {
 
   on_run proc(run) {
     match fs.make_dir("/srv/backups/daily", parents=true) {
-      .ok(_) => { }
-      .err(made) => fail("cannot make the backup dir: #{made.message}")
+      .Ok(_) => { }
+      .Err(made) => fail("cannot make the backup dir: #{made.message}")
     }
     $(timeout=30m) ./backup.sh
     _ = fs.remove_file("/srv/data/.lock", force=true)
@@ -1590,8 +1590,8 @@ vite :: service(interval) {
 
   on_run proc(run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-      .ok(_) => { }
-      .err(_) => fail("vite stopped answering")
+      .Ok(_) => { }
+      .Err(_) => fail("vite stopped answering")
     }
   }
 
@@ -1681,16 +1681,16 @@ task :: proc(run: afkd.Run) {
       Build and test as you go.
       `
     ) {
-      .ok(_) => { }
-      .err(e) => fail("builder: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("builder: #{e.message}")
     }
     match critic(`
       Review the working tree against the task.
       Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       `
     ) {
-      .ok(_) => { }
-      .err(e) => fail("critic: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("critic: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }
   }

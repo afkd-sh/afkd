@@ -1,13 +1,13 @@
 // case: run
 // spec: 14.2
-// A detached `sh` worked once it is launched: its result is `.ok`, with no output.
+// A detached `sh` worked once it is launched: its result is `.Ok`, with no output.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match sh("true", detached=true) {
-      .ok(r) => $ printf '[%s]\n' launched #{r.stdout}
-      .err(e) => $ printf '[%s]\n' #{e.message} #{e.code}
+      .Ok(r) => $ printf '[%s]\n' launched #{r.stdout}
+      .Err(e) => $ printf '[%s]\n' #{e.message} #{e.code}
     }
   }
 }

@@ -666,8 +666,8 @@ fn mut_marks_a_local_a_destructured_name_a_parameter_and_an_arm_place() {
   a, mut b := split(plain)
   mut c, d := split(plain)
   match lookup(plain) {
-    .ok(mut v) => v = v + 1
-    .err(e) => fail(e)
+    .Ok(mut v) => v = v + 1
+    .Err(e) => fail(e)
   }
 }
 s :: service(interval) {
@@ -682,9 +682,9 @@ s :: service(interval) {
   a, mut b := split(plain)
   mut c, d := split(plain)
   match lookup(plain)
-    .ok(mut v) =>
+    .Ok(mut v) =>
       v = (v + 1)
-    .err(e) =>
+    .Err(e) =>
       fail(e)
 s :: service(interval)
   on_run(run: afkd.Run, card)
@@ -970,8 +970,8 @@ fn a_pipe_parses_to_the_call_written_out() {
         ("x |> f(a, b=c)", "f(x, a, b=c)"),
         ("p |> critic", "critic(p)"),
         (
-            "match lines[1] |> str.trim |> int.from_str {\n  .ok(kib) => kib\n  .err(_) => fail(\"df printed no figure: #{out}\")\n}",
-            "match int.from_str(str.trim(lines[1])) {\n  .ok(kib) => kib\n  .err(_) => fail(\"df printed no figure: #{out}\")\n}",
+            "match lines[1] |> str.trim |> int.from_str {\n  .Ok(kib) => kib\n  .Err(_) => fail(\"df printed no figure: #{out}\")\n}",
+            "match int.from_str(str.trim(lines[1])) {\n  .Ok(kib) => kib\n  .Err(_) => fail(\"df printed no figure: #{out}\")\n}",
         ),
         (
             "n := lines[1]\n  |> str.trim\n  // then parse — 解析\n\n  |> int.from_str(base=10)\nm := n",

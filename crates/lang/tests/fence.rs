@@ -70,7 +70,7 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
 const STEPS: &str = "// 再確認 — review, then report ✓\n\
                      reply := reviewer(`\n  差分を確認して: #{run.id}\n  `\n)\n\
                      $ echo \"résumé\" #{reply ?? \"\"}\n\
-                     match reply {\n  .ok(_) => { }\n  .err(e) => fail(\"échec : #{repyl.message}\")\n}\n";
+                     match reply {\n  .Ok(_) => { }\n  .Err(e) => fail(\"échec : #{repyl.message}\")\n}\n";
 
 #[test]
 fn a_steps_error_reads_against_the_block_not_the_frame() {
@@ -88,7 +88,7 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
     assert_eq!(
         error.diagnostic.render(&error.file),
         "daemon.afk:9:30: error: unknown name \"repyl\"\n  \
-         .err(e) => fail(\"échec : #{repyl.message}\")\n                             ^^^^^\n  \
+         .Err(e) => fail(\"échec : #{repyl.message}\")\n                             ^^^^^\n  \
          hint: did you mean \"reply\" (daemon.afk:2)?\n"
     );
 }
@@ -543,7 +543,7 @@ fn a_check_answer_is_the_18_1_shape_with_byte_offsets() {
     assert_eq!(&STEPS[start..end], "repyl");
     assert_eq!(
         d["source"],
-        "  .err(e) => fail(\"échec : #{repyl.message}\")"
+        "  .Err(e) => fail(\"échec : #{repyl.message}\")"
     );
 
     let tree = serde_json::json!({

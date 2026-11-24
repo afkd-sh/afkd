@@ -16,8 +16,8 @@ plain :: agent(claude) { model "sonnet" }
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   match a("find the invalid files — 日本 ✓") {
-    .ok(files) => len(files)
-    .err(_) => 0
+    .Ok(files) => len(files)
+    .Err(_) => 0
   }
 }
 

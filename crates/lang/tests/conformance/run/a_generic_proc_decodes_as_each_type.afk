@@ -3,7 +3,7 @@
 // A proc with type parameters decodes JSON as each type its calls give it, one proc built for
 // each list of types: a list of ints read from the local through `??`, a list of structs with
 // an enum and an optional field written in brackets, a map of ints through a second such proc
-// that passes its type on in brackets, and a text that falls short taking `.err` with its path
+// that passes its type on in brackets, and a text that falls short taking `.Err` with its path
 // and message. A call of one is named by its instance, so a recursion past the call limit
 // names count_down[int].
 import "afkd"; import "svc:manual"; import "std:json"
@@ -40,8 +40,8 @@ site :: service(manual) {
     seats: map[str, int] = again("{\"ünï\": 7, \"\": -1}") ?? { }
     $ echo #{seats["ünï"] ?? 0} #{seats[""] ?? 0}
     match parse[list[Row]]("[{\"name\":\"a\",\"level\":\"huge\"}]") {
-      .ok(got) => $ echo #{len(got)}
-      .err(why) => $ echo path=#{why.path} #{why.message}
+      .Ok(got) => $ echo #{len(got)}
+      .Err(why) => $ echo path=#{why.path} #{why.message}
     }
     _ = count_down(300, 7)
   }

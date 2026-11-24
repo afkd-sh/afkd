@@ -2,8 +2,8 @@ import "ops"
 
 ran :: proc(it: ops.Ran) -> str {
   r := match sh("git -C /srv/リポジトリ status --short") {
-    .ok(p) => p
-    .err(e) => return "#{it.label} #{it.run.id}: #{e.message} (#{e.code})"
+    .Ok(p) => p
+    .Err(e) => return "#{it.label} #{it.run.id}: #{e.message} (#{e.code})"
   }
   "#{it.label} #{it.run.id} in #{it.run.scratch_dir}: #{r.stdout}"
 }

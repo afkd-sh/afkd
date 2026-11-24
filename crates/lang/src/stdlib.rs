@@ -521,7 +521,7 @@ const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil");
 const REPO: StdParam = named_default("repo", StdTy::OptStr, "nil");
 
 /// A std function that acts and gives nothing back, which can fail: its call is a
-/// `result[nil, E]`, `.ok(nil)` when it worked and `.err` of `error` when it did not (§5.4).
+/// `result[nil, E]`, `.Ok(nil)` when it worked and `.Err` of `error` when it did not (§5.4).
 const fn effect(
     ns: Option<&'static str>,
     name: &'static str,
@@ -3315,8 +3315,8 @@ mod tests {
         }
     }
 
-    /// §5.7: `T?` is absence only. A std call reports a failure as the `.err` of a result, so
-    /// an optional non-error value it returns, in a result's `.ok` or on its own, means "not
+    /// §5.7: `T?` is absence only. A std call reports a failure as the `.Err` of a result, so
+    /// an optional non-error value it returns, in a result's `.Ok` or on its own, means "not
     /// there": `bool.parse_str`'s `nil` is a text that holds no flag.
     #[test]
     fn no_std_call_reports_a_failure_as_nil() {

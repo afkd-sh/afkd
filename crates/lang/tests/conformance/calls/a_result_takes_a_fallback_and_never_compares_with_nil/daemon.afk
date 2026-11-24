@@ -1,6 +1,6 @@
 // case: fail
 // spec: 14, 3.5, 2.13, 4.13
-// `??` reads a result's `.ok` value, and its right side on an `.err`, on `fs.read_file` and the
+// `??` reads a result's `.Ok` value, and its right side on an `.Err`, on `fs.read_file` and the
 // parses alike, and through an alias; a fallback of the wrong type is its own error. A result
 // is never nil, so `== nil` and `!= nil` cannot compare it.
 import "std:float"

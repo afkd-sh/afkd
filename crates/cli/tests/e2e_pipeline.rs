@@ -157,12 +157,12 @@ fn run_pipeline(
 /// completion marker. The marker is touched **after** the send returns, so once it exists
 /// the agent (and thus the skill's message POST) has completed. Only the first run does work.
 const SEND_BODY: &str = r#"    match sh("test ! -f done.marker") {
-      .ok(_) => {
+      .Ok(_) => {
         poster("post the reply")
         $ echo proceeded > after.txt
         $ touch done.marker
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
 "#;
 

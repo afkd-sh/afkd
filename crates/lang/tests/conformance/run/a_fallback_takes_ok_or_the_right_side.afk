@@ -1,14 +1,14 @@
 // case: run
 // spec: 3.5, 2.13
-// `??` on a result gives the `.ok` value, or its right side on `.err`, a proc's result and a
-// std call's alike; a `fail(…)` there runs only on `.err`, and ends the run.
+// `??` on a result gives the `.Ok` value, or its right side on `.Err`, a proc's result and a
+// std call's alike; a `fail(…)` there runs only on `.Err`, and ends the run.
 import "afkd"; import "svc:manual"; import "std:fs"; import "std:int"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .ok(1)
+    return .Ok(1)
   }
-  .err("no lane named #{name}")
+  .Err("no lane named #{name}")
 }
 
 site :: service(manual) {

@@ -850,7 +850,7 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
 
 /// A manual service off the lane that reads [`LANE`]'s capacity, sets it from code, reads it,
 /// restores the declared one and reads it again, then writes the three reads, each `-1` where
-/// it came back an `.err`, to `capacity.marker`. The set and the restore name the lane in
+/// it came back an `.Err`, to `capacity.marker`. The set and the restore name the lane in
 /// another case, which finds it as `afkd queue` does.
 const PROBE: &str = r#"import "afkd"; import "svc:manual"
 

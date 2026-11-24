@@ -5,8 +5,8 @@ first :: proc(lines: list[str]) -> (int, whole.Error?) {
   mut last: whole.Error? = nil
   for line in lines {
     match whole.from_str(line) {
-      .ok(n) => return n, nil
-      .err(err) => last = err
+      .Ok(n) => return n, nil
+      .Err(err) => last = err
     }
   }
   return 0, last
@@ -14,7 +14,7 @@ first :: proc(lines: list[str]) -> (int, whole.Error?) {
 
 share :: proc(text: str) -> float {
   match real.from_str(text) {
-    .ok(x) => x
-    .err(e) => fail("not a ratio: #{e.message}")
+    .Ok(x) => x
+    .Err(e) => fail("not a ratio: #{e.message}")
   }
 }

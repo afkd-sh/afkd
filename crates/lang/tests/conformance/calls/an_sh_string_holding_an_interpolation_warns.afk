@@ -22,8 +22,8 @@ quoted :: proc(name: str) -> bool {
   _ = sh("echo '日本 #{name}'") // warning: sh pastes #{name} // hint: $ echo '日本 '#{name}
   _ = sh("notify \"Zoë: #{name} ✓\"") // warning: sh pastes #{name} // hint: $ notify "Zoë: "#{name}" ✓"
   match sh("test -n '#{name}'") { // warning: sh pastes #{name} // hint: $ test -n #{name}
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }
 

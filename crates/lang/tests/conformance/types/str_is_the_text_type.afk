@@ -32,9 +32,9 @@ greet :: proc(name: str, owner: str?) -> str {
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops 🚦" {
-    return .ok(1)
+    return .Ok(1)
   }
-  .err("no lane named #{name} — 日本")
+  .Err("no lane named #{name} — 日本")
 }
 
 notes :: proc(path: str) -> result[str, fs.Error] {
@@ -71,8 +71,8 @@ site :: service(manual) {
     check: proc(dir: str) -> bool = named
     kept := keep(names ?? [], check)
     match reviewer("review the café diff — 差分") {
-      .ok(r) => $ echo "#{r.summary} #{len(r.files)} #{r.owner ?? "–"}"
-      .err(e) => fail(e.message)
+      .Ok(r) => $ echo "#{r.summary} #{len(r.files)} #{r.owner ?? "–"}"
+      .Err(e) => fail(e.message)
     }
     staging.on_done("#{note.title} #{lane ?? 0} #{len(kept)} #{ask(summarise)}")
   }

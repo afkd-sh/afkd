@@ -19,12 +19,12 @@ triage :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
     match linear.issues(WS, "Todo — 未着手") {
-      .ok(issues) => {
+      .Ok(issues) => {
         for issue in issues {
           _ = linear.update(WS, issue, "#{issue.title} ✓")
         }
       }
-      .err(e) => fail("linear.issues: #{e.message}")
+      .Err(e) => fail("linear.issues: #{e.message}")
     }
     open: list[linear.Issue] = todo("In Progress") ?? [ ]
     if len(open) > 1 {

@@ -9,8 +9,8 @@ site :: service(manual) {
     make("logs/今日 ✓") // warning: never used
     $ echo next
     match make("logs/今日 ✓") {
-      .ok(_) => { }
-      .err(err) => $ echo #{err.path}
+      .Ok(_) => { }
+      .Err(err) => $ echo #{err.path}
     }
     $ echo after
   }

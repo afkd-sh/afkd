@@ -19,8 +19,8 @@ nightly :: service(interval) {
       $ echo estimate #{estimate + 1}
     }
     opened: time.Time = match meter.opened("T-1") {
-      .ok(t) => t
-      .err(e) => fail("opened: #{e.message}")
+      .Ok(t) => t
+      .Err(e) => fail("opened: #{e.message}")
     }
     $ echo opened #{time.format(opened, "%F")}
     n: int = meter.size("T-1") ?? 0
@@ -29,8 +29,8 @@ nightly :: service(interval) {
       $ echo #{name} #{count + n}
     }
     label := match meter.label("T-1") {
-      .ok(label) => label
-      .err(e) => fail(e.message)
+      .Ok(label) => label
+      .Err(e) => fail(e.message)
     }
     $ echo label #{label} — ラベル
   }

@@ -38,13 +38,13 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         a := double(2)
         b := double(3)
         io.println("doubled to #{{a}} and #{{b}} — 二倍 ✓")
         $ touch {DONE}
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}

@@ -2023,7 +2023,7 @@ impl<'a> Builder<'a> {
     fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm, tail: Tail) -> MatchArm {
         let bound = |name: &Option<ast::Ident>| name.as_ref().map(|name| name.name.clone());
         let pattern = match &arm.pattern.kind {
-            // No enum's `ok` or `err` member carries values, so places make it a result's.
+            // No enum's `Ok` or `Err` member carries values, so places make it a result's.
             ast::PatternKind::Member {
                 name,
                 places: Some(places),

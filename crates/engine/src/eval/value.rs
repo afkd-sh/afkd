@@ -32,16 +32,16 @@ pub(crate) enum Val {
     /// A member of an enum that carries values (§5.2), `.failed("red", 101)`: a member
     /// that carries none is its name, a [`Str`](Self::Str).
     Member(Box<MemberVal>),
-    /// What a program that exited 0 gave, the `.ok` of `sh(...)`, `exec(...)`, a `$` value or
+    /// What a program that exited 0 gave, the `.Ok` of `sh(...)`, `exec(...)`, a `$` value or
     /// `git.fetch`: an `afkd.Process_Result` (§5.4), whose `stdout`, `stderr` and `duration`
     /// are read off it.
     Result(Box<CallResult>),
-    /// A package's error (§5.4): what the `.err` of a fallible call holds, and an
+    /// A package's error (§5.4): what the `.Err` of a fallible call holds, and an
     /// outcome's `error` when the run failed.
     Error(Box<CallError>),
-    /// `.ok(value)`: a `result[T, E]` that worked (§5.4).
+    /// `.Ok(value)`: a `result[T, E]` that worked (§5.4).
     Ok(Box<Self>),
-    /// `.err(error)`: a `result[T, E]` that did not (§5.4).
+    /// `.Err(error)`: a `result[T, E]` that did not (§5.4).
     Err(Box<Self>),
     /// A tracker's claimed item (§13.8).
     Handle(Box<Handle>),
@@ -124,8 +124,8 @@ pub(crate) struct CallResult {
 }
 
 /// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `int.Error`,
-/// `json.Error`, a `net.Http_Error`, a plugin's `<leaf>.Error`, an agent call's `.err`, or what
-/// a failed process's `.err` or an outcome carries, which the checker tells apart.
+/// `json.Error`, a `net.Http_Error`, a plugin's `<leaf>.Error`, an agent call's `.Err`, or what
+/// a failed process's `.Err` or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for an
@@ -161,7 +161,7 @@ impl CallError {
     }
 }
 
-/// A std call's `result[T, E]` (§5.4): `.ok` of the value it gave, or `.err` of its package's
+/// A std call's `result[T, E]` (§5.4): `.Ok` of the value it gave, or `.Err` of its package's
 /// error of why it failed.
 pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     match result {
@@ -170,14 +170,14 @@ pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     }
 }
 
-/// A std call's `result[nil, E]` (§5.4), when it gives nothing: `.ok(nil)` when it worked, or
-/// `.err` of `error`, its package's error of why it did not.
+/// A std call's `result[nil, E]` (§5.4), when it gives nothing: `.Ok(nil)` when it worked, or
+/// `.Err` of `error`, its package's error of why it did not.
 pub(super) fn done(error: Option<CallError>) -> Val {
     outcome(error.map_or(Ok(Val::Nil), Err))
 }
 
-/// A call's `result[afkd.Process_Result, afkd.Process_Error]` (§5.4): `.ok` of the result when
-/// the program exited 0, or `.err` of an error of why it did not, which carries its exit status
+/// A call's `result[afkd.Process_Result, afkd.Process_Error]` (§5.4): `.Ok` of the result when
+/// the program exited 0, or `.Err` of an error of why it did not, which carries its exit status
 /// and its output too.
 pub(super) fn process(result: CallResult) -> Val {
     let Some(message) = result.error.clone() else {
@@ -336,7 +336,7 @@ impl Val {
                     .map(|(k, v)| (k.clone(), Self::from_value(v)))
                     .collect(),
             ),
-            // A result a proc built at load (§5.4): no enum's `ok` or `err` member carries
+            // A result a proc built at load (§5.4): no enum's `Ok` or `Err` member carries
             // a value.
             Value::Member { name, values } if name == OK_MEMBER && values.len() == 1 => {
                 Self::Ok(Box::new(Self::from_value(&values[0])))
@@ -533,8 +533,8 @@ impl Val {
             // Not a type: every package's error is one value here.
             Self::Result(_) => "a call's result",
             Self::Error(_) => "an error",
-            Self::Ok(_) => "an .ok result",
-            Self::Err(_) => "an .err result",
+            Self::Ok(_) => "an .Ok result",
+            Self::Err(_) => "an .Err result",
             Self::Handle(_) => "a handle",
             Self::Def(_) => "a definition",
             Self::Made(_) => "an agent",
@@ -997,10 +997,10 @@ mod tests {
             values: vec![Val::Str("red".to_owned()), Val::Int(101)],
         }));
         assert_eq!(written(&member), ".failed(\"red\", 101)");
-        assert_eq!(written(&Val::Ok(Box::new(Val::Int(1)))), ".ok(1)");
+        assert_eq!(written(&Val::Ok(Box::new(Val::Int(1)))), ".Ok(1)");
         assert_eq!(
             written(&Val::Err(Box::new(Val::Str("no".to_owned())))),
-            ".err(\"no\")"
+            ".Err(\"no\")"
         );
         assert_eq!(written(&Val::Proc("add::ag#2".to_owned())), "ag");
         assert_eq!(written(&Val::Proc("shared.tidy".to_owned())), "shared.tidy");

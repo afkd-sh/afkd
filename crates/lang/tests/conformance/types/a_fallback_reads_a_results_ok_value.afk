@@ -1,6 +1,6 @@
 // case: check
 // spec: 3.5, 2.13
-// `??` on a result gives the `.ok` value, or the right side on `.err`: a value of the
+// `??` on a result gives the `.Ok` value, or the right side on `.Err`: a value of the
 // result's `T`, a `fail(…)`, or a `T?` that chains on to another `??`, a proc's result and a
 // std call's alike.
 import "std:fs"
@@ -10,13 +10,13 @@ import "std:io"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .ok(1)
+    return .Ok(1)
   }
-  .err("no lane named #{name} — 日本")
+  .Err("no lane named #{name} — 日本")
 }
 
 hint_of :: proc(name: str) -> result[str?, str] {
-  .ok(nil)
+  .Ok(nil)
 }
 
 main :: proc(args: list[str]) {

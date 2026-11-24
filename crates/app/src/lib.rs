@@ -3000,10 +3000,10 @@ mod tests {
               every 1s
               on_run proc(run: afkd.Run) {
                 match sh("true") {
-                  .ok(_) => {
+                  .Ok(_) => {
                     $ true
                   }
-                  .err(_) => {
+                  .Err(_) => {
                     with sandbox(jail) {
                       $ true
                     }

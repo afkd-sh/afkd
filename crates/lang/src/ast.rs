@@ -1186,7 +1186,7 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// The names the pattern binds, in order: `v` of `.ok(v)` or `.err(v)`, `why` and `code`
+    /// The names the pattern binds, in order: `v` of `.Ok(v)` or `.Err(v)`, `why` and `code`
     /// of `.failed(why, code)`; a `_` binds nothing.
     #[must_use]
     pub fn bindings(&self) -> Vec<&Ident> {
@@ -1215,7 +1215,7 @@ impl Pattern {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternKind {
     /// `.member`, an enum value, or `.member(a, _)`, one that carries values, each bound by
-    /// its place: a result's `.ok(v)` and `.err(e)` among them.
+    /// its place: a result's `.Ok(v)` and `.Err(e)` among them.
     Member {
         /// The member's name.
         name: Ident,

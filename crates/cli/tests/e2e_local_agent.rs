@@ -39,16 +39,16 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{
-      .ok(_) => {{
+      .Ok(_) => {{
         m := fs.read_file("model.txt") ?? fail("cannot read model.txt")
         writer := claude.agent(model=str.trim(m), timeout=5m)
         match writer("write one line about the repo — 一行 ✓") {{
-          .ok(_) => {{ }}
-          .err(e) => fail(e.message)
+          .Ok(_) => {{ }}
+          .Err(e) => fail(e.message)
         }}
         $ touch {DONE}
       }}
-      .err(_) => {{ }}
+      .Err(_) => {{ }}
     }}
   }}
 }}

@@ -13,35 +13,35 @@ reviewer :: agent(codex)
 
 built :: proc() -> bool {
   r := sh("cargo build — 日本")
-  r.ok // error: result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match r { .ok(v) => …; .err(e) => … }
+  r.ok // error: result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match r { .Ok(v) => …; .Err(e) => … }
 }
 
 called :: proc() {
-  if !sh("exit 1").ok { fail("exit 1") } // error: result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match sh("exit 1") { .ok(v) => …; .err(e) => … }
+  if !sh("exit 1").ok { fail("exit 1") } // error: result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match sh("exit 1") { .Ok(v) => …; .Err(e) => … }
 }
 
 fetched :: proc() -> bool {
   d := $ git diff --quiet
-  // error-next: result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match d { .ok(v) => …; .err(e) => … }
+  // error-next: result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match d { .Ok(v) => …; .Err(e) => … }
   d.ok
 }
 
 fetched_too :: proc() -> bool {
   f := git.fetch("origin", "ünï")
-  f.ok // error: result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match f { .ok(v) => …; .err(e) => … }
+  f.ok // error: result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match f { .Ok(v) => …; .Err(e) => … }
 }
 
 asked :: proc(fast: kanban.Fast_Agent) {
   w := writer("summarise the diff ✓")
-  if w.ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match w { .ok(v) => …; .err(e) => … }
+  if w.ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match w { .Ok(v) => …; .Err(e) => … }
   c := reviewer("review it")
-  if c.ok { return } // error: result[str, codex.Error] has no field "ok" // hint: read the error with match: match c { .ok(v) => …; .err(e) => … }
+  if c.ok { return } // error: result[str, codex.Error] has no field "ok" // hint: read the error with match: match c { .Ok(v) => …; .Err(e) => … }
   k := fast("triage — トリアージ")
-  if k.ok { return } // error: result[str, kanban.Error] has no field "ok" // hint: read the error with match: match k { .ok(v) => …; .err(e) => … }
-  if writer("again").ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match writer("again") { .ok(v) => …; .err(e) => … }
+  if k.ok { return } // error: result[str, kanban.Error] has no field "ok" // hint: read the error with match: match k { .Ok(v) => …; .Err(e) => … }
+  if writer("again").ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match writer("again") { .Ok(v) => …; .Err(e) => … }
   match k {
-    .ok(_) => { }
-    .err(e) => fail(e.message)
+    .Ok(_) => { }
+    .Err(e) => fail(e.message)
   }
 }
 

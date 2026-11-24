@@ -60,9 +60,9 @@ labelled :: proc(dirs: list[str]) -> list[str] {
 /// Returns the port, or why there is none.
 parse_port :: proc(text: str) -> result[int, str] {
   if text == "" {
-    return .err("no port")
+    return .Err("no port")
   }
-  .ok(len(text) * 1000 + 80)
+  .Ok(len(text) * 1000 + 80)
 }
 
 /// What the operators, `len`, `contains`, `has_key` and a result give.
@@ -92,8 +92,8 @@ site :: service(manual) {
       $ echo #{label}
     }
     match PORT {
-      .ok(n) => $ echo port #{n}
-      .err(why) => $ echo #{why}
+      .Ok(n) => $ echo port #{n}
+      .Err(why) => $ echo #{why}
     }
     $ echo #{SUMMARY}
     $ echo #{worked_out()}

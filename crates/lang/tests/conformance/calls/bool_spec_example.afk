@@ -5,8 +5,8 @@ import "std:env"
 
 dry_run :: proc() -> bool {
   match bool.from_str(env.get("DRY_RUN") ?? "false") {
-    .ok(v) => v
-    .err(e) => fail("DRY_RUN: #{e.message}")
+    .Ok(v) => v
+    .Err(e) => fail("DRY_RUN: #{e.message}")
   }
 }
 

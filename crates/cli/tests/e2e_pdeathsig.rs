@@ -32,10 +32,10 @@ worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .ok(_) => {
+      .Ok(_) => {
         $ touch done.marker
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
   }
 }

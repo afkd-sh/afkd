@@ -26,12 +26,12 @@ read :: proc(s: str, t: str) -> Reading {
   mut e: int.Error? = nil
   mut f: float.Error? = nil
   match count_of(s) {
-    .ok(_) => {}
-    .err(err) => e = err
+    .Ok(_) => {}
+    .Err(err) => e = err
   }
   match float.from_str("日本 — 0.5 ✓") {
-    .ok(_) => {}
-    .err(err) => f = err
+    .Ok(_) => {}
+    .Err(err) => f = err
   }
   if e != nil { fail("#{e.message} #{int.to_str(whole)}") }
   if f != nil { fail("#{f.message} #{float.to_str(real)}") }

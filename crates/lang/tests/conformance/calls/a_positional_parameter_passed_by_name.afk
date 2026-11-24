@@ -5,8 +5,8 @@
 retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd) {
-      .ok(_) => return true
-      .err(_) => { }
+      .Ok(_) => return true
+      .Err(_) => { }
     }
   }
   false

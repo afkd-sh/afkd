@@ -9,7 +9,7 @@ stop :: proc(name: str, argv: list[str]) -> bool {
   _ = exec((["make", "lint — 日本"]), timeout=30m)
   _ = sh("pnpm build 2>&1 | tee build.log", timeout=30m)
   match r {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }

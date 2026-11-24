@@ -119,8 +119,8 @@ fn config(home: &Path, phase: Phase) -> String {
         let _ = write!(
             calls,
             "    match keeper.{action}(\"{VALUE}\") {{\n      \
-             .ok(_) => {{ }}\n      \
-             .err(err) => fail(\"keeper.{action}: #{{err.message}}\")\n    }}\n"
+             .Ok(_) => {{ }}\n      \
+             .Err(err) => fail(\"keeper.{action}: #{{err.message}}\")\n    }}\n"
         );
     }
     format!(

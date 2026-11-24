@@ -32,9 +32,9 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .ok(1)
+    return .Ok(1)
   }
-  .err("no lane named #{name} — 日本")
+  .Err("no lane named #{name} — 日本")
 }
 
 owners_of :: proc(repo: Repo) -> list[str] {
@@ -42,7 +42,7 @@ owners_of :: proc(repo: Repo) -> list[str] {
 }
 
 listing :: proc(path: str) -> result[list[str], fs.Error] {
-  .ok([ "📁 #{path}" ])
+  .Ok([ "📁 #{path}" ])
 }
 
 deepest :: proc(rows: list[map[str, list[int]]], extra: list[str]?, seen: map[str, int]?) -> int {
@@ -57,8 +57,8 @@ deepest :: proc(rows: list[map[str, list[int]]], extra: list[str]?, seen: map[st
 
 count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   match a("find the files the café diff — 差分 ✓ — breaks") {
-    .ok(files) => len(files)
-    .err(_) => 0
+    .Ok(files) => len(files)
+    .Err(_) => 0
   }
 }
 
@@ -70,12 +70,12 @@ site :: service(manual) {
     raw := "[{\"path\": \"a.rs\", \"reason\": \"🦀\"}]"
     rows := json.decode[list[Bad_File]](raw) ?? [ ]
     match lane {
-      .ok(n) => io.println("lane #{n}, #{len(rows)} rows, #{count(finder)} files")
-      .err(e) => io.println("✗ #{e}")
+      .Ok(n) => io.println("lane #{n}, #{len(rows)} rows, #{count(finder)} files")
+      .Err(e) => io.println("✗ #{e}")
     }
     match listing(repo.path) {
-      .ok(found) => io.println("#{len(found)} found, #{deepest([ ], nil, nil)} deep")
-      .err(e) => io.println(e.message)
+      .Ok(found) => io.println("#{len(found)} found, #{deepest([ ], nil, nil)} deep")
+      .Err(e) => io.println(e.message)
     }
   }
 }

@@ -17,8 +17,8 @@ notify :: proc(msg: str) {
 checked :: proc() -> result[afkd.Process_Result, afkd.Process_Error] { return sh("make lint — 日本") }
 wrapped :: proc(path: str) -> fs.Error? {
   match fs.make_dir(path) {
-    .ok(_) => nil
-    .err(e) => e
+    .Ok(_) => nil
+    .Err(e) => e
   }
 }
 
@@ -29,23 +29,23 @@ checks :: proc(xs: list[str], path: str, card: kanban.Card, ~web: afkd.Service) 
   n + 1 // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
   fs.is_file(path) // warning: the bool that fs.is_file returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = fs.is_file(…)
   is_ready() // warning: the bool that is_ready returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = is_ready(…)
-  (git.is_merged("HEAD", into="origin/master")) // warning: the result[bool, git.Error] that git.is_merged returns is never used // hint: match it, as in match git.is_merged(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)
+  (git.is_merged("HEAD", into="origin/master")) // warning: the result[bool, git.Error] that git.is_merged returns is never used // hint: match it, as in match git.is_merged(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)
   "literal" // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
-  sh("cargo test") // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-  git.fetch("origin", "master") // warning: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used // hint: match it, as in match git.fetch(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
-  // warning-next: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = critic(…)
+  sh("cargo test") // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = sh(…)
+  git.fetch("origin", "master") // warning: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used // hint: match it, as in match git.fetch(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
+  // warning-next: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = critic(…)
   critic(`
     Review the tree. 日本語でも可。
     `
   )
   notify("x")
-  kanban.comment(card, "done — 完了 ✓") // warning: the result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)
+  kanban.comment(card, "done — 完了 ✓") // warning: the result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)
   (time.sleep(1s))
   y := notify("x") // error: notify returns nothing, so it is a statement only // hint: call it on a line of its own
   z := time.sleep(1s) // error: time.sleep returns nothing, so it is a statement only // hint: call it on a line of its own
-  fs.make_dir("#{path}/ünï") // warning: the result[nil, fs.Error] that fs.make_dir returns is never used // hint: match it, as in match fs.make_dir(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = fs.make_dir(…)
-  afkd.stop(web.name, wait=true) // warning: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…)
-  checked() // warning: the result[afkd.Process_Result, afkd.Process_Error] that checked returns is never used // hint: match it, as in match checked(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = checked(…)
+  fs.make_dir("#{path}/ünï") // warning: the result[nil, fs.Error] that fs.make_dir returns is never used // hint: match it, as in match fs.make_dir(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = fs.make_dir(…)
+  afkd.stop(web.name, wait=true) // warning: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…)
+  checked() // warning: the result[afkd.Process_Result, afkd.Process_Error] that checked returns is never used // hint: match it, as in match checked(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = checked(…)
   wrapped(path) // warning: the fs.Error? that wrapped returns is never used // hint: check it, as in err := wrapped(…) then if err != nil { fail(err.message) }, or drop it with _ = wrapped(…)
   claude.session(critic) // warning: the claude.Session that claude.session returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session(…)
   delete_key(m, "k")

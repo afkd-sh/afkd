@@ -57,7 +57,7 @@ pub(super) const SH_TIMEOUT: Duration = Duration::from_mins(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Evaluator<'_, '_> {
-    /// `fs.read_file(path)`'s result (§14.2): `.ok` of the file's text, or `.err` of the
+    /// `fs.read_file(path)`'s result (§14.2): `.Ok` of the file's text, or `.Err` of the
     /// `fs.Error` of why it could not be read, whose `message` is the bare reason. A fault is
     /// an argument the checker rules out.
     fn fs_read_file(
@@ -75,8 +75,8 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `fs.sha256(path)`'s result (§14.13): `.ok` of the SHA-256 of the file's bytes, read in
-    /// pieces, or `.err` of the `fs.Error` of why it could not be read, worded as
+    /// `fs.sha256(path)`'s result (§14.13): `.Ok` of the SHA-256 of the file's bytes, read in
+    /// pieces, or `.Err` of the `fs.Error` of why it could not be read, worded as
     /// `fs.read_file`'s. A fault is an argument the checker rules out.
     fn fs_sha256(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [path] = self.bind(frame, args, ["path"], ctx)?;
@@ -226,8 +226,8 @@ impl Evaluator<'_, '_> {
     }
 
     /// An http call's result (§14.17), its request sent as an `Http` node labelled
-    /// `net.<name>(args)`, and relabelled with the status an answer gives: `.ok` of the response,
-    /// whatever its status; or `.err` of the `net.Http_Error` of why no answer came. A negative
+    /// `net.<name>(args)`, and relabelled with the status an answer gives: `.Ok` of the response,
+    /// whatever its status; or `.Err` of the `net.Http_Error` of why no answer came. A negative
     /// timeout fails the run; a fault of another wording is an argument the checker rules out.
     fn http(
         &self,
@@ -357,7 +357,7 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `fs.write_file(path, text)` (§14.2) as its own node: `.ok(nil)`, or `.err` of the
+    /// `fs.write_file(path, text)` (§14.2) as its own node: `.Ok(nil)`, or `.Err` of the
     /// `fs.Error` of why `text` could not be written.
     fn fs_write_file(
         &self,
@@ -381,8 +381,8 @@ impl Evaluator<'_, '_> {
         })))
     }
 
-    /// `json.decode[T](text)`'s result (§14.10): `.ok` of the text as a value of `shape`, the
-    /// shape of `T`; or `.err` of the `json.Error` of where it falls short, whose `path` is that
+    /// `json.decode[T](text)`'s result (§14.10): `.Ok` of the text as a value of `shape`, the
+    /// shape of `T`; or `.Err` of the `json.Error` of where it falls short, whose `path` is that
     /// place, `""` for the root and the text itself.
     pub(super) fn json_decode(
         &self,
@@ -1026,8 +1026,8 @@ impl Evaluator<'_, '_> {
         Ok(self.wall_time(mono, unix))
     }
 
-    /// `time.parse(text, layout)`'s result (§14.8): `.ok` of the time `text`, trimmed of the
-    /// whitespace around it, names when read by `layout`; or `.err` of the `time.Error` of why
+    /// `time.parse(text, layout)`'s result (§14.8): `.Ok` of the time `text`, trimmed of the
+    /// whitespace around it, names when read by `layout`; or `.Err` of the `time.Error` of why
     /// it names none, which quotes the text as it was given.
     fn time_parse(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [text, layout] = self.bind(frame, args, ["text", "layout"], ctx)?;
@@ -1143,7 +1143,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Closes the `Lifecycle` node `id` opened at `started`, failed when the call returns
-    /// `error`, and returns the call's value: `.ok(nil)`, or `.err` of the `afkd.Daemon_Error`
+    /// `error`, and returns the call's value: `.Ok(nil)`, or `.Err` of the `afkd.Daemon_Error`
     /// naming `name`.
     fn closed_lifecycle(
         &self,
@@ -1166,8 +1166,8 @@ impl Evaluator<'_, '_> {
         done(error.map(|error| daemon_error(name, error)))
     }
 
-    /// `afkd.get_capacity(q)`'s result (§14.4): `.ok` of `queue`'s capacity as it is now, the
-    /// declared one or the one last set on its lane; or `.err` of an `afkd.Daemon_Error` when no
+    /// `afkd.get_capacity(q)`'s result (§14.4): `.Ok` of `queue`'s capacity as it is now, the
+    /// declared one or the one last set on its lane; or `.Err` of an `afkd.Daemon_Error` when no
     /// lane of that name is declared. Without the daemon's lanes nothing can have changed a
     /// lane, so the declared capacity is the one it has. A script, or a call with a
     /// `daemon`, asks that daemon.
@@ -1211,7 +1211,7 @@ impl Evaluator<'_, '_> {
         Val::Ok(Box::new(Val::Int(capacity)))
     }
 
-    /// Sets `queue`'s capacity to `capacity`, `.ok(nil)`, or gives `.err` of an
+    /// Sets `queue`'s capacity to `capacity`, `.Ok(nil)`, or gives `.Err` of an
     /// `afkd.Daemon_Error` outside `0..=MAX_QUEUE_CAPACITY` (§14.4). A script, or a call with a
     /// `daemon`, asks that daemon.
     fn set_capacity(
@@ -1314,7 +1314,7 @@ fn http_response(response: HttpResponse) -> Val {
     ])
 }
 
-/// What an `fs` call on `path`, as the call was given it, returns: `.ok(nil)`, or `.err` of
+/// What an `fs` call on `path`, as the call was given it, returns: `.Ok(nil)`, or `.Err` of
 /// the `fs.Error` of its leaf's `fault`.
 fn fs_done(path: String, fault: Option<String>) -> Val {
     done(fault.map(|fault| CallError::new(fault).with("path", path)))
@@ -1396,13 +1396,13 @@ pub(super) fn write_reason(err: &io::Error) -> String {
     }
 }
 
-/// A parse's result (§14.9): `.ok` of the value, or `.err` of an `int.Error`, a `float.Error`
+/// A parse's result (§14.9): `.Ok` of the value, or `.Err` of an `int.Error`, a `float.Error`
 /// or a `bool.Error` whose `message` is the bare reason.
 fn parsed(value: Result<Val, &'static str>) -> Val {
     outcome(value.map_err(|reason| CallError::new(reason.to_owned())))
 }
 
-/// An `re` call's result (§14.14): `.ok` of its value, or `.err` of an `re.Error` whose `message`
+/// An `re` call's result (§14.14): `.Ok` of its value, or `.Err` of an `re.Error` whose `message`
 /// says why the pattern is invalid.
 fn matched(value: Result<Val, String>) -> Val {
     outcome(value.map_err(CallError::new))

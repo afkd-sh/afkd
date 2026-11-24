@@ -71,11 +71,11 @@ pub const RETIRED_RESULT: &str = "Result";
 pub const MATCH: &str = "match";
 
 /// The word the parser recognises before a `(` as meaning a result that worked: `Ok(…)`, as
-/// a value or a pattern, is read as `.ok(…)` and reported with a hint that writes it (§5.4).
+/// a value or a pattern, is read as `.Ok(…)` and reported with a hint that writes it (§5.4).
 pub const OK: &str = "Ok";
 
 /// The word the parser recognises before a `(` as meaning a result that did not work:
-/// `Err(…)`, as a value or a pattern, is read as `.err(…)` and reported with a hint that
+/// `Err(…)`, as a value or a pattern, is read as `.Err(…)` and reported with a hint that
 /// writes it (§5.4).
 pub const ERR: &str = "Err";
 
@@ -104,7 +104,7 @@ const MUT_ON_ASSIGNMENT: &str = "write mut before a name := declares: mut <name>
 
 /// The word, [`OK`] or [`ERR`], that `expr` is written as in the source when it is a member
 /// the parser read from one, `text` being the source at its span: such a member keeps the
-/// word's span, so no dot precedes it, as one does a written `.ok` or `.Ok`.
+/// word's span, so no dot precedes it, as one does a written `.Ok` or `.Err`.
 pub(crate) fn written_result_word(expr: &Expr, text: &str) -> Option<&'static str> {
     let ExprKind::EnumValue(member) = &expr.kind else {
         return None;
@@ -119,21 +119,21 @@ pub(crate) fn written_result_word(expr: &Expr, text: &str) -> Option<&'static st
 }
 
 /// The hint for [`OK`] or [`ERR`], `written`, before `rest`, the call or pattern read from
-/// it: the same text with the member it means, `write .ok(3)`.
+/// it: the same text with the member it means, `write .Ok(3)`.
 pub(crate) fn result_word_hint(written: &str, rest: &str) -> String {
     let member = if written == OK { OK_MEMBER } else { ERR_MEMBER };
     format!("write {}", snippet(&format!(".{member}{rest}")))
 }
 
-/// The member of a result that worked (§5.4): `.ok(value)` builds one, and `.ok(v)`
+/// The member of a result that worked (§5.4): `.Ok(value)` builds one, and `.Ok(v)`
 /// matches one.
-pub const OK_MEMBER: &str = "ok";
+pub const OK_MEMBER: &str = "Ok";
 
-/// The member of a result that did not work (§5.4): `.err(error)` builds one, and
-/// `.err(e)` matches one.
-pub const ERR_MEMBER: &str = "err";
+/// The member of a result that did not work (§5.4): `.Err(error)` builds one, and
+/// `.Err(e)` matches one.
+pub const ERR_MEMBER: &str = "Err";
 
-/// Which of a result's members `name` is: `Some(true)` for `ok`, `Some(false)` for `err`,
+/// Which of a result's members `name` is: `Some(true)` for `Ok`, `Some(false)` for `Err`,
 /// `None` for any other name.
 pub(crate) fn result_member(name: &str) -> Option<bool> {
     match name {
@@ -2191,7 +2191,7 @@ impl<'s> Parser<'s> {
 
     /// A member, `name` or `name(type, …)`, the types of the values it carries (§5.2). A
     /// place written with a name, `why: str`, is reported, and its type kept; so is an
-    /// empty `( )`, and values on a member named `ok` or `err`, whose builds are a
+    /// empty `( )`, and values on a member named `Ok` or `Err`, whose builds are a
     /// result's.
     fn enum_member(&mut self) -> PResult<EnumMember> {
         let name = self.ident("a member name")?;
@@ -3550,8 +3550,8 @@ impl<'s> Parser<'s> {
     }
 
     /// A match arm's pattern: `.member`, `.member(name, …)` with `_` for any place, or
-    /// `_`. `Ok(name)` and `Err(name)` are read as `.ok(name)` and
-    /// `.err(name)`, and reported.
+    /// `_`. `Ok(name)` and `Err(name)` are read as `.Ok(name)` and
+    /// `.Err(name)`, and reported.
     fn pattern(&mut self) -> PResult<Pattern> {
         let start = self.peek().span.start;
         let kind = match self.peek_kind() {
@@ -3621,7 +3621,7 @@ impl<'s> Parser<'s> {
         whole.then_some(places)
     }
 
-    /// Reads a callee `expr` that is [`OK`] or [`ERR`] as the member `.ok` or `.err` it
+    /// Reads a callee `expr` that is [`OK`] or [`ERR`] as the member `.Ok` or `.Err` it
     /// means, so nothing cascades. The member keeps the word's span, where the source still
     /// says `Ok` ([`written_result_word`]): the resolver reports it there, since only it
     /// knows whether the package declares the word, and the printer writes it as written.
@@ -3642,7 +3642,7 @@ impl<'s> Parser<'s> {
 
     /// Reports `Ok` or `Err` at `word`, read as a pattern, which `found` describes: the error
     /// any other word before a `(` there is, whose hint writes the pattern read from it up to
-    /// here with `.ok` or `.err`.
+    /// here with `.Ok` or `.Err`.
     fn report_result_word_pattern(&mut self, word: Span, found: &str) {
         let written = &self.src[word.start..word.end];
         let rest = self.since(word.end);

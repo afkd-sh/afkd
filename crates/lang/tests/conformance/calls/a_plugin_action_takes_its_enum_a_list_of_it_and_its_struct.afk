@@ -21,14 +21,14 @@ nightly :: service(interval) {
     issue := tracker.create(WS, "Fix the login — ログイン", priority=.high) ?? fail("not created")
     _ = tracker.create(workspace("lin_api_other"), "second\nline")
     match tracker.filter(WS, [ .urgent, .high ]) {
-      .ok(_) => { }
-      .err(e) => fail("tracker.filter: #{e.message}")
+      .Ok(_) => { }
+      .Err(e) => fail("tracker.filter: #{e.message}")
     }
     _ = tracker.filter(workspace("k"), [ ])
     _ = tracker.weigh(issue, { design: .low, "bug fix": .urgent })
     match tracker.me(WS) {
-      .ok(me) => $ echo "#{me.base_url} #{len(me.watch)}"
-      .err(e) => fail(e.message)
+      .Ok(me) => $ echo "#{me.base_url} #{len(me.watch)}"
+      .Err(e) => fail(e.message)
     }
     ranks: list[tracker.Priority] = tracker.ranks(WS) ?? [ ]
     for p in ranks {

@@ -5,8 +5,8 @@ first :: proc(lines: list[str]) -> (bool, flag.Error?) {
   mut last: flag.Error? = nil
   for line in lines {
     match flag.from_str(line) {
-      .ok(b) => return b, nil
-      .err(err) => last = err
+      .Ok(b) => return b, nil
+      .Err(err) => last = err
     }
   }
   return false, last

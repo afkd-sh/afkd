@@ -13,8 +13,8 @@ site :: service(manual) {
       pad = pad + pad
     }
     match json.decode[int](text) {
-      .ok(n) => $ echo #{len(text)} #{n}
-      .err(err) => fail(err.message)
+      .Ok(n) => $ echo #{len(text)} #{n}
+      .Err(err) => fail(err.message)
     }
   }
 }

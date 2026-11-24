@@ -12,13 +12,13 @@ site :: service(manual) {
     $(env={ GREETING: "hej 日本" }) printf '%s\n' "$GREETING"
     quiet := $(capture=false) printf 'streamed\n'
     match quiet {
-      .ok(q) => $ printf '[%s]\n' #{q.stdout} true
-      .err(e) => $ printf '[%s]\n' #{e.stdout} false
+      .Ok(q) => $ printf '[%s]\n' #{q.stdout} true
+      .Err(e) => $ printf '[%s]\n' #{e.stdout} false
     }
     slow := $(timeout=200ms) sleep 5
     match slow {
-      .ok(_) => { }
-      .err(failed) => $ printf '[%s]\n' #{failed.code} #{failed.message}
+      .Ok(_) => { }
+      .Err(failed) => $ printf '[%s]\n' #{failed.code} #{failed.message}
     }
     p := "a b;c"
     $(timeout=1m) printf '<%s>\n' #{p}

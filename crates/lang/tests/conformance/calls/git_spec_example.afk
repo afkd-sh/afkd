@@ -7,30 +7,30 @@ import "std:io"
 main :: proc(args: list[str]) {
   mut on := ""
   match git.current_branch() {
-    .ok(branch) => on = branch ?? fail("HEAD is detached: check out a branch first")
-    .err(err) => fail(err.message)
+    .Ok(branch) => on = branch ?? fail("HEAD is detached: check out a branch first")
+    .Err(err) => fail(err.message)
   }
   match git.rebase("origin/main") {
-    .ok(_) => { }
-    .err(stopped) => fail("the rebase onto origin/main stopped, and was aborted: #{stopped.message}")
+    .Ok(_) => { }
+    .Err(stopped) => fail("the rebase onto origin/main stopped, and was aborted: #{stopped.message}")
   }
   match fs.write_file("ノート/changelog — 日本.md", "# #{on}\n") {
-    .ok(_) => { }
-    .err(wrote) => fail(wrote.message)
+    .Ok(_) => { }
+    .Err(wrote) => fail(wrote.message)
   }
   if git.is_clean() ?? false { return }
   match git.add([ "ノート" ]) {
-    .ok(_) => { }
-    .err(staged) => fail(staged.message)
+    .Ok(_) => { }
+    .Err(staged) => fail(staged.message)
   }
   match git.commit("docs: the changelog of #{on} ✓") {
-    .ok(_) => { }
-    .err(done) => fail(done.message)
+    .Ok(_) => { }
+    .Err(done) => fail(done.message)
   }
   files := git.changed_files("HEAD~1") ?? [ ]
   match git.push("origin", "HEAD:refs/heads/#{on}") {
-    .ok(_) => { }
-    .err(pushed) => fail("the push was refused: #{pushed.message}")
+    .Ok(_) => { }
+    .Err(pushed) => fail("the push was refused: #{pushed.message}")
   }
   sha := git.rev_parse("HEAD") ?? "HEAD"
   io.println("pushed #{sha}, #{len(files)} files changed")

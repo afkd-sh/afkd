@@ -4,7 +4,7 @@
 // binds. One that something changes, as `count` is, does not, nor does a `mut` parameter the
 // proc passes on `mut`, as `passes` does.
 lookup :: proc(word: str) -> result[int, str] {
-  .ok(len(word))
+  .Ok(len(word))
 }
 
 bump :: proc(mut n: int) {
@@ -20,8 +20,8 @@ tally :: proc(mut tries: int, ~step := 1) { // warning: `tries` is mut but never
   mut count := 0
   count = count + 1
   match lookup("日本 ✓") {
-    .ok(mut v) => count = count + v // warning: `v` is mut but never changed // hint: drop the mut
-    .err(_) => { }
+    .Ok(mut v) => count = count + v // warning: `v` is mut but never changed // hint: drop the mut
+    .Err(_) => { }
   }
   $ echo #{tries} #{step} #{seen} #{count}
 }

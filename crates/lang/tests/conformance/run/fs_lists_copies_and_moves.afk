@@ -27,13 +27,13 @@ site :: service(manual) {
     }
     for pattern in [ "**/*.md", "docs — 日本/?.md", ".git/*", "none/*", "a**" ] {
       match fs.glob(pattern) {
-        .ok(paths) => {
+        .Ok(paths) => {
           $ echo glob #{pattern} #{len(paths)}
           for p in paths {
             $ echo "  " #{p}
           }
         }
-        .err(bad) => $ echo glob #{bad.path} — #{bad.message}
+        .Err(bad) => $ echo glob #{bad.path} — #{bad.message}
       }
     }
     copied := fs.copy("top.md", "copie ✓.md")
@@ -41,15 +41,15 @@ site :: service(manual) {
     again := fs.copy("docs — 日本", "backup")
     $ echo copy #{worked(copied)} #{worked(tree)} #{fs.is_file("backup/深い/c.md")}
     match again {
-      .ok(_) => { }
-      .err(e) => $ echo "  " #{e.path} — #{e.message}
+      .Ok(_) => { }
+      .Err(e) => $ echo "  " #{e.path} — #{e.message}
     }
     moved := fs.move("copie ✓.md", "docs — 日本/moved.md")
     gone := fs.move("gone", "x")
     $ echo move #{worked(moved)} #{fs.exists("copie ✓.md")} #{fs.is_file("docs — 日本/moved.md")}
     match gone {
-      .ok(_) => { }
-      .err(e) => $ echo "  " #{e.path} — #{e.message}
+      .Ok(_) => { }
+      .Err(e) => $ echo "  " #{e.path} — #{e.message}
     }
     _ = fs.append_file("log ✓.txt", "一\n")
     _ = fs.append_file("log ✓.txt", "二 — \"two\"\n")
@@ -61,12 +61,12 @@ site :: service(manual) {
     through := fs.list_dir("current") ?? [ ]
     $ echo symlink #{worked(linked)} #{len(through)} $(readlink current)
     match taken {
-      .ok(_) => { }
-      .err(e) => $ echo "  " #{e.path} — #{e.message}
+      .Ok(_) => { }
+      .Err(e) => $ echo "  " #{e.path} — #{e.message}
     }
     for path in [ "top.md", "docs — 日本", "current", "gone ✓" ] {
       match fs.stat(path) {
-        .ok(stat) => {
+        .Ok(stat) => {
           // A directory's size is the filesystem's own, so only a file's and a link's show.
           mut size := "#{stat.size}"
           if stat.is_dir {
@@ -74,7 +74,7 @@ site :: service(manual) {
           }
           $ echo stat #{path} #{size} #{stat.is_file} #{stat.is_dir} #{stat.is_link} #{time.since(stat.modified) < 1m}
         }
-        .err(serr) => $ echo stat #{serr.path} — #{serr.message}
+        .Err(serr) => $ echo stat #{serr.path} — #{serr.message}
       }
     }
   }
@@ -83,7 +83,7 @@ site :: service(manual) {
 // Whether a call that gives nothing worked.
 worked :: proc(r: result[nil, fs.Error]) -> bool {
   match r {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }

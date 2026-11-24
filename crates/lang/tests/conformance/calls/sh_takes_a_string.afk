@@ -9,7 +9,7 @@ build :: proc(target: str, maybe: str?) -> bool {
   _ = sh(maybe ?? "true", timeout=1m)
   _ = sh(("printf '%s\n' \"$HOME\""))
   match r {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }

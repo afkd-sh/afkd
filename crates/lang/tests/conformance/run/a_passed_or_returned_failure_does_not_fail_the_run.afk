@@ -10,8 +10,8 @@ site :: service(manual) {
     passed := check(sh("exit 101", timeout=30m))
     n, r := lint()
     code := match r {
-      .ok(_) => 0
-      .err(e) => e.code
+      .Ok(_) => 0
+      .Err(e) => e.code
     }
     $ echo #{passed} #{n} #{code}
   }
@@ -19,15 +19,15 @@ site :: service(manual) {
 
 report :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) {
   match r {
-    .ok(_) => { }
-    .err(e) => $ echo report: #{e.code} #{e.message}
+    .Ok(_) => { }
+    .Err(e) => $ echo report: #{e.code} #{e.message}
   }
 }
 
 check :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   match r {
-    .ok(_) => true
-    .err(e) => {
+    .Ok(_) => true
+    .Err(e) => {
       $ echo "tests failed: #{e.message}"
       false
     }

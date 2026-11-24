@@ -20,22 +20,22 @@ odd :: agent(claude) {
 }
 
 ask :: proc() {
-  groomer("groom the card") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = groomer(…)
+  groomer("groom the card") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
 }
 
 nightly :: service(daily) {
   at [ "09:00" ]
   on_run proc(run: afkd.Run) {
     ask()
-    shared_bot("summarise") // warning: the result[str, claude.Error] that shared_bot(…) returns is never used // hint: match it, as in match shared_bot(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = shared_bot(…)
-    quiet("summarise") // warning: the result[str, claude.Error] that quiet(…) returns is never used // hint: match it, as in match quiet(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = quiet(…)
+    shared_bot("summarise") // warning: the result[str, claude.Error] that shared_bot(…) returns is never used // hint: match it, as in match shared_bot(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = shared_bot(…)
+    quiet("summarise") // warning: the result[str, claude.Error] that quiet(…) returns is never used // hint: match it, as in match quiet(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = quiet(…)
   }
 }
 
 chime :: service(hourly) {
   at [ ":15" ]
   on_run proc(run: afkd.Run) {
-    groomer("again") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = groomer(…)
+    groomer("again") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
   }
 }
 
@@ -43,6 +43,6 @@ cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
     ask()
-    odd("x") // warning: the result[str, claude.Error] that odd(…) returns is never used // hint: match it, as in match odd(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = odd(…)
+    odd("x") // warning: the result[str, claude.Error] that odd(…) returns is never used // hint: match it, as in match odd(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = odd(…)
   }
 }

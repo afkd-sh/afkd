@@ -3,7 +3,7 @@
 // json.encode writes an enum's member that carries values as an object of its one key,
 // holding its one value or its values keyed by position, and a member that carries none as
 // its name; json.decode reads each back as the member it was, and a text that names no
-// member or misses a value as an `.err` whose path says where.
+// member or misses a value as an `.Err` whose path says where.
 import "afkd"; import "svc:manual"; import "std:io"; import "std:json"
 
 Ran :: struct { sha: str, took: int }
@@ -26,8 +26,8 @@ site :: service(manual) {
     io.println(json.encode(builds[2], indent=true))
     for text in [ "\"merge\"", "{\"failed\":{\"0\":\"red\"}}", "{\"running\":2,\"queued\":1}", "{\"queued\":1}" ] {
       match json.decode[Build](text) {
-        .ok(_) => io.println("fits")
-        .err(why) => io.println("path=#{why.path} #{why.message}")
+        .Ok(_) => io.println("fits")
+        .Err(why) => io.println("path=#{why.path} #{why.message}")
       }
     }
   }

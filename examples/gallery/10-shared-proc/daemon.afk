@@ -13,12 +13,12 @@ lint_and_test :: proc() {
   // A `$` line stops at 10m: the slower steps write their own timeouts, checked so a
   // failure still fails the run.
   match sh("cargo clippy -- -D warnings", timeout=30m) {
-    .ok(_) => { }
-    .err(clippy) => fail("cargo clippy: #{clippy.message}")
+    .Ok(_) => { }
+    .Err(clippy) => fail("cargo clippy: #{clippy.message}")
   }
   match sh("cargo test", timeout=30m) {
-    .ok(_) => { }
-    .err(tests) => fail("cargo test: #{tests.message}")
+    .Ok(_) => { }
+    .Err(tests) => fail("cargo test: #{tests.message}")
   }
 }
 

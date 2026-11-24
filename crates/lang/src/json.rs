@@ -112,6 +112,7 @@ mod tests {
     use super::*;
     use crate::consts::{Entries, ProcRef};
     use crate::float::Float;
+    use crate::parser::{ERR_MEMBER, OK_MEMBER};
 
     fn s(text: &str) -> Value {
         Value::Str(text.to_owned())
@@ -257,6 +258,14 @@ mod tests {
             encode_value(&failed, true, &declared).as_deref(),
             Some("{\n  \"failed\": {\n    \"0\": \"red\",\n    \"1\": 101\n  }\n}")
         );
+    }
+
+    #[test]
+    fn a_result_member_is_written_under_its_exact_name() {
+        let worked = carried(OK_MEMBER, vec![Value::Int(3)]);
+        assert_eq!(compact(&worked), r#"{"Ok":3}"#);
+        let failed = carried(ERR_MEMBER, vec![s("no")]);
+        assert_eq!(compact(&failed), r#"{"Err":"no"}"#);
     }
 
     #[test]

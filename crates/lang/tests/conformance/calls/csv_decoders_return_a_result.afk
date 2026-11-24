@@ -10,16 +10,16 @@ COMMA :: ","
 tally :: proc(text: str) -> (list[map[str, str]], list[list[str]], str) {
   mut maps: list[map[str, str]] = [ ]
   match csv.decode(text) {
-    .ok(decoded) => maps = decoded
-    .err(err) => {
+    .Ok(decoded) => maps = decoded
+    .Err(err) => {
       at: int = err.line * 1000 + err.column
       fail("#{at}: #{err.message}")
     }
   }
   rows := csv.decode_rows(text, sep=(";")) ?? [ ]
   match csv.decode(text, sep=COMMA) {
-    .ok(_) => $ echo decoded
-    .err(late) => return [ ], [ ], late.message
+    .Ok(_) => $ echo decoded
+    .Err(late) => return [ ], [ ], late.message
   }
   out: str = csv.encode(rows, sep="\t") + csv.encode([ [ "日本", "✓" ] ])
   _ = csv.decode_rows(csv.encode(rows))

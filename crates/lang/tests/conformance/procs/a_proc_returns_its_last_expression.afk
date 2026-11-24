@@ -2,7 +2,7 @@
 // spec: 6.1, 4.8
 // A proc that declares one return type returns its body's last expression, and a
 // `return` above it leaves early. A last `if`/`else`, `match` or `with` returns the value
-// of the block that runs, and a last `.ok(…)`, `nil` or `.member` takes the return type as
+// of the block that runs, and a last `.Ok(…)`, `nil` or `.member` takes the return type as
 // its context, as a `return`'s value does.
 import "std:fs"; import "std:git"
 
@@ -23,8 +23,8 @@ sign :: proc(n: int) -> str {
 
 notes :: proc(name: str) -> str {
   match fs.read_file("#{name}.md") {
-    .ok(text) => text
-    .err(err) => fail("cannot read #{err.path}: #{err.message}")
+    .Ok(text) => text
+    .Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
 }
 
@@ -50,7 +50,7 @@ owner :: proc(name: str) -> str? {
 
 doubled :: proc(n: int) -> result[int, str] {
   if n < 0 {
-    return .err("negative: #{n} — 負")
+    return .Err("negative: #{n} — 負")
   }
-  .ok(n * 2)
+  .Ok(n * 2)
 }

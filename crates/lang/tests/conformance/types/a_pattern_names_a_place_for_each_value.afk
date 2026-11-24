@@ -34,7 +34,7 @@ route :: proc(b: Build) {
     _ => $ echo rest
   }
   match b {
-    .ok(v) => $ echo #{v} // error: Build has no member "ok" // hint: its members are .queued, .running and .failed
+    .Ok(v) => $ echo #{v} // error: Build has no member "Ok" // hint: its members are .queued, .running and .failed
     _ => $ echo rest
   }
 }

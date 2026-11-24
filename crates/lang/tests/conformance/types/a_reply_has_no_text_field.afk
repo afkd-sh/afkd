@@ -21,9 +21,9 @@ site :: service(manual) {
     r := finder("find them")
     s := reviewer("review it")
     w := writer("draft it") ?? fail("no draft")
-    // error-next: result[list[Bad_File], claude.Error] has no field "text" // hint: read the error with match: match r { .ok(v) => …; .err(e) => … }
+    // error-next: result[list[Bad_File], claude.Error] has no field "text" // hint: read the error with match: match r { .Ok(v) => …; .Err(e) => … }
     $ echo "#{r.text}"
-    // error-next: result[str, codex.Error] has no field "text" // hint: read the error with match: match s { .ok(v) => …; .err(e) => … }
+    // error-next: result[str, codex.Error] has no field "text" // hint: read the error with match: match s { .Ok(v) => …; .Err(e) => … }
     $ echo "#{s.text}"
     // error-next: scribe.Reply has no field "text" // hint: its fields are value, score, tags and verdict
     $ echo "#{w.text}"

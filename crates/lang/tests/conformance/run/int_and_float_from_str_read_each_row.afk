@@ -1,22 +1,22 @@
 // case: run
 // spec: 14.9
-// `int.from_str` and `float.from_str` read each row of §14.9's table: the number an `.ok`
-// holds, or the bare reason an `.err`'s `message` gives. Only real numbers read: `nan`, an
+// `int.from_str` and `float.from_str` read each row of §14.9's table: the number an `.Ok`
+// holds, or the bare reason an `.Err`'s `message` gives. Only real numbers read: `nan`, an
 // infinity and hex are not numbers, in any case and with any sign. `int.to_str` and
 // `float.to_str` write a number as `#{…}` does.
 import "afkd"; import "svc:manual"; import "std:float"; import "std:int"; import "std:io"; import "std:json"
 
 show_int :: proc(text: str) -> str {
   match int.from_str(text) {
-    .ok(n) => "#{n}"
-    .err(e) => e.message
+    .Ok(n) => "#{n}"
+    .Err(e) => e.message
   }
 }
 
 show_float :: proc(text: str) -> str {
   match float.from_str(text) {
-    .ok(x) => "#{x}"
-    .err(e) => e.message
+    .Ok(x) => "#{x}"
+    .Err(e) => e.message
   }
 }
 

@@ -326,7 +326,7 @@ fn a_result_word_as_a_value_is_reported_after_a_syntax_error() {
     for said in [
         "error: missing `,` between list items",
         "error: unknown name \"Err\"",
-        "hint: write .err(\"負 — #{n}\")",
+        "hint: write .Err(\"負 — #{n}\")",
         "error: unknown name \"Errr\"",
     ] {
         assert!(report.contains(said), "{said}:\n{report}");

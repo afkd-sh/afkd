@@ -3,8 +3,8 @@
 // env: AFKD_NIGHT_LANES=två — 日本 ✓
 // env: AFKD_DAY_LANES=2
 // A setting whose value is a result's `?? fallback` is checked as the value it loads to, as
-// a run's `??` gives it: a result's `.ok` value, an error when out of a lane's range, with the
-// fallback never judged; and on `.err`, from a variable that is no number, the fallback, clean
+// a run's `??` gives it: a result's `.Ok` value, an error when out of a lane's range, with the
+// fallback never judged; and on `.Err`, from a variable that is no number, the fallback, clean
 // in range and an error out of it.
 import "std:env"; import "std:int"
 

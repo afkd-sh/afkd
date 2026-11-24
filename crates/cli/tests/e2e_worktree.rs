@@ -37,14 +37,14 @@ worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .ok(_) => {
+      .Ok(_) => {
         $ echo outside > outside.txt
         with git.worktree("HEAD") {
           $ echo leaked > leaked.txt
         }
         $ touch done.marker
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
   }
 }

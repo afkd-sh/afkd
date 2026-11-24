@@ -561,7 +561,7 @@ fn a_procs_description_is_formatted_as_it_is_written() {
 fetch :: proc(url: str, timeout: int?, ~retries := 1) -> result[str, str] {
   _ = timeout
   _ = retries
-  .ok(url)
+  .Ok(url)
 }
 
 /// Posts a comment on the card.
@@ -1075,10 +1075,10 @@ fn a_queue_written_with_slots_is_refused_not_rewritten() {
 
 #[test]
 fn ok_and_err_called_as_a_value_are_kept_as_written() {
-    // `Ok(…)` and `Err(…)` are read as `.ok(…)` and `.err(…)` so the checker reports the
+    // `Ok(…)` and `Err(…)` are read as `.Ok(…)` and `.Err(…)` so the checker reports the
     // word with a hint, and `afkd fmt` keeps the word as written, as it keeps `Okk(…)`,
-    // rather than change the program behind the author's back; a written `.ok(…)` and a
-    // capitalised `.Ok(…)` keep their dot.
+    // rather than change the program behind the author's back; a written `.Ok(…)` or
+    // `.ok(…)` keeps its dot.
     for src in [
         "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Ok(0) // 半分 ✓\n  }\n  Ok(n / 2)\n}\n",
         "go :: proc() {\n  report(Err(\"失敗 — 日本\"), Ok(1))\n}\n",
@@ -1424,8 +1424,8 @@ fn mut_stays_on_a_local_a_destructured_name_a_parameter_and_an_arm_place() {
   mut hint:str?=nil
   a,mut  b:=split("日本 x")
   match lookup(a) {
-    .ok( mut v )=>v=v+1
-    .err(e)=>fail(e)
+    .Ok( mut v )=>v=v+1
+    .Err(e)=>fail(e)
   }
   $ echo #{tries} #{pause}
 }
@@ -1439,8 +1439,8 @@ site::service(manual) {
   mut hint: str? = nil
   a, mut b := split("日本 x")
   match lookup(a) {
-    .ok(mut v) => v = v + 1
-    .err(e) => fail(e)
+    .Ok(mut v) => v = v + 1
+    .Err(e) => fail(e)
   }
   $ echo #{tries} #{pause}
 }
@@ -2468,8 +2468,8 @@ fn the_specs_retry_signature_writes_both_defaults_inferred() {
     let before = r"retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd) {
-      .ok(_) => return true
-      .err(_) => time.sleep(pause)
+      .Ok(_) => return true
+      .Err(_) => time.sleep(pause)
     }
   }
   false
@@ -2478,8 +2478,8 @@ fn the_specs_retry_signature_writes_both_defaults_inferred() {
     let after = r"retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd) {
-      .ok(_) => return true
-      .err(_) => time.sleep(pause)
+      .Ok(_) => return true
+      .Err(_) => time.sleep(pause)
     }
   }
   false
@@ -2632,8 +2632,8 @@ Repo :: struct {
 retry :: proc(cmd: str, tries: int = TRIES, ~pause: duration = 5s, ~tags: list[str] = [ "ci", "夜間" ], ~repo: Repo = Repo{ path: "." }, ~labels: map[str, str] = { lang: "ja" }, ~verbose: bool = !false, ~ratio: float = 0.5, ~home: str = env.get("HOME") ?? "/root") -> bool {
   for _ in 0..<tries {
     match sh(cmd) {
-      .ok(_) => return true
-      .err(_) => time.sleep(pause)
+      .Ok(_) => return true
+      .Err(_) => time.sleep(pause)
     }
   }
   return len(tags) > 0 && repo.path == "." && labels["lang"] == "ja" && verbose && ratio < 1.0 && home != ""
@@ -2719,8 +2719,8 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   m["k"] = sh("make check")
   health := sh("curl -fsS http://localhost:8080/health")
   match health {
-    .ok(_) => { }
-    .err(_) => return health
+    .Ok(_) => { }
+    .Err(_) => return health
   }
   return sh("cargo build --release")
 }
@@ -2736,8 +2736,8 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   m["k"] = $ make check
   health := $ curl -fsS http://localhost:8080/health
   match health {
-    .ok(_) => { }
-    .err(_) => return health
+    .Ok(_) => { }
+    .Err(_) => return health
   }
   return $ cargo build --release
 }
@@ -2756,10 +2756,10 @@ ship :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
 fn sh_inside_an_expression_stays_a_call() {
     let canonical = r#"probe :: proc() -> int {
   match sh("test -f v2.flag") {
-    .ok(_) => {
+    .Ok(_) => {
       report(sh("git status --porcelain"))
     }
-    .err(_) => { }
+    .Err(_) => { }
   }
   ok := sh("cargo check") ?? fail("no check")
   out := (sh("make") ?? fail("no make")).stdout
@@ -2903,8 +2903,8 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
   _ = sh("make install") /* as root */
   r := sh("make test") // the suite, 日本
   match r {
-    .ok(_) => { }
-    .err(_) => {
+    .Ok(_) => { }
+    .Err(_) => {
       _ = sh("make clean")   // start over
     }
   }
@@ -2922,8 +2922,8 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
   // the suite, 日本
   r := $ make test
   match r {
-    .ok(_) => { }
-    .err(_) => {
+    .Ok(_) => { }
+    .Err(_) => {
       // start over
       _ = $ make clean
     }
@@ -3034,31 +3034,31 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
 #[test]
 fn a_result_of_nil_prints_as_written() {
     let before = "import \"std:fs\"\n\nmake :: proc(p: str) -> result[  nil,fs.Error ] {\n  \
-                  match fs.make_dir(p) {.ok(_)=>.ok(nil);.err(e)=>.err(e)}\n}\n";
+                  match fs.make_dir(p) {.Ok(_)=>.Ok(nil);.Err(e)=>.Err(e)}\n}\n";
     let after = "import \"std:fs\"\n\nmake :: proc(p: str) -> result[nil, fs.Error] {\n  \
-                 match fs.make_dir(p) {\n    .ok(_) => .ok(nil)\n    .err(e) => .err(e)\n  }\n}\n";
+                 match fs.make_dir(p) {\n    .Ok(_) => .Ok(nil)\n    .Err(e) => .Err(e)\n  }\n}\n";
     assert_format_keeps_values(before, after);
 }
 
 #[test]
 fn a_match_prints_one_arm_per_line_and_keeps_its_comments() {
     let before = r#"lane_of :: proc(name: str) -> result[  int,str ] {
-  .err("no lane — 日本")
+  .Err("no lane — 日本")
 }
 
 route :: proc(name: str) -> int {
-  match lane_of(name) {.ok(_)=>fail("known")
-  .err(_)=>{}}
-  match lane_of(name) { .ok(lane)=>lane;.err( e )=>{ fail("✗ #{e}") } }
+  match lane_of(name) {.Ok(_)=>fail("known")
+  .Err(_)=>{}}
+  match lane_of(name) { .Ok(lane)=>lane;.Err( e )=>{ fail("✗ #{e}") } }
 }
 
 watch :: proc(name: str) {
   // before the match
   match lane_of(name) {
-      .ok(lane)  =>  $ echo #{lane}
+      .Ok(lane)  =>  $ echo #{lane}
 
       // leading the err arm
-      .err(e)=>{ // after its brace
+      .Err(e)=>{ // after its brace
         $ echo #{e}
         return
       }   // trailing the err arm
@@ -3067,27 +3067,27 @@ watch :: proc(name: str) {
 }
 "#;
     let after = r#"lane_of :: proc(name: str) -> result[int, str] {
-  .err("no lane — 日本")
+  .Err("no lane — 日本")
 }
 
 route :: proc(name: str) -> int {
   match lane_of(name) {
-    .ok(_) => fail("known")
-    .err(_) => { }
+    .Ok(_) => fail("known")
+    .Err(_) => { }
   }
   match lane_of(name) {
-    .ok(lane) => lane
-    .err(e) => { fail("✗ #{e}") }
+    .Ok(lane) => lane
+    .Err(e) => { fail("✗ #{e}") }
   }
 }
 
 watch :: proc(name: str) {
   // before the match
   match lane_of(name) {
-    .ok(lane) => $ echo #{lane}
+    .Ok(lane) => $ echo #{lane}
 
     // leading the err arm
-    .err(e) => {
+    .Err(e) => {
       // after its brace
       $ echo #{e}
       return
@@ -3107,7 +3107,7 @@ watch :: proc(name: str) {
 fn fmt_prints_if_match_and_with_values() {
     let before = r##"label :: proc(name: str, urgent: bool, r: result[int, str]) -> str {
   word := if urgent {"!"}else{ "." }
-  lane := match r { .ok(v)=>v; .err(_)=>0 }
+  lane := match r { .Ok(v)=>v; .Err(_)=>0 }
   io.println(if urgent {
       tag := "!"
       "#{tag}#{name}"
@@ -3119,7 +3119,7 @@ fn fmt_prints_if_match_and_with_values() {
     prefix := "至急"
     "#{prefix} #{name}"
   } else { name }, lane: "ops" }
-  if urgent { x := match r { .ok(v) => v; .err(_) => 0 } }
+  if urgent { x := match r { .Ok(v) => v; .Err(_) => 0 } }
   size := with fs.temp_dir() {  len(name)  }
   "#{word} #{lane} #{size}"
 }
@@ -3127,8 +3127,8 @@ fn fmt_prints_if_match_and_with_values() {
     let after = r##"label :: proc(name: str, urgent: bool, r: result[int, str]) -> str {
   word := if urgent { "!" } else { "." }
   lane := match r {
-    .ok(v) => v
-    .err(_) => 0
+    .Ok(v) => v
+    .Err(_) => 0
   }
   io.println(
     if urgent {
@@ -3148,8 +3148,8 @@ fn fmt_prints_if_match_and_with_values() {
   }
   if urgent {
     x := match r {
-      .ok(v) => v
-      .err(_) => 0
+      .Ok(v) => v
+      .Err(_) => 0
     }
   }
   size := with fs.temp_dir() { len(name) }
@@ -3191,13 +3191,13 @@ parse :: proc(s: str) -> result[int, str] {
   helper :: proc(s: str) -> str {
     return "no — #{s}"
   }
-  return .err(helper(s))
+  return .Err(helper(s))
 }
 
 route :: proc(s: str) -> int {
   match parse(s) {
-    .ok(v) => return v
-    .err(e) => {
+    .Ok(v) => return v
+    .Err(e) => {
       io.println("✗ #{e}")
       return -1
     }
@@ -3279,13 +3279,13 @@ parse :: proc(s: str) -> result[int, str] {
   helper :: proc(s: str) -> str {
     "no — #{s}"
   }
-  .err(helper(s))
+  .Err(helper(s))
 }
 
 route :: proc(s: str) -> int {
   match parse(s) {
-    .ok(v) => v
-    .err(e) => {
+    .Ok(v) => v
+    .Err(e) => {
       io.println("✗ #{e}")
       -1
     }

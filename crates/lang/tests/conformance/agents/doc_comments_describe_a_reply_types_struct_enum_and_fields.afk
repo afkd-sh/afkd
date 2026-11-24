@@ -59,12 +59,12 @@ read :: proc(text: str) -> int {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match auditor(ASK) {
-      .ok(found) => {
+      .Ok(found) => {
         for f in found {
           $ echo "#{f.file} #{f.severity} #{f.reason}"
         }
       }
-      .err(e) => fail(e.message)
+      .Err(e) => fail(e.message)
     }
     counted := counter(ASK)
     $ echo "#{len(counted ?? {})} #{read("[]")}"

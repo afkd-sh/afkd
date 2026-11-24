@@ -28,14 +28,14 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 
 lint :: proc(dir: str) -> bool {
   match sh("make lint") {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }
 
 run_tests :: proc(dir: str) -> bool {
   match sh("cargo test") {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }

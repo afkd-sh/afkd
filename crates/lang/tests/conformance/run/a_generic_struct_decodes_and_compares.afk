@@ -2,7 +2,7 @@
 // spec: 2.5, 14.10, 6.7, 3.3
 // A struct with type parameters holds any type when the run reads it: decoded from JSON as a
 // Box[int] and as a list of Pair[str, int], by a generic proc as two types read from the
-// locals, compared with ==, a misfit taking .err, and a Tree[str] walked by a proc that calls
+// locals, compared with ==, a misfit taking .Err, and a Tree[str] walked by a proc that calls
 // itself.
 import "afkd"; import "svc:manual"; import "std:json"
 
@@ -42,8 +42,8 @@ site :: service(manual) {
     }
     $ echo #{count(tree)}
     match json.decode[Box[int]]("{\"value\": \"x\", \"seen\": []}") {
-      .ok(got) => $ echo #{got.value}
-      .err(why) => $ echo path=#{why.path} #{why.message}
+      .Ok(got) => $ echo #{got.value}
+      .Err(why) => $ echo path=#{why.path} #{why.message}
     }
   }
 }

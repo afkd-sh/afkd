@@ -26,12 +26,12 @@ site :: service(manual) {
     delete_key(counts, .production)
     $ echo left #{len(counts)} #{has_key(counts, .staging)} #{has_key(counts, .production)}
     match json.decode[map[Target, int]]("{\"staging\": 2, \"production\": 0}") {
-      .ok(read) => $ echo decoded #{len(read)}, staging #{read[.staging] ?? -1}
-      .err(e) => $ echo #{e.path}: #{e.message}
+      .Ok(read) => $ echo decoded #{len(read)}, staging #{read[.staging] ?? -1}
+      .Err(e) => $ echo #{e.path}: #{e.message}
     }
     match json.decode[map[Target, int]]("{\"staging\": 1, \"nope 🦀\": 1}") {
-      .ok(read) => $ echo decoded #{len(read)}
-      .err(e) => $ echo #{e.path}: #{e.message}
+      .Ok(read) => $ echo decoded #{len(read)}
+      .Err(e) => $ echo #{e.path}: #{e.message}
     }
   }
 }

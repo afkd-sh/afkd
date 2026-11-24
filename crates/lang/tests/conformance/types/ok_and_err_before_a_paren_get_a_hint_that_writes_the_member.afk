@@ -1,40 +1,41 @@
 // case: fail
 // spec: 2.13, 4.14, 14.1
-// A result's members are `.ok` and `.err`. `Ok` and `Err` before a `(` are each read as
+// A result's members are `.Ok` and `.Err`. `Ok` and `Err` before a `(` are each read as
 // the member, with an error whose hint writes the member form, and the file is checked on
 // as if it said so. Called as a value, each is the error any word called there is: this
 // file declares `Ok`, a struct, which is not callable, and nothing named `Err`. As a
 // pattern, each is the error any word before a `(` is there. A pattern's place is still a
 // name or `_`, so a value written there is told so too. Neither word is reserved or a
-// prelude word, so `Ok` may name a type.
+// prelude word, so `Ok` may name a type. A member written `.ok(…)`, `.err(…)` or with
+// another name is not a result's: it is the error any member is where a result is expected.
 import "std:io"
 
 Ok :: struct { lane: int }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return Ok(1) // error: struct "Ok" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: write .ok(1)
+    return Ok(1) // error: struct "Ok" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: write .Ok(1)
   }
-  Err("no lane named #{name} — 日本") // error: unknown name "Err" // hint: write .err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本") // error: unknown name "Err" // hint: write .Err("no lane named #{name} — 日本")
 }
 
 main :: proc() {
-  a: result[int, str] = Ok(3) // error: struct "Ok" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: write .ok(3)
-  b: result[int, str] = Err("x") // error: unknown name "Err" // hint: write .err("x")
-  c: result[int, str] = Err(1) // error: unknown name "Err" // hint: write .err(1) // error: expected str, found int
-  d: result[int, str] = .Ok(4) // error: cannot tell which enum .Ok belongs to // note: a result[int, str] is expected here // hint: write .member where an enum is expected: an argument, a return, an assignment or a comparison
-  e: result[int, str] = .Err("y") // error: cannot tell which enum .Err belongs to // note: a result[int, str] is expected here // hint: write .member where an enum is expected: an argument, a return, an assignment or a comparison
+  a: result[int, str] = Ok(3) // error: struct "Ok" is not callable // note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called // hint: write .Ok(3)
+  b: result[int, str] = Err("x") // error: unknown name "Err" // hint: write .Err("x")
+  c: result[int, str] = Err(1) // error: unknown name "Err" // hint: write .Err(1) // error: expected str, found int
+  d: result[int, str] = .ok(4) // error: cannot tell which enum .ok belongs to // note: a result[int, str] is expected here // hint: write .member where an enum is expected: an argument, a return, an assignment or a comparison
+  e: result[int, str] = .err("y") // error: cannot tell which enum .err belongs to // note: a result[int, str] is expected here // hint: write .member where an enum is expected: an argument, a return, an assignment or a comparison
   f: result[int, str] = .Okk(5) // error: cannot tell which enum .Okk belongs to // note: a result[int, str] is expected here // hint: write .member where an enum is expected: an argument, a return, an assignment or a comparison
   match lane_of("web") {
-    Ok(lane) => io.println("lane #{lane}") // error: expected a pattern: .member, .member(…) or _, found `Ok` // hint: write .ok(lane)
-    Err(_) => io.println("✗ 車線なし") // error: expected a pattern: .member, .member(…) or _, found `Err` // hint: write .err(_)
+    Ok(lane) => io.println("lane #{lane}") // error: expected a pattern: .member, .member(…) or _, found `Ok` // hint: write .Ok(lane)
+    Err(_) => io.println("✗ 車線なし") // error: expected a pattern: .member, .member(…) or _, found `Err` // hint: write .Err(_)
   }
-  match lane_of("ops") { // error: match does not cover .err // hint: add an arm for it: .err(e) => …, or _ => … for the rest
-    Ok(v) => io.println("#{v}") // error: expected a pattern: .member, .member(…) or _, found `Ok` // hint: write .ok(v)
+  match lane_of("ops") { // error: match does not cover .Err // hint: add an arm for it: .Err(e) => …, or _ => … for the rest
+    Ok(v) => io.println("#{v}") // error: expected a pattern: .member, .member(…) or _, found `Ok` // hint: write .Ok(v)
   }
   match lane_of("db") {
-    Ok(3) => io.println("three") // error: expected a pattern: .member, .member(…) or _, found `Ok` // hint: write .ok(3) // error: expected a name to bind, or _, found `3`
-    Err("x") => io.println("x") // error: expected a pattern: .member, .member(…) or _, found `Err` // hint: write .err("x") // error: expected a name to bind, or _, found a string
+    Ok(3) => io.println("three") // error: expected a pattern: .member, .member(…) or _, found `Ok` // hint: write .Ok(3) // error: expected a name to bind, or _, found `3`
+    Err("x") => io.println("x") // error: expected a pattern: .member, .member(…) or _, found `Err` // hint: write .Err("x") // error: expected a name to bind, or _, found a string
   }
   seen := Ok{ lane: 2 }
   io.println("#{seen.lane}")

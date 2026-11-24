@@ -219,8 +219,8 @@ main :: proc(args: list[str]) {
   for a in args {
     mut strict := ""
     match bool.from_str(a) {
-      .ok(b) => strict = "#{b}"
-      .err(e) => strict = e.message
+      .Ok(b) => strict = "#{b}"
+      .Err(e) => strict = e.message
     }
     lenient := bool.parse_str(a)
     list.push(mut flags, lenient ?? false)
@@ -445,13 +445,13 @@ forever :: proc(node: Node) -> int {
 main :: proc(args: list[str]) {
   mut root := Node{ name: "葉 ✓", children: [] }
   match int.from_str(args[0]) {
-    .ok(n) => {
+    .Ok(n) => {
       for i in 1..<n {
         root = Node{ name: "n#{i}", children: [ root ] }
       }
       io.println("nodes #{walk(root)}")
     }
-    .err(_) => io.println("#{forever(root)}")
+    .Err(_) => io.println("#{forever(root)}")
   }
 }
 "##;
@@ -1166,7 +1166,7 @@ const CLAUDE_AUTH_FAILURE: &str =
 const CODEX_UNAUTHORIZED: &str = r#"unexpected status 401 Unauthorized: {"error":{"message":"Incorrect API key provided: sk-proj-****Qx7w. You can find your API key at https://platform.openai.com/account/api-keys.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
 
 /// Runs a script whose `kind` agent is answered by a stub `kind` CLI printing `lines`, and
-/// returns the script's stdout, its call's `.err` message, with its stderr.
+/// returns the script's stdout, its call's `.Err` message, with its stderr.
 fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let place = Place::new();
     let mut body = format!(
@@ -1179,7 +1179,7 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let script = place.write(
         "ask.afk",
         &format!(
-            "import \"ai:{kind}\"\n\nbot :: agent({kind})\n\nmain :: proc(args: list[str]) {{\n  match bot(\"List the first three primes.\") {{\n    .ok(_) => $ echo finished\n    .err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
+            "import \"ai:{kind}\"\n\nbot :: agent({kind})\n\nmain :: proc(args: list[str]) {{\n  match bot(\"List the first three primes.\") {{\n    .Ok(_) => $ echo finished\n    .Err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
         ),
     );
     let path = format!(
@@ -1273,8 +1273,8 @@ adder :: agent(claude) -> int {{ timeout {timeout} }}
 
 main :: proc() {{
   match adder("What is 5 + 6? — 合計") {{
-    .ok(sum) => io.println("#{{sum}}")
-    .err(e) => fail("no sum: #{{e.message}}")
+    .Ok(sum) => io.println("#{{sum}}")
+    .Err(e) => fail("no sum: #{{e.message}}")
   }}
 }}
 "##
@@ -1384,8 +1384,8 @@ ag :: agent(claude) -> int
 
 add :: proc(a: int, b: int) -> int {
   match ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
-    .ok(sum) => return sum
-    .err(e) => fail(e.message)
+    .Ok(sum) => return sum
+    .Err(e) => fail(e.message)
   }
 }
 
@@ -1429,7 +1429,7 @@ main :: proc() {
 fn a_script_whose_agent_fails_prints_the_failure_without_v() {
     let place = Place::new();
     // The agent's CLI exits 1 with its reason on stderr. The script fails on the call's
-    // `.err`: its stdout is empty, and its stderr is what went wrong, the call that failed,
+    // `.Err`: its stdout is empty, and its stderr is what went wrong, the call that failed,
     // the agent's own stderr and the error the run ends with, and nothing that went well.
     let answer = format!("printf '%s\\n' '{ADDER_FAILS}' >&2\nexit 1\n");
     let out = run_adds(&place, &[], "5m", &answer);
@@ -1498,7 +1498,7 @@ fn a_failed_command_a_script_handles_prints_only_its_failure() {
     let place = Place::new();
     let script = place.write(
         "handles.afk",
-        "import \"std:io\"\n\nmain :: proc() {\n  $ true\n  match sh(\"printf '%s\\\\n' 'oops — 失敗 ✗' >&2; exit 3\") {\n    .ok(_) => io.println(\"passed\")\n    .err(_) => io.println(\"after\")\n  }\n}\n",
+        "import \"std:io\"\n\nmain :: proc() {\n  $ true\n  match sh(\"printf '%s\\\\n' 'oops — 失敗 ✗' >&2; exit 3\") {\n    .Ok(_) => io.println(\"passed\")\n    .Err(_) => io.println(\"after\")\n  }\n}\n",
     );
     let out = place.run(&[script.to_str().unwrap()]);
     let stderr = text(&out.stderr);
@@ -1613,7 +1613,7 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     let place = Place::new();
     let script = place.write(
         "reload.afk",
-        "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  match afkd.reload() {\n    .ok(_) => $ echo reloaded\n    .err(err) => $ echo #{err.message}\n  }\n}\n",
+        "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  match afkd.reload() {\n    .Ok(_) => $ echo reloaded\n    .Err(err) => $ echo #{err.message}\n  }\n}\n",
     );
     let script = script.to_str().unwrap();
 
@@ -1738,7 +1738,7 @@ fn calls_script(calls: &[&str]) -> String {
         out
     });
     format!(
-        "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    .ok(_) => $ echo nil\n    .err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n{body}}}\n"
+        "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    .Ok(_) => $ echo nil\n    .Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n{body}}}\n"
     )
 }
 
@@ -1784,7 +1784,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     let script = place.write(
         "names.afk",
         &format!(
-            "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    .ok(_) => $ echo nil\n    .err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := afkd.get_capacity(args[0]) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
+            "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    .Ok(_) => $ echo nil\n    .Err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: list[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := afkd.get_capacity(args[0]) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
         ),
     );
     let out = place.run(&[script.to_str().unwrap(), LANE]);
@@ -1875,7 +1875,7 @@ fn daemon_quit_from_a_script_drains_the_daemon() {
     let place = Place::new();
     let script = place.write(
         "quit.afk",
-        "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  match afkd.quit() {\n    .ok(_) => $ echo true\n    .err(_) => $ echo false\n  }\n}\n",
+        "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  match afkd.quit() {\n    .Ok(_) => $ echo true\n    .Err(_) => $ echo false\n  }\n}\n",
     );
     let daemon = place.daemon();
     let out = place.run(&[script.to_str().unwrap()]);
@@ -2269,8 +2269,8 @@ main :: proc(args: list[str]) {
   io.println("#{fix} #{len(ids)} #{ids[0]} #{ids[2]}")
   io.print(tidy)
   match re.match(args[0], log) {
-    .ok(hit) => io.println("#{hit}")
-    .err(err) => io.println("Err: #{err.message}")
+    .Ok(hit) => io.println("#{hit}")
+    .Err(err) => io.println("Err: #{err.message}")
   }
   io.println("still running")
 }
@@ -2304,8 +2304,8 @@ main :: proc(args: list[str]) {
   mut oere: list[int] = []
   for arg in args {
     match int.from_str(arg) {
-      .ok(n) => list.push(mut oere, n)
-      .err(_) => fail("not öre: #{arg}")
+      .Ok(n) => list.push(mut oere, n)
+      .Err(_) => fail("not öre: #{arg}")
     }
   }
   total := math.sum(oere)
@@ -2399,23 +2399,23 @@ Repo :: struct { name: str, open: int }
 main :: proc(args: list[str]) {
   base := args[0]
   match net.http_get("#{base}/repos/日本", headers={ accept: "application/json" }) {
-    .ok(repo) => {
+    .Ok(repo) => {
       found := json.decode[Repo](repo.body) ?? Repo{ name: "?", open: 0 }
       io.println("#{repo.status} #{found.name} #{repo.headers["content-type"] ?? "?"}")
     }
-    .err(err) => fail("GET: #{err.message}")
+    .Err(err) => fail("GET: #{err.message}")
   }
   match net.http_post("#{base}/comments", "{\"body\": \"klart — 日本 ✓\"}") {
-    .ok(sent) => io.println("#{sent.status} #{sent.body}")
-    .err(serr) => fail("POST: #{serr.message}")
+    .Ok(sent) => io.println("#{sent.status} #{sent.body}")
+    .Err(serr) => fail("POST: #{serr.message}")
   }
   patched := net.http_request("patch", "#{base}/issues/7", body="{\"state\": \"closed\"}") ?? fail("PATCH")
   io.println("#{patched.status} #{patched.body}")
   gone := net.http_get("#{base}/missing") ?? fail("GET missing")
   io.println("#{gone.status} #{gone.body}")
   match net.http_get(args[1], timeout=5s) {
-    .ok(refused) => io.println("#{refused.status}")
-    .err(rerr) => io.println("Err: #{rerr.message}")
+    .Ok(refused) => io.println("#{refused.status}")
+    .Err(rerr) => io.println("Err: #{rerr.message}")
   }
 }
 "##,
@@ -2474,8 +2474,8 @@ main :: proc(args: list[str]) {
   if len(args) > 1 { sep = args[1] }
   mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=sep) {
-    .ok(rows) => prices = rows
-    .err(bad) => {
+    .Ok(rows) => prices = rows
+    .Err(bad) => {
       io.println("#{bad.line}:#{bad.column} #{bad.message}")
       return
     }
@@ -2485,11 +2485,11 @@ main :: proc(args: list[str]) {
   for row in prices {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
-      .ok(oere) => {
+      .Ok(oere) => {
         total = total + oere
         list.push(mut report, [ name, int.to_str(oere) ])
       }
-      .err(nan) => fail("#{name}: #{nan.message}")
+      .Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
   list.push(mut report, [ "totalt ✓", "#{total}" ])
@@ -2553,12 +2553,12 @@ Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
   match json.decode[list[Row]](text) {
-    .ok(rows) => {
+    .Ok(rows) => {
       for row in rows {
         io.println("#{row.name} | #{row.level} | #{row.seats ?? 0} | #{len(row.tags)}")
       }
     }
-    .err(bad) => {
+    .Err(bad) => {
       io.println("path=#{bad.path} #{bad.message}")
       fail("#{args[0]} is no list of rows")
     }
@@ -2840,8 +2840,8 @@ main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
   mut rows: list[Row] = [ ]
   match json.decode[list[Row]](text) {
-    .ok(decoded) => rows = decoded
-    .err(bad) => fail("#{bad.path}: #{bad.message}")
+    .Ok(decoded) => rows = decoded
+    .Err(bad) => fail("#{bad.path}: #{bad.message}")
   }
   mut raised: list[Row] = [ ]
   for row in rows {
@@ -2931,8 +2931,8 @@ import "std:io"
 // Whether a git write worked.
 worked :: proc(r: result[nil, git.Error]) -> bool {
   match r {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }
 
@@ -2940,8 +2940,8 @@ main :: proc(args: list[str]) {
   first := git.clone(args[0], "work — 日本")
   io.println("» first #{worked(first)}")
   match git.clone(args[0], "work — 日本") {
-    .ok(_) => { }
-    .err(again) => io.println("» again #{again.message}")
+    .Ok(_) => { }
+    .Err(again) => io.println("» again #{again.message}")
   }
 }
 "#,
@@ -2970,8 +2970,8 @@ import "std:re"
 // Whether a git write worked.
 worked :: proc(r: result[nil, git.Error]) -> bool {
   match r {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
 }
 
@@ -2981,8 +2981,8 @@ main :: proc(args: list[str]) {
   io.println("» on #{on ?? "detached"} #{clean}")
   for name in [ "notes — メモ.md", "it's \"quoted\".md", "two\nlines.md" ] {
     match fs.write_file(name, "日本 ✓\n") {
-      .ok(_) => { }
-      .err(wrote) => fail(wrote.message)
+      .Ok(_) => { }
+      .Err(wrote) => fail(wrote.message)
     }
   }
   dirty := git.is_clean() ?? true
@@ -2999,8 +2999,8 @@ main :: proc(args: list[str]) {
   pushed := git.push("origin", "HEAD:refs/heads/main")
   io.println("» pushed #{worked(pushed)}")
   match git.commit("again") {
-    .ok(_) => { }
-    .err(nothing) => io.println("» nothing #{nothing.message}")
+    .Ok(_) => { }
+    .Err(nothing) => io.println("» nothing #{nothing.message}")
   }
   rebased := git.rebase("origin/feat/日本")
   io.println("» rebased #{worked(rebased)}")
@@ -3010,16 +3010,16 @@ main :: proc(args: list[str]) {
   if !worked(stopped) { io.println("» stopped #{after} #{still ?? "detached"}") }
   moved := git.checkout("HEAD~1")
   match git.current_branch() {
-    .ok(detached) => io.println("» detached #{worked(moved)} #{detached ?? "nil"}")
-    .err(err) => io.println("» detached #{worked(moved)} #{err.message}")
+    .Ok(detached) => io.println("» detached #{worked(moved)} #{detached ?? "nil"}")
+    .Err(err) => io.println("» detached #{worked(moved)} #{err.message}")
   }
   back := git.checkout("main")
   reset := git.reset("HEAD~1", hard=true)
   parent := git.rev_parse("HEAD") ?? "?"
   io.println("» reset #{worked(back)} #{worked(reset)} #{parent}")
   match git.rev_parse("nope") {
-    .ok(none) => io.println("» nope #{none}")
-    .err(bad) => io.println("» nope #{bad.message}")
+    .Ok(none) => io.println("» nope #{none}")
+    .Err(bad) => io.println("» nope #{bad.message}")
   }
 }
 "#,
@@ -3122,8 +3122,8 @@ main :: proc(args: list[str]) {
   clean := git.is_clean() ?? false
   on := git.current_branch() ?? nil
   match stopped {
-    .ok(_) => { }
-    .err(_) => io.println("» stopped #{clean} #{on ?? "detached"}")
+    .Ok(_) => { }
+    .Err(_) => io.println("» stopped #{clean} #{on ?? "detached"}")
   }
 }
 "#,
@@ -3154,20 +3154,20 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   stopped := match exec([ "git", "rebase", args[0], "main" ]) {
-    .ok(_) => 0
-    .err(e) => e.code
+    .Ok(_) => 0
+    .Err(e) => e.code
   }
   match fs.write_file("notes — メモ.md", "resolved — 日本 ✓\n") {
-    .ok(_) => { }
-    .err(wrote) => fail(wrote.message)
+    .Ok(_) => { }
+    .Err(wrote) => fail(wrote.message)
   }
   staged := match git.add([ "notes — メモ.md" ]) {
-    .ok(_) => true
-    .err(_) => false
+    .Ok(_) => true
+    .Err(_) => false
   }
   match git.rebase("main") {
-    .ok(_) => { }
-    .err(again) => io.println("» again #{stopped} #{staged} #{again.message}")
+    .Ok(_) => { }
+    .Err(again) => io.println("» again #{stopped} #{staged} #{again.message}")
   }
 }
 "#,
@@ -3317,8 +3317,8 @@ import "std:io"
 // Whether a git write worked, or git's message.
 how :: proc(r: result[nil, git.Error]) -> str {
   match r {
-    .ok(_) => "ok"
-    .err(e) => e.message
+    .Ok(_) => "ok"
+    .Err(e) => e.message
   }
 }
 
@@ -3326,8 +3326,8 @@ main :: proc(args: list[str]) {
   there := args[0]
   abs := args[1]
   fetched := match git.fetch("origin", "conflict", repo=there) {
-    .ok(_) => "ok"
-    .err(e) => e.message
+    .Ok(_) => "ok"
+    .Err(e) => e.message
   }
   io.println("» fetch #{fetched} #{git.rev_parse("FETCH_HEAD", repo=there) ?? "?"}")
   on := git.current_branch(repo=there) ?? nil
@@ -3398,8 +3398,8 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   match git.rebase("origin/main", repo=args[0]) {
-    .ok(_) => io.println("» rebased")
-    .err(e) => io.println("» refused #{e.message}")
+    .Ok(_) => io.println("» rebased")
+    .Err(e) => io.println("» refused #{e.message}")
   }
 }
 "#,
@@ -3547,16 +3547,16 @@ import "std:io"
 main :: proc(args: list[str]) {
   for dir in args {
     match git.rev_parse("HEAD", repo=dir) {
-      .ok(sha) => io.println("» read #{sha}")
-      .err(e) => io.println("» read #{e.message}")
+      .Ok(sha) => io.println("» read #{sha}")
+      .Err(e) => io.println("» read #{e.message}")
     }
     match git.commit("docs: ✓", repo=dir) {
-      .ok(_) => io.println("» write ok")
-      .err(e) => io.println("» write #{e.message}")
+      .Ok(_) => io.println("» write ok")
+      .Err(e) => io.println("» write #{e.message}")
     }
     match git.fetch("origin", "main", repo=dir) {
-      .ok(_) => io.println("» fetch ok")
-      .err(e) => io.println("» fetch #{e.code}")
+      .Ok(_) => io.println("» fetch ok")
+      .Err(e) => io.println("» fetch #{e.code}")
     }
   }
 }
@@ -3916,8 +3916,8 @@ import "std:str"
 main :: proc(args: list[str]) {
   mut text := ""
   match fs.read_file("branches — 日本.txt") {
-    .ok(read) => text = read
-    .err(err) => fail(err.message)
+    .Ok(read) => text = read
+    .Err(err) => fail(err.message)
   }
   rows := str.lines(text)
   io.println("#{len(rows)}: #{str.join(rows, "|")}")
@@ -3990,8 +3990,8 @@ main :: proc(args: list[str]) {
   io.println(str.sha256("日本 ✓"))
   for path in args {
     match fs.sha256(path) {
-      .ok(digest) => io.println(digest)
-      .err(err) => io.println("#{err.message} #{err.path}")
+      .Ok(digest) => io.println(digest)
+      .Err(err) => io.println("#{err.message} #{err.path}")
     }
   }
 }
@@ -4062,8 +4062,8 @@ main :: proc(args: list[str]) {
   twice := time.parse("2026-10-25 02:30", "%F %H:%M") ?? time.from_unix(0)
   io.println("#{twice} #{twice == now} #{time.to_unix(twice)}")
   match time.parse(args[0], "%d.%m.%Y") {
-    .ok(bad) => io.println("#{time.to_unix(bad)}")
-    .err(err) => io.println("Err: #{err.message}")
+    .Ok(bad) => io.println("#{time.to_unix(bad)}")
+    .Err(err) => io.println("Err: #{err.message}")
   }
   io.println(time.format(time.from_unix(0), "%c %Z"))
 }

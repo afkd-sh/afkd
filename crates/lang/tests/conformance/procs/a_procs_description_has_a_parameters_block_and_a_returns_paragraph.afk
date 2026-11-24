@@ -36,9 +36,9 @@ run_check :: proc(name: str) -> bool {
 /// Returns why ffmpeg failed.
 convert_webm_to_mp4 :: proc(src: str, dst: str) -> result[nil, str] {
   if src == dst {
-    return .err("same file — 同じ")
+    return .Err("same file — 同じ")
   }
-  .ok(nil)
+  .Ok(nil)
 }
 
 /// Converts every webm under a folder to an mp4 beside it, one at a time,
@@ -63,7 +63,7 @@ convert_all_webms_to_mp4 :: proc(root: str) -> (int, list[str]) {
 /// Returns the page's body.
 fetch :: proc(url: str, timeout: int?) -> result[str, str] {
   _ = timeout
-  .ok(url)
+  .Ok(url)
 }
 
 /// Fetches a page over HTTP, and waits as long as it is told.
@@ -78,7 +78,7 @@ fetch :: proc(url: str, timeout: int?) -> result[str, str] {
 fetch_waiting :: proc(url: str, timeout: int?, ~retries := 1) -> result[str, str] {
   _ = timeout
   _ = retries
-  .ok(url)
+  .Ok(url)
 }
 
 /// Posts a comment on the card.

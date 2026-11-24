@@ -211,8 +211,8 @@ coder :: agent(claude) {
 
 helper :: proc() {
   match coder("go — 日本語で") {
-    .ok(_) => { }
-    .err(e) => fail("coder: #{e.message}")
+    .Ok(_) => { }
+    .Err(e) => fail("coder: #{e.message}")
   }
 }
 

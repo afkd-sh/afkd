@@ -447,8 +447,8 @@ site :: service(manual) {
 fn settings_and_defaults_bind_what_std_calls_give_at_load() {
     // reference §5.3, §6.2: a setting and a parameter's default call the std functions that
     // compute as a constant does, at each load. Two loads under two environments bind two
-    // answers: the sandbox's dirs and the queue's capacity, a result's `.ok` value or, for
-    // its `.err`, the right of its `??`. The work_dir and the default are the same in both.
+    // answers: the sandbox's dirs and the queue's capacity, a result's `.Ok` value or, for
+    // its `.Err`, the right of its `??`. The work_dir and the default are the same in both.
     let src = r#"import "afkd"; import "svc:manual"
 import "std:env"
 import "std:int"

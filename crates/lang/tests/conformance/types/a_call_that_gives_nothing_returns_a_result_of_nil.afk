@@ -20,8 +20,8 @@ make :: proc(p: str) -> result[nil, fs.Error] {
 
 exited :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> int {
   match r {
-    .ok(_) => 0
-    .err(e) => e.code
+    .Ok(_) => 0
+    .Err(e) => e.code
   }
 }
 
@@ -29,25 +29,25 @@ develop :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
     match fs.make_dir("cache ünï", parents=true) {
-      .ok(_) => { }
-      .err(err) => fail("cannot make cache: #{err.message} at #{err.path}")
+      .Ok(_) => { }
+      .Err(err) => fail("cannot make cache: #{err.message} at #{err.path}")
     }
     mut text := ""
     match fs.read_file(NOTES) {
-      .ok(notes) => text = notes
-      .err(read_err) => $ echo "no notes: #{read_err.message} (#{read_err.path})"
+      .Ok(notes) => text = notes
+      .Err(read_err) => $ echo "no notes: #{read_err.message} (#{read_err.path})"
     }
     moved := kanban.move_to(card, "Review — 着地")
     match moved {
-      .ok(_) => { }
-      .err(move_err) => $ echo "cannot move #{card.title}: #{move_err.message}"
+      .Ok(_) => { }
+      .Err(move_err) => $ echo "cannot move #{card.title}: #{move_err.message}"
     }
     tried := Tried{ last: afkd.stop("site", wait=true), moved: moved, fetched: nil }
     _ = make("out/日本")
     code := exited(sh("make"))
     stopped := match tried.last {
-      .ok(_) => "stopped"
-      .err(e) => e.message
+      .Ok(_) => "stopped"
+      .Err(e) => e.message
     }
     $ echo "#{text} #{code} #{stopped}"
   }
@@ -56,8 +56,8 @@ develop :: service(kanban) {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match afkd.stop("develop", wait=true) {
-      .ok(_) => { }
-      .err(stop_err) => $ echo "#{stop_err.service}: #{stop_err.message}"
+      .Ok(_) => { }
+      .Err(stop_err) => $ echo "#{stop_err.service}: #{stop_err.message}"
     }
   }
 }

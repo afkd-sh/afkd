@@ -10,13 +10,13 @@ import "std:list"
 ship :: proc(branch: str, notes: list[str]) -> str {
   mut sha := ""
   match git.rev_parse("origin/#{branch}^{commit}") {
-    .ok(found) => sha = found
-    .err(err) => fail("cannot resolve origin/#{branch}: #{err.message}")
+    .Ok(found) => sha = found
+    .Err(err) => fail("cannot resolve origin/#{branch}: #{err.message}")
   }
   mut on: str? = nil
   match git.current_branch() {
-    .ok(name) => on = name
-    .err(lost) => fail("cannot tell the branch: #{lost.message}")
+    .Ok(name) => on = name
+    .Err(lost) => fail("cannot tell the branch: #{lost.message}")
   }
   if on == nil { fail("HEAD is detached at #{sha}") }
   clean := git.is_clean() ?? false
@@ -24,41 +24,41 @@ ship :: proc(branch: str, notes: list[str]) -> str {
   _ = git.changed_files("v1.0", to="feat/日本 it's")
   files := git.changed_files("HEAD~1", to="HEAD") ?? [ ]
   match changed {
-    .ok(_) => $ echo changed since origin/main
-    .err(_) => return ""
+    .Ok(_) => $ echo changed since origin/main
+    .Err(_) => return ""
   }
   checked_out: result[nil, git.Error] = git.checkout("feat/日本 — \"ünï\" it's")
   match checked_out {
-    .ok(_) => { }
-    .err(failed) => fail(failed.message)
+    .Ok(_) => { }
+    .Err(failed) => fail(failed.message)
   }
   match git.reset("origin/#{branch}", hard=true) {
-    .ok(_) => { }
-    .err(_) => return ""
+    .Ok(_) => { }
+    .Err(_) => return ""
   }
   _ = git.reset("HEAD~1")
   match git.rebase("origin/main") {
-    .ok(_) => { }
-    .err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
+    .Ok(_) => { }
+    .Err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
   }
   if !clean {
     match git.add(list.concat([ "a — 日本.md", "." ], notes)) {
-      .ok(_) => { }
-      .err(staged) => fail(staged.message)
+      .Ok(_) => { }
+      .Err(staged) => fail(staged.message)
     }
     match git.commit("docs: 日本 ✓\n\nit's \"quoted\"") {
-      .ok(_) => { }
-      .err(nothing) => fail(nothing.message)
+      .Ok(_) => { }
+      .Err(nothing) => fail(nothing.message)
     }
   }
   match git.push("origin", "HEAD:refs/heads/#{on}", force=true) {
-    .ok(_) => { }
-    .err(pushed) => fail(pushed.message)
+    .Ok(_) => { }
+    .Err(pushed) => fail(pushed.message)
   }
   _ = git.push("origin", "HEAD")
   match git.clone("https://example.com/afkd.git", "work — 日本") {
-    .ok(_) => { }
-    .err(cloned) => fail(cloned.message)
+    .Ok(_) => { }
+    .Err(cloned) => fail(cloned.message)
   }
   "#{sha} #{len(files)}"
 }

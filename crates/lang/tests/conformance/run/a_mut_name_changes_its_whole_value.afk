@@ -18,7 +18,7 @@ flip :: proc(a: int, b: int) -> (int, int) {
 }
 
 lookup :: proc(word: str) -> result[int, str] {
-  .ok(len(word))
+  .Ok(len(word))
 }
 
 wait :: proc(tries: int, ~pause := 5s) -> (int, duration) {
@@ -55,11 +55,11 @@ site :: service(manual) {
     $ echo #{box.name} #{box.at.x} #{grid[1][0]}
 
     match lookup("日本語") {
-      .ok(mut v) => {
+      .Ok(mut v) => {
         v = v + 1
         $ echo arm #{v}
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
 
     tries, pause := wait(1, pause=9s)

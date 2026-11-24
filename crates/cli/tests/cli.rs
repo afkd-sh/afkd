@@ -1571,11 +1571,11 @@ worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f started.marker") {
-      .ok(_) => {
+      .Ok(_) => {
         $ touch started.marker; sleep 1
         $ touch finished.marker
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
   }
 }
@@ -1619,11 +1619,11 @@ worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f started.marker") {
-      .ok(_) => {
+      .Ok(_) => {
         $ touch started.marker
         $ echo $$ > child.pid; exec sleep 30
       }
-      .err(_) => { }
+      .Err(_) => { }
     }
   }
 }

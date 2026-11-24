@@ -20,7 +20,7 @@ use crate::types::{EFFORT, EFFORT_TYPE};
 const PROTO: u32 = 2;
 
 /// The types an agent kind's package may declare: a reference to an agent of it, a
-/// conversation with one (§9.5), the `.err` of a failed call, and the enum of its `effort`
+/// conversation with one (§9.5), the `.Err` of a failed call, and the enum of its `effort`
 /// words (§9.2).
 const KIND_TYPES: [&str; 4] = ["Agent", "Session", "Error", EFFORT_TYPE];
 

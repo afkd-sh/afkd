@@ -12,11 +12,11 @@ none[T] :: proc() -> T? {
 }
 
 empty[T] :: proc() -> result[list[T], Fault] {
-  .ok([ ])
+  .Ok([ ])
 }
 
 refused[T] :: proc(why: str) -> result[T, Fault] {
-  .err(Fault{ message: why })
+  .Err(Fault{ message: why })
 }
 
 report :: proc() {

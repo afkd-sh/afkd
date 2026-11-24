@@ -4,20 +4,20 @@
 // with an arm that goes on does not end the path, so as a proc's last statement it is the
 // value the proc returns, and each arm gives one.
 lane_of :: proc(name: str) -> result[int, str] {
-  .err("no lane named #{name} — 日本")
+  .Err("no lane named #{name} — 日本")
 }
 
 add :: proc(name: str) -> int {
   match lane_of(name) {
-    .ok(lane) => return lane
-    .err(e) => fail("lane: #{e}")
+    .Ok(lane) => return lane
+    .Err(e) => fail("lane: #{e}")
   }
   0 // warning: code after match never runs // note: each arm of this match returns, breaks, continues or fails (daemon.afk:11)
 }
 
 open_end :: proc(name: str) -> int {
   match lane_of(name) {
-    .ok(lane) => lane
-    .err(e) => $ echo #{e} // error: the match is used as a value, but this arm gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
+    .Ok(lane) => lane
+    .Err(e) => $ echo #{e} // error: the match is used as a value, but this arm gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
   }
 }
