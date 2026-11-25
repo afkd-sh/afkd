@@ -4,6 +4,7 @@
 //! and its `///` lines. Vendor-blind: a provider hands it to its CLI however the CLI takes
 //! tools.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::consts::Value;
@@ -14,7 +15,7 @@ use crate::reply::ReplyShape;
 pub(crate) const TOOLS: &str = "tools";
 
 /// The tool a proc is (reference §7.6).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolDef {
     /// Its name: the proc's, as declared, `run_check`.
     pub name: String,
@@ -47,7 +48,7 @@ impl ToolDef {
 /// tool it is when an `fn.partial` sets the parameters `bound` names, or the text the load
 /// gives for why it is none. A proc value carries its declaration, so the run finds this
 /// `ProcTool` by the value's proc and the parameters it has bound.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcTool {
     /// The names of the parameters the value has set, sorted; none for the whole proc.
     pub bound: Vec<String>,
@@ -91,7 +92,7 @@ pub fn two_tools_fault(name: &str) -> String {
 
 /// A tool of an agent declared with `::`: what it is, and the proc it calls, known at load,
 /// a [`Value::Proc`] or the [`Value::Bound`] an `fn.partial` gives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
     /// The tool.
     pub def: ToolDef,

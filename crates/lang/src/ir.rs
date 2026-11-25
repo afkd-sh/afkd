@@ -7,6 +7,8 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Deserializer, Serialize};
+
 use crate::agent::AgentDecl;
 use crate::ast::{BinaryOp, DefKind, UnaryOp};
 use crate::consts::Value;
@@ -20,7 +22,7 @@ pub use build::build;
 mod build;
 
 /// A checked program's definitions, procs, `daemon` block and plugin config files.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Program {
     /// Every queue, in package, file and source order.
     pub queues: Vec<Queue>,
@@ -48,7 +50,7 @@ pub struct Program {
 
 /// An installed companion or provider plugin and what its `plugins/@scope/name.afk` sets
 /// (§16.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginConfig {
     /// Its install name, `@scope/name`.
     pub install: String,
@@ -58,7 +60,7 @@ pub struct PluginConfig {
 }
 
 /// The `daemon { … }` block (§17.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Daemon {
     /// The file it is written in.
     pub file: PathBuf,
@@ -69,7 +71,7 @@ pub struct Daemon {
 }
 
 /// Where a definition or proc was declared, and what it is called.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {
     /// Its qualified identity (§3.6): `roadmap`, `afkd.develop`.
     pub identity: String,
@@ -82,7 +84,7 @@ pub struct Origin {
 }
 
 /// `name :: queue { … }` (§11).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queue {
     /// Its name and place.
     pub origin: Origin,
@@ -91,7 +93,7 @@ pub struct Queue {
 }
 
 /// `name :: jail { … }` (§10).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sandbox {
     /// Its name and place.
     pub origin: Origin,
@@ -100,7 +102,7 @@ pub struct Sandbox {
 }
 
 /// `name :: agent(kind) { … }` (§9).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     /// Its name and place.
     pub origin: Origin,
@@ -119,7 +121,7 @@ pub struct Agent {
 /// An agent a local's call makes when its code runs, `writer := claude.agent(model=m)`
 /// (§9.1): what was known at load in its base, and each argument that was not, set over
 /// it each time the call runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MadeAgent {
     /// The agent with the arguments known at load, under the local's identity.
     pub base: Agent,
@@ -144,7 +146,7 @@ impl MadeAgent {
 
 /// An argument known only when its call runs: of a [`MadeAgent`], or a setting a call to an
 /// agent sets for itself (§9.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MadeArg {
     /// The setting it gives.
     pub key: String,
@@ -174,7 +176,7 @@ impl MadeArg {
 
 /// A `~tools` given in a local's call that makes an agent, or in a call to one (§9.8): its
 /// items, and its place among the call's other arguments evaluated as it runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolList {
     /// How many of those arguments stand before it in the source, so that it is evaluated
     /// in its place among them.
@@ -185,7 +187,7 @@ pub struct ToolList {
 
 /// What a `~tools` of a call gives: a list written in place, or any other expression of a
 /// list of procs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolItems {
     /// A list written in place: each item, in source order.
     Written(Vec<ToolItem>),
@@ -221,7 +223,7 @@ impl ToolItems {
 /// An item of a `~tools` written in place in a local's call that makes an agent, or in a call
 /// to one (§9.8): the proc it calls, evaluated as the call runs, a proc or an `fn.partial`,
 /// and its type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolItem {
     /// The proc it calls.
     pub proc: Expr,
@@ -230,7 +232,7 @@ pub struct ToolItem {
 }
 
 /// `name :: service(kind) { … }` (§12).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Service {
     /// Its name and place.
     pub origin: Origin,
@@ -242,7 +244,7 @@ pub struct Service {
 }
 
 /// `name :: proc(…) { … }` (§8).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proc {
     /// Its name and place.
     pub origin: Origin,
@@ -254,12 +256,12 @@ pub struct Proc {
 }
 
 /// A worker or trigger kind (§9.2, §13, §16.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     /// A compiled-in trigger kind: `interval`.
     Builtin(String),
     /// An agent kind the load declares: `claude`.
-    Agent(&'static AgentDecl),
+    Agent(#[serde(deserialize_with = "crate::interned::agent_decl")] &'static AgentDecl),
     /// A kind a provider plugin's manifest declares.
     Plugin {
         /// The plugin's install name, `@scope/name`.
@@ -271,7 +273,7 @@ pub enum Kind {
 }
 
 /// A settings body: what was written, in source order.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Settings {
     /// Each setting.
     pub entries: Vec<Setting>,
@@ -289,7 +291,7 @@ impl Settings {
 }
 
 /// `key value`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setting {
     /// The key.
     pub key: String,
@@ -300,7 +302,7 @@ pub struct Setting {
 }
 
 /// A setting's value, shaped by its key's schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SettingValue {
     /// A value known at load. Never an enum word.
     Value(Value),
@@ -325,7 +327,7 @@ pub enum SettingValue {
 }
 
 /// A proc's parameters and body, or a code slot's body (§7, §8).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Code {
     /// The file the code is written in.
     pub file: PathBuf,
@@ -359,7 +361,7 @@ impl Code {
 }
 
 /// A proc parameter (§8.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Param {
     /// Its name.
     pub name: String,
@@ -373,7 +375,7 @@ pub struct Param {
 }
 
 /// `{ statements }`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Block {
     /// The statements, in order.
     pub stmts: Vec<Stmt>,
@@ -388,7 +390,7 @@ impl Block {
 }
 
 /// One statement and its line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stmt {
     /// Which statement.
     pub kind: StmtKind,
@@ -461,7 +463,7 @@ fn strip_parts(parts: &mut [Part]) {
 }
 
 /// The statements of §7.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StmtKind {
     /// `name := value`.
     Let {
@@ -550,7 +552,7 @@ pub enum StmtKind {
 }
 
 /// `if cond { } [else …]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct If {
     /// The condition.
     pub cond: Expr,
@@ -573,7 +575,7 @@ impl If {
 }
 
 /// What follows `else`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Else {
     /// `else if …`.
     If(Box<If>),
@@ -582,7 +584,7 @@ pub enum Else {
 }
 
 /// `pattern => statement`, one arm of a `match`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchArm {
     /// What the arm takes.
     pub pattern: Pattern,
@@ -591,7 +593,7 @@ pub struct MatchArm {
 }
 
 /// A match arm's pattern (§7.12).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pattern {
     /// `.Ok(v)`: a result that worked, its value bound to `v`; `None` for `.Ok(_)`.
     Ok(Option<String>),
@@ -609,7 +611,7 @@ pub enum Pattern {
 }
 
 /// `for binds in iter { }`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct For {
     /// One or two names, `None` for `_`.
     pub binds: Vec<Option<String>>,
@@ -633,7 +635,7 @@ impl For {
 }
 
 /// What a `for` iterates.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Iter {
     /// A list or map.
     Expr(Expr),
@@ -647,7 +649,7 @@ pub enum Iter {
 }
 
 /// The branches of a `parallel`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParallelBody {
     /// Each statement is a branch.
     Block(Block),
@@ -656,7 +658,7 @@ pub enum ParallelBody {
 }
 
 /// An expression, every name in it resolved.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expr {
     /// A value known at load: a literal, a constant, a proc by identity (§8.1), or an
     /// `env.get(…)` read at load.
@@ -928,7 +930,7 @@ impl Expr {
 }
 
 /// A piece of a string.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Part {
     /// Literal text.
     Text(String),
@@ -937,7 +939,7 @@ pub enum Part {
 }
 
 /// A piece of a `$` command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShellPart {
     /// Shell text, as written.
     Text(String),
@@ -951,7 +953,7 @@ pub enum ShellPart {
 }
 
 /// A `$` line (§7.11), run as a statement or as a value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellLine {
     /// The options of its `$(…)`, each named for the `sh` parameter it sets, evaluated left to
     /// right before the command; empty for a line without them.
@@ -983,7 +985,7 @@ impl ShellLine {
 }
 
 /// One call argument.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Arg {
     /// The name of a named argument.
     pub name: Option<String>,
@@ -995,7 +997,13 @@ pub struct Arg {
 }
 
 /// What a call calls.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It derives only `Serialize`: its `Deserialize` is written by hand below. A derived one
+/// cannot work, since `serde_derive` implicitly borrows the `&'static str` fields of
+/// [`Std`](Self::Std) and would emit `impl Deserialize<'static>`, which no deserializer of a
+/// shorter lifetime satisfies. The hand-written one reads the text into a `String` and gives
+/// it back through [`crate::interned::str`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Callee {
     /// A proc, by identity.
     Proc(String),
@@ -1026,11 +1034,157 @@ pub enum Callee {
     Value(Box<Expr>),
 }
 
+/// [`Callee`] as serde reads it: the same variants and field names, with `Std`'s text owned.
+#[derive(Deserialize)]
+#[serde(rename = "Callee")]
+enum CalleeMirror {
+    Proc(String),
+    Std { ns: Option<String>, name: String },
+    Plugin { install: String, action: String },
+    Slot { instance: Box<Expr>, slot: String },
+    Value(Box<Expr>),
+}
+
+impl<'de> Deserialize<'de> for Callee {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match CalleeMirror::deserialize(deserializer)? {
+            CalleeMirror::Proc(identity) => Self::Proc(identity),
+            CalleeMirror::Std { ns, name } => Self::Std {
+                ns: ns.as_deref().map(crate::interned::str),
+                name: crate::interned::str(&name),
+            },
+            CalleeMirror::Plugin { install, action } => Self::Plugin { install, action },
+            CalleeMirror::Slot { instance, slot } => Self::Slot { instance, slot },
+            CalleeMirror::Value(value) => Self::Value(value),
+        })
+    }
+}
+
 /// A definition, by kind and identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefRef {
     /// Which kind of definition.
     pub kind: DefKind,
     /// Its qualified identity.
     pub identity: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+        serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap()
+    }
+
+    fn call(callee: Callee, args: Vec<Arg>) -> Expr {
+        Expr::Call { callee, args }
+    }
+
+    fn arg(value: Expr) -> Arg {
+        Arg {
+            name: None,
+            mutable: false,
+            value,
+        }
+    }
+
+    #[test]
+    fn a_std_callee_reads_back_with_and_without_a_namespace() {
+        let sh = Callee::Std {
+            ns: None,
+            name: "sh",
+        };
+        let push = Callee::Std {
+            ns: Some("list"),
+            name: "push",
+        };
+        assert_eq!(read(&sh), sh);
+        assert_eq!(read(&push), push);
+        let Callee::Std { name, .. } = read(&sh) else {
+            panic!("a std callee");
+        };
+        assert!(std::ptr::eq(name, crate::interned::str("sh")));
+    }
+
+    #[test]
+    fn code_with_a_jailed_block_a_call_of_each_callee_and_a_shell_line_reads_back() {
+        let local = || Expr::Local("x".to_owned());
+        let jail = DefRef {
+            kind: DefKind::Sandbox,
+            identity: "strict".to_owned(),
+        };
+        let calls = vec![
+            call(Callee::Proc("deploy.ship".to_owned()), vec![arg(local())]),
+            call(
+                Callee::Std {
+                    ns: Some("list"),
+                    name: "push",
+                },
+                vec![arg(local()), arg(Expr::Value(Value::Int(1)))],
+            ),
+            call(
+                Callee::Std {
+                    ns: None,
+                    name: "sh",
+                },
+                vec![],
+            ),
+            call(
+                Callee::Plugin {
+                    install: "@afkd/kanban".to_owned(),
+                    action: "move_to".to_owned(),
+                },
+                vec![],
+            ),
+            call(
+                Callee::Slot {
+                    instance: Box::new(local()),
+                    slot: "on_done".to_owned(),
+                },
+                vec![],
+            ),
+            call(Callee::Value(Box::new(local())), vec![]),
+        ];
+        let mut stmts: Vec<Stmt> = calls
+            .into_iter()
+            .map(|expr| Stmt {
+                kind: StmtKind::Expr(expr),
+                line: 4,
+            })
+            .collect();
+        stmts.push(Stmt {
+            kind: StmtKind::Shell(ShellLine::new(vec![
+                ShellPart::Text("echo ".to_owned()),
+                ShellPart::Interp {
+                    value: local(),
+                    quote: Quote::Bare,
+                },
+            ])),
+            line: 5,
+        });
+        let code = Code {
+            file: PathBuf::from("main.afk"),
+            name: "go".to_owned(),
+            line: 1,
+            params: vec![Param {
+                name: "x".to_owned(),
+                mutable: true,
+                named_only: false,
+                default: Some(Value::Str("日本\n".to_owned())),
+            }],
+            slot_params: vec![None, Some("run".to_owned())],
+            passed_run: false,
+            body: Block {
+                stmts: vec![Stmt {
+                    kind: StmtKind::Jailed {
+                        jail,
+                        body: Block { stmts },
+                    },
+                    line: 2,
+                }],
+            },
+        };
+        assert_eq!(read(&code), code);
+    }
 }

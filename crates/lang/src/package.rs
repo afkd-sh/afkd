@@ -116,7 +116,9 @@ pub enum Tests<'a> {
 }
 
 /// A file [`load`] read, as an index into [`Program::sources`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct FileId(usize);
 
 #[cfg(test)]

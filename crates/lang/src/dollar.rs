@@ -13,10 +13,12 @@
 
 use std::mem;
 
+use serde::{Deserialize, Serialize};
+
 use crate::lexer::Segment;
 
 /// The quote a `#{…}` stands in on a `$` line, which its value is written for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quote {
     /// Outside any quote: the value is a word of its own, single-quoted.
     Bare,

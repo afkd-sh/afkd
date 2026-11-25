@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_lang_derive::StripSpans;
+use serde::{Deserialize, Serialize};
 
 use crate::schema::Secrets;
 use crate::settings::SettingsTree;
@@ -126,7 +127,7 @@ pub struct RunsDirSetting {
 }
 
 /// A proc (reference §6), lowered: its identity and its code.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans, Serialize, Deserialize)]
 pub struct Workflow {
     /// The workflow's unique top-level name.
     #[strip_spans(keep)]
@@ -149,7 +150,7 @@ pub struct Workflow {
 }
 
 /// Which per-service lifecycle verb an `afkd.*` service action sends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LifecycleAction {
     /// Re-arms a stopped service; a no-op if it is running.
     Start,
@@ -317,7 +318,7 @@ impl PoolSpec {
 
 /// How many copies a service runs and what tells them apart: an elastic pool's ceiling, or
 /// one fixed copy per string.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Copies {
     /// `n(N)`: a pool of up to N copies. The form of a service without `instances`, at a
     /// count of 1.
@@ -339,7 +340,7 @@ impl Copies {
 }
 
 /// A service's `instances` setting, the form it is written in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Instances {
     /// `n(N)` or `each(LIST)`: the copies of the configuration.
     Copies(Copies),
@@ -350,7 +351,7 @@ pub enum Instances {
 
 /// One entry of `instances on({…})`: a machine-name pattern and the copies of each machine
 /// it matches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachinePattern {
     /// The machine's name, in which `*` stands for any run of characters.
     pub pattern: String,
@@ -549,7 +550,7 @@ pub const MAX_QUEUE_WEIGHT: u32 = 1000;
 /// the weight are each service's, on its [`QueueRef`]. A declaration is required so a
 /// misspelt reference is a load-time fault rather than a private lane of one, and so names
 /// go through namespace resolution.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans, Serialize, Deserialize)]
 pub struct Queue {
     /// The queue's unique top-level name.
     #[strip_spans(keep)]
@@ -578,7 +579,7 @@ pub struct Queue {
 /// waiter per service, so a fourth would only pay off for four services needing a strict
 /// order, which wants separate lanes. Words, because a numeric rank's direction must be
 /// memorised. The declaration order is the [`Ord`] the lane compares waiters on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum QueuePriority {
     /// Behind everything else waiting; granted only when no lane-mate wants it.
     Low,
@@ -645,7 +646,7 @@ pub struct Trigger {
 /// A generic, vendor-blind agent shell: its name, the launcher kind to route by, the
 /// core-guaranteed deadline and skills, and an opaque [`SettingsTree`] its provider
 /// interprets.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     /// The agent's unique top-level name.
     pub name: String,
@@ -676,6 +677,7 @@ pub struct Agent {
     pub tools: Vec<crate::tool::Tool>,
     /// The declaration of its kind, which a call to it lowers its settings by (§9.3); `None`
     /// for a plugin's kind.
+    #[serde(deserialize_with = "crate::interned::agent_decl_opt")]
     pub declared: Option<&'static crate::agent::AgentDecl>,
 }
 
@@ -1091,6 +1093,69 @@ nightly :: service(interval) {
         assert_eq!(instance_of(&copies[0]), ["x"]);
         assert_eq!(instance_of(&copies[1]), ["y"]);
         assert_eq!(copies[1].env[0].line, 3);
+    }
+
+    #[test]
+    fn an_agent_round_trips_through_serde_json_with_its_declaration() {
+        use crate::consts::{ProcRef, Value};
+        use crate::reply::{ReplyShape, Shape};
+        use crate::settings::{SettingsEntry, SettingsValue};
+        use crate::tool::{Tool, ToolDef};
+
+        let shape = ReplyShape {
+            shown: "int".to_owned(),
+            root: Shape::Int,
+            structs: Vec::new(),
+            enums: Vec::new(),
+        };
+        let entry = |key: &str, line: usize, value: Option<SettingsValue>| SettingsEntry {
+            key: key.to_owned(),
+            line,
+            value,
+            block: None,
+        };
+        let agent = Agent {
+            name: "reviewer".to_owned(),
+            namespace: "team".to_owned(),
+            line: 4,
+            file: PathBuf::from("team/agents.afk"),
+            worker_kind: "claude".to_owned(),
+            timeout: Duration::from_secs(3600),
+            skills: strings(&["code/review"]),
+            settings: SettingsTree::from_entries(vec![
+                entry("model", 5, Some(SettingsValue::Scalar("opus".to_owned()))),
+                entry(
+                    "allow",
+                    6,
+                    Some(SettingsValue::List(strings(&["Bash", "Read"]))),
+                ),
+                entry("flag", 7, None),
+            ]),
+            plugin_settings: vec![(
+                "board".to_owned(),
+                crate::ir::SettingValue::Value(Value::Str("https://x".to_owned())),
+            )],
+            reply: Some(shape.clone()),
+            tools: vec![Tool {
+                def: ToolDef {
+                    name: "run_check".to_owned(),
+                    description: "Runs the check.".to_owned(),
+                    input: shape,
+                    required: vec![true, false],
+                    returns: None,
+                },
+                proc: Value::Proc(ProcRef::Named("run_check".to_owned())),
+            }],
+            declared: Some(&crate::agent::fixture()[0]),
+        };
+        let text = serde_json::to_string(&agent).unwrap();
+        let read: Agent = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, agent);
+        let again: Agent = serde_json::from_str(&text).unwrap();
+        assert!(std::ptr::eq(
+            read.declared.unwrap(),
+            again.declared.unwrap()
+        ));
     }
 
     #[test]

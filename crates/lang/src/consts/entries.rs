@@ -5,6 +5,8 @@ use std::fmt;
 use std::ops::Index;
 use std::slice;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use super::Value;
 
 /// One entry: its key, and its value.
@@ -171,6 +173,21 @@ impl fmt::Debug for Entries {
     }
 }
 
+/// Written as the sorted list of pairs, so the text is the same however the entries were built.
+impl Serialize for Entries {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+/// Read back through [`Entries::first_wins`], so the entries are sorted with each key once
+/// whatever the text held.
+impl<'de> Deserialize<'de> for Entries {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<Entry>::deserialize(deserializer).map(Self::first_wins)
+    }
+}
+
 /// An entry as a map yields it.
 fn split((key, value): &Entry) -> EntryRef<'_> {
     (key, value)
@@ -262,6 +279,17 @@ mod tests {
         let mut empty = Entries::new();
         empty.extend([]);
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn entries_written_out_of_order_with_a_repeat_read_back_as_first_wins() {
+        let text = serde_json::to_string(&pairs()).unwrap();
+        let read: Entries = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, Entries::first_wins(pairs()));
+        assert_eq!(read.get("a"), Some(&int(2)));
+        assert_eq!(read.0.capacity(), read.len());
+        let again: Entries = serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+        assert_eq!(again, read);
     }
 
     /// Failure messages and any `{:?}` text read as they did when the entries were a

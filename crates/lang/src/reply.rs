@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
 
 /// The key of the object a typed reply is: `{"value": …}`. A schema's root is an object
@@ -12,7 +13,7 @@ use serde_json::{json, Map, Value as Json};
 pub const REPLY_KEY: &str = "value";
 
 /// The type of an agent's reply as JSON data, with the structs and enums it names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyShape {
     /// The type as a message writes it: `list[Bad_File]`.
     pub shown: String,
@@ -27,7 +28,7 @@ pub struct ReplyShape {
 }
 
 /// One struct of a [`ReplyShape`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyStruct {
     /// Its name as a message writes it: `Bad_File`.
     pub name: String,
@@ -42,7 +43,7 @@ pub struct ReplyStruct {
 }
 
 /// One field of a [`ReplyStruct`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShapeField {
     /// Its name.
     pub name: String,
@@ -53,7 +54,7 @@ pub struct ShapeField {
 }
 
 /// One enum of a [`ReplyShape`] with a member that carries values (reference §2.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyEnum {
     /// Its name as a message writes it: `Build`.
     pub name: String,
@@ -78,7 +79,7 @@ impl ReplyEnum {
 }
 
 /// One member of a [`ReplyEnum`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShapeMember {
     /// Its name.
     pub name: String,
@@ -98,7 +99,7 @@ impl ShapeMember {
 }
 
 /// One position of a [`ReplyShape`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shape {
     /// `str`
     String,

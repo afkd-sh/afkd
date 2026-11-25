@@ -34,6 +34,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 use afkd_lang::QueuePriority;
+use serde::{Deserialize, Serialize};
 
 use crate::context::RunContext;
 use crate::report::ReportHandle;
@@ -48,7 +49,7 @@ use crate::sync::{lock, StopToken, STOP_POLL};
 pub const STRIDE: u64 = 1 << 32;
 
 /// Where a taker waits on a lane: its level, then its share of the lane within the level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     /// The level; a higher one always goes first.
     pub priority: QueuePriority,
@@ -819,6 +820,13 @@ mod tests {
     use crate::context::RunToken;
     use crate::report::{ReportHandle, Reporter};
     use crate::testutil::{RecordingReporter, RecordingRunner, ScriptRunner};
+
+    #[test]
+    fn a_place_round_trips_through_serde_json() {
+        let place = Place::new(QueuePriority::High, NonZeroU32::new(3).unwrap());
+        let text = serde_json::to_string(&place).unwrap();
+        assert_eq!(serde_json::from_str::<Place>(&text).unwrap(), place);
+    }
 
     /// A runner that holds each entry for a beat and records its kind, so the test can
     /// assert what ran. A **run** also increments a shared live-holder counter that

@@ -17,6 +17,9 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 /// A finite 64-bit float.
 #[derive(Debug, Clone, Copy)]
 pub struct Float(f64);
@@ -86,9 +89,37 @@ impl fmt::Display for Float {
     }
 }
 
+/// Written as the double; read back only when it is finite, so a program from elsewhere cannot
+/// hold the NaN the order and `Eq` above rule out.
+impl Serialize for Float {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Float {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        Self::new(value).ok_or_else(|| D::Error::custom(format!("a float is finite, not {value}")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde::de::value::Error;
+    use serde::de::IntoDeserializer;
+
     use super::*;
+
+    #[test]
+    fn a_non_finite_double_is_not_read_as_a_float() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let read = Float::deserialize(IntoDeserializer::<Error>::into_deserializer(value));
+            assert!(read.is_err(), "{value} read as a float");
+        }
+        let read = Float::deserialize(IntoDeserializer::<Error>::into_deserializer(0.5));
+        assert_eq!(read, Ok(float(0.5)));
+    }
 
     fn float(value: f64) -> Float {
         Float::new(value).unwrap()

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_lang::{fold_name, instance_family};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::clock::{Clock, WaitOutcome};
 use crate::schedule::MAX_WAIT;
@@ -128,6 +129,67 @@ impl std::fmt::Debug for ServiceControl {
                 .finish(),
             Self::Orphan(name) => f.debug_tuple("Orphan").field(name).finish(),
         }
+    }
+}
+
+/// The plain-data variants of [`ServiceControl`] as serde reads and writes them: the ones that
+/// hold no recipe and no thread. `Start` is the one without a recipe.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "ServiceControl")]
+enum PlainControl {
+    Start { name: String },
+    Stop(String),
+    Restart { name: String },
+    Run { name: String },
+    Force(String),
+    Remove(String),
+    Orphan(String),
+}
+
+/// Serialises the variants that are plain data. A recipe holds trait objects and a thread id
+/// names a thread of this process, so `Start` with a recipe, `Insert`, `Restage`, `Adopt` and
+/// `Crashed` are an error: they stay in their process.
+impl Serialize for ServiceControl {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let plain = match self {
+            Self::Start { name, recipe: None } => PlainControl::Start { name: name.clone() },
+            Self::Stop(name) => PlainControl::Stop(name.clone()),
+            Self::Restart { name } => PlainControl::Restart { name: name.clone() },
+            Self::Run { name } => PlainControl::Run { name: name.clone() },
+            Self::Force(name) => PlainControl::Force(name.clone()),
+            Self::Remove(name) => PlainControl::Remove(name.clone()),
+            Self::Orphan(name) => PlainControl::Orphan(name.clone()),
+            Self::Start {
+                recipe: Some(_), ..
+            } => return Err(stays("Start with a recipe", "a recipe")),
+            Self::Insert(_) => return Err(stays("Insert", "a recipe")),
+            Self::Restage { .. } => return Err(stays("Restage", "a recipe")),
+            Self::Adopt { .. } => return Err(stays("Adopt", "a recipe")),
+            Self::Crashed { .. } => return Err(stays("Crashed", "a thread")),
+        };
+        plain.serialize(serializer)
+    }
+}
+
+/// The error for a control that holds `holds`, which cannot leave its process.
+fn stays<E: serde::ser::Error>(variant: &str, holds: &str) -> E {
+    E::custom(format!(
+        "ServiceControl::{variant} holds {holds} and stays in its process"
+    ))
+}
+
+/// Reads the plain-data variants; a `Start` has no recipe.
+impl<'de> Deserialize<'de> for ServiceControl {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match PlainControl::deserialize(deserializer)? {
+            PlainControl::Start { name } => Self::Start { name, recipe: None },
+            PlainControl::Stop(name) => Self::Stop(name),
+            PlainControl::Restart { name } => Self::Restart { name },
+            PlainControl::Run { name } => Self::Run { name },
+            PlainControl::Force(name) => Self::Force(name),
+            PlainControl::Remove(name) => Self::Remove(name),
+            PlainControl::Orphan(name) => Self::Orphan(name),
+        })
     }
 }
 
@@ -466,6 +528,36 @@ pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ControlReq
 mod tests {
     use super::*;
     use crate::testutil::{FakeClock, Tick};
+
+    #[test]
+    fn a_plain_control_round_trips_and_one_that_holds_a_thread_does_not_serialise() {
+        let plain = [
+            ServiceControl::Start {
+                name: "a".into(),
+                recipe: None,
+            },
+            ServiceControl::Stop("b".into()),
+            ServiceControl::Restart { name: "c".into() },
+            ServiceControl::Run { name: "d".into() },
+            ServiceControl::Force("e".into()),
+            ServiceControl::Remove("f".into()),
+            ServiceControl::Orphan("g".into()),
+        ];
+        for control in plain {
+            let text = serde_json::to_string(&control).unwrap();
+            let read: ServiceControl = serde_json::from_str(&text).unwrap();
+            assert_eq!(format!("{read:?}"), format!("{control:?}"));
+        }
+        let crashed = ServiceControl::Crashed {
+            name: "h".into(),
+            reason: "boom".into(),
+            thread: std::thread::current().id(),
+        };
+        let error = serde_json::to_string(&crashed).unwrap_err().to_string();
+        assert!(error.contains("Crashed"), "{error}");
+        assert!(error.contains("a thread"), "{error}");
+        assert!(error.contains("stays in its process"), "{error}");
+    }
 
     // --- the ack seam (ADR-0052 §5a) ---
 

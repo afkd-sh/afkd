@@ -11,6 +11,8 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::agent::AgentDecl;
 use crate::ast::{
     self, Arg, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, InstanceDecl, Item, Member, QName,
@@ -46,7 +48,7 @@ mod run;
 pub const UNIX_SECONDS: RangeInclusive<i64> = -377_705_023_201..=253_402_207_200;
 
 /// A value known at load.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Value {
     /// An `int`.
     Int(i64),
@@ -106,7 +108,7 @@ pub enum Value {
 }
 
 /// The proc a [`Value::Proc`] is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcRef {
     /// By its qualified identity (§3.6): `lint`, `deploy.ship`, or a local proc's hidden
     /// one, `go::helper` (§4.4).
@@ -118,7 +120,7 @@ pub enum ProcRef {
 
 /// What a [`Value::Bound`] is: the proc, and each parameter `fn.partial` set, by name, to a
 /// copy of its value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundProc {
     /// The proc.
     pub proc: ProcRef,
@@ -128,7 +130,7 @@ pub struct BoundProc {
 
 /// What a [`Value::Composed`] is: the proc a call through it runs first, and the one it then
 /// runs on what the first returned, each a proc value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Composed {
     /// `f`, run on the call's argument.
     pub first: Value,
@@ -155,7 +157,7 @@ pub fn std_proc(identity: &str) -> Option<(&str, &str)> {
 
 /// An instance of a schema (§5.11): every value field of its schema, and the procs its
 /// written slots are.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instance {
     /// The schema's qualified identity (§3.6): `Target`, `deploy.Target`.
     pub schema: String,
@@ -2677,6 +2679,76 @@ fn float_op(result: f64) -> Result<Option<Value>, OpFault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_round_trips_through_serde_json() {
+        let instance = Instance {
+            schema: "deploy.Target".to_owned(),
+            identity: "deploy.staging".to_owned(),
+            fields: Entries::first_wins(vec![
+                ("host".to_owned(), Value::Str("a.example".to_owned())),
+                ("port".to_owned(), Value::Int(22)),
+            ]),
+            slots: BTreeMap::from([("on_done".to_owned(), "staging::on_done".to_owned())]),
+        };
+        let bound = BoundProc {
+            proc: ProcRef::Local(FileId::at(0), 12),
+            values: Entries::first_wins(vec![("text".to_owned(), Value::Str("hi".to_owned()))]),
+        };
+        let value = Value::Map(Entries::first_wins(vec![
+            (
+                "struct".to_owned(),
+                Value::Struct {
+                    name: "Repo".to_owned(),
+                    fields: Entries::first_wins(vec![
+                        ("ratio".to_owned(), Value::Float(Float::new(0.25).unwrap())),
+                        (
+                            "tags".to_owned(),
+                            Value::List(vec![Value::Nil, Value::Bool(true)]),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                "member".to_owned(),
+                Value::Member {
+                    name: "Failed".to_owned(),
+                    values: vec![Value::Str("red".to_owned()), Value::Int(101)],
+                },
+            ),
+            ("instance".to_owned(), Value::Instance(Box::new(instance))),
+            ("bound".to_owned(), Value::Bound(Box::new(bound))),
+            (
+                "time".to_owned(),
+                Value::Time {
+                    unix: 1_700_000_000,
+                    text: Some("2023-11-14T22:13:20Z".to_owned()),
+                },
+            ),
+            (
+                "proc".to_owned(),
+                Value::Proc(ProcRef::Named("lint".to_owned())),
+            ),
+            (
+                "composed".to_owned(),
+                Value::Composed(Box::new(Composed {
+                    first: Value::Proc(ProcRef::Named("a".to_owned())),
+                    then: Value::Proc(ProcRef::Named("b".to_owned())),
+                })),
+            ),
+            (
+                "error".to_owned(),
+                Value::Error(Entries::first_wins(vec![(
+                    "message".to_owned(),
+                    Value::Str("bad".to_owned()),
+                )])),
+            ),
+            ("duration".to_owned(), Value::Duration(1500)),
+        ]));
+        let text = serde_json::to_string(&value).unwrap();
+        let read: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, value);
+    }
 
     #[test]
     fn an_op_fault_displays_its_message() {

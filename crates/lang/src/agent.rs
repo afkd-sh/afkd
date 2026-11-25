@@ -5,10 +5,12 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::schema::{worker_common, Key, Schema, ValueType};
 
 /// A declared agent kind (§9.2): everything lang reads about it and its `ai` package.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is a fact of its own the kind declares, as a plugin's manifest writes it"
@@ -43,7 +45,7 @@ pub struct AgentDecl {
 }
 
 /// One of an [`AgentDecl`]'s own settings.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSetting {
     /// Its key.
     pub name: String,
@@ -52,7 +54,7 @@ pub struct AgentSetting {
 }
 
 /// What an [`AgentSetting`] takes.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SettingType {
     /// A string.
     Str,
@@ -64,7 +66,7 @@ pub enum SettingType {
 
 /// The setting word of an [`AgentDecl`] under which its allow rules refuse nothing:
 /// `permission_mode` set to `Bypass_Permissions`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bypass {
     /// The setting's key.
     pub setting: String,

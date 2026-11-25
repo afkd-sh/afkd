@@ -5,7 +5,7 @@
 
 /// A broken-down local civil date-time to the millisecond, which
 /// [`StampTime::format`] renders into a stamp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StampTime {
     /// Calendar year; the stamp renders the last two digits.
     pub year: i32,

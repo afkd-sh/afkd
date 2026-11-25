@@ -16,6 +16,7 @@ use afkd_lang::consts;
 use afkd_lang::{
     by_name_fault, is_inline_proc, std_function_fault, written_name, ProcTool, Tool, ToolDef,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use super::agent::Tools;
@@ -46,7 +47,7 @@ const CANCEL_POLL: Duration = Duration::from_millis(100);
 pub(super) const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 
 /// A proc an agent may call as a tool (§9.8).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LiveTool {
     /// The tool: its name, description and the shapes of what it takes and gives.
     pub(crate) def: ToolDef,

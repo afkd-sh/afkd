@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use afkd_lang::SettingsTree;
+use serde::{Deserialize, Serialize};
 
 /// The structural spawn directories a confining backend binds even though the policy
 /// never names them: a deny-by-default sandbox that cannot see its own working directory
@@ -74,7 +75,7 @@ impl SpawnDirs {
 /// One sandbox attachment: the opaque policy tree of a resolved `sandbox`, carried to the
 /// chokepoint and never interpreted here, and the name it was declared under, for a
 /// diagnostic to name it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPolicy {
     /// The confinement policy body; the engine inspects no key of it.
     policy: SettingsTree,
@@ -112,7 +113,7 @@ impl SandboxPolicy {
 /// The containment chain of sandbox attachments for one spawn, outermost first. The meet
 /// is commutative, so the order serves only diagnostics naming which attachment a value
 /// came from. An empty stack means the spawn is unconfined.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxStack(pub Vec<SandboxPolicy>);
 
 /// A generic, OS-free launch plan, the result of confining one spawn: prepend
@@ -170,6 +171,29 @@ impl std::error::Error for ConfinementError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_stack_of_two_policies_round_trips_through_serde_json() {
+        let tree = |key: &str, atoms: &[&str]| {
+            SettingsTree::from_entries(vec![afkd_lang::SettingsEntry {
+                key: key.to_owned(),
+                line: 3,
+                value: Some(afkd_lang::SettingsValue::List(
+                    atoms.iter().map(|atom| (*atom).to_owned()).collect(),
+                )),
+                block: None,
+            }])
+        };
+        let stack = SandboxStack(vec![
+            SandboxPolicy::new(tree("read_only", &["/srv", "/opt/日本"])).named("strict"),
+            SandboxPolicy::new(tree("network", &[])),
+        ]);
+        let text = serde_json::to_string(&stack).unwrap();
+        let read: SandboxStack = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, stack);
+        assert_eq!(read.0[0].name(), Some("strict"));
+        assert_eq!(read.0[1].name(), None);
+    }
 
     #[test]
     fn the_spawn_dirs_builders_each_add_one_field_and_disturb_no_other() {

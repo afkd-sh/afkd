@@ -569,7 +569,8 @@ pub fn plugin_enum(install: &str, name: &str, members: Vec<String>) -> Arc<EnumT
 
 /// The texts a run shows as `***` (§16.3): each value a plugin struct's `secret` field
 /// holds. Its `Debug` prints how many it holds, never one of them.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Secrets(BTreeSet<String>);
 
 impl Secrets {

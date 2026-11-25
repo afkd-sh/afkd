@@ -3,8 +3,10 @@
 //! A directory of hand-written cases under `tests/fixtures/`, each a self-contained,
 //! realistic package tree whose entry is `<case>/daemon.afk`, walked by two
 //! table-driven tests: `valid/` cases must load **and** validate and match an in-band
-//! expectation, and `invalid/` cases must be rejected with exactly one §18.1
-//! diagnostic, whose message and span the case pins.
+//! expectation, and also round-trip each lowered program through `serde_json` equal (its
+//! procs, agents, lanes, secrets, script `main`, every service's bodies and the jail
+//! registry), and `invalid/` cases must be rejected with exactly one §18.1 diagnostic,
+//! whose message and span the case pins.
 //!
 //! The expectation for each case is baked into its `daemon.afk` as a small block of
 //! `//@ key: value` comment lines at the top — v2 `//` comments the lexer ignores, so
@@ -18,12 +20,16 @@
 //! `afkd_sandbox::compose`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 
-use afkd_app::afkd_lang::{Config, ConfigError, Sandbox, SettingsValue, SCRATCH_BIND};
+use afkd_app::afkd_lang::ir::Code;
+use afkd_app::afkd_lang::{Config, ConfigError, Sandbox, Service, SettingsValue, SCRATCH_BIND};
 use afkd_app::{load, service_plan, validate, validate_report, ProviderRegistry};
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
 use afkd_sandbox::{compose, FsMode, ResolvedPolicy};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 /// The three breadth families every positive case is tagged with.
 const FAMILIES: [&str; 3] = ["clock", "structural", "watch"];
@@ -245,6 +251,48 @@ fn sandbox_paths<'a>(sandbox: &'a Sandbox, key: &str) -> BTreeSet<&'a str> {
 
 // --- Per-case assertions -----------------------------------------------------
 
+/// Sends `value` through `serde_json` and back, and asserts it comes back equal, naming the case
+/// and the `part` of its lowered program that differs.
+fn assert_round_trips<T>(value: &T, name: &str, part: &str)
+where
+    T: Serialize + DeserializeOwned + PartialEq + Debug,
+{
+    let text = serde_json::to_string(value)
+        .unwrap_or_else(|e| panic!("{name}: {part} does not serialise: {e}"));
+    let read: T = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{name}: {part} does not read back: {e}"));
+    assert_eq!(&read, value, "{name}: {part} differs after a round trip");
+}
+
+/// Asserts a loaded config's lowered program survives `serde_json`, part by part: its procs,
+/// agents, lanes, secrets, script `main`, every service's bodies and the jail registry the
+/// engine is handed, so what a confined process is sent reads back as it was.
+fn round_trips(config: &Config, name: &str) {
+    assert_round_trips(&config.workflows, name, "workflows");
+    assert_round_trips(&config.agents, name, "agents");
+    assert_round_trips(&config.queues, name, "queues");
+    assert_round_trips(&config.secrets, name, "secrets");
+    assert_round_trips(&config.main, name, "main");
+
+    let bodies: Vec<&Code> = config.services.iter().flat_map(Service::bodies).collect();
+    let text = serde_json::to_string(&bodies)
+        .unwrap_or_else(|e| panic!("{name}: service bodies do not serialise: {e}"));
+    let read: Vec<Code> = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{name}: service bodies do not read back: {e}"));
+    assert!(
+        bodies.iter().copied().eq(read.iter()),
+        "{name}: service bodies differ after a round trip"
+    );
+
+    // `afkd_app::sandbox_registry` is crate-private, so the registry is built as it builds it.
+    let registry: Vec<(String, SandboxPolicy)> = config
+        .sandboxes
+        .iter()
+        .map(|s| (s.name.clone(), SandboxPolicy::new(s.policy.clone())))
+        .collect();
+    assert_round_trips(&registry, name, "the jail registry");
+}
+
 /// Asserts a positive case is a contract: it loads **and** validates (both layers,
 /// hermetic), its lowered model matches the header's mandatory facts, every service has
 /// an `on_run`, and each present optional directive holds.
@@ -253,6 +301,7 @@ fn run_valid_case(entry: &Path, header: &Header, name: &str) {
         .unwrap_or_else(|e| panic!("{name}: expected to load, got {e}"));
     validate(entry, &ProviderRegistry::builtin())
         .unwrap_or_else(|e| panic!("{name}: expected to validate, got {e}"));
+    round_trips(&config, name);
 
     assert!(
         matches!(header.expect, Expect::Ok),

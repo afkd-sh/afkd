@@ -8,6 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use afkd_lang::{daemon_endpoint, LifecycleAction};
+use serde::{Deserialize, Serialize};
 
 use crate::sync::StopToken;
 
@@ -16,7 +17,7 @@ use crate::sync::StopToken;
 /// nothing and never fails: an endpoint that is not a `host[:port]` is the error of each call
 /// made with it. Two are equal when they were named alike. Its `Debug` leaves the password
 /// out.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Daemon {
     /// The endpoint as the call wrote it.
     written: String,
@@ -70,7 +71,7 @@ impl fmt::Debug for Daemon {
 }
 
 /// What a daemon call asks of the daemon it reaches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DaemonRequest {
     /// `afkd.start`, `stop`, `restart` or `run` of the service named `service`, every live copy
     /// of it for a family's base name. A call that waits reads the daemon's answer for at most
@@ -193,6 +194,31 @@ pub trait DaemonDialer: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_daemon_request_round_trips_through_serde_json() {
+        let requests = [
+            DaemonRequest::Lifecycle {
+                action: LifecycleAction::Restart,
+                service: "develop.1".to_owned(),
+                wait: true,
+                timeout: Duration::from_millis(2500),
+            },
+            DaemonRequest::Reload,
+            DaemonRequest::Quit,
+            DaemonRequest::GetCapacity("heavy".to_owned()),
+            DaemonRequest::SetCapacity {
+                queue: "heavy".to_owned(),
+                capacity: 4,
+            },
+            DaemonRequest::ResetCapacity("heavy".to_owned()),
+        ];
+        for request in requests {
+            let text = serde_json::to_string(&request).unwrap();
+            let read: DaemonRequest = serde_json::from_str(&text).unwrap();
+            assert_eq!(read, request, "{text}");
+        }
+    }
 
     #[test]
     fn a_daemon_dials_its_endpoint_and_never_shows_its_password() {

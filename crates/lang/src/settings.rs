@@ -7,20 +7,21 @@
 use std::time::Duration;
 
 use afkd_lang_derive::StripSpans;
+use serde::{Deserialize, Serialize};
 
 use crate::duration::{parse_duration, parse_duration_spec, DurationSpec};
 use crate::suggest;
 
 /// An ordered settings block: entries in source order, which can be meaningful, each
 /// with its source line.
-#[derive(Debug, Clone, Default, PartialEq, Eq, StripSpans)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, StripSpans, Serialize, Deserialize)]
 pub struct SettingsTree {
     /// The block's entries, in the order they appeared in the source.
     entries: Vec<SettingsEntry>,
 }
 
 /// One `KEY value? block?` statement; `value: None, block: None` is a bare flag.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans, Serialize, Deserialize)]
 pub struct SettingsEntry {
     /// The setting key.
     #[strip_spans(keep)]
@@ -35,7 +36,7 @@ pub struct SettingsEntry {
 }
 
 /// The inline value of a [`SettingsEntry`]: one atom is a scalar, many are a list.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans, Serialize, Deserialize)]
 pub enum SettingsValue {
     /// A key with one inline atom: `board "https://…"`, `model opus`.
     // Span-free: an opaque scalar atom, kept wherever it was written.

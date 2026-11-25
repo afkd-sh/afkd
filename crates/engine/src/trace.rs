@@ -8,13 +8,15 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::logclock::{EpochLogClock, LogClock, StampTime};
 use crate::narrate::{Narration, Narrator};
 use crate::secret::Mask;
 
 /// One node in a run tree: its identity, its place in the tree and the facts known when
 /// it opens; the outcome rides [`TraceEvent::Closed`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceNode {
     /// The node's per-service monotonic id.
     pub id: u64,
@@ -31,7 +33,7 @@ pub struct TraceNode {
 
 /// The vendor-blind kind of a trace node. `Tool` is opened only by a provider's
 /// projection of its tool calls, never by the interpreter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind {
     /// A proc call.
     Workflow,
@@ -71,7 +73,7 @@ pub enum NodeKind {
 }
 
 /// A node's terminal status; `Running` is the transient pre-close status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeStatus {
     /// The step succeeded.
     Ok,
@@ -87,7 +89,7 @@ pub enum NodeStatus {
 
 /// The size of a node's output, shown in the tree's `OUT` column; `None` for a node with
 /// no output of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutSize {
     /// A line count, stdout and stderr together, since the tree has one `OUT` column and the
     /// count is free in the drain loop.
@@ -105,7 +107,7 @@ pub enum OutSize {
 
 /// One event on the trace seam: a node opening, closing, or being relabelled while open.
 /// They split on when a fact is known: the tree shape at open, the outcome at close.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TraceEvent {
     /// A node was opened.
     Opened {
@@ -404,6 +406,59 @@ impl TraceSink for MaskedTrace {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn one_event_of_each_variant_round_trips_through_serde_json() {
+        let events = [
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 4,
+                    parent: Some(1),
+                    kind: NodeKind::Cmd,
+                    label: "echo 日本".to_owned(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2025,
+                    month: 11,
+                    day: 25,
+                    hour: 18,
+                    minute: 7,
+                    second: 11,
+                    millis: 250,
+                },
+            },
+            TraceEvent::Closed {
+                id: 4,
+                status: NodeStatus::Failed,
+                elapsed_ms: 1500,
+                out: Some(OutSize::Diff {
+                    added: 3,
+                    removed: 1,
+                }),
+                cost: Some(0.125),
+                turns: Some(2),
+                tokens: Some(900),
+            },
+            TraceEvent::Relabeled {
+                id: 4,
+                label: "pass 2".to_owned(),
+            },
+            TraceEvent::Said {
+                parent: None,
+                text: "done\nfor now".to_owned(),
+            },
+            TraceEvent::Failed {
+                id: Some(4),
+                error: "exit 1".to_owned(),
+            },
+        ];
+        for event in events {
+            let text = serde_json::to_string(&event).unwrap();
+            let read: TraceEvent = serde_json::from_str(&text).unwrap();
+            assert_eq!(read, event, "{text}");
+        }
+    }
 
     /// A recording sink capturing every emitted event, standing in for the frontend's
     /// real `JsonlTraceSink`.

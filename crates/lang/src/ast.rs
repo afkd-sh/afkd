@@ -6,6 +6,8 @@
 use std::fmt;
 use std::mem;
 
+use serde::{Deserialize, Serialize};
+
 use crate::diag::Span;
 use crate::dollar::Quote;
 use crate::float::Float;
@@ -249,7 +251,7 @@ impl Definition {
 }
 
 /// The four definition kinds (reference §5.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DefKind {
     /// `queue`
     Queue,
@@ -1594,7 +1596,7 @@ pub enum ExprKind {
 }
 
 /// A unary operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnaryOp {
     /// `-`
     Neg,
@@ -1614,7 +1616,7 @@ impl UnaryOp {
 }
 
 /// A binary operator (reference §3.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BinaryOp {
     /// `||`
     Or,

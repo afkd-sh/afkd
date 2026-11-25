@@ -11,14 +11,75 @@ use afkd_lang::consts::{self, apply_binary, apply_unary, Instance, OpFault, Proc
 use afkd_lang::ir::DefRef;
 use afkd_lang::parser::{ERR_MEMBER, OK_MEMBER};
 use afkd_lang::{written_name, Agent, Entries, Float, Value};
+use serde::{Deserialize, Serialize};
 
 use super::tools::LiveTool;
 use crate::daemoncall::Daemon;
 use crate::secret::Mask;
 
+/// How a monotonic reading crosses a process: an `Instant` means nothing in another process,
+/// so it is sent as how long before or after the sender's `Instant::now()` it was, and
+/// rebuilt against the receiver's.
+mod mono_age {
+    use std::time::{Duration, Instant};
+
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    /// Where a reading stands against the clock it was measured on.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub(super) enum Age {
+        /// That long before `now`.
+        Since(Duration),
+        /// That long after `now`.
+        Until(Duration),
+    }
+
+    /// `mono` as an age against `now`.
+    pub(super) fn age(mono: Instant, now: Instant) -> Age {
+        match now.checked_duration_since(mono) {
+            Some(since) => Age::Since(since),
+            None => Age::Until(mono.duration_since(now)),
+        }
+    }
+
+    /// The reading `age` names against `now`, or `None` when the clock cannot hold it.
+    pub(super) fn rebuilt(age: Age, now: Instant) -> Option<Instant> {
+        match age {
+            Age::Since(since) => now.checked_sub(since),
+            Age::Until(until) => now.checked_add(until),
+        }
+    }
+
+    // `serde(with)` hands the field by reference.
+    #[expect(
+        clippy::ref_option,
+        reason = "the signature `serde(with)` calls the module's `serialize` with"
+    )]
+    pub(super) fn serialize<S: Serializer>(
+        mono: &Option<Instant>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let now = Instant::now();
+        mono.map(|mono| age(mono, now)).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Instant>, D::Error> {
+        let now = Instant::now();
+        Option::<Age>::deserialize(deserializer)?
+            .map(|age| {
+                rebuilt(age, now)
+                    .ok_or_else(|| D::Error::custom("a monotonic reading out of the clock's range"))
+            })
+            .transpose()
+    }
+}
+
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
 /// yields its own copy, so nothing is shared between names.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Val {
     Int(i64),
     Float(Float),
@@ -76,7 +137,7 @@ pub(crate) enum Val {
 }
 
 /// A member of an enum that carries values (§5.2).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct MemberVal {
     /// The member's name.
     pub(crate) name: String,
@@ -86,7 +147,7 @@ pub(crate) struct MemberVal {
 
 /// An agent a local's call made (§9.1): the agent, lowered as a declared one is, and the
 /// tools it calls, its `~tools` (§9.8).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct MadeVal {
     /// The agent.
     pub(crate) agent: Arc<Agent>,
@@ -95,7 +156,7 @@ pub(crate) struct MadeVal {
 }
 
 /// A proc with some of its parameters set (§8.6).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BoundVal {
     /// The proc's identity.
     pub(crate) proc: String,
@@ -105,7 +166,7 @@ pub(crate) struct BoundVal {
 
 /// Two procs a call runs one after the other (§14.21): `first` on the call's argument, then
 /// `then` on what `first` returned, each a proc value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ComposedVal {
     pub(crate) first: Val,
     pub(crate) then: Val,
@@ -113,7 +174,7 @@ pub(crate) struct ComposedVal {
 
 /// How a program ran (§5.4): what a `$` line on its own fails the run on, and what a call
 /// that runs one returns, through [`process`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct CallResult {
     pub(crate) code: i64,
     pub(crate) stdout: String,
@@ -126,7 +187,7 @@ pub(crate) struct CallResult {
 /// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `int.Error`,
 /// `json.Error`, a `net.Http_Error`, a plugin's `<leaf>.Error`, an agent call's `.Err`, or what
 /// a failed process's `.Err` or an outcome carries, which the checker tells apart.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for an
     /// `afkd.Daemon_Error`, `line` and `column` for a `csv.Error`, `code`, `stdout`,
@@ -205,7 +266,7 @@ pub(super) fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
 
 /// A conversation with an agent (§9.5), what `claude.session` returns. Two are
 /// `==` when they name one conversation: the same agent and key.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Session {
     /// The agent's identity.
     pub(crate) agent: String,
@@ -228,10 +289,12 @@ impl PartialEq for Session {
 /// comparisons read the monotonic one when it is there, so a change to the system clock
 /// moves neither; the wall one is what `time.to_unix`, `time.format` and `#{…}` give, and
 /// what a plugin is sent.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Time {
     /// The monotonic reading; `None` for a time `time.from_unix`, `time.today` or
-    /// `time.parse` made, or a plugin sent.
+    /// `time.parse` made, or a plugin sent. It crosses a process as an age, measured on the
+    /// sender's clock and rebuilt on the receiver's ([`mono_age`]).
+    #[serde(with = "mono_age")]
     pub(crate) mono: Option<Instant>,
     /// Whole seconds since 1970-01-01 UTC.
     pub(crate) unix: i64,
@@ -264,7 +327,7 @@ impl PartialEq for Time {
 /// beyond them, `None` the ones the plugin did not send, so a read can name who left
 /// one out. Two are `==` when they name one item (§6.3): the same plugin, handle type and
 /// `key`, whatever the plugin said of it each time it handed it over.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Handle {
     pub(crate) id: String,
     pub(crate) key: String,
@@ -708,6 +771,8 @@ pub(super) fn dollars(cost: Option<f64>) -> Float {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn texts(items: &[&str]) -> Vec<Val> {
@@ -727,6 +792,187 @@ mod tests {
             .iter()
             .map(|item| item.interp_text().expect("data"))
             .collect()
+    }
+
+    /// How many variants `Val` has: one fixture each.
+    const VARIANTS: usize = 25;
+
+    /// The place of `val`'s variant among the fixtures. The match names every variant, so a
+    /// new one does not compile until it is given a place here, and a place no fixture holds
+    /// fails the round trip below.
+    fn place(val: &Val) -> usize {
+        match val {
+            Val::Int(_) => 0,
+            Val::Float(_) => 1,
+            Val::Bool(_) => 2,
+            Val::Str(_) => 3,
+            Val::Duration(_) => 4,
+            Val::List(_) => 5,
+            Val::Map(_) => 6,
+            Val::Member(_) => 7,
+            Val::Result(_) => 8,
+            Val::Error(_) => 9,
+            Val::Ok(_) => 10,
+            Val::Err(_) => 11,
+            Val::Handle(_) => 12,
+            Val::Def(_) => 13,
+            Val::Made(_) => 14,
+            Val::Instance(_) => 15,
+            Val::Session(_) => 16,
+            Val::Daemon(_) => 17,
+            Val::Time(_) => 18,
+            Val::Proc(_) => 19,
+            Val::Bound(_) => 20,
+            Val::Composed(_) => 21,
+            Val::Unit => 22,
+            Val::Nil => 23,
+            Val::Values(_) => 24,
+        }
+    }
+
+    /// One value of each variant.
+    fn fixtures() -> Vec<Val> {
+        let text = || Val::Str("line one\nline two — 日本語 ✓ 🔌\n".to_owned());
+        let float = Val::Float(Float::new(0.1 + 0.2).unwrap());
+        let made = Arc::new(MadeVal {
+            agent: Arc::new(Agent {
+                declared: Some(&crate::testutil::agents()[0]),
+                ..crate::testutil::agent("writer")
+            }),
+            tools: vec![LiveTool {
+                def: afkd_lang::ToolDef {
+                    name: "run_check".to_owned(),
+                    description: "Runs the check.".to_owned(),
+                    input: afkd_lang::ReplyShape {
+                        shown: "int".to_owned(),
+                        root: afkd_lang::Shape::Int,
+                        structs: Vec::new(),
+                        enums: Vec::new(),
+                    },
+                    required: vec![true],
+                    returns: None,
+                },
+                proc: "run_check".to_owned(),
+                bound: BTreeMap::from([("by".to_owned(), Val::Int(2))]),
+            }],
+        });
+        vec![
+            Val::Int(i64::MIN),
+            float.clone(),
+            Val::Bool(true),
+            text(),
+            Val::Duration(90 * 60_000),
+            Val::List(vec![Val::Nil, text(), Val::List(Vec::new())]),
+            Val::Map(BTreeMap::from([("k".to_owned(), float)])),
+            Val::Member(Box::new(MemberVal {
+                name: "Failed".to_owned(),
+                values: vec![Val::Str("red".to_owned()), Val::Int(101)],
+            })),
+            Val::Result(Box::new(CallResult {
+                code: 0,
+                stdout: "out\n".to_owned(),
+                stderr: String::new(),
+                error: None,
+                duration_ms: 12,
+            })),
+            Val::Error(Box::new(
+                CallError::new("boom".to_owned()).with_int("line", 3),
+            )),
+            Val::Ok(Box::new(Val::Int(1))),
+            Val::Err(Box::new(Val::Str("no".to_owned()))),
+            Val::Handle(Box::new(Handle {
+                id: "6abb0488".to_owned(),
+                key: "ENG-7".to_owned(),
+                fields: BTreeMap::from([
+                    ("title".to_owned(), Some(Val::Str("Zoë ✓".to_owned()))),
+                    ("due".to_owned(), None),
+                ]),
+                plugin: "@acme/kanban".to_owned(),
+                ty: "Card".to_owned(),
+            })),
+            Val::Def(DefRef {
+                kind: afkd_lang::ast::DefKind::Agent,
+                identity: "reviewer".to_owned(),
+            }),
+            Val::Made(Arc::clone(&made)),
+            Val::Instance(Box::new(Instance {
+                schema: "deploy.Target".to_owned(),
+                identity: "deploy.staging".to_owned(),
+                fields: Entries::first_wins(vec![
+                    ("port".to_owned(), Value::Int(22)),
+                    ("host".to_owned(), Value::Str("a.example".to_owned())),
+                ]),
+                slots: BTreeMap::from([("on_done".to_owned(), "staging::on_done".to_owned())]),
+            })),
+            Val::Session(Box::new(Session {
+                agent: "writer".to_owned(),
+                key: "run/session-1".to_owned(),
+                made: Some(made),
+            })),
+            Val::Daemon(Box::new(Daemon::new(
+                "orion:7000".to_owned(),
+                Some("hunter2".to_owned()),
+            ))),
+            Val::Time(Box::new(Time {
+                mono: None,
+                unix: 1_700_000_000,
+                text: Some("2023-11-14T22:13:20+00:00".to_owned()),
+            })),
+            Val::Proc("deploy.ship".to_owned()),
+            Val::Bound(Box::new(BoundVal {
+                proc: "notify".to_owned(),
+                values: BTreeMap::from([("via".to_owned(), Val::Str("pager".to_owned()))]),
+            })),
+            Val::Composed(Box::new(ComposedVal {
+                first: Val::Proc("a".to_owned()),
+                then: Val::Proc("b".to_owned()),
+            })),
+            Val::Unit,
+            Val::Nil,
+            Val::Values(vec![Val::Int(1), Val::Str("two".to_owned())]),
+        ]
+    }
+
+    #[test]
+    fn every_val_variant_round_trips_through_serde_json_equal() {
+        let fixtures = fixtures();
+        let places: Vec<usize> = fixtures.iter().map(place).collect();
+        assert_eq!(places, (0..VARIANTS).collect::<Vec<_>>());
+        for val in fixtures {
+            let text = serde_json::to_string(&val).unwrap();
+            let read: Val = serde_json::from_str(&text).unwrap();
+            assert_eq!(read, val, "{text}");
+            assert_eq!(format!("{read:?}"), format!("{val:?}"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_monotonic_reading_is_rebuilt_exactly_against_the_same_now() {
+        use super::mono_age::{age, rebuilt};
+
+        let now = Instant::now();
+        let before = now.checked_sub(Duration::from_millis(5_250)).unwrap();
+        let after = now + Duration::from_nanos(7_000_000_013);
+        for mono in [before, now, after] {
+            assert_eq!(rebuilt(age(mono, now), now), Some(mono));
+        }
+    }
+
+    #[test]
+    fn a_time_read_five_seconds_ago_comes_back_no_earlier_and_no_later_than_now() {
+        let mono = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        let time = Time {
+            mono: Some(mono),
+            unix: 1_700_000_000,
+            text: Some("2023-11-14T22:13:20+00:00".to_owned()),
+        };
+        let text = serde_json::to_string(&time).unwrap();
+        let read: Time = serde_json::from_str(&text).unwrap();
+        let received = Instant::now();
+        assert_eq!((read.unix, &read.text), (time.unix, &time.text));
+        let rebuilt = read.mono.expect("the reading travels");
+        assert!(rebuilt >= mono, "no earlier than the original");
+        assert!(rebuilt <= received, "no later than now");
     }
 
     #[test]

@@ -136,6 +136,7 @@ pub mod fmt;
 mod frames;
 pub mod highlight;
 mod inspected;
+pub mod interned;
 pub mod ir;
 pub mod json;
 pub mod lexer;
