@@ -65,18 +65,18 @@ month_end :: service(monthly) {
   }
 }
 
-jail :: sandbox {
+work_jail :: jail {
   network   [ ]
   read_only [ "/usr/" ]
 }
 HOME :: env.get("HOME") ?? "/root"
-cage :: sandbox {
-  read_write [ run.scratch_dir, "#{HOME}/src/", "/srv/data" ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
+cage :: jail {
+  read_write [ run.scratch_dir, "#{HOME}/src/", "/srv/data" ] // warning: the run's scratch dir is bound automatically // hint: remove it: every jail binds the run's scratch dir read-write
 }
 
 outside :: service(manual) {
-  work_dir "/srv/elsewhere" // warning: work_dir "/srv/elsewhere" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afk:73) // hint: bind work_dir in read_write or read_only, or move it under a bound path
-  sandbox  cage
+  work_dir "/srv/elsewhere" // warning: work_dir "/srv/elsewhere" is not under a path the jail binds // note: jail "cage" is declared here (daemon.afk:73) // hint: bind work_dir in read_write or read_only, or move it under a bound path
+  jail     cage
   on_run proc(run: afkd.Run) {
     $ make
   }
@@ -84,7 +84,7 @@ outside :: service(manual) {
 
 inside :: service(manual) {
   work_dir "#{HOME}/src/app"
-  sandbox  cage
+  jail     cage
   on_run proc(run: afkd.Run) {
     $ make
   }

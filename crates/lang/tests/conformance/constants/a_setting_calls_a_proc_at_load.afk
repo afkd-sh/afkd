@@ -1,6 +1,6 @@
 // case: check
 // spec: 5.3, 8.1, 10.2
-// A setting calls a proc at load as a constant does: the dirs a sandbox binds, a service's
+// A setting calls a proc at load as a constant does: the dirs a jail binds, a service's
 // work_dir under them, a queue's capacity and an interval's gap are worked out on this
 // machine before the settings are read, and checked as any value is.
 import "afkd"; import "svc:interval"; import "svc:manual"
@@ -51,7 +51,7 @@ tool_dirs :: proc(extra: str) -> list[str] {
   [ "/usr/", "/etc/ssl/", extra ]
 }
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write repo_dirs()
   read_only  tool_dirs("/opt/日本 ✓/")
@@ -61,7 +61,7 @@ stages :: queue { capacity len(LANES) }
 
 site :: service(manual) {
   work_dir app_dir()
-  sandbox  repo_jail
+  jail     repo_jail
   queue    stages
   on_run proc(run: afkd.Run) {
     $ echo "日本 ✓"
@@ -71,10 +71,10 @@ site :: service(manual) {
 poll :: service(interval) {
   every poll_gap(5m)
   on_run proc(run: afkd.Run) {
-    cage :: sandbox {
+    cage :: jail {
       read_only tool_dirs("#{HOME}/.config")
     }
-    with sandbox(cage) {
+    with jail(cage) {
       $ ls
     }
   }

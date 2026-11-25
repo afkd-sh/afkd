@@ -108,7 +108,7 @@ pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef 
     let mut refs = ReachableRefs::default();
     let mut seen_workflows = Vec::new();
     let within = Within::service(config, service);
-    // The whole-service `sandbox NAME` wraps every slot later, so the code never names it,
+    // The whole-service `jail NAME` wraps every slot later, so the code never names it,
     // but an edit to that policy still changes the service and must drift.
     if let Some(name) = &service.sandbox {
         push_unique(&mut refs.sandboxes, &within.named(name));

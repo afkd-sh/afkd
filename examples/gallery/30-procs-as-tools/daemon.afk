@@ -2,7 +2,7 @@
 //
 // `tools` hands an agent procs it may call. The agent picks when to call one, and with
 // what arguments, and reads what it returns; the proc runs as this config's own code, in
-// the service's work dir, environment and sandbox, typed like every other call. So the
+// the service's work dir, environment and jail, typed like every other call. So the
 // fixer below runs the checks without a `Bash` tool of its own, and only the ways the
 // procs allow.
 //

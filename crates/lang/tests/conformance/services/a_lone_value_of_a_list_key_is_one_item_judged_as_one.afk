@@ -5,12 +5,12 @@ import "afkd"; import "svc:fswatch"; import "svc:monthly"; import "ai:claude"
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 EVENTS    :: [ "create" ]
 
-jail :: sandbox {
+work_jail :: jail {
   read_write "/srv/api"
-  read_only  run.scratch_dir // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
+  read_only  run.scratch_dir // warning: the run's scratch dir is bound automatically // hint: remove it: every jail binds the run's scratch dir read-write
 }
 
-loose :: sandbox {
+loose :: jail {
   read_only "./相対" // error: read_only takes an absolute path, not "./相対" // hint: start it with /; a relative path, "." included, is an error here
 }
 
@@ -57,7 +57,7 @@ month_end :: service(monthly) {
   day      31 // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month
   at       "02:00"
   work_dir "/srv/api/sub"
-  sandbox  jail
+  jail     work_jail
   on_run proc(run: afkd.Run) {
     $ make
   }

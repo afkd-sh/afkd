@@ -8,7 +8,7 @@
 // it entirely).
 //
 // Everything beneath the `welcome` service is a COMMENTED walkthrough of the
-// language - agents, a sandbox policy, a proc, and one service per trigger kind -
+// language - agents, a jail policy, a proc, and one service per trigger kind -
 // with comments explaining what each definition is, what every key does, and the
 // default afkd assumes when a key is omitted. It is commented out so a fresh `afkd`
 // does ONLY the welcome echo; uncomment and edit the pieces you want. The full
@@ -97,7 +97,7 @@ welcome :: service(interval) {
 //   // Telegram plugin's is "@afkd/telegram/telegram".
 //
 //   // Tool permissions - two optional lists that scope what THIS agent may do.
-//   // These are SCOPING, not confinement: the sandbox stays the security boundary.
+//   // These are SCOPING, not confinement: the jail stays the security boundary.
 //   // `allow` is what the agent has and may use: a tool's name gives all of it, and
 //   // a rule such as "Bash(git *)" gives the tool for what the rule matches alone.
 //   // Unattended, nobody answers a prompt, so a call no item allows is refused, in
@@ -114,16 +114,16 @@ welcome :: service(interval) {
 // }
 
 // ===========================================================================
-// SANDBOX - a reusable confinement policy.
+// JAIL - a reusable confinement policy.
 // ===========================================================================
-// A sandbox names WHAT to confine, never HOW: the `network` entries it reaches, the
+// A jail names WHAT to confine, never HOW: the `network` entries it reaches, the
 // `read_only`/`read_write` paths and the `env` names of the daemon's environment
 // variables it passes on, enforced by the platform backend. A confined command gets
-// no other of the daemon's variables. Paths MUST be absolute. Every sandbox binds the
+// no other of the daemon's variables. Paths MUST be absolute. Every jail binds the
 // run's own scratch directory ($AFKD_SCRATCH_DIR) read-write on its own, so it is
 // never listed.
 //
-// repo_only :: sandbox {
+// repo_only :: jail {
 //   network    [ ]                         // no network at all
 //   read_write "/REPLACE_ME/project"        // the working tree is writable
 //   read_only  "/usr", "/etc/ssl"           // toolchain + TLS roots, read-only
@@ -136,7 +136,7 @@ welcome :: service(interval) {
 // ship_task :: proc(task: str) {
 //   // `with` runs a block inside a scope and always tears it down afterwards. Here
 //   // every command and agent inside is confined to `repo_only`.
-//   with sandbox(repo_only) {
+//   with jail(repo_only) {
 //     // 1) Plan the work. `#{...}` interpolates a value into a string.
 //     planner("Read #{task}, explore the repository, and write a concise plan to plan.md. Do not write code yet.")
 //

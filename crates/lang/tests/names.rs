@@ -332,3 +332,44 @@ fn a_result_word_as_a_value_is_reported_after_a_syntax_error() {
         assert!(report.contains(said), "{said}:\n{report}");
     }
 }
+
+#[test]
+fn sandbox_is_an_unknown_name_with_no_hint_toward_jail() {
+    // What a jail was called is no word of the language now (ADR-0069): an unknown type
+    // where a type is written, an unknown setting where a service sets it, an unknown name
+    // where a scope is entered, and an ordinary name where one is declared. The source is
+    // inline, so no tracked path or case spells the word.
+    let src = "import \"afkd\"; import \"svc:manual\"\n\nx :: sandbox { network [ ] }\n\n\
+               go :: service(manual) {\n  sandbox x\n  on_run proc(run: afkd.Run) {\n    \
+               with sandbox(x) {\n      $ echo \"囲い\"\n    }\n  }\n}\n\n\
+               take :: proc(s: afkd.Sandbox) { }\n";
+    let dir = config_dir(&[("daemon.afk", src)]);
+    let report = typecheck(dir.path(), &[], &[]);
+    for said in [
+        "error: unknown type \"sandbox\"",
+        "error: unknown setting \"sandbox\" for service(manual)",
+        "error: unknown name \"sandbox\"",
+        "error: unknown type \"afkd.Sandbox\"",
+    ] {
+        assert!(report.contains(said), "{said}:\n{report}");
+    }
+    // The hints are the plain ones: none says to write `jail` in its place.
+    for hint in report.lines().filter(|line| line.contains("hint:")) {
+        for toward in [
+            "did you mean",
+            "renamed",
+            "write jail",
+            "write afkd.Jail",
+            "use jail",
+        ] {
+            assert!(!hint.contains(toward), "{hint}\n{report}");
+        }
+    }
+
+    // And it is an ordinary local name.
+    let dir = config_dir(&[(
+        "daemon.afk",
+        "named :: proc() -> int {\n  sandbox := 3\n  sandbox\n}\n",
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}

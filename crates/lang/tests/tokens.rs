@@ -32,7 +32,7 @@ gate :: proc(phase: str, ~build: str = "b", tries := 3) -> Verdict? {
   v := env.get("HOME") ?? "none"
   m := { key: "v", "web-ui": [1,
      2] }
-  with sandbox(net = true) {
+  with jail(net = true) {
     $ echo "#{phase}" // stays
     $(cwd = "web") make
   }
@@ -192,14 +192,14 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 19:9 RBrace "}"
 19:10 Newline "\n"
 20:3 Kw(with) "with"
-20:8 Ident(sandbox) "sandbox"
-20:15 LParen "("
-20:16 Ident(net) "net"
-20:20 Eq "="
-20:22 Kw(true) "true"
-20:26 RParen ")"
-20:28 LBrace "{"
-20:29 Newline "\n"
+20:8 Ident(jail) "jail"
+20:12 LParen "("
+20:13 Ident(net) "net"
+20:17 Eq "="
+20:19 Kw(true) "true"
+20:23 RParen ")"
+20:25 LBrace "{"
+20:26 Newline "\n"
 21:5 Shell "$ echo \"#{phase}\" // stays"
   text "echo \""
   interp "#{phase}"
@@ -400,10 +400,10 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         );
     }
     // Definition kinds, std namespaces and prelude names are names in expressions
-    // (`afkd.set_capacity`, `sandbox(...)`); reserving them is the resolver's job.
+    // (`afkd.set_capacity`, `jail(...)`); reserving them is the resolver's job.
     for word in [
         "agent",
-        "sandbox",
+        "jail",
         "queue",
         "service",
         "daemon",

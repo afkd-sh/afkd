@@ -11,9 +11,9 @@
 // group, so that pid IS the group id; `exec` replaces the shell in place, keeping it.
 // `kill -- -<pgid>` (a NEGATIVE pid) signals the whole group.
 //
-// This pattern is UNSANDBOXED. Under a sandbox each step gets its own pid namespace,
+// This pattern is UNCONFINED. Under a jail each step gets its own pid namespace,
 // so the pidfile records a pid that means nothing to the `on_stop` step reading it
-// back, but a sandboxed detached child dies with its own step's sandbox anyway.
+// back, but a jailed detached child dies with its own step's jail anyway.
 
 import "std:fs"
 import "std:time"

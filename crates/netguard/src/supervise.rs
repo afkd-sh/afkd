@@ -226,7 +226,7 @@ impl Supervisor {
 
 /// Writes one line of a refusal to the step's stderr.
 pub(crate) fn refusal(what: &str) {
-    let _ = writeln!(io::stderr(), "afkd: sandbox refused {what}");
+    let _ = writeln!(io::stderr(), "afkd: jail refused {what}");
 }
 
 /// A pidfd for thread `tid`.

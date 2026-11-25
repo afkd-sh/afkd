@@ -4,7 +4,7 @@ From a bare Linux box to a supervised service: install afkd, watch the `welcome`
 service it seeds for you, and find out where it keeps its files.
 
 afkd is a supervisor. You describe *what* should happen — triggers, procs,
-agents, sandboxes — in a config, and afkd runs it: on a clock, on a file
+agents, jails — in a config, and afkd runs it: on a clock, on a file
 change, on a webhook, or on a card landing in a work tracker. This page gets the
 first one running. [Concepts](concepts.md) explains the pieces, the
 [language guide](language/guide.md) teaches the language and the
@@ -26,7 +26,7 @@ published crate. Three things have to be in place first:
 
 Everything else is **per-feature, not up front**. You need the `claude` CLI only
 when your config actually calls an agent, and Bubblewrap (`bwrap`) only
-when code runs under a sandbox, `with sandbox(…)` or a service's `sandbox` setting. A
+when code runs under a jail, `with jail(…)` or a service's `jail` setting. A
 config that just runs shell commands needs neither, and neither does the `welcome`
 service you are about to run.
 `afkd doctor` (below) reports which of them *your* config wants, so you never have
@@ -156,12 +156,12 @@ daemon.afk:49:13: error: unknown name "yes"
 `doctor` adds the host half: one row per thing your config actually needs, and a
 last `memory` row saying what each run is capped at. The seeded `welcome` service
 needs nothing else, so it reports `✓ ready — 1 of 1 checks passed`. Add an agent
-and a sandbox policy and the rows appear:
+and a jail policy and the rows appear:
 
 ```text
-✓ claude   2.1.223 (Claude Code)
-✓ sandbox  repo_only  → confinable on this host
-✓ memory   each run capped at 15.6G of memory and 4G of swap by default
+✓ claude  2.1.223 (Claude Code)
+✓ jail    repo_only  → confinable on this host
+✓ memory  each run capped at 15.6G of memory and 4G of swap by default
 
 ✓ ready — 3 of 3 checks passed
 ```
@@ -170,11 +170,11 @@ On a box that has neither, the same config reports the gap instead — and exits
 `3`, not `1`, because the config is fine and the *host* is not provisioned:
 
 ```text
-✗ claude   `claude` was not found on PATH
-✗ sandbox  repo_only  → no confinement backend on this host
-✓ memory   runs are not capped: its unit afkd.service does not set Delegate=yes, so afkd may not make cgroups under it
+✗ claude  `claude` was not found on PATH
+✗ jail    repo_only  → no confinement backend on this host
+✓ memory  runs are not capped: its unit afkd.service does not set Delegate=yes, so afkd may not make cgroups under it
 
-✗ not ready — 1 of 3 checks passed (2 failed: claude, sandbox/repo_only)
+✗ not ready — 1 of 3 checks passed (2 failed: claude, jail/repo_only)
 ```
 
 Neither command starts the supervisor, so both are safe to run from an editor
@@ -185,13 +185,13 @@ hook or a pre-commit script.
 ## Where next
 
 - **[Concepts](concepts.md)** — what a service, a trigger, a run, an agent and a
-  sandbox actually are, and how they fit together. Read this before the grammar.
+  jail actually are, and how they fit together. Read this before the grammar.
 - **[Language guide](language/guide.md)** — write your first service and grow it:
-  triggers, commands, agents, procs, structs, sandboxes, parallel work, failures,
+  triggers, commands, agents, procs, structs, jails, parallel work, failures,
   packages, plugins and a tracker pipeline, and the conventions, one complete config per
   chapter.
 - **[Configuration reference](configuration.md)** — every key, trigger kind,
-  sandbox axis and skill, with the defaults afkd assumes.
+  jail axis and skill, with the defaults afkd assumes.
 - **[CLI reference](cli.md)** — the six commands, their arguments, the options,
   where afkd keeps its files, and the exit codes.
 - **[Glossary](glossary.md)** — one canonical word per concept, and the
@@ -203,7 +203,7 @@ Then copy a working config out of the gallery — each one is a single lesson:
   simplest possible scheduled service.
 - [`05-watch-rebuild`](../examples/gallery/05-watch-rebuild/) — an
   `fswatch` trigger: rebuild the moment a file changes.
-- [`06-sandbox`](../examples/gallery/06-sandbox/) — one confinement
-  policy, applied to a `with sandbox(…)` block and to a whole service.
+- [`06-jail`](../examples/gallery/06-jail/) — one confinement
+  policy, applied to a `with jail(…)` block and to a whole service.
 - [Issue trackers](configuration.md#issue-trackers) — a card on a board becomes a
   run: install a tracker plugin.

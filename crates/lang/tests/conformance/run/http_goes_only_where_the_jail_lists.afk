@@ -1,20 +1,20 @@
 // case: run
 // spec: 14.17, 8.2
-// A request afkd sends itself goes only where every network list of the sandboxes it runs
-// in names: anywhere else nothing is sent, and the error names the sandbox whose list does
+// A request afkd sends itself goes only where every network list of the jails it runs
+// in names: anywhere else nothing is sent, and the error names the jail whose list does
 // not name it, an inner one that tightens a wider outer list included. The loopback is
 // reached only by a localhost entry for its port. The call is an `.Err`, and the run goes on.
 import "afkd"; import "svc:manual"; import "std:list"; import "std:net"
 
-offline :: sandbox {
+offline :: jail {
   network [ ]
 }
 
-lab :: sandbox {
+lab :: jail {
   network "localhost:8080"
 }
 
-wide :: sandbox {
+wide :: jail {
   network "*:443"
 }
 
@@ -22,20 +22,20 @@ pinger :: service(manual) {
   on_run proc(run: afkd.Run) {
     url := "http://127.0.0.1:9/ping/日本"
     mut seen: list[str] = [ ]
-    with sandbox(offline) {
+    with jail(offline) {
       match net.http_get(url, timeout=0s) {
         .Ok(resp) => list.push(mut seen, "#{resp.status}")
         .Err(err) => list.push(mut seen, err.message)
       }
     }
-    with sandbox(lab) {
+    with jail(lab) {
       match net.http_post(url, "{\"namn\": \"Åsa ✓\"}") {
         .Ok(resp) => list.push(mut seen, "#{resp.status}")
         .Err(err) => list.push(mut seen, err.message)
       }
     }
-    with sandbox(wide) {
-      with sandbox(offline) {
+    with jail(wide) {
+      with jail(offline) {
         match net.http_request("delete", url) {
           .Ok(resp) => list.push(mut seen, "#{resp.status}")
           .Err(err) => list.push(mut seen, err.message)

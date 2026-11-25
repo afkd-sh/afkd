@@ -19,7 +19,7 @@ DoThing :: proc(phaseName: str) { // error: proc "DoThing" is not lower_snake //
 }
 
 Builder     :: agent(claude) // error: agent "Builder" is not lower_snake // hint: rename it to "builder"
-repoJail    :: sandbox { network [ ] } // error: sandbox "repoJail" is not lower_snake // hint: rename it to "repo_jail"
+repoJail    :: jail { network [ ] } // error: jail "repoJail" is not lower_snake // hint: rename it to "repo_jail"
 HEAVY       :: queue // error: queue "HEAVY" is not lower_snake // hint: rename it to "heavy"
 nightlyDocs :: service(manual) { // error: service "nightlyDocs" is not lower_snake // hint: rename it to "nightly_docs"
   on_run proc(Run: afkd.Run) { // error: parameter "Run" is not lower_snake // hint: rename it to "run"

@@ -40,12 +40,12 @@ what the client may do with it.
 
 **Read** lets the client read the configuration and nothing more. It sees:
 
-- its files, packages, services, queues and sandboxes, and how they are wired;
+- its files, packages, services, queues and jails, and how they are wired;
 - its machines, and what their instances run;
 - the steps of a run;
 - its Graph.
 
-**Read and write** adds the tools that change the configuration. Services, queues and sandboxes
+**Read and write** adds the tools that change the configuration. Services, queues and jails
 are written in the configuration's text, as in any config, so there is no tool for each: the
 client writes the files.
 

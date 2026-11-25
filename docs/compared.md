@@ -16,7 +16,7 @@ and is built from source ([Getting started](getting-started.md)).
 |---|---|---|
 | cron, systemd timers | One command runs on a schedule, and nothing new should be installed. | The job has several steps, calls a coding agent, or starts on a file change, a webhook or a tracker card. |
 | GitHub Actions | The checks belong to a shared repository and run on its pull requests, on new machines GitHub hosts. | The work runs on your own machine, with your checkouts and logins, for longer than a hosted job may, or on events that are not the repository's. |
-| n8n, Zapier | You connect SaaS apps through ready-made integrations, on a canvas or in a Zap, with code only where you want it. | A coding agent works in a repository, with shell steps around it, inside a sandbox, from a program you review as text. |
+| n8n, Zapier | You connect SaaS apps through ready-made integrations, on a canvas or in a Zap, with code only where you want it. | A coding agent works in a repository, with shell steps around it, inside a jail, from a program you review as text. |
 | LangGraph | You are building an agent of your own: its loop, its prompts, its state and its memory. | You want an existing coding agent, Claude Code or Codex, run unattended on a trigger. |
 
 ---
@@ -29,10 +29,10 @@ code written in the afk language, where shell lines, agent calls and ordinary co
 file ([Concepts](concepts.md), [Triggers](configuration.md#triggers)). The agents are Claude
 Code and Codex, and a plugin can add others ([Agents](configuration.md#agents)).
 `afkd validate` checks the whole config before anything runs
-([CLI](cli.md#afkd-validate-path--check-a-config-offline)). A sandbox, Bubblewrap on Linux,
+([CLI](cli.md#afkd-validate-path--check-a-config-offline)). A jail, Bubblewrap on Linux,
 confines every command in its region to the paths and network hosts it lists, and with no
 backend installed the command fails rather than run unconfined
-([Sandboxes](configuration.md#sandboxes)). A run leaves a `run.log` and a trace that
+([Jails](configuration.md#jails)). A run leaves a `run.log` and a trace that
 `afkd trace` draws as a tree, and `afkd top` shows the services live
 ([CLI](cli.md#afkd-trace-path--re-render-a-run)).
 
@@ -49,16 +49,16 @@ unit on calendar events (`OnCalendar=`), runs one it missed while it was off
 (`Persistent=`), spreads similar timers over a window (`RandomizedDelaySec=`), and leaves a
 unit that is still running as it is rather than start it again
 ([systemd.timer(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html)).
-The unit's own settings can sandbox what it runs
+The unit's own settings can confine what it runs
 ([systemd.exec(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)).
 
 **Where afkd is the better pick.** The job is more than one command. A run's steps can branch
 on what a coding agent answered, and read what the agent cost
 ([Calls, results and spend](configuration.md#calls-results-and-spend)). A run can start on a
 file change or a webhook as well as a clock ([Triggers](configuration.md#triggers)), or on a
-card in an issue tracker ([Issue trackers](configuration.md#issue-trackers)). Each sandbox
+card in an issue tracker ([Issue trackers](configuration.md#issue-trackers)). Each jail
 lists the network hosts it reaches, and nothing else is reached
-([Sandboxes](configuration.md#sandboxes)). A failed run's tree can be read back days later
+([Jails](configuration.md#jails)). A failed run's tree can be read back days later
 ([`afkd trace`](cli.md#afkd-trace-path--re-render-a-run)).
 
 **Where they are the better pick.** One command on a schedule is one crontab line or one timer
@@ -115,12 +115,12 @@ the actions it runs, and a trigger is either polled, at an interval that depends
 and the app, or instant
 ([key concepts](https://help.zapier.com/hc/en-us/articles/8496181725453-Learn-key-concepts-in-Zaps),
 [when your Zap runs](https://help.zapier.com/hc/en-us/articles/8495924437005-Control-when-your-Zap-runs)).
-Its code steps run Python or JavaScript, sandboxed and limited in time and memory
+Its code steps run Python or JavaScript, confined and limited in time and memory
 ([code steps](https://help.zapier.com/hc/en-us/articles/8496310939021-Use-JavaScript-code-in-Zap-workflows)).
 
 **Where afkd is the better pick.** The work is a coding agent working in a repository: shell
-lines and an agent with its tools in the same program, confined by a sandbox, with afkd on the
-machine that holds the code ([Sandboxes](configuration.md#sandboxes)). n8n's Execute Command
+lines and an agent with its tools in the same program, confined by a jail, with afkd on the
+machine that holds the code ([Jails](configuration.md#jails)). n8n's Execute Command
 node runs on the host that runs n8n, and is disabled by default from n8n 2.0
 ([Execute Command](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.executecommand/)).
 The program is text you review, diff and check with `afkd validate`
@@ -148,7 +148,7 @@ Deployed on LangSmith Agent Server, an assistant can run on a schedule
 **Where afkd is the better pick.** You want an existing coding agent, Claude Code or Codex,
 run unattended on a trigger, not an agent of your own to build. afkd starts the agent's CLI
 with a prompt, can hand it procs as its tools, and gives back its reply, whether it worked,
-and for Claude what it cost ([Agents](configuration.md#agents)), all inside the sandbox and
+and for Claude what it cost ([Agents](configuration.md#agents)), all inside the jail and
 the run log.
 
 **Where it is the better pick.** Building an agent: your own loop, prompts, state and memory,

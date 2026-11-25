@@ -1,14 +1,14 @@
 // A real-world config *matrix*: one file running an inbound webhook doorbell, an
-// hourly scheduled scan confined to an offline sandbox, and a watch-driven check —
+// hourly scheduled scan confined to an offline jail, and a watch-driven check —
 // the inbound + clock + watch kinds composed in a single deployment.
 //@ family: structural
 //@ expect: ok
 //@ services: 3
 //@ triggers: webhook hourly fswatch
-//@ sandboxes: scan_box
-//@ sandbox-net: scan_box
-//@ sandbox-rw: scan_box /home/user/Projects/acme
-//@ sandbox-ro: scan_box /usr
+//@ jails: scan_box
+//@ jail-net: scan_box
+//@ jail-rw: scan_box /home/user/Projects/acme
+//@ jail-ro: scan_box /usr
 //@ procs: verify
 
 import "afkd"
@@ -16,7 +16,7 @@ import "svc:fswatch"
 import "svc:hourly"
 import "svc:webhook"
 
-scan_box :: sandbox {
+scan_box :: jail {
   network    [ ]
   read_write "/home/user/Projects/acme"
   read_only  "/usr"
@@ -44,7 +44,7 @@ nightly_scan :: service(hourly) {
   between "22:00", "23:59"
 
   work_dir "/home/user/Projects/acme"
-  sandbox  scan_box
+  jail     scan_box
 
   on_run proc(run: afkd.Run) {
     $ ./scripts/scan.sh

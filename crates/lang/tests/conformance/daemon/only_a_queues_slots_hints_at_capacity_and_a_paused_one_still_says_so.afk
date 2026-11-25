@@ -18,7 +18,7 @@ light :: queue {
 
 spare :: queue { slotz 1 } // error: unknown setting "slotz" for queue // hint: its settings are capacity
 
-jail :: sandbox {
+work_jail :: jail {
   network [ ]
-  slots 2 // error: unknown setting "slots" for sandbox // hint: its settings are network, read_only, read_write, env, memory or swap
+  slots 2 // error: unknown setting "slots" for jail // hint: its settings are network, read_only, read_write, env, memory or swap
 }

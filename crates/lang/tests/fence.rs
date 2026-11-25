@@ -843,7 +843,7 @@ fn a_daemon_calls_literal_name_frames_its_service_or_lane() {
 fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     // The raw rest of the line after `:=`, `=` or `return`, and the line a `\` continues,
     // name nothing, as on a `$` line; a `#{…}` inside the command is still read as code.
-    let raw = "out := $ echo sandbox(box) && reviewer(x) \\\n  queue lane // 日本\n\
+    let raw = "out := $ echo jail(box) && reviewer(x) \\\n  queue lane // 日本\n\
                _ = $ echo afkd.run(ghost)\nreturn $ echo heavy\n";
     assert_eq!(frame_definitions(raw, support::agents()), "");
     assert_eq!(
@@ -865,17 +865,17 @@ fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
 fn a_called_name_nothing_declares_is_framed_as_an_agent() {
     // A fence that calls a proc declares it, so a plain name called that is neither a
     // reserved word nor a prelude function is an agent: once, however often it is called.
-    // A member, a sandbox or a lane entered, a declared proc, and a parameter, a local and
+    // A member, a jail or a lane entered, a declared proc, and a parameter, a local and
     // a loop variable called frame nothing.
     let steps = "plan := planner(\"Plan it — 計画 ✓\")\n\
-                 with sandbox(box) {\n  _ = sh(\"cargo test\")\n}\n\
+                 with jail(box) {\n  _ = sh(\"cargo test\")\n}\n\
                  with queue(gpu) {\n  _ = planner(\"again\")\n}\n\
                  tidy()\nif plan.error != nil { fail(\"no plan\") }\n\
                  x := len([1]) + str.len(\"a\") + agents.critic(\"p\").cost\n\
                  tidy :: proc() {\n  $ echo done\n}\n";
     assert_eq!(
         frame_definitions(steps, support::agents()),
-        "planner :: agent(claude)\nbox :: sandbox { network [] }\ngpu :: queue\n"
+        "planner :: agent(claude)\nbox :: jail { network [] }\ngpu :: queue\n"
     );
     let bound = "ask :: proc(a: claude.Agent) {\n  r := a(\"p\")\n  for b in [a] {\n    \
                  _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";

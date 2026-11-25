@@ -324,7 +324,7 @@ mod tests {
         assert!(
             page.contains(
                 "## `afkd`\n\n`import \"afkd\"` binds `afkd`. Types: `afkd.Run`, \
-                 `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, \
+                 `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Jail`, `afkd.Queue`, \
                  `afkd.Priority`, `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, \
                  `afkd.Error`, `afkd.Daemon_Error`.\n\n| Signature | Does | At load |\n"
             ),

@@ -2734,7 +2734,7 @@ fn a_tilde_at_a_call_is_found_and_a_signature_is_not() {
         ("f := fn.partial(comment, ~card)", "~card"),
         ("  ~model,", "~model"),
         ("  ~effort", "~effort"),
-        ("with sandbox(~net = true) {", "~net"),
+        ("with jail(~net = true) {", "~net"),
         ("arg = \"~\" IDENT [ \"=\" expr ] | expr ;", "\"~\" IDENT"),
         (
             "arg  = '~' identifier [ '=' expr ] | expr",
@@ -3491,5 +3491,88 @@ fn a_retired_tag_is_found_anywhere_but_in_the_decision_records() {
     assert_eq!(
         tag_lines("docs/language/guide.md", "/// Returns it.\n"),
         [] as [(usize, String); 0]
+    );
+}
+
+/// What a jail was called before: an unknown name now (ADR-0069), so no page that teaches
+/// the language and no config or case that is read as one writes it.
+const SANDBOX_WORD: &str = "sandbox";
+
+/// The pages of the language the retired word is searched on, beside every example.
+const SANDBOX_PAGES: [&str; 2] = ["docs/language/reference.md", "docs/language/guide.md"];
+
+/// The trees searched whole: the examples, the config contract corpus and the conformance
+/// cases, by path and by bytes.
+const SANDBOX_TREES: [&str; 3] = [
+    "examples/",
+    "crates/app/tests/fixtures/",
+    "crates/lang/tests/conformance/",
+];
+
+/// The lines of `bytes`, read at the path `path`, that say [`SANDBOX_WORD`] in any case, as
+/// `path:line`: line 0 for a path that says it.
+fn sandbox_hits(path: &str, bytes: &[u8]) -> Vec<String> {
+    let mut hits = Vec::new();
+    if path.to_ascii_lowercase().contains(SANDBOX_WORD) {
+        hits.push(format!("{path}:0"));
+    }
+    let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    for (index, line) in text.lines().enumerate() {
+        if line.contains(SANDBOX_WORD) {
+            hits.push(format!("{path}:{}", index + 1));
+        }
+    }
+    hits
+}
+
+#[test]
+fn no_reference_guide_example_or_corpus_says_sandbox() {
+    let root = Path::new(REPO_ROOT);
+    let (mut pages, mut examples, mut corpus) = (0, 0, 0);
+    let mut found = Vec::new();
+    for path in tracked() {
+        let is_example = path.starts_with(SANDBOX_TREES[0]);
+        let is_corpus = SANDBOX_TREES[1..].iter().any(|tree| path.starts_with(tree));
+        let is_page = SANDBOX_PAGES.contains(&path.as_str());
+        if !(is_example || is_corpus || is_page) {
+            continue;
+        }
+        let bytes = match std::fs::read(root.join(&path)) {
+            Ok(bytes) => bytes,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        pages += usize::from(is_page);
+        examples += usize::from(is_example);
+        corpus += usize::from(is_corpus);
+        found.extend(sandbox_hits(&path, &bytes));
+    }
+    assert_eq!(pages, 2, "the reference and the guide are both read");
+    assert!(
+        examples > 30,
+        "only {examples} files under examples/ read — the walk is not reaching the tree"
+    );
+    assert!(
+        corpus > 500,
+        "only {corpus} corpus files read — the walk is not reaching the tree"
+    );
+    assert!(
+        found.is_empty(),
+        "a jail is called a jail; `sandbox` is an unknown name, and the reference, \
+         the guide, the examples and the corpus do not say it:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_word_is_found_in_a_path_and_in_any_case() {
+    assert_eq!(
+        sandbox_hits("examples/a_Sandbox.afk", b"x :: Jail { }\nSANDBOX y\n"),
+        ["examples/a_Sandbox.afk:0", "examples/a_Sandbox.afk:2"]
+    );
+    assert_eq!(
+        sandbox_hits("examples/a.afk", b"a jail\n"),
+        [] as [String; 0]
     );
 }

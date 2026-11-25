@@ -711,18 +711,18 @@ s :: service(interval) {
     );
 }
 
-/// How many of `doctor`'s check lines are a `sandbox` row: `✓ sandbox …` or `✗ sandbox …`,
+/// How many of `doctor`'s check lines are a `jail` row: `✓ jail …` or `✗ jail …`,
 /// not the verdict line that names a failed one.
 fn sandbox_rows(checks: &str) -> usize {
     checks
         .lines()
-        .filter(|line| line.split_whitespace().nth(1) == Some("sandbox"))
+        .filter(|line| line.split_whitespace().nth(1) == Some("jail"))
         .count()
 }
 
 #[test]
-fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
-    // `doctor`'s readiness probe resolves each service's sandbox against a registry keyed on
+fn doctor_reads_a_package_local_jail_setting_exactly_as_the_qualified_one() {
+    // `doctor`'s readiness probe resolves each service's jail against a registry keyed on
     // the **qualified** identity, so the name is resolved at load and both spellings name the
     // same policy. A bare package-local reference that found nothing would have `doctor`
     // report that the config needs no confinement backend at all (`0 of 0`), green-lighting
@@ -730,7 +730,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
     //
     // Asserted as a PARITY test over one fixture rather than two hand-written expected
     // strings: the two configs differ only in where the service sits and so how its
-    // `sandbox` setting spells the policy — bare `scratch` inside package `ops`, qualified
+    // `jail` setting spells the policy — bare `scratch` inside package `ops`, qualified
     // `ops.scratch` from `main` — so every check line `doctor` prints, and its exit code,
     // must be byte-identical, whatever this host's confinement backend answers. The
     // `work_dir` sits under the bound path, so no reference §8.2 warning leaks a temp path
@@ -739,7 +739,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
         let home = TempDir::new().expect("tempdir");
         let root = home.path().display();
         let scratch = format!(
-            r#"scratch :: sandbox {{
+            r#"scratch :: jail {{
   network    []
   read_write [ "{root}/out" ]
   read_only  [ "/usr", "/etc" ]
@@ -752,7 +752,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
   every 1h
 
   work_dir "{root}/out"
-  sandbox  {reference}
+  jail     {reference}
 
   on_run proc(run: afkd.Run) {{
     $ true
@@ -793,7 +793,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
         // comparison honest by holding only the check lines.
         let checks: String = combined
             .lines()
-            .filter(|l| l.contains("sandbox") || l.contains("ready"))
+            .filter(|l| l.contains("jail") || l.contains("ready"))
             .collect::<Vec<_>>()
             .join("\n");
         (output.status.code(), checks)
@@ -806,8 +806,8 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
         "bare vs qualified must read alike"
     );
     assert_eq!(bare_code, qualified_code);
-    // …and the shared reading is a real check, not a shared blind spot where no sandbox
-    // row is printed: one sandbox row beside the memory row every report ends with. The
+    // …and the shared reading is a real check, not a shared blind spot where no jail
+    // row is printed: one jail row beside the memory row every report ends with. The
     // *verdict* is left to the host's backend (`2 of 2` here, `1 of 2` where nothing can
     // confine); what this pins is that the bare reference is probed at all, under the
     // policy's resolved identity.
@@ -818,21 +818,21 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
     );
     assert!(bare_checks.contains("of 2 checks"), "{bare_checks}");
     assert!(
-        bare_checks.contains("sandbox") && bare_checks.contains("ops.scratch"),
+        bare_checks.contains("jail") && bare_checks.contains("ops.scratch"),
         "the row names the resolved policy: {bare_checks}"
     );
 }
 
 #[test]
-fn doctor_probes_a_with_sandbox_scope_exactly_as_the_sandbox_setting() {
-    // `doctor` and the run-time confiner selection find a service's sandbox in v2 code too:
+fn doctor_probes_a_with_jail_scope_exactly_as_the_jail_setting() {
+    // `doctor` and the run-time confiner selection find a service's jail in v2 code too:
     // a walk that read only v1 `in_sandbox` steps would read a service confined only by
-    // `with sandbox(…)` as needing no backend (`0 of 0`), and its confined spawns would fail
+    // `with jail(…)` as needing no backend (`0 of 0`), and its confined spawns would fail
     // closed at run time.
     //
     // A PARITY test, built like the package-local one above: the two configs differ only
-    // in how the service applies `scratch` — the `sandbox` setting, or a `with
-    // sandbox(scratch)` scope after an unconfined command — so every check line `doctor`
+    // in how the service applies `scratch` — the `jail` setting, or a `with
+    // jail(scratch)` scope after an unconfined command — so every check line `doctor`
     // prints, and its exit code, must be identical whatever this host's backend answers.
     let doctor_output = |scoped: bool| -> (Option<i32>, String) {
         let home = TempDir::new().expect("tempdir");
@@ -840,10 +840,10 @@ fn doctor_probes_a_with_sandbox_scope_exactly_as_the_sandbox_setting() {
         let (setting, body) = if scoped {
             (
                 "",
-                "$ echo \"before — ünïcode\"\n    with sandbox(scratch) {\n      $ printf 'a\\nb' > out.txt\n    }",
+                "$ echo \"before — ünïcode\"\n    with jail(scratch) {\n      $ printf 'a\\nb' > out.txt\n    }",
             )
         } else {
-            ("  sandbox  scratch\n", "$ printf 'a\\nb' > out.txt")
+            ("  jail     scratch\n", "$ printf 'a\\nb' > out.txt")
         };
         write_sibling(
             home.path(),
@@ -851,7 +851,7 @@ fn doctor_probes_a_with_sandbox_scope_exactly_as_the_sandbox_setting() {
             &format!(
                 r#"import "afkd"; import "svc:interval"
 
-scratch :: sandbox {{
+scratch :: jail {{
   network    []
   read_write [ "{root}/out" ]
   read_only  [ "/usr", "/etc" ]
@@ -878,7 +878,7 @@ writer :: service(interval) {{
         );
         let checks: String = combined
             .lines()
-            .filter(|l| l.contains("sandbox") || l.contains("ready"))
+            .filter(|l| l.contains("jail") || l.contains("ready"))
             .collect::<Vec<_>>()
             .join("\n");
         (output.status.code(), checks)
@@ -888,34 +888,34 @@ writer :: service(interval) {{
     let (setting_code, setting_checks) = doctor_output(false);
     assert_eq!(
         scoped_checks, setting_checks,
-        "a `with sandbox` scope and the `sandbox` setting must read alike"
+        "a `with jail` scope and the `jail` setting must read alike"
     );
     assert_eq!(scoped_code, setting_code);
-    // …and the shared reading is a real check, not a shared blind spot where no sandbox
+    // …and the shared reading is a real check, not a shared blind spot where no jail
     // row is printed.
     assert_eq!(
         sandbox_rows(&scoped_checks),
         1,
-        "the `with sandbox` scope must be probed: {scoped_checks}"
+        "the `with jail` scope must be probed: {scoped_checks}"
     );
     assert!(scoped_checks.contains("of 2 checks"), "{scoped_checks}");
     assert!(
-        scoped_checks.contains("sandbox") && scoped_checks.contains("scratch"),
+        scoped_checks.contains("jail") && scoped_checks.contains("scratch"),
         "the row names the policy: {scoped_checks}"
     );
 }
 
-/// The three shipped examples that define the `repo_only` sandbox: the tour, and the
-/// sandbox and constants lessons.
+/// The three shipped examples that define the `repo_only` jail: the tour, and the
+/// jail and constants lessons.
 const SANDBOX_EXAMPLES: [&str; 3] = [
     "tour/daemon.afk",
-    "gallery/06-sandbox/daemon.afk",
+    "gallery/06-jail/daemon.afk",
     "gallery/24-constants/daemon.afk",
 ];
 
 #[test]
 fn doctor_confines_the_shipped_example_sandboxes() {
-    // Each composes the scratch dir every sandbox binds (reference §8.1) against the
+    // Each composes the scratch dir every jail binds (reference §8.1) against the
     // stand-in run context (ADR-0014 §7), and `doctor` must report them confinable.
     //
     // The ROW is the assertion, never the exit code: the tour exits 3 on unrelated
@@ -949,7 +949,7 @@ fn doctor_confines_the_shipped_example_sandboxes() {
         );
         let row = combined
             .lines()
-            .find(|l| l.contains("sandbox") && l.contains("repo_only"))
+            .find(|l| l.contains("jail") && l.contains("repo_only"))
             .unwrap_or_else(|| panic!("{file}: a row for repo_only: {combined}"))
             .to_owned();
         if common::bwrap_available() {

@@ -110,7 +110,7 @@ fn main() -> ExitCode {
     ExitCode::from(outcome.exit_code())
 }
 
-/// `afkd sandbox-net` and `afkd sandbox-connect`, the launcher and the bridge a sandbox's
+/// `afkd jail-net` and `afkd jail-connect`, the launcher and the bridge a jail's
 /// network runs through (ADR-0084), when `words` names one: their words go to
 /// `afkd-netguard` as they are, since a network list's `--list` is no flag of afkd's, and
 /// they end with their program's exit code. `None` for any other command.

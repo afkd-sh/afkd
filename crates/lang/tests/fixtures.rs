@@ -124,7 +124,7 @@ fn the_complete_example_parses_clean() {
             "GIT_WRITES const",
             "builder agent(claude)",
             "critic agent(claude)",
-            "repo_jail sandbox",
+            "repo_jail jail",
             "prep proc",
             "Verdict enum",
             "prompt proc",
@@ -368,7 +368,7 @@ fn the_before_and_after_example_parses_clean() {
         outline(&parsed),
         [
             "REPO const",
-            "repo_only sandbox",
+            "repo_only jail",
             "builder agent(claude)",
             "critic agent(claude)",
             "task proc",
@@ -442,7 +442,7 @@ fn the_before_and_after_example_type_checks_clean() {
 
 #[test]
 fn the_complete_example_checks_clean_against_the_kanban_double() {
-    // §24 as a tree, the tracker renamed `kanban`: every agent, sandbox, lane and
+    // §24 as a tree, the tracker renamed `kanban`: every agent, jail, lane and
     // service setting, the plugin's main kind and hooks with their parameters, procs
     // taking the run as `afkd.Run`, `session per_item` on an agent only claiming
     // services use, and the outcome in post-run hooks.

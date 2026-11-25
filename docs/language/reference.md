@@ -20,7 +20,7 @@ The reference is normative: it describes the language exactly as afkd builds and
 
 A message is quoted as afkd prints it. Angle brackets stand for the name, type or value it names: `` cannot apply + to <type> and <type> ``. Each section lists the errors its construct produces. An error that several constructs share is listed once, where it belongs, and the other sections point there.
 
-**Examples.** Every ` ```afk ` block on this page loads, so a reader can copy and edit any of them. A block of statements loads as the body of a service's `on_run` slot, and a block of declarations as a file of its own; both get the std imports, and the agents, sandboxes, queues and services they name, from the file around them. Code that does not load, such as an error case, is a `text` block with afkd's diagnostic under it:
+**Examples.** Every ` ```afk ` block on this page loads, so a reader can copy and edit any of them. A block of statements loads as the body of a service's `on_run` slot, and a block of declarations as a file of its own; both get the std imports, and the agents, jails, queues and services they name, from the file around them. Code that does not load, such as an error case, is a `text` block with afkd's diagnostic under it:
 
 ```text
 daemon.afk:2:6: error: a condition is a bool, found int
@@ -45,7 +45,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [schemas](#54-schemas), [schema instances](#55-schema-instances), [local definitions](#56-local-definitions)
 6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing), [`fn.partial`](#66-fnpartial), [type parameters](#67-type-parameters)
 7. [Agents and replies](#7-agents-and-replies): [making an agent](#71-making-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [results and spend](#74-results-and-spend), [sessions](#75-sessions), [procs as tools](#76-procs-as-tools)
-8. [Sandboxes](#8-sandboxes): [declaring a sandbox](#81-declaring-a-sandbox), [applying a sandbox](#82-applying-a-sandbox)
+8. [Jails](#8-jails): [declaring a jail](#81-declaring-a-jail), [applying a jail](#82-applying-a-jail)
 9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time), [a block on a lane](#94-a-block-on-a-lane)
 10. [Services](#10-services): [declaring a service](#101-declaring-a-service), [service settings](#102-service-settings), [slots](#103-slots), [lifecycle](#104-lifecycle), [kept runs](#105-kept-runs), [instances](#106-instances), [`self` and service values](#107-self-and-service-values)
 11. [Triggers](#11-triggers): [trigger kinds](#111-trigger-kinds), [`interval`](#112-interval), [`daily`](#113-daily), [`hourly`](#114-hourly), [`monthly`](#115-monthly), [`fswatch`](#116-fswatch), [`webhook`](#117-webhook), [`manual`](#118-manual), [plugin trigger kinds](#119-plugin-trigger-kinds)
@@ -114,7 +114,7 @@ block_comment = '/*' { block_comment | any character } '*/'
 - `/* … */` is a block comment. Block comments nest, so commenting out code that already holds one works.
 - Neither is a comment inside a string, or on the part of a `$` line that belongs to the shell (§4.10). There, `//` and `/*` are the text the shell gets.
 - `#` does not start a comment. It appears only in `#{…}` interpolation (§1.8), in a first-line `#!` (§1.1), and as shell text on a `$` line.
-- `///` lines directly above any declaration are its description: a constant, a struct, an enum, a type alias, a schema, a schema instance, a queue, a sandbox, an agent, a service or a proc, top-level or local (§5.6). So are those above a struct field, a schema field or slot, and an enum's member. A typed agent's JSON schema carries a struct's, an enum's, a field's and a member's description (§7.4), and an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
+- `///` lines directly above any declaration are its description: a constant, a struct, an enum, a type alias, a schema, a schema instance, a queue, a jail, an agent, a service or a proc, top-level or local (§5.6). So are those above a struct field, a schema field or slot, and an enum's member. A typed agent's JSON schema carries a struct's, an enum's, a field's and a member's description (§7.4), and an alias's wherever the alias is written (§2.14). Each line is its comment without the `///`, one space after it and its trailing blanks, and the lines are joined with line breaks. The description is the last run of `///` lines, with no blank line inside it or between it and the declaration, so a `//` comment, a block comment or a blank line after the `///` lines leaves none. A description changes nothing but the schema, and `afkd fmt` keeps every `///` line where it stands.
 - `///` lines directly above a proc, top-level or local, are read the same way and take one fixed plain-text form, in this order. The **summary** is one or more lines, up to the first blank `///` line, and is the proc's description. After a blank `///` line a line `Parameters:` opens the block of **items**, one for each parameter, indented two spaces and written `name : text`, with no bullet and no backticks: an item that wraps goes on in lines indented deeper than two spaces, and the lines join to the item's text with single spaces. When the proc returns a value, a blank `///` line and a last paragraph that starts with the word `Returns` say what it gives back, as it is written. A proc with no parameters has no `Parameters:` block, and one that returns nothing or `!` has no `Returns` paragraph. Any spaces before an item's colon are fine, so `name: text` reads as `name : text` does, and colons may be lined up by hand. A paragraph that is none of these is plain text. The checker holds every proc's items to its signature, below, and the `proc-description` lint (§16.4) asks every described proc for each part that applies. An agent is handed a proc in its `tools` with its summary, its `Returns` paragraph and each item's text (§7.6). No line is a Javadoc tag: a word after an `@` is plain text, in a proc's description as in any other.
 - A line in the block at exactly two spaces starts an item, so a wrapped line put there that itself starts with a word and a colon, such as `Default: 30 when nil.`, is an item of its own, and the checker reports `Default` as naming no parameter. Indented deeper it goes on with the item above it, colon and all.
 - `///` lines at the very top of a file, before its first import or declaration and with a blank line after them, are the file's description. It is read as a declaration's is, and takes no block: a `Parameters:` line is text. A run of `///` lines opens the comments that lead the file's first import or declaration, with no blank line inside it, and the blank line comes before the next comment or before that import or declaration. Without that blank line the lines read as they do otherwise: above a declaration they are its description, above an import a plain comment. A `//` line right after them, or a `////` line, means no description. `afkd fmt` keeps the block at the top with one blank line after it.
@@ -199,7 +199,7 @@ run_check :: proc(name: str, dir := ".") -> bool {
 - A line whose first token is `|>` continues the line before, past blank and comment lines, so a chain of calls broken before each `|>` is one expression (§3.8).
 - `\` continues a line only on a `$` line, where it belongs to the shell (§4.10).
 
-`jail :: sandbox { network []; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
+`work_jail :: jail { network []; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
 
 ```afk
 import "svc:fswatch"
@@ -273,7 +273,7 @@ Every declared name is written in the case its kind takes:
 | --- | --- | --- |
 | `Ada_Case` | `Repo`, `Http_Request` | types: structs, enums, schemas and type aliases, which also load in `PascalCase` with a warning, and a plugin's handle types, which `afkd install` refuses otherwise |
 | `UPPER_SNAKE` | `REPO`, `GIT_WRITES` | constants: every `name :: value`, top-level or in a block, that is not a definition, proc, struct, enum, schema, type alias or instance |
-| `lower_snake` | `run_tests`, `repo_jail` | everything else declared: procs, agents, sandboxes, queues, services, schema instances, parameters, locals, loop variables, struct and schema fields, enum members, package directories and `as` names |
+| `lower_snake` | `run_tests`, `repo_jail` | everything else declared: procs, agents, jails, queues, services, schema instances, parameters, locals, loop variables, struct and schema fields, enum members, package directories and `as` names |
 
 - A name is split into words at each `_` and wherever its case changes: `myRepo` is `my` `Repo`, `HTTPRequest` is `HTTP` `Request`, and `SHA256SUM` and `v2` are one word each.
 - `lower_snake` writes every word in lower case, `UPPER_SNAKE` every word in upper case, and `Ada_Case` capitalises each word. The words are joined by one `_`, so a leading, trailing or doubled `_` is out of case.
@@ -313,10 +313,10 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | Group | Words |
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `test` |
-| Definition kinds | `agent` `sandbox` `queue` `service` |
+| Definition kinds | `agent` `jail` `queue` `service` |
 | Prelude | `sh` `exec` `unqueue` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `inspect` |
 
-`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `.Ok(…)` and `.Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
+`jail` and `queue` are each both a definition kind and a prelude withable, `jail(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `.Ok(…)` and `.Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -549,8 +549,8 @@ qualified_name = identifier [ '.' identifier ]
 - `unknown type "<name>"`. Its hint names the nearest type, as in `did you mean "str"?` for `strng`, or else lists what a type can be: `the types are int, float, bool, str, duration, list[T], map[K, V], result[T, E], an enum, struct, schema or type alias of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card`.
 - `unknown type "string"`, for `string` where a type is written. Hint: `write str` (§2.2).
 - `unknown type "List"`, `unknown type "Map"` and `unknown type "Result"`, for `List`, `Map` or `Result` where a type is written, a type alias's included. Hint: `write list`, `write map` or `write result`. Each word is reported once, nested ones too, and the file is checked on as if it said `list`, `map` or `result`.
-- `unknown type "queue"`, and the same for `sandbox`, `scope` and `service`. Hint: ``built-in types live in afkd: write `afkd.Queue` ``. For `agent` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
-- `unknown type "afkd.<name>"`, for a name `afkd` does not declare. Hint: `the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error`, or the nearest of them, as in `did you mean "afkd.Run"?`.
+- `unknown type "queue"`, and the same for `jail`, `scope` and `service`. Hint: ``built-in types live in afkd: write `afkd.Queue` ``. For `agent` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
+- `unknown type "afkd.<name>"`, for a name `afkd` does not declare. Hint: `the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Jail, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error`, or the nearest of them, as in `did you mean "afkd.Run"?`.
 
 ### 2.2 Primitive types
 
@@ -968,7 +968,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | `afkd.Outcome` | `duration`, `error` | a tracker's `on_done`, `on_park` and `on_fail` hooks (§11.9) |
 | `afkd.Process_Result` | `stdout`, `stderr`, `duration` | the `.Ok` of `sh`, `exec`, `git.fetch` and a `$` command used as a value (§4.10) |
 | `afkd.Service` | `name` | `self` and a reference to a service |
-| `afkd.Sandbox` | none | a reference to a sandbox |
+| `afkd.Jail` | none | a reference to a jail |
 | `afkd.Queue` | none | a reference to a queue |
 | `afkd.Daemon` | none | `afkd.connect`, which names a daemon a daemon call reaches (§14.7) |
 | `afkd.Scope` | none | a withable, valid only directly after `with` (§4.12) |
@@ -2233,12 +2233,12 @@ with_stmt = 'with' expr block
 `with` runs a block inside a scope: its setup runs before the block, and its teardown after it, always.
 
 - `with` takes exactly one expression of type `afkd.Scope`, then a block. An `afkd.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
-- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); the prelude's `unqueue(q)`, which gives back the run's place on lane `q` for the block and takes it again after (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
+- The withables are the prelude's `jail(j)`, which confines the block to a jail; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); the prelude's `unqueue(q)`, which gives back the run's place on lane `q` for the block and takes it again after (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
 - Teardown runs when the block ends for any reason: success, `return`, `break`, `continue`, `fail(…)`, a failure of the run, a timeout or a stop.
 - A `with` where a value stands is a value: its block's value (§4.1), given once its teardown has run. `version := with git.worktree("origin/master") { fs.read_file("VERSION") ?? "" }` reads the file inside the worktree, and the worktree is gone by the time `version` holds it.
-- Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
+- Scopes nest, and an inner scope sees the outer ones: jails meet, env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
 - Everything called inside the block runs in the scope, procs and agent calls included.
-- When every slot of a service is wrapped whole in the same `with sandbox(…)` or `with env.vars(…)`, it is an error: the service's own `sandbox` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
+- When every slot of a service is wrapped whole in the same `with jail(…)` or `with env.vars(…)`, it is an error: the service's own `jail` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
 - When a service's `on_run` is wrapped whole in one `with queue(…)`, it is an error: the service's own `queue` setting puts every run on the lane (§9.2). It stays legal when the service's `queue` names another lane, which holds both lanes for the whole run, and in `on_start` and `on_stop`, which never take the service's lane.
 
 ```afk
@@ -2246,7 +2246,7 @@ import "std:env"
 import "std:git"
 import "svc:manual"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   read_write "/srv/app"
 }
 
@@ -2254,7 +2254,7 @@ deploy :: service(manual) {
   on_run proc(run) {
     with git.worktree("origin/master") {
       $ cargo build --release
-      with sandbox(repo_jail) {
+      with jail(repo_jail) {
         with env.vars({ DEPLOY_ENV: "staging", REGION: "東京" }) {
           $(timeout=15m) ./deploy.sh
         }
@@ -2266,11 +2266,11 @@ deploy :: service(manual) {
 
 **Errors**
 
-- `with takes an afkd.Scope, found <type>`. Hint: `with enters a scope, such as sandbox(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)`.
+- `with takes an afkd.Scope, found <type>`. Hint: `with enters a scope, such as jail(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)`.
 - `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }`.
 - `` expected `{`, found `,` ``, for two scopes after one `with`: nest them instead.
-- `expected afkd.Sandbox, found str`, and the like, for a withable's argument of the wrong type.
-- `every slot of service "<name>" runs inside the same sandbox(<sandbox>)`. Hint: `use the service's sandbox setting, which applies the sandbox to every slot`. For `env.vars(…)` the hint is `use the service's env setting, which applies the env overlay to every slot`.
+- `expected afkd.Jail, found str`, and the like, for a withable's argument of the wrong type.
+- `every slot of service "<name>" runs inside the same jail(<jail>)`. Hint: `use the service's jail setting, which applies the jail to every slot`. For `env.vars(…)` the hint is `use the service's env setting, which applies the env overlay to every slot`.
 - `every run of service "<name>" runs inside queue(<lane>)`. Hint: `write queue <lane> on the service, which puts every run on the lane`, or, when the service's `queue` already names that lane, `remove the with: the service's queue setting already puts every run on <lane>`.
 - `the with is used as a value, but its last line gives nothing`, at the block's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
 
@@ -2437,7 +2437,7 @@ definition = expr                                         (a constant, §5.2)
            | schema_decl | instance                       (§5.4, §5.5)
            | type                                         (a type alias, §2.14)
            | 'queue' [ body ]                             (§9.1)
-           | 'sandbox' [ body ]                           (§8.1)
+           | 'jail' [ body ]                              (§8.1)
            | 'agent' '(' qualified_name ')' [ '->' type ] [ body ]  (§7.1)
            | 'service' '(' qualified_name ')' [ body ]    (§10.1)
 ```
@@ -2453,7 +2453,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 | `name :: Schema { … }` | an instance of a schema | §5.5 |
 | `Name :: type` | a type alias: a second name for the type | §2.14 |
 | `name :: agent(claude) { … }` | an agent of a worker kind, declared as a block, at the top level and in a proc's block alike; a local made by a call is `name := claude.agent(…)` | §7.1 |
-| `name :: sandbox { … }` | a sandbox policy | §8.1 |
+| `name :: jail { … }` | a jail policy | §8.1 |
 | `name :: queue` or `name :: queue { … }` | a queue lane | §9.1 |
 | `name :: service(kind) { … }` | a service and its trigger kind | §10.1 |
 
@@ -2464,7 +2464,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 - **Named in its case** (§1.5): `UPPER_SNAKE` constants, `Ada_Case` types, schemas and type aliases, `lower_snake` for the rest.
 - **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (§15.1).
 - **No top-level code.** Statements stand only in procs and slots (§4). A `for` at the top level is an error: there is no templated declaration, so each definition is written out, and the code they share goes in a proc they call.
-- A constant, struct, enum, type alias, agent, sandbox or proc may also be declared inside a block of code (§5.6).
+- A constant, struct, enum, type alias, agent, jail or proc may also be declared inside a block of code (§5.6).
 
 ```afk
 import "afkd"
@@ -2529,7 +2529,7 @@ A constant names a value that is known at load.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.Err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
 - **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep, and a proc that calls itself at load, as `fact` does for `FACTORIAL :: fact(5)`, runs under that bound (§6.3).
-- **Where a call runs.** A top-level or local constant, a setting of a queue, a sandbox, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's setting or argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an instance's field, an agent's setting or argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
+- **Where a call runs.** A top-level or local constant, a setting of a queue, a jail, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's setting or argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an instance's field, an agent's setting or argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
 
 The limits on a constant's value:
 
@@ -2563,7 +2563,7 @@ BLOG_DIR :: BLOG["dir"] ?? "/srv"
 HAS_BLOG :: has_key(SITES, "blog") && len(SITES) > 1
 ```
 
-The dirs a sandbox binds on this machine, worked out at load:
+The dirs a jail binds on this machine, worked out at load:
 
 <!-- validate: decl -->
 ```afk
@@ -2585,7 +2585,7 @@ repo_dirs :: proc() -> list[str] {
 
 DIRS :: repo_dirs()
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write DIRS
   read_only  "/usr/", "/etc/ssl/"
@@ -2621,11 +2621,11 @@ slot       = 'proc' '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
 slot_param = name ':' type
 ```
 
-The bodies of a queue, a sandbox, a service, an agent and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). A local agent, made by a call as the value of a `:=` local, takes its settings as the call's arguments instead (§7.2).
+The bodies of a queue, a jail, a service, an agent and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). A local agent, made by a call as the value of a `:=` local, takes its settings as the call's arguments instead (§7.2).
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
-- **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
-- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
+- **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a jail, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `jail repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
 - **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, and only so: `keep_runs .on_fail` is an error. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day mon` is `time.Weekday.mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values has no bare word and is set in full, `state Build.queued` (§2.4).
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`, `events create, modify`.
   - One item is a list of one: `match "**/*.md"`.
@@ -2698,7 +2698,7 @@ docs :: service(fswatch) {
 }
 ```
 
-A setting that calls a proc, so the sandbox binds the dirs this machine keeps the repo in:
+A setting that calls a proc, so the jail binds the dirs this machine keeps the repo in:
 
 <!-- validate: decl -->
 ```afk
@@ -2718,7 +2718,7 @@ repo_dirs :: proc() -> list[str] {
   [ root, "#{root}/.cache" ]
 }
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write repo_dirs()
   read_only  "/usr/", "/etc/ssl/"
@@ -2727,7 +2727,7 @@ repo_jail :: sandbox {
 
 **Errors**
 
-- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
+- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `jail` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of canary or stable`.
@@ -2735,10 +2735,10 @@ repo_jail :: sandbox {
 - `.<word> is no setting value`, for a word a key takes written with its dot, as `keep_runs .on_fail`, `stage .canary`, a `monthly` day token `.fifth_mon` or an `instances` form `.n(2)`, in a whole value, a list item or a map entry. Hint: `write on_fail`, `write n(2)`, the word or form without its dot. A dotted word the key lacks is `<key> has no value "<word>"`, as for a bare one. An enum with a member that carries values is set in full (§2.4), and its hint writes the member so: `write Build.queued`.
 - `<key> takes a bare word`, for a value of a key of afkd's or a plugin's words that is no word: no type names those words, so no constant or call holds one. Hint: `write one of always or on_fail`.
 - `<word> is a bare word here`, for a quoted word. Hint: `write always, without quotes`.
-- `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: jail :: sandbox { … }` where the key takes a definition.
+- `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: work_jail :: jail { … }` where the key takes a definition.
 - `<key> must be <min> to <max>, not <n>`, as in `capacity must be 0 to 32, not 33`, or `<key> must be at least 1, not 0` for a key with no upper bound.
 - `<key> takes an absolute path, not "<path>"`. Hint: `start it with /; a relative path, "." included, is an error here`.
-- `"<name>" is not an environment variable name`, for a map key of a service's `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write GH_TOKEN`. For an entry of a sandbox's `env` the hint quotes it, `write "GH_TOKEN"` (§8.1).
+- `"<name>" is not an environment variable name`, for a map key of a service's `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write GH_TOKEN`. For an entry of a jail's `env` the hint quotes it, `write "GH_TOKEN"` (§8.1).
 - `<key> takes no jitter range`. Hint: `write one duration`. The range's own errors are §1.7's.
 - `<key> takes a value, not a { … } block`. Hint: `write autostart true`.
 - `"<key>" is not a code slot: only a slot takes a proc`. Hint: `drop the proc and its parameters: env …`.
@@ -2747,7 +2747,7 @@ repo_jail :: sandbox {
 - `a jitter range is written lo~hi, not lo to hi` (§1.7).
 - The slot errors are §10.3's.
 - `near() cannot run at load: a proc called at load is a top-level one, and near is local`, at the call, for a local definition's setting that calls a local proc, directly, inside another call or in a string. Hint: `move near to the top level of the file`.
-- `sandbox cycle: repo_jail -> repo_dirs -> repo_jail`, at the call, for a setting whose proc reads back the definition the setting is of, naming each proc the read goes through; `service cycle: …` and `queue cycle: …` for the others. Hint: `a sandbox cannot depend on itself`. A call's other errors are §5.2's, each at the call: what the proc reaches that does not only compute, a `fail(…)` or fault it runs into, the load's steps, and how deep it nests.
+- `jail cycle: repo_jail -> repo_dirs -> repo_jail`, at the call, for a setting whose proc reads back the definition the setting is of, naming each proc the read goes through; `service cycle: …` and `queue cycle: …` for the others. Hint: `a jail cannot depend on itself`. A call's other errors are §5.2's, each at the call: what the proc reaches that does not only compute, a `fail(…)` or fault it runs into, the load's steps, and how deep it nests.
 - `failed at load: GH_TOKEN is unset`, at a `fail(…)` on the right of `??` that ran, in the value or in the arguments of a call it makes (§5.2). A setting's own is reported once the load has no other error.
 
 ### 5.4 Schemas
@@ -2904,15 +2904,15 @@ deploy :: service(manual) {
 
 ### 5.6 Local definitions
 
-A constant, struct, enum, type alias, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level. An agent there is its block, `critic :: agent(claude) { … }`, as at the top level; `::` declares an agent only as a block, and the call that makes one, `critic :: claude.agent(…)`, is an error (§7.1). It belongs to that block. An agent made with `:=` instead is a local, made by the call alone, whose arguments are read when its code runs (§7.1).
+A constant, struct, enum, type alias, agent, jail or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level. An agent there is its block, `critic :: agent(claude) { … }`, as at the top level; `::` declares an agent only as a block, and the call that makes one, `critic :: claude.agent(…)`, is an error (§7.1). It belongs to that block. An agent made with `:=` instead is a local, made by the call alone, whose arguments are read when its code runs (§7.1).
 
 - **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
-- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's settings, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
+- **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's settings, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or jail (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
 - **No shadowing.** A local definition whose name is already in scope is an error: a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports, so unlike a local (§4.3) it never shadows a top-level or imported name. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs are bound at load with `::`.** A local proc, declared `name :: proc(…) { … }`, is bound at load as a top-level one is, when no local or parameter exists. It sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4). A proc that reads those is written inline, `name := proc(…) { … }`, a value made when the code runs, which copies in what it reads (§6.4).
 - **Descriptions.** `///` lines directly above a local definition of any kind are its description, as above a top-level one (§1.2). The parser reads them on a service, queue, schema or instance too, though §5.6 refuses those declared here.
-- **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity is what a worker's task and a local agent's conversations (§7.5) carry; a run's tree shows the written name, without the owner or `#n` (§17.7). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them. A proc written inline (§6.4) has no name: it is loaded under `<holder>::proc@<line>`, where the holder is the identity of the proc whose code writes it, or `<service>::<slot>` for a service's slot, and the line is where `proc` stands: `review::proc@12`, `selfdev.develop::on_run::proc@30`. A second on one line gets `#2`. A run's tree shows it as the holder's last name and the line (§17.7).
+- **Identity.** A local agent, jail or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity is what a worker's task and a local agent's conversations (§7.5) carry; a run's tree shows the written name, without the owner or `#n` (§17.7). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them. A proc written inline (§6.4) has no name: it is loaded under `<holder>::proc@<line>`, where the holder is the identity of the proc whose code writes it, or `<service>::<slot>` for a service's slot, and the line is where `proc` stands: `review::proc@12`, `selfdev.develop::on_run::proc@30`. A second on one line gets `#2`. A run's tree shows it as the holder's last name and the line (§17.7).
 
 ```afk
 import "afkd"
@@ -3043,7 +3043,7 @@ die :: proc(msg: str) -> ! {
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, without the `~`, never by position (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
 - **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
-- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
+- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a jail, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body, and holds a copy of its argument. It is immutable unless it is declared `mut`, which makes it the caller's variable, as the next item says. A proc changes a copy of what it is given in a local of its own, `mut t := tries`, and changes that.
 - **`mut` parameters.** `mut xs: list[str]` is the variable its caller passes with `mut`, `push(mut problems, "x")` (§3.7): an assignment to it, or to one of its fields or items at any depth, is made to that variable, and the caller sees it once the call returns (§2.12). It is positional and has no default, so `mut` stands first and takes no `~`: `mut ~xs: list[str]` and `mut xs: list[str] = [ ]` are errors. The proc's type marks it (§2.7), `fn.partial` cannot set it (§6.6), and neither a slot's parameter (§10.3), a tool's proc (§7.6) nor a script's `main` (§18.2) has one. A `mut` parameter that nothing changes is the `unused-mut` warning (§16.4), though passing it on with `mut` is a change.
@@ -3314,11 +3314,11 @@ titled :: proc(cards: list[str], min: int) -> list[str] {
 
 A proc has no context of its own: it runs in the one its caller set up.
 
-- **Its caller's scopes.** A proc runs in the service's `work_dir`, `env` and `sandbox` (§10.2), inside every `with` scope its call stands in (§4.12), and in the current directory a `with git.worktree(…)` moved to. So a service's sandbox confines every proc it calls, and every agent those procs call.
+- **Its caller's scopes.** A proc runs in the service's `work_dir`, `env` and `jail` (§10.2), inside every `with` scope its call stands in (§4.12), and in the current directory a `with git.worktree(…)` moved to. So a service's jail confines every proc it calls, and every agent those procs call.
 - **No `self`.** `self` is lexical to a service's own slots (§10.7). A proc that needs the service takes it as a parameter, `s: afkd.Service`, and a proc that needs run data takes `run: afkd.Run`.
 - **No run by itself.** A proc that takes an `afkd.Run` is called from a slot that has one (§10.3).
 - **Tracing.** Each call is a node of the run's tree, labelled with the proc's name, `pkg.proc`, or the plain name in package main, and the arguments the call was given, `add(1, 10)`, with its duration and outcome (§17.7). A local proc's node carries the name it was written under (§5.6), a proc written inline's the name of what holds it and its line (§6.4), a schema slot's its key (§5.5), and a call through a proc value the name of the proc it holds and the arguments that call wrote.
-- **A tool call is its caller's.** A proc an agent calls as a tool (§7.6) runs in the context of the call that sent to the agent: its work dir, env, sandbox and scopes, and its node is under the agent's.
+- **A tool call is its caller's.** A proc an agent calls as a tool (§7.6) runs in the context of the call that sent to the agent: its work dir, env, jail and scopes, and its node is under the agent's.
 
 <!-- validate: decl -->
 ```afk
@@ -3328,7 +3328,7 @@ report :: proc(s: afkd.Service, run: afkd.Run, outcome: afkd.Outcome) {
 }
 
 publish :: proc(dir: str) {
-  with sandbox(repo_jail) {
+  with jail(repo_jail) {
     match exec([ "./publish.sh", dir ], timeout=15m) {
       .Ok(_) => { }
       .Err(r) => fail("publish #{dir}: #{r.message}")
@@ -3572,7 +3572,7 @@ The call's arguments are the agent's settings, each named-only:
 - **A bare name in `deny` takes the tool away**, so one whose tool `allow` also gives, by name or by a rule, is an error. A rule in `deny` takes a part of a tool and is never one.
 - **Rules are claude's.** A plugin kind whose manifest declares `allow` or `deny` takes tool names in them, and a rule is an error. `allowed_tools` and `disallowed_tools` are no parameters of an agent, and `tools` takes procs (§7.6): given a list of strings, each is refused with the list written into `allow` or `deny`.
 - **Skills** are relative paths, each resolved first hit wins through three tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, and an installed plugin's skills under its install name (`@local/inbox/triage`). `afkd lint` reports a name no installed plugin provides (`unknown-skill`), and `afkd doctor` looks in the first two tiers as well.
-- **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
+- **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the jail it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a jail.
 
 ```afk
 import "ai:claude"
@@ -3626,7 +3626,7 @@ call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 - A prompt over several lines is a backtick string inside the parentheses (§1.8). Its closing fence stands alone on its line, so the `)` follows on the next, at the statement's indent, and `afkd fmt` prints it so.
 - **A call never fails the run by itself** (§4.13). A failed or timed-out agent is an `.Err`: read it with `match critic(prompt) { .Ok(v) => …; .Err(e) => fail(e.message) }`, take the reply with a fallback, `critic(prompt) ?? ""`, or drop it on purpose with `_ =`. A call alone as a statement is a warning (§4.2).
 - A prompt read from a file is the text `fs.read_file(path)`'s result holds, read with `match` or `??` (§4.13).
-- A call runs in its caller's context: the current directory, the `env` overlays and the sandbox around it (§6.5). The agent starts in that directory.
+- A call runs in its caller's context: the current directory, the `env` overlays and the jail around it (§6.5). The agent starts in that directory.
 
 <!-- validate: steps -->
 ```afk
@@ -4039,9 +4039,9 @@ At run time:
 
 - **A proc that is no tool fails the call.** A proc the load did not look into is looked up as the call is made, by the proc value and the parameters it has bound, and one that falls short fails the call with the words the load has for it: `tool undescribed has no /// description`, `a tool's proc takes no type parameters, and id has T`, `a tool's proc takes no mut parameter, and push has xs`, `tools takes procs, and int.to_str is a std function`, `tools takes procs by name, and fn.compose(title, size) is a proc(x: int) -> int value`, or `tools holds two tools named scale`. A declared agent's list that falls short is a load error with the same words.
 - **The process that runs the agent serves its tools.** The daemon serves a service's, and a script run with `afkd FILE` serves its own, with no daemon. Each call to an agent with tools opens a tool server of its own, which lives as long as the call, so two scripts, two services or two agents running at once never reach each other's procs. The agent's CLI reaches it as an MCP server named `afkd`, through `afkd tool-proxy` (see [the CLI](../cli.md)), so `run_check` is `mcp__afkd__run_check` to the agent.
-- **It reaches the agent in its sandbox.** The server is a socket in a private directory, not a port, and a confined agent is given that directory and the afkd binary, so an agent in a `network []` sandbox (§8) still calls its tools.
+- **It reaches the agent in its jail.** The server is a socket in a private directory, not a port, and a confined agent is given that directory and the afkd binary, so an agent in a `network []` jail (§8) still calls its tools.
 - **Without a prompt.** The agent may call every tool without asking, whatever its `allow` and `permission_mode` say. `deny` still wins, in every mode (§7.2).
-- **A tool call runs as the caller's code.** The proc runs in the context of the call that sent to the agent, as §6.5 says: the same work dir, env and sandbox, inside the same `with` scopes. Its node is under the agent's in the run tree. It may call an agent of its own, so an agent can start a subagent.
+- **A tool call runs as the caller's code.** The proc runs in the context of the call that sent to the agent, as §6.5 says: the same work dir, env and jail, inside the same `with` scopes. Its node is under the agent's in the run tree. It may call an agent of its own, so an agent can start a subagent.
 - **A failing tool answers with why.** A proc that fails, whether by `fail`, a fault or a timeout of its own, such as a command's `timeout` it fails on, answers the agent with the failure's message, `<file>:<line>: <message>`, as a tool error, and the agent's call goes on. The run does not fail by it.
 - **A long tool call says what it is doing.** Every 10 s while a tool call runs, afkd tells the agent's CLI what it waits on or runs, such as `waits on queue build` or `runs make test`, the command's first line, as MCP progress. A CLI gives up on a call it hears nothing from, so a long build, or one waiting its turn on a queue, is not abandoned.
 - **A cancelled tool call stops.** When the agent's CLI cancels a tool call, afkd stops it as the agent's timeout would: its processes are terminated, a queue it waits on is left without its command running, and a place it holds is given back. The cancelled call is not answered.
@@ -4063,75 +4063,75 @@ At run time:
 - Each `tool …` error of a name that holds the proc is at the name, with the note `add_one holds add, declared here (daemon.afk:7)`.
 - `scribe.deep_agent takes no tools`, for an agent of a plugin kind whose manifest declares no setting `tools`, and `writer takes no tools` for a call to one, with the note `only a claude or codex agent calls procs as tools`. Hint: `drop tools, or make the agent with claude.agent(…) or codex.agent(…)`, or for a block, `agent(scribe.deep) takes no tools` with the hint `drop tools, or declare the agent as agent(claude) or agent(codex)`.
 
-## 8. Sandboxes
+## 8. Jails
 
-### 8.1 Declaring a sandbox
+### 8.1 Declaring a jail
 
 ```text
-sandbox_decl = identifier '::' 'sandbox' [ body ]
+jail_decl = identifier '::' 'jail' [ body ]
 ```
 
-A sandbox is a named confinement policy for the commands and agents that run inside it, enforced by the operating system (Bubblewrap on Linux).
+A jail is a named confinement policy for the commands and agents that run inside it: a process with its own view of the files, the network and the environment, enforced by the operating system (Bubblewrap on Linux).
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `network` | `list[str]` of `name:port` entries | `[ ]` | what the sandbox may connect to and listen on; nothing else is reached |
+| `network` | `list[str]` of `name:port` entries | `[ ]` | what the jail may connect to and listen on; nothing else is reached |
 | `read_only` | `list[str]` of absolute paths | `[ ]` | bound read-only |
 | `read_write` | `list[str]` of absolute paths | `[ ]` | bound read-write |
 | `env` | `list[str]` of environment variable names | `[ ]` | the daemon's environment variables its commands and agents get; they get no other |
 | `memory` | a size string, such as `"8G"` | half of afkd's own memory limit, or of the machine's RAM | a ceiling on each command and agent |
 | `swap` | a size string, such as `"1G"` | half of afkd's own swap limit, or of the machine's swap | a ceiling on each command and agent |
 
-- A sandbox sets at least one of `network`, `read_only` and `read_write`. `env`, `memory` and `swap` alone do not count: a sandbox denies the filesystem and the network by default.
+- A jail sets at least one of `network`, `read_only` and `read_write`. `env`, `memory` and `swap` alone do not count: a jail denies the filesystem and the network by default.
 - Every path is absolute.
 - A size is a whole number with an optional `K`, `M`, `G` or `T`, uppercase and counted in 1024s, so `"8G"` is 8 GiB. Bare digits are bytes. `swap "0"` allows no swap at all.
-- Each command and agent a confined step starts runs in a cgroup of its own, under its sandbox's ceiling. One over its ceiling is killed alone, and its step fails as a killed command does. The run's log says `out of memory: killed at its 64M memory ceiling`.
-- A command or agent with no ceiling of its own, outside any sandbox too, gets the default.
-- A host where afkd cannot make cgroups runs every step uncapped, except that a step whose sandbox sets a ceiling is refused. afkd says why at start and on `afkd doctor`'s `memory` row. [Running under a service manager](../cli.md#running-under-a-service-manager) lists what the unit needs.
-- The run's scratch directory is bound read-write in every sandbox, so it is never listed. The bind does not count as naming a path: a sandbox that lists no `read_only` or `read_write` path of its own names none (§8.2).
-- A plugin's state directory is bound read-write for that plugin's own confined children, whatever the sandbox lists: a child for one action call, a scope's child and a plugin worker (§13.5). Nothing else of afkd's state is added.
+- Each command and agent a confined step starts runs in a cgroup of its own, under its jail's ceiling. One over its ceiling is killed alone, and its step fails as a killed command does. The run's log says `out of memory: killed at its 64M memory ceiling`.
+- A command or agent with no ceiling of its own, outside any jail too, gets the default.
+- A host where afkd cannot make cgroups runs every step uncapped, except that a step whose jail sets a ceiling is refused. afkd says why at start and on `afkd doctor`'s `memory` row. [Running under a service manager](../cli.md#running-under-a-service-manager) lists what the unit needs.
+- The run's scratch directory is bound read-write in every jail, so it is never listed. The bind does not count as naming a path: a jail that lists no `read_only` or `read_write` path of its own names none (§8.2).
+- A plugin's state directory is bound read-write for that plugin's own confined children, whatever the jail lists: a child for one action call, a scope's child and a plugin worker (§13.5). Nothing else of afkd's state is added.
 - A `read_write` path at or under `/dev` is bound as a device, and a `read_only` one as a plain file.
-- A sandbox is a value of type `afkd.Sandbox` (§2.8). Its name is `lower_snake`, and it may be declared in a block of code as a local definition (§5.6).
-- **Descriptions.** `///` lines directly above a sandbox, top-level or local, are its description (§1.2).
+- A jail is a value of type `afkd.Jail` (§2.8). Its name is `lower_snake`, and it may be declared in a block of code as a local definition (§5.6).
+- **Descriptions.** `///` lines directly above a jail, top-level or local, are its description (§1.2).
 
 The network:
 
 - **An entry is `name:port`.** The name is a host name (`"github.com:443"`), `*` for every name (`"*:443"`), `*.` before a name for every name with one or more labels in front of it (`"*.crates.io:443"` reaches `index.crates.io`, not `crates.io`), an IP address (`"192.0.2.10:22"`, an IPv6 one in brackets), or `localhost`, the machine's own loopback. The port is a number, 1 to 65535. `localhost:*` alone takes every port.
-- **Nothing else is reached.** A sandbox reaches only what its list names. `network [ ]`, and a sandbox that sets no network, reach nothing, the machine's localhost included: nothing in it connects or listens.
-- **The machine's own network.** A sandbox has no network of its own, so its `localhost` is the machine's. A `localhost:<port>` entry lets it connect to that port, such as the machine's Postgres at `"localhost:5432"`, and listen on it, so a server it starts there is reached from the machine. It listens on the loopback only, never on `0.0.0.0` or another address. Only a `localhost` entry, or one that writes the `.localhost` name asked for (`"api.localhost:8080"`, `"*.localhost:8080"`), reaches the loopback; `*` never does, by any name.
-- **Names go through afkd's proxy.** A name is reached at that name and port and never at any other address on that port. afkd runs a proxy outside the sandbox, which checks the name each connection asks for and resolves it itself, and gives the sandbox its address in `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` and their lowercase forms, with `NO_PROXY` naming the loopback. A tool that reads them reaches a listed name; one that does not, and connects to an address of its own, is refused. The sandbox has no DNS of its own. `git` reaches a listed `github.com:22` through `GIT_SSH_COMMAND`, which afkd sets unless the step sets its own, and plain `ssh` to a name with `-o ProxyCommand="afkd sandbox-connect %h %p"`. An IP-address entry is reached at that address directly.
-- **No UDP.** Only TCP leaves a sandbox.
-- **A refusal is named.** A connection the list does not name is refused at once, and the step's stderr says so, as in `afkd: sandbox refused github.com:443, which its network list does not name`.
-- **What it needs.** A sandbox needs Linux 6.12 or later, for Landlock; one with a list also needs seccomp notifications and pidfds, which that kernel has. Where they are missing, a confined step fails closed and says what is missing.
+- **Nothing else is reached.** A jail reaches only what its list names. `network [ ]`, and a jail that sets no network, reach nothing, the machine's localhost included: nothing in it connects or listens.
+- **The machine's own network.** A jail has no network of its own, so its `localhost` is the machine's. A `localhost:<port>` entry lets it connect to that port, such as the machine's Postgres at `"localhost:5432"`, and listen on it, so a server it starts there is reached from the machine. It listens on the loopback only, never on `0.0.0.0` or another address. Only a `localhost` entry, or one that writes the `.localhost` name asked for (`"api.localhost:8080"`, `"*.localhost:8080"`), reaches the loopback; `*` never does, by any name.
+- **Names go through afkd's proxy.** A name is reached at that name and port and never at any other address on that port. afkd runs a proxy outside the jail, which checks the name each connection asks for and resolves it itself, and gives the jail its address in `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` and their lowercase forms, with `NO_PROXY` naming the loopback. A tool that reads them reaches a listed name; one that does not, and connects to an address of its own, is refused. The jail has no DNS of its own. `git` reaches a listed `github.com:22` through `GIT_SSH_COMMAND`, which afkd sets unless the step sets its own, and plain `ssh` to a name with `-o ProxyCommand="afkd jail-connect %h %p"`. An IP-address entry is reached at that address directly.
+- **No UDP.** Only TCP leaves a jail.
+- **A refusal is named.** A connection the list does not name is refused at once, and the step's stderr says so, as in `afkd: jail refused github.com:443, which its network list does not name`.
+- **What it needs.** A jail needs Linux 6.12 or later, for Landlock; one with a list also needs seccomp notifications and pidfds, which that kernel has. Where they are missing, a confined step fails closed and says what is missing.
 
 The environment:
 
-- **Only the names it lists.** A command or agent inside a sandbox gets none of the daemon's environment variables but the ones its `env` lists, each with the daemon's value. A sandbox with no `env`, or with `env [ ]`, passes none of them, not even `HOME` or `PATH`. A listed name the daemon does not have stays unset.
+- **Only the names it lists.** A command or agent inside a jail gets none of the daemon's environment variables but the ones its `env` lists, each with the daemon's value. A jail with no `env`, or with `env [ ]`, passes none of them, not even `HOME` or `PATH`. A listed name the daemon does not have stays unset.
 - **What the config sets is added.** The service's `env` setting, afkd's `AFKD_SCRATCH_DIR` and `AFKD_INSTANCE`, each `env.vars(…)` around the step and an `sh` call's own `env` reach it whatever `env` lists (§17.4), and so do the variables afkd sets for the step itself: a network list's proxy variables, above, and an agent's own, such as codex's `CODEX_HOME`. Where one of them sets a name `env` lists, its value wins over the daemon's.
-- **Names, not values.** A sandbox's `env` lists names, `env "HOME", "PATH"`, and passes the daemon's values. A service's `env { }` is a map that sets values, `env { GH_TOKEN: TOKEN }`. A map written in a sandbox is a type error.
-- **What an agent needs.** afkd starts an agent's command-line tool by name, and the tool keeps its login and settings under the home directory, so a sandbox that confines an agent lists `PATH` and `HOME`, and the variable its credential is in when it logs in with one, such as `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. The same holds for a command that reads its tools' caches from the home directory, as `cargo` and `npm` do.
-- **The shell's own search path.** A `$` line whose sandbox passes no `PATH` still finds a program in `/usr/bin` and `/bin`, through the shell's built-in default, which is the shell's and not the daemon's.
+- **Names, not values.** A jail's `env` lists names, `env "HOME", "PATH"`, and passes the daemon's values. A service's `env { }` is a map that sets values, `env { GH_TOKEN: TOKEN }`. A map written in a jail is a type error.
+- **What an agent needs.** afkd starts an agent's command-line tool by name, and the tool keeps its login and settings under the home directory, so a jail that confines an agent lists `PATH` and `HOME`, and the variable its credential is in when it logs in with one, such as `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. The same holds for a command that reads its tools' caches from the home directory, as `cargo` and `npm` do.
+- **The shell's own search path.** A `$` line whose jail passes no `PATH` still finds a program in `/usr/bin` and `/bin`, through the shell's built-in default, which is the shell's and not the daemon's.
 - An entry is a variable's name, letters, digits and `_`, not starting with a digit, written as a string.
 
 ```afk
 REPO :: "/srv/afkd"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "api.anthropic.com:443", "github.com:22", "*.crates.io:443", "localhost:5432"
   read_write REPO, "/srv/キャッシュ"
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
   env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
-offline :: sandbox {
+offline :: jail {
   network [ ]
 }
 
-gpu :: sandbox {
+gpu :: jail {
   read_write "/dev/dri/renderD128"
 }
 
-build_jail :: sandbox {
+build_jail :: jail {
   network    [ ]
   read_write REPO
   read_only  "/usr/", "/etc/"
@@ -4142,7 +4142,7 @@ build_jail :: sandbox {
 
 **Errors**
 
-- `sandbox "<name>" sets none of network, read_only and read_write`. Hint: `set at least one of them`.
+- `jail "<name>" sets none of network, read_only and read_write`. Hint: `set at least one of them`.
 - `read_only takes an absolute path, not "./相対"`, and the same for `read_write`. Hint: `start it with /; a relative path, "." included, is an error here`.
 - `network has no value "host"`, with the note `network takes a list of name:port entries`. Hint: `list the names and ports it reaches, as network [ "github.com:443" ]`. For `loopback` the hint is `list the localhost ports it uses, as network [ "localhost:8080" ]`, and for `off` and `none` it is `nothing to reach is written network []`.
 - `unknown name "loopbak"`, with the same note. Hint: `write its entries, as network [ "github.com:443" ]`.
@@ -4153,43 +4153,43 @@ build_jail :: sandbox {
 - `"x:0" is not a network entry: the port must be 1 to 65535`.
 - `"git hub.com:443" is not a network entry: the name is not a host name`. Hint: `write a name such as "github.com:443"`.
 - `"GH-TOKEN" is not an environment variable name`, for an entry of `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write "GH_TOKEN"`. For `"$HOME"` and `"${HOME}"` the hint is `write "HOME"`, since an entry names the variable rather than reading it, and for an entry with no letter or digit, such as `""`, it is `write a name, as "HOME"`.
-- `expected list[str], found map[str, str]`, with the note `setting "env" takes a list[str]`, for a service's map form, `env { HOME: "/home/you" }`, written in a sandbox.
+- `expected list[str], found map[str, str]`, with the note `setting "env" takes a list[str]`, for a service's map form, `env { HOME: "/home/you" }`, written in a jail.
 - `memory takes a size such as "8G", not "8 GB"`, and the same for `swap`. Hint: `write a whole number and one of K, M, G or T, counted in 1024s`.
 - `memory must be more than 0`. Hint: `a step with no memory cannot start; leave memory out for the default`.
-- Warning: `the run's scratch dir is bound automatically`, for a listed `run.scratch_dir`. Hint: `remove it: every sandbox binds the run's scratch dir read-write`.
+- Warning: `the run's scratch dir is bound automatically`, for a listed `run.scratch_dir`. Hint: `remove it: every jail binds the run's scratch dir read-write`.
 
-### 8.2 Applying a sandbox
+### 8.2 Applying a jail
 
-- **To a service.** The setting `sandbox repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. A plugin action a slot calls still runs in the plugin's own process: the sandbox confines the slot's commands and agents, not the plugin.
-- **To a block.** `with sandbox(repo_jail) { … }` confines one block (§4.12).
-- **Nesting tightens.** Nested sandboxes compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one, and an inner sandbox that sets no network takes the outer one's, and one that names no path takes the outer one's paths, as one that sets no `env` takes the outer one's names.
+- **To a service.** The setting `jail repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. A plugin action a slot calls still runs in the plugin's own process: the jail confines the slot's commands and agents, not the plugin.
+- **To a block.** `with jail(repo_jail) { … }` confines one block (§4.12).
+- **Nesting tightens.** Nested jails compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one, and an inner jail that sets no network takes the outer one's, and one that names no path takes the outer one's paths, as one that sets no `env` takes the outer one's names.
 - **Into calls.** The confinement reaches every proc called inside it and every agent called, calls on a session included (§6.5).
 - **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
-- **To a request afkd sends itself.** A `net` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and gives an `.Err` of a `net.Http_Error` naming the sandbox whose list does not (§14.17).
-- **afkd inside a sandbox.** An afkd that itself runs inside a sandbox with a network list, or with an empty network, cannot start a sandbox with a list: the kernel allows one seccomp supervisor per process, and the outer empty network allows afkd no proxy. Such a step fails closed and says which. A sandbox with an empty network starts anywhere.
-- A service whose `work_dir` is not at or under a path its sandbox binds is a warning: its commands would start in a directory they cannot see.
+- **To a request afkd sends itself.** A `net` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and gives an `.Err` of a `net.Http_Error` naming the jail whose list does not (§14.17).
+- **afkd inside a jail.** An afkd that itself runs inside a jail with a network list, or with an empty network, cannot start a jail with a list: the kernel allows one seccomp supervisor per process, and the outer empty network allows afkd no proxy. Such a step fails closed and says which. A jail with an empty network starts anywhere.
+- A service whose `work_dir` is not at or under a path its jail binds is a warning: its commands would start in a directory they cannot see.
 
 ```afk
 import "svc:manual"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "static.crates.io:443", "index.crates.io:443"
   read_write "/srv/app"
   read_only  "/usr/", "/etc/ssl/"
   env        "HOME", "PATH"
 }
 
-no_network :: sandbox {
+no_network :: jail {
   network [ ]
 }
 
 ship :: service(manual) {
   work_dir "/srv/app"
-  sandbox  repo_jail
+  jail     repo_jail
 
   on_run proc(run) {
     $ cargo build --release
-    with sandbox(no_network) {
+    with jail(no_network) {
       $ cargo test --offline
     }
   }
@@ -4200,10 +4200,10 @@ Inside the `with`, the tests run with no network, only the paths `repo_jail` bin
 
 **Errors**
 
-- `unknown name "<name>"`, for a sandbox that is not declared. Hint: `did you mean "jail" (daemon.afk:4)?`, or `declare it: jail :: sandbox { … }`.
-- `expected afkd.Sandbox, found afkd.Queue`, with the note `setting "sandbox" takes an afkd.Sandbox`, and the like for `with sandbox(…)`'s argument.
-- Warning: `work_dir "/srv/api" is not under a path the sandbox binds`, with the note `sandbox "jail" is declared here (daemon.afk:2)`. Hint: `bind work_dir in read_write or read_only, or move it under a bound path`.
-- `every slot of service "<name>" runs inside the same sandbox(<sandbox>)` (§4.12).
+- `unknown name "<name>"`, for a jail that is not declared. Hint: `did you mean "work_jail" (daemon.afk:4)?`, or `declare it: work_jail :: jail { … }`.
+- `expected afkd.Jail, found afkd.Queue`, with the note `setting "jail" takes an afkd.Jail`, and the like for `with jail(…)`'s argument.
+- Warning: `work_dir "/srv/api" is not under a path the jail binds`, with the note `jail "work_jail" is declared here (daemon.afk:2)`. Hint: `bind work_dir in read_write or read_only, or move it under a bound path`.
+- `every slot of service "<name>" runs inside the same jail(<jail>)` (§4.12).
 
 ## 9. Queues
 
@@ -4290,7 +4290,7 @@ indexer :: service(interval) {
 - `heavy has no parameter "colour"`. Hint: `its parameters are priority and weight`.
 - `afkd.Priority has no member "urgent"`. Hint: `its members are .low, .normal and .high`.
 - `unknown name "<name>"`, for a lane that is not declared. Hint: `did you mean "lane" (daemon.afk:3)?`, or `declare it: lane :: queue { … }`.
-- `expected afkd.Queue, found afkd.Sandbox`, with the note `setting "queue" takes an afkd.Queue`.
+- `expected afkd.Queue, found afkd.Jail`, with the note `setting "queue" takes an afkd.Queue`.
 - `queue "heavy" is not callable`, for a lane called in code. Hint: `remove the ( ) to read it: heavy`.
 
 ### 9.3 Capacity at run time
@@ -4394,7 +4394,7 @@ The run holds its place on the agents' lane while its agent works, and the agent
 
 **Errors**
 
-- `expected afkd.Queue, found afkd.Sandbox`, with the note `parameter q of queue takes an afkd.Queue`.
+- `expected afkd.Queue, found afkd.Jail`, with the note `parameter q of queue takes an afkd.Queue`.
 - `unqueue(<lane>): the run holds no place on it`, the run's fault when it holds no place on the lane where the `unqueue` stands.
 - `unqueue(<lane>): the other branches run on this place`, the run's fault when the `unqueue` is in a `parallel` branch of a place the run held outside the `parallel`, since the other branches still run on it.
 - `an afkd.Scope is valid only directly after with` (§4.12).
@@ -4424,7 +4424,7 @@ import "svc:daily"
 
 REPO :: "/srv/afkd"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write REPO
 }
@@ -4437,7 +4437,7 @@ nightly :: service(daily) {
   timezone "Europe/Oslo"
 
   work_dir    REPO
-  sandbox     repo_jail
+  jail        repo_jail
   queue       heavy
   autostart   false
   description "Builds and tests the workspace every weeknight — 毎晩"
@@ -4479,7 +4479,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `on_start` | slot | empty | once when the service starts; passed nothing |
 | `on_stop` | slot | empty | once when it stops; passed nothing |
 | `work_dir` | `str`, an absolute path | afkd's working directory | where each run starts; a relative path is an error, `"."` included |
-| `sandbox` | a sandbox | unconfined | confines every slot (§8.2) |
+| `jail` | a jail | unconfined | confines every slot (§8.2) |
 | `queue` | a queue, or a call of one, `heavy(priority=.high, weight=99)` | no lane | the lane the service's runs take turns on, and their place among its waiting runs (§9.2) |
 | `env` | `map[str, str]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
 | `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
@@ -4489,7 +4489,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `description` | `str` | none | what the service is for: 1 to 200 characters, no control characters |
 
 - Every other key of the body belongs to the trigger kind (§11.1). An unknown key is an error whose did-you-mean looks at both sets.
-- `env` is the service's layer of the environment its commands and agents get, over the daemon's own and under any `env.vars(…)` (§4.12). Inside a sandbox the daemon's own is only the variables the sandbox's `env` lists, and the service's `env` reaches a confined step whatever that list names (§8.1). `env.get(…)` in code reads the daemon's environment only.
+- `env` is the service's layer of the environment its commands and agents get, over the daemon's own and under any `env.vars(…)` (§4.12). Inside a jail the daemon's own is only the variables the jail's `env` lists, and the service's `env` reaches a confined step whatever that list names (§8.1). `env.get(…)` in code reads the daemon's environment only.
 - `autostart false` keeps the service stopped at boot, and when a reload adds it: a service a reload adds starts as its `autostart` says. Changing it on a service already loaded starts or stops nothing.
 - `stop_on_fail true` lets the faulted run finish and `on_stop` run, then stops the service as `afkd.stop(self)` would. A faulted `on_start` stops the service in any case.
 - `description` is cosmetic: changing it and reloading repaints the dashboard without a restart.
@@ -4505,7 +4505,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 - `description is 202 characters long, over the 200 allowed`.
 - `description holds the control character \t`. Hint: `remove it: a description is one line of text`.
 - `autostart takes a value, not a { … } block` (§5.3).
-- The sandbox and queue errors are §8.2's and §9.2's.
+- The jail and queue errors are §8.2's and §9.2's.
 
 ### 10.3 Slots
 
@@ -4518,11 +4518,11 @@ The rules:
 
 - **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
 - **Every parameter, its type left to the kind.** A slot names every parameter its kind passes, in the kind's order. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A parameter's type may be left out, and is then the one the kind passes there: `on_run proc(run, changes)` is checked exactly as `run: afkd.Run, changes: list[str]` written out would be, and its body gets the same errors. A type that is written must be the kind's, and a head may mix the two. A missing or extra parameter, or a written type other than the kind's, is an error whose hint writes the head, each parameter's name without its type. Only a slot written in place takes its types from its place: a declared proc writes every parameter's type (§6.2).
-- **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's sandbox, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code, and neither is a proc with a `mut` parameter, which the type marks (§2.7).
+- **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's jail, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code, and neither is a proc with a `mut` parameter, which the type marks (§2.7).
 - **No `mut` parameter.** The daemon passes a slot copies, and no caller holds a variable for the slot to change, so a slot's parameter takes no `mut`, written in place or in a schema's slot type (§5.4). To change what it is passed, copy it into a local, `mut copy := card`, and change that.
 - **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. `run.machine` is the machine's name in the organization it joined on app.afkd.sh, or its hostname while it has joined none. `run.service` is the service as `afkd trace` takes it before the slash, its run directory's segment: `lunchbox.develop.1` for a copy, `develop/builder.0` in a joined configuration. `run.instance` is the copy's string, a `str`, as `$AFKD_INSTANCE` holds it: the copy's string under `each(LIST)`, its index under `n(N)`, and `"0"` for a service that is not copied. So `afkd trace <service>/<id>`, written from the two, finds the run. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
 - **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes an `afkd.Run` from them, or naming one as their code, is an error.
-- **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every sandbox binds that directory (§8.1).
+- **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every jail binds that directory (§8.1).
 - **Nothing calls a slot.** A slot returns no value, and `return` ends it early (§4.8). Nothing calls a slot.
 
 <!-- validate: steps -->
@@ -5367,7 +5367,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| `import "afkd"` | `afkd` | the runtime's types, `afkd.Run`, `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, `afkd.Priority`, `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error` and `afkd.Daemon_Error`, the daemon's calls, `afkd.start`, `afkd.stop`, `afkd.restart`, `afkd.run`, `afkd.reload`, `afkd.quit`, `afkd.get_capacity`, `afkd.set_capacity`, `afkd.reset_capacity` and `afkd.connect`, and `afkd.is_stopping` | §2.8, §2.9, §14.6, §14.7 |
+| `import "afkd"` | `afkd` | the runtime's types, `afkd.Run`, `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Jail`, `afkd.Queue`, `afkd.Priority`, `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error` and `afkd.Daemon_Error`, the daemon's calls, `afkd.start`, `afkd.stop`, `afkd.restart`, `afkd.run`, `afkd.reload`, `afkd.quit`, `afkd.get_capacity`, `afkd.set_capacity`, `afkd.reset_capacity` and `afkd.connect`, and `afkd.is_stopping` | §2.8, §2.9, §14.6, §14.7 |
 | `import "std:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.sha256`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3, §14.13 |
 | `import "std:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "std:env"` | `env` | `env.get`, `env.vars` | §14.5 |
@@ -5672,7 +5672,7 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 - **It returns a `result[nil, <leaf>.Error]`:** `.Ok(nil)` when the plugin did it, and otherwise `.Err` of an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
 - **An action that makes something returns it.** One whose `[[action]]` names a handle type of its manifest as its `returns` gives `result[<leaf>.<Handle>, <leaf>.Error]` (§4.14): `.Ok` of the handle the plugin made, `.Err` of its refusal. The handle is of the type the plugin's trigger kinds pass a hook (§13.7), so an action that takes one takes a handle the plugin made and one a service was passed alike. One whose `returns` names a list of a handle type, `returns = "list[Issue]"`, gives `result[list[<leaf>.<Handle>], <leaf>.Error]`, `.Ok` of the handles the plugin read, in its order; one element that does not fit its type makes the whole reply malformed, a false result.
 - **An action may return a value.** One whose `returns` names any type a parameter takes but `enum`, a scalar, a `time`, a `list[…]`, a `map[str, …]` or one of the plugin's own enums or structs, each optional by a `?`, gives a `result` of it, `result[list[str], helpdesk.Error]` or `result[helpdesk.Account, helpdesk.Error]`: `.Ok` of the value the plugin's reply carries, read as an argument of that type is sent. A reply whose value is of another type, or an ok one with none where the type is not optional, is the call's `.Err`, ``it answered `files` with a `value` of [3], and its manifest says it returns a list[str]``; a `null` or absent value is `nil` for a `T?`.
-- **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and sandbox, as a command would run, sends it the plugin's own settings file (§13.9) and the plugin's state directory, which its sandbox lets it write, and ends it after the reply.
+- **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and jail, as a command would run, sends it the plugin's own settings file (§13.9) and the plugin's state directory, which its jail lets it write, and ends it after the reply.
 - **Bounded.** afkd waits 60 seconds for a reply; a missed one is the call's error, and a trigger child that misses one is restarted.
 - **Never retried by afkd.** A retry is the plugin's to make.
 - An action is called, never read as a value (§6.4).
@@ -5803,7 +5803,7 @@ with kanban.lock(card) {
 - A withable is named under the plugin's leaf, as an action is, and its name is no action's.
 - At load, a withable's call is typed as an action's is (§13.5): its arguments are bound against the manifest's `[[withable.param]]`s, positional and `~` parameters, defaults and handle parameters included. It returns an `afkd.Scope`, so a call of it anywhere but directly after `with` is an error, as a std withable's is (§4.12).
 - **Setup and teardown are the plugin's.** afkd asks the plugin to set the scope up before the block's first statement, and to tear it down after its last, however the block ends, as §4.12 lists the ways. Nested scopes unwind innermost first.
-- **Which child.** The route an action takes (§13.5): in a service of the plugin's own trigger kind, the plugin child the service is running; anywhere else, a child afkd starts for the scope, under the calling code's `work_dir`, `env` and sandbox, which lives for the whole block and is ended after its teardown.
+- **Which child.** The route an action takes (§13.5): in a service of the plugin's own trigger kind, the plugin child the service is running; anywhere else, a child afkd starts for the scope, under the calling code's `work_dir`, `env` and jail, which lives for the whole block and is ended after its teardown.
 - **Bounded.** afkd waits 60 seconds for each of the two replies.
 - **A refused setup fails the run** at the `with`, and the block does not run.
 - **A refused teardown is logged**, and the run's outcome stands.
@@ -5883,7 +5883,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 | Package | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| the prelude | nothing: built in | `sh`, `exec`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
+| the prelude | nothing: built in | `sh`, `exec`, `jail`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
 | `afkd` | `afkd` | the runtime's types, the running daemon: its services, itself and its lanes, and whether a stop is draining the run | §2.8, §14.6, §14.7 |
 | `std:fs` | `fs` | files and directories, and their checksums | §14.3, §14.13 |
 | `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
@@ -5918,7 +5918,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | --- | --- | --- |
 | `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` warns at each (§16.4) | no |
 | `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
-| `sandbox(s: afkd.Sandbox) -> afkd.Scope` | a withable: confines its block to `s` (§8.2) | no |
+| `jail(j: afkd.Jail) -> afkd.Scope` | a withable: confines its block to `j` (§8.2) | no |
 | `queue(q: afkd.Queue, ~priority: afkd.Priority = .normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
 | `unqueue(q: afkd.Queue) -> afkd.Scope` | a withable: gives back the run's place on lane `q` for its block, and takes it again after (§9.4) | no |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
@@ -6058,7 +6058,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. A failed `fs.stat` is an `.Err`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
 - **`fs.sha256`** gives the file's checksum, its bytes read in pieces, and its error is `fs.read_file`'s (§14.13).
 - **`fs.symlink`** writes `target` as given, so a relative target is relative to the link's own directory, as with `ln -s`. A link already at `link` is replaced in one rename, as `ln -sfn` replaces it. Any other entry there is `already exists`. The error's `path` is `link`.
-- **`with fs.temp_dir()`** makes `temp-<n>` under the run's scratch dir, the first `n` free from 1, and moves the current directory into it for the block (§17.3). A sandbox always binds the scratch dir read-write (§8.2). `with` binds no name, so the block reaches the directory as its current one: `path.abs(".")` names it, and a path taken before the `with` needs `path.abs` first. The directory and all in it are removed when the block ends, however it ends. One that cannot be removed is reported as a `✗` line under the scope's line, and the block's outcome stands.
+- **`with fs.temp_dir()`** makes `temp-<n>` under the run's scratch dir, the first `n` free from 1, and moves the current directory into it for the block (§17.3). A jail always binds the scratch dir read-write (§8.2). `with` binds no name, so the block reaches the directory as its current one: `path.abs(".")` names it, and a path taken before the `with` needs `path.abs` first. The directory and all in it are removed when the block ends, however it ends. One that cannot be removed is reported as a `✗` line under the scope's line, and the block's outcome stands.
 - **`with fs.lock(path)`** opens the file `path`, creating it and never truncating it, and holds an exclusive `flock` on it for the block. Every process that locks the same file waits for it: another run, another service, another daemon. A lock held elsewhere is tried again every 25ms, and the `fs.lock("…")` step's line prints when the block opens, before the wait, so a run that waits shows what it waits on. Waiters are not served in order. A block inside another on the same file, its path resolved, goes straight through, as a held lane does, so a proc that locks can call another that locks the same file. The two must name it alike once joined to the current directory: a block that reaches the file another way, through `..` or a linked directory, waits on its own lock until a stop. Parallel branches that each take the lock still wait for each other. The file is left in place after the block, since removing it would race a waiter that has it open.
 - **The withables return an `afkd.Scope`, not an error**, so a withable that cannot be set up fails the run at the `with`, its block not run, as `git.worktree` does.
 - **The writes are nodes of the run tree** (§17.7), labelled as the call is written: `fs.copy("docs", "backup")`, `fs.move(…)`, `fs.append_file(…)`, `fs.symlink(…)`. `with fs.temp_dir()` is a node labelled `fs.temp_dir()` and then the directory it made, and `with fs.lock(…)` one labelled `fs.lock("build.lock")`. A write that fails says why on its node (§17.7). `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256` open none.
@@ -6948,8 +6948,8 @@ main :: proc(args: list[str]) {
 - **The name** is the one `uname -n` prints. It is not looked up in DNS, so it is not a fully qualified name. Bytes that are not UTF-8 read as U+FFFD.
 - **`os.which` looks in the directories of `PATH` in order**, and gives the first `<dir>/<name>` that is a regular file with an execute bit, a symlink followed to check it. The path comes back as the directory and the name joined: it is not made canonical, and a symlink is not resolved. An empty or relative `PATH` entry is skipped, since it would resolve against the daemon's working directory, not the run's.
 - **It is `nil`** when no directory holds the program, when `name` is `""` or holds a `/`, since it looks up program names on `PATH` only, and when the path it finds is not UTF-8.
-- **It searches the `PATH` a `$` line in the same place would**: the one a service's `env` setting or an `env.vars` block sets (§14.5), else the daemon's own. `env.get` reads the daemon's environment only, but `os.which` answers whether a command will find the program. It looks at the host's files, so inside `with sandbox(…)` a program it finds may still be hidden from a command. Inside a sandbox whose `env` passes no `PATH`, and where the config sets none, a `$` line searches only the shell's own default, `/usr/bin` and `/bin` among it, while `os.which` still searches the daemon's `PATH`, so there it can name a program a command will not find (§8.1).
-- **None of the three can fail**, so none returns an error. They read the host the daemon runs on, the same in services, procs and scripts and inside a sandbox, and they open no node in the run tree. In a proc a constant calls at load, `os.platform` and `os.hostname` read the machine that loads the config (§5.2).
+- **It searches the `PATH` a `$` line in the same place would**: the one a service's `env` setting or an `env.vars` block sets (§14.5), else the daemon's own. `env.get` reads the daemon's environment only, but `os.which` answers whether a command will find the program. It looks at the host's files, so inside `with jail(…)` a program it finds may still be hidden from a command. Inside a jail whose `env` passes no `PATH`, and where the config sets none, a `$` line searches only the shell's own default, `/usr/bin` and `/bin` among it, while `os.which` still searches the daemon's `PATH`, so there it can name a program a command will not find (§8.1).
+- **None of the three can fail**, so none returns an error. They read the host the daemon runs on, the same in services, procs and scripts and inside a jail, and they open no node in the run tree. In a proc a constant calls at load, `os.platform` and `os.hostname` read the machine that loads the config (§5.2).
 
 ```afk
 import "std:os"
@@ -7222,7 +7222,7 @@ main :: proc(args: list[str]) {
 - **The body read** is decoded as UTF-8, a byte that is not one read as U+FFFD, so a body that is not text is still a response. A body over 16 MiB (16 777 216 bytes), after any decompression, is an error, as `json`'s text limit is (§14.10).
 - **Redirects** are followed, at most 10 of them, and an 11th is an error. A 301, 302 or 303 is followed as a `GET`, a `HEAD` staying one. A 307 or 308 keeps the method, and one answering a `POST`, `PUT`, `PATCH` or `DELETE` is the error `redirect failed`, since its body is not sent again.
 - **`timeout`** bounds the whole call, redirects and the body included: `30s` by default, and `0s` gets no answer at all. A negative timeout fails the run.
-- **The sandbox's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call checks the URL's host and port against the network list of every sandbox it runs in, and checks each redirect before it follows it. Where every list names them, or outside any sandbox, it sends. Anywhere else it sends nothing and gives an `.Err` of a `net.Http_Error` that names the sandbox whose list does not name them. The loopback, as `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name, is named only as an entry names it. The check reads the URL's name, not where the daemon's resolver sends it: a listed name that resolves to the loopback is reached, as afkd itself sends the request.
+- **The jail's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call checks the URL's host and port against the network list of every jail it runs in, and checks each redirect before it follows it. Where every list names them, or outside any jail, it sends. Anywhere else it sends nothing and gives an `.Err` of a `net.Http_Error` that names the jail whose list does not name them. The loopback, as `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name, is named only as an entry names it. The check reads the URL's name, not where the daemon's resolver sends it: a listed name that resolves to the loopback is reached, as afkd itself sends the request.
 - **Each call is a node of the run tree**, labelled as the call is written, as `net.http_get("https://api.acme.example/v1/cards")`, and, once an answer comes, its status after it, as `… 200` (§17.7). The `headers` are `{…}` in the label, so a credential sent as a header never shows, and the password of a URL's userinfo is `***` (`https://user:***@host/`, a userinfo with no password `https://***@host/`); a credential written into the path or query shows, so send it as a header. A status of 400 or more, and a call with no answer, are failed nodes, though the call's result is a value the code reads (§4.13).
 - Each call returns a result, read with `match` or `??` (§4.13).
 
@@ -7282,7 +7282,7 @@ main :: proc(args: list[str]) {
 - `net.http_get is a function`, for `net.http_get` read without a call. Hint: `call it: net.http_get(…)`.
 - `unknown name "http_post"`, for a bare `http_post(…)`. Hint: `did you mean "net.http_post()"?`, with the file's `as` name for `std:net`, and the same for `http_get` and `http_request`.
 - `net is not imported in this file` (§12.5).
-- The call's error, a `net.Http_Error` whose `message` says why no answer came: `not sent: sandbox "offline" does not list api.example.com:443`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
+- The call's error, a `net.Http_Error` whose `message` says why no answer came: `not sent: jail "offline" does not list api.example.com:443`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
 - Fails the run: `net.http_get's timeout cannot be negative`, and the same for `net.http_post` and `net.http_request`.
 
 ### 14.18 `path`
@@ -7668,7 +7668,7 @@ Everything this reference lists as an error is checked before anything runs. A c
 - **`afkd lint [PATH]`** runs `afkd validate`'s checks, then reports every warning as its rule's finding (§16.4), and exits non-zero on any.
 - **The daemon** checks the config when it starts, and refuses to start on an error.
 - **A reload**, from `afkd reload`, `afkd.reload()` or a `SIGHUP`, checks the new config first. One that fails leaves the running config in place, and the reload says so: `Reload failed · <why> · previous config still active`. One that passes applies between runs: a service it adds starts as its `autostart` says, a running service whose definition changed restarts on the new one at once when idle and otherwise the moment its run in flight ends, never cutting it short, and a stopped one stays stopped on it.
-- **`afkd doctor [PATH]`** runs the same checks, prints no warning either, then probes the host: the programs the config needs, the sandbox backend, and every skill name in each place it may be found.
+- **`afkd doctor [PATH]`** runs the same checks, prints no warning either, then probes the host: the programs the config needs, the jail backend, and every skill name in each place it may be found.
 - **`afkd fmt`** formats any file that parses, whether or not it loads, and reports a syntax error in the shape below.
 
 ### 16.2 The diagnostic shape
@@ -7714,7 +7714,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
 | Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
-| Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; a `priority` setting on a service; a queue weight outside 1 to 1000 | §8, §9 |
+| Jails and queues | a jail that sets nothing; relative paths; capacity; a `priority` setting on a service; a queue weight outside 1 to 1000 | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
 | Habits | words and spellings of other languages | §1.6, §3.3 |
@@ -7742,7 +7742,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |
 | `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |
 | `scratch-dir-bound` | `the run's scratch dir is bound automatically` | §8.1 |
-| `work-dir-unbound` | `work_dir "<path>" is not under a path the sandbox binds` | §8.2 |
+| `work-dir-unbound` | `work_dir "<path>" is not under a path the jail binds` | §8.2 |
 | `paused-queue` | `queue "<name>" is paused at capacity 0` | §9.1 |
 | `instances-pool` | `a pool of up to N copies behind service(<kind>) adds runs, not capacity` | §10.6 |
 | `instances-pool` | `a pool of up to N copies on a lane of capacity 1 never grows` | §10.6 |
@@ -7781,7 +7781,7 @@ There is no ambient run. A run's data arrives as its slots' parameters (§10.3),
 | `$AFKD_SCRATCH_DIR` | every command and agent a run slot starts | the run's scratch directory, as `run.scratch_dir` holds it |
 | `$AFKD_INSTANCE` | every command of a copy of a pool above one copy, and of each copy of an `each(LIST)` (§10.6) | the copy's index, or its string, as `run.instance` holds it |
 
-- **The scratch directory** is the run's own directory (§10.5), and every sandbox binds it read-write (§8.1). Its path stays the same for the whole run, whatever directory the code is in.
+- **The scratch directory** is the run's own directory (§10.5), and every jail binds it read-write (§8.1). Its path stays the same for the whole run, whatever directory the code is in.
 - `on_start`, `on_stop` and a hook that runs before the run, such as `on_claim`, have no run (§10.3).
 - A constant or a setting never reads run data: `run` there is an unknown name (§5.2).
 
@@ -7806,7 +7806,7 @@ $ ./summarise.sh "$AFKD_SCRATCH_DIR" "copy ${AFKD_INSTANCE:-0}"
 
 A command or an agent gets the daemon's environment with layers on top, a later layer winning:
 
-1. the daemon's own environment, or inside a sandbox only the variables its `env` passes (§8.1);
+1. the daemon's own environment, or inside a jail only the variables its `env` passes (§8.1);
 2. the service's `env` setting (§10.2);
 3. afkd's variables for the run: `AFKD_SCRATCH_DIR`, which a service's `env` cannot change, and a copy's `AFKD_INSTANCE`, its index under `n(N)` or its string under `each(LIST)`;
 4. each enclosing `env.vars(…)` overlay, outermost first (§14.5);
@@ -7900,7 +7900,7 @@ Each run records a tree of what it did, one node per the steps below, each label
 | `time.sleep` | `sleep` and its duration |
 | `net.http_get`, `net.http_post` and `net.http_request` | the call, `net.http_get("https://api.acme.example/v1/cards")`, then the status once an answer comes: `… 200`; a status of 400 or more, and a call with no answer, fail the node; the `headers` are `{…}` and the password of a URL's userinfo is `***` |
 | `afkd.start`, `stop`, `restart`, `run`, `reload`, `quit`, `set_capacity`, `get_capacity` and `reset_capacity` | the call: `afkd.stop("web", wait=true)`, `afkd.set_capacity("heavy", 3)`; a deferred one closed at once |
-| `with sandbox(…)` | the sandbox |
+| `with jail(…)` | the jail |
 | `with git.worktree(…)` | `git.worktree("origin/master")`, its detail the copy's absolute path |
 | `with fs.temp_dir()` and `with fs.lock(…)` | `fs.temp_dir()` and the directory it made after it, or `fs.lock("build.lock")` |
 | `with` a plugin's scope | a `🔌` call node, `kanban.lock({…})`, holding the block, closed after the teardown |
@@ -7909,9 +7909,9 @@ Each run records a tree of what it did, one node per the steps below, each label
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines, and a request's the size of the body it got back.
-- A step that fails says why in the trace, once, where it failed: a command's exit status, signal or timeout on its command's node, a `fail` on the node of the proc it was called in, a refused request, scope or `afkd.*` call, an agent's reason (`timed out after 5m`, `ran out of turns`, `no reply`, …) and a plugin's error each on their own. Any other fault holds its reason as the run's own, or its sandbox's. The proc nodes a fault unwound through close failed and say nothing more.
+- A step that fails says why in the trace, once, where it failed: a command's exit status, signal or timeout on its command's node, a `fail` on the node of the proc it was called in, a refused request, scope or `afkd.*` call, an agent's reason (`timed out after 5m`, `ran out of turns`, `no reply`, …) and a plugin's error each on their own. Any other fault holds its reason as the run's own, or its jail's. The proc nodes a fault unwound through close failed and say nothing more.
 - `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, the `fs` predicates, `env.get`, the `int` and `float` calls, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
-- The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` prints it offline as the narration the run wrote: the root line, the steps, what an agent said and the failures, and the dashboard's run view renders it live. A sandbox, a queue and its wait, a `parallel` and its branches, a `times` loop, a guard and a sleep draw no line, and the steps in them stand where they would. Beside the nodes, `trace.jsonl` holds what the tree does not draw as nodes: the line the run is rooted at, `main` for a script and a slot's key for a service's, with the unit it claimed after it when it claimed one, `on_run(ENG-2011)`; what an agent said, each text as it came; and the failures above.
+- The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` prints it offline as the narration the run wrote: the root line, the steps, what an agent said and the failures, and the dashboard's run view renders it live. A jail, a queue and its wait, a `parallel` and its branches, a `times` loop, a guard and a sleep draw no line, and the steps in them stand where they would. Beside the nodes, `trace.jsonl` holds what the tree does not draw as nodes: the line the run is rooted at, `main` for a script and a slot's key for a service's, with the unit it claimed after it when it claimed one, `on_run(ENG-2011)`; what an agent said, each text as it came; and the failures above.
 
 ```text
 on_run
@@ -7965,7 +7965,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - `afkd --install FILE` copies a file into the daemon's config folder, beside `daemon.afk`, validates the config with it there, and reloads a running daemon. It then starts the file's services, those written `autostart false` aside. It copies nothing when the config does not validate with the file or a file of that name is already there. The file joins package main, where each file's `main` is local to it, so any number of installed files may each declare one, and no other file can name it (§12.1).
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afk` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
-- It declares constants, structs, enums, schemas, type aliases, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.
+- It declares constants, structs, enums, schemas, type aliases, procs, agents and jails. A queue or a `daemon` block is an error. A service is skipped, as above.
 - A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=.per_item` (§7.5). Write `session=.shared`, or make a session with the kind's `session`, `claude.session(…)`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
@@ -7985,7 +7985,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - **Input.** `io.read_line` reads a line the user types, or one piped in, after showing its prompt on stderr (§14.11). In a service run, which has no user, it is `nil`.
 - **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, all of them on stderr, the verdict line too, and exits 1. So do words after the path of a script whose `main` takes nothing, which print `afkd: <file> takes no arguments, given <n>` (§18.2).
 - **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script. An interrupt cancels the run rather than draining it: `afkd.is_stopping()` is `false` until it, and the run ends at its next statement (§14.7).
-- **Confinement.** None, unless the script opens `with sandbox(…)` (§8.2). The sandbox binds the scratch directory, as everywhere.
+- **Confinement.** None, unless the script opens `with jail(…)` (§8.2). The jail binds the scratch directory, as everywhere.
 
 A script run with no argument fails at its first statement:
 
@@ -8093,7 +8093,7 @@ test_block = 'test' string_lit block
 
 **Errors**
 
-- `a test file declares only tests, procs and constants`, at the name of each other declaration of a test file, or at `daemon` for a `daemon` block: a service, an agent, a queue, a sandbox, a struct, an enum, a schema, a type alias, an instance or `main`. Hint: `move <name> into a file of the package`, or for `main`, `a test file's procs help its tests; rename main`; for `daemon`, `move it into a file of the package`.
+- `a test file declares only tests, procs and constants`, at the name of each other declaration of a test file, or at `daemon` for a `daemon` block: a service, an agent, a queue, a jail, a struct, an enum, a schema, a type alias, an instance or `main`. Hint: `move <name> into a file of the package`, or for `main`, `a test file's procs help its tests; rename main`; for `daemon`, `move it into a file of the package`.
 
 ### 19.3 What a test may do
 

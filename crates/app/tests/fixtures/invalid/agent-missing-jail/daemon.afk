@@ -1,7 +1,7 @@
-// `with sandbox(…)` names a confinement policy that no `sandbox` defines.
+// `with jail(…)` names a confinement policy that no `jail` defines.
 //@ expect: err
 //@ message: unknown name "missing"
-//@ span: 15:18-15:25
+//@ span: 15:15-15:22
 
 import "afkd"
 import "svc:interval"
@@ -12,7 +12,7 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: afkd.Run) {
-    with sandbox(missing) {
+    with jail(missing) {
       $ cargo build
     }
     $ echo built

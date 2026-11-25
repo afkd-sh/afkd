@@ -1723,7 +1723,7 @@ verify :: proc() {
   $ echo test
 }
 
-jail :: sandbox {
+work_jail :: jail {
   network []
   read_only [ "/usr" ]
 }
@@ -1740,7 +1740,7 @@ fn a_tool_proc_runs_in_the_callers_work_dir_env_and_sandbox() {
     // env the code set around the send, and the sandbox it stands in, which confines the
     // agent too. The agent reaches the server through the task.
     let h = Harness::new(
-        r#"with sandbox(jail) {
+        r#"with jail(work_jail) {
   with env.vars({ TOOL_ENV: "東京" }) {
     match locator("where are you?") {
       .Ok(v) => $ echo #{v}
@@ -1757,7 +1757,7 @@ $ echo after"#,
         ToolCallingWorker::new(move |_| seen.wait_for(r#""id":1"#, Duration::ZERO), "here");
     assert_eq!(h.run_serving(&worker, &*host), Signal::Proceed);
 
-    let jail = h.policy("jail");
+    let jail = h.policy("work_jail");
     assert_eq!(h.commands.seen(), ["pwd", "echo 'here'", "echo after"]);
     assert_eq!(
         h.commands.sandbox_stacks(),
@@ -3203,8 +3203,8 @@ impl Harness {
 #[test]
 fn a_stop_tears_scopes_down_innermost_first() {
     let h = Harness::new(
-        "with sandbox(box) {\n  with git.worktree(\"main\") {\n    $ halt\n    $ echo never\n  }\n}\n$ echo after",
-        "box :: sandbox {\n  network []\n}\n",
+        "with jail(box) {\n  with git.worktree(\"main\") {\n    $ halt\n    $ echo never\n  }\n}\n$ echo after",
+        "box :: jail {\n  network []\n}\n",
     );
     let stop = StopToken::new();
     let commands = StopsOnFirstRun {
@@ -3235,8 +3235,8 @@ fn a_stop_tears_scopes_down_innermost_first() {
 #[test]
 fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
     let h = Harness::new(
-        "with sandbox(outer) {\n  $ echo a\n  with sandbox(inner) {\n    $ echo b\n  }\n  $ echo c\n}\n$ echo d",
-        "outer :: sandbox {\n  network \"*:443\"\n}\n\ninner :: sandbox {\n  network []\n}\n",
+        "with jail(outer) {\n  $ echo a\n  with jail(inner) {\n    $ echo b\n  }\n  $ echo c\n}\n$ echo d",
+        "outer :: jail {\n  network \"*:443\"\n}\n\ninner :: jail {\n  network []\n}\n",
     );
     assert_eq!(h.run(), Signal::Proceed);
     let (outer, inner) = (h.policy("outer"), h.policy("inner"));
@@ -3263,8 +3263,8 @@ fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
 #[test]
 fn a_sandbox_scope_confines_sends_too() {
     let h = Harness::new(
-        "with sandbox(box) {\n  builder(\"fix the ünï 日本 test\")\n}\n$ echo after",
-        &format!("box :: sandbox {{\n  network []\n}}\n{AGENTS}"),
+        "with jail(box) {\n  builder(\"fix the ünï 日本 test\")\n}\n$ echo after",
+        &format!("box :: jail {{\n  network []\n}}\n{AGENTS}"),
     );
     h.worker.push(RunOutcome::finished());
     assert_eq!(h.run(), Signal::Proceed);
@@ -3854,9 +3854,9 @@ impl Harness {
 #[test]
 fn an_empty_body_proceeds_and_records_nothing() {
     // A slot not written, confined or not: no node, no usage.
-    let h = Harness::new("$ echo unused", "jail :: sandbox {\n  network []\n}\n");
+    let h = Harness::new("$ echo unused", "work_jail :: jail {\n  network []\n}\n");
     let ctx = h.ctx();
-    for body in [Body::default(), Body::default().confined(Some("jail"))] {
+    for body in [Body::default(), Body::default().confined(Some("work_jail"))] {
         let facts = h.interp(&h.commands).run(&body, &ctx);
         assert_eq!(facts.outcome, Signal::Proceed);
         assert_eq!((facts.cost, facts.turns, facts.tokens), (0.0, None, None));
@@ -3867,23 +3867,23 @@ fn an_empty_body_proceeds_and_records_nothing() {
 
 #[test]
 fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
-    // A service's `sandbox` is the outermost scope of its slot's code: the `Sandbox`
+    // A service's `jail` is the outermost scope of its slot's code: the `Sandbox`
     // node is the run's root, every node the code opens parents under it, the fault the
     // record did not yet name is its `Failed`, and the node closes failed with the send's
     // usage.
     let h = Harness::new(
         "builder(\"fix the ünï 日本 test\")\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
-        &format!("jail :: sandbox {{\n  network []\n}}\n{AGENTS}"),
+        &format!("work_jail :: jail {{\n  network []\n}}\n{AGENTS}"),
     );
     h.worker.push(finished(Some(2), Some(0.25), "done ✓", None));
-    let body = Harness::slot(h.service("site").on_trigger.as_ref()).confined(Some("jail"));
+    let body = Harness::slot(h.service("site").on_trigger.as_ref()).confined(Some("work_jail"));
     let ctx = h.ctx();
     let facts = h.interp(&h.commands).run(&body, &ctx);
     let fault = h.fault("fail(", "boom — 失敗");
     assert_eq!(facts.outcome, fault);
     assert_eq!((facts.cost, facts.turns), (0.25, Some(2)));
 
-    let (jail, root, kind) = h.node("jail");
+    let (jail, root, kind) = h.node("work_jail");
     assert_eq!((root, kind), (None, NodeKind::Sandbox));
     let children: Vec<(Option<u64>, NodeKind, String)> = h
         .opened()
@@ -3921,8 +3921,8 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
     );
 
     // Every spawn the code made ran confined.
-    assert_eq!(h.commands.sandbox_stacks(), [vec![h.policy("jail")]]);
-    assert_eq!(h.worker.tasks()[0].sandbox.0, [h.policy("jail")]);
+    assert_eq!(h.commands.sandbox_stacks(), [vec![h.policy("work_jail")]]);
+    assert_eq!(h.worker.tasks()[0].sandbox.0, [h.policy("work_jail")]);
 }
 
 /// The located reason `signal` faulted with.
@@ -4863,14 +4863,14 @@ fn a_slot_naming_a_proc_runs_it_in_the_services_sandbox_and_work_dir() {
         "daemon.afk",
         r#"import "afkd"; import "svc:manual"
 
-jail :: sandbox {
+work_jail :: jail {
   network    []
   read_write [ "/srv/app — 日本" ]
 }
 
 site :: service(manual) {
   work_dir "/srv/app — 日本"
-  sandbox  jail
+  jail     work_jail
   on_run   build
 }
 
@@ -4902,7 +4902,7 @@ build :: proc(r: afkd.Run) {
         .map(|call| call.working_dir)
         .collect();
     assert_eq!(dirs, [PathBuf::from("/srv/app — 日本")]);
-    assert_eq!(h.commands.sandbox_stacks(), [vec![h.policy("jail")]]);
+    assert_eq!(h.commands.sandbox_stacks(), [vec![h.policy("work_jail")]]);
 }
 
 #[test]
@@ -4937,7 +4937,7 @@ app_dir :: proc() -> str {
   repo_dirs()[0]
 }
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write repo_dirs()
   read_only  "/usr/", "/etc/ssl/"
@@ -4945,7 +4945,7 @@ repo_jail :: sandbox {
 
 site :: service(manual) {
   work_dir app_dir()
-  sandbox  repo_jail
+  jail     repo_jail
   on_run proc(run: afkd.Run) {
     $ touch .cache/stamp
     sh("pwd")
@@ -5266,8 +5266,8 @@ fn a_field_its_plugin_did_not_send_fails_the_run_naming_it() {
 #[test]
 fn a_sandbox_omitting_scratch_still_binds_it() {
     let src = service(
-        "$ echo unconfined\nwith sandbox(jail) {\n  $ touch #{run.scratch_dir}/x\n}",
-        "jail :: sandbox {\n  read_only [ \"/usr/\" ]\n  network []\n}\n",
+        "$ echo unconfined\nwith jail(work_jail) {\n  $ touch #{run.scratch_dir}/x\n}",
+        "work_jail :: jail {\n  read_only [ \"/usr/\" ]\n  network []\n}\n",
     );
     let h = Harness::files(&[("daemon.afk", &src)]);
     let mut ctx = h.ctx();
@@ -8593,7 +8593,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 /// sandbox.
 const NAMED_WITHIN: [&str; 2] = [
     "afkd.start(\"builder\")\nother := \"ops/builder\"\nafkd.stop(other)\nafkd.set_capacity(\"heavy\", 3)\nn := afkd.get_capacity(\"heavy\") ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\nafkd.restart(self)\n$ echo #{n} #{worked(r)}",
-    "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: sandbox {\n  network []\n}\n\nreviewer :: agent(claude) {\n  timeout 5m\n}\n\nhelper :: proc() {\n  with sandbox(strict) {\n    _ = reviewer(\"レビュー — 見直し\")\n  }\n}\n",
+    "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: jail {\n  network []\n}\n\nreviewer :: agent(claude) {\n  timeout 5m\n}\n\nhelper :: proc() {\n  with jail(strict) {\n    _ = reviewer(\"レビュー — 見直し\")\n  }\n}\n",
 ];
 
 /// Runs `h`'s service `service` with a control handle: its signal, and every control request
@@ -9954,8 +9954,8 @@ fn an_http_call_is_sent_with_the_sandboxes_it_runs_in() {
     // can apply the network lists and say which sandbox refused (§14.17, §10.2); the refusal
     // is the call's error, and the run goes on.
     let h = Harness::new(
-        r#"with sandbox(lab) {
-  with sandbox(offline) {
+        r#"with jail(lab) {
+  with jail(offline) {
     match net.http_get("https://api.example.com") {
       .Ok(resp) => $ echo #{resp.status}
       .Err(err) => $ echo #{err.message}
@@ -9963,7 +9963,7 @@ fn an_http_call_is_sent_with_the_sandboxes_it_runs_in() {
   }
 }
 _ = net.http_get("https://api.example.com")"#,
-        "lab :: sandbox {\n  network \"*:443\"\n}\n\noffline :: sandbox {\n  network []\n}\n",
+        "lab :: jail {\n  network \"*:443\"\n}\n\noffline :: jail {\n  network []\n}\n",
     )
     .with_http(FakeHttp::answering([Err(HttpError::Confined {
         sandbox: Some("offline".into()),
@@ -9972,7 +9972,7 @@ _ = net.http_get("https://api.example.com")"#,
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'not sent: sandbox \"offline\" does not list api.example.com:443'"]
+        ["echo 'not sent: jail \"offline\" does not list api.example.com:443'"]
     );
     let stacks: Vec<_> = h.http.seen().into_iter().map(|(_, names)| names).collect();
     assert_eq!(

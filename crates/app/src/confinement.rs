@@ -31,9 +31,9 @@ impl ConfinementUnavailable {
     #[must_use]
     pub fn message(&self) -> String {
         format!(
-            "sandbox isolation required but unavailable on this platform: \
-             service `{}` declares a sandbox but {}. \
-             Refusing to run unconfined (ADR-0011 §5: a sandbox is enforced or the \
+            "jail required but unavailable on this platform: \
+             service `{}` declares a jail but {}. \
+             Refusing to run unconfined (ADR-0011 §5: a jail is enforced or the \
              run does not start - there is no unconfined fallback).",
             self.service, self.reason
         )
@@ -158,7 +158,7 @@ fn unavailable_reason() -> String {
 /// there is no backend for the OS.
 fn unavailable_reason_for(is_linux: bool) -> String {
     if is_linux {
-        format!("the `{BWRAP}` sandbox tool is not installed (not found on PATH)")
+        format!("the `{BWRAP}` jail backend is not installed (not found on PATH)")
     } else {
         format!(
             "no confinement backend is available for this OS \
@@ -190,7 +190,7 @@ mod tests {
             let refused = decide_confiner(Some("develop/builder".to_owned()), false);
             let why = fault(refused, has_confiner).expect("no backend never runs");
             assert!(
-                why.contains("service `develop/builder` declares a sandbox"),
+                why.contains("service `develop/builder` declares a jail"),
                 "{why}"
             );
         }
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn a_with_sandbox_scope_alone_selects_a_backend_or_fails_closed() {
-        // No `sandbox` setting, only a `with sandbox(…)` scope after an unconfined command.
+        // No `jail` setting, only a `with jail(…)` scope after an unconfined command.
         // It must select a backend or fail closed, and never read as unsandboxed. On this
         // host `bwrap_available()` decides which arm is correct, so there is no host-gated
         // dead arm: the expected selection is computed from the same probe. The control, a
@@ -213,14 +213,14 @@ mod tests {
         let cfg = load_src(
             r#"import "afkd"; import "svc:interval"
 
-repo_only :: sandbox { network []; read_write [ "/repo" ] }
+repo_only :: jail { network []; read_write [ "/repo" ] }
 
 s :: service(interval) {
   every 1h
   work_dir "/repo"
   on_run proc(run: afkd.Run) {
     $ echo before
-    with sandbox(repo_only) {
+    with jail(repo_only) {
       $ true
     }
   }
@@ -232,7 +232,7 @@ s :: service(interval) {
             assert!(matches!(selection, ConfinerSelection::Confiner(_)));
         } else {
             let ConfinerSelection::Refused(r) = selection else {
-                unreachable!("no bwrap + with sandbox ⇒ Refused (fail closed)")
+                unreachable!("no bwrap + with jail ⇒ Refused (fail closed)")
             };
             assert_eq!(r.service, "s");
         }

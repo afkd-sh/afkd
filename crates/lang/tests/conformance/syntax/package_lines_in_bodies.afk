@@ -15,10 +15,10 @@ s :: service(manual) {
 }
 
 // The first line of a nested body: the entry after it makes the braces a body. No
-// sandbox setting takes one, so the checker refuses `fs`; the parser's error is the
+// jail setting takes one, so the checker refuses `fs`; the parser's error is the
 // package line's alone.
-box :: sandbox { // error: sandbox "box" sets none of network, read_only and read_write
-  fs { // error: unknown setting "fs" for sandbox
+box :: jail { // error: jail "box" sets none of network, read_only and read_write
+  fs { // error: unknown setting "fs" for jail
     package main // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `read [ "/x" ]` (daemon.afk:23)
     read [ "/x" ]
   }

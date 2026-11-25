@@ -59,7 +59,7 @@ hooks :: [ "lint" ]
 
 builder :: claude.agent(
   model="opus",
-  sandbox=.repo_only,
+  jail=.repo_only,
 )
 
 nightly :: service(kanban.board) {
@@ -74,7 +74,7 @@ nightly :: service(kanban.board) {
       && echo done
     if reply.error != nil { fail("build failed: #{reply.error.message}") }
     afkd.set_capacity("heavy", 2)
-    with sandbox(repo_only) { sh("ls") }
+    with jail(repo_only) { sh("ls") }
     with queue(heavy) { sh("make") }
     for i in 0..<len(hooks) { time.sleep(1s) }
     if reply.verdict == .blocked { return false }
@@ -120,7 +120,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("claude", 0, Identity),
         ("model", 0, Plain),
         ("\"opus\"", 0, String),
-        ("sandbox", 0, Structure),
+        ("jail", 0, Structure),
         ("nightly", 1, Identity),
         ("service", 0, Structure),
         ("kanban.board", 0, Identity),
@@ -156,7 +156,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("heavy", 2, Plain),
         ("2", 0, Literal),
         ("with", 0, Structure),
-        ("sandbox", 1, Identity),
+        ("jail", 1, Identity),
         ("sh", 1, Identity),
         ("queue", 1, Identity),
         ("for", 0, Structure),
@@ -1076,7 +1076,7 @@ proptest! {
         words in prop::collection::vec(
             prop::sample::select(vec![
                 "service", "agent", "(", ")", "::", "import", "\"@a/b\"", "daemon", "afkd", ".",
-                "sandbox", "x", "Ab_Cd", "AB_1", "\n", " ", "`", "$ ", "#{", "}", "\"", "//",
+                "jail", "x", "Ab_Cd", "AB_1", "\n", " ", "`", "$ ", "#{", "}", "\"", "//",
                 "/*", "*/", "[", "]", "1s", "2.5", "true", "self", "as", "str", "string", "list",
                 "..<", "'", "-x", "|", "&&", ";",
             ]),

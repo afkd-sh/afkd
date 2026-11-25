@@ -1,7 +1,7 @@
 //! afkd's bubblewrap confinement backend: the real [`afkd_sandbox::Confiner`] for Linux,
 //! and the only place the tool name `bwrap` appears. It translates an already composed and
 //! validated [`ResolvedPolicy`] into an argv prefix the spawn chokepoint prepends: afkd's own
-//! network launcher, `afkd sandbox-net`, which raises the network walls (ADR-0084), then
+//! network launcher, `afkd jail-net`, which raises the network walls (ADR-0084), then
 //! `bwrap` for the filesystem and the process tree, by the absolute path the daemon found it
 //! at. The meet, the structural dirs and key validation all happened in `afkd-sandbox`.
 //!
@@ -30,7 +30,7 @@ use afkd_sandbox::{ConfinementError, Confiner, FsMode, LaunchPlan, ResolvedPolic
 /// spawning threads.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BwrapConfiner {
-    /// The afkd binary run as `afkd sandbox-net`, or `None` when it could not be found, in
+    /// The afkd binary run as `afkd jail-net`, or `None` when it could not be found, in
     /// which case every sandbox fails closed.
     launcher: Option<PathBuf>,
     /// The absolute path of `bwrap`, or `None` when it could not be found, in which case
@@ -41,7 +41,7 @@ pub struct BwrapConfiner {
 
 impl BwrapConfiner {
     /// A confiner whose sandboxes start through `launcher`, the afkd binary, which a sandbox
-    /// with a network list also gets bound read-only, for `afkd sandbox-connect`, and then
+    /// with a network list also gets bound read-only, for `afkd jail-connect`, and then
     /// through `bwrap`, an absolute path.
     #[must_use]
     pub fn new(launcher: Option<PathBuf>, bwrap: Option<PathBuf>) -> Self {
@@ -54,7 +54,7 @@ impl Confiner for BwrapConfiner {
     ///
     /// | composed input | argv |
     /// |---|---|
-    /// | always | `<afkd> sandbox-net`, the network's lists as `--list ENTRY…`, then `--` |
+    /// | always | `<afkd> jail-net`, the network's lists as `--list ENTRY…`, then `--` |
     /// | always | `<bwrap> --die-with-parent --unshare-pid --proc /proc --dev /dev` |
     /// | `fs (P, ReadOnly)` | `--ro-bind P P` |
     /// | `fs (P, ReadWrite)` | `--bind P P`, or `--dev-bind P P` at or under `/dev` |
@@ -82,7 +82,7 @@ impl Confiner for BwrapConfiner {
         //   and mandatory: without `/dev/null` even the chokepoint's null stdin fails.
         let Some(launcher) = &self.launcher else {
             return Err(ConfinementError::new(
-                "afkd cannot find its own binary, which starts every sandbox",
+                "afkd cannot find its own binary, which starts every jail",
             ));
         };
         let Some(bwrap) = &self.bwrap else {
@@ -112,7 +112,7 @@ impl Confiner for BwrapConfiner {
             argv.push(p);
         }
 
-        // `sandbox-connect` for a confined `ssh`, bound after every grant so a read-write one
+        // `jail-connect` for a confined `ssh`, bound after every grant so a read-write one
         // above it neither hides nor opens it.
         if !policy.network.reaches_nothing() {
             argv.extend(["--ro-bind".to_owned(), launcher.clone(), launcher]);
@@ -328,7 +328,7 @@ mod tests {
         // down and makes the `/proc` mount private, then bwrap's own minimal /proc and /dev.
         const PREFIX: [&str; 10] = [
             AFKD,
-            "sandbox-net",
+            "jail-net",
             "--",
             BWRAP,
             "--die-with-parent",
@@ -430,7 +430,7 @@ mod tests {
             argv[..bwrap],
             [
                 AFKD,
-                "sandbox-net",
+                "jail-net",
                 "--list",
                 "api.anthropic.com:443",
                 "localhost:*",
@@ -448,16 +448,16 @@ mod tests {
         let own = argv
             .windows(3)
             .position(|w| w == ["--ro-bind", AFKD, AFKD])
-            .expect("the launcher is bound for sandbox-connect");
+            .expect("the launcher is bound for jail-connect");
         assert!(own > grants, "{argv:?}");
-        // With no list there is nothing for sandbox-connect to reach, so no bind.
+        // With no list there is nothing for jail-connect to reach, so no bind.
         let nothing = launcher_for(&resolved(&[("/usr", FsMode::ReadOnly)]));
         assert!(!nothing.iter().skip(1).any(|a| a == AFKD), "{nothing:?}");
     }
 
     #[test]
     fn a_confiner_without_its_launcher_or_bwrap_fails_closed() {
-        let own = "afkd cannot find its own binary, which starts every sandbox";
+        let own = "afkd cannot find its own binary, which starts every jail";
         let no_bwrap = "afkd cannot find bwrap on its PATH";
         for (launcher, bwrap, why) in [
             (None, Some(BWRAP), own),

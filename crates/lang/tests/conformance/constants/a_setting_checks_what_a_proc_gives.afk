@@ -2,7 +2,7 @@
 // spec: 5.3, 8.1, 10.2
 // What a proc a setting calls gives is checked as the setting's type and rules check any
 // value: a relative path, a capacity out of range and a value of the wrong type are each
-// one error at the call, and a work_dir the sandbox does not bind warns with the dir the
+// one error at the call, and a work_dir the jail does not bind warns with the dir the
 // proc worked out. An argument that is no value at load is one error, the checker's.
 import "afkd"; import "svc:manual"
 import "std:env"
@@ -47,11 +47,11 @@ elsewhere :: proc(root: str) -> str {
 
 ROOT :: env.get("HOME") ?? "/root"
 
-jail :: sandbox {
+work_jail :: jail {
   read_write mixed_dirs() // error: read_write takes an absolute path, not "cache/✓"
 }
 
-bound :: sandbox {
+bound :: jail {
   read_write "#{ROOT}/src"
 }
 
@@ -72,8 +72,8 @@ typed :: service(manual) {
 }
 
 outside :: service(manual) {
-  work_dir elsewhere("/opt") // warning: work_dir "/opt/../outside — 日本" is not under a path the sandbox binds
-  sandbox  bound
+  work_dir elsewhere("/opt") // warning: work_dir "/opt/../outside — 日本" is not under a path the jail binds
+  jail     bound
   on_run proc(run: afkd.Run) {
     $ echo "日本 ✓"
   }
@@ -97,7 +97,7 @@ packaged :: service(manual) {
 }
 
 named :: service(manual) {
-  work_dir pick(bound) // error: expected str, found afkd.Sandbox
+  work_dir pick(bound) // error: expected str, found afkd.Jail
   on_run proc(run: afkd.Run) {
     $ echo "日本 ✓"
   }

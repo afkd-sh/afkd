@@ -39,8 +39,8 @@ run; this page is the reference.
 | `afkd self-update` | nothing | Replaces this afkd with the newest release binary of its channel, nightly or stable, after checking its checksum. `--nightly` or `--stable` moves it to that channel. |
 | `afkd trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
 | `afkd tool-proxy SOCKET` | the socket of a tool server | The bridge afkd starts for an agent given procs as tools: its CLI runs it as an MCP server. Not one you run by hand. |
-| `afkd sandbox-net NETWORK -- PROGRAM…` | a sandbox's network and what it runs | The launcher every sandbox starts through: it raises the network walls and runs the program behind them. Not one you run by hand. |
-| `afkd sandbox-connect HOST PORT` | a listed name and port | The bridge a confined `ssh` reaches a listed name through, as its `ProxyCommand`. |
+| `afkd jail-net NETWORK -- PROGRAM…` | a jail's network and what it runs | The launcher every jail starts through: it raises the network walls and runs the program behind them. Not one you run by hand. |
+| `afkd jail-connect HOST PORT` | a listed name and port | The bridge a confined `ssh` reaches a listed name through, as its `ProxyCommand`. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
 | `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
@@ -103,7 +103,7 @@ afkd: supervising 1 service(s) - Ctrl-C to stop
 260822 16:55:27.741 service welcome: armed
 ```
 
-A busier run, abridged: an agent works inside a sandbox and a command fails. `afkd top`
+A busier run, abridged: an agent works inside a jail and a command fails. `afkd top`
 renders these very lines, indentation and all.
 
 ```text
@@ -310,26 +310,26 @@ on.
 ### `afkd doctor [PATH]` — check the host
 
 Everything `validate` does, plus one readiness row per thing the config actually
-needs: a worker CLI that must be on `PATH`, a sandbox policy that must be
+needs: a worker CLI that must be on `PATH`, a jail policy that must be
 confinable, a skill that must resolve. The last row, `memory`, says what each
 run is capped at, or why runs are not capped (see [Running under a service
 manager](#running-under-a-service-manager)). It never fails the pass. A config
 that needs nothing gets just the memory row: `1 of 1`.
 
 ```text
-✓ claude   2.1.223 (Claude Code)
-✓ sandbox  repo_only  → confinable on this host
-✓ memory   each run capped at 15.6G of memory and 4G of swap by default
+✓ claude  2.1.223 (Claude Code)
+✓ jail    repo_only  → confinable on this host
+✓ memory  each run capped at 15.6G of memory and 4G of swap by default
 
 ✓ ready — 3 of 3 checks passed
 ```
 
 ```text
-✗ claude   `claude` was not found on PATH
-✗ sandbox  repo_only  → no confinement backend on this host
-✓ memory   runs are not capped: its unit afkd.service does not set Delegate=yes, so afkd may not make cgroups under it
+✗ claude  `claude` was not found on PATH
+✗ jail    repo_only  → no confinement backend on this host
+✓ memory  runs are not capped: its unit afkd.service does not set Delegate=yes, so afkd may not make cgroups under it
 
-✗ not ready — 1 of 3 checks passed (2 failed: claude, sandbox/repo_only)
+✗ not ready — 1 of 3 checks passed (2 failed: claude, jail/repo_only)
 ```
 
 A service of `instances on({…})` gets an `instances` row too, not ready, on a daemon that is
@@ -340,7 +340,7 @@ daemon of its own files runs none of them.
 ✗ instances  pacer  → on places copies by the machine's name on afkd.sh, and this daemon is not joined, so it runs none of them
 ```
 
-A sandbox that sets a `memory` or `swap` ceiling also needs afkd to make
+A jail that sets a `memory` or `swap` ceiling also needs afkd to make
 cgroups, so its row fails where afkd cannot. A local `afkd doctor` is never the
 daemon its unit starts, so it cannot tell whether that daemon can. It marks
 the row as not determined and points at `afkd @host doctor`, which asks the
@@ -369,9 +369,9 @@ Three things are deliberately asymmetric with the local pass:
   still answering `status`, `runs` and `queue` as before. Give the endpoint a real
   `password` in that block and the pass runs.
 - **The memory row answers for the process running the pass.** The daemon
-  reports the cgroups it made at start, and judges each sandbox's ceiling
+  reports the cgroups it made at start, and judges each jail's ceiling
   against them. A local pass makes none, so its memory row reads `runs are
-  not capped` with the `--managed` reason, and a sandbox's ceiling is not
+  not capped` with the `--managed` reason, and a jail's ceiling is not
   determined.
 
 The daemon runs at most one pass at a time and re-reads its config file for each
@@ -408,8 +408,8 @@ config.
 | `unused-mut` | Every name declared `mut` is changed in its scope. |
 | `proc-reads-no-locals` | A proc written inline after `:=` reads a local or parameter of the code around it. |
 | `proc-description` | A described proc has an item for each parameter and a Returns paragraph when it returns a value, in order. |
-| `scratch-dir-bound` | No sandbox lists the run's scratch dir, which every sandbox binds. |
-| `work-dir-unbound` | A sandboxed service's `work_dir` is under a path its sandbox binds. |
+| `scratch-dir-bound` | No jail lists the run's scratch dir, which every jail binds. |
+| `work-dir-unbound` | A jailed service's `work_dir` is under a path its jail binds. |
 | `paused-queue` | No queue is declared at capacity 0, which pauses it. |
 | `instances-pool` | An `instances` pool of more than one copy is on a service that claims work, on a lane that admits more than one run. |
 | `monthly-day` | No `monthly` day is one some months lack: a day past 28 or a fifth weekday. |
@@ -637,7 +637,7 @@ dashboard, the `SERVICE` column and the run directory all use. It is also the on
 way to name a copy of a pool, such as `develop.2`, which no config lists.
 
 Each service lists its newest **20** runs. A run directory that recorded no run —
-a service that armed and never ran, or the lifecycle pass a reload of a sandboxed
+a service that armed and never ran, or the lifecycle pass a reload of a jailed
 service persists — is not a run and is never listed.
 
 Name a daemon with an `@host[:port]` target and the listing comes off *that*
@@ -1173,7 +1173,7 @@ does when a companion will not stay up, is in
 [writing a plugin](plugins.md#companion-plugins-the-control-wire).
 
 **A conf pack** is the third shape, and the one that runs nothing at all: its whole
-payload is config files — a service recipe, a sandbox policy, a set of named agents —
+payload is config files — a service recipe, a jail policy, a set of named agents —
 so its manifest declares no kinds and no executable, and one that declares either is
 refused naming the contradiction. Nothing is compiled and nothing is
 spawned; the files are placed under the plugin's own directory and that is the end of
@@ -1562,28 +1562,28 @@ exits when the server closes. It reads no config and asks no daemon. A socket no
 listens on exits `1`, `afkd: cannot reach the tool server at <path>: <why>`; no socket at
 all prints a usage line and exits `2`.
 
-### `afkd sandbox-net` and `afkd sandbox-connect` — a sandbox's network
+### `afkd jail-net` and `afkd jail-connect` — a jail's network
 
-Every confined step starts through `afkd sandbox-net`, which the daemon puts in front of
-`bwrap` with the sandbox's network lists, one per sandbox of the stack ([the
-reference](language/reference.md#81-declaring-a-sandbox)), before the `--` that ends them. It raises the
-network walls on the program it runs, and under a list serves the sandbox's proxy and
+Every confined step starts through `afkd jail-net`, which the daemon puts in front of
+`bwrap` with the jail's network lists, one per jail of the stack ([the
+reference](language/reference.md#81-declaring-a-jail)), before the `--` that ends them. It raises the
+network walls on the program it runs, and under a list serves the jail's proxy and
 checks every `connect`, `bind` and `listen` until the program ends, ending as it did. A
 refusal is one line on the step's stderr:
 
 ```text
-afkd: sandbox refused github.com:443, which its network list does not name
+afkd: jail refused github.com:443, which its network list does not name
 ```
 
-Run with no network and no program, as `sandbox-net` followed by `fmt`'s `--check` flag
+Run with no network and no program, as `jail-net` followed by `fmt`'s `--check` flag
 alone, it says whether this kernel can raise the walls, exiting `0` when it can and `125`
 with what is missing when it cannot; a launch that cannot start its program exits `125`
 too.
 
-Inside a sandbox with a list, `afkd sandbox-connect HOST PORT` asks the proxy for
+Inside a jail with a list, `afkd jail-connect HOST PORT` asks the proxy for
 `HOST:PORT` and moves its stdin and stdout over the connection, the `ProxyCommand` afkd
 gives `git` over ssh in `GIT_SSH_COMMAND`; plain `ssh` to a name takes the same
-`ProxyCommand="afkd sandbox-connect %h %p"` as an option. A refused name exits `1` with the proxy's
+`ProxyCommand="afkd jail-connect %h %p"` as an option. A refused name exits `1` with the proxy's
 answer.
 
 ### `afkd fmt [PATH...]` — format config files
@@ -1805,7 +1805,7 @@ of it. A pattern is a machine's
 name in which `*` stands for any run of characters; of those that match, the one with the most
 characters other than `*` wins, and the first written wins a tie. A service of which the machine
 runs no copy is not loaded there and is not in its `afkd status`, while the queues, agents
-and sandboxes it names still are. A configuration of one live machine runs everything on it that
+and jails it names still are. A configuration of one live machine runs everything on it that
 its name matches. When its live machines or the copies run elsewhere change, the machine reloads
 that configuration alone: a service that moves away finishes its run and goes, one that moves
 here starts once no other machine runs it, and the ones that stay run on without a restart.
@@ -2273,7 +2273,7 @@ generous stop timeout. Point `--log-format json` at journald and pipe through
 the committed config.
 
 **Each run's memory ceiling.** Every command and agent a run starts gets a
-cgroup of its own, capped at its sandbox's `memory` and `swap` or else at half
+cgroup of its own, capped at its jail's `memory` and `swap` or else at half
 of what afkd itself may use: the unit's `MemoryMax`, or the machine's RAM and
 swap when it has none. A run that reaches its ceiling is killed alone. Its step
 fails, its `run.log` says `out of memory`, and afkd and every other run carry
@@ -2297,7 +2297,7 @@ systemctl --user show -p Delegate -p OOMPolicy afkd   # a user unit
 ```
 
 Otherwise runs go uncapped, as before, and afkd says why once at start in
-`daemon.log` and on the `memory` row of `afkd doctor`. A sandbox that sets its
+`daemon.log` and on the `memory` row of `afkd doctor`. A jail that sets its
 own ceiling refuses its steps then, rather than run them uncapped.
 
 An existing install needs those three lines added by hand, because a self-update
@@ -2350,6 +2350,6 @@ script's print that cannot write ends the script there with exit 0
 ## See also
 
 - [Getting started](getting-started.md) — install, first run, and where to go next.
-- [Concepts](concepts.md) — service, trigger, run, agent, sandbox, daemon.
+- [Concepts](concepts.md) — service, trigger, run, agent, jail, daemon.
 - [Configuration reference](configuration.md) — the config vocabulary.
 - [Glossary](glossary.md) — one canonical word per concept.

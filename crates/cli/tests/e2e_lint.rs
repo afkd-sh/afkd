@@ -257,11 +257,11 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "scratch-dir-bound",
             tree: entry(main(&format!(
-                "jail :: sandbox {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",
+                "work_jail :: jail {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",
                 service(
                     "build",
                     "manual",
-                    "  work_dir \"/srv/リポ/app\"\n  sandbox  jail\n",
+                    "  work_dir \"/srv/リポ/app\"\n  jail     work_jail\n",
                     "    $ make\n"
                 )
             ))),
@@ -271,16 +271,16 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "work-dir-unbound",
             tree: entry(main(&format!(
-                "jail :: sandbox {{\n  read_write \"/srv/データ\"\n}}\n\n{}",
+                "work_jail :: jail {{\n  read_write \"/srv/データ\"\n}}\n\n{}",
                 service(
                     "build",
                     "manual",
-                    "  work_dir \"/srv/elsewhere\"\n  sandbox  jail\n",
+                    "  work_dir \"/srv/elsewhere\"\n  jail     work_jail\n",
                     "    $ make\n"
                 )
             ))),
             headline: "daemon.afk:8:12: warning: work-dir-unbound: work_dir \"/srv/elsewhere\" \
-                       is not under a path the sandbox binds",
+                       is not under a path the jail binds",
         },
         Case {
             rule: "paused-queue",

@@ -16,11 +16,11 @@ site :: service(manual) {
     span :: proc(~cols := len(near())) -> int { // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
       cols
     }
-    box :: sandbox {
+    box :: jail {
       read_write near() // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
       read_only  "#{near()}/キャッシュ" // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
     }
-    with sandbox(box) {
+    with jail(box) {
       $ echo #{tag()} #{span()}
     }
   }

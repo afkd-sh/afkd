@@ -370,7 +370,7 @@ pub fn run_headless(
         // A declared sandbox this host cannot honor: refuse rather than run unconfined.
         FirstBuild::Refused(why) => {
             eprintln!("{why}");
-            daemon.exit("sandbox-refused", Outcome::Failure.exit_code());
+            daemon.exit("jail-refused", Outcome::Failure.exit_code());
             return Ok(Outcome::Failure);
         }
     };
@@ -3862,7 +3862,7 @@ mod tests {
     /// `sandboxed`.
     fn configuration_src(sandboxed: bool) -> String {
         let (policy, confined) = if sandboxed {
-            ("strict :: sandbox { network [] }\n\n", "  sandbox strict\n")
+            ("strict :: jail { network [] }\n\n", "  jail strict\n")
         } else {
             ("", "")
         };
@@ -4182,7 +4182,7 @@ mod tests {
             if crate::bwrap_available() {
                 why == crate::RELOAD_NEEDS_CONFINER
             } else {
-                why.contains("sandbox tool is not installed")
+                why.contains("jail backend is not installed")
             }
         };
         let state = tempfile::tempdir().expect("a state dir");
@@ -4255,7 +4255,7 @@ mod tests {
             if crate::bwrap_available() {
                 why == crate::RELOAD_NEEDS_CONFINER
             } else {
-                why.contains("sandbox tool is not installed")
+                why.contains("jail backend is not installed")
             }
         };
         let state = tempfile::tempdir().expect("a state dir");
@@ -4300,12 +4300,12 @@ mod tests {
     fn confined_lane_src(declaration: &str) -> String {
         format!(
             "import \"afkd\"; import \"svc:interval\"\n\n\
-             jail :: sandbox {{ network []; read_write [ \"/repo\" ] }}\n\n\
+             work_jail :: jail {{ network []; read_write [ \"/repo\" ] }}\n\n\
              {declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
              \x20 queue    heavy(priority=.high)\n\
-             \x20 sandbox  jail\n\
+             \x20 jail     work_jail\n\
              \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\

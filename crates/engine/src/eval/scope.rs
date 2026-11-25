@@ -31,7 +31,7 @@ const LOCK_POLL: Duration = Duration::from_millis(25);
 
 /// A scope `with` enters (§15.2), its argument evaluated.
 pub(super) enum Withable {
-    /// `sandbox(s)`: the sandbox's identity.
+    /// `jail(j)`: the jail's identity.
     Sandbox(String),
     /// `queue(q, ~priority, ~weight)`: the lane's identity, and the place the block takes on
     /// it.
@@ -219,9 +219,9 @@ impl Evaluator<'_, '_> {
         match callee {
             Callee::Std {
                 ns: None,
-                name: "sandbox",
+                name: "jail",
             } => {
-                let [sandbox] = self.bind(frame, args, ["s"], ctx)?;
+                let [sandbox] = self.bind(frame, args, ["j"], ctx)?;
                 Ok(Withable::Sandbox(def(frame, sandbox, DefKind::Sandbox)?))
             }
             Callee::Std {
@@ -400,7 +400,7 @@ impl Interpreter<'_> {
         .signal
     }
 
-    /// Runs `body` confined by the sandbox named `name` for `with sandbox(s)`
+    /// Runs `body` confined by the jail named `name` for `with jail(j)`
     /// (reference §4.12): a `Sandbox` node.
     pub(super) fn in_sandbox(
         &self,
@@ -686,7 +686,7 @@ impl Interpreter<'_> {
         }
     }
 
-    /// The body of a sandbox scope: a `with sandbox(s)`'s, or a service's own sandbox
+    /// The body of a jail scope: a `with jail(j)`'s, or a service's own jail
     /// around its slot's code.
     pub(super) fn sandbox_scope(
         &self,
@@ -694,14 +694,14 @@ impl Interpreter<'_> {
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Flow,
     ) -> Flow {
-        ctx.report.step_entered(&format!("in_sandbox {name}"));
+        ctx.report.step_entered(&format!("jail {name}"));
         // Push the resolved policy for the body's extent, named, so a spawn inside sees the
         // meet of every enclosing scope and an http refusal names its sandbox. `validate`
         // resolved the name at load, so a miss is a wiring bug: fault rather than silently
         // run unconfined.
         let declared = ctx.qualified(name);
         let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| *n == declared) else {
-            return Flow::of(Signal::Fault(format!("unknown sandbox '{name}'")));
+            return Flow::of(Signal::Fault(format!("unknown jail '{name}'")));
         };
         let inner = ctx.with_pushed_sandbox(policy.clone().named(name));
         let flow = body(&inner);
@@ -1194,7 +1194,7 @@ mod tests {
         assert!(p.commands.seen().is_empty(), "no body ran");
     }
 
-    // ---- with sandbox (ADR-0015 §2) -----------------------------------------
+    // ---- with jail (ADR-0015 §2) --------------------------------------------
 
     #[test]
     fn in_sandbox_unknown_name_faults() {
@@ -1204,7 +1204,7 @@ mod tests {
         let signal = p
             .interp()
             .in_sandbox("ghost", &ctx(), |inner| run(&p, "x", inner));
-        assert_eq!(signal, Signal::Fault("unknown sandbox 'ghost'".into()));
+        assert_eq!(signal, Signal::Fault("unknown jail 'ghost'".into()));
         assert!(p.commands.seen().is_empty(), "nothing ran unconfined");
     }
 
@@ -1213,7 +1213,7 @@ mod tests {
     #[test]
     fn step_entered_breadcrumbs_flow_through_the_context_handle() {
         // A worktree around a sandbox around a send, run against a context carrying a
-        // RecordingReporter, emits `in_worktree`, `in_sandbox <name>` then `▶ coder`
+        // RecordingReporter, emits `in_worktree`, `jail <name>` then `▶ coder`
         // breadcrumbs, in order — proving the interpreter reads `ctx.report`. NB this
         // hands the reporter via a hand-built context, so it does NOT exercise the
         // system `context_for` carry-forward; the system integration test does.
@@ -1239,7 +1239,7 @@ mod tests {
             *events.lock().unwrap(),
             [
                 "step:svc:in_worktree",
-                "step:svc:in_sandbox repo-only",
+                "step:svc:jail repo-only",
                 "step:svc:▶ coder",
             ],
         );

@@ -30,12 +30,12 @@
 //! assert!(parsed.diagnostics.is_empty());
 //! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.name == "heavy"));
 //!
-//! let src = "jail :: sandbox { network [] read_only [ \"/srv\" ] }\n";
+//! let src = "work_jail :: jail { network [] read_only [ \"/srv\" ] }\n";
 //! let file = SourceFile::new("kanban/kanban.afk", src);
 //! let parsed = parse(file.text(), &[]);
 //! assert_eq!(
 //!     parsed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/kanban.afk:1:30: error: missing `;` between two settings on one line"),
+//!     Some("kanban/kanban.afk:1:32: error: missing `;` between two settings on one line"),
 //! );
 //! ```
 

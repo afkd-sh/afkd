@@ -617,29 +617,29 @@ mod tests {
         for (stack, refusal) in [
             (
                 vec![sandbox("offline", Some(&[]))],
-                "not sent: sandbox \"offline\" does not list 127.0.0.1:{port}",
+                "not sent: jail \"offline\" does not list 127.0.0.1:{port}",
             ),
             (
                 vec![sandbox("away", Some(&["api.example.com:443", "*:80"]))],
-                "not sent: sandbox \"away\" does not list 127.0.0.1:{port}",
+                "not sent: jail \"away\" does not list 127.0.0.1:{port}",
             ),
             (
                 vec![
                     sandbox("wide", Some(&["localhost:*"])),
                     sandbox("offline", Some(&[])),
                 ],
-                "not sent: sandbox \"offline\" does not list 127.0.0.1:{port}",
+                "not sent: jail \"offline\" does not list 127.0.0.1:{port}",
             ),
             (
                 vec![
                     sandbox("outer", Some(&["localhost:1"])),
                     sandbox("inner", Some(&["localhost:*"])),
                 ],
-                "not sent: sandbox \"outer\" does not list 127.0.0.1:{port}",
+                "not sent: jail \"outer\" does not list 127.0.0.1:{port}",
             ),
             (
                 vec![sandbox("jail", None)],
-                "not sent: sandbox \"jail\" does not list 127.0.0.1:{port}",
+                "not sent: jail \"jail\" does not list 127.0.0.1:{port}",
             ),
         ] {
             let (listener, url) = untouched();
@@ -685,7 +685,7 @@ mod tests {
             let err = client().send(&get(&at), &jail).unwrap_err();
             assert_eq!(
                 err.to_string(),
-                format!("not sent: sandbox \"jail\" does not list {host}:{port}"),
+                format!("not sent: jail \"jail\" does not list {host}:{port}"),
                 "{host}"
             );
         }
@@ -741,7 +741,7 @@ mod tests {
         let endpoint = host_of(&off_list).to_owned();
         assert_eq!(
             err.to_string(),
-            format!("not sent: sandbox \"jail\" does not list {endpoint}")
+            format!("not sent: jail \"jail\" does not list {endpoint}")
         );
         assert_eq!(server.join().unwrap().len(), 1);
     }
@@ -915,7 +915,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "not sent: sandbox \"away\" does not list elsewhere.example:80"
+            "not sent: jail \"away\" does not list elsewhere.example:80"
         );
         assert_untouched(&proxy);
 

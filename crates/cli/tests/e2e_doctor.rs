@@ -257,20 +257,20 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
     }
 }
 
-/// A sandbox with a memory ceiling, judged by a local pass, which is never the daemon its
+/// A jail with a memory ceiling, judged by a local pass, which is never the daemon its
 /// unit starts with `--managed` and so cannot tell whether the host's daemon could make
 /// cgroups: the row is indeterminate and the gate fails, pointing at `afkd @host doctor`,
 /// whether or not this host has a confinement backend, since the ceiling is judged first.
 /// The `memory` row says the runs are not capped, and is never what fails. Local only: the
 /// fixture's `PATH` holds its stubs alone, where a daemon finds no `bwrap` and refuses a
-/// config applying a sandbox, and the remote half of the memory row is the parity case
+/// config applying a jail, and the remote half of the memory row is the parity case
 /// above.
 #[test]
 fn doctor_flags_a_memory_sandbox_it_cannot_vouch_for() {
     let bin = stub_bin_dir();
     let main = r#"import "afkd"; import "svc:manual"
 
-tight :: sandbox {
+tight :: jail {
   network   []
   read_only "/usr", "/etc"
   memory    "64M"
@@ -278,7 +278,7 @@ tight :: sandbox {
 }
 
 hog :: service(manual) {
-  sandbox tight
+  jail tight
   on_run proc(run: afkd.Run) {
     $ echo "膨張 — swelling"; head -c 300M /dev/zero | tail > /dev/null
   }
@@ -293,16 +293,16 @@ hog :: service(manual) {
             .unwrap_or_else(|| panic!("no `{label}` row; stdout=\n{out}"))
             .to_owned()
     };
-    let sandbox = row("sandbox");
+    let jail = row("jail");
     for fragment in [
         "tight",
         "sets a memory ceiling",
         "--managed",
         "`afkd @host doctor`",
     ] {
-        assert!(sandbox.contains(fragment), "{fragment}: {sandbox}");
+        assert!(jail.contains(fragment), "{fragment}: {jail}");
     }
-    assert!(!sandbox.starts_with('✓'), "{sandbox}");
+    assert!(!jail.starts_with('✓'), "{jail}");
     assert_eq!(
         row("memory"),
         "✓ memory   runs are not capped: afkd makes cgroups only when its service unit \

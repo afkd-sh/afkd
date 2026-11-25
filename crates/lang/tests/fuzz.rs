@@ -1181,7 +1181,7 @@ const PIECES: &[&str] = &[
     "agent",
     "service",
     "daemon",
-    "sandbox",
+    "jail",
     "lane",
     "queue",
     "on_run",

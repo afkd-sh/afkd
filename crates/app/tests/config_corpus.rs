@@ -131,16 +131,16 @@ fn parse_header(source: &str, case: &str) -> Header {
             }
             "triggers" => triggers = tokens,
             "agents" => agents = tokens,
-            "sandboxes" => sandboxes = tokens,
+            "jails" => sandboxes = tokens,
             "procs" => procs = tokens,
-            "sandbox-net" => {
+            "jail-net" => {
                 sandbox_net.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
             }
-            "sandbox-rw" => {
+            "jail-rw" => {
                 sandbox_read_write
                     .push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
             }
-            "sandbox-ro" => {
+            "jail-ro" => {
                 sandbox_read_only
                     .push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
             }
@@ -303,7 +303,7 @@ fn run_valid_case(entry: &Path, header: &Header, name: &str) {
     for sandbox in &header.sandboxes {
         assert!(
             config.sandboxes.iter().any(|s| &s.name == sandbox),
-            "{name}: `sandboxes` names `{sandbox}`, which is not defined"
+            "{name}: `jails` names `{sandbox}`, which is not defined"
         );
     }
     for proc in &header.procs {
@@ -540,31 +540,31 @@ fn a_nested_sandbox_naming_no_path_keeps_the_outer_paths() {
         r#"import "afkd"
 import "svc:manual"
 
-repo_like :: sandbox {
+repo_like :: jail {
   network    "index.crates.io:443"
   read_only  "/usr/", "/etc/ssl/"
   read_write "/srv/リポ"
 }
 
-offline :: sandbox {
+offline :: jail {
   network [ ]
 }
 
-narrow :: sandbox {
+narrow :: jail {
   read_write "/srv/リポ/target"
 }
 
 nested :: service(manual) {
   on_run proc(run: afkd.Run) {
-    with sandbox(repo_like) {
-      with sandbox(offline) {
+    with jail(repo_like) {
+      with jail(offline) {
         $ true
       }
-      with sandbox(narrow) {
+      with jail(narrow) {
         $ true
       }
     }
-    with sandbox(offline) {
+    with jail(offline) {
       $ true
     }
   }

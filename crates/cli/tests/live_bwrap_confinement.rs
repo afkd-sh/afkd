@@ -53,7 +53,7 @@ use afkd_engine::worktree::Worktrees;
 use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 use afkd_system::{ChildProcessGroups, GitWorktrees, SpawnSpec, SpawnStdio};
 
-/// A scalar settings value, the shape a `sandbox` body parses to.
+/// A scalar settings value, the shape a `jail` body parses to.
 fn scalar(v: &str) -> SettingsValue {
     SettingsValue::Scalar(v.into())
 }
@@ -63,8 +63,8 @@ fn list(vs: &[&str]) -> SettingsValue {
     SettingsValue::List(vs.iter().map(ToString::to_string).collect())
 }
 
-/// Builds a single-element [`SandboxStack`] from a `sandbox` body's `(key, value)`
-/// entries — a service's `sandbox` setting, the attachment the chokepoint composes.
+/// Builds a single-element [`SandboxStack`] from a `jail` body's `(key, value)`
+/// entries — a service's `jail` setting, the attachment the chokepoint composes.
 fn stack_of(entries: Vec<(&str, SettingsValue)>) -> SandboxStack {
     let tree = SettingsTree::from_entries(
         entries
@@ -134,11 +134,11 @@ fn user_namespaces_work() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Why the launcher cannot raise a sandbox's walls on this kernel, as `afkd sandbox-net
+/// Why the launcher cannot raise a jail's walls on this kernel, as `afkd jail-net
 /// --check` says it, or `None` when it can.
 fn walls_missing() -> Option<String> {
     let out = Command::new(env!("CARGO_BIN_EXE_afkd"))
-        .args(["sandbox-net", "--check"])
+        .args(["jail-net", "--check"])
         .output()
         .expect("the afkd binary runs");
     (!out.status.success()).then(|| String::from_utf8_lossy(&out.stderr).trim().to_owned())
@@ -167,7 +167,7 @@ fn can_run_live() -> bool {
     }
     if let Some(why) = walls_missing() {
         skip_or_fail(&format!(
-            "SKIP live_bwrap_confinement: the launcher cannot raise a sandbox's walls \
+            "SKIP live_bwrap_confinement: the launcher cannot raise a jail's walls \
              here: {why}. The deterministic afkd-bwrap unit tests remain the proof."
         ));
         return false;
@@ -439,7 +439,7 @@ fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
 
 #[test]
 fn a_nested_run_path_under_its_parents_grant_is_writable() {
-    // Two levels, as a `with sandbox(…)` block inside a sandboxed service nests them: the
+    // Two levels, as a `with jail(…)` block inside a jailed service nests them: the
     // outer one grants the whole runs dir, the inner one names `@{run:scratch_dir}`, which
     // binds under it. The run path binds before the meet, so the scratch dir stays
     // read-write rather than dropping out of the meet, while a sibling of it inside the

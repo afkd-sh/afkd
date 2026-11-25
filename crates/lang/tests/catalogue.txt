@@ -292,9 +292,9 @@ daemon.afk:1:1: error: unmatched `}`
 ^
   hint: nothing before it opens it: delete it, or add the `{` it closes
 == parser/missing_semicolon ==
-daemon.afk:1:30: error: missing `;` between two settings on one line
-jail :: sandbox { network [] read_only [ "/srv/リポジトリ" ] }
-                             ^^^^^^^^^
+daemon.afk:1:32: error: missing `;` between two settings on one line
+work_jail :: jail { network [] read_only [ "/srv/リポジトリ" ] }
+                               ^^^^^^^^^
   hint: separate them with `;`, or put each on its own line
 == parser/unclosed ==
 daemon.afk:1:6: error: unclosed `[`
@@ -1004,7 +1004,7 @@ reviewer :: claude.agent()
 daemon.afk:3:16: error: unknown type "afkd.Agent"
 ask :: proc(a: afkd.Agent) { }
                ^^^^^^^^^^
-  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
+  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Jail, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 == resolve/plugin_named_like_a_package ==
 daemon.afk:2:8: error: plugin name "tools" is also a package imported in this file
 import "@test/tools"
@@ -1163,7 +1163,7 @@ go :: proc(r: Rpo) {
 daemon.afk:2:25: warning: the run's scratch dir is bound automatically
   read_write "/srv/リポ", run.scratch_dir
                           ^^^^^^^^^^^^^^^
-  hint: remove it: every sandbox binds the run's scratch dir read-write
+  hint: remove it: every jail binds the run's scratch dir read-write
 == resolve/assign_to_a_constant ==
 daemon.afk:3:3: error: cannot assign to constant "X"
   X = 2
@@ -1476,10 +1476,10 @@ X :: p0()
      ^^^^
   hint: a proc called at load, with the procs it calls, nests calls, statements and expressions at most 256 deep
 == consts/definition_cycle ==
-daemon.afk:7:14: error: sandbox cycle: repo_jail -> repo_dirs -> repo_jail
+daemon.afk:7:14: error: jail cycle: repo_jail -> repo_dirs -> repo_jail
   read_write repo_dirs()
              ^^^^^^^^^^^
-  hint: a sandbox cannot depend on itself
+  hint: a jail cannot depend on itself
 == consts/default_calls_a_local_proc ==
 daemon.afk:5:20: error: near() cannot run at load: a proc called at load is a top-level one, and near is local
   tag :: proc(t := near()) -> str {
@@ -1591,10 +1591,10 @@ daemon.afk:2:15: error: a proc written inline is made when code runs, so a setti
               ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: declare it with ::, name :: proc(…) { … }, and use its name
 == check/every_slot_in_one_scope ==
-daemon.afk:4:1: error: every slot of service "site" runs inside the same sandbox(jail)
+daemon.afk:4:1: error: every slot of service "site" runs inside the same jail(work_jail)
 site :: service(manual) {
 ^^^^
-  hint: use the service's sandbox setting, which applies the sandbox to every slot
+  hint: use the service's jail setting, which applies the jail to every slot
 == check/whole_run_in_one_queue ==
 daemon.afk:4:1: error: every run of service "nightly" runs inside queue(heavy)
 nightly :: service(daily) {
@@ -1686,7 +1686,7 @@ daemon.afk:4:13: error: "on_done" is a slot of Target, called rather than read
 daemon.afk:2:8: error: with takes an afkd.Scope, found result[afkd.Process_Result, afkd.Process_Error]
   with sh("make") {
        ^^^^^^^^^^
-  hint: with enters a scope, such as sandbox(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
+  hint: with enters a scope, such as jail(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
 == check/break_leaves_a_branch ==
 daemon.afk:4:7: error: break cannot leave a parallel branch
       break
@@ -3093,10 +3093,10 @@ daemon.afk:4:12: error: unknown name "limit"
   capacity limit
            ^^^^^
   hint: did you mean "LIMIT" (daemon.afk:1)?
-== settings/sandbox_sets_nothing ==
-daemon.afk:1:1: error: sandbox "jail" sets none of network, read_only and read_write
-jail :: sandbox
-^^^^
+== settings/jail_sets_nothing ==
+daemon.afk:1:1: error: jail "work_jail" sets none of network, read_only and read_write
+work_jail :: jail
+^^^^^^^^^
   hint: set at least one of them
 == settings/agent_timeout ==
 daemon.afk:3:11: error: timeout must be longer than 0s
@@ -3322,10 +3322,10 @@ daemon.afk:3:7: warning: day 31 never runs in a month shorter than 31 days
   note: such a month is skipped, not shifted to its last day
   hint: use last or a last_<weekday> token for the end of every month
 == warn/work_dir_not_bound ==
-daemon.afk:7:12: warning: work_dir "/srv/api" is not under a path the sandbox binds
+daemon.afk:7:12: warning: work_dir "/srv/api" is not under a path the jail binds
   work_dir "/srv/api"
            ^^^^^^^^^^
-  note: sandbox "jail" is declared here (daemon.afk:2)
+  note: jail "work_jail" is declared here (daemon.afk:2)
   hint: bind work_dir in read_write or read_only, or move it under a bound path
 == warn/password_nil ==
 daemon.afk:3:12: warning: password nil binds the TCP endpoint unauthenticated

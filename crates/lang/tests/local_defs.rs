@@ -1,4 +1,4 @@
-//! Local `::` definitions (reference §5.6): constants, structs, enums, agents, sandboxes
+//! Local `::` definitions (reference §5.6): constants, structs, enums, agents, jails
 //! and procs declared inside a proc's or slot's block, scoped to it, checked at load as
 //! a top-level one is, and hoisted by the IR builder under `<owner>::<name>`. What each
 //! loads and reports are cases in `conformance/procs/`; these tests pin the hoisting.

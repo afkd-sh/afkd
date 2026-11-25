@@ -3,17 +3,17 @@
 import "afkd"; import "std:env"; import "svc:manual"
 import "@test/kanban"
 
-jail  :: sandbox { network [ ] }
-cage  :: sandbox { network "*:443" }
+work_jail :: jail { network [ ] }
+cage      :: jail { network "*:443" }
 
-wrapped :: service(manual) { // error: every slot of service "wrapped" runs inside the same sandbox(jail) // hint: use the service's sandbox setting, which applies the sandbox to every slot
+wrapped :: service(manual) { // error: every slot of service "wrapped" runs inside the same jail(work_jail) // hint: use the service's jail setting, which applies the jail to every slot
   on_start proc() {
-    with sandbox(jail) {
+    with jail(work_jail) {
       $ make setup
     }
   }
   on_run proc(run: afkd.Run) {
-    with sandbox(jail) {
+    with jail(work_jail) {
       $ make
     }
   }
@@ -43,7 +43,7 @@ partial :: service(manual) {
     $ make setup
   }
   on_run proc(run: afkd.Run) {
-    with sandbox(jail) {
+    with jail(work_jail) {
       $ make
     }
   }
@@ -51,12 +51,12 @@ partial :: service(manual) {
 
 different :: service(manual) {
   on_start proc() {
-    with sandbox(jail) {
+    with jail(work_jail) {
       $ make setup
     }
   }
   on_run proc(run: afkd.Run) {
-    with sandbox(cage) {
+    with jail(cage) {
       $ make
     }
   }

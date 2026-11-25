@@ -1,7 +1,7 @@
 # Concepts
 
 The seven words the afk language is built out of — service, trigger, run,
-step, agent, sandbox, daemon — and how they fit together.
+step, agent, jail, daemon — and how they fit together.
 
 The [language reference](language/reference.md) is the grammar, and the
 [configuration reference](configuration.md) every key; this page is the shape they
@@ -81,7 +81,7 @@ where the text came from and marking everything below it as data rather than
 instruction, so the boundary is visible to the agent and to you; the files beside it
 are the item's too, and just as untrusted. That is
 legibility, not a defence: an item can still say anything, and what actually bounds
-what an agent may do with it is the sandbox you wrap the run in and the tool
+what an agent may do with it is the jail you wrap the run in and the tool
 permissions you give the agent. afkd sets no floor of its own under either.
 
 → [Triggers](configuration.md#triggers)
@@ -96,7 +96,7 @@ directory, its own `run.log`, and a `trace.jsonl` you can re-render later with
 
 A **step** is one node of the run: a `$` line (a shell command), an agent call
 (`reviewer("…")`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
-a proc call, and the scopes — `with sandbox(…)`, `with git.worktree(…)` and
+a proc call, and the scopes — `with jail(…)`, `with git.worktree(…)` and
 `parallel { }`, each of whose branches is a node too — which wrap a block of other
 steps. Control flow (`if`, `for`, `break`, `continue`) and `with env.vars(…)` open no node of
 their own: the steps they run take their place in the tree.
@@ -159,30 +159,30 @@ your config directory's `skills/`, or a plugin such as `@afkd/telegram`.
 
 ---
 
-## Sandbox — the box the agent stays in
+## Jail — the box the agent stays in
 
-A **sandbox** is a named confinement policy: what is readable, what is writable,
+A **jail** is a named confinement policy: what is readable, what is writable,
 which hosts and ports the network reaches, and which of the daemon's environment
-variables its commands get. Attaching it to a region — `with sandbox(repo_only) { … }`
+variables its commands get. Attaching it to a region — `with jail(repo_only) { … }`
 — confines *every* command inside that region, not just the agent's own.
 
 Confinement is **fail-closed by construction**. If a policy needs a confinement
 backend and none is installed, the spawn fails rather than quietly running
 unconfined; that is what `afkd doctor` is checking when it prints a
-`sandbox <name>` row. Every restriction you attach is a ceiling, never a loophole.
+`jail <name>` row. Every restriction you attach is a ceiling, never a loophole.
 
 ```conf
-repo_only :: sandbox {
+repo_only :: jail {
   network    [ ]
   read_only  "/usr/", "/etc/"
   read_write "/srv/project"
 }
 ```
 
-The run's own scratch directory is not listed: every sandbox binds it read-write on its
+The run's own scratch directory is not listed: every jail binds it read-write on its
 own, so a step can always write its run's artifacts there.
 
-→ [Sandboxes](configuration.md#sandboxes)
+→ [Jails](configuration.md#jails)
 
 ---
 
@@ -211,7 +211,7 @@ attach.
 
 A **trigger** on a **service** starts a **run** of that service's `on_run`. The run
 executes **steps** in a tree, some of which invoke an **agent** through a
-**worker**, possibly inside a **sandbox**. The **daemon** supervises all of it and
+**worker**, possibly inside a **jail**. The **daemon** supervises all of it and
 narrates every step; a **client** watches.
 
 Here is all of that in one config: a **service**, the **trigger** that runs it, the

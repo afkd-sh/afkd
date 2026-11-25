@@ -2,16 +2,16 @@
 // spec: 8.1, 16.4
 import "afkd"; import "svc:daily"
 
-jail :: sandbox {
+work_jail :: jail {
   network    "localhost:*"
-  read_write [ "/srv/リポ", run.scratch_dir ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
-  read_only  [ run.scratch_dir, "/usr/" ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
+  read_write [ "/srv/リポ", run.scratch_dir ] // warning: the run's scratch dir is bound automatically // hint: remove it: every jail binds the run's scratch dir read-write
+  read_only  [ run.scratch_dir, "/usr/" ] // warning: the run's scratch dir is bound automatically // hint: remove it: every jail binds the run's scratch dir read-write
 }
 
 nightly :: service(daily) {
   at       [ "09:00" ]
   work_dir "/srv/リポ/app"
-  sandbox  jail
+  jail     work_jail
   on_run proc(run: afkd.Run) {
     $ ls #{run.scratch_dir}
   }

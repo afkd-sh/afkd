@@ -1,4 +1,4 @@
-//! End-to-end tests for the service-level `sandbox NAME` setting, driven through the
+//! End-to-end tests for the service-level `jail NAME` setting, driven through the
 //! real `afkd` binary (ADR-0015 §2, ADR-0011 §2).
 //!
 //! Two layers:
@@ -21,7 +21,7 @@
 //! absolute paths. A *relative* `work_dir` (or the default `.`) leaves a confined body
 //! with no writable cwd inside the sandbox, so the live test sets an absolute `work_dir`
 //! and binds it `read_write` in the policy, which is also what keeps v2's "`work_dir` is not
-//! under a path the sandbox binds" warning (reference §8.2) quiet.
+//! under a path the jail binds" warning (reference §8.2) quiet.
 
 use crate::common::*;
 
@@ -72,7 +72,7 @@ fn can_confine() -> bool {
     ok
 }
 
-/// A home whose `worker` confines all three slots through the whole-service `sandbox NAME`
+/// A home whose `worker` confines all three slots through the whole-service `jail NAME`
 /// property: each body writes a permitted marker into its read-write working dir and
 /// attempts a blocked write to an out-of-grant absolute path, under `network []` +
 /// `read_only [ "/usr", "/etc/ssl" ]` + `read_write [ <work> ]`. Driven to the drain
@@ -102,7 +102,7 @@ fn run_confined_lifecycle() -> (tempfile::TempDir, std::path::PathBuf, std::path
     let config = format!(
         r#"import "afkd"; import "svc:interval"
 
-confined :: sandbox {{
+confined :: jail {{
   network    []
   read_only  [ "/usr", "/etc/ssl" ]
   read_write [ "{work}" ]
@@ -111,7 +111,7 @@ confined :: sandbox {{
 worker :: service(interval) {{
   every    200ms
   work_dir "{work}"
-  sandbox  confined
+  jail     confined
 
   on_start proc() {{
     $ touch on_start.ok; ( touch '{leak}/on_start.leak' ) 2>/dev/null || true
@@ -148,7 +148,7 @@ worker :: service(interval) {{
     (home, work, leak)
 }
 
-/// The whole-service `sandbox NAME` property confines **`on_start` AND `on_run`**
+/// The whole-service `jail NAME` property confines **`on_start` AND `on_run`**
 /// behaviourally: each permitted write lands and each blocked one is denied — proven
 /// on-disk, not asserted structurally.
 #[test]
@@ -193,27 +193,27 @@ fn a_sandbox_passes_only_the_variables_it_names() {
 JAIL_RO :: [ "/usr", "/etc/ssl" ]
 WORK    :: "{work}"
 
-bare :: sandbox {{
+bare :: jail {{
   network    []
   read_only  JAIL_RO
   read_write WORK
 }}
 
-pathed :: sandbox {{
+pathed :: jail {{
   network    []
   read_only  JAIL_RO
   read_write WORK
   env        [ "PATH", "AFKD_E2E_UNSET" ]
 }}
 
-outer :: sandbox {{
+outer :: jail {{
   network    []
   read_only  JAIL_RO
   read_write WORK
   env        [ "PATH", "AFKD_E2E_OUTER_ONLY" ]
 }}
 
-inner :: sandbox {{
+inner :: jail {{
   network []
   env       [ "PATH", "AFKD_E2E_INNER_ONLY" ]
 }}
@@ -227,14 +227,14 @@ printer :: service(interval) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
         $ /usr/bin/env -0 > open.env
-        with sandbox(bare) {{
+        with jail(bare) {{
           $ /usr/bin/env -0 > bare.env
         }}
-        with sandbox(pathed) {{
+        with jail(pathed) {{
           $ /usr/bin/env -0 > pathed.env
         }}
-        with sandbox(outer) {{
-          with sandbox(inner) {{
+        with jail(outer) {{
+          with jail(inner) {{
             $ /usr/bin/env -0 > nested.env
           }}
         }}
@@ -333,7 +333,7 @@ fn can_list() -> bool {
         return false;
     }
     let check = std::process::Command::new(env!("CARGO_BIN_EXE_afkd"))
-        .args(["sandbox-net", "--check"])
+        .args(["jail-net", "--check"])
         .output()
         .expect("the afkd binary runs");
     if !check.status.success() {
@@ -383,13 +383,13 @@ fn a_nested_sandbox_naming_no_path_keeps_the_outer_paths() {
 
 WORK :: "{work}"
 
-repo_like :: sandbox {{
+repo_like :: jail {{
   network    "index.crates.io:443"
   read_only  [ "/usr", "/etc/ssl", "{outer}" ]
   read_write WORK
 }}
 
-offline :: sandbox {{
+offline :: jail {{
   network [ ]
 }}
 
@@ -400,8 +400,8 @@ reader :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
-        with sandbox(repo_like) {{
-          with sandbox(offline) {{
+        with jail(repo_like) {{
+          with jail(offline) {{
             $ /usr/bin/cat '{file}' > nested.out
           }}
         }}
@@ -446,26 +446,26 @@ fn the_reference_nested_sandbox_example_runs() {
 
 WORK :: "{work}"
 
-repo_jail :: sandbox {{
+repo_jail :: jail {{
   network    "static.crates.io:443", "index.crates.io:443"
   read_write WORK
   read_only  "/usr/", "/etc/ssl/", "{outer}"
   env        "HOME", "PATH"
 }}
 
-no_network :: sandbox {{
+no_network :: jail {{
   network [ ]
 }}
 
 ship :: service(interval) {{
   every    200ms
   work_dir WORK
-  sandbox  repo_jail
+  jail     repo_jail
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
-        with sandbox(no_network) {{
+        with jail(no_network) {{
           $ /usr/bin/cat '{file}' > offline.out
         }}
         $ touch done.marker
@@ -518,7 +518,7 @@ fn bwrap_on_path() -> bool {
     ok
 }
 
-/// The whole-service `sandbox NAME` property over **empty** lifecycle bodies leaves
+/// The whole-service `jail NAME` property over **empty** lifecycle bodies leaves
 /// nothing on disk. Wrapping an empty `on_start`/`on_stop` in one sandbox scope would
 /// make the body non-empty at the minting seam, so every arm and every stop would write
 /// a run dir holding a one-node `trace.jsonl` and a `run.log` of its tree — a record of
@@ -538,12 +538,12 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_write_no_tree_line() {
     let dir = dir_with_config(
         r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
-locked :: sandbox {
+locked :: jail {
   network []
 }
 
 boxed_none :: service(manual) {
-  sandbox   locked
+  jail      locked
   keep_runs always
 
   on_start proc() {
@@ -559,7 +559,7 @@ boxed_none :: service(manual) {
 
 boxed_empty :: service(interval) {
   every     100ms
-  sandbox   locked
+  jail      locked
   keep_runs always
 
   on_run proc(run: afkd.Run) {
@@ -635,7 +635,7 @@ fn a_memory_sandbox_refuses_its_step_on_an_unmanaged_daemon() {
     let dir = dir_with_config(
         r#"import "afkd"; import "svc:interval"
 
-capped :: sandbox {
+capped :: jail {
   network []
   memory  "64M"
   swap    "0"
@@ -643,7 +643,7 @@ capped :: sandbox {
 
 hog :: service(interval) {
   every   100ms
-  sandbox capped
+  jail    capped
 
   on_run proc(run: afkd.Run) {
     $ echo "決して — never"; touch hog.ran
@@ -675,7 +675,7 @@ driver :: service(interval) {
         !dir.path().join("hog.ran").exists(),
         "the capped step never ran"
     );
-    let refusal = "a sandbox here sets a memory ceiling, but afkd cannot make cgroups: afkd \
+    let refusal = "a jail here sets a memory ceiling, but afkd cannot make cgroups: afkd \
                    makes cgroups only when its service unit starts it with --managed; refusing \
                    to spawn uncapped";
     // The log's tree says the step failed, under the step, and why as far as a line goes: it is
@@ -697,7 +697,7 @@ driver :: service(interval) {
                     w[0] == "on_run"
                         && w[1] == format!("  {step}")
                         && w[2].starts_with("    ✗ echo ")
-                        && w[2].contains(" failed: could not launch /bin/sh: a sandbox here")
+                        && w[2].contains(" failed: could not launch /bin/sh: a jail here")
                 })
             })
         }),

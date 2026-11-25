@@ -33,7 +33,7 @@ Each entry in `services` carries the whole row the page draws:
 | `state` | the coarse word below |
 | `trigger_label` | what runs it, as `afkd top` spells it |
 | `queue` | the queue cell — empty when nothing is waiting |
-| `confined` | whether the service runs in a sandbox |
+| `confined` | whether the service runs in a jail |
 | `busy_ms` | how long the current run has been going, or `null` when there is none |
 | `next_ms` | how long until the next scheduled run, or `null` for a service with no schedule |
 | `step` | the breadcrumb of the step the current run is on, empty between runs |

@@ -207,15 +207,15 @@ TRIES  :: 3
 HOOK   :: env.get("HOOK_API") ?? "dev-hook"
 heavy  :: queue { capacity 2 }
 light  :: queue                 // 1 slot
-jail   :: sandbox {
+work_jail :: jail {
   network []
 }
-open   :: sandbox
-coder  :: agent(claude) { model "opus"; effort high }
+open   :: jail
+coder :: agent(claude) { model "opus"; effort high }
 board  :: service(kanban.pr) {
   on_run proc(run: afkd.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
-ship   :: sandbox(jail)
+ship   :: jail(work_jail)
 retry  :: proc(cmd: str, tries := 3, ~pause: duration = 5s, ~into: str) -> bool {
   return true
 }
@@ -242,16 +242,16 @@ HOOK :: (env.get("HOOK_API") ?? "dev-hook")
 heavy :: queue
   capacity 2
 light :: queue
-jail :: sandbox
+work_jail :: jail
   network []
-open :: sandbox
+open :: jail
 coder :: agent(claude)
   model "opus"
   effort high
 board :: service(kanban.pr)
   on_run(run: afkd.Run, pr: kanban.Pull_Request)
     task(run, pr)
-ship :: sandbox(jail)
+ship :: jail(work_jail)
 retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s, ~into: str) -> bool
   return true
 names :: proc() -> list[str]
@@ -473,8 +473,8 @@ fn code_slot_or_body_after_an_index() {
     // ... while a list followed by the end of the setting, a new line or a binary
     // operator is a nested body whose first value is that list.
     assert_tree(
-        "x :: sandbox {\n  a { b [ \"c\" ] }\n  d {\n    e [ 1 ]\n    f 2\n  }\n  g { h [ \"/x\" ] + TRUST }\n}\n",
-        "x :: sandbox\n  a {body}\n    b [\"c\"]\n  d {body}\n    e [1]\n    f 2\n  g {body}\n    h ([\"/x\"] + TRUST)\n",
+        "x :: jail {\n  a { b [ \"c\" ] }\n  d {\n    e [ 1 ]\n    f 2\n  }\n  g { h [ \"/x\" ] + TRUST }\n}\n",
+        "x :: jail\n  a {body}\n    b [\"c\"]\n  d {body}\n    e [1]\n    f 2\n  g {body}\n    h ([\"/x\"] + TRUST)\n",
     );
 }
 
@@ -535,7 +535,7 @@ fn every_statement_form() {
   parallel(max=2) for check in CHECKS {
     sh(check, timeout=5m)
   }
-  with sandbox(repo_jail) {
+  with jail(repo_jail) {
     with env.vars({ DEPLOY_ENV: target }) {
       sh("./deploy.sh", timeout=15m)
     }
@@ -574,7 +574,7 @@ parallel
     $ pnpm build
 parallel(max=2) for check in CHECKS
   sh(check, timeout=5m)
-with sandbox(repo_jail)
+with jail(repo_jail)
   with env.vars({DEPLOY_ENV: target})
     sh("./deploy.sh", timeout=15m)
 reply := critic(`Is this diff safe to ship? Answer yes or no.`)

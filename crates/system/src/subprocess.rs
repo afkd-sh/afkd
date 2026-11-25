@@ -491,7 +491,7 @@ impl ChildProcessGroups {
         if let MemoryCeilings::Uncapped { reason, .. } = &*self.ceilings {
             if explicit != (None, None) {
                 return Err(std::io::Error::other(format!(
-                    "a sandbox here sets a memory ceiling, but afkd cannot make cgroups: \
+                    "a jail here sets a memory ceiling, but afkd cannot make cgroups: \
                      {reason}; refusing to spawn uncapped"
                 )));
             }
@@ -506,7 +506,7 @@ impl ChildProcessGroups {
                 // No backend, but the policy needs confinement: fail closed.
                 None => {
                     return Err(std::io::Error::other(
-                        "sandbox confinement required but no backend is installed \
+                        "jail confinement required but no backend is installed \
                          on this platform; refusing to spawn unconfined",
                     ))
                 }
@@ -1292,7 +1292,7 @@ mod tests {
                 assert_eq!(
                     err.to_string(),
                     format!(
-                        "a sandbox here sets a memory ceiling, but afkd cannot make cgroups: \
+                        "a jail here sets a memory ceiling, but afkd cannot make cgroups: \
                          {reason}; refusing to spawn uncapped"
                     )
                 );

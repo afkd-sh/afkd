@@ -291,13 +291,13 @@
       "patterns": [
         { "match": "\\b(sh|exec|len|delete_key|has_key|contains|sort|reverse|slice|unique|keys|values|fail|inspect)\\b", "name": "support.function.afk" },
         { "match": "\\b(int|float)(?=\\s*\\()", "name": "support.function.afk" },
-        { "match": "\\b(sandbox|queue|unqueue)(?=\\s*\\()", "name": "support.function.afk" }
+        { "match": "\\b(jail|queue|unqueue)(?=\\s*\\()", "name": "support.function.afk" }
       ]
     },
 
     "definition-kind": {
       "comment": "Painted by the word only, so a settings key or struct field spelled like a definition kind paints as one. agent is one only off a member after a ., where claude.agent(…) is a call.",
-      "match": "\\b(sandbox|queue|service|daemon)\\b|(?<!\\.)\\b(agent)\\b",
+      "match": "\\b(jail|queue|service|daemon)\\b|(?<!\\.)\\b(agent)\\b",
       "name": "storage.type.afk"
     },
 

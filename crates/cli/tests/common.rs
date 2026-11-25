@@ -2193,8 +2193,8 @@ pub(crate) fn sandbox_confinement_usable_within(budget: Duration) -> bool {
 
 /// The config behind [`sandbox_confinement_usable`], for the run dir `home`.
 ///
-/// The probe confines through the service-level `sandbox` setting, not `with sandbox(…)`: a
-/// config whose only sandbox use is a `with` gets no confinement backend today, so that
+/// The probe confines through the service-level `jail` setting, not `with jail(…)`: a
+/// config whose only jail use is a `with` gets no confinement backend today, so that
 /// shape would fail closed on every host and silently skip every gated test. The setting
 /// confines the whole slot, guard included, so `home` — the run's cwd, where the marker
 /// lands — is bound read-write and named as an absolute `work_dir`, or `touch` would fail
@@ -2206,7 +2206,7 @@ pub(crate) fn confinement_probe_config(home: &Path) -> String {
     format!(
         r#"import "afkd"; import "svc:interval"
 
-locked :: sandbox {{
+locked :: jail {{
   network    []
   read_only  [ "/usr", "/etc" ]
   read_write [ "{home}" ]
@@ -2215,7 +2215,7 @@ locked :: sandbox {{
 worker :: service(interval) {{
   every    100ms
   work_dir "{home}"
-  sandbox  locked
+  jail     locked
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{

@@ -16,7 +16,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     afkd.stop(builder, wait=true) // warning: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…) // error: expected str, found claude.Agent // note: parameter s of afkd.stop takes a str
     x := git.worktree("main") // error: an afkd.Scope is valid only directly after with // hint: enter it: with git.worktree("main") { … }
-    with 3 { // error: with takes an afkd.Scope, found int // hint: with enters a scope, such as sandbox(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
+    with 3 { // error: with takes an afkd.Scope, found int // hint: with enters a scope, such as jail(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
       $ echo never
     }
   }

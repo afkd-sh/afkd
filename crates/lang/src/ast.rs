@@ -144,7 +144,7 @@ pub struct Decl {
 pub enum DeclValue {
     /// A constant: any expression.
     Const(Expr),
-    /// A `queue`, `sandbox`, `agent(kind)`, `service(kind)`, or in a block an agent made by
+    /// A `queue`, `jail`, `agent(kind)`, `service(kind)`, or in a block an agent made by
     /// a call, `claude.agent(…)`.
     Def(Definition),
     /// A `proc`.
@@ -212,7 +212,7 @@ pub struct AliasDecl {
 /// `x := agent(claude) { … }`, is read as a block, so it is refused once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definition {
-    /// `queue`, `sandbox`, `agent` or `service`.
+    /// `queue`, `jail`, `agent` or `service`.
     pub kind: DefKind,
     /// The kind word's span; an agent's call's member, `agent` in `claude.agent`.
     pub kind_span: Span,
@@ -253,7 +253,7 @@ impl Definition {
 pub enum DefKind {
     /// `queue`
     Queue,
-    /// `sandbox`
+    /// `jail`
     Sandbox,
     /// `agent(kind)`, or in a block also an agent made by `claude.agent(…)` (reference §7.1).
     Agent,
@@ -423,7 +423,7 @@ impl DefKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Queue => "queue",
-            Self::Sandbox => "sandbox",
+            Self::Sandbox => "jail",
             Self::Agent => "agent",
             Self::Service => "service",
         }

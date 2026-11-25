@@ -188,7 +188,7 @@ fn a_package_line_in_any_line_position_leaves_the_rest_parsed() {
 
     // The first line of a nested body: the entry after it makes the braces a body, not a
     // block whose settings would each be a broken statement.
-    let src = "x :: sandbox {\n  fs {\n    package main\n    read [ \"/x\" ]\n  }\n}\n";
+    let src = "x :: jail {\n  fs {\n    package main\n    read [ \"/x\" ]\n  }\n}\n";
     let Item::Decl(decl) = &parse(src, support::agents()).file.items[0] else {
         panic!("a declaration");
     };
@@ -254,7 +254,7 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
         format!("X :: 1{}\n", " + 1".repeat(n)),
         format!("X :: a{}\n", ".b".repeat(n)),
         format!(
-            "x :: sandbox {{\n  {}\n}}\n",
+            "x :: jail {{\n  {}\n}}\n",
             "a { ".repeat(n) + &"}".repeat(n)
         ),
         format!(

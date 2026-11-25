@@ -612,11 +612,11 @@ mod tests {
     /// A proc that sends to an agent inside a sandbox, called from a service's run.
     const HELPER: &str = r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
-strict :: sandbox { network [] }
+strict :: jail { network [] }
 reviewer :: agent(claude) { model "opus" }
 
 helper :: proc() {
-  with sandbox(strict) {
+  with jail(strict) {
     _ = reviewer("レビュー — once more")
   }
 }

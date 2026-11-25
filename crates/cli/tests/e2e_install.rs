@@ -411,14 +411,14 @@ fn without_team(manifest: &str) -> String {
     manifest.replacen(team, "", 1)
 }
 
-/// A config that holds `@local/linear`: `cards` runs on its trigger kind, inside a sandbox,
+/// A config that holds `@local/linear`: `cards` runs on its trigger kind, inside a jail,
 /// through a proc — a realistic whole rather than a bare `service(linear)` line.
 fn holding_config() -> String {
     r#"import "afkd"
 
 import "@local/linear"
 
-locked :: sandbox {
+locked :: jail {
   network []
 }
 
@@ -429,7 +429,7 @@ deep :: proc(run: afkd.Run) {
 cards :: service(linear) {
   api_key "lin_api_abc123"
   team    "media"
-  sandbox locked
+  jail    locked
 
   on_run proc(run: afkd.Run, issue: linear.Issue) {
     deep(run)

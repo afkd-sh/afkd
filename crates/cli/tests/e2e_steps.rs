@@ -1,7 +1,7 @@
 //! End-to-end **statement** tests through the real binary for the two sandbox crossings
 //! pinned nowhere else at the process boundary (reference §12.6): a bare sandbox name inside a
-//! package resolves to that package's own sandbox and confines the command, and a
-//! `with env.vars` overlay reaches a command run inside a `with sandbox(…)` push.
+//! package resolves to that package's own jail and confines the command, and a
+//! `with env.vars` overlay reaches a command run inside a `with jail(…)` push.
 //!
 //! The run-driving tests use the sentinel-guard + `wait_or_kill` idioms from
 //! `common`, so assertions are invariant to how many times the interval runs.
@@ -31,8 +31,8 @@ fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
         .collect()
 }
 
-/// A **bare** `with sandbox(jail)` inside a package's service resolves to that package's
-/// sandbox at load, so the run-time registry — keyed on the qualified identity — finds
+/// A **bare** `with jail(work_jail)` inside a package's service resolves to that package's
+/// jail at load, so the run-time registry — keyed on the qualified identity — finds
 /// it, and the confined command runs.
 ///
 /// Observed on the run's own `trace.jsonl` as well as on disk: the sandbox node's label
@@ -45,7 +45,7 @@ fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
 #[test]
 fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (with jail needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -77,7 +77,7 @@ ticker :: service(interval) {
         "foo/foo.afk",
         r#"import "afkd"; import "svc:interval"
 
-jail :: sandbox {
+work_jail :: jail {
   network    []
   read_write [ "/tmp" ]
   read_only  [ "/usr" ]
@@ -89,7 +89,7 @@ bosse :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     $ echo before
-    with sandbox(jail) {
+    with jail(work_jail) {
       $ echo OK > ok.txt
     }
   }
@@ -106,7 +106,7 @@ bosse :: service(interval) {
         "`foo.bosse` ran and opened its sandbox scope; stderr=\n{stderr}"
     );
     assert!(
-        labels.iter().all(|l| l == "foo.jail"),
+        labels.iter().all(|l| l == "foo.work_jail"),
         "every sandbox node carries the package-qualified identity; got {labels:?}"
     );
     // A run-body fault is written to that run's `run.log`; only an `on_start`/`on_stop`
@@ -116,7 +116,7 @@ bosse :: service(interval) {
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .collect();
     assert!(
-        !logs.contains("unknown sandbox") && !stderr.contains("unknown sandbox"),
+        !logs.contains("unknown jail") && !stderr.contains("unknown jail"),
         "no run faulted on the reference; run.log=\n{logs}\nstderr=\n{stderr}"
     );
     assert_eq!(
@@ -126,7 +126,7 @@ bosse :: service(interval) {
     );
 }
 
-/// A `with env.vars` overlay survives the `with sandbox(locked)` confinement push: the
+/// A `with env.vars` overlay survives the `with jail(locked)` confinement push: the
 /// overlay is pushed *outside* the sandbox, and the confined command inside must still
 /// see `$K`. The confined CWD is the work dir (absolute), so `out` lands in the main dir
 /// and survives — a **direct value read** (`out == "v"`) is the proof the overlay crossed
@@ -137,7 +137,7 @@ bosse :: service(interval) {
 #[test]
 fn env_vars_overlay_crosses_the_sandbox_push() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (with jail needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -148,7 +148,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
     let dir = dir_with_config(
         r#"import "afkd"; import "std:env"; import "svc:interval"
 
-locked :: sandbox {
+locked :: jail {
   network   []
   read_only [ "/usr", "/etc" ]
 }
@@ -160,7 +160,7 @@ worker :: service(interval) {
     match sh("test ! -f done.marker") {
       .Ok(_) => {
         with env.vars({ K: "v" }) {
-          with sandbox(locked) {
+          with jail(locked) {
             $ printf '%s' "$K" > out
           }
         }

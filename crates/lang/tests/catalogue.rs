@@ -535,7 +535,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/missing_semicolon",
             "missing `;`",
-            "jail :: sandbox { network [] read_only [ \"/srv/リポジトリ\" ] }\n",
+            "work_jail :: jail { network [] read_only [ \"/srv/リポジトリ\" ] }\n",
         ),
         main_case("parser/unclosed", "unclosed `[`", "X :: [1, 2\n"),
         main_case("parser/nesting_too_deep", "nesting deeper than", &deep),
@@ -703,7 +703,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/setting_without_value",
             "has no value",
-            "jail :: sandbox {\n  network\n  read_only [ \"/srv/リポジトリ\" ]\n}\n",
+            "work_jail :: jail {\n  network\n  read_only [ \"/srv/リポジトリ\" ]\n}\n",
         ),
         main_case(
             "parser/dangling_list_comma",
@@ -1439,7 +1439,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/scratch_dir_listed",
             "scratch dir is bound automatically",
-            "jail :: sandbox {\n  read_write \"/srv/リポ\", run.scratch_dir\n}\n",
+            "work_jail :: jail {\n  read_write \"/srv/リポ\", run.scratch_dir\n}\n",
         ),
         main_case(
             "resolve/assign_to_a_constant",
@@ -1746,8 +1746,8 @@ fn cases() -> Vec<Case> {
         main_case("consts/load_nesting", "nests deeper than 256 at load", &proc_chain),
         main_case(
             "consts/definition_cycle",
-            "sandbox cycle",
-            "repo_dirs :: proc() -> list[str] {\n  jail := repo_jail\n  [ \"/srv/リポ\" ]\n}\n\nrepo_jail :: sandbox {\n  read_write repo_dirs()\n}\n",
+            "jail cycle",
+            "repo_dirs :: proc() -> list[str] {\n  work_jail := repo_jail\n  [ \"/srv/リポ\" ]\n}\n\nrepo_jail :: jail {\n  read_write repo_dirs()\n}\n",
         ),
         main_case(
             "consts/default_calls_a_local_proc",
@@ -1757,7 +1757,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/setting_calls_a_local_proc",
             "a proc called at load is a top-level one",
-            "go :: proc() {\n  near :: proc() -> str {\n    \"/srv/日本 ✓\"\n  }\n  box :: sandbox {\n    read_write near()\n  }\n  with sandbox(box) {\n    $ make\n  }\n}\n",
+            "go :: proc() {\n  near :: proc() -> str {\n    \"/srv/日本 ✓\"\n  }\n  box :: jail {\n    read_write near()\n  }\n  with jail(box) {\n    $ make\n  }\n}\n",
         ),
         // --- Types --------------------------------------------------------------------
         main_case(
@@ -1849,12 +1849,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/inline_proc_in_a_setting",
             "a proc written inline is made when code runs, so a setting or a default cannot hold one",
-            "jail :: sandbox {\n  read_only [ proc(n: str) -> str { n } ]\n}\n",
+            "work_jail :: jail {\n  read_only [ proc(n: str) -> str { n } ]\n}\n",
         ),
         main_case(
             "check/every_slot_in_one_scope",
             "runs inside the same",
-            "import \"afkd\"; import \"svc:manual\"\njail :: sandbox { network [] }\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nwork_jail :: jail { network [] }\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    with jail(work_jail) {\n      $ make\n    }\n  }\n}\n",
         ),
         main_case(
             "check/whole_run_in_one_queue",
@@ -3283,7 +3283,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/env_list_name",
             "\"GH-TOKEN\" is not an environment variable name",
-            "jail :: sandbox {\n  network [ \"api.github.com:443\" ]\n  env     [ \"HOME\", \"GH-TOKEN\" ]\n}\n",
+            "work_jail :: jail {\n  network [ \"api.github.com:443\" ]\n  env     [ \"HOME\", \"GH-TOKEN\" ]\n}\n",
         ),
         main_case(
             "settings/mismatch",
@@ -3310,27 +3310,27 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/size_not_a_size",
             "memory takes a size such as \"8G\", not \"8 GB\"",
-            "jail :: sandbox {\n  network []\n  memory  \"8 GB\"\n}\n",
+            "work_jail :: jail {\n  network []\n  memory  \"8 GB\"\n}\n",
         ),
         main_case(
             "settings/size_zero_memory",
             "memory must be more than 0",
-            "jail :: sandbox {\n  network []\n  memory  \"0\"\n}\n",
+            "work_jail :: jail {\n  network []\n  memory  \"0\"\n}\n",
         ),
         main_case(
             "settings/network_old_word",
             "network has no value \"host\"",
-            "jail :: sandbox {\n  network host\n}\n",
+            "work_jail :: jail {\n  network host\n}\n",
         ),
         main_case(
             "settings/network_unknown_word",
             "unknown name \"loopbak\"",
-            "jail :: sandbox {\n  network loopbak\n}\n",
+            "work_jail :: jail {\n  network loopbak\n}\n",
         ),
         main_case(
             "settings/network_entry_without_a_port",
             "\"github.com\" is not a network entry: the entry has no port",
-            "jail :: sandbox {\n  network \"api.anthropic.com:443\", \"github.com\"\n}\n",
+            "work_jail :: jail {\n  network \"api.anthropic.com:443\", \"github.com\"\n}\n",
         ),
         main_case(
             "settings/home_path",
@@ -3359,9 +3359,9 @@ fn cases() -> Vec<Case> {
         ),
         // --- Services, agents and the daemon block ------------------------------------
         main_case(
-            "settings/sandbox_sets_nothing",
+            "settings/jail_sets_nothing",
             "sets none of network, read_only and read_write",
-            "jail :: sandbox\n",
+            "work_jail :: jail\n",
         ),
         main_case(
             "settings/agent_timeout",
@@ -3603,8 +3603,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "warn/work_dir_not_bound",
-            "is not under a path the sandbox binds",
-            "import \"afkd\"; import \"svc:manual\"\njail :: sandbox {\n  read_write \"/srv/ブログ\"\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "is not under a path the jail binds",
+            "import \"afkd\"; import \"svc:manual\"\nwork_jail :: jail {\n  read_write \"/srv/ブログ\"\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  jail     work_jail\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "warn/password_nil",

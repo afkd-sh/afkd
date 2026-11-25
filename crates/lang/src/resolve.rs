@@ -45,7 +45,7 @@ mod alias;
 pub(crate) const PRELUDE: [&str; 19] = [
     "sh",
     "exec",
-    "sandbox",
+    "jail",
     "queue",
     "unqueue",
     "len",
@@ -93,7 +93,7 @@ const RESERVED: [&str; 43] = [
     "mut",
     "test",
     "agent",
-    "sandbox",
+    "jail",
     "queue",
     "unqueue",
     "service",
@@ -2530,7 +2530,7 @@ impl<'p> Resolver<'p, '_> {
                 item.span,
                 "the run's scratch dir is bound automatically",
             )
-            .hint("remove it: every sandbox binds the run's scratch dir read-write"),
+            .hint("remove it: every jail binds the run's scratch dir read-write"),
         );
     }
 
@@ -4422,7 +4422,7 @@ pub fn is_reserved_word(name: &str) -> bool {
 }
 
 /// Whether `name` is a prelude function's name a local, a loop variable or a parameter may
-/// take, shadowing the function in its scope (§2.5, §3.5). `sandbox` and `queue` are
+/// take, shadowing the function in its scope (§2.5, §3.5). `jail` and `queue` are
 /// definition kinds too, read by their spelling, so they stay reserved for every name.
 fn is_shadowable_prelude_word(name: &str) -> bool {
     let kinds = [DefKind::Sandbox, DefKind::Queue].map(DefKind::as_str);

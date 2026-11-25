@@ -245,8 +245,8 @@ fn word_role(
         "fs" | "git" | "env" | "int" | "float" | "sh" | "exec" | "len" | "delete_key"
         | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
         | "fail" | "inspect" => Role::Identity,
-        "sandbox" | "queue" | "unqueue" if next(TokenKind::LParen) => Role::Identity,
-        "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
+        "jail" | "queue" | "unqueue" if next(TokenKind::LParen) => Role::Identity,
+        "jail" | "queue" | "service" | "daemon" => Role::Structure,
         // A member after a `.` is a package's own: `claude.agent(…)`.
         "agent" if !after_dot => Role::Structure,
         // A package before a `.`, painted by its position alone, alike for every package; a

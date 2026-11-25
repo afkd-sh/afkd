@@ -831,7 +831,7 @@ pub fn queue() -> Schema {
     .default(Value::Int(1))])
 }
 
-/// `sandbox { … }` (§10.1).
+/// `jail { … }` (§10.1).
 #[must_use]
 pub fn sandbox() -> Schema {
     let paths = || ValueType::list(ValueType::Str(StrRule::Absolute));
@@ -970,7 +970,7 @@ pub fn service_reserved() -> Schema {
         Key::new("on_start", slot(Timing::Base)),
         Key::new("on_stop", slot(Timing::Base)),
         Key::new("work_dir", ValueType::Str(StrRule::Absolute)),
-        Key::new("sandbox", ValueType::Sandbox),
+        Key::new("jail", ValueType::Sandbox),
         Key::new("queue", ValueType::Queue),
         Key::new(
             "env",
@@ -1207,7 +1207,7 @@ pub(crate) enum UnknownSetting {
 
 /// Where a body is, for the messages [`check_body`] writes.
 pub(crate) struct BodySite {
-    /// How a message names the body: `service(daily)`, `sandbox`, `daemon`.
+    /// How a message names the body: `service(daily)`, `jail`, `daemon`.
     pub(crate) what: String,
     /// Where a missing required key is reported.
     pub(crate) span: Span,
@@ -2338,7 +2338,7 @@ fn unknown_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span, ty: &
         _ => cx.near(word, ty),
     };
     diag = diag.hint(hint.unwrap_or_else(|| match ty {
-        ValueType::Sandbox => format!("declare it: {word} :: sandbox {{ … }}"),
+        ValueType::Sandbox => format!("declare it: {word} :: jail {{ … }}"),
         ValueType::Queue => format!("declare it: {word} :: queue {{ … }}"),
         ty => format!("write {}", example(ty)),
     }));
@@ -2423,7 +2423,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::PluginStruct(of) => format!("{}{{ … }}", of.shown()),
         ValueType::List(item) | ValueType::Optional(item, _) => example(item),
         ValueType::Map(..) => "{ … }".into(),
-        ValueType::Sandbox => "<sandbox>".into(),
+        ValueType::Sandbox => "<jail>".into(),
         ValueType::Queue => "<queue>".into(),
         ValueType::Instances => format!("{}(1)", INSTANCES_FORMS[0]),
         ValueType::Slot(sig) => format!("{} {{ … }}", sig.value()),
@@ -3014,7 +3014,7 @@ mod tests {
     fn all() -> Vec<(String, Schema)> {
         let mut out = vec![
             ("queue".to_owned(), queue()),
-            ("sandbox".to_owned(), sandbox()),
+            ("jail".to_owned(), sandbox()),
             ("service".to_owned(), service_reserved()),
             ("claims".to_owned(), claim_common()),
             ("daemon".to_owned(), daemon()),

@@ -3,7 +3,7 @@
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 // §2.3's own example.
-jail :: sandbox { network [ ] read_only [ "/srv" ] } // error: missing `;` between two settings on one line // hint: separate them with `;`, or put each on its own line
+work_jail :: jail { network [ ] read_only [ "/srv" ] } // error: missing `;` between two settings on one line // hint: separate them with `;`, or put each on its own line
 
 go :: proc() { }
 stop :: proc() { }

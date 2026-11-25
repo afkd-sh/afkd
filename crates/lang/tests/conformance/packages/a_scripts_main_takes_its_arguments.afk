@@ -1,7 +1,7 @@
 // case: check
 // spec: 18, 18.2
 // A script's `main` takes its arguments, under a name of its own choosing. Constants,
-// structs, enums, procs and sandboxes are declared as in any file.
+// structs, enums, procs and jails are declared as in any file.
 GREETING :: "hello"
 
 Mode :: enum { quick, full }
@@ -11,7 +11,7 @@ Job :: struct {
   mode: Mode,
 }
 
-quiet :: sandbox {
+quiet :: jail {
   network [ ]
 }
 

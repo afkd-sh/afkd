@@ -1,7 +1,7 @@
 // case: check
 // spec: 5.1
 // Every definition form of §4.2's table, each used, with a struct type beside them:
-// a queue bare and with a body, a sandbox, an agent, a proc, a service, a schema and
+// a queue bare and with a body, a jail, an agent, a proc, a service, a schema and
 // an instance of it.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
@@ -10,7 +10,7 @@ heavy :: queue {
   capacity 2
 }
 
-jail :: sandbox {
+work_jail :: jail {
   network   [ ]
   read_only "/usr/", "/etc/ssl/"
 }
@@ -40,7 +40,7 @@ describe :: proc(t: Target, n: Note) -> str {
 
 publish :: service(manual) {
   queue   heavy
-  sandbox jail
+  jail    work_jail
   on_run proc(run: afkd.Run) {
     match writer(describe(staging, Note{ title: "日本 ✓", tries: 2 })) {
       .Ok(_) => { }

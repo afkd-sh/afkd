@@ -556,15 +556,15 @@ fn expansion() -> Vec<Adversary> {
     let shared_sandbox = {
         let mut text = "import \"afkd\"; import \"std:list\"\nimport \"svc:interval\"\n".to_owned();
         text.extend((0..15).map(|i| format!("S{i} :: list.concat(S{}, S{0})\n", i + 1)));
-        text.push_str("S15 :: [ \"/srv/a\", \"/srv/a\" ]\njail :: sandbox { read_only S0 }\n");
+        text.push_str("S15 :: [ \"/srv/a\", \"/srv/a\" ]\nwork_jail :: jail { read_only S0 }\n");
         for i in 0..1_000 {
             let _ = writeln!(
                 text,
-                "w{i} :: service(interval) {{\n  every 1h\n  sandbox jail\n  work_dir \"/srv/w\"\n  \
+                "w{i} :: service(interval) {{\n  every 1h\n  jail work_jail\n  work_dir \"/srv/w\"\n  \
                  on_run proc(run: afkd.Run) {{\n    $ echo hi\n  }}\n}}"
             );
         }
-        let unbound = "work_dir \"/srv/w\" is not under a path the sandbox binds";
+        let unbound = "work_dir \"/srv/w\" is not under a path the jail binds";
         let marked = (0..1_000)
             .map(|i| (ENTRY.to_owned(), warning(20 + 8 * i + 3, unbound)))
             .collect();
@@ -692,7 +692,7 @@ fn expansion() -> Vec<Adversary> {
             errors(&[(ENTRY, in_settings.1, &too_much_read)]),
         ),
         Adversary::new(
-            "expansion/1000_services_sharing_a_sandbox_of_a_large_constant",
+            "expansion/1000_services_sharing_a_jail_of_a_large_constant",
             entry(shared_sandbox.0),
             shared_sandbox.1,
         ),

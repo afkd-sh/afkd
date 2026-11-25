@@ -1,14 +1,14 @@
 //! End to end through the real daemon: a service's `net.http_get` calls (reference §14.17)
-//! under sandboxes whose network lists name the loopback server's port or not. Where a list
-//! does not name it nothing reaches the server and the call's error names the sandbox; where
-//! it does, and outside any sandbox, the request is answered. Each call is an `http` node of
+//! under jails whose network lists name the loopback server's port or not. Where a list
+//! does not name it nothing reaches the server and the call's error names the jail; where
+//! it does, and outside any jail, the request is answered. Each call is an `http` node of
 //! the run's `trace.jsonl`.
 //!
-//! Gated on `bwrap` on `PATH`: the daemon fails closed on a config that applies a sandbox
+//! Gated on `bwrap` on `PATH`: the daemon fails closed on a config that applies a jail
 //! policy where it cannot confine, whether or not anything spawns inside it. Nothing does
 //! here, so usable user namespaces are not needed. The always-on proof of the network rule
 //! is `afkd_system::http`'s adapter tests and the run case
-//! `conformance/run/http_goes_only_where_the_sandbox_lists`.
+//! `conformance/run/http_goes_only_where_the_jail_lists`.
 
 use crate::common::loopback::Loopback;
 use crate::common::*;
@@ -21,7 +21,7 @@ const NO_PROXY: [(&str, &str); 2] = [("NO_PROXY", "127.0.0.1"), ("no_proxy", "12
 const PONG: &str = "{\"ok\":\"日本 ✓\"}";
 
 /// Whether `bwrap` is on `PATH`, which the daemon needs to boot a config that applies a
-/// sandbox; skips loudly when it is not.
+/// jail; skips loudly when it is not.
 fn bwrap_on_path() -> bool {
     let ok = cfg!(target_os = "linux")
         && std::env::var_os("PATH").is_some_and(|path| {
@@ -29,16 +29,16 @@ fn bwrap_on_path() -> bool {
         });
     if !ok {
         eprintln!(
-            "SKIP e2e_http: no `bwrap` on PATH, so a config applying a sandbox policy will \
+            "SKIP e2e_http: no `bwrap` on PATH, so a config applying a jail policy will \
              not boot here. The always-on proof is afkd_system::http's adapter tests and \
-             conformance/run/http_goes_only_where_the_sandbox_lists."
+             conformance/run/http_goes_only_where_the_jail_lists."
         );
     }
     ok
 }
 
 #[test]
-fn an_http_call_sends_only_where_the_sandbox_network_lets_it() {
+fn an_http_call_sends_only_where_the_jail_network_lets_it() {
     if !bwrap_on_path() {
         return;
     }
@@ -49,15 +49,15 @@ fn an_http_call_sends_only_where_the_sandbox_network_lets_it() {
 
 URL :: "{url}"
 
-off_box :: sandbox {{
+off_box :: jail {{
   network []
 }}
 
-other_port :: sandbox {{
+other_port :: jail {{
   network "localhost:1"
 }}
 
-local :: sandbox {{
+local :: jail {{
   network "localhost:*"
 }}
 
@@ -77,13 +77,13 @@ caller :: service(interval) {{
       .Ok(_) => {{ }}
       .Err(_) => {{
         mut lines: list[str] = [ ]
-        with sandbox(off_box) {{
+        with jail(off_box) {{
           list.push(mut lines, ping())
         }}
-        with sandbox(other_port) {{
+        with jail(other_port) {{
           list.push(mut lines, ping())
         }}
-        with sandbox(local) {{
+        with jail(local) {{
           list.push(mut lines, ping())
         }}
         list.push(mut lines, ping())
@@ -109,8 +109,8 @@ caller :: service(interval) {{
     assert_eq!(
         written.lines().collect::<Vec<_>>(),
         [
-            format!("Err|not sent: sandbox \"off_box\" does not list {host}"),
-            format!("Err|not sent: sandbox \"other_port\" does not list {host}"),
+            format!("Err|not sent: jail \"off_box\" does not list {host}"),
+            format!("Err|not sent: jail \"other_port\" does not list {host}"),
             format!("200|{PONG}"),
             format!("200|{PONG}"),
         ],
@@ -125,7 +125,7 @@ caller :: service(interval) {{
     assert_eq!(
         seen,
         [ping.clone(), ping],
-        "only the listed port and no sandbox send"
+        "only the listed port and no jail send"
     );
 
     // The run's tree holds a node per call, labelled as the call is written with its headers

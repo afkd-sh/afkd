@@ -46,7 +46,7 @@ impl ProbeOutcome {
 /// One probed requirement: a short label, its [`ProbeOutcome`], and a reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeFinding {
-    /// A short label naming the kind of probe: the program name, `sandbox` or `skill`.
+    /// A short label naming the kind of probe: the program name, `jail` or `skill`.
     pub label: String,
     /// The specific target, when the label is not already the identity: a sandbox's or a
     /// skill's name, which names its row.
@@ -98,7 +98,7 @@ fn probe_one(
     // The target names a sandbox or skill row; an executable's label is its identity.
     let (label, target) = match req {
         HostRequirement::Executable { program, .. } => (program.clone(), None),
-        HostRequirement::Confinable { name, .. } => ("sandbox".to_owned(), Some(name.clone())),
+        HostRequirement::Confinable { name, .. } => ("jail".to_owned(), Some(name.clone())),
         HostRequirement::Skill { name, .. } => ("skill".to_owned(), Some(name.clone())),
     };
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match req {
@@ -182,7 +182,7 @@ fn probe_confinable(
         Err(err) => {
             return (
                 ProbeOutcome::Indeterminate,
-                format!("the sandbox policy could not be composed: {err}"),
+                format!("the jail policy could not be composed: {err}"),
             )
         }
     };
@@ -581,7 +581,7 @@ mod tests {
                 confinable("repo-only", sandboxed_stack()),
                 Some(&AlwaysConfines),
                 Ready,
-                "sandbox",
+                "jail",
                 Some("repo-only"),
                 Is("confinable on this host".into()),
             ),
@@ -589,7 +589,7 @@ mod tests {
                 confinable("repo-only", sandboxed_stack()),
                 None,
                 NotReady,
-                "sandbox",
+                "jail",
                 Some("repo-only"),
                 Is("no confinement backend on this host".into()),
             ),
@@ -597,7 +597,7 @@ mod tests {
                 confinable("repo-only", sandboxed_stack()),
                 Some(&AlwaysRejects),
                 NotReady,
-                "sandbox",
+                "jail",
                 Some("repo-only"),
                 has(&["cannot confine"]),
             ),
@@ -606,7 +606,7 @@ mod tests {
                 confinable("repo-only", SandboxStack(vec![])),
                 None,
                 Ready,
-                "sandbox",
+                "jail",
                 Some("repo-only"),
                 Is("no confinement needed for this policy".into()),
             ),
@@ -617,7 +617,7 @@ mod tests {
                 confinable("scratch", scratch_dir_stack()),
                 Some(&AlwaysConfines),
                 Ready,
-                "sandbox",
+                "jail",
                 Some("scratch"),
                 Is("confinable on this host (run paths checked against a stand-in)".into()),
             ),
@@ -625,7 +625,7 @@ mod tests {
                 confinable("scratch", scratch_dir_stack()),
                 Some(&AlwaysRejects),
                 NotReady,
-                "sandbox",
+                "jail",
                 Some("scratch"),
                 has(&["cannot confine"]),
             ),
@@ -634,7 +634,7 @@ mod tests {
                 confinable("repo-only", malformed),
                 Some(&AlwaysConfines),
                 Indeterminate,
-                "sandbox",
+                "jail",
                 Some("repo-only"),
                 has(&["bogus_key"]),
             ),
@@ -642,7 +642,7 @@ mod tests {
                 confinable("repo-only", sandboxed_stack()),
                 Some(&Panics),
                 Indeterminate,
-                "sandbox",
+                "jail",
                 Some("repo-only"),
                 has(&["panicked"]),
             ),

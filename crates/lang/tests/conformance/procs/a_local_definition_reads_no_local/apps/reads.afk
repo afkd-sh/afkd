@@ -7,8 +7,8 @@ ship :: proc(model: str, paths: list[str]) {
   }
   LABEL :: "release #{tag}" // error: local "tag" cannot be read in a local definition // note: "LABEL" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
   for p in paths {
-    jail :: sandbox {
-      read_only p // error: loop variable "p" cannot be read in a local definition // note: "jail" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+    work_jail :: jail {
+      read_only p // error: loop variable "p" cannot be read in a local definition // note: "work_jail" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
     }
   }
   helper :: proc() -> str {

@@ -2,7 +2,7 @@
 //
 // A constant names a value at the top level so it is written ONCE and referenced
 // everywhere else: an install prefix that appears in many paths, a token shared across
-// services, a trust-root list repeated at every sandbox. `NAME :: value` declares it,
+// services, a trust-root list repeated at every jail. `NAME :: value` declares it,
 // and names are UPPER_SNAKE. Then:
 //   NAME          the value itself, its TYPE kept (`every POLL` stays a duration,
 //                 `read_only TRUST` stays a list).
@@ -24,7 +24,7 @@ POLL  :: 30m
 MODEL :: "opus"
 TRUST :: [ "/usr", "/etc/ssl" ]
 
-repo_only :: sandbox {
+repo_only :: jail {
   network    [ ]
   read_write ROOT                                       // a constant as the whole list item
   read_only  list.concat(TRUST, [ "/etc/resolv.conf" ]) // TRUST plus one more path
@@ -39,7 +39,7 @@ docs_audit :: service(interval) {
   every POLL // POLL stays a duration
 
   work_dir "#{ROOT}/docs" // the same ROOT, interpolated with a suffix
-  sandbox  repo_only
+  jail     repo_only
 
   on_run proc(run) {
     match reviewer("Scan the docs for anything stale and list the fixes.") {

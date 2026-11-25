@@ -1,5 +1,5 @@
-//! `afkd sandbox-connect HOST PORT`, the bridge a confined `ssh` reaches a listed name
-//! through (ADR-0084 §5): it asks the sandbox's proxy, which `AFKD_SANDBOX_PROXY` names, for
+//! `afkd jail-connect HOST PORT`, the bridge a confined `ssh` reaches a listed name
+//! through (ADR-0084 §5): it asks the jail's proxy, which `AFKD_SANDBOX_PROXY` names, for
 //! `CONNECT HOST:PORT`, then moves stdin to the connection and the connection to stdout, as
 //! an `ssh` `ProxyCommand` does.
 
@@ -12,13 +12,13 @@ use crate::launch::PROXY_VARIABLE;
 /// The longest response head the bridge reads from the proxy.
 const HEAD_MAX: usize = 16 * 1024;
 
-/// Runs `afkd sandbox-connect` with `args` and returns its exit code.
+/// Runs `afkd jail-connect` with `args` and returns its exit code.
 #[must_use]
 pub fn connect(args: &[String]) -> i32 {
     match bridge(args) {
         Ok(()) => 0,
         Err(why) => {
-            eprintln!("afkd: sandbox-connect: {why}");
+            eprintln!("afkd: jail-connect: {why}");
             1
         }
     }
@@ -27,10 +27,10 @@ pub fn connect(args: &[String]) -> i32 {
 /// [`connect`], its failure as a message.
 fn bridge(args: &[String]) -> Result<(), String> {
     let [host, port] = args else {
-        return Err("usage: afkd sandbox-connect HOST PORT".to_owned());
+        return Err("usage: afkd jail-connect HOST PORT".to_owned());
     };
     let url = std::env::var(PROXY_VARIABLE)
-        .map_err(|_| format!("{PROXY_VARIABLE} names no proxy: this runs inside a sandbox"))?;
+        .map_err(|_| format!("{PROXY_VARIABLE} names no proxy: this runs inside a jail"))?;
     let address = url
         .strip_prefix("http://")
         .map(|rest| rest.trim_end_matches('/'))

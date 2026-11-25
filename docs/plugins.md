@@ -41,7 +41,7 @@ Which one do you want?
   attaches to the daemon's control socket and speaks the same protocol the dashboard and
   the scripted verbs already speak. Every installed companion runs, configured by its
   `plugins/@scope/name.afk`.
-- You want to ship a working recipe — a service, a sandbox policy, a set of agents — for
+- You want to ship a working recipe — a service, a jail policy, a set of agents — for
   someone to import into their config. That is a **conf pack**, and it runs nothing.
 
 ## Where a plugin lives
@@ -530,7 +530,7 @@ anything is placed, and names the rule.
 - **A name a config cannot write**: a handle type, enum, struct, member, field, kind,
   setting, slot, reply field, action, parameter or withable that is not an identifier, is
   `_`, or is a keyword such as `for`, `in` or `return`. A parameter may not be any reserved
-  word at all, `env` and `sandbox` included. A type of your own is `Ada_Case` and an enum's
+  word at all, `env` and `jail` included. A type of your own is `Ada_Case` and an enum's
   member or a struct's field `lower_snake`:
   ``declares member `Urgent` on enum `Priority`, which is not lower_snake; name it `urgent` ``.
 - **An enum with no `values` or a struct with no `[[struct.field]]`**, and a member or
@@ -1011,7 +1011,7 @@ own agent keys — `timeout`, `skills`, `session` — are afkd's, and never cros
 
 `state_dir` is your plugin's own directory
 ([a directory that outlives the call](#a-directory-that-outlives-the-call)). Your child may
-write it whatever the service's sandbox allows, and it is not one of the task's
+write it whatever the service's jail allows, and it is not one of the task's
 `granted_dirs`.
 
 The reply is one envelope. `outcome` is `finished`, `unfinished`, `no_reply` or
@@ -1038,7 +1038,7 @@ a reason of yours belongs on stderr, where the service log keeps it. The agent's
 the agent's `timeout` and, on expiry, ends your whole process group and records
 `cut_short` whatever you say afterwards. Accepting `cut_short` on the wire lets you
 *classify* a run you abandoned; it never lets you *enforce* the bound. Confinement is the
-same: the spawn goes through afkd's one chokepoint, so a sandboxed service wraps your
+same: the spawn goes through afkd's one chokepoint, so a jailed service wraps your
 plugin and everything it forks, and there is no opting out.
 
 ### A complete worker plugin
@@ -1151,7 +1151,7 @@ What a failure does is the language's rule for any call that can fail
 - **A failing post-run hook** is logged, and never changes the run's outcome.
 
 An action on this route runs in your trigger child, which is **unconfined** whatever
-sandbox the calling slot's own statements run under: it is the plugin that arms your
+jail the calling slot's own statements run under: it is the plugin that arms your
 service, not a step.
 
 ### The call request
@@ -1221,7 +1221,7 @@ per call, nothing pooled:
   keep between calls goes in
   [its state directory](#a-directory-that-outlives-the-call).
 - **The calling service's confinement applies**, as to any `$` line it runs: the child
-  starts in its `work_dir`, with its `env`, under its `sandbox` and any `with sandbox(...)`
+  starts in its `work_dir`, with its `env`, under its `jail` and any `with jail(...)`
   around the call. Your state directory is always writable.
 - **The 60-second call deadline applies**, and your stderr reaches the service log under
   the same `[<install name>:err]` tag a trigger child's does.
@@ -2106,7 +2106,7 @@ any refused teardown.
 Anywhere else, afkd starts a child for the scope, the way it starts
 [a child for one call](#a-child-for-one-call): no `hello`, an `enter` that carries
 `"proto":2`, your `settings` and your `state_dir`, and the calling service's `work_dir`, `env`
-and `sandbox`. That child receives
+and `jail`. That child receives
 exactly `enter` and then `exit`, lives for the whole block, and is then ended. Actions the
 block calls get children of their own. A kill aimed at the run, such as an agent's deadline
 or a cancelled `parallel` branch, does not reach the scope's child, so its `exit` still
@@ -2128,10 +2128,10 @@ there rather than derive it.
 - **It lasts.** Calls, restarts and `afkd update` leave it as it is. `afkd uninstall`
   removes it with your plugin, and so does `afkd self-uninstall`.
 - **A confined child may write it.** A child for one call, a scope's child and a worker run
-  under the calling service's sandbox, and afkd grants your directory read-write whatever
-  that sandbox says. The grant is this one directory and nothing else of afkd's state. Like
+  under the calling service's jail, and afkd grants your directory read-write whatever
+  that jail says. The grant is this one directory and nothing else of afkd's state. Like
   every confined step, the child also has the run's own scratch directory, which every
-  sandbox binds read-write. A worker's agent runs inside the same confinement, so it can read
+  jail binds read-write. A worker's agent runs inside the same confinement, so it can read
   what you keep there.
 - **Your children run side by side.** It is one directory per installed plugin, shared by
   your trigger child, a child per action call (several at once in a `parallel`), a scope's
@@ -2553,4 +2553,4 @@ uninstall and install by name again.
 - [The afk language](language/reference.md) — the reference: plugins and leaf names (§13),
   slots (§10.3), plugin trigger kinds and their hooks (§11.9) and failure (§4.13).
 - [CLI](cli.md#afkd-plugins--what-is-installed) — the four verbs as an operator runs them.
-- [Concepts](concepts.md) — service, trigger, run, step, agent, sandbox, daemon.
+- [Concepts](concepts.md) — service, trigger, run, step, agent, jail, daemon.

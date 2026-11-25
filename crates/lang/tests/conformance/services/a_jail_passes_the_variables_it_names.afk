@@ -1,50 +1,50 @@
 // case: check
 // spec: 8.1, 8.2
-// A sandbox's `env` lists the names of the daemon's environment variables its commands and
+// A jail's `env` lists the names of the daemon's environment variables its commands and
 // agents get, a constant's and a lone name too, lowercase and a leading `_` included. `env`
-// alone does not satisfy the rule that a sandbox sets one of network, read_only and
-// read_write, and `env []` passes none. An inner `with sandbox(…)` that sets no `env` takes
+// alone does not satisfy the rule that a jail sets one of network, read_only and
+// read_write, and `env []` passes none. An inner `with jail(…)` that sets no `env` takes
 // the outer one's names.
 import "afkd"; import "svc:manual"; import "std:list"
 
 REPO     :: "/home/user/Projects/リポジトリ"
 JAIL_ENV :: [ "HOME", "PATH", "LANG" ]
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    [ "api.anthropic.com:443", "github.com:22" ]
   read_write REPO
   read_only  "/usr", "/etc"
   env        list.concat(JAIL_ENV, [ "CLAUDE_CODE_OAUTH_TOKEN", "http_proxy", "_AFKD_LOCAL" ])
 }
 
-pathed :: sandbox {
+pathed :: jail {
   network [ ]
   env     "PATH"
 }
 
-bare :: sandbox {
+bare :: jail {
   read_only "/srv/déploiement"
   env       [ ]
 }
 
-offline :: sandbox {
+offline :: jail {
   network [ ]
 }
 
 build :: service(manual) {
   work_dir REPO
-  sandbox  repo_jail
+  jail     repo_jail
   env      { DEPLOY_REGION: "大阪" }
 
   on_run proc(run: afkd.Run) {
     $ cargo build
-    with sandbox(offline) {
+    with jail(offline) {
       $ cargo test --offline -- "大きな入力"
     }
-    with sandbox(pathed) {
+    with jail(pathed) {
       $ env
     }
-    with sandbox(bare) {
+    with jail(bare) {
       $ /usr/bin/env
     }
   }

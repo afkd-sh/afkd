@@ -30,7 +30,7 @@ work_root :: proc() -> str {
 ///
 /// Returns the repo's dir and its cache's.
 repo_dirs :: proc() -> list[str] {
-  jail := repo_jail
+  work_jail := repo_jail
   [ "/srv/app", "/srv/app/.cache" ]
 }
 
@@ -46,12 +46,12 @@ describe :: proc() -> str {
   name_of()
 }
 
-probed :: sandbox {
+probed :: jail {
   read_write host_dirs() // error: host_dirs() cannot run at load: it reaches sh at daemon.afk:11, through host_dirs -> probe // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
 }
 
-repo_jail :: sandbox {
-  read_write repo_dirs() // error: sandbox cycle: repo_jail -> repo_dirs -> repo_jail // hint: a sandbox cannot depend on itself
+repo_jail :: jail {
+  read_write repo_dirs() // error: jail cycle: repo_jail -> repo_dirs -> repo_jail // hint: a jail cannot depend on itself
 }
 
 site :: service(manual) {

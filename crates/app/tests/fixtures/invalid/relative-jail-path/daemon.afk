@@ -1,4 +1,4 @@
-// A sandbox `read_write` path is relative; sandbox paths must be absolute.
+// A jail `read_write` path is relative; jail paths must be absolute.
 //@ expect: err
 //@ message: read_write takes an absolute path, not "./workspace"
 //@ span: 11:14-11:27
@@ -6,7 +6,7 @@
 import "afkd"
 import "svc:interval"
 
-repo_only :: sandbox {
+repo_only :: jail {
   network    [ ]
   read_write "./workspace"
   read_only  "/usr", "/home/user/Projects/acme"
@@ -16,7 +16,7 @@ acme :: service(interval) {
   every 1h
 
   work_dir "/home/user/Projects/acme"
-  sandbox  repo_only
+  jail     repo_only
 
   on_run proc(run: afkd.Run) {
     $ cargo build

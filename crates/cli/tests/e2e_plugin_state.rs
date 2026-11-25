@@ -1,5 +1,5 @@
 //! End-to-end a plugin's own state directory (docs/plugins.md, *A directory that outlives the
-//! call*): the real `afkd` binary runs an interval service under a sandbox that refuses writes
+//! call*): the real `afkd` binary runs an interval service under a jail that refuses writes
 //! anywhere but its `work_dir`, and the service calls a proto 2 plugin's actions, each over a
 //! child started for that one call. The plugin, `@test/keeper`, keeps a value in the
 //! `state_dir` its request names and reads it back in a later call, and in a call of a second
@@ -48,7 +48,7 @@ fn install_dir(home: &Path) -> PathBuf {
     plugins_root(home).join("@test").join("keeper")
 }
 
-/// The service's `work_dir`, the one path its sandbox lets it write.
+/// The service's `work_dir`, the one path its jail lets it write.
 fn work_dir(home: &Path) -> PathBuf {
     home.join("work")
 }
@@ -128,7 +128,7 @@ fn config(home: &Path, phase: Phase) -> String {
 
 import "@test/keeper"
 
-locked :: sandbox {{
+locked :: jail {{
   network    []
   read_only  [ "/usr", "/etc", "{plugins}" ]
   read_write [ "{work}" ]
@@ -138,7 +138,7 @@ locked :: sandbox {{
 vault :: service(interval) {{
   every    100ms
   work_dir "{work}"
-  sandbox  locked
+  jail     locked
 
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}

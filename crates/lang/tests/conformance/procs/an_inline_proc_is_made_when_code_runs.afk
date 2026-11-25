@@ -2,7 +2,7 @@
 // spec: 6.4, 6.2
 // A proc written inline is made when code runs, so a setting or a parameter's default cannot
 // hold one: declare it with `::` and use its name, which both take.
-jail :: sandbox {
+work_jail :: jail {
   read_only [ proc(n: str) -> str { n } ] // error: a proc written inline is made when code runs, so a setting or a default cannot hold one // hint: declare it with ::, name :: proc(…) { … }, and use its name
 }
 

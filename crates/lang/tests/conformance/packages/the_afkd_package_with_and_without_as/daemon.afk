@@ -15,7 +15,7 @@ Held :: struct {
   run: afkd.Run,
   outcome: afkd.Outcome,
   service: afkd.Service,
-  sandbox: afkd.Sandbox,
+  jail: afkd.Jail,
   queue: afkd.Queue,
   result: afkd.Process_Result,
   failure: afkd.Process_Error,

@@ -2603,7 +2603,7 @@ fn local_proc_at_load(span: Span, name: &str) -> Diagnostic {
     .hint(format!("move {name} to the top level of the file"))
 }
 
-/// "sandbox cycle: …" at `span`, a call in a setting of a definition of kind `kind` whose
+/// "jail cycle: …" at `span`, a call in a setting of a definition of kind `kind` whose
 /// proc reads the definition back, through the definitions and procs `chain`.
 fn definition_cycle(span: Span, kind: &str, chain: &[&str]) -> Diagnostic {
     Diagnostic::error(span, format!("{kind} cycle: {}", chain.join(" -> ")))

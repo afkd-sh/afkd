@@ -5,34 +5,34 @@
 // to start in, while `swap "0"` means no swap.
 import "afkd"; import "svc:manual"
 
-spaced :: sandbox {
+spaced :: jail {
   network [ ]
   memory  "8 GB" // error: memory takes a size such as "8G", not "8 GB" // hint: write a whole number and one of K, M, G or T, counted in 1024s
 }
 
-lowercase :: sandbox {
+lowercase :: jail {
   network [ ]
   swap    "8g" // error: swap takes a size such as "8G", not "8g"
 }
 
-fractional :: sandbox {
+fractional :: jail {
   network [ ]
   memory  "1.5G" // error: memory takes a size such as "8G", not "1.5G"
 }
 
-starved :: sandbox {
+starved :: jail {
   network [ ]
   memory  "0" // error: memory must be more than 0 // hint: a step with no memory cannot start; leave memory out for the default
 }
 
-no_swap :: sandbox {
+no_swap :: jail {
   network [ ]
   memory  "256M"
   swap    "0"
 }
 
 build :: service(manual) {
-  sandbox no_swap
+  jail no_swap
   on_run proc(run: afkd.Run) {
     $ echo "メモリ ✓"
   }

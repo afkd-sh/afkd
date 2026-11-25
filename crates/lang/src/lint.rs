@@ -161,11 +161,11 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     load_rule(
         Lint::ScratchDirBound,
-        "No sandbox lists the run's scratch dir, which every sandbox binds.",
+        "No jail lists the run's scratch dir, which every jail binds.",
     ),
     load_rule(
         Lint::WorkDirUnbound,
-        "A sandboxed service's `work_dir` is under a path its sandbox binds.",
+        "A jailed service's `work_dir` is under a path its jail binds.",
     ),
     load_rule(
         Lint::PausedQueue,

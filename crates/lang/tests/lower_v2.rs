@@ -278,7 +278,7 @@ fn code(slot: Option<&Arc<afkd_lang::ir::Code>>) -> &afkd_lang::ir::Code {
 }
 
 #[test]
-fn a_sandbox_binds_the_dirs_a_proc_computes_at_load() {
+fn a_jail_binds_the_dirs_a_proc_computes_at_load() {
     // reference §5.2: the proc a constant calls runs at load on the machine that loads the
     // config, and the sandbox binds what it returned, then the run's scratch dir (§8.1):
     // on `build-01` its `if` takes the fixed path, elsewhere the dir `REPO_DIR` names, or
@@ -301,7 +301,7 @@ repo_dirs :: proc() -> list[str] {
 
 DIRS :: repo_dirs()
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write DIRS
   read_only  "/usr/", "/etc/ssl/"
@@ -382,7 +382,7 @@ lanes_here :: proc(names: list[str]) -> int {
   len(names)
 }
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write repo_dirs()
   read_only  "/usr/", "/etc/ssl/"
@@ -392,7 +392,7 @@ stages :: queue { capacity lanes_here(LANES) }
 
 site :: service(manual) {
   work_dir app_dir()
-  sandbox  repo_jail
+  jail     repo_jail
   queue    stages
   on_run proc(run: afkd.Run) {
     $ touch .cache/stamp
@@ -470,7 +470,7 @@ greet :: proc(name := str.upper("ada — 日本")) -> str {
   "hello #{name}"
 }
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   read_write path.join([ HOME, ".cache", str.lower(USER) ])
 }
 
@@ -478,7 +478,7 @@ stages :: queue { capacity int.from_str(env.get("STAGES") ?? "—") ?? math.max(
 
 site :: service(manual) {
   work_dir path.dir("/srv/app/日本 ✓/x")
-  sandbox  repo_jail
+  jail     repo_jail
   queue    stages
   on_run proc(run: afkd.Run) {
     $ echo #{greet()}
@@ -616,7 +616,7 @@ fn a_wide_program_lowers() {
     assert!(!nightly.persist_runs, "keep_runs on_fail");
     assert!(nightly.stop_on_error, "stop_on_fail true");
     assert!(!nightly.autostart);
-    assert_eq!(nightly.sandbox.as_deref(), Some("jail"));
+    assert_eq!(nightly.sandbox.as_deref(), Some("work_jail"));
     let lane = nightly.queue.as_ref().expect("a lane");
     assert_eq!(
         (lane.name.as_str(), lane.priority, lane.weight.get()),
@@ -797,12 +797,12 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
     model  "opus"
     effort high
   }
-  jail :: sandbox {
+  work_jail :: jail {
     network []
     read_only "/srv/日本"
   }
   helper :: proc(text: str) {
-    with sandbox(jail) {
+    with jail(work_jail) {
       $ echo #{text}
     }
   }
@@ -838,7 +838,7 @@ site :: service(interval) {
         .iter()
         .map(|s| (s.name.as_str(), s.namespace.as_str()))
         .collect();
-    assert_eq!(sandboxes, [("apps.review::jail", "apps")]);
+    assert_eq!(sandboxes, [("apps.review::work_jail", "apps")]);
     let workflows: Vec<(&str, &str)> = config
         .workflows
         .iter()

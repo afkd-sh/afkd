@@ -90,7 +90,7 @@ pub struct Queue {
     pub settings: Settings,
 }
 
-/// `name :: sandbox { … }` (§10).
+/// `name :: jail { … }` (§10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sandbox {
     /// Its name and place.

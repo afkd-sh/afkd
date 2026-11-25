@@ -13,7 +13,7 @@ Lane :: enum { queued, after(duration) }
 Gate :: enum { queued, passed(int), failed(str, duration) }
 
 waits :: agent(claude) -> duration // error: a reply is JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-boxed :: agent(codex) -> afkd.Sandbox // error: a reply is JSON data, not an afkd.Sandbox
+boxed :: agent(codex) -> afkd.Jail // error: a reply is JSON data, not an afkd.Jail
 nested :: agent(claude) -> list[claude.Agent] // error: a reply is JSON data, not a list[claude.Agent]
 files :: agent(claude) -> list[Bad_File] // error: a reply is JSON data, and Bad_File.when is a duration
 forest :: agent(codex) -> map[str, Tree?] // error: a reply is JSON data, and Tree.run is an afkd.Run?

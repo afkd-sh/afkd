@@ -1547,7 +1547,7 @@ impl<'s> Parser<'s> {
         }))
     }
 
-    /// The definition kind `word`, the next token, starts. `queue` and `sandbox` are
+    /// The definition kind `word`, the next token, starts. `queue` and `jail` are
     /// also a namespace and a prelude call, so only a bare one or one with a body is
     /// a definition; `service` always is, and `agent` before its `(`.
     fn def_kind(&self, word: &str) -> Option<DefKind> {
@@ -1561,14 +1561,14 @@ impl<'s> Parser<'s> {
         );
         match word {
             "queue" if bare => Some(DefKind::Queue),
-            "sandbox" if bare => Some(DefKind::Sandbox),
+            "jail" if bare => Some(DefKind::Sandbox),
             "agent" if self.nth(1) == &TokenKind::LParen => Some(DefKind::Agent),
             "service" => Some(DefKind::Service),
             _ => None,
         }
     }
 
-    /// `queue`, `sandbox`, `service(kind)` or `agent(kind)`, at the kind word, then that
+    /// `queue`, `jail`, `service(kind)` or `agent(kind)`, at the kind word, then that
     /// agent's optional `-> T` and an optional body, declared as `name`.
     fn definition(&mut self, name: &str, kind: DefKind) -> PResult<Definition> {
         let kind_span = self.bump();
@@ -5309,7 +5309,7 @@ fn lowercase_builtin(word: &str, agents: &[AgentDecl]) -> Option<String> {
                 "an agent's type names its kind: write {kinds}a plugin's `<leaf>.Agent`"
             ));
         }
-        "sandbox" => "afkd.Sandbox",
+        "jail" => "afkd.Jail",
         "queue" => "afkd.Queue",
         "service" => "afkd.Service",
         "scope" => "afkd.Scope",

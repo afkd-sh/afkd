@@ -202,7 +202,7 @@ pub fn frame_imports(block: &str, agents: &'static [AgentDecl]) -> String {
 }
 
 /// The definitions a **partial** block's frame must bring: one minimal definition per name
-/// the block calls as an agent, a sandbox it enters or sets, a lane it joins, or a lane it
+/// the block calls as an agent, a jail it enters or sets, a lane it joins, or a lane it
 /// resizes or a service it starts, stops, restarts or runs by a literal name, the base of
 /// a copy's (`"develop.1"`) — deduplicated in first-seen order, and never for a name the
 /// block declares or `bound_names` binds itself.
@@ -219,7 +219,7 @@ pub fn frame_imports(block: &str, agents: &'static [AgentDecl]) -> String {
 /// frames nothing.
 ///
 /// Names come from `code_tokens`, so a prompt, a comment or a `$` line that mentions
-/// `sandbox(x)` frames nothing.
+/// `jail(x)` frames nothing.
 #[must_use]
 pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
     let tokens = code_tokens(block);
@@ -258,12 +258,12 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                 && tokens.get(index + 2).is_none_or(|t| t.line > token.line)
         };
         let (name, definition) = match (token.text, text(index + 1)) {
-            ("sandbox", "(") if plain(index + 2) => {
+            ("jail", "(") if plain(index + 2) => {
                 let name = text(index + 2);
-                (name, format!("{name} :: sandbox {{ network [] }}\n"))
+                (name, format!("{name} :: jail {{ network [] }}\n"))
             }
-            ("sandbox", name) if setting() && plain(index + 1) => {
-                (name, format!("{name} :: sandbox {{ network [] }}\n"))
+            ("jail", name) if setting() && plain(index + 1) => {
+                (name, format!("{name} :: jail {{ network [] }}\n"))
             }
             ("queue" | "unqueue", "(") if plain(index + 2) => {
                 let name = text(index + 2);
@@ -308,7 +308,7 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                 }
             }
             (name, "(")
-                if !matches!(name, "sandbox" | "queue")
+                if !matches!(name, "jail" | "queue")
                     && !is_reserved_word(name)
                     && stdlib::lookup(None, name).is_none() =>
             {

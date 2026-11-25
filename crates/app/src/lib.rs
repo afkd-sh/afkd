@@ -866,7 +866,7 @@ pub(crate) enum ReloadBuild {
 /// confiner is baked in at construction, so rather than half-apply (every run failing
 /// closed at spawn), the reload fails closed now.
 const RELOAD_NEEDS_CONFINER: &str =
-    "this reload now requires sandbox confinement, but afkd was started without a \
+    "this reload now requires jail confinement, but afkd was started without a \
      confiner installed; restart afkd to adopt it (a confiner cannot be hot-swapped \
      onto a running supervisor - keeping the previous configuration)";
 
@@ -1499,8 +1499,8 @@ fn build_service(
     })
 }
 
-/// Desugars the service-level `sandbox NAME` for one slot: the code confined to `name` as
-/// its outermost scope, so an inner `with sandbox` still only narrows. The one place the
+/// Desugars the service-level `jail NAME` for one slot: the code confined to `name` as
+/// its outermost scope, so an inner `with jail` still only narrows. The one place the
 /// property becomes runtime confinement.
 fn wrap_service_sandbox(sandbox: Option<&str>, code: Option<&Arc<ir::Code>>) -> Body {
     Body::new(code.cloned()).confined(sandbox)
@@ -1600,8 +1600,8 @@ fn checked_sandbox_registry(config: &Config) -> Result<Vec<(String, SandboxPolic
     let registry = sandbox_registry(&config.sandboxes);
     let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
     afkd_sandbox::validate(&all_stack).map_err(|err| ConfigError::InvalidSetting {
-        kind: "sandbox".to_owned(),
-        key: "sandbox".to_owned(),
+        kind: "jail".to_owned(),
+        key: "jail".to_owned(),
         line: err.line(),
         problem: err.message().to_owned(),
     })?;
@@ -1619,7 +1619,7 @@ pub(crate) fn sandbox_registry(sandboxes: &[Sandbox]) -> Vec<(String, SandboxPol
 
 /// The distinct sandbox stacks a `service` actually applies, each paired with its policy
 /// name, for `doctor`'s readiness probes. Walks every sandbox a body or reached proc names,
-/// not only a literal `with sandbox(NAME)`: a proc may confine with its parameter, and
+/// not only a literal `with jail(NAME)`: a proc may confine with its parameter, and
 /// confinement selection fails open on an under-report.
 pub(crate) fn confinable_stacks(
     config: &Config,
@@ -1898,7 +1898,7 @@ mod tests {
             kinds: &["fswatch"],
         },
         ExpectedConfig {
-            entry: "gallery/06-sandbox/daemon.afk",
+            entry: "gallery/06-jail/daemon.afk",
             kinds: &["interval", "interval"],
         },
         ExpectedConfig {
@@ -2601,7 +2601,7 @@ mod tests {
         let empty = wrap_service_sandbox(locked.as_deref(), None);
         assert!(
             empty.is_empty() && empty.sandbox().is_none(),
-            "an empty body under `sandbox NAME` stays empty: {empty:?}"
+            "an empty body under `jail NAME` stays empty: {empty:?}"
         );
         // Parity: the same property over real code still confines it, so the empty arm
         // cannot over-apply.
@@ -2949,28 +2949,28 @@ mod tests {
 
     #[test]
     fn uses_in_sandbox_reads_every_sandbox_v2_code_names() {
-        // A v2 body confines through `with sandbox(…)`, which is code, not an `in_sandbox`
-        // step. Each service reaches its sandbox another way: straight in the slot, two
-        // procs down, through a proc's `afkd.Sandbox` parameter (the sandbox is written
+        // A v2 body confines through `with jail(…)`, which is code, not an `in_sandbox`
+        // step. Each service reaches its jail another way: straight in the slot, two
+        // procs down, through a proc's `afkd.Jail` parameter (the jail is written
         // only at the call site), in an `else`, in `on_stop` alone, and in a `parallel
         // for` branch. Every one applies a sandbox, so every one must read as confined —
         // an under-report runs it unconfined (ADR-0011 §5).
         let cfg = load_src(
             r#"import "afkd"; import "svc:interval"
 
-            jail :: sandbox { network []; read_write [ "/tmp" ]; read_only [ "/usr" ] }
-            other :: sandbox { network "*:443" }
+            work_jail :: jail { network []; read_write [ "/tmp" ]; read_only [ "/usr" ] }
+            other :: jail { network "*:443" }
 
             inner :: proc() {
-              with sandbox(jail) {
+              with jail(work_jail) {
                 $ echo "ünïcode — inner" > ok.txt
               }
             }
             outer :: proc() {
               inner()
             }
-            boxed :: proc(s: afkd.Sandbox) {
-              with sandbox(s) {
+            boxed :: proc(j: afkd.Jail) {
+              with jail(j) {
                 $ true
               }
             }
@@ -2979,7 +2979,7 @@ mod tests {
               every 1s
               on_run proc(run: afkd.Run) {
                 $ echo before
-                with sandbox(jail) {
+                with jail(work_jail) {
                   $ echo OK > ok.txt
                 }
               }
@@ -3004,7 +3004,7 @@ mod tests {
                     $ true
                   }
                   .Err(_) => {
-                    with sandbox(jail) {
+                    with jail(work_jail) {
                       $ true
                     }
                   }
@@ -3017,7 +3017,7 @@ mod tests {
                 $ true
               }
               on_stop proc() {
-                with sandbox(jail) {
+                with jail(work_jail) {
                   $ echo torn >> cleanup.txt
                 }
               }
@@ -3026,7 +3026,7 @@ mod tests {
               every 1s
               on_run proc(run: afkd.Run) {
                 parallel for x in [ "a", "b" ] {
-                  with sandbox(jail) {
+                  with jail(work_jail) {
                     $ true
                   }
                 }
@@ -3035,7 +3035,7 @@ mod tests {
             unconfined :: service(interval) {
               every 1s
               on_run proc(run: afkd.Run) {
-                $ echo "no sandbox here"
+                $ echo "no jail here"
               }
             }
             "#,
@@ -3064,7 +3064,7 @@ mod tests {
                 .map(|(name, policy)| (name.as_str(), policy.policy()))
                 .collect::<Vec<_>>(),
             [
-                ("jail", &cfg.sandboxes[0].policy),
+                ("work_jail", &cfg.sandboxes[0].policy),
                 ("other", &cfg.sandboxes[1].policy)
             ]
         );
@@ -3075,8 +3075,8 @@ mod tests {
                 .map(|(name, _)| name)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names("direct"), vec!["jail"]);
-        assert_eq!(names("via_proc"), vec!["jail"]);
+        assert_eq!(names("direct"), vec!["work_jail"]);
+        assert_eq!(names("via_proc"), vec!["work_jail"]);
         assert_eq!(names("via_param"), vec!["other"]);
     }
 
@@ -3114,15 +3114,15 @@ mod tests {
         // (ADR-0014 §7). An agent declares its worker's CLI — the router builds exactly the
         // provider a config names, so a codex-only config needs no claude. A service that
         // applies a sandbox declares one `Confinable` probe naming the policy, however it
-        // applies it: the `sandbox` setting (folded in from the config, so a service whose
-        // slots are all empty still probes), or a `with sandbox(…)` scope after an unconfined
+        // applies it: the `jail` setting (folded in from the config, so a service whose
+        // slots are all empty still probes), or a `with jail(…)` scope after an unconfined
         // command. Defining a sandbox is not confinement (ADR-0015 §2), triggers declare
         // nothing, and identical requirements de-duplicate across nodes.
         type Names = &'static [&'static str];
         let sandboxed = |setting: &str, body: &str| {
             format!(
                 "import \"afkd\"; import \"svc:interval\"\n\n\
-                 repo_only :: sandbox {{ network []; read_write [ \"/repo\" ] }}\n\n\
+                 repo_only :: jail {{ network []; read_write [ \"/repo\" ] }}\n\n\
                  a :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  {setting}\n  \
                  on_run proc(run: afkd.Run) {{\n    {body}\n  }}\n}}\n"
             )
@@ -3136,9 +3136,9 @@ mod tests {
             )
         };
         let two_on_one = format!(
-            "{}\nb :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  sandbox repo_only\n  \
+            "{}\nb :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  jail repo_only\n  \
              on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n",
-            sandboxed("sandbox repo_only", "$ true")
+            sandboxed("jail repo_only", "$ true")
         );
         let rows: [(&str, String, Names, Names, Names); 8] = [
             ("a claude agent", agent("claude", ""), &["claude"], &[], &[]),
@@ -3150,31 +3150,31 @@ mod tests {
                 &[],
             ),
             (
-                "the sandbox setting",
-                sandboxed("sandbox repo_only", "$ true"),
+                "the jail setting",
+                sandboxed("jail repo_only", "$ true"),
                 &[],
                 &[],
                 &["repo_only"],
             ),
             (
                 "the setting over empty bodies",
-                sandboxed("sandbox repo_only", ""),
+                sandboxed("jail repo_only", ""),
                 &[],
                 &[],
                 &["repo_only"],
             ),
             (
-                "a `with sandbox` scope",
+                "a `with jail` scope",
                 sandboxed(
                     "",
-                    "$ echo before\n    with sandbox(repo_only) {\n      $ echo OK > ok.txt\n    }",
+                    "$ echo before\n    with jail(repo_only) {\n      $ echo OK > ok.txt\n    }",
                 ),
                 &[],
                 &[],
                 &["repo_only"],
             ),
             (
-                "a defined but unapplied sandbox",
+                "a defined but unapplied jail",
                 sandboxed("", "$ true"),
                 &[],
                 &[],
@@ -3188,7 +3188,7 @@ mod tests {
                 &[],
             ),
             (
-                "two services on one sandbox",
+                "two services on one jail",
                 two_on_one,
                 &[],
                 &[],
@@ -4183,12 +4183,12 @@ mod tests {
         // available on this host, since selection probes it.
         let sandboxed = r#"import "afkd"; import "svc:interval"
 
-            repo_only :: sandbox { network []; read_write [ "/repo" ] }
+            repo_only :: jail { network []; read_write [ "/repo" ] }
 
             s :: service(interval) {
               every    1s
               work_dir "/repo"
-              sandbox  repo_only
+              jail     repo_only
               on_run proc(run: afkd.Run) {
                 $ true
               }
@@ -4536,8 +4536,8 @@ role = "worker"
 
     #[test]
     fn a_services_env_and_sandbox_cover_its_trigger_hooks() {
-        // A service's `env` and `sandbox` cover every slot it has (reference §10.2): its
-        // trigger hooks are confined by its sandbox exactly as `init`/`cleanup` are, and
+        // A service's `env` and `jail` cover every slot it has (reference §10.2): its
+        // trigger hooks are confined by its jail exactly as `init`/`cleanup` are, and
         // run with its env baseline, which `ServiceRunner::context_for` merges for every
         // body (`context_for_builds_each_runs_context`). The sandbox lists no
         // scratch dir and still binds it read-write.
@@ -4548,7 +4548,7 @@ role = "worker"
 
 import "@acme/kanban"
 
-jail :: sandbox {
+work_jail :: jail {
   read_only [ "/usr/", "/etc/" ]
   network   []
 }
@@ -4556,7 +4556,7 @@ jail :: sandbox {
 develop :: service(kanban) {
   board   "Sprint — 監視"
   env     { HOOK_TAG: "hook ✓ 日本" }
-  sandbox jail
+  jail    work_jail
   on_claim proc(card: kanban.Card) {
     $ echo "claimed $HOOK_TAG"
   }
@@ -4597,15 +4597,15 @@ develop :: service(kanban) {
         assert_eq!(names, ["on_claim", "on_done", "on_park", "on_fail"]);
         for ((name, body), written) in hooks.iter().zip(&develop.hooks) {
             assert!(
-                body.sandbox() == Some("jail") && body.code() == written.body.as_deref(),
+                body.sandbox() == Some("work_jail") && body.code() == written.body.as_deref(),
                 "{name} runs inside the service's sandbox: {body:?}",
             );
         }
         let jail = config
             .sandboxes
             .iter()
-            .find(|s| s.name == "jail")
-            .expect("jail");
+            .find(|s| s.name == "work_jail")
+            .expect("work_jail");
         assert_eq!(
             jail.policy.list("read_write"),
             ["@{run:scratch_dir}"],

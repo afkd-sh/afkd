@@ -1,25 +1,25 @@
-// 06 — Reusable sandbox: a `with sandbox` region + the whole-service `sandbox` setting
+// 06 — Reusable jail: a `with jail` region + the whole-service `jail` setting
 //
-// A `sandbox` names a confinement policy once; it is then APPLIED in one of two ways,
+// A `jail` names a confinement policy once; it is then APPLIED in one of two ways,
 // both the same mechanism:
-//   with sandbox(NAME) { ... }   wrap a REGION: every command and agent inside runs confined.
-//   sandbox NAME                 a whole-service SETTING: confines every slot of the
-//                                service (`on_start`, `on_run`, `on_stop`) the same way.
-// There is no agent or per-call sandbox setting; confinement is only ever a scope.
+//   with jail(NAME) { ... }   wrap a REGION: every command and agent inside runs confined.
+//   jail NAME                 a whole-service SETTING: confines every slot of the
+//                             service (`on_start`, `on_run`, `on_stop`) the same way.
+// There is no agent or per-call jail setting; confinement is only ever a scope.
 //
 // The policy keys are intent vocabulary (the `network` entries it reaches, the
 // `read_only`/`read_write` paths and the `env` names of the daemon's environment
 // variables it passes on), enforced by whichever platform backend afkd selects. A
 // confined command gets no other of the daemon's variables. Paths MUST be absolute.
-// Every sandbox also binds the run's own scratch dir read-write, so it is never listed.
+// Every jail also binds the run's own scratch dir read-write, so it is never listed.
 //
-// Note: a config that uses a sandbox is also what `afkd doctor` reads a host-readiness
+// Note: a config that uses a jail is also what `afkd doctor` reads a host-readiness
 // probe from (it must find a confinement backend). The probe is DERIVED from this
 // usage; there is no `needs`/`requires` keyword to declare it.
 
 import "svc:interval"
 
-repo_only :: sandbox {
+repo_only :: jail {
   network    [ ]                // no network: maximum defense-in-depth
   read_write "/path/to/repo"    // the working tree is writable
   read_only  "/usr", "/etc/ssl" // toolchain + TLS roots visible, not writable
@@ -34,7 +34,7 @@ build_release :: service(interval) {
 
   on_run proc(run) {
     // A `$` line stops at 10m, so the build and the upload write their own timeouts.
-    with sandbox(repo_only) {
+    with jail(repo_only) {
       built := sh("cargo build --release", timeout=30m)
       match built {
         .Ok(_) => { }
@@ -49,13 +49,13 @@ build_release :: service(interval) {
   }
 }
 
-// Whole-service form: `sandbox repo_only` confines every slot of this service, so
+// Whole-service form: `jail repo_only` confines every slot of this service, so
 // `on_start` and `on_run` below both run under the policy without a `with`.
 audit_deps :: service(interval) {
   every 12h
 
   work_dir "/path/to/repo"
-  sandbox  repo_only
+  jail     repo_only
 
   on_start proc() {
     $ cargo fetch

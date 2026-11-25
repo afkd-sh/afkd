@@ -134,7 +134,7 @@ Repo :: struct {
   branch: str,
 }
 
-jail :: sandbox {
+work_jail :: jail {
   // no network for agents
   // (they fetch through git)
   network []
@@ -170,7 +170,7 @@ leading "REPO :: \"/srv/afkd\"" <- "// the shared repo" blank=1
 blank=1 "Repo :: struct {"
 leading "path: str" <- "// where it is checked out" blank=0
 leading "branch: str" <- "/* its branch */" blank=0
-blank=1 "jail :: sandbox {"
+blank=1 "work_jail :: jail {"
 leading "network []" <- "// no network for agents" blank=0
 leading "network []" <- "// (they fetch through git)" blank=0
 blank=1 "tidy :: proc("
@@ -222,11 +222,11 @@ trailing "if m.a > 0 {" <- "// after the if" blank=0
 #[test]
 fn a_comment_before_a_closing_brace_ends_the_block() {
     let src = "\
-jail :: sandbox {
+work_jail :: jail {
   network []
   // more settings to come
 }
-open :: sandbox {
+open :: jail {
   // none yet
 }
 Repo :: struct {
@@ -245,8 +245,8 @@ q :: proc() {
 ";
     assert_attached(
         src,
-        r#"end {"jail :: sandbox {"} <- "// more settings to come" blank=0
-end {"open :: sandbox {"} <- "// none yet" blank=0
+        r#"end {"work_jail :: jail {"} <- "// more settings to come" blank=0
+end {"open :: jail {"} <- "// none yet" blank=0
 end {"Repo :: struct {"} <- "// more fields to come" blank=0
 end {"p :: proc() {"} <- "// done" blank=0
 end {"q :: proc() {"} <- "// nothing yet" blank=0
@@ -989,8 +989,12 @@ fn a_queue_takes_a_description() {
 }
 
 #[test]
-fn a_sandbox_takes_a_description() {
-    assert_described_top_and_local("", "jail :: sandbox {\n  read_only \"/usr\"\n}", "jail");
+fn a_jail_takes_a_description() {
+    assert_described_top_and_local(
+        "",
+        "work_jail :: jail {\n  read_only \"/usr\"\n}",
+        "work_jail",
+    );
 }
 
 #[test]

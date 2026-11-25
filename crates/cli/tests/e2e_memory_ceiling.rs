@@ -24,7 +24,7 @@ use crate::common::*;
 
 const BUDGET: Duration = Duration::from_secs(60);
 
-/// The tight sandbox's ceilings, as the config writes them and as `memory.max` and
+/// The tight jail's ceilings, as the config writes them and as `memory.max` and
 /// `memory.swap.max` read them.
 const TIGHT_MEMORY: u64 = 64 << 20;
 const TIGHT_SWAP: u64 = 16 << 20;
@@ -33,8 +33,8 @@ const TIGHT_SWAP: u64 = 16 << 20;
 const UNIT_MEMORY: u64 = 2 << 30;
 const UNIT_SWAP: u64 = 512 << 20;
 
-/// The config every case runs: a tight sandbox, a hog that allocates 300M under it, a calm
-/// run beside it, and two that wait, one under the sandbox and one under no sandbox at all.
+/// The config every case runs: a tight jail, a hog that allocates 300M under it, a calm
+/// run beside it, and two that wait, one under the jail and one under no jail at all.
 /// `tail` holds a newline-free stream whole, so the hog needs nothing beyond coreutils.
 ///
 /// Every service keeps its runs (`keep_runs always`): under the default, `on_fail`, a clean
@@ -46,7 +46,7 @@ fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "svc:manual"
 
-tight :: sandbox {{
+tight :: jail {{
   network    []
   read_only  "/usr", "/etc"
   read_write "{work}"
@@ -57,7 +57,7 @@ tight :: sandbox {{
 hog :: service(manual) {{
   work_dir "{work}"
   keep_runs always
-  sandbox  tight
+  jail     tight
   on_run proc(run: afkd.Run) {{
     $ echo "膨張 — swelling"; head -c 300M /dev/zero | tail > /dev/null
   }}
@@ -66,7 +66,7 @@ hog :: service(manual) {{
 calm :: service(manual) {{
   work_dir "{work}"
   keep_runs always
-  sandbox  tight
+  jail     tight
   on_run proc(run: afkd.Run) {{
     $ sleep 2; echo "穏やか — done"
   }}
@@ -75,7 +75,7 @@ calm :: service(manual) {{
 held :: service(manual) {{
   work_dir "{work}"
   keep_runs always
-  sandbox  tight
+  jail     tight
   on_run proc(run: afkd.Run) {{
     $ sleep 30
   }}
@@ -443,7 +443,7 @@ impl Drop for Unit {
     }
 }
 
-/// Two runs under the tight sandbox at once; the one that allocates past its 64M is
+/// Two runs under the tight jail at once; the one that allocates past its 64M is
 /// OOM-killed alone and its log says so, the other finishes, and the daemon stays up.
 #[test]
 fn one_run_over_its_ceiling_dies_alone() {
@@ -505,7 +505,7 @@ fn one_run_over_its_ceiling_dies_alone() {
 }
 
 /// Live: a leaf carries both ceilings, so a run cannot swap past its memory one;
-/// and a run under no sandbox gets the default, half the unit's own caps or less.
+/// and a run under no jail gets the default, half the unit's own caps or less.
 #[test]
 fn a_run_cannot_swap_past_its_ceiling() {
     if !live("a_run_cannot_swap_past_its_ceiling") {
@@ -535,7 +535,7 @@ fn a_run_cannot_swap_past_its_ceiling() {
         leaves
             .iter()
             .any(|(_, memory, swap)| (*memory, *swap) == (TIGHT_MEMORY, TIGHT_SWAP)),
-        "the sandboxed run's leaf carries both of its ceilings: {leaves:?}\n{}",
+        "the jailed run's leaf carries both of its ceilings: {leaves:?}\n{}",
         unit.seen(&services)
     );
     let free = leaves

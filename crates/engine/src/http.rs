@@ -155,12 +155,9 @@ pub fn with_content_type(body: &str, mut headers: Vec<(String, String)>) -> Vec<
     headers
 }
 
-/// The sandbox a refusal names: `sandbox "offline"`, or `the sandbox` when it has no name.
+/// The jail a refusal names: `jail "offline"`, or `the jail` when it has no name.
 fn which(sandbox: Option<&str>) -> String {
-    sandbox.map_or_else(
-        || "the sandbox".to_owned(),
-        |name| format!("sandbox \"{name}\""),
-    )
+    sandbox.map_or_else(|| "the jail".to_owned(), |name| format!("jail \"{name}\""))
 }
 
 /// `after` as `#{…}` writes a duration: `30s`, `1m30s`, `250ms`.
@@ -254,14 +251,14 @@ mod tests {
                     sandbox: Some("offline".into()),
                     endpoint: "api.例え.jp:443".into(),
                 },
-                "not sent: sandbox \"offline\" does not list api.例え.jp:443",
+                "not sent: jail \"offline\" does not list api.例え.jp:443",
             ),
             (
                 HttpError::Confined {
                     sandbox: None,
                     endpoint: "[::1]:9000".into(),
                 },
-                "not sent: the sandbox does not list [::1]:9000",
+                "not sent: the jail does not list [::1]:9000",
             ),
             (
                 HttpError::TimedOut {

@@ -65,13 +65,13 @@ const REPEATABLE_KEYS: &[&str] = &[KEY_READ_ONLY, KEY_READ_WRITE];
 const LIST_FLAG: &str = "--list";
 
 /// The afkd command a confiner starts a sandbox with a network through, ahead of its own
-/// launcher (ADR-0084): `afkd sandbox-net <network> -- <program> …`, the network as
+/// launcher (ADR-0084): `afkd jail-net <network> -- <program> …`, the network as
 /// [`Network::to_args`] writes it.
-pub const NET_LAUNCHER: &str = "sandbox-net";
+pub const NET_LAUNCHER: &str = "jail-net";
 
 /// The afkd command a confined `ssh` reaches a listed name through, as its `ProxyCommand`:
-/// `afkd sandbox-connect HOST PORT`.
-pub const NET_CONNECTOR: &str = "sandbox-connect";
+/// `afkd jail-connect HOST PORT`.
+pub const NET_CONNECTOR: &str = "jail-connect";
 
 /// The composed network of a policy: what every level that sets `network` lets through. An
 /// endpoint is reached only when there is at least one list and every list names it, so a
@@ -231,11 +231,11 @@ impl PolicyError {
 impl std::fmt::Display for PolicyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.line == 0 {
-            write!(f, "invalid sandbox policy: {}", self.message)
+            write!(f, "invalid jail policy: {}", self.message)
         } else {
             write!(
                 f,
-                "invalid sandbox policy (line {}): {}",
+                "invalid jail policy (line {}): {}",
                 self.line, self.message
             )
         }
@@ -663,7 +663,7 @@ fn bind_run_paths(
         .into_iter()
         .map(|path| {
             afkd_lang::bind_run_context(&path, context)
-                .map_err(|msg| PolicyError::new(format!("sandbox path: {msg}"), 0))
+                .map_err(|msg| PolicyError::new(format!("jail path: {msg}"), 0))
         })
         .collect()
 }
@@ -1511,13 +1511,12 @@ mod tests {
         // (label, the one level, the spawn's dirs, the error as shown, its line, and
         // whether the offline `validate` refuses it too — a missing run-context key
         // is a spawn-time fault, so it validates clean).
-        let cases: Vec<Case> =
-            vec![
+        let cases: Vec<Case> = vec![
             (
                 "a run path the context cannot resolve fails closed",
                 attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
                 dirs(None, &[], &[], &[]),
-                "invalid sandbox policy: sandbox path: run-context key `scratch_dir` has no \
+                "invalid jail policy: jail path: run-context key `scratch_dir` has no \
                  value for this run",
                 0,
                 false,
@@ -1526,7 +1525,7 @@ mod tests {
                 "a path key no occurrence of which carries a value",
                 level(&[("read_write", None, 2), ("read_write", None, 3)]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 2): setting `read_write` expects one or more \
+                "invalid jail policy (line 2): setting `read_write` expects one or more \
                  path values",
                 2,
                 true,
@@ -1535,7 +1534,7 @@ mod tests {
                 "an unknown key, with a hint",
                 attach(vec![("netwrok", scalar("off"), 7)]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 7): unknown setting `netwrok`; did you mean \
+                "invalid jail policy (line 7): unknown setting `netwrok`; did you mean \
                  `network`?",
                 7,
                 true,
@@ -1551,16 +1550,20 @@ mod tests {
                     ("network", list(&["*:443"]), 6),
                 ]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 6): setting `network` is set more than once \
+                "invalid jail policy (line 6): setting `network` is set more than once \
                  (line 3 already set it); keep one",
                 6,
                 true,
             ),
             (
                 "a network entry with no port",
-                attach(vec![("network", list(&["api.anthropic.com:443", "github.com"]), 4)]),
+                attach(vec![(
+                    "network",
+                    list(&["api.anthropic.com:443", "github.com"]),
+                    4,
+                )]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 4): network entry `github.com`: the entry has no \
+                "invalid jail policy (line 4): network entry `github.com`: the entry has no \
                  port; add one, as \"github.com:443\"",
                 4,
                 true,
@@ -1570,16 +1573,19 @@ mod tests {
                 "a network host",
                 attach(vec![("network", scalar("host"), 5)]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 5): network entry `host`: the entry has no port; \
+                "invalid jail policy (line 5): network entry `host`: the entry has no port; \
                  add one, as \"host:443\"",
                 5,
                 true,
             ),
             (
                 "a memory that is not a size",
-                attach(vec![("network", list(&[]), 1), ("memory", scalar("8 GB"), 2)]),
+                attach(vec![
+                    ("network", list(&[]), 1),
+                    ("memory", scalar("8 GB"), 2),
+                ]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 2): setting `memory` expects a size such as \
+                "invalid jail policy (line 2): setting `memory` expects a size such as \
                  `8G`, not `8 GB`",
                 2,
                 true,
@@ -1588,7 +1594,7 @@ mod tests {
                 "a repeated swap",
                 attach(vec![("swap", scalar("1G"), 3), ("swap", scalar("2G"), 4)]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 4): setting `swap` is set more than once \
+                "invalid jail policy (line 4): setting `swap` is set more than once \
                  (line 3 already set it); keep one",
                 4,
                 true,
@@ -1600,7 +1606,7 @@ mod tests {
                     ("env", list(&["HOME", "GH-TOKEN", "$PATH"]), 3),
                 ]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 3): env entry `GH-TOKEN` is not an environment \
+                "invalid jail policy (line 3): env entry `GH-TOKEN` is not an environment \
                  variable name",
                 3,
                 true,
@@ -1615,7 +1621,7 @@ mod tests {
                     ("env", list(&["PATH"]), 4),
                 ]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 4): setting `env` is set more than once \
+                "invalid jail policy (line 4): setting `env` is set more than once \
                  (line 2 already set it); keep one",
                 4,
                 true,

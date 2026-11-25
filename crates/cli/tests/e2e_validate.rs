@@ -3,7 +3,7 @@
 //! artifacts), and `none` is no setting's word while `password nil` stays valid, and `daily`
 //! and `hourly` take `day`, with `days` an unknown setting, and a service kind
 //! imported from `core` is one error whose hint is its `svc` import. An empty webhook
-//! `secret` is one error, the checker's, with no warning beside it. A sandbox's `env` entry
+//! `secret` is one error, the checker's, with no warning beside it. A jail's `env` entry
 //! that is not a variable's name is one error whose hint writes the name. An `effort` or a
 //! `permission_mode` the claude CLI refuses is still an error. A trigger's bad time, minute,
 //! window or address is one error naming the kind, the key and the setting's line. A positional
@@ -13,7 +13,7 @@
 //! load on the validating host, one that reaches `sh` is one error naming it and where, and a
 //! constant that reaches itself through procs is one cycle error naming them. A proc a
 //! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
-//! `work_dir` it gives is judged against the sandbox's binds by `afkd lint` alone. A chain of
+//! `work_dir` it gives is judged against the jail's binds by `afkd lint` alone. A chain of
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
 //! A setting takes a word bare, `keep_runs always`, and refuses `.always`, and a schema's enum
 //! field takes a member in full or a constant of it, while code keeps its dot. A provider's
@@ -283,20 +283,20 @@ fn main(rest: &str) -> String {
 
 #[test]
 fn none_is_no_settings_word_and_password_nil_stays() {
-    // reference §7.5, §8.1, §15.1: `nil` is the one spelling of an absent value, so a sandbox
+    // reference §7.5, §8.1, §15.1: `nil` is the one spelling of an absent value, so a jail
     // with no network is an empty list, an agent that starts a new conversation every send
     // is `session fresh`, and a written `none` for either is an error whose hint names the
     // word to write. `password nil` stays valid.
     let config = |network: &str, session: &str| {
         let jail = format!(
-            "jail :: sandbox {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n"
+            "work_jail :: jail {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n"
         );
         let cold = format!("cold :: agent(claude) {{ model \"opus\"; session {session} }}\n");
         let notes = service(
             "notes",
             "manual",
             "",
-            "    with sandbox(jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
+            "    with jail(work_jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
              _ = cold(\"summarise the notes — 日本語 ✓\\nthen list the risks\") ?? fail(\"no summary\")\n",
         );
         let daemon = "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n";
@@ -327,16 +327,16 @@ fn none_is_no_settings_word_and_password_nil_stays() {
 
 #[test]
 fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
-    // reference §8.1: `network` lists the `name:port` entries a sandbox reaches. Each old
+    // reference §8.1: `network` lists the `name:port` entries a jail reaches. Each old
     // word, and each entry that is not one, is an error whose hint says how to write it.
     let jail = |network: &str| {
         main(&format!(
-            "jail :: sandbox {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n\n{}",
+            "work_jail :: jail {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n\n{}",
             service(
                 "notes",
                 "manual",
                 "",
-                "    with sandbox(jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    $ echo done\n",
+                "    with jail(work_jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    $ echo done\n",
             )
         ))
     };
@@ -401,18 +401,18 @@ fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
 }
 
 #[test]
-fn a_sandbox_env_lists_variable_names_and_says_how_to_write_one() {
-    // reference §8.1: `env` lists the names of the daemon's variables a sandbox passes on.
+fn a_jail_env_lists_variable_names_and_says_how_to_write_one() {
+    // reference §8.1: `env` lists the names of the daemon's variables a jail passes on.
     // Each entry that is not a name is one error whose hint writes the name it meant.
     let jail = |env: &str| {
         main(&format!(
-            "jail :: sandbox {{\n  network    [ \"api.anthropic.com:443\" ]\n  \
+            "work_jail :: jail {{\n  network    [ \"api.anthropic.com:443\" ]\n  \
              read_write \"/srv/リポジトリ\"\n  env        {env}\n}}\n\n{}",
             service(
                 "notes",
                 "manual",
                 "",
-                "    with sandbox(jail) {\n      $ env\n    }\n    $ echo \"夜間メモ — notes ✓\"\n",
+                "    with jail(work_jail) {\n      $ env\n    }\n    $ echo \"夜間メモ — notes ✓\"\n",
             )
         ))
     };
@@ -1042,7 +1042,7 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
     // loads the config. Its `fail` carries `os.hostname()`, the validating host's own name,
     // into one error, and `doctor`, whose front half is `validate`'s, reports it byte for
     // byte. A config that loads is judged on what the proc gave: its work_dir, named after
-    // this host, is not under the sandbox's binds: `validate` passes it with no warning, and
+    // this host, is not under the jail's binds: `validate` passes it with no warning, and
     // `afkd lint` finds it once, under `work-dir-unbound`, with the dir.
     let host = std::process::Command::new("uname")
         .arg("-n")
@@ -1081,11 +1081,11 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
     let dir = dir_with_config(&main(&format!(
         "import \"std:os\"\n\n/// Where this machine keeps the site.\n///\n/// Returns its dir.\n\
          site_dir :: proc() -> str {{\n  \"/srv/#{{os.hostname()}}\"\n}}\n\n\
-         jail :: sandbox {{\n  read_write \"/srv/日本 ✓\"\n}}\n\n{}",
+         work_jail :: jail {{\n  read_write \"/srv/日本 ✓\"\n}}\n\n{}",
         service(
             "site",
             "manual",
-            "  work_dir site_dir()\n  sandbox  jail",
+            "  work_dir site_dir()\n  jail     work_jail",
             "    $ echo \"日本 ✓\"\n"
         ),
     )));
@@ -1100,7 +1100,7 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
     let found = String::from_utf8_lossy(&lint.stderr);
     let warned = format!(
         "warning: work-dir-unbound: work_dir \"/srv/{host}\" is not under a path the \
-         sandbox binds"
+         jail binds"
     );
     assert_eq!(found.matches(&warned).count(), 1, "{warned}:\n{found}");
     assert_eq!(found.matches("warning: ").count(), 1, "{found}");

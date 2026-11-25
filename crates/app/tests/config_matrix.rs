@@ -37,7 +37,7 @@ fn plan_of(main: &str, siblings: &[(&str, &str)]) -> Vec<afkd_app::ServiceDescri
 
 #[test]
 fn a_realistic_config_validates_and_plans_every_service_in_order() {
-    // A realistic inbound + clock + watch mix — a sandboxed webhook, every clock kind, a
+    // A realistic inbound + clock + watch mix — a jailed webhook, every clock kind, a
     // file watcher, and a service with no `work_dir` — validates and plans each service in
     // the order written, each on its own kind and working location. A service with no
     // `work_dir` still plans: its working location is the default (the process CWD), a
@@ -46,7 +46,7 @@ fn a_realistic_config_validates_and_plans_every_service_in_order() {
         r#"import "afkd"; import "svc:daily"; import "svc:fswatch"; import "svc:hourly"
 import "svc:interval"; import "svc:webhook"
 
-locked :: sandbox {
+locked :: jail {
   network   []
   read_only [ "/etc/ssl", "/repo" ]
 }
@@ -54,7 +54,7 @@ locked :: sandbox {
 doorbell :: service(webhook) {
   secret "a-long-enough-webhook-id-000000000"; listen "127.0.0.1:8789"
   work_dir "/repo"
-  sandbox  locked
+  jail     locked
   on_run proc(run: afkd.Run, request: webhook.Request) {
     $ true
   }

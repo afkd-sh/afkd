@@ -955,7 +955,7 @@ impl<'a> Checker<'a> {
     fn sandbox(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, body: &'a Body) {
         let name = &decl.name;
         let site = BodySite {
-            what: "sandbox".into(),
+            what: "jail".into(),
             span: name.span,
         };
         let set = self.body(sc, body, &schema::sandbox(), &site, None);
@@ -966,7 +966,7 @@ impl<'a> Checker<'a> {
                 Diagnostic::error(
                     name.span,
                     format!(
-                        "sandbox \"{}\" sets none of network, read_only and read_write",
+                        "jail \"{}\" sets none of network, read_only and read_write",
                         name.name
                     ),
                 )
@@ -1707,8 +1707,7 @@ impl<'a> Checker<'a> {
         if !builtin.is_empty() {
             self.trigger_formats(sc, &builtin, &set);
         }
-        if let (Some(work_dir), Some(sandbox)) =
-            (expr_of(&set, "work_dir"), expr_of(&set, "sandbox"))
+        if let (Some(work_dir), Some(sandbox)) = (expr_of(&set, "work_dir"), expr_of(&set, "jail"))
         {
             self.work_dir_bound(sc, work_dir, sandbox);
         }
@@ -2017,7 +2016,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let note = format!(
-            "sandbox \"{}\" is declared here {}",
+            "jail \"{}\" is declared here {}",
             jail.name.name,
             self.at(jail_file, jail.name.span)
         );
@@ -2026,7 +2025,7 @@ impl<'a> Checker<'a> {
             Diagnostic::warning(
                 Lint::WorkDirUnbound,
                 work_dir.span,
-                format!("work_dir \"{dir}\" is not under a path the sandbox binds"),
+                format!("work_dir \"{dir}\" is not under a path the jail binds"),
             )
             .note(note)
             .hint("bind work_dir in read_write or read_only, or move it under a bound path"),

@@ -1,32 +1,32 @@
 // case: check
 // spec: 8.1, 8.2
-// §10's sandbox, applied to a whole service by its setting, with a `work_dir` under a
+// §10's jail, applied to a whole service by its setting, with a `work_dir` under a
 // bound path, and to one block by `with`, beside a plain statement; a `/dev` path is
 // bound read-write as a device.
 import "afkd"; import "svc:manual"
 
 REPO :: "/home/user/Projects/webshop"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write REPO, "/dev/null"
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
-offline :: sandbox {
+offline :: jail {
   network [ ]
 }
 
 build :: service(manual) {
   work_dir "#{REPO}/crates"
-  sandbox  repo_jail
+  jail     repo_jail
 
   on_start proc() {
     $ echo "準備 ✓"
   }
   on_run proc(run: afkd.Run) {
     $ cargo build
-    with sandbox(offline) {
+    with jail(offline) {
       $ cargo test --offline
     }
   }

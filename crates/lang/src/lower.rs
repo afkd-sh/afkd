@@ -906,7 +906,7 @@ impl Lowering {
                         lowered.root = PathBuf::from(dir);
                     }
                 }
-                "sandbox" => lowered.sandbox = self.reference(at, key, value),
+                "jail" => lowered.sandbox = self.reference(at, key, value),
                 "queue" => lowered.queue = self.queue_ref(at, value),
                 "env" => lowered.env = self.env(at, value),
                 "autostart" => lowered.autostart = self.bool(at, key, value).unwrap_or(true),

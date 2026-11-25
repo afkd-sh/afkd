@@ -28,16 +28,16 @@ import "agents"
 // }
 
 // A constant names a value once, so it is written once: this checkout's path appears
-// in the sandbox and in every service below. `#{REPO}` interpolates it inside a
+// in the jail and in every service below. `#{REPO}` interpolates it inside a
 // string. See the `24-constants` lesson for the rest.
 REPO :: "/home/user/Projects/acme"
 
 // ---- A reusable confinement policy --------------------------------------------
-// A sandbox names WHAT to confine, never HOW: the `network` entries it may reach, the
+// A jail names WHAT to confine, never HOW: the `network` entries it may reach, the
 // `read_only`/`read_write` paths and the `env` names of the daemon's environment
 // variables it passes on, enforced by the platform backend. Paths MUST be absolute.
-// Every sandbox also binds the run's own scratch dir read-write, so it is never listed.
-repo_only :: sandbox {
+// Every jail also binds the run's own scratch dir read-write, so it is never listed.
+repo_only :: jail {
   network    "api.anthropic.com:443"             // the agents reach their vendor's API
   read_write REPO                                // the working tree is writable
   read_only  "/usr", "/etc/ssl"                  // toolchain + TLS roots visible, not writable
@@ -46,7 +46,7 @@ repo_only :: sandbox {
 
 // ---- A reusable proc ------------------------------------------------------------
 // A named, typed sequence of statements that services (or other procs) call. A proc
-// has no context of its own: it runs in its caller's `work_dir`, `env` and sandbox.
+// has no context of its own: it runs in its caller's `work_dir`, `env` and jail.
 ship_task :: proc() {
   // 1) Plan the work (no code yet). A backtick fence holds a multi-line string.
   // A call returns a result; `match` reads it, so a failed one fails the run.
@@ -92,10 +92,10 @@ ship_task :: proc() {
 acme :: service(interval) {
   every 1h
 
-  // `sandbox` confines every slot of the service, and so every proc and agent they
-  // call. `with sandbox(repo_only) { ... }` would confine one block instead.
+  // `jail` confines every slot of the service, and so every proc and agent they
+  // call. `with jail(repo_only) { ... }` would confine one block instead.
   work_dir REPO
-  sandbox  repo_only
+  jail     repo_only
 
   // An issue tracker (a card on a board becomes a run) is a plugin: install it,
   // import it, and name its kind in the header in place of `interval`.

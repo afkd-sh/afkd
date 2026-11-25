@@ -1,5 +1,5 @@
 //! Deterministic, **always-on** integration coverage of the cross-crate
-//! confinement path: a `sandbox` body's settings tree →
+//! confinement path: a `jail` body's settings tree →
 //! `afkd_sandbox::compose` (validate + per-axis meet + structural-dir forcing) →
 //! `afkd_bwrap::BwrapConfiner` **argv** — asserted **without executing `bwrap`**.
 //!
@@ -35,7 +35,7 @@ fn list(items: &[&str]) -> SettingsValue {
     SettingsValue::List(items.iter().map(ToString::to_string).collect())
 }
 
-/// A `sandbox`-body settings tree from `(key, value)` entries.
+/// A `jail`-body settings tree from `(key, value)` entries.
 fn tree(entries: &[(&str, SettingsValue)]) -> SettingsTree {
     SettingsTree::from_entries(
         entries
@@ -50,7 +50,7 @@ fn tree(entries: &[(&str, SettingsValue)]) -> SettingsTree {
     )
 }
 
-/// A single-level stack from a `sandbox` body's entries.
+/// A single-level stack from a `jail` body's entries.
 fn stack(entries: &[(&str, SettingsValue)]) -> SandboxStack {
     SandboxStack(vec![SandboxPolicy::new(tree(entries))])
 }
@@ -85,7 +85,7 @@ fn the_always_present_prefix_leads_every_argv() {
     // `network []` is one list with no entry, which the launcher reads as reaching nothing.
     assert_eq!(
         argv[..5],
-        [AFKD, "sandbox-net", "--list", "--", BWRAP],
+        [AFKD, "jail-net", "--list", "--", BWRAP],
         "the network launcher starts bwrap by its path; argv={argv:?}"
     );
     assert!(
@@ -136,11 +136,7 @@ fn every_list_of_the_stack_reaches_the_launcher_and_no_network_is_unshared() {
         "argv={listed:?}"
     );
     let nothing = argv(&stack(&[("read_only", scalar("/usr"))]), &no_dirs());
-    assert_eq!(
-        nothing[..3],
-        [AFKD, "sandbox-net", "--"],
-        "argv={nothing:?}"
-    );
+    assert_eq!(nothing[..3], [AFKD, "jail-net", "--"], "argv={nothing:?}");
 }
 
 #[test]

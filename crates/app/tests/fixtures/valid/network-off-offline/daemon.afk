@@ -1,18 +1,18 @@
-// An offline sandbox (network [ ]) with explicit read-write and read-only roots,
-// applied to a build region via `with sandbox`.
+// An offline jail (network [ ]) with explicit read-write and read-only roots,
+// applied to a build region via `with jail`.
 //@ family: structural
 //@ expect: ok
 //@ services: 1
 //@ triggers: interval
-//@ sandboxes: offline
-//@ sandbox-net: offline
-//@ sandbox-rw: offline /home/user/Projects/acme
-//@ sandbox-ro: offline /usr /etc/ssl
+//@ jails: offline
+//@ jail-net: offline
+//@ jail-rw: offline /home/user/Projects/acme
+//@ jail-ro: offline /usr /etc/ssl
 
 import "afkd"
 import "svc:interval"
 
-offline :: sandbox {
+offline :: jail {
   network    [ ]
   read_write "/home/user/Projects/acme"
   read_only  "/usr", "/etc/ssl"
@@ -24,7 +24,7 @@ offline_build :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: afkd.Run) {
-    with sandbox(offline) {
+    with jail(offline) {
       $ cargo build --release --offline
     }
     $ echo built offline

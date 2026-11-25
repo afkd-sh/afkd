@@ -1,5 +1,5 @@
-//! `afkd sandbox-net`, the launcher a sandbox starts through (ADR-0084 §2). The confiner puts
-//! it in front of `bwrap`: `afkd sandbox-net <network> -- bwrap … -- <program>`.
+//! `afkd jail-net`, the launcher a jail starts through (ADR-0084 §2). The confiner puts
+//! it in front of `bwrap`: `afkd jail-net <network> -- bwrap … -- <program>`.
 //!
 //! - With a network that reaches nothing it raises the walls on itself and execs the rest, so
 //!   no process of afkd's stays behind.
@@ -28,28 +28,28 @@ use crate::walls::{check_floor, Walls};
 /// The exit code of a launch that could not start its program, as `env` and `timeout` use.
 const CANNOT_START: i32 = 125;
 
-/// The variable a confined `afkd sandbox-connect` reads the proxy from.
+/// The variable a confined `afkd jail-connect` reads the proxy from.
 pub(crate) const PROXY_VARIABLE: &str = "AFKD_SANDBOX_PROXY";
 
 /// What `NO_PROXY` holds, so a client reaches the loopback directly, as a `localhost` entry
 /// lets it.
 const NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
-/// Why a sandbox with a list does not start inside another one with a list.
-const NESTED: &str = "a sandbox with a network list cannot run inside another sandbox with \
+/// Why a jail with a list does not start inside another one with a list.
+const NESTED: &str = "a jail with a network list cannot run inside another jail with \
                       one: the kernel allows one seccomp supervisor per process";
 
 /// Room for one `SCM_RIGHTS` control message holding one fd, aligned as `cmsghdr` is.
 type ControlBuffer = [u64; 4];
 
-/// Runs `afkd sandbox-net` with `args` and returns its exit code; with a network that reaches
+/// Runs `afkd jail-net` with `args` and returns its exit code; with a network that reaches
 /// nothing it returns only when its program cannot start.
 #[must_use]
 pub fn launch(args: &[String]) -> i32 {
     match run(args) {
         Ok(code) => code,
         Err(why) => {
-            eprintln!("afkd: sandbox: {why}");
+            eprintln!("afkd: jail: {why}");
             CANNOT_START
         }
     }
@@ -64,7 +64,7 @@ fn run(args: &[String]) -> Result<i32, String> {
     let split = args
         .iter()
         .position(|arg| arg == "--")
-        .ok_or("usage: afkd sandbox-net [--list ENTRY…]… -- PROGRAM [ARG…]")?;
+        .ok_or("usage: afkd jail-net [--list ENTRY…]… -- PROGRAM [ARG…]")?;
     let (program, rest) = args[split + 1..]
         .split_first()
         .ok_or("no program after --")?;
@@ -89,8 +89,7 @@ fn listed_launch(network: Network, program: &str, rest: &[String]) -> Result<i32
         match (err.raw_os_error(), std::env::var_os(PROXY_VARIABLE)) {
             (Some(libc::EACCES), Some(_)) => NESTED.to_owned(),
             (Some(libc::EACCES), None) => {
-                "a sandbox with a network list cannot run inside one whose network is empty"
-                    .to_owned()
+                "a jail with a network list cannot run inside one whose network is empty".to_owned()
             }
             _ => format!("cannot open its proxy: {err}"),
         }

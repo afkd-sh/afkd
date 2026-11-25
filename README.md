@@ -29,7 +29,7 @@ step by step, and the agent says who does the thinking. A running daemon holds
 every service the config declares, schedules them, and runs each one on its own
 trigger; a **run** is one execution, from the first step to the last.
 
-The language names no vendor. `service`, `sandbox`, `queue`, an agent made by a
+The language names no vendor. `service`, `jail`, `queue`, an agent made by a
 call and the `$` line are the vocabulary — a model, a forge and a secret are all
 settings, not keywords, so the same proc reads the same whichever worker executes it.
 [`docs/concepts.md`](docs/concepts.md) explains the pieces; the
@@ -114,7 +114,7 @@ weekly_bump :: service(daily) {
 You need Linux, a Rust toolchain (`cargo`), and `git`. Everything else is
 per-feature rather than up front: the `claude` CLI only when a service actually
 calls a Claude agent, Bubblewrap (`bwrap`) only when code runs under a
-`sandbox`. `afkd doctor` reports which of them *your* config wants.
+`jail`. `afkd doctor` reports which of them *your* config wants.
 
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
@@ -200,7 +200,7 @@ flowchart TD
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |
 | [`system`](crates/system) | effectful adapters: command, fs, git worktree, clock, signal |
 | [`bwrap`](crates/bwrap) | a `Confiner` implementation for Bubblewrap |
-| [`netguard`](crates/netguard) | a sandbox's network walls (ADR-0084): `afkd sandbox-net`'s Landlock rules, seccomp supervisor and proxy |
+| [`netguard`](crates/netguard) | a jail's network walls (ADR-0084): `afkd jail-net`'s Landlock rules, seccomp supervisor and proxy |
 | [`drive`](crates/drive) | the unit-drive spine a plugin trigger runs on |
 | [`claude`](crates/claude) · [`codex`](crates/codex) | the two `engine::Worker` implementations |
 | [`tui`](crates/tui) | the `afkd top` view-model and its ratatui shell |
@@ -280,8 +280,8 @@ there too. Its own README is the build's guide.
 
 ## How afkd ships itself
 
-afkd develops afkd. A Trello trigger (the `@afkd/trello` plugin) draws a card from a
-watched list and starts a run for it; a builder agent works in this repository under an OS sandbox; a
+afkd develops afkd. A tracker trigger, from a tracker plugin, claims an issue and
+starts a run for it; a builder agent works in this repository under an OS jail; a
 critic agent gates each phase and only signs off work it would stake its name on;
 a human reviews the result. The issue's state follows the run as it starts,
 finishes or fails.

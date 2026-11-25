@@ -25,7 +25,8 @@ names the words a term replaced: they do not appear in new text or new code.
 | **package** | A directory of `.afk` files, named after the directory and loaded by its path from the config root, `import "shared"`. The entry file's directory is package `main`. | namespace, include, fragment |
 | **step** | One node of the run tree: a call, an agent call, a `$` line, a scope, a branch. | — |
 | **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `afkd.*`) and of an agent call, a `result[T, E]`: `.Ok` when it worked, `.Err` of its error when it did not, read with `match` or `??`. A failed one never fails the run by itself. | — |
-| **scope**, **withable** | What `with` enters for one block (a worktree, a sandbox, an env overlay), and a call that returns one: `git.worktree(...)`, `sandbox(...)`, `env.vars(...)`. | the `in_*` steps |
+| **scope**, **withable** | What `with` enters for one block (a worktree, a jail, an env overlay), and a call that returns one: `git.worktree(...)`, `jail(...)`, `env.vars(...)`. | the `in_*` steps |
+| **jail** | A named confinement policy, `name :: jail { … }`: a process with its own view of the files, the network and the environment. A service sets `jail name`, a block enters `with jail(name)`, and its type is `afkd.Jail`. | sandbox |
 | **lane**, **capacity** | A queue, and how many runs it admits at once. | parallelism, width, "slots" for a lane's size |
 | **claim** | A tracker trigger taking one card, issue or merge request, handed to the kind's slots as a parameter. Also the verb: afkd *claims* an item. | thread |
 | **agent** | A named, pre-tuned AI worker with a deadline, declared as a block with `::`, at the top level or in a proc's block, `builder :: agent(claude) { … }`, its kind in parentheses (imported, `import "ai:claude"`) and every setting a line; a `:=` local is made by a call, `claude.agent(…)`, whose named arguments are its settings. Its type is its kind's, `claude.Agent`. | — |

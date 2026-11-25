@@ -1,10 +1,10 @@
 // case: fail
 // spec: 7.2, 7.5, 8.1
-// No setting takes none: a sandbox's no network is an empty list, an agent's cold start is
+// No setting takes none: a jail's no network is an empty list, an agent's cold start is
 // fresh, .fresh at a call, and the hint names that list or member.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-jail :: sandbox {
+work_jail :: jail {
   network    none // error: network has no value "none" // hint: nothing to reach is written network [] // note: network takes a list of name:port entries
   read_write "/srv/リポジトリ"
 }
@@ -19,7 +19,7 @@ develop :: service(manual) {
     dotted := codex.agent(
       session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .fresh, .per_item or .shared // error: a local agent cannot keep a conversation // hint: declare it with ::, as in dotted :: agent(codex) { session none }
     )
-    with sandbox(jail) {
+    with jail(work_jail) {
       $ make
     }
     match cold("plan the build — 日本語 ✓\nthen list the risks") {

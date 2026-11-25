@@ -757,13 +757,13 @@ mod tests {
                 no("declares action `move to`, which is not an identifier \
                     ([A-Za-z_][A-Za-z0-9_]*)"),
             ),
-            // Settings get the keyword rule only: afkd's own schemas use `sandbox`/`env`/
+            // Settings get the keyword rule only: afkd's own schemas use `jail`/`env`/
             // `queue` keys, and a plugin's worker or companion may too.
             (
                 kind(
                     "fast",
                     "worker",
-                    &["sandbox", "env", "queue"]
+                    &["jail", "env", "queue"]
                         .map(|name| setting(name, "type = \"str\""))
                         .concat(),
                 ),
@@ -1391,7 +1391,7 @@ mod tests {
             ),
         ];
         // A parameter may use no reserved word at all — not even one that is no keyword.
-        for word in ["len", "sandbox"] {
+        for word in ["len", "jail"] {
             rows.push((
                 action("move_to", &param(word, "type = \"str\"\nrequired = true")),
                 kanban,
@@ -1410,14 +1410,14 @@ mod tests {
         let worker = kind(
             "fast",
             "worker",
-            &["sandbox", "env", "queue"]
+            &["jail", "env", "queue"]
                 .map(|name| setting(name, "type = \"str\""))
                 .concat(),
         );
         let read = read(&format!("{HEADER}{worker}"), kanban, Provider).expect("reads");
         assert_eq!(
             read.schema.workers["fast"].settings.names(),
-            ["sandbox", "env", "queue"]
+            ["jail", "env", "queue"]
         );
     }
 

@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"
 import "std:path"; import "std:str"; import "std:time"
 
-app_jail :: sandbox {
+app_jail :: jail {
   read_write path.join([ "/srv", str.lower("APP"), "日本 ✓" ])
   read_only  path.join([ "/srv", time.format(time.now(), "%Y") ]) // error: time.now() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call time.now in a slot
 }

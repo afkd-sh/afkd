@@ -15,7 +15,7 @@ NIGHTLY_LABEL :: "nightly · 夜"
 heavy :: queue { capacity 2 }
 light :: queue
 
-jail :: sandbox {
+work_jail :: jail {
   network   [ ]
   read_only "/usr", "/etc/ssl"
 }
@@ -56,7 +56,7 @@ nightly :: service(monthly) {
 
   work_dir     "/srv/runs/nightly"
   queue        heavy(priority=.high, weight=99)
-  sandbox      jail
+  jail         work_jail
   keep_runs    on_fail
   stop_on_fail true
   autostart    false

@@ -6,7 +6,7 @@ import "afkd"; import "svc:daily"; import "std:fs"
 
 REPO :: "/home/user/Projects/webshop"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write REPO
 }
@@ -20,7 +20,7 @@ nightly :: service(daily) {
   catch_up true
 
   work_dir     REPO
-  sandbox      repo_jail
+  jail         repo_jail
   queue        heavy(priority=.high)
   autostart    false
   keep_runs    on_fail

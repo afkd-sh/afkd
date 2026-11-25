@@ -1,5 +1,5 @@
-//! A sandbox reaches only the hosts and ports its network list names (ADR-0084), proven
-//! live through the real `afkd sandbox-net` launcher and, once, through the whole spawn
+//! A jail reaches only the hosts and ports its network list names (ADR-0084), proven
+//! live through the real `afkd jail-net` launcher and, once, through the whole spawn
 //! chokepoint with `bwrap`. A loopback server stands in for every place reached: a
 //! `.localhost` name is the loopback by definition, so the proxy's name checks run with no
 //! network beyond the machine.
@@ -37,18 +37,18 @@ fn skip_or_fail(why: &str) {
     eprintln!("{why}");
 }
 
-/// Whether the launcher can raise a sandbox's walls here, and this run is not inside a
-/// sandbox with a list.
+/// Whether the launcher can raise a jail's walls here, and this run is not inside a
+/// jail with a list.
 fn can_run() -> bool {
     if std::env::var_os("AFKD_SANDBOX_PROXY").is_some() {
         skip_or_fail(
-            "SKIP e2e_sandbox_network: this run is inside a sandbox with a network list, \
+            "SKIP e2e_sandbox_network: this run is inside a jail with a network list, \
              where a nested one fails closed by design (its own test below proves it).",
         );
         return false;
     }
     let check = Command::new(AFKD)
-        .args(["sandbox-net", "--check"])
+        .args(["jail-net", "--check"])
         .output()
         .expect("the afkd binary runs");
     if !check.status.success() {
@@ -61,10 +61,10 @@ fn can_run() -> bool {
     true
 }
 
-/// `afkd sandbox-net` with `lists`, each a level's entries, running `program`.
+/// `afkd jail-net` with `lists`, each a level's entries, running `program`.
 fn confined(lists: &[&[&str]], program: &[&str]) -> Output {
     let mut command = Command::new(AFKD);
-    command.arg("sandbox-net");
+    command.arg("jail-net");
     for list in lists {
         command.arg("--list").args(*list);
     }
@@ -112,9 +112,9 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// The script that asks the proxy for `host:port` through `afkd sandbox-connect`.
+/// The script that asks the proxy for `host:port` through `afkd jail-connect`.
 fn through_proxy(host: &str, port: u16) -> String {
-    format!("echo ping | '{AFKD}' sandbox-connect {host} {port}")
+    format!("echo ping | '{AFKD}' jail-connect {host} {port}")
 }
 
 /// The script that connects straight to `address:port` with bash's `/dev/tcp`.
@@ -217,7 +217,7 @@ fn the_bridge_passes_bytes_on_as_they_come() {
     // never arrives.
     let listed = format!("svc.localhost:{port}");
     let script =
-        format!("(sleep 4) | timeout 3 '{AFKD}' sandbox-connect svc.localhost {port} | head -c 34");
+        format!("(sleep 4) | timeout 3 '{AFKD}' jail-connect svc.localhost {port} | head -c 34");
     let (out, err) = bash(&[&[&listed]], &script);
     assert_eq!(
         out, "SSH-2.0-probe\r\n\x14binary, no newline",
@@ -349,15 +349,7 @@ fn a_server_listens_on_a_listed_port_alone_and_is_reached_from_the_machine() {
          c, _ = s.accept(); c.sendall(b'from the sandbox'); c.close()\n"
     );
     let mut child = Command::new(AFKD)
-        .args([
-            "sandbox-net",
-            "--list",
-            &listed,
-            "--",
-            "python3",
-            "-c",
-            &serve,
-        ])
+        .args(["jail-net", "--list", &listed, "--", "python3", "-c", &serve])
         .stdout(Stdio::piped())
         .spawn()
         .expect("the launcher runs");
@@ -424,14 +416,10 @@ fn a_list_inside_a_list_fails_closed_and_an_empty_one_runs() {
     let port = server();
     let any = "localhost:*";
     // The inner launcher's proxy is a loopback port, which `localhost:*` lets it open.
-    let nested = confined(
-        &[&[any]],
-        &[AFKD, "sandbox-net", "--list", any, "--", "true"],
-    );
+    let nested = confined(&[&[any]], &[AFKD, "jail-net", "--list", any, "--", "true"]);
     assert_eq!(nested.status.code(), Some(125));
     assert!(
-        String::from_utf8_lossy(&nested.stderr)
-            .contains("cannot run inside another sandbox with one"),
+        String::from_utf8_lossy(&nested.stderr).contains("cannot run inside another jail with one"),
         "{}",
         String::from_utf8_lossy(&nested.stderr)
     );
@@ -439,7 +427,7 @@ fn a_list_inside_a_list_fails_closed_and_an_empty_one_runs() {
         &[&[any]],
         &[
             AFKD,
-            "sandbox-net",
+            "jail-net",
             "--",
             "bash",
             "-c",
@@ -448,7 +436,7 @@ fn a_list_inside_a_list_fails_closed_and_an_empty_one_runs() {
     );
     assert!(empty_inside.status.success());
     assert_eq!(String::from_utf8_lossy(&empty_inside.stdout), "");
-    let list_inside_empty = confined(&[&[]], &[AFKD, "sandbox-net", "--list", any, "--", "true"]);
+    let list_inside_empty = confined(&[&[]], &[AFKD, "jail-net", "--list", any, "--", "true"]);
     assert_eq!(list_inside_empty.status.code(), Some(125));
     assert!(
         String::from_utf8_lossy(&list_inside_empty.stderr)

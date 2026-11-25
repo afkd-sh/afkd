@@ -1,13 +1,13 @@
 // case: check
 // spec: 8.1, 8.2
-// A sandbox's `memory` and `swap` are size strings counted in 1024s, a constant's too.
-// Each is a ceiling: an inner `with sandbox(…)` can only lower the service's, and `swap
+// A jail's `memory` and `swap` are size strings counted in 1024s, a constant's too.
+// Each is a ceiling: an inner `with jail(…)` can only lower the service's, and `swap
 // "0"` allows no swap at all.
 import "afkd"; import "svc:manual"
 
 TIGHT :: "512M"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write "/home/user/Projects/webshop"
   read_only  "/usr", "/etc"
@@ -15,7 +15,7 @@ repo_jail :: sandbox {
   swap       "1G"
 }
 
-probe :: sandbox {
+probe :: jail {
   network [ ]
   memory  TIGHT
   swap    "0"
@@ -23,11 +23,11 @@ probe :: sandbox {
 
 build :: service(manual) {
   work_dir "/home/user/Projects/webshop"
-  sandbox  repo_jail
+  jail     repo_jail
 
   on_run proc(run: afkd.Run) {
     $ cargo build
-    with sandbox(probe) {
+    with jail(probe) {
       $ cargo test -p afkd-lang -- "大きな入力"
     }
   }

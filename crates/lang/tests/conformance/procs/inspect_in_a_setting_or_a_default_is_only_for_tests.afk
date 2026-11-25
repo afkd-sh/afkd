@@ -10,10 +10,10 @@ tag :: proc(t := inspect("日本")) -> str { // error: inspect is only for tests
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    box :: sandbox {
+    box :: jail {
       read_only inspect("/srv/日本 ✓") // error: inspect is only for tests // hint: call inspect in a test block
     }
-    with sandbox(box) {
+    with jail(box) {
       $ echo #{tag()}
     }
   }

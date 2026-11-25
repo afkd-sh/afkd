@@ -1,0 +1,2 @@
+
+take_jail :: proc(x: jail) { } // error: unknown type "jail" // hint: built-in types live in afkd: write `afkd.Jail`

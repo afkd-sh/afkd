@@ -44,7 +44,7 @@ pub enum Type {
     /// worker kind's `<leaf>.Agent` or `<leaf>.<Kind>_Agent` (§9.3), and the type of its
     /// reply's value, `str` for one declared without `[T]`.
     Agent(AgentKind, Box<Self>),
-    /// `afkd.Sandbox`
+    /// `afkd.Jail`
     Sandbox,
     /// `afkd.Queue`
     Queue,
@@ -277,7 +277,7 @@ impl Type {
             "Outcome" => Self::Outcome,
             "Scope" => Self::Scope,
             "Service" => Self::Service,
-            "Sandbox" => Self::Sandbox,
+            "Jail" => Self::Sandbox,
             "Queue" => Self::Queue,
             "Priority" => Self::priority(),
             "Daemon" => Self::Daemon,
@@ -1140,7 +1140,7 @@ impl fmt::Display for Type {
                 None => write!(f, "enum {{ {} }}", ty.members.join(", ")),
             },
             Self::Agent(kind, reply) => typed(f, &kind.type_name("Agent"), reply),
-            Self::Sandbox => f.write_str("afkd.Sandbox"),
+            Self::Sandbox => f.write_str("afkd.Jail"),
             Self::Queue => f.write_str("afkd.Queue"),
             Self::Service => f.write_str("afkd.Service"),
             Self::Daemon => f.write_str("afkd.Daemon"),
@@ -1222,7 +1222,7 @@ pub(crate) const AFKD_TYPES: [&str; 12] = [
     "Outcome",
     "Scope",
     "Service",
-    "Sandbox",
+    "Jail",
     "Queue",
     "Priority",
     "Daemon",

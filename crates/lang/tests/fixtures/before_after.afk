@@ -5,7 +5,7 @@ import "svc:interval"
 
 REPO :: "/srv/widgets"
 
-repo_only :: sandbox {
+repo_only :: jail {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr", "/etc/ssl", "/etc/resolv.conf"
@@ -46,7 +46,7 @@ roadmap :: service(interval) {
   every 30m
 
   work_dir REPO
-  sandbox  repo_only
+  jail     repo_only
 
   on_run proc(run: afkd.Run) { task(run) }
 }

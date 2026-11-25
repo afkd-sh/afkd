@@ -708,7 +708,7 @@ mod tests {
 
 // 監視 — the lane both builders share
 heavy :: queue { capacity 2 }
-strict :: sandbox { network [] }
+strict :: jail { network [] }
 reviewer :: agent(claude) { model "opus" }
 
 helper :: proc() {
@@ -718,7 +718,7 @@ helper :: proc() {
 builder :: service(interval) {
   every   1m
   queue   heavy
-  sandbox strict
+  jail    strict
   on_run proc(run: afkd.Run) {
     helper()
   }

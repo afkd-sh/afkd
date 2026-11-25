@@ -7,13 +7,13 @@
 // env: AFKD_PASSWORD=s3cret ✓ 日本
 // A setting reads a variable with a `fail(…)` on the right of `??`, which runs only when the
 // left side gives no value, so a set variable is the setting's value: a webhook's secret, a
-// service's `env` entry, a sandbox's lone path, a lane's capacity off a result's `.Ok`, and
+// service's `env` entry, a jail's lone path, a lane's capacity off a result's `.Ok`, and
 // the daemon's password, each checked as its key takes it.
 import "afkd"; import "std:env"; import "std:int"; import "svc:manual"; import "svc:webhook"
 
 lanes :: queue { capacity int.from_str(env.get("AFKD_LANES") ?? "") ?? fail("AFKD_LANES is no number") }
 
-jail :: sandbox {
+work_jail :: jail {
   read_write env.get("AFKD_REPO") ?? fail("AFKD_REPO is unset")
 }
 
@@ -27,8 +27,8 @@ deploy :: service(webhook) {
 }
 
 publish :: service(manual) {
-  sandbox jail
-  env     { GH_TOKEN: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset") }
+  jail work_jail
+  env  { GH_TOKEN: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset") }
 
   on_run proc(run: afkd.Run) {
     $ gh release create

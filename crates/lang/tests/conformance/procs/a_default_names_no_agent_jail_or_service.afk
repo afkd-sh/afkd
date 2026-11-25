@@ -1,12 +1,12 @@
 // case: fail
 // spec: 6.2
-// A parameter's default never names an agent, a sandbox, a service or a queue, written with
+// A parameter's default never names an agent, a jail, a service or a queue, written with
 // its type or with `:=`, since none of them is known at load.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 builder :: agent(claude) { model "opus" }
 
-jail :: sandbox { network [ ] }
+work_jail :: jail { network [ ] }
 
 heavy :: queue { capacity 2 }
 
@@ -18,7 +18,7 @@ go :: service(manual) {
 
 q :: proc(a: claude.Agent = builder) { _ = a("hi — こんにちは") } // error: a default is a load-time value // hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
 
-r :: proc(s: afkd.Sandbox = jail) { with sandbox(s) { } } // error: a default is a load-time value // hint: sandbox "jail" is not known at load; drop the default and pass it, or name it in the body
+r :: proc(j: afkd.Jail = work_jail) { with jail(j) { } } // error: a default is a load-time value // hint: jail "work_jail" is not known at load; drop the default and pass it, or name it in the body
 
 u :: proc(a := builder) { _ = a("hi") } // error: a default is a load-time value // hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
 

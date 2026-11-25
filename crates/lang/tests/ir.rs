@@ -204,7 +204,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         })
     );
     let keys: Vec<&str> = roadmap.entries.iter().map(|s| s.key.as_str()).collect();
-    assert_eq!(keys, ["every", "work_dir", "sandbox", "on_run"]);
+    assert_eq!(keys, ["every", "work_dir", "jail", "on_run"]);
     assert_eq!(
         roadmap.get("every"),
         Some(&SettingValue::Value(Value::Duration(30 * 60_000)))
@@ -214,7 +214,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         Some(&SettingValue::Value(text("/srv/widgets")))
     );
     assert_eq!(
-        roadmap.get("sandbox"),
+        roadmap.get("jail"),
         Some(&SettingValue::Ref(DefRef {
             kind: DefKind::Sandbox,
             identity: "repo_only".into(),
@@ -1403,7 +1403,7 @@ fn slot_parameters_are_locals_and_a_listed_scratch_dir_is_dropped() {
 
 BASE :: "/srv/ünïcödé"
 
-jail :: sandbox {
+work_jail :: jail {
   read_write [ "#{BASE}/runs", run.scratch_dir, "/tmp/日本" ]
   read_only  [ run.scratch_dir ]
 }
@@ -1411,7 +1411,7 @@ jail :: sandbox {
 w :: service(fswatch) {
   paths    [ "src" ]
   work_dir "#{BASE}/日本"
-  sandbox  jail
+  jail     work_jail
   on_run proc(run: afkd.Run, changes: list[str]) {
     for c in changes {
       $ echo #{run.id} #{c} → 本番
@@ -2371,7 +2371,7 @@ fn a_lone_value_of_a_list_key_is_a_list_of_one_and_a_list_stays_one() {
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 
-jail :: sandbox {
+work_jail :: jail {
   read_write "/srv/リポ"
   read_only  run.scratch_dir
 }
@@ -2380,7 +2380,7 @@ docs :: service(fswatch) {
   paths  DOC_PATHS
   events modify
   match  "**/*.md"
-  sandbox jail
+  jail work_jail
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
   }

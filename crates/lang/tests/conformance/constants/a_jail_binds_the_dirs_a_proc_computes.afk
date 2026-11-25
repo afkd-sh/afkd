@@ -1,7 +1,7 @@
 // case: check
 // spec: 5.2, 8.1
-// The dirs a sandbox binds on this machine are worked out by a proc a constant calls at
-// load: its locals, its `if` and its interpolation run before the sandbox is read.
+// The dirs a jail binds on this machine are worked out by a proc a constant calls at
+// load: its locals, its `if` and its interpolation run before the jail is read.
 import "std:env"
 import "std:os"
 
@@ -20,7 +20,7 @@ repo_dirs :: proc() -> list[str] {
 
 DIRS :: repo_dirs()
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write DIRS
   read_only  "/usr/", "/etc/ssl/"

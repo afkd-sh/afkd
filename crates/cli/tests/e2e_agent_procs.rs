@@ -136,7 +136,7 @@ impl Place {
             .replace("@OUTSIDE@", &self.outside().display().to_string())
     }
 
-    /// A dir no sandbox here binds.
+    /// A dir no jail here binds.
     fn outside(&self) -> PathBuf {
         self.home.path().join("outside")
     }
@@ -882,7 +882,7 @@ fn a_daemon_whose_binary_was_replaced_still_reaches_its_tools() {
     }
 }
 
-/// The procs a sandboxed agent is given: one that answers, one that writes outside the
+/// The procs a jailed agent is given: one that answers, one that writes outside the
 /// jail, and one that writes inside it.
 const JAILED_PROCS: &str = r#"
 /// Answers.
@@ -903,7 +903,7 @@ write_inside :: proc() {
 }
 
 // Passes on `PATH`, which the fake `claude` leads, so the agent starts inside it.
-jail :: sandbox {
+work_jail :: jail {
   network    []
   read_only  [ "/usr", "/etc", "@STUBS@" ]
   read_write [ "@WORK@" ]
@@ -912,7 +912,7 @@ jail :: sandbox {
 "#;
 
 /// Asserts what the jailed agent's `calls NAME` got back: the answer, a write outside the
-/// jail refused, as the proc runs in the agent's sandbox, and one inside it done.
+/// jail refused, as the proc runs in the agent's jail, and one inside it done.
 #[track_caller]
 fn assert_jailed(place: &Place, name: &str) {
     let answers = place.answers(name);
@@ -938,10 +938,10 @@ fn assert_jailed(place: &Place, name: &str) {
 }
 
 #[test]
-fn a_sandboxed_agent_with_network_off_reaches_its_tools() {
+fn a_jailed_agent_with_network_off_reaches_its_tools() {
     if !sandbox_confinement_usable() {
         eprintln!(
-            "SKIP e2e_agent_procs sandbox: `bwrap` and unprivileged user namespaces are not \
+            "SKIP e2e_agent_procs jail: `bwrap` and unprivileged user namespaces are not \
              usable here, so no confined agent can run."
         );
         return;
@@ -966,7 +966,7 @@ fn a_sandboxed_agent_with_network_off_reaches_its_tools() {
         &script(
             JAILED_PROCS,
             &format!(
-                "with sandbox(jail) {{\n{}}}\nio.println(\"left the jail\")",
+                "with jail(work_jail) {{\n{}}}\nio.println(\"left the jail\")",
                 indented(&agent("script"), 1)
             ),
         ),
@@ -982,7 +982,7 @@ fn a_sandboxed_agent_with_network_off_reaches_its_tools() {
 
     let config = format!(
         "{DAEMON_IMPORTS}{JAILED_PROCS}\n{}",
-        service("worker", "  sandbox   jail", &agent("service"))
+        service("worker", "  jail      work_jail", &agent("service"))
     );
     place.serve(&config, &["worker.done.marker"]);
     assert_jailed(&place, "service");

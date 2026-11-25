@@ -23,7 +23,7 @@
 //!    [`Frame`] supplies the frame around it: a `decl` fence is top-level declarations,
 //!    as the spec's own examples are, and a `steps`
 //!    fence is the statements of one slot. That frame also brings the
-//!    [`frame_definitions`] the fragment references — an agent it sends to, a sandbox, a
+//!    [`frame_definitions`] the fragment references — an agent it sends to, a jail, a
 //!    lane or a service it names — so a reference fragment resolves at load without
 //!    growing definitions it is not about. A complete fence gets none. Two shapes are
 //!    whole files rather than fragments: `file PATH` fences form one package tree, entry
@@ -380,7 +380,7 @@ fn words(words: &[&str]) -> BTreeSet<String> {
 /// **Every** manual in [`MANUALS`] must name every one of them in a backtick span.
 ///
 /// Most rows are read live off the v2 schemas, so the inventory moves with them. Rows are a
-/// **union**, so a word that is a key in two places (`timeout`, `sandbox`, `at`) is one
+/// **union**, so a word that is a key in two places (`timeout`, `jail`, `at`) is one
 /// requirement, and a word that is both a key and a value (`host`) is harmless.
 fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
     let names = |schema: &schema::Schema| -> BTreeSet<String> {
@@ -457,14 +457,14 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         ("reference §1.6: test", &["test"][..]),
         (
             "reference §1.6: definition kinds",
-            &["sandbox", "queue", "service"][..],
+            &["jail", "queue", "service"][..],
         ),
         (
             "reference §1.6: prelude",
             &[
                 "sh",
                 "exec",
-                "sandbox",
+                "jail",
                 "len",
                 "delete_key",
                 "has_key",
@@ -660,7 +660,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "queued",
     "checking",
     "empty",
-    // External vocabulary the prose quotes: the sandbox backend, and what a pid namespace
+    // External vocabulary the prose quotes: the jail backend, and what a pid namespace
     // closes (`setsid`, `ps`).
     "bwrap",
     "setsid",
@@ -2476,12 +2476,12 @@ fn every_example_passes_afkd_fmt_check() {
     );
     assert_eq!(stdout, "", "{stderr}");
 
-    let lesson = home.path().join("06-sandbox");
+    let lesson = home.path().join("06-jail");
     std::fs::create_dir_all(&lesson).expect("mk the lesson dir");
     let written = std::fs::read_to_string(
-        PathBuf::from(REPO_ROOT).join("examples/gallery/06-sandbox/daemon.afk"),
+        PathBuf::from(REPO_ROOT).join("examples/gallery/06-jail/daemon.afk"),
     )
-    .expect("read the sandbox lesson");
+    .expect("read the jail lesson");
     std::fs::write(lesson.join(ENTRY_FILE), with_an_extra_space(&written))
         .expect("write the lesson");
     let lesson = lesson.to_string_lossy().into_owned();
@@ -2808,7 +2808,7 @@ scribe :: agent(claude) {
   model "opus"
 }
 
-repo_only :: sandbox {
+repo_only :: jail {
   network    []
   read_write [ REPO ]
 }
@@ -2816,10 +2816,10 @@ repo_only :: sandbox {
 heavy :: queue { capacity 2 }
 
 ship_task :: proc(run: afkd.Run) {
-  with sandbox(repo_only) {
+  with jail(repo_only) {
     scribe(`
       Prose, never config: do not send to nightwatch or enter
-      sandbox(scratch_only) here, though both are declared below.
+      jail(scratch_only) here, though both are declared below.
       Wide, and unicode: 世界 ✓. Write to #{run.scratch_dir}/plan.md.
       `
     )
@@ -2831,7 +2831,7 @@ ship_task :: proc(run: afkd.Run) {
 watchdog :: service(interval) {
   every    10m
   work_dir "/srv/web"
-  sandbox  repo_only
+  jail     repo_only
   queue    heavy
 
   on_run proc(run: afkd.Run) {
@@ -2857,7 +2857,7 @@ nightwatch :: agent(claude) {
   model "sonnet"
 }
 
-scratch_only :: sandbox {
+scratch_only :: jail {
   network    []
   read_write [ "/tmp/scratch" ]
 }
@@ -2884,7 +2884,7 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
          prompt on :30-33, the `$` line on :37, the map key on :9, the struct field on :12 or \
          the named argument on :54 leaked into the scan."
     );
-    // REPO ×3 (the sandbox list, the `$` line's `#{REPO}`, the struct literal), Target,
+    // REPO ×3 (the jail list, the `$` line's `#{REPO}`, the struct literal), Target,
     // scribe, repo_only ×2, heavy, ship_task and api_server: ten uses, and none of the
     // spellings above among them.
     assert_eq!(found.resolved, 10);
@@ -2953,9 +2953,9 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // other things (which the scanner must not read as code), unicode in the text, a
     // qualified name (defined by its own package), and a repeat of a name already framed.
     let partial = "reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
-                   sandbox(nothing): this is prose.\n  `\n)\n\
+                   jail(nothing): this is prose.\n  `\n)\n\
                    // afkd.run(\"ghost\") in a comment frames nothing\n\
-                   with sandbox(repo_only) {\n  $ cargo test -- sandbox(nothing)\n}\n\
+                   with jail(repo_only) {\n  $ cargo test -- jail(nothing)\n}\n\
                    afkd.set_capacity(\"heavy\", 1)\n\
                    afkd.run(\"cleanup_pass\")\n\
                    afkd.stop(self)\n\
@@ -2972,7 +2972,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
         defined,
         [
             "reviewer :: agent(claude)",
-            "repo_only :: sandbox { network [] }",
+            "repo_only :: jail { network [] }",
             "heavy :: queue",
             "cleanup_pass :: service(manual) {",
             // …then the service the frame holds the steps in.

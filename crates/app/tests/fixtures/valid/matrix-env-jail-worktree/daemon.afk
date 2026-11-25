@@ -1,13 +1,13 @@
 // A real-world config *matrix* of body regions: an `env` baseline, a `with env.vars`
-// override, an isolated `with git.worktree`, and a `with sandbox` confinement all
+// override, an isolated `with git.worktree`, and a `with jail` confinement all
 // compose in one service's `on_run`.
 //@ family: structural
 //@ expect: ok
 //@ services: 1
 //@ triggers: interval
-//@ sandboxes: build_box
-//@ sandbox-net: build_box
-//@ sandbox-rw: build_box /home/user/Projects/acme
+//@ jails: build_box
+//@ jail-net: build_box
+//@ jail-rw: build_box /home/user/Projects/acme
 //@ env: CARGO_TERM_COLOR RUSTFLAGS
 
 import "afkd"
@@ -15,7 +15,7 @@ import "std:env"
 import "std:git"
 import "svc:interval"
 
-build_box :: sandbox {
+build_box :: jail {
   network    [ ]
   read_write "/home/user/Projects/acme"
 }
@@ -29,7 +29,7 @@ matrix_build :: service(interval) {
   on_run proc(run: afkd.Run) {
     with env.vars({ PROFILE: "release" }) {
       with git.worktree("origin/main") {
-        with sandbox(build_box) {
+        with jail(build_box) {
           $ cargo build --release --offline
         }
       }

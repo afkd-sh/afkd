@@ -17,7 +17,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 
 5. [Procs](#5-procs): [declaring a proc](#51-declaring-a-proc), [parameters](#52-parameters), [returning several values](#53-returning-several-values), [a proc and its run](#54-a-proc-and-its-run), [setting some parameters](#55-setting-some-parameters-fnpartial), [procs as an agent's tools](#56-procs-as-an-agents-tools), [one proc over any type](#57-one-proc-over-any-type), [the whole config](#58-the-whole-config)
 6. [Structs](#6-structs): [declaring a struct](#61-declaring-a-struct), [building and reading one](#62-building-and-reading-one), [optional fields](#63-optional-fields), [a list of structs](#64-a-list-of-structs), [the whole config](#65-the-whole-config)
-7. [Sandboxes](#7-sandboxes): [declaring a sandbox](#71-declaring-a-sandbox), [what it protects](#72-what-it-protects), [confining a service](#73-confining-a-service), [confining a block](#74-confining-a-block), [the whole config](#75-the-whole-config)
+7. [Jails](#7-jails): [declaring a jail](#71-declaring-a-jail), [what it protects](#72-what-it-protects), [confining a service](#73-confining-a-service), [confining a block](#74-confining-a-block), [the whole config](#75-the-whole-config)
 8. [Scopes with `with`](#8-scopes-with-with): [`git.worktree`](#81-a-throwaway-worktree-gitworktree), [`env.vars`](#82-environment-variables-envvars), [nesting and teardown](#83-nesting-and-when-teardown-runs), [the whole config](#84-the-whole-config)
 9. [Parallel](#9-parallel): [`parallel`](#91-branches-parallel), [`parallel for`](#92-one-branch-per-item-parallel-for), [`max`](#93-bounding-it-max), [when a branch fails](#94-when-a-branch-fails), [the whole config](#95-the-whole-config)
 10. [Failures](#10-failures): [what fails the run](#101-what-fails-the-run), [inspecting a result](#102-inspecting-a-result-instead), [calls that return a result](#103-calls-that-return-a-result), [a missing value](#104-when-a-value-is-missing), [the whole config](#105-the-whole-config)
@@ -1112,7 +1112,7 @@ repair :: service(manual) {
 
 - **`tools` hands the agent procs.** `fixer` may call `run_check` whenever it likes, with the arguments it picks, and reads what it returns. The agent decides, and your own code does the work: `fixer` has no `Bash`, yet it runs the checks.
 - **A tool says what it takes and gives.** The `///` lines above the proc are the tool's description: a summary, then a `Parameters:` block with an item `name : text` for each parameter, then a last paragraph that starts with `Returns` and says what the proc gives back. The agent reads them, so a proc in `tools` must have all three, and its parameters and return must be JSON data: strings, numbers, booleans, enums, structs, and lists, maps or optionals of them.
-- **A tool call runs as your code.** `run_check` runs in `repair`'s `work_dir`, with its environment and sandbox, as if `on_run` had called it. A call that fails hands the agent its message, and the agent goes on.
+- **A tool call runs as your code.** `run_check` runs in `repair`'s `work_dir`, with its environment and jail, as if `on_run` had called it. A call that fails hands the agent its message, and the agent goes on.
 - **An `fn.partial` hides a parameter.** `tools=[ fn.partial(comment, card=card) ]` hands the agent a tool of `comment`'s other parameters, and the card it comments on is yours to set. Kept in a local, a parameter or a field first, it is the same tool: `note := fn.partial(comment, card=card)` and `tools=[ note ]` hand the agent what `tools=[ fn.partial(comment, card=card) ]` does, and so does a whole list, `tools=project.tools`.
 - **`tools` takes any list of procs.** A list written in place, a local, a parameter, a field or a call's result: each proc in it is a tool of its own name, description and parameters. A proc that is no tool, one with no description, fails the call and tells you which.
 
@@ -1499,17 +1499,17 @@ verify :: service(manual) {
 }
 ```
 
-## 7. Sandboxes
+## 7. Jails
 
-The checks run code from the repository: its build scripts, its tests and the packages it pulls in. A sandbox confines what that code can reach, and the operating system enforces it: on Linux, a confined command runs under Bubblewrap.
+The checks run code from the repository: its build scripts, its tests and the packages it pulls in. A jail confines what that code can reach, and the operating system enforces it: on Linux, a confined command runs under Bubblewrap.
 
-### 7.1 Declaring a sandbox
+### 7.1 Declaring a jail
 
 <!-- validate: decl -->
 ```afk
 REPO :: "/home/you/src/app"
 
-build_jail :: sandbox {
+build_jail :: jail {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
@@ -1521,9 +1521,9 @@ build_jail :: sandbox {
 - `read_write` and `read_only` list what a confined command can see, each an absolute path. Here that is the repository and cargo's cache, read-write, and the system and the Rust toolchain, read-only.
 - `env` names the daemon's environment variables a confined command gets, and it gets no others. `cargo` is found through `PATH` and finds its cache and toolchain through `HOME`, so `build_jail` passes those two. The service's own `env` setting and afkd's variables, such as `AFKD_SCRATCH_DIR`, reach it whatever the list names.
 - The run's directory, `run.scratch_dir`, is always bound read-write, so it is never listed.
-- A sandbox's name is `lower_snake`.
+- A jail's name is `lower_snake`.
 
-Full rules: [declaring a sandbox](reference.md#81-declaring-a-sandbox).
+Full rules: [declaring a jail](reference.md#81-declaring-a-jail).
 
 ### 7.2 What it protects
 
@@ -1531,7 +1531,7 @@ Inside `build_jail`, a command lists the SSH keys and another fetches a page. Af
 
 <!-- validate: steps -->
 ```afk
-with sandbox(build_jail) {
+with jail(build_jail) {
   listed := $ ls /home/you/.ssh
   page := $ curl -sS https://example.com
   match listed {
@@ -1569,19 +1569,19 @@ The run's log, from a `manual` service named `peek` whose `work_dir` is `REPO`:
 - **Processes.** Each confined command runs in a process namespace of its own, so nothing it starts outlives it.
 - **The environment.** A confined command gets only the `HOME` and `PATH` `build_jail` passes of the daemon's variables, so a token in the daemon's environment, such as `GH_TOKEN`, never reaches the repository's build scripts.
 
-The `with sandbox` block has no line of its own: its commands sit at the depth of the block around it. A command whose result is kept in a local has its failure told under it, with a `✗` line, and the failure does not fail the run, which is why the `echo` runs.
+The `with jail` block has no line of its own: its commands sit at the depth of the block around it. A command whose result is kept in a local has its failure told under it, with a `✗` line, and the failure does not fail the run, which is why the `echo` runs.
 
-Full rules: [declaring a sandbox](reference.md#81-declaring-a-sandbox), [applying a sandbox](reference.md#82-applying-a-sandbox).
+Full rules: [declaring a jail](reference.md#81-declaring-a-jail), [applying a jail](reference.md#82-applying-a-jail).
 
 ### 7.3 Confining a service
 
-The `sandbox` setting confines every slot of a service, with all its commands and agent calls. `verify` runs the checks and nothing else, so it takes the setting:
+The `jail` setting confines every slot of a service, with all its commands and agent calls. `verify` runs the checks and nothing else, so it takes the setting:
 
 <!-- validate: decl -->
 ```afk
 REPO :: "/home/you/src/app"
 
-build_jail :: sandbox {
+build_jail :: jail {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
@@ -1590,7 +1590,7 @@ build_jail :: sandbox {
 
 verify :: service(manual) {
   work_dir REPO
-  sandbox  build_jail
+  jail     build_jail
 
   on_run proc(run) {
     $ cargo clippy --workspace -- -D warnings
@@ -1599,19 +1599,19 @@ verify :: service(manual) {
 }
 ```
 
-- `work_dir` belongs at or under a path the sandbox binds, or its commands would start in a directory they cannot see. `afkd lint` reports it when it is not.
-- Wrapping every slot of a service in the same `with sandbox(…)` is a load error: the setting says it once.
+- `work_dir` belongs at or under a path the jail binds, or its commands would start in a directory they cannot see. `afkd lint` reports it when it is not.
+- Wrapping every slot of a service in the same `with jail(…)` is a load error: the setting says it once.
 
-Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [service settings](reference.md#102-service-settings).
+Full rules: [applying a jail](reference.md#82-applying-a-jail), [service settings](reference.md#102-service-settings).
 
 ### 7.4 Confining a block
 
-`with sandbox(name) { … }` confines one block. `nightly` needs it that way: `git pull` and the fixer need the network, and only the checks run the repository's code.
+`with jail(name) { … }` confines one block. `nightly` needs it that way: `git pull` and the fixer need the network, and only the checks run the repository's code.
 
 <!-- validate: steps -->
 ```afk
 $ git pull --ff-only
-with sandbox(build_jail) {
+with jail(build_jail) {
   r := $(timeout=30m) cargo test --workspace
   match r {
     .Ok(_) => { }
@@ -1626,15 +1626,15 @@ if fs.is_file("#{run.scratch_dir}/tests.failed") {
 }
 ```
 
-- **Everything called inside the block is confined:** its commands, the procs it calls and the agents it calls. An agent's command-line tool reaches its vendor over the network, which `network []` takes away, so the call to `fixer` stays outside. That is also why `nightly` does not take the `sandbox` setting.
-- **A file carries the outcome out.** The run's directory is bound in every sandbox, so a command inside can leave a file there, and `fs.is_file` reads it after the block.
-- **Nesting tightens.** An inner `with sandbox(…)` meets the outer one: only what both network lists name, only the paths both bind, and only the variables both `env` lists name. It never widens it.
+- **Everything called inside the block is confined:** its commands, the procs it calls and the agents it calls. An agent's command-line tool reaches its vendor over the network, which `network []` takes away, so the call to `fixer` stays outside. That is also why `nightly` does not take the `jail` setting.
+- **A file carries the outcome out.** The run's directory is bound in every jail, so a command inside can leave a file there, and `fs.is_file` reads it after the block.
+- **Nesting tightens.** An inner `with jail(…)` meets the outer one: only what both network lists name, only the paths both bind, and only the variables both `env` lists name. It never widens it.
 
-Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [`with`](reference.md#412-with).
+Full rules: [applying a jail](reference.md#82-applying-a-jail), [`with`](reference.md#412-with).
 
 ### 7.5 The whole config
 
-`git pull` runs first, unconfined. The checks run inside `build_jail`, and each failure leaves a `.failed` file. Then, outside the sandbox, the fixer gets each check that failed. `verify` takes the setting.
+`git pull` runs first, unconfined. The checks run inside `build_jail`, and each failure leaves a `.failed` file. Then, outside the jail, the fixer gets each check that failed. `verify` takes the setting.
 
 ```afk
 import "afkd"
@@ -1663,7 +1663,7 @@ CHECKS :: [
   Check{ name: "web", cmd: "pnpm --dir web test", timeout: 15m, hint: nil },
 ]
 
-build_jail :: sandbox {
+build_jail :: jail {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
@@ -1706,7 +1706,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with sandbox(build_jail) {
+    with jail(build_jail) {
       for check in CHECKS {
         if !run_check(check, run) {
           $ touch #{run.scratch_dir}/#{check.name}.failed
@@ -1726,7 +1726,7 @@ nightly :: service(daily) {
 
 verify :: service(manual) {
   work_dir REPO
-  sandbox  build_jail
+  jail     build_jail
 
   on_run proc(run) {
     for check in CHECKS {
@@ -1740,7 +1740,7 @@ verify :: service(manual) {
 
 ## 8. Scopes with `with`
 
-`with` runs a block inside a scope: the scope's setup runs before the block, and its teardown after it, always. Chapter 7's `sandbox(…)` is one scope. This chapter adds two more the language has built in, a throwaway git worktree and environment variables, so that the fixer works on a copy of the checkout. The last, `queue(…)`, runs a block on one place of a lane, and comes with lanes in [11.4](#114-sharing-between-packages).
+`with` runs a block inside a scope: the scope's setup runs before the block, and its teardown after it, always. Chapter 7's `jail(…)` is one scope. This chapter adds two more the language has built in, a throwaway git worktree and environment variables, so that the fixer works on a copy of the checkout. The last, `queue(…)`, runs a block on one place of a lane, and comes with lanes in [11.4](#114-sharing-between-packages).
 
 ### 8.1 A throwaway worktree: `git.worktree`
 
@@ -1794,7 +1794,7 @@ with env.vars({ CARGO_TERM_COLOR: "never", RUST_BACKTRACE: "1" }) {
 
 - `env.vars(vars)` overlays `vars` on the environment of the block's commands and agents, which read them as `$NAME`. Leaving the block removes them. It comes from `import "std:env"`.
 - Here the test output stays free of colour codes, and a panic prints its backtrace.
-- A service's `env` setting sets variables for every slot. Wrapping every slot in the same `with env.vars(…)` is a load error, as for a sandbox.
+- A service's `env` setting sets variables for every slot. Wrapping every slot in the same `with env.vars(…)` is a load error, as for a jail.
 - `env.get(name)` reads the daemon's own environment only, never an overlay.
 
 Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#174-the-child-environment).
@@ -1809,7 +1809,7 @@ with git.worktree("HEAD") {
     .Err(e) => fail("fixer: #{e.message}")
   }
   with env.vars({ CARGO_TARGET_DIR: "/home/you/src/app/target" }) {
-    with sandbox(build_jail) {
+    with jail(build_jail) {
       $ cargo test --workspace
     }
   }
@@ -1818,7 +1818,7 @@ with git.worktree("HEAD") {
 }
 ```
 
-- Scopes nest, and an inner one sees the outer ones: the tests run in the worktree, with the overlay, inside the sandbox.
+- Scopes nest, and an inner one sees the outer ones: the tests run in the worktree, with the overlay, inside the jail.
 - `CARGO_TARGET_DIR` points the worktree's build at the checkout's `target`, so it reuses what the checkout has built. That path is under `REPO`, which `build_jail` binds read-write.
 - Teardown runs when its block ends, whatever ended it: success, `return`, `fail(…)`, a timeout or a stop. Nested scopes tear down innermost first. If the tests still fail, the run fails at that line, and the worktree is removed all the same.
 
@@ -1826,7 +1826,7 @@ Full rules: [`with`](reference.md#412-with), [stops, timeouts and teardown](refe
 
 ### 8.4 The whole config
 
-For each check that failed, the fixer now works in a worktree. The check runs again there, inside the sandbox, and the fix leaves as a `fix/<name>-<run id>` branch, one per run, so a branch left unmerged from an earlier night does not reject the push. A check that still fails fails the run.
+For each check that failed, the fixer now works in a worktree. The check runs again there, inside the jail, and the fix leaves as a `fix/<name>-<run id>` branch, one per run, so a branch left unmerged from an earlier night does not reject the push. A check that still fails fails the run.
 
 ```afk
 import "afkd"
@@ -1857,7 +1857,7 @@ CHECKS :: [
   Check{ name: "web", cmd: "pnpm --dir web test", timeout: 15m, hint: nil },
 ]
 
-build_jail :: sandbox {
+build_jail :: jail {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
@@ -1901,7 +1901,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with sandbox(build_jail) {
+    with jail(build_jail) {
       for check in CHECKS {
         if !run_check(check, run) {
           $ touch #{run.scratch_dir}/#{check.name}.failed
@@ -1916,7 +1916,7 @@ nightly :: service(daily) {
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
-            with sandbox(build_jail) {
+            with jail(build_jail) {
               if !run_check(check, run) {
                 fail("#{check.name} still fails after the fixer")
               }
@@ -1932,7 +1932,7 @@ nightly :: service(daily) {
 
 verify :: service(manual) {
   work_dir REPO
-  sandbox  build_jail
+  jail     build_jail
 
   on_run proc(run) {
     for check in CHECKS {
@@ -2099,7 +2099,7 @@ CHECKS :: [
   Check{ name: "web", cmd: "pnpm --dir web test", timeout: 15m, hint: nil },
 ]
 
-build_jail :: sandbox {
+build_jail :: jail {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
@@ -2143,7 +2143,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with sandbox(build_jail) {
+    with jail(build_jail) {
       parallel(max=2) for check in CHECKS {
         with env.vars({ CARGO_TERM_COLOR: "never" }) {
           if !run_check(check, run) {
@@ -2160,7 +2160,7 @@ nightly :: service(daily) {
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
-            with sandbox(build_jail) {
+            with jail(build_jail) {
               if !run_check(check, run) {
                 fail("#{check.name} still fails after the fixer")
               }
@@ -2176,7 +2176,7 @@ nightly :: service(daily) {
 
 verify :: service(manual) {
   work_dir REPO
-  sandbox  build_jail
+  jail     build_jail
 
   on_run proc(run) {
     for check in CHECKS {
@@ -2420,7 +2420,7 @@ CHECKS :: [
   Check{ name: "web", cmd: "pnpm --dir web test", timeout: 15m, hint: nil },
 ]
 
-build_jail :: sandbox {
+build_jail :: jail {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
@@ -2471,7 +2471,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with sandbox(build_jail) {
+    with jail(build_jail) {
       parallel(max=2) for check in CHECKS {
         with env.vars({ CARGO_TERM_COLOR: "never" }) {
           if !run_check(check, run) {
@@ -2488,7 +2488,7 @@ nightly :: service(daily) {
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
-            with sandbox(build_jail) {
+            with jail(build_jail) {
               if !run_check(check, run) {
                 fail("#{check.name} still fails after the fixer")
               }
@@ -2504,7 +2504,7 @@ nightly :: service(daily) {
 
 verify :: service(manual) {
   work_dir REPO
-  sandbox  build_jail
+  jail     build_jail
 
   on_run proc(run) {
     for check in CHECKS {
@@ -2669,7 +2669,7 @@ CHECKS :: [
   Check{ name: "web", cmd: "pnpm --dir web test", timeout: 15m, hint: nil },
 ]
 
-build_jail :: sandbox {
+build_jail :: jail {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
@@ -2734,7 +2734,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with sandbox(build_jail) {
+    with jail(build_jail) {
       parallel(max=2) for check in CHECKS {
         with env.vars({ CARGO_TERM_COLOR: "never" }) {
           if !run_check(check, run) {
@@ -2751,7 +2751,7 @@ nightly :: service(daily) {
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
-            with sandbox(build_jail) {
+            with jail(build_jail) {
               if !run_check(check, run) {
                 fail("#{check.name} still fails after the fixer")
               }
@@ -2767,7 +2767,7 @@ nightly :: service(daily) {
 
 verify :: service(manual) {
   work_dir REPO
-  sandbox  build_jail
+  jail     build_jail
 
   on_run proc(run) {
     for check in CHECKS {
@@ -2781,7 +2781,7 @@ verify :: service(manual) {
 
 ## 12. Plugins and a tracker pipeline
 
-So far every run started on a clock, a change, a request or a hand. A tracker starts one per card: it claims a card from a board, hands it to the run, and the run's hooks write back. This chapter builds a pipeline in which a builder agent implements each card on a Trello board and a critic agent reviews the work, all inside a sandbox.
+So far every run started on a clock, a change, a request or a hand. A tracker starts one per card: it claims a card from a board, hands it to the run, and the run's hooks write back. This chapter builds a pipeline in which a builder agent implements each card on a Trello board and a critic agent reviews the work, all inside a jail.
 
 ### 12.1 Installing a plugin
 
@@ -2846,7 +2846,7 @@ develop :: service(trello) {
 - `board`, `api_key`, `token` and `pick_from` are the plugin's own settings: which board, the credentials, and the list to take cards from. The credentials come from the daemon's environment, so they stay out of the file.
 - `every` is how often the plugin looks for work, here a random gap between one and three minutes. `max_attempts` is how many attempts one card gets, each a run of its own. afkd reads these two itself, for every tracker.
 - Each run claims one card, and `on_run` is passed it beside the run: `card: trello.Card`. Its `title`, `url` and `labels` are the card's, and `id` and `key` name it.
-- afkd writes the card's brief into the run's directory as the folder `task/`: the card's text in `task/README.md`, under a header that marks it as data rather than instructions, and the files it links, such as its attachments, beside it. Whoever can write on the board writes into that folder, so treat it as untrusted input: what bounds an agent that reads it is the sandbox around it and the permissions it is given.
+- afkd writes the card's brief into the run's directory as the folder `task/`: the card's text in `task/README.md`, under a header that marks it as data rather than instructions, and the files it links, such as its attachments, beside it. Whoever can write on the board writes into that folder, so treat it as untrusted input: what bounds an agent that reads it is the jail around it and the permissions it is given.
 
 Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds).
 
@@ -2948,9 +2948,9 @@ build_and_review :: proc(run: afkd.Run) {
 - The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
 - `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
 - `afkd.is_stopping()` is checked before each round, so a stop waits for the round in flight, not for every round left, and the run fails with the reason.
-- The agents run inside a sandbox, through the service's `sandbox` setting. An agent's command-line tool needs the network and its own files, so this sandbox lets it reach its vendor's API and binds its configuration, unlike chapter 7's `build_jail`. It finds that configuration through the `HOME` the sandbox passes, and afkd starts it by name, through the `PATH`. The plugin's actions run in the plugin's own process, outside it.
+- The agents run inside a jail, through the service's `jail` setting. An agent's command-line tool needs the network and its own files, so this jail lets it reach its vendor's API and binds its configuration, unlike chapter 7's `build_jail`. It finds that configuration through the `HOME` the jail passes, and afkd starts it by name, through the `PATH`. The plugin's actions run in the plugin's own process, outside it.
 
-Full rules: [agents and replies](reference.md#7-agents-and-replies), [sessions](reference.md#75-sessions), [applying a sandbox](reference.md#82-applying-a-sandbox).
+Full rules: [agents and replies](reference.md#7-agents-and-replies), [sessions](reference.md#75-sessions), [applying a jail](reference.md#82-applying-a-jail).
 
 ### 12.6 The whole config
 
@@ -2959,7 +2959,7 @@ One package, `pipeline`, holds the agents in one file and the service in another
 ```text
 ~/.config/afkd/
   daemon.afk              package main: imports pipeline
-  pipeline/agents.afk     the sandbox and the two agents
+  pipeline/agents.afk     the jail and the two agents
   pipeline/develop.afk    the gate and the tracker service
   plugins/@afkd/trello/    the installed plugin, which afkd install put there
 ```
@@ -2972,7 +2972,7 @@ import "pipeline"
 
 <!-- validate: file pipeline/agents.afk -->
 ```afk
-// pipeline/agents.afk: the sandbox and the two agents
+// pipeline/agents.afk: the jail and the two agents
 import "ai:claude"
 import "std:list"
 
@@ -2984,7 +2984,7 @@ GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
 // What the critic is denied: edits, and those git commands.
 CRITIC_DENY :: list.concat([ "Edit", "Write" ], GIT_WRITES)
 
-agent_jail :: sandbox {
+agent_jail :: jail {
   network    "api.anthropic.com:443"
   read_write REPO, "/home/you/.cargo", "/home/you/.claude/", "/home/you/.claude.json"
   read_only "/usr/",
@@ -3065,7 +3065,7 @@ develop :: service(trello) {
   max_attempts 2
 
   work_dir REPO
-  sandbox  agent_jail
+  jail     agent_jail
 
   on_claim proc(card) {
     match trello.move_to(card, "In Progress", at=.top) {
@@ -3110,7 +3110,7 @@ Every name you declare is written in the case of what it names:
 | --- | --- | --- | --- |
 | `Ada_Case` | types: a `struct`, an `enum`, a `schema` or a type alias | `Deploy_Target`, `Check` | `deployTarget`, `DEPLOY_TARGET` |
 | `UPPER_SNAKE` | constants | `SITES`, `GIT_WRITES` | `sites`, `GitWrites` |
-| `lower_snake` | everything else: procs, agents, sandboxes, queues, services, schema instances, parameters, locals, fields, enum members and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
+| `lower_snake` | everything else: procs, agents, jails, queues, services, schema instances, parameters, locals, fields, enum members and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
 
 A type named in `PascalCase`, `DeployTarget`, is the one exception: it loads and works as `Deploy_Target` would, and `afkd lint` warns at its declaration with the `Ada_Case` spelling as its hint, since `Ada_Case` is the language's style.
 
@@ -3238,7 +3238,7 @@ develop :: service(trello) {
 
 - The run is `run`, a tracker's item is named for what it is, `card` or `issue`, a webhook's request is `request` and an `fswatch` service's list is `changes`. A post-run hook's last parameter is `outcome`.
 - A parameter that a slot does not read keeps its name, or takes `_`: `on_fail proc(_, card, outcome)`.
-- `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `agent`, `sandbox`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
+- `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `agent`, `jail`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
 - A schema's slot (section 13.5) is the same: the instance names the schema's parameters, their types left to the schema, and the names are its own.
 
 Full rules: [slots](reference.md#103-slots), [`self` and service values](reference.md#107-self-and-service-values).
@@ -3249,7 +3249,7 @@ Top-level names can come in any order, but a reader finds them faster in this on
 
 1. the imports, which `afkd fmt` sorts;
 2. the constants, each `struct` or `enum` right above the first constant that uses it;
-3. the definitions: sandboxes, queues and agents;
+3. the definitions: jails, queues and agents;
 4. the procs;
 5. the services.
 
@@ -3406,7 +3406,7 @@ Full rules: [`afkd fmt`](../cli.md#afkd-fmt-path--format-config-files).
 
 ### 13.7 The whole config
 
-An uptime check. Every ten minutes it checks each site that is not muted, checks the ones that failed again 30 seconds later, and pages the team of each critical site still down. It is laid out as section 13.4 says: the imports; the `enum` and the `struct` above the constants that use them; the procs, each named `verb_object`; and the service. It declares no sandbox, queue or agent, so it has no definitions. On the way it uses a `map` and a `list`, and an `if` with `else` inside a `for` … `in` loop.
+An uptime check. Every ten minutes it checks each site that is not muted, checks the ones that failed again 30 seconds later, and pages the team of each critical site still down. It is laid out as section 13.4 says: the imports; the `enum` and the `struct` above the constants that use them; the procs, each named `verb_object`; and the service. It declares no jail, queue or agent, so it has no definitions. On the way it uses a `map` and a `list`, and an `if` with `else` inside a `for` … `in` loop.
 
 ```afk
 import "afkd"
@@ -3581,7 +3581,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 - A script is loaded alone. Other `.afk` files beside it are never read, so scripts kept in one folder never collide.
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
-- It declares constants, structs, enums, schemas, type aliases, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
+- It declares constants, structs, enums, schemas, type aliases, procs, agents and jails. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
 - `afkd.reload()` asks your running daemon to reload its config, and gives an `.Err` when none is running.
 - `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
 - `afkd.stop("lunchbox.develop", wait=true)`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
@@ -3657,7 +3657,7 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It reads and writes comma-separated values through the `csv` package, `import "std:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `.Err` whose error's `line` and `column` say where, and its `message` says so too, so `.Err(err) => fail(err.message)` is enough.
 
-- It calls an API without `curl` through the `net` package, `import "std:net"`: `net.http_get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.decode[Repo](resp.body)` reads it as a struct `Repo` that names each of its keys. `net.http_post(url, body)` sends a body, as JSON when it is JSON, and `net.http_request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network list does not name the host and port, nothing is sent and the error says which sandbox stopped it.
+- It calls an API without `curl` through the `net` package, `import "std:net"`: `net.http_get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.decode[Repo](resp.body)` reads it as a struct `Repo` that names each of its keys. `net.http_post(url, body)` sends a body, as JSON when it is JSON, and `net.http_request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with jail(…)` whose network list does not name the host and port, nothing is sent and the error says which jail stopped it.
 
 - It builds paths through the `path` package, `import "std:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `std:path` cannot have a local called `path`; write `import "std:path" as paths` to keep the name.
 

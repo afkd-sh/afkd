@@ -1,6 +1,6 @@
 # afkd is a hybrid scripting language for automation and scheduling in an agentic future
 
-This file is the manual for running afkd and using its features — agents, sandboxes,
+This file is the manual for running afkd and using its features — agents, jails,
 queues, services, triggers, plugins and the daemon — in the afk language, afkd's hybrid
 scripting language: one language for scripts you run now, services the daemon runs on a
 schedule, agents you call with a prompt, and the shell lines between them. The language
@@ -34,7 +34,7 @@ one **trigger** (a clock, a filesystem watch, an inbound HTTP webhook, a work-tr
 poll, or only a hand) and code that runs once per **run** the trigger starts. That code
 may run shell commands, or call a coding **agent** with a prompt — afkd launches the
 agent, bounds it with a deadline, and can confine everything it does inside an OS
-**sandbox**. One config declares the services, the agents, the sandboxes and the
+**jail**. One config declares the services, the agents, the jails and the
 **procs** (named, typed pieces of code) they share; afkd does the scheduling,
 serialization, logging and teardown.
 
@@ -121,9 +121,9 @@ afkd trace <svc>/<run>                    render a run's tree offline from its
                                           trace.jsonl, ended or still running
 afkd tool-proxy SOCKET                    the bridge afkd starts for an agent's ~tools: the
                                           stdio MCP server its CLI runs; not run by hand
-afkd sandbox-net NETWORK -- PROGRAM       the launcher a sandbox starts through, behind its
+afkd jail-net NETWORK -- PROGRAM          the launcher a jail starts through, behind its
                                           network walls; not run by hand
-afkd sandbox-connect HOST PORT            the bridge a confined ssh reaches a listed name
+afkd jail-connect HOST PORT               the bridge a confined ssh reaches a listed name
                                           through, as its ProxyCommand
 afkd [@host] start|stop|restart|run SERVICE
                                           send one operator verb to a daemon and report what it
@@ -261,7 +261,7 @@ caret, and a `hint:` when there is one (§11).
 
 `doctor` runs the same load, then probes the host on two axes: every executable a
 definition needs (the agent runtime, a skill's tools) must resolve on `PATH` and run,
-and every sandbox policy must be enforceable by the platform backend. It exits 3 when a
+and every jail policy must be enforceable by the platform backend. It exits 3 when a
 probe fails or is indeterminate.
 
 `afkd @orion validate` asks the **daemon** at that endpoint to re-read the config on its
@@ -309,7 +309,7 @@ path, for an agent in a checkout, and by its web address, for one with network:
 
 - **The language guide**, `docs/language/guide.md`, web `https://afkd.sh/docs/guide`, teaches
   it task by task, each chapter ending in a complete config: a first service, triggers, `$`
-  lines, agents, procs, structs, sandboxes, scopes, parallel work, failures, packages, plugins
+  lines, agents, procs, structs, jails, scopes, parallel work, failures, packages, plugins
   and a tracker pipeline, the conventions, and scripts.
 - **The language reference**, `docs/language/reference.md`, web
   `https://afkd.sh/docs/reference`, describes every construct and quotes every error message.
@@ -360,7 +360,7 @@ main :: proc(args: list[str]) {
 $ afkd do_something.afk feature/x      # or ./do_something.afk feature/x
 ```
 
-The rest of this file is afkd's own features, written in that language: agents, sandboxes,
+The rest of this file is afkd's own features, written in that language: agents, jails,
 queues, services, triggers, plugins, the daemon and validation, each with complete examples.
 
 ---
@@ -400,7 +400,7 @@ result: each proc's `///` lines are its description, a summary, then a `Paramete
 `name : text` items and a last paragraph that starts with `Returns`, and its parameters and
 return are JSON data. The process that runs the agent serves them, script or daemon, one server
 per call, as `mcp__afkd__<name>`: a call runs as the caller's code, in its work dir, env and
-sandbox, and a failing one answers the agent with its message.
+jail, and a failing one answers the agent with its message.
 
 An argument not valid for the kind is an error with a did-you-mean, and every argument is
 passed by name. `name :: claude.agent(…)`, an agent declared with `::` by its call, is a
@@ -484,8 +484,8 @@ has sessions yet, so `acme.session(…)` is a load error.
 alone: an MCP tool stays loaded whatever `allow` names, is refused unasked only under a mode
 that refuses, and `deny=[ "mcp__*" ]` takes them all away. A rule in `allow` beside
 `.bypass_permissions` is a load error, since that mode runs anything. They shape what the
-agent *intends*; the sandbox (§5) bounds what it can *reach*, and
-`permission_mode=.bypass_permissions` widens nothing about a sandbox. Unset, afkd emits no
+agent *intends*; the jail (§5) bounds what it can *reach*, and
+`permission_mode=.bypass_permissions` widens nothing about a jail. Unset, afkd emits no
 permission flag at all and the vendor CLI's own default stands — afkd sets no floor of
 its own. A codex agent has no permission keys (codex has no per-tool rule grammar), and
 its own sandbox and approval switches are fixed open so that OS confinement is the one
@@ -497,7 +497,7 @@ so work left in the background would be killed. A service `env` naming
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` or `BASH_MAX_TIMEOUT_MS` overrides that. A codex
 agent gets a per-run `CODEX_HOME` under the run's scratch, where afkd stages its skills,
 so your own `~/.codex` configuration does not apply; an `OPENAI_API_KEY` (or
-`CODEX_API_KEY`) in the daemon's environment reaches it, inside a sandbox when its `env`
+`CODEX_API_KEY`) in the daemon's environment reaches it, inside a jail when its `env`
 lists the name, while a saved CLI login is symlinked in — prefer the key for a confined
 service.
 
@@ -573,9 +573,9 @@ reported by `lint` and passed by `doctor`: that pair is intended.
 
 ---
 
-## 5. Sandboxes
+## 5. Jails
 
-A **sandbox** is a named OS confinement policy, enforced by the platform backend
+A **jail** is a named OS confinement policy, enforced by the platform backend
 (Bubblewrap, `bwrap`, on Linux).
 
 | Key          | Value                            | Default                         |
@@ -587,48 +587,48 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
 | `memory`     | a size string, such as `"8G"`    | half of afkd's limit, or of RAM |
 | `swap`       | a size string, such as `"1G"`    | half of afkd's swap, or of swap |
 
-- A sandbox setting none of `network`, `read_only` and `read_write` is an error, and every
+- A jail setting none of `network`, `read_only` and `read_write` is an error, and every
   path must be absolute.
-- `network` lists what the sandbox reaches, as `name:port` entries: a host name
+- `network` lists what the jail reaches, as `name:port` entries: a host name
   (`"github.com:443"`), `*` for every name, `*.crates.io:443` for every name under one, an
   IP address, or `localhost:<port>` for a service on the machine itself (`localhost:*` for
   every port). Nothing else is reached, connecting or listening, and `network []`, or no
-  `network`, reaches nothing. The sandbox has no network of its own, so its localhost is
-  the machine's. Names go through a proxy afkd runs outside the sandbox, named in the
+  `network`, reaches nothing. The jail has no network of its own, so its localhost is
+  the machine's. Names go through a proxy afkd runs outside the jail, named in the
   `*_PROXY` variables, so a tool that reads them reaches a listed name; there is no DNS
   inside and no UDP leaves. A refused connection is named on the step's stderr.
 - `env` names the daemon's environment variables a confined command or agent gets, each
   with the daemon's value, written as strings: `env "HOME", "PATH"`. It gets no others: a
-  sandbox with no `env` passes none, not even `HOME` or `PATH`, and a listed name the daemon
+  jail with no `env` passes none, not even `HOME` or `PATH`, and a listed name the daemon
   lacks stays unset. What the config sets for the run is added whatever the list names: the
-  service's `env { }` map, which sets values where a sandbox's `env` names them,
+  service's `env { }` map, which sets values where a jail's `env` names them,
   `env.vars(…)`, an `sh` call's `env`, afkd's `AFKD_*` variables and the proxy variables
   above. An agent's CLI needs `PATH`, since afkd starts it by name, `HOME` for its own
   files, and the variable its credential is in. An entry that is not a variable's name is
   an error.
 - `memory` and `swap` are ceilings on each command and agent, counted in 1024s (`"512M"`,
   `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own; one over its ceiling
-  is killed alone, its step fails, and its `run.log` says `out of memory`. Unsandboxed
+  is killed alone, its step fails, and its `run.log` says `out of memory`. Unconfined
   steps get the default. Where afkd cannot make cgroups (its unit needs `--managed`,
-  `Delegate=yes` and `OOMPolicy=continue`), a sandbox that sets a ceiling refuses its
+  `Delegate=yes` and `OOMPolicy=continue`), a jail that sets a ceiling refuses its
   steps and the rest run uncapped.
-- **The run's scratch directory is bound read-write in every sandbox**, never listed.
+- **The run's scratch directory is bound read-write in every jail**, never listed.
 - **A plugin's state directory is bound read-write for that plugin's confined children**
   (a child for one action call, a scope's child, a plugin worker), and nothing else of
   afkd's state is added.
 - A `read_write` path at or under `/dev` is bound as a device, so a confined step can
-  open a granted GPU node; under `read_only` it is a plain file. Every sandbox gets the
+  open a granted GPU node; under `read_only` it is a plain file. Every jail gets the
   backend's own minimal `/dev`, and no host device beyond it unless named.
-- A sandboxed service whose `work_dir` is not at or under a bound path is an `afkd lint`
+- A jailed service whose `work_dir` is not at or under a bound path is an `afkd lint`
   finding: its commands would start in a directory that does not exist in the box.
 - Every confined step runs in its own **pid namespace**: its whole process tree is torn
   down when it ends (nothing it backgrounds, daemonizes or `setsid`s survives), and it
-  sees only its own processes in `ps`/`/proc`. So pids inside a sandbox are
+  sees only its own processes in `ps`/`/proc`. So pids inside a jail are
   namespace-local, and a pid recorded in one step means nothing in another.
 
-A sandbox is applied by the service setting `sandbox name`, which wraps every slot of the
+A jail is applied by the service setting `jail name`, which wraps every slot of the
 service — hooks included; a plugin action a hook calls still runs in the plugin's own
-process — or by `with sandbox(name) { … }` around one block. Nested sandboxes compose by
+process — or by `with jail(name) { … }` around one block. Nested jails compose by
 **meet**: an inner one only tightens (what every network list names, the intersected paths,
 the names every `env` lists), and confinement carries into every proc called and every agent
 called inside.
@@ -641,14 +641,14 @@ import "svc:interval"
 REPO  :: "/srv/widgets"
 TRUST :: [ "/usr/", "/etc/ssl/" ]
 
-repo_only :: sandbox {
+repo_only :: jail {
   network    "api.anthropic.com:443", "static.crates.io:443", "index.crates.io:443"
   read_write REPO
   read_only  list.concat(TRUST, [ "/etc/resolv.conf" ])
   env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
-offline :: sandbox {
+offline :: jail {
   network   [ ]
   read_only REPO
 }
@@ -662,7 +662,7 @@ fix_flaky :: service(interval) {
   every 2h
 
   work_dir REPO
-  sandbox  repo_only
+  jail     repo_only
 
   on_run proc(run) {
     for _ in 0..<3 {
@@ -672,7 +672,7 @@ fix_flaky :: service(interval) {
         .Err(_) => { }
       }
     }
-    with sandbox(offline) {
+    with jail(offline) {
       $ cargo build --offline
     }
   }
@@ -834,7 +834,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `on_start`     | slot, no parameters                      | empty                    |
 | `on_stop`      | slot, no parameters                      | empty                    |
 | `work_dir`     | `str`, absolute                          | afkd's working directory |
-| `sandbox`      | a sandbox's name                         | unconfined               |
+| `jail`         | a jail's name                            | unconfined               |
 | `queue`        | a lane, or `heavy(priority=…, weight=…)` | no lane                  |
 | `env`          | `map[str, str]`                          | empty                    |
 | `autostart`    | `bool`                                   | `true`                   |
@@ -997,7 +997,7 @@ import "svc:daily"
 
 REPO :: "/home/user/Projects/widgets"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
@@ -1029,7 +1029,7 @@ nightly :: service(daily) {
   timezone "Europe/Oslo"
 
   work_dir     REPO
-  sandbox      repo_jail
+  jail         repo_jail
   queue        heavy(priority=.high)
   keep_runs    always
   stop_on_fail true
@@ -1270,7 +1270,7 @@ that takes an `afkd.Run` cannot be called from it.
 A tracker's item is untrusted input: afkd writes it into the run's scratch as the folder
 `task/`, its `README.md` under a header marking everything below its `---` rule as data,
 not instruction, and the files it links beside it. That is
-legibility, not a defence — what bounds an agent handed that text is the sandbox around
+legibility, not a defence — what bounds an agent handed that text is the jail around
 it and the permissions you give it. A poller claims nothing while the filesystem holding
 its runs tree has less than 2 GiB free.
 
@@ -1508,7 +1508,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
   parameters, `self` outside a service's slots.
 - **agents, scopes, daemon and plugins**: the old `agent(kind) { … }` form, an argument
   invalid for the kind, `session=.per_item` under a trigger that claims nothing, a
-  non-scope after `with`, every slot wrapped in one sandbox, a `daemon` block outside
+  non-scope after `with`, every slot wrapped in one jail, a `daemon` block outside
   `main`, `listen` without `password`,
   `password none`, an empty password, a password that is `nil` at load or falls back to
   `nil`, a plugin not installed or not imported.
@@ -1522,8 +1522,8 @@ prints one, and `afkd validate` passes a config that has them. `afkd lint` exits
 a paused lane, a short webhook `secret`, an `instances` pool above one copy
 behind a non-claiming trigger or a lane of capacity 1, a `monthly` day above 28 or a
 `fifth_mon` token, an
-unresolved skill, an unknown claude model, `password nil`, a sandboxed service whose `work_dir`
-is not bound, a sandbox listing the scratch dir, a companion file for a plugin not installed,
+unresolved skill, an unknown claude model, `password nil`, a jailed service whose `work_dir`
+is not bound, a jail listing the scratch dir, a companion file for a plugin not installed,
 an `sh` command a std function covers, code after `return`, `break`, `continue` or a call typed
 `!` such as `fail(…)` that never runs (`code after fail(…) never runs`, once per block), a call
 whose value is never used, an `as` that renames nothing, and a service a script skips.
@@ -1605,11 +1605,11 @@ vite :: service(interval) {
 `$$` is the `sh -c` leader's pid, and afkd puts every child in its own process group, so
 that pid *is* the group id; `exec` replaces the shell in place, keeping it.
 `kill -- -<pgid>` — a negative pid — reaps the whole group. A detached command narrates
-that it launched, never that it finished. This is an **unsandboxed** pattern: under a
-sandbox each step gets its own pid namespace, so the recorded pid means nothing to the
-`on_stop proc()` step — but a sandboxed detached child dies with its own step anyway.
+that it launched, never that it finished. This is an **unconfined** pattern: under a
+jail each step gets its own pid namespace, so the recorded pid means nothing to the
+`on_stop proc()` step — but a jailed detached child dies with its own step anyway.
 
-### A critique-gated agent pipeline in a sandbox, as a package tree
+### A critique-gated agent pipeline in a jail, as a package tree
 
 The entry file imports one package, `selfdev/`, which lives in its own directory:
 
@@ -1643,7 +1643,7 @@ GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
 CRITIC_DENY :: list.concat([ "Edit", "Write" ], GIT_WRITES)
 
 // The run's scratch dir is bound automatically.
-repo_only :: sandbox {
+repo_only :: jail {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
@@ -1704,7 +1704,7 @@ roadmap :: service(interval) {
   every 30m
 
   work_dir REPO
-  sandbox  repo_only
+  jail     repo_only
 
   on_run proc(run) { task(run) }
 }
@@ -1728,7 +1728,7 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
    when a sibling file imports it, and `fs.read_file` or `afkd.Run` wants `import "std:fs"`
    or `import "afkd"` in each file that writes it.
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
-   `"."` is an error — and under a sandbox it must also be bound, or the commands start
+   `"."` is an error — and under a jail it must also be bound, or the commands start
    somewhere that does not exist in the box (an `afkd lint` finding).
 4. **`session=.per_item` under a trigger that claims nothing.** It needs a tracker; on a
    clock, watch or webhook service it is an error. Use `session=.shared` for one
@@ -1737,7 +1737,7 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
    the graceful drain, until its 10m timeout. Long-running processes start in
    `on_start proc()` with `$(detached=true) …` and are killed in `on_stop proc()` (§12).
 6. **Reading a green `validate` as "it will run".** `validate` never touches the
-   filesystem. Run `doctor` to learn whether the agent runtime and the sandbox backend
+   filesystem. Run `doctor` to learn whether the agent runtime and the jail backend
    are actually available; a missing `work_dir` neither command catches.
 
 The language's own pitfalls are the reference's: booleans in its §1.7, `;` and commas in

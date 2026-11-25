@@ -1600,7 +1600,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// §15.1: every slot of a service wrapped entirely in the same `sandbox(…)` or
+    /// §15.1: every slot of a service wrapped entirely in the same `jail(…)` or
     /// `env.vars(…)` belongs in the service's own setting.
     fn slot_wrap(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, body: &'a Body) {
         let slots: Vec<(&Block, &[SlotParam])> = body
@@ -1633,8 +1633,8 @@ impl<'a> Checker<'a> {
         if !same {
             return;
         }
-        let (scope, setting) = if first == "sandbox" {
-            ("sandbox", "sandbox")
+        let (scope, setting) = if first == "jail" {
+            ("jail", "jail")
         } else {
             ("env overlay", "env")
         };
@@ -1740,7 +1740,7 @@ impl<'a> Checker<'a> {
         Some((call, &arg.value, place))
     }
 
-    /// `sandbox(…)` or `env.vars(…)`, the scope `expr` enters, if it is one of them: not when
+    /// `jail(…)` or `env.vars(…)`, the scope `expr` enters, if it is one of them: not when
     /// its root names one of `params`, the parameters of the slot it wraps, which shadows
     /// the import in the slot (§3.5).
     fn withable(
@@ -1761,7 +1761,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         match (self.lookup(file, name, root.span), members.as_slice()) {
-            (Some(Target::Prelude("sandbox")), []) => Some(("sandbox", call)),
+            (Some(Target::Prelude("jail")), []) => Some(("jail", call)),
             (Some(Target::Std("env")), [(Member::Name(vars), _)]) if vars.name == "vars" => {
                 Some(("env.vars", call))
             }
@@ -9316,7 +9316,7 @@ fn syntax_hint(fault: SyntaxFault) -> Option<&'static str> {
     }
 }
 
-/// The scopes `with` enters, as a hint lists them: `sandbox(…), git.worktree(…) or …`.
+/// The scopes `with` enters, as a hint lists them: `jail(…), git.worktree(…) or …`.
 fn scopes() -> String {
     or_list(&stdlib::withables())
 }

@@ -13,7 +13,7 @@ delete_key :: 1 // error: "delete_key" is a reserved word and cannot be a name /
 // the function in its scope (§3.5); a definition kind may not.
 gate :: proc(len: int) {
   int := 1
-  for sandbox, _ in { a: 1 } { } // error: "sandbox" is a reserved word and cannot be a name // hint: pick another name
+  for jail, _ in { a: 1 } { } // error: "jail" is a reserved word and cannot be a name // hint: pick another name
   for run in [ 1 ] { }
   _ := 3 // error: "_" discards a value and declares nothing // hint: drop the value with `_ = …`, or give it a name
   x := _ // error: "_" cannot be read // hint: give the value a name to read it

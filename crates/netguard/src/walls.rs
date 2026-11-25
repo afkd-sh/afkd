@@ -65,7 +65,7 @@ pub fn check_floor(listed: bool) -> Result<(), String> {
             format!("Landlock ABI {abi}")
         };
         return Err(format!(
-            "this kernel has {has}, and a sandbox needs Landlock ABI {LANDLOCK_ABI} (Linux 6.12)"
+            "this kernel has {has}, and a jail needs Landlock ABI {LANDLOCK_ABI} (Linux 6.12)"
         ));
     }
     if !listed {
@@ -76,7 +76,7 @@ pub fn check_floor(listed: bool) -> Result<(), String> {
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), libc::PIDFD_THREAD) };
     if pidfd < 0 {
         return Err(format!(
-            "this kernel cannot open a pidfd for one thread ({}), which a sandbox with a \
+            "this kernel cannot open a pidfd for one thread ({}), which a jail with a \
              network list needs (Linux 6.9)",
             io::Error::last_os_error()
         ));
@@ -99,7 +99,7 @@ pub fn check_floor(listed: bool) -> Result<(), String> {
     };
     if asked < 0 {
         return Err(format!(
-            "this kernel has no seccomp notifications ({}), which a sandbox with a network \
+            "this kernel has no seccomp notifications ({}), which a jail with a network \
              list needs",
             io::Error::last_os_error()
         ));

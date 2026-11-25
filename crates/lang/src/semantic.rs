@@ -195,7 +195,7 @@ daemon {
 
 MODEL :: "opus"
 
-strict :: sandbox {
+strict :: jail {
   network   []
   read_only "/usr", "/etc/ssl"
 }
@@ -219,7 +219,7 @@ helper :: proc() {
 svc :: service(interval) {
   every     1m
   work_dir  "/repo"
-  sandbox   strict
+  jail      strict
   queue     heavy(priority=.high)
   instances n(3)
   env       { TOKEN: "t", LOG: "1" }

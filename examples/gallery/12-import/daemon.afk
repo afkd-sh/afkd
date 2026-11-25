@@ -4,7 +4,7 @@
 // directly in one directory is part of that one package, named after the directory.
 // This file's own directory is package `main`. `import "shared"` loads the package in
 // `shared/`, a path from this directory, and its definitions are then reached as
-// `shared.<name>`. Reach for it to define an agent (or a proc, or a sandbox) once and
+// `shared.<name>`. Reach for it to define an agent (or a proc, or a jail) once and
 // use it from every file that needs it.
 //
 // Here the `reviewer` agent lives in `shared/agents.afk` and is called below as

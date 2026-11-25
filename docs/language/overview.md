@@ -20,7 +20,7 @@ This page tours the language by example, a feature per section. Every example is
 3. **Shell, agents and scopes**
    - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
    - [Agents](#agents): [making an agent](#making-an-agent), [calling an agent](#calling-an-agent), [results and spend](#results-and-spend), [sessions](#sessions), [procs as tools](#procs-as-tools)
-   - [Sandboxes and scopes](#sandboxes-and-scopes): [sandboxes](#sandboxes), [`with`](#with), [worktrees](#worktrees), [env overlays](#env-overlays), [teardown](#teardown)
+   - [Jails and scopes](#jails-and-scopes): [jails](#jails), [`with`](#with), [worktrees](#worktrees), [env overlays](#env-overlays), [teardown](#teardown)
    - [Parallel](#parallel): [branches](#branches), [`max`](#max), [fail-fast](#fail-fast)
 4. **Services and the daemon**
    - [Services](#services): [slots](#slots), [the run parameter](#the-run-parameter), [payloads](#payloads)
@@ -657,7 +657,7 @@ What the runtime itself hands you has a type in `import "afkd"`, a webhook's req
 | `afkd.Service` | `name` | `self`, and a service's name |
 | `claude.Agent`, `claude.Session` | `cost`, `turns`, `duration` | a claude agent's name, and `claude.session` |
 | `codex.Agent`, `codex.Session` | `turns`, `duration` | a codex agent's name, and `codex.session` |
-| `afkd.Sandbox` | none | a sandbox's name |
+| `afkd.Jail` | none | a jail's name |
 | `afkd.Queue` | none | a queue's name |
 
 What a call returns is a type of its own: every call that can fail returns a `result[T, E]`, `.Ok` of the value or `.Err` of its package's error, a `result[nil, E]` when it gives nothing, and `sh` a `result[afkd.Process_Result, afkd.Process_Error]`:
@@ -1665,7 +1665,7 @@ Full rules: [sessions](reference.md#75-sessions).
 
 ### Procs as tools
 
-`tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description: a summary, then a `Parameters:` block with an item `name : text` for each parameter, then a last paragraph that starts with `Returns` and describes the value. Its parameters and return are JSON data. `fn.partial` sets a parameter the agent should not see.
+`tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and jail of the code that called the agent. A proc's `///` lines are the tool's description: a summary, then a `Parameters:` block with an item `name : text` for each parameter, then a last paragraph that starts with `Returns` and describes the value. Its parameters and return are JSON data. `fn.partial` sets a parameter the agent should not see.
 
 ```afk
 import "ai:claude"
@@ -1713,13 +1713,13 @@ afkd serves the tools from the process that runs the agent, the daemon or a scri
 
 Full rules: [procs as tools](reference.md#76-procs-as-tools) and [`fn.partial`](reference.md#66-fnpartial).
 
-## Sandboxes and scopes
+## Jails and scopes
 
-A sandbox confines what commands and agents can reach. `with` runs a block inside a scope: a sandbox, a place on a queue lane, a git worktree or an env overlay, set up before the block and torn down after it.
+A jail confines what commands and agents can reach. `with` runs a block inside a scope: a jail, a place on a queue lane, a git worktree or an env overlay, set up before the block and torn down after it.
 
-### Sandboxes
+### Jails
 
-`name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. `env` names the daemon's environment variables its commands and agents get, and they get no others, beside what the config sets for the run. The service setting `sandbox name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or `afkd lint` reports it.
+`name :: jail { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. `env` names the daemon's environment variables its commands and agents get, and they get no others, beside what the config sets for the run. The service setting `jail name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or `afkd lint` reports it.
 
 ```afk
 import "ai:claude"
@@ -1727,7 +1727,7 @@ import "svc:daily"
 
 REPO :: "/srv/app"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
@@ -1740,7 +1740,7 @@ nightly :: service(daily) {
   at "02:30"
 
   work_dir REPO
-  sandbox  repo_jail
+  jail     repo_jail
 
   on_run proc(run) {
     r := $(timeout=30m) cargo test --offline
@@ -1755,16 +1755,16 @@ nightly :: service(daily) {
 }
 ```
 
-Full rules: [declaring a sandbox](reference.md#81-declaring-a-sandbox), [applying a sandbox](reference.md#82-applying-a-sandbox).
+Full rules: [declaring a jail](reference.md#81-declaring-a-jail), [applying a jail](reference.md#82-applying-a-jail).
 
 ### `with`
 
-`with` takes exactly one `afkd.Scope`, `sandbox(s)`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }`. `with sandbox(s)` confines just its block, and `with queue(q)` runs just its block on one place of lane `q`. When the same scope would wrap every slot of a service, use the service's `sandbox` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
+`with` takes exactly one `afkd.Scope`, `jail(j)`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }`. `with jail(j)` confines just its block, and `with queue(q)` runs just its block on one place of lane `q`. When the same scope would wrap every slot of a service, use the service's `jail` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
 
 ```afk
 import "svc:manual"
 
-offline :: sandbox {
+offline :: jail {
   network    [ ]
   read_write "/srv/app"
   read_only  "/usr/", "/opt/cargo/"
@@ -1776,7 +1776,7 @@ build :: service(manual) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with sandbox(offline) {
+    with jail(offline) {
       $ cargo build --offline
       $ cargo test --offline
     }
@@ -1855,7 +1855,7 @@ Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#
 
 ### Teardown
 
-A scope's teardown runs whenever its block ends: on success, `return`, `break`, `continue`, `fail`, a failed command, a timeout or a stop. Nested scopes unwind innermost first. An inner scope sees the outer ones: a nested sandbox can only tighten, and env overlays stack.
+A scope's teardown runs whenever its block ends: on success, `return`, `break`, `continue`, `fail`, a failed command, a timeout or a stop. Nested scopes unwind innermost first. An inner scope sees the outer ones: a nested jail can only tighten, and env overlays stack.
 
 ```afk
 import "std:env"
@@ -1865,7 +1865,7 @@ import "svc:manual"
 
 REPO :: "/srv/app"
 
-repo_jail :: sandbox {
+repo_jail :: jail {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/"
@@ -1880,7 +1880,7 @@ release_check :: service(manual) {
       .Ok(_) => { }
       .Err(fetched) => fail("git fetch: #{fetched.message}")
     }
-    with sandbox(repo_jail) {
+    with jail(repo_jail) {
       with env.vars({ RUST_BACKTRACE: "1" }) {
         with git.worktree("origin/release") {
           if fs.is_file("SKIP_CHECKS") {
@@ -2001,11 +2001,11 @@ Full rules: [`parallel`](reference.md#411-parallel), [failure rules](reference.m
 
 ## Services
 
-A service is a supervised unit: one trigger, named in its header, and up to three slots of code. The trigger's settings and the service's own share one flat block, the trigger's first by convention. The service settings, `work_dir`, `sandbox`, `queue`, `env`, `autostart`, `stop_on_fail` and the rest, are listed in the [configuration manual](../configuration.md).
+A service is a supervised unit: one trigger, named in its header, and up to three slots of code. The trigger's settings and the service's own share one flat block, the trigger's first by convention. The service settings, `work_dir`, `jail`, `queue`, `env`, `autostart`, `stop_on_fail` and the rest, are listed in the [configuration manual](../configuration.md).
 
 ### Slots
 
-`on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `$(detached=true) …` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and sandbox.
+`on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `$(detached=true) …` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and jail.
 
 ```afk
 import "std:fs"
@@ -2370,7 +2370,7 @@ develop :: service(kanban) {
 }
 ```
 
-The text in `task/README.md` and the files beside it are written by whoever filed the card: treat it as untrusted input, and scope the run with a sandbox and the agent's tools.
+The text in `task/README.md` and the files beside it are written by whoever filed the card: treat it as untrusted input, and scope the run with a jail and the agent's tools.
 
 Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds).
 

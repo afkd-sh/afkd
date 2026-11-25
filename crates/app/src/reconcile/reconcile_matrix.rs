@@ -126,12 +126,12 @@ fn names(v: &[&str]) -> Vec<String> {
 /// The Axis 3/4 fixture, where a service reaches its agents,
 /// sandboxes and procs only through its code. `reacher` reaches `aa` and `sa` through
 /// the proc `wa`, `al` through a local and `ap` as an argument to `ask`; `bystander`
-/// reaches `sb` by its `sandbox` key, `ab` by a send and `wb` by a call; nothing reaches
+/// reaches `sb` by its `jail` key, `ab` by a send and `wb` by a call; nothing reaches
 /// `au`.
 const A3_V2: &str = r#"import "afkd"; import "svc:manual"; import "ai:claude"
 
-sa :: sandbox { network [] }
-sb :: sandbox { network "*:443" }
+sa :: jail { network [] }
+sb :: jail { network "*:443" }
 
 aa :: agent(claude) { timeout 1h; model "opus" }
 ab :: agent(claude) { model "sonnet" }
@@ -140,7 +140,7 @@ ap :: agent(claude) { model "sonnet" }
 au :: agent(claude) { model "sonnet" }
 
 wa :: proc() {
-  with sandbox(sa) {
+  with jail(sa) {
     _ = aa("review the diff — 日本語のコメントも")
   }
 }
@@ -163,7 +163,7 @@ reacher :: service(manual) {
 }
 
 bystander :: service(manual) {
-  sandbox sb
+  jail sb
   on_run proc(run: afkd.Run) {
     wb()
     _ = ab("triage")
@@ -251,7 +251,7 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
     // One row per reach edge. In [`A3_V2`]: an agent reached only through a called proc
     // (the live miss: `aa`'s timeout doubled), one sent to by a service's own slot, one
     // held in a local and one passed as an argument; a sandbox entered by a `with` inside a
-    // called proc and one named by the `sandbox` key; a proc a service calls, directly or
+    // called proc and one named by the `jail` key; a proc a service calls, directly or
     // as `ask`. Then a proc value called through a loop variable, and a schema instance's
     // slot called through the instance. An agent nothing reaches drifts nothing.
     let model = |agent: &str, from: &str, to: &str| {
@@ -276,16 +276,16 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
         (
             A3_V2,
             (
-                "sa :: sandbox { network [] }".into(),
-                "sa :: sandbox { network \"localhost:*\" }".into(),
+                "sa :: jail { network [] }".into(),
+                "sa :: jail { network \"localhost:*\" }".into(),
             ),
             &["reacher"],
         ),
         (
             A3_V2,
             (
-                "sb :: sandbox { network \"*:443\" }".into(),
-                "sb :: sandbox { network [] }".into(),
+                "sb :: jail { network \"*:443\" }".into(),
+                "sb :: jail { network [] }".into(),
             ),
             &["bystander"],
         ),
@@ -448,8 +448,8 @@ reacher :: service(manual) {
 fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
     let edited = A3_V2
         .replace(
-            "  with sandbox(sa) {\n",
-            "  // confine the review to the repo\n\n  with sandbox(sa) {\n",
+            "  with jail(sa) {\n",
+            "  // confine the review to the repo\n\n  with jail(sa) {\n",
         )
         .replace(
             "aa :: agent(claude) { timeout 1h; model \"opus\" }",

@@ -106,7 +106,7 @@ impl Proxy {
             refusal("a connection to its proxy that it did not make");
             return turn_away(
                 client,
-                &status(403, "afkd's proxy serves its own sandbox alone"),
+                &status(403, "afkd's proxy serves its own jail alone"),
             );
         }
         let Some((request, early)) = read_head(&mut client)
@@ -123,10 +123,7 @@ impl Proxy {
         if !self.network.allows(&destination, port) {
             let why = format!("{endpoint}, which its network list does not name");
             refusal(&why);
-            return turn_away(
-                client,
-                &status(403, &format!("afkd: sandbox refused {why}")),
-            );
+            return turn_away(client, &status(403, &format!("afkd: jail refused {why}")));
         }
         let upstream = match self.dial(&destination, port) {
             Ok(upstream) => upstream,
@@ -484,7 +481,7 @@ mod tests {
         let stranger = TcpStream::connect(at.0).unwrap();
         let back = talk(stranger, &connect("example.org:443"), b"");
         assert!(back.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{back}");
-        assert!(back.contains("serves its own sandbox alone"), "{back}");
+        assert!(back.contains("serves its own jail alone"), "{back}");
     }
 
     #[test]

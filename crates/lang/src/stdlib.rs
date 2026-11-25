@@ -673,10 +673,10 @@ static FUNCTIONS: &[StdFn] = &[
     },
     fun(
         None,
-        "sandbox",
-        &[pos("s", StdTy::Sandbox)],
+        "jail",
+        &[pos("j", StdTy::Sandbox)],
         Some(StdTy::Scope),
-        "a withable: confines its block to `s` (§8.2)",
+        "a withable: confines its block to `j` (§8.2)",
     ),
     fun(
         None,
@@ -1898,7 +1898,7 @@ pub(crate) fn members(ns: &str, agents: &'static [AgentDecl]) -> Vec<&'static st
 }
 
 /// The functions `with` enters a scope of (§15), each as a call is written:
-/// `sandbox(…)`, `env.vars(…)`.
+/// `jail(…)`, `env.vars(…)`.
 pub(crate) fn withables() -> Vec<String> {
     FUNCTIONS
         .iter()

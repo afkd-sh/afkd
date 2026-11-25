@@ -6,15 +6,15 @@ REPO    :: "/srv/afkd"
 SCRATCH :: "/srv/afkd/cache"
 CLAIMED :: "/tmp/claimed"
 
-jail :: sandbox {
+work_jail :: jail {
   network    loopbak // error: unknown name "loopbak" // hint: write its entries, as network [ "github.com:443" ] // note: network takes a list of name:port entries
-  read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write // error: read_write takes an absolute path, not "srv/relative" // hint: start it with /; a relative path, "." included, is an error here
+  read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ] // warning: the run's scratch dir is bound automatically // hint: remove it: every jail binds the run's scratch dir read-write // error: read_write takes an absolute path, not "srv/relative" // hint: start it with /; a relative path, "." included, is an error here
   read_only  "/usr/"
 }
 
 lane :: queue { capacity 33 } // error: capacity must be 0 to 32, not 33
 
-open :: sandbox { } // error: sandbox "open" sets none of network, read_only and read_write // hint: set at least one of them
+open :: jail { } // error: jail "open" sets none of network, read_only and read_write // hint: set at least one of them
 
 nightly :: service(daily) {
   at       "09:00"

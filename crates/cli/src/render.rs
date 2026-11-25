@@ -184,11 +184,11 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "The bridge afkd starts for an agent's tools; not run by hand.",
         ),
         (
-            "sandbox-net NETWORK -- PROGRAM",
-            "The launcher a sandbox starts through, behind its network walls; not run by hand.",
+            "jail-net NETWORK -- PROGRAM",
+            "The launcher a jail starts through, behind its network walls; not run by hand.",
         ),
         (
-            "sandbox-connect HOST PORT",
+            "jail-connect HOST PORT",
             "The bridge a confined ssh reaches a listed name through, as its ProxyCommand.",
         ),
         (
@@ -1228,7 +1228,7 @@ pub(crate) fn readiness_line(findings: &[ProbeFinding]) -> String {
     format!("✗ not ready — {passed} of {total} checks passed ({detail})")
 }
 
-/// One failing check's identity: `sandbox/<policy>`, or the bare tool name.
+/// One failing check's identity: `jail/<policy>`, or the bare tool name.
 fn finding_id(finding: &ProbeFinding) -> String {
     match &finding.target {
         Some(target) => format!("{}/{}", finding.label, target),
@@ -1765,10 +1765,10 @@ mod tests {
         }
     }
 
-    /// A sandbox finding, labelled `sandbox` and naming its policy as the target.
+    /// A jail finding, labelled `jail` and naming its policy as the target.
     fn sandbox(policy: &str, outcome: ProbeOutcome, reason: &str) -> ProbeFinding {
         ProbeFinding {
-            label: "sandbox".to_owned(),
+            label: "jail".to_owned(),
             target: Some(policy.to_owned()),
             outcome,
             reason: reason.to_owned(),
@@ -1821,10 +1821,10 @@ mod tests {
         assert_eq!(
             report_to_string(&ready),
             "\
-✓ sandbox  afkd_selfdev  → confinable on this host
-✓ sandbox  媒体-ingest   → confinable on this host
-✓ claude   claude 2.1.4
-✓ skill    kanban        → found at /srv/acme/widgets/.afkd/skills/kanban/SKILL.md
+✓ jail    afkd_selfdev  → confinable on this host
+✓ jail    媒体-ingest   → confinable on this host
+✓ claude  claude 2.1.4
+✓ skill   kanban        → found at /srv/acme/widgets/.afkd/skills/kanban/SKILL.md
 
 ✓ ready — 4 of 4 checks passed
 "
@@ -1834,7 +1834,7 @@ mod tests {
     #[test]
     fn a_not_ready_report_reads_as_this() {
         // A failing row flips its glyph and states its cause, and the readiness line names
-        // each failing check in finding order — `sandbox/<policy>`, `skill/<name>`, the bare
+        // each failing check in finding order — `jail/<policy>`, `skill/<name>`, the bare
         // tool — with the "could not be determined" caveat only when a probe was
         // indeterminate (ADR-0014 §12).
         let failing = vec![
@@ -1855,11 +1855,11 @@ mod tests {
                 findings: failing.clone()
             }),
             "\
-✓ true     true 8.32
-✗ sandbox  afkd_selfdev  → no confinement backend on this host
-✗ claude   `claude` was not found on PATH
+✓ true    true 8.32
+✗ jail    afkd_selfdev  → no confinement backend on this host
+✗ claude  `claude` was not found on PATH
 
-✗ not ready — 1 of 3 checks passed (2 failed: sandbox/afkd_selfdev, claude)
+✗ not ready — 1 of 3 checks passed (2 failed: jail/afkd_selfdev, claude)
 "
         );
         let mut findings = failing;
@@ -1876,14 +1876,14 @@ mod tests {
         assert_eq!(
             report_to_string(&ReadinessReport { findings }),
             "\
-✓ true     true 8.32
-✗ sandbox  afkd_selfdev  → no confinement backend on this host
-✗ claude   `claude` was not found on PATH
-✗ git      could not be run
-✗ skill    校閲/査読     → resolves nowhere
+✓ true    true 8.32
+✗ jail    afkd_selfdev  → no confinement backend on this host
+✗ claude  `claude` was not found on PATH
+✗ git     could not be run
+✗ skill   校閲/査読     → resolves nowhere
 
 ✗ not ready — 1 of 5 checks passed \
-             (4 failed: sandbox/afkd_selfdev, claude, git, skill/校閲/査読; 1 could not be determined)
+             (4 failed: jail/afkd_selfdev, claude, git, skill/校閲/査読; 1 could not be determined)
 "
         );
     }
@@ -1977,8 +1977,8 @@ mod tests {
             err_finding(
                 "afkd.conf",
                 ConfigError::InvalidSetting {
-                    kind: "sandbox".into(),
-                    key: "sandbox".into(),
+                    kind: "jail".into(),
+                    key: "jail".into(),
                     line: 3,
                     problem: "bad".into(),
                 },

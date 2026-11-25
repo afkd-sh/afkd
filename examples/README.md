@@ -4,7 +4,7 @@ Three kinds of example live here:
 
 - **Tour** — [`tour/`](tour/) is one config that shows everything at once, the way a
   real setup looks, as a small package tree:
-  - [`tour/daemon.afk`](tour/daemon.afk) — the entry file, in package `main`: a sandbox
+  - [`tour/daemon.afk`](tour/daemon.afk) — the entry file, in package `main`: a jail
     policy, a proc with a worktree and a retry loop, one service per clock and watch
     trigger, and lifecycle slots. It loads the agents with `import "agents"`.
   - [`tour/agents/agents.afk`](tour/agents/agents.afk) — package `agents`, its directory:
@@ -29,8 +29,8 @@ Three kinds of example live here:
 
 **Every example reads define-before-use:** a name is declared above the first line that
 uses it, so reading a file top to bottom you never meet an agent call, a proc call, a
-`sandbox` or a `queue` naming something you have not been shown yet. The order inside a
-file is `import` first, then constants, then `sandbox`, `queue`, `agent`,
+`jail` or a `queue` naming something you have not been shown yet. The order inside a
+file is `import` first, then constants, then `jail`, `queue`, `agent`,
 `proc` and `service` definitions — and where one service drives another by name, the
 driven ones come first. afkd itself does not require this (a package's names are visible
 in any order); it is house style for the material we ship, and a test enforces it.
@@ -43,7 +43,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`03-daily-schedule`](gallery/03-daily-schedule/) | `service(daily)` + `at` / `day` / `timezone` / `catch_up` — wall-clock times on chosen weekdays, and `time.weekday`, the `time.Weekday` that `day` lists. |
 | [`04-hourly-window`](gallery/04-hourly-window/) | `service(hourly)` + `at ":MM"` / `between` — minutes past the hour, inside an active window. |
 | [`05-watch-rebuild`](gallery/05-watch-rebuild/) | `service(fswatch)` + `paths` / `events` / `match` / `ignore` / `debounce`, and `on_run proc(run, changes)` — react to filesystem changes. |
-| [`06-sandbox`](gallery/06-sandbox/) | A reusable `name :: sandbox { … }` policy applied two ways: a `with sandbox(name) { … }` region and the whole-service `sandbox name` setting. |
+| [`06-jail`](gallery/06-jail/) | A reusable `name :: jail { … }` policy applied two ways: a `with jail(name) { … }` region and the whole-service `jail name` setting. |
 | [`07-worktree`](gallery/07-worktree/) | `with git.worktree("<rev>") { for _ in 0..<3 { … match sh("cmd") { .Ok(_) => break; .Err(_) => { } } } }` — an isolated worktree with a retry loop. |
 | [`08-service-lifecycle`](gallery/08-service-lifecycle/) | `on_start` / `on_run` / `on_stop` — set up once, run each time, tear down defensively. |
 | [`09-agent-permissions`](gallery/09-agent-permissions/) | An agent with `allow` / `deny`, names and rules, a stricter second agent instead of a call-site override, and `fs.read_file` for a prompt file. |
@@ -67,8 +67,8 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`30-procs-as-tools`](gallery/30-procs-as-tools/) | `tools=[ run_check, report_to ]`, with `report_to := fn.partial(report, file=…)`, and `///` lines, a `Parameters:` block and a `Returns` paragraph — procs an agent may call, run as the config's own code. |
 
 > **`doctor` note:** there is no config keyword for host requirements. `afkd doctor`
-> *derives* its readiness probes from what a config uses — e.g. `06-sandbox` uses a
-> sandbox, so doctor checks that a confinement backend is present.
+> *derives* its readiness probes from what a config uses — e.g. `06-jail` uses a
+> jail, so doctor checks that a confinement backend is present.
 
 Validate any lesson by naming its entry file:
 

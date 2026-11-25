@@ -19,7 +19,7 @@ KANBAN_BOARD   :: "https://kanban.example/b/BOARDID/shop"
 KANBAN_API_KEY :: env.get("KANBAN_API_KEY") ?? ""
 KANBAN_TOKEN   :: env.get("KANBAN_TOKEN") ?? ""
 
-// gh's keyring is unreachable inside the sandbox, so the token travels by env.
+// gh's keyring is unreachable inside the jail, so the token travels by env.
 GH_TOKEN :: env.get("GH_TOKEN") ?? ""
 
 // Git commands the review-only agents may never run.
@@ -54,7 +54,7 @@ critic :: agent(claude) {
 
 // Confines the pipeline to the repo plus its Rust/claude toolchain.
 // The run's scratch dir is bound automatically.
-repo_jail :: sandbox {
+repo_jail :: jail {
   network "*:443"
 
   read_write REPO,
@@ -221,7 +221,7 @@ develop :: service(kanban) {
   }
 
   work_dir    REPO
-  sandbox     repo_jail
+  jail        repo_jail
   queue       shared.develop
   description "Builds a card promoted to Ready through prep, critic-gated planning and implementation, then commit and push"
 
@@ -272,7 +272,7 @@ discuss :: service(kanban) {
   every        1m~3m
 
   work_dir    REPO
-  sandbox     repo_jail
+  jail        repo_jail
   queue       shared.discuss
   instances   on({ "*": n(3) })
   description "Refines a card on Discussion together with a person and files it into Ready in dependency order"
