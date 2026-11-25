@@ -27,7 +27,7 @@ coloured :: service(manual) {
   on_run proc(run: afkd.Run) { }
 }
 
-jailed :: service(manual) {
+caged :: service(manual) {
   queue work_jail(weight=2) // error: expected afkd.Queue, found afkd.Jail // note: setting "queue" takes an afkd.Queue
   on_run proc(run: afkd.Run) { }
 }

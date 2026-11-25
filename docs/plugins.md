@@ -1221,7 +1221,7 @@ per call, nothing pooled:
   keep between calls goes in
   [its state directory](#a-directory-that-outlives-the-call).
 - **The calling service's confinement applies**, as to any `$` line it runs: the child
-  starts in its `work_dir`, with its `env`, under its `jail` and any `with jail(...)`
+  starts in its `work_dir`, with its `env`, under its `jail` and any `jailed` block
   around the call. Your state directory is always writable.
 - **The 60-second call deadline applies**, and your stderr reaches the service log under
   the same `[<install name>:err]` tag a trigger child's does.

@@ -140,7 +140,7 @@ ap :: agent(claude) { model "sonnet" }
 au :: agent(claude) { model "sonnet" }
 
 wa :: proc() {
-  with jail(sa) {
+  jailed sa {
     _ = aa("review the diff — 日本語のコメントも")
   }
 }
@@ -448,8 +448,8 @@ reacher :: service(manual) {
 fn a_comment_or_layout_edit_to_a_reached_v2_definition_drifts_nothing() {
     let edited = A3_V2
         .replace(
-            "  with jail(sa) {\n",
-            "  // confine the review to the repo\n\n  with jail(sa) {\n",
+            "  jailed sa {\n",
+            "  // confine the review to the repo\n\n  jailed sa {\n",
         )
         .replace(
             "aa :: agent(claude) { timeout 1h; model \"opus\" }",

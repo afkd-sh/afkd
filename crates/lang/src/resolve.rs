@@ -42,10 +42,9 @@ use alias::AliasEnds;
 mod alias;
 
 /// The prelude words (§14.1), its functions.
-pub(crate) const PRELUDE: [&str; 19] = [
+pub(crate) const PRELUDE: [&str; 18] = [
     "sh",
     "exec",
-    "jail",
     "queue",
     "unqueue",
     "len",
@@ -69,7 +68,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 43] = [
+const RESERVED: [&str; 44] = [
     "package",
     "import",
     "proc",
@@ -82,6 +81,7 @@ const RESERVED: [&str; 43] = [
     "break",
     "continue",
     "with",
+    "jailed",
     "parallel",
     "struct",
     "enum",
@@ -617,6 +617,23 @@ struct OpenInline<'p> {
     reads_around: bool,
 }
 
+/// A `jailed` block (§8.2) whose body the code walk is in.
+struct OpenJailed {
+    /// How many bindings were in scope where it starts: a local or parameter bound before
+    /// then is of the code around it, which the block reads as a copy taken when it starts.
+    boundary: usize,
+    /// The jail as written, for the hint that gives the new value back.
+    jail: String,
+}
+
+/// What a name of the code around a copy-taking boundary was changed across.
+enum CopiedBy {
+    /// A proc written inline.
+    Proc,
+    /// A `jailed` block, with its jail as written.
+    Jailed(String),
+}
+
 /// A name declared `mut`, which the `unused-mut` warning reads once the walk is done.
 struct MutName {
     /// The `mut` and the name it marks.
@@ -825,6 +842,10 @@ pub(crate) struct Resolver<'p, 'o> {
     /// The procs written inline whose bodies the walk is in, innermost last; none in a local
     /// definition, which reads nothing of the code around it.
     inline: Vec<OpenInline<'p>>,
+    /// The `jailed` blocks whose bodies the walk is in, innermost last; none in a local
+    /// definition or in the body of a proc written inline, which reads the code around it as
+    /// copies of its own and so is the nearer boundary.
+    jailed: Vec<OpenJailed>,
     /// The proc written inline that was walked last, once it is closed.
     last_inline: Option<OpenInline<'p>>,
     /// What each proc written inline copies, by file and its span.
@@ -904,6 +925,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             captured: HashSet::new(),
             hidden: Vec::new(),
             inline: Vec::new(),
+            jailed: Vec::new(),
             last_inline: None,
             copies: HashMap::new(),
             unit: None,
@@ -2846,6 +2868,7 @@ impl<'p> Resolver<'p, '_> {
         let type_params = std::mem::take(&mut self.type_params);
         // No proc written inline around it is open to it either: it reads nothing of them.
         let inline = std::mem::take(&mut self.inline);
+        let jailed = std::mem::take(&mut self.jailed);
         let hidden_type_params = self.hidden_type_params.len();
         self.hidden_type_params.extend(type_params.iter().cloned());
         self.hidden.push(Hidden {
@@ -2865,6 +2888,7 @@ impl<'p> Resolver<'p, '_> {
         self.hidden_type_params.truncate(hidden_type_params);
         self.type_params = type_params;
         self.inline = inline;
+        self.jailed = jailed;
         let hidden = self.hidden.pop().expect("pushed above");
         debug_assert!(
             w.frames.is_empty(),
@@ -2925,6 +2949,7 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_expr(w, scope, VALUE);
                 self.walk_block(w, body);
             }
+            StmtKind::Jailed { jail, body } => self.walk_jailed(w, jail, body),
             StmtKind::Return(values) => {
                 for value in values {
                     self.walk_expr(w, value, VALUE);
@@ -3083,6 +3108,7 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_expr(w, &with.scope, VALUE);
                 self.walk_block(w, &with.body);
             }
+            ExprKind::Jailed(jailed) => self.walk_jailed(w, &jailed.jail, &jailed.body),
             ExprKind::Proc(proc) => self.walk_inline(w, proc),
             ExprKind::Field { .. } => self.walk_chain(w, expr),
             ExprKind::Index { base, index } => {
@@ -3146,6 +3172,61 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// A `jailed` block (§8.2), a statement or a value: the jail's name, then the block, which
+    /// reads each local and parameter of the code around it as a copy taken when it starts,
+    /// so none of them may be changed there ([`Self::change`]).
+    fn walk_jailed(&mut self, w: &mut Walk<'p>, jail: &'p Expr, body: &'p Block) {
+        self.walk_jail_name(w, jail);
+        self.jailed.push(OpenJailed {
+            boundary: w.frames.bound(),
+            jail: self.text(w.file, jail.span).to_owned(),
+        });
+        self.walk_block(w, body);
+        self.jailed.pop();
+    }
+
+    /// The name after `jailed`, read as a value. A bare name that names nothing is reported as
+    /// a service's `jail` setting reports one: the nearest declared jail, or how to declare it.
+    fn walk_jail_name(&mut self, w: &mut Walk<'p>, jail: &'p Expr) {
+        let ExprKind::Name(name) = &jail.kind else {
+            return self.walk_expr(w, jail, VALUE);
+        };
+        let unknown = name != "_"
+            && w.local(name).is_none()
+            && self.hidden_local(name).is_none()
+            && self.lookup(w.file, name).is_none()
+            && !self.files[&w.file].std.is_gone(name);
+        if !unknown {
+            return self.walk_expr(w, jail, VALUE);
+        }
+        if w.at == In::Bare {
+            return;
+        }
+        let jails: Vec<(&str, &Top<'p>)> = self.tables[self.file_pkg[&w.file]]
+            .iter()
+            .filter(|(_, top)| {
+                self.visible(w.file, top)
+                    && matches!(&top.decl.value, DeclValue::Def(def) if def.kind == DefKind::Sandbox)
+            })
+            .map(|(name, top)| (*name, top))
+            .collect();
+        let spellings: Vec<&str> = jails.iter().map(|(name, _)| *name).collect();
+        let hint = match nearest(name, &spellings) {
+            Some(near) => {
+                let (_, top) = jails
+                    .iter()
+                    .find(|(name, _)| *name == near)
+                    .expect("the nearest is a candidate");
+                format!("did you mean \"{near}\" {}?", self.at(top.file, top.span))
+            }
+            None => format!("declare it: {name} :: jail {{ … }}"),
+        };
+        self.push(
+            w.file,
+            Diagnostic::error(jail.span, format!("unknown name \"{name}\"")).hint(hint),
+        );
+    }
+
     /// A proc written inline (§6.4): its parameters' and return types, then its body, with
     /// the parameters in a frame of their own so none repeats a name of the code around it
     /// (§7.2), which keeps what it copies unambiguous. Each local or parameter of the code
@@ -3166,6 +3247,8 @@ impl<'p> Resolver<'p, '_> {
                 );
             }
         }
+        // A `jailed` block around it is not the nearer boundary of what the body changes.
+        let jailed = std::mem::take(&mut self.jailed);
         self.inline.push(OpenInline {
             boundary: w.frames.bound(),
             span: proc.span,
@@ -3187,6 +3270,7 @@ impl<'p> Resolver<'p, '_> {
         self.walk_block(w, &proc.body);
         w.frames.pop();
         let open = self.inline.pop().expect("pushed above");
+        self.jailed = jailed;
         let copies = open.copies.iter().map(|name| (*name).to_owned()).collect();
         self.copies.insert((w.file, proc.span), copies);
         self.last_inline = Some(open);
@@ -3845,17 +3929,28 @@ impl<'p> Resolver<'p, '_> {
     /// here. Code written as a slot without its parentheses is the checker's to report, so
     /// its changes are recorded and none is an error.
     fn change(&mut self, w: &Walk<'p>, local: Local<'p>, target: &Expr, by: ChangeBy) {
-        // A copy a proc written inline took when it was made is not the local itself (§6.4).
-        let copied = w.at != In::Bare
-            && self.inline.last().is_some_and(|open| {
-                w.frames
-                    .position(local.name)
-                    .is_some_and(|at| at < open.boundary)
-            });
-        if copied {
-            let name = local.name;
-            self.push(
-                w.file,
+        // A copy a proc written inline took when it was made (§6.4), or a `jailed` block took
+        // when it started (§8.2), is not the local itself: the nearer boundary of the two that
+        // the local sits before is the one that took it. A `jailed` block open here is always
+        // the nearer, for none stays open across the body of a proc written inline.
+        let at = w.frames.position(local.name);
+        let copied = if w.at == In::Bare {
+            None
+        } else if let Some(open) = self
+            .jailed
+            .last()
+            .filter(|open| at.is_some_and(|at| at < open.boundary))
+        {
+            Some(CopiedBy::Jailed(open.jail.clone()))
+        } else {
+            self.inline
+                .last()
+                .is_some_and(|open| at.is_some_and(|at| at < open.boundary))
+                .then_some(CopiedBy::Proc)
+        };
+        let name = local.name;
+        let diag = match &copied {
+            Some(CopiedBy::Proc) => Some(
                 Diagnostic::error(
                     target.span,
                     format!("{name} is a copy the proc took when it was made, and cannot be assigned"),
@@ -3863,7 +3958,23 @@ impl<'p> Resolver<'p, '_> {
                 .hint(format!(
                     "copy it into a local of the proc's own, as in mut own := {name}, and change that"
                 )),
-            );
+            ),
+            Some(CopiedBy::Jailed(jail)) => Some(
+                Diagnostic::error(
+                    target.span,
+                    format!(
+                        "{name} is a copy the jail took when the block started, and cannot be assigned"
+                    ),
+                )
+                .hint(format!(
+                    "give the new value back as the block's value, as in new_{name} := jailed {jail} {{ … }}"
+                )),
+            ),
+            None => None,
+        };
+        let copied = diag.is_some();
+        if let Some(diag) = diag {
+            self.push(w.file, diag);
         }
         if local.mutable {
             if let Some(mutable) = self.muts.get_mut(&(w.file, local.span.start)) {
@@ -3874,7 +3985,6 @@ impl<'p> Resolver<'p, '_> {
         if w.at == In::Bare || copied {
             return;
         }
-        let name = local.name;
         let copy = |then: &str| format!("copy it into a local with mut copy := {name}, and {then}");
         let hint = match (local.role, by) {
             (Role::Local | Role::Loop, _) => format!("declare it mut {name} := …"),
@@ -4787,6 +4897,7 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::If(_)
         | ExprKind::Match(_)
         | ExprKind::With(_)
+        | ExprKind::Jailed(_)
         | ExprKind::Proc(_)
         | ExprKind::Error => {}
     }

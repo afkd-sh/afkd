@@ -97,9 +97,11 @@ impl<'a> Checker<'a> {
             Why::Param { param, .. } => (param.at?.0, param.ty_at?),
             Why::Return { at, .. } => (sc.file, *at),
             Why::Declared { at, .. } | Why::Field { at, .. } => *at,
-            Why::Plain | Why::Setting { .. } | Why::PluginField { .. } | Why::Branch { .. } => {
-                return None
-            }
+            Why::Plain
+            | Why::Setting { .. }
+            | Why::PluginField { .. }
+            | Why::Branch { .. }
+            | Why::Jailed => return None,
         };
         self.shown.borrow().get(&at).cloned().flatten()
     }

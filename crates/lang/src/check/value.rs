@@ -1,11 +1,12 @@
-//! The values blocks give (reference §4.1): an `if` with an `else`, a `match` and a `with`
-//! give the value of the block that runs where a value is used, a block's value its last
-//! statement when that is an expression (§4.5, §4.12, §4.14). A branch that ends its path
-//! with `return`, `break`, `continue` or a statement that is a call typed `!`, `fail(…)` or a
-//! call of a proc that returns `!`, gives `!`, which fits beside any value.
+//! The values blocks give (reference §4.1): an `if` with an `else`, a `match`, a `with` and
+//! a `jailed` give the value of the block that runs where a value is used, a block's value
+//! its last statement when that is an expression (§4.5, §4.12, §4.14, §8.2). A branch that ends
+//! its path with `return`, `break`, `continue` or a statement that is a call typed `!`,
+//! `fail(…)` or a call of a proc that returns `!`, gives `!`, which fits beside any value.
 
 use super::{
-    built_result, strip_parens, takes_context, Checker, Scope, Site, Why, DEFAULT_HINT, VALUE,
+    built_result, strip_parens, takes_context, Checker, Declared, Scope, Site, Why, DEFAULT_HINT,
+    VALUE,
 };
 use crate::ast::{Block, Else, Expr, ExprKind, IfStmt, Stmt, StmtKind};
 use crate::diag::{Diagnostic, Span};
@@ -39,6 +40,7 @@ enum Construct {
     If,
     Match,
     With,
+    Jailed,
 }
 
 impl Construct {
@@ -47,7 +49,7 @@ impl Construct {
         match self {
             Self::If => "branch",
             Self::Match => "arm",
-            Self::With => "block",
+            Self::With | Self::Jailed => "block",
         }
     }
 
@@ -57,6 +59,7 @@ impl Construct {
             Self::If => "the if is used as a value, but this branch's last line gives nothing",
             Self::Match => "the match is used as a value, but this arm gives nothing",
             Self::With => "the with is used as a value, but its last line gives nothing",
+            Self::Jailed => "the jailed block is used as a value, but its last line gives nothing",
         }
     }
 }
@@ -149,6 +152,7 @@ impl<'a> Checker<'a> {
             StmtKind::If(first) => self.if_value(sc, first, want, false),
             StmtKind::Match(stmt) => self.match_stmt(sc, stmt, want, false),
             StmtKind::With { scope, body } => self.with_value(sc, scope, body, want, false),
+            StmtKind::Jailed { jail, body } => self.jailed_value(sc, jail, body, want, false),
             _ => {
                 self.stmt(sc, stmt);
                 match self.ends(sc.file, stmt, true) {
@@ -219,6 +223,9 @@ impl<'a> Checker<'a> {
             ExprKind::If(stmt) => self.if_value(sc, stmt, want, true),
             ExprKind::Match(stmt) => self.match_stmt(sc, stmt, want, true),
             ExprKind::With(with) => self.with_value(sc, &with.scope, &with.body, want, true),
+            ExprKind::Jailed(jailed) => {
+                self.jailed_value(sc, &jailed.jail, &jailed.body, want, true)
+            }
             _ => return self.expr(sc, expr, None, VALUE),
         };
         match gives {
@@ -325,6 +332,48 @@ impl<'a> Checker<'a> {
         let mut joined = Joined::new(Construct::With);
         self.branch_value(sc, &mut joined, Branch::Block(body), want);
         self.give(sc, &joined, want, expr)
+    }
+
+    /// A `jailed` block (§8.2): its jail's name checked, and its block walked inside the jail
+    /// as a barrier `return`, `break` and `continue` may not cross, as its value when `want`
+    /// asks for one; `expr` when it stands where an expression does.
+    pub(super) fn jailed_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        jail: &'a Expr,
+        body: &'a Block,
+        want: Want<'_>,
+        expr: bool,
+    ) -> Gives<'a> {
+        self.jail_name(sc, jail);
+        let mut joined = Joined::new(Construct::Jailed);
+        self.jailed_block(sc, |this, sc| {
+            this.branch_value(sc, &mut joined, Branch::Block(body), want);
+        });
+        self.give(sc, &joined, want, expr)
+    }
+
+    /// The name after `jailed`: a declared jail, so a local or a parameter, or a field read
+    /// off one, is refused, and anything else must be an `afkd.Jail`.
+    fn jail_name(&mut self, sc: &mut Scope<'a>, jail: &'a Expr) {
+        if let ExprKind::Name(name) = &crate::resolve::flatten(jail).0.kind {
+            if let Some(local) = sc.local(name) {
+                let noun = match local.declared {
+                    Declared::Param => "parameter",
+                    _ => "local",
+                };
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        jail.span,
+                        format!("jailed takes a declared jail, not the {noun} {name}"),
+                    )
+                    .hint("name the jail, as in jailed work_jail { … }"),
+                );
+                return;
+            }
+        }
+        self.expect(sc, jail, &Type::Sandbox, VALUE, Why::Jailed);
     }
 
     /// What a construct whose blocks are `joined` gives, if `want` asks for its value.

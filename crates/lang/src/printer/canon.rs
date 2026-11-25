@@ -190,6 +190,10 @@ impl Canon<'_> {
                         scope: with.scope,
                         body: with.body,
                     },
+                    ExprKind::Jailed(jailed) => StmtKind::Jailed {
+                        jail: jailed.jail,
+                        body: jailed.body,
+                    },
                     kind => StmtKind::Expr(Expr { kind, ..value }),
                 };
                 self.dropped.borrow_mut().push(stmt.span);
@@ -214,7 +218,7 @@ impl Canon<'_> {
                     }
                 }
             }
-            StmtKind::With { body, .. } => self.drop_return(body),
+            StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } => self.drop_return(body),
             _ => {}
         }
     }
@@ -304,6 +308,10 @@ impl Canon<'_> {
             }
             StmtKind::With { scope, body } => {
                 self.expr(scope);
+                self.block(body);
+            }
+            StmtKind::Jailed { jail, body } => {
+                self.expr(jail);
                 self.block(body);
             }
             StmtKind::Return(values) => {
@@ -404,6 +412,10 @@ impl Canon<'_> {
             ExprKind::With(with) => {
                 self.expr(&mut with.scope);
                 self.block(&mut with.body);
+            }
+            ExprKind::Jailed(jailed) => {
+                self.expr(&mut jailed.jail);
+                self.block(&mut jailed.body);
             }
             ExprKind::Proc(proc) => self.proc(proc),
             ExprKind::Int(_)
@@ -543,7 +555,9 @@ fn stmt_binds(stmt: &Stmt, name: &str) -> bool {
             ParallelBody::Block(block) => block_binds(block, name),
             ParallelBody::For(stmt) => for_binds(stmt, name),
         },
-        StmtKind::With { body, .. } | StmtKind::Block(body) => block_binds(body, name),
+        StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } | StmtKind::Block(body) => {
+            block_binds(body, name)
+        }
         StmtKind::Decl(decl) => decl_binds(decl, name),
         StmtKind::Assign { .. }
         | StmtKind::AssignMany { .. }
@@ -562,6 +576,7 @@ fn expr_binds(expr: &Expr, name: &str) -> bool {
         ExprKind::If(stmt) => if_binds(stmt, name),
         ExprKind::Match(stmt) => match_binds(stmt, name),
         ExprKind::With(with) => block_binds(&with.body, name),
+        ExprKind::Jailed(jailed) => block_binds(&jailed.body, name),
         ExprKind::Proc(proc) => proc_binds(proc, name),
         _ => false,
     };
@@ -724,7 +739,7 @@ fn reads_back_alone(value: &Expr) -> bool {
     }
     if matches!(
         value.kind,
-        ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_)
+        ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Jailed(_)
     ) {
         return true;
     }
@@ -736,7 +751,11 @@ fn reads_back_alone(value: &Expr) -> bool {
             | ExprKind::Field { base: inner, .. }
             | ExprKind::Index { base: inner, .. }
             | ExprKind::Call { callee: inner, .. } => inner,
-            ExprKind::Map(_) | ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) => {
+            ExprKind::Map(_)
+            | ExprKind::If(_)
+            | ExprKind::Match(_)
+            | ExprKind::With(_)
+            | ExprKind::Jailed(_) => {
                 return false;
             }
             ExprKind::Name(name) => return name != MATCH,

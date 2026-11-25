@@ -74,7 +74,7 @@ nightly :: service(kanban.board) {
       && echo done
     if reply.error != nil { fail("build failed: #{reply.error.message}") }
     afkd.set_capacity("heavy", 2)
-    with jail(repo_only) { sh("ls") }
+    jailed repo_only { sh("ls") }
     with queue(heavy) { sh("make") }
     for i in 0..<len(hooks) { time.sleep(1s) }
     if reply.verdict == .blocked { return false }
@@ -155,9 +155,10 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("\"heavy\"", 0, String),
         ("heavy", 2, Plain),
         ("2", 0, Literal),
-        ("with", 0, Structure),
-        ("jail", 1, Identity),
+        ("jailed", 0, Structure),
+        ("repo_only", 1, Identity),
         ("sh", 1, Identity),
+        ("with", 0, Structure),
         ("queue", 1, Identity),
         ("for", 0, Structure),
         (" in ", 0, Structure),
@@ -1076,7 +1077,7 @@ proptest! {
         words in prop::collection::vec(
             prop::sample::select(vec![
                 "service", "agent", "(", ")", "::", "import", "\"@a/b\"", "daemon", "afkd", ".",
-                "jail", "x", "Ab_Cd", "AB_1", "\n", " ", "`", "$ ", "#{", "}", "\"", "//",
+                "jail", "jailed", "x", "Ab_Cd", "AB_1", "\n", " ", "`", "$ ", "#{", "}", "\"", "//",
                 "/*", "*/", "[", "]", "1s", "2.5", "true", "self", "as", "str", "string", "list",
                 "..<", "'", "-x", "|", "&&", ";",
             ]),

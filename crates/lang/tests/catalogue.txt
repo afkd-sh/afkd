@@ -681,6 +681,11 @@ daemon.afk:5:15: error: a slot's parameter takes no mut
   on_run proc(mut run: afkd.Run) { }
               ^^^
   hint: copy it into a local with mut copy := run, and change that
+== parse/jailed_takes_a_name ==
+daemon.afk:2:10: error: expected a jail's name after `jailed`, found `(`
+  jailed (box)
+         ^
+  hint: name a declared jail, as in jailed work_jail { … }
 == package/unknown_collection ==
 daemon.afk:1:8: error: unknown collection "acme"
 import "acme:claude"
@@ -1287,6 +1292,16 @@ daemon.afk:3:5: error: prefix is a copy the proc took when it was made, and cann
     prefix = n
     ^^^^^^
   hint: copy it into a local of the proc's own, as in mut own := prefix, and change that
+== resolve/jailed_copy_assigned ==
+daemon.afk:5:5: error: dir is a copy the jail took when the block started, and cannot be assigned
+    dir = "/srv/repo"
+    ^^^
+  hint: give the new value back as the block's value, as in new_dir := jailed box { … }
+== resolve/jailed_unknown_jail ==
+daemon.afk:2:10: error: unknown name "nojail"
+  jailed nojail {
+         ^^^^^^
+  hint: declare it: nojail :: jail { … }
 == resolve/inline_proc_default ==
 daemon.afk:2:22: error: a proc written inline takes no default
   f := proc(n: int = 1) -> int { n }
@@ -1490,6 +1505,11 @@ daemon.afk:6:16: error: near() cannot run at load: a proc called at load is a to
     read_write near()
                ^^^^^^
   hint: move near to the top level of the file
+== consts/jailed_is_not_known_at_load ==
+daemon.afk:3:11: error: a constant must be known at load: a jailed block is not
+SEALED :: jailed box { 1 }
+          ^^^^^^^^^^^^^^^^
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
 == check/mismatch_interpolate ==
 daemon.afk:6:9: error: expected str, found int
   greet(n)
@@ -1591,7 +1611,7 @@ daemon.afk:2:15: error: a proc written inline is made when code runs, so a setti
               ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: declare it with ::, name :: proc(…) { … }, and use its name
 == check/every_slot_in_one_scope ==
-daemon.afk:4:1: error: every slot of service "site" runs inside the same jail(work_jail)
+daemon.afk:4:1: error: every slot of service "site" runs inside the same jailed work_jail
 site :: service(manual) {
 ^^^^
   hint: use the service's jail setting, which applies the jail to every slot
@@ -1686,7 +1706,27 @@ daemon.afk:4:13: error: "on_done" is a slot of Target, called rather than read
 daemon.afk:2:8: error: with takes an afkd.Scope, found result[afkd.Process_Result, afkd.Process_Error]
   with sh("make") {
        ^^^^^^^^^^
-  hint: with enters a scope, such as jail(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
+  hint: with enters a scope, such as queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
+== check/jailed_takes_a_declared_jail ==
+daemon.afk:4:10: error: jailed takes a declared jail, not the parameter j
+  jailed j {
+         ^
+  hint: name the jail, as in jailed work_jail { … }
+== check/jailed_value_gives_nothing ==
+daemon.afk:7:5: error: the jailed block is used as a value, but its last line gives nothing
+    io.println("x")
+    ^^^^^^^^^^^^^^^
+  hint: end it on the value it gives, or on return, break, continue or fail(…)
+== check/return_leaves_a_jailed_block ==
+daemon.afk:5:5: error: return cannot leave a jailed block
+    return "x"
+    ^^^^^^^^^^
+  hint: give the value as the block's last line, as in x := jailed <jail> { … }
+== check/break_leaves_a_jailed_block ==
+daemon.afk:7:7: error: break cannot leave a jailed block
+      break
+      ^^^^^
+  hint: the block ends at its last line; skip the rest with if
 == check/break_leaves_a_branch ==
 daemon.afk:4:7: error: break cannot leave a parallel branch
       break

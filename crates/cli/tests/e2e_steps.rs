@@ -1,7 +1,7 @@
 //! End-to-end **statement** tests through the real binary for the two sandbox crossings
 //! pinned nowhere else at the process boundary (reference §12.6): a bare sandbox name inside a
 //! package resolves to that package's own jail and confines the command, and a
-//! `with env.vars` overlay reaches a command run inside a `with jail(…)` push.
+//! `with env.vars` overlay reaches a command run inside a `jailed` block.
 //!
 //! The run-driving tests use the sentinel-guard + `wait_or_kill` idioms from
 //! `common`, so assertions are invariant to how many times the interval runs.
@@ -31,7 +31,7 @@ fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
         .collect()
 }
 
-/// A **bare** `with jail(work_jail)` inside a package's service resolves to that package's
+/// A **bare** `jailed work_jail` inside a package's service resolves to that package's
 /// jail at load, so the run-time registry — keyed on the qualified identity — finds
 /// it, and the confined command runs.
 ///
@@ -45,7 +45,7 @@ fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
 #[test]
 fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (with jail needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (jailed needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -89,7 +89,7 @@ bosse :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     $ echo before
-    with jail(work_jail) {
+    jailed work_jail {
       $ echo OK > ok.txt
     }
   }
@@ -126,7 +126,7 @@ bosse :: service(interval) {
     );
 }
 
-/// A `with env.vars` overlay survives the `with jail(locked)` confinement push: the
+/// A `with env.vars` overlay survives the `jailed locked` confinement push: the
 /// overlay is pushed *outside* the sandbox, and the confined command inside must still
 /// see `$K`. The confined CWD is the work dir (absolute), so `out` lands in the main dir
 /// and survives — a **direct value read** (`out == "v"`) is the proof the overlay crossed
@@ -137,7 +137,7 @@ bosse :: service(interval) {
 #[test]
 fn env_vars_overlay_crosses_the_sandbox_push() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (with jail needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (jailed needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -160,7 +160,7 @@ worker :: service(interval) {
     match sh("test ! -f done.marker") {
       .Ok(_) => {
         with env.vars({ K: "v" }) {
-          with jail(locked) {
+          jailed locked {
             $ printf '%s' "$K" > out
           }
         }

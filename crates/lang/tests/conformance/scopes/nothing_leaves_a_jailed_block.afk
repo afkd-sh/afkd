@@ -1,0 +1,46 @@
+// case: fail
+// spec: 8.2, 4.7
+// `return`, `break` and `continue` stay inside a `jailed` block, as inside a parallel branch:
+// the block ends at its last line, which gives its value. A `for` inside the block takes its
+// own `break` and `continue`, and a proc written inline in it its own `return`. Where
+// `parallel` and `jailed` nest, the innermost says which it is.
+import "afkd"
+
+work_jail :: jail { network [ ] }
+
+early :: proc(xs: list[str]) -> str {
+  for x in xs {
+    jailed work_jail {
+      if x == "" { break } // error: break cannot leave a jailed block // hint: the block ends at its last line; skip the rest with if
+      if x == "a" { continue } // error: continue cannot leave a jailed block // hint: the block ends at its last line; skip the rest with if
+      if x == "b" { return "x" } // error: return cannot leave a jailed block // hint: give the value as the block's last line, as in x := jailed <jail> { … }
+    }
+  }
+  for x in xs {
+    jailed work_jail {
+      for y in xs {
+        if y == x { break }
+        if y == "" { continue }
+      }
+    }
+  }
+  jailed work_jail {
+    step := 1
+    bump := proc(n: int) -> int {
+      if n > step { return n }
+      n + step
+    }
+    _ = bump(1)
+  }
+  parallel {
+    jailed work_jail {
+      return "y" // error: return cannot leave a jailed block // hint: give the value as the block's last line
+    }
+  }
+  jailed work_jail {
+    parallel {
+      return "z" // error: return cannot leave a parallel branch // hint: return after the parallel
+    }
+  }
+  "日本"
+}

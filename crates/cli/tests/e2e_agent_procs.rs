@@ -957,7 +957,7 @@ fn a_jailed_agent_with_network_off_reaches_its_tools() {
     place.calls("service", &[], &requests);
     let agent = |name: &str| {
         format!(
-            "jailed := claude.agent[str](timeout=1m, tools=[ answer, write_outside, write_inside ])\nmatch jailed(\"calls {name}\") {{\n  .Ok(v) => io.println(v)\n  .Err(e) => fail(e.message)\n}}"
+            "boxed := claude.agent[str](timeout=1m, tools=[ answer, write_outside, write_inside ])\nmatch boxed(\"calls {name}\") {{\n  .Ok(v) => io.println(v)\n  .Err(e) => fail(e.message)\n}}"
         )
     };
 
@@ -966,7 +966,7 @@ fn a_jailed_agent_with_network_off_reaches_its_tools() {
         &script(
             JAILED_PROCS,
             &format!(
-                "with jail(work_jail) {{\n{}}}\nio.println(\"left the jail\")",
+                "jailed work_jail {{\n{}}}\nio.println(\"left the jail\")",
                 indented(&agent("script"), 1)
             ),
         ),

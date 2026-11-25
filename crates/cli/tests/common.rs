@@ -2193,8 +2193,8 @@ pub(crate) fn sandbox_confinement_usable_within(budget: Duration) -> bool {
 
 /// The config behind [`sandbox_confinement_usable`], for the run dir `home`.
 ///
-/// The probe confines through the service-level `jail` setting, not `with jail(…)`: a
-/// config whose only jail use is a `with` gets no confinement backend today, so that
+/// The probe confines through the service-level `jail` setting, not `jailed`: a
+/// config whose only jail use is a `jailed` block gets no confinement backend today, so that
 /// shape would fail closed on every host and silently skip every gated test. The setting
 /// confines the whole slot, guard included, so `home` — the run's cwd, where the marker
 /// lands — is bound read-write and named as an absolute `work_dir`, or `touch` would fail

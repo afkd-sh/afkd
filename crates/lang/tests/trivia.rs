@@ -703,6 +703,10 @@ fn lits_in_stmt(stmt: &Stmt, out: &mut Vec<StrLit>) {
             lits_in_expr(scope, out);
             lits_in_block(body, out);
         }
+        StmtKind::Jailed { jail, body } => {
+            lits_in_expr(jail, out);
+            lits_in_block(body, out);
+        }
         StmtKind::Decl(decl) => lits_in_decl(decl, out),
         StmtKind::Break | StmtKind::Continue => {}
     }

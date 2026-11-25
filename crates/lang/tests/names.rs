@@ -334,6 +334,23 @@ fn a_result_word_as_a_value_is_reported_after_a_syntax_error() {
 }
 
 #[test]
+fn jail_called_to_enter_a_block_is_an_unknown_name_with_no_hint_toward_jailed() {
+    // The prelude has no `jail` function now (decision 283): a block is confined by
+    // `jailed NAME { }`, and the old call is the plain unknown name, as `sandbox(x)` is. The
+    // word stays a definition kind and a service's setting.
+    let src = "import \"afkd\"; import \"svc:manual\"\n\nbox :: jail { network [ ] }\n\n\
+               go :: service(manual) {\n  jail box\n  on_run proc(run: afkd.Run) {\n    \
+               with jail(box) {\n      $ echo \"囲い\"\n    }\n  }\n}\n";
+    let dir = config_dir(&[("daemon.afk", src)]);
+    let report = typecheck(dir.path(), &[], &[]);
+    assert!(report.contains("error: unknown name \"jail\""), "{report}");
+    assert_eq!(report.matches("error: ").count(), 1, "{report}");
+    for hint in report.lines().filter(|line| line.contains("hint:")) {
+        assert!(!hint.contains("jailed"), "{hint}\n{report}");
+    }
+}
+
+#[test]
 fn sandbox_is_an_unknown_name_with_no_hint_toward_jail() {
     // What a jail was called is no word of the language now (ADR-0069): an unknown type
     // where a type is written, an unknown setting where a service sets it, an unknown name

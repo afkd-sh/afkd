@@ -535,7 +535,7 @@ fn every_statement_form() {
   parallel(max=2) for check in CHECKS {
     sh(check, timeout=5m)
   }
-  with jail(repo_jail) {
+  jailed repo_jail {
     with env.vars({ DEPLOY_ENV: target }) {
       sh("./deploy.sh", timeout=15m)
     }
@@ -574,13 +574,48 @@ parallel
     $ pnpm build
 parallel(max=2) for check in CHECKS
   sh(check, timeout=5m)
-with jail(repo_jail)
+jailed repo_jail
   with env.vars({DEPLOY_ENV: target})
     sh("./deploy.sh", timeout=15m)
 reply := critic(`Is this diff safe to ship? Answer yes or no.`)
 coder("implement task/README.md, try #{(attempt + 1)} of #{tries}")
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
 return (reply.value == "yes")"#,
+    );
+}
+
+#[test]
+fn jailed_is_a_statement_and_a_value_naming_a_jail_bare_or_through_its_package() {
+    // §8.2: `jailed NAME { }` where a statement stands, and where a value does, its last
+    // line the value; the name is a bare one or a package's and a `.name` of it.
+    assert_body(
+        "jailed work_jail {\n  $ make\n}\nreport := jailed ops.locked {\n  $ cargo test\n  \"日本 ✓\"\n}\nreturn jailed work_jail { report }",
+        "jailed work_jail\n  $ make\nreport := <jailed ops.locked; $ cargo test; \"日本 ✓\">\nreturn <jailed work_jail; report>",
+    );
+}
+
+#[test]
+fn jailed_takes_only_a_name_after_it() {
+    // What follows `jailed` is a name, not an expression: anything else is refused where it
+    // stands, with the same words, and the line's `{ }` is not read as a literal.
+    for after in [
+        "(box) { }",
+        "\"box\" { }",
+        "{ }",
+        "ops. { }",
+        "ops.1 { }",
+        "box.1 { }",
+    ] {
+        let text = support::parse_diagnostics(&format!("p :: proc() {{\n  jailed {after}\n}}\n"));
+        assert!(
+            text.contains("error: expected a jail's name after `jailed`, found "),
+            "{after}: {text}"
+        );
+    }
+    let text = support::parse_diagnostics("p :: proc() {\n  jailed (box) { }\n}\n");
+    assert!(
+        text.contains("found `(`") && text.contains("hint: name a declared jail"),
+        "{text}"
     );
 }
 

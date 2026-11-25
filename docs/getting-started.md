@@ -26,7 +26,7 @@ published crate. Three things have to be in place first:
 
 Everything else is **per-feature, not up front**. You need the `claude` CLI only
 when your config actually calls an agent, and Bubblewrap (`bwrap`) only
-when code runs under a jail, `with jail(…)` or a service's `jail` setting. A
+when code runs under a jail, a `jailed` block or a service's `jail` setting. A
 config that just runs shell commands needs neither, and neither does the `welcome`
 service you are about to run.
 `afkd doctor` (below) reports which of them *your* config wants, so you never have
@@ -204,6 +204,6 @@ Then copy a working config out of the gallery — each one is a single lesson:
 - [`05-watch-rebuild`](../examples/gallery/05-watch-rebuild/) — an
   `fswatch` trigger: rebuild the moment a file changes.
 - [`06-jail`](../examples/gallery/06-jail/) — one confinement
-  policy, applied to a `with jail(…)` block and to a whole service.
+  policy, applied to a `jailed` block and to a whole service.
 - [Issue trackers](configuration.md#issue-trackers) — a card on a board becomes a
   run: install a tracker plugin.

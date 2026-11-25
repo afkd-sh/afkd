@@ -227,14 +227,14 @@ printer :: service(interval) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
         $ /usr/bin/env -0 > open.env
-        with jail(bare) {{
+        jailed bare {{
           $ /usr/bin/env -0 > bare.env
         }}
-        with jail(pathed) {{
+        jailed pathed {{
           $ /usr/bin/env -0 > pathed.env
         }}
-        with jail(outer) {{
-          with jail(inner) {{
+        jailed outer {{
+          jailed inner {{
             $ /usr/bin/env -0 > nested.env
           }}
         }}
@@ -400,8 +400,8 @@ reader :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
-        with jail(repo_like) {{
-          with jail(offline) {{
+        jailed repo_like {{
+          jailed offline {{
             $ /usr/bin/cat '{file}' > nested.out
           }}
         }}
@@ -465,7 +465,7 @@ ship :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
-        with jail(no_network) {{
+        jailed no_network {{
           $ /usr/bin/cat '{file}' > offline.out
         }}
         $ touch done.marker
@@ -491,6 +491,130 @@ ship :: service(interval) {{
     assert_eq!(
         std::fs::read_to_string(work.join("offline.out")).expect("the inner line read the file"),
         OUTER_NOTE
+    );
+}
+
+/// A `jailed` block used as a value gives its last line, and confines only what is inside it:
+/// the block writes a file under the jail's read-write dir and reads it back, its value is
+/// held by a local that the unconfined `echo` after the block prints, and the run tree shows
+/// a `Sandbox` node that holds the one command inside the block and not the `echo`.
+#[test]
+fn a_jailed_block_gives_its_value_and_its_node_holds_only_its_command() {
+    if !can_confine() {
+        return;
+    }
+    let home = tempfile::TempDir::new().expect("home dir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    let work = home.path().join("work — 作業");
+    std::fs::create_dir_all(&work).expect("mk work");
+    let payload = "レポート — ✓ ünï";
+    let config = format!(
+        r##"import "afkd"; import "std:fs"; import "svc:interval"
+
+WORK :: "{work}"
+
+build_jail :: jail {{
+  network    []
+  read_only  [ "/usr", "/etc/ssl" ]
+  read_write WORK
+}}
+
+builder :: service(interval) {{
+  every     200ms
+  keep_runs Always
+  work_dir  WORK
+
+  on_run proc(run: afkd.Run) {{
+    match sh("test ! -f done.marker") {{
+      .Ok(_) => {{
+        dir := WORK
+        report := jailed build_jail {{
+          $ printf '%s' '{payload}' > "#{{dir}}/report.txt"
+          fs.read_file("#{{dir}}/report.txt") ?? ""
+        }}
+        $ echo #{{report}}
+        $ touch done.marker
+      }}
+      .Err(_) => {{ }}
+    }}
+  }}
+}}
+"##,
+        work = work.display(),
+    );
+    std::fs::write(config_dir(home.path()).join("daemon.afk"), &config).expect("write config");
+
+    let out = run_observing(home.path(), "work — 作業/done.marker");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("report.txt")).expect("the block wrote its report"),
+        payload
+    );
+
+    // The value reached the line after the block, which prints it unconfined.
+    let logs: String = run_logs(home.path(), "builder")
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect();
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("[echo]") && line.contains(payload)),
+        "the echo after the block printed the block's value; run.log=\n{logs}"
+    );
+
+    // The run tree: one `Sandbox` node, holding the `printf` and nothing after the block.
+    // One run's own trace, node ids being each run's own.
+    let runs: Vec<Vec<serde_json::Value>> = run_traces(home.path(), "builder")
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .map(|body| {
+            body.lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|event| event["ev"] == "opened")
+                .collect()
+        })
+        .collect();
+    let events = runs
+        .iter()
+        .find(|events| events.iter().any(|event| event["kind"] == "sandbox"))
+        .expect("a run opened a Sandbox node");
+    let sandbox = events
+        .iter()
+        .find(|event| event["kind"] == "sandbox")
+        .expect("the block opened a Sandbox node");
+    assert_eq!(sandbox["label"], "build_jail");
+    let held: Vec<(&str, &str)> = events
+        .iter()
+        .filter(|event| event["parent"] == sandbox["id"])
+        .map(|event| {
+            (
+                event["kind"].as_str().expect("a kind"),
+                event["label"].as_str().expect("a label"),
+            )
+        })
+        .collect();
+    assert_eq!(held.len(), 1, "the node holds one command: {held:?}");
+    assert!(
+        held[0].0 == "cmd" && held[0].1.starts_with("printf"),
+        "the node holds the block's `printf`: {held:?}"
+    );
+    let echo = events
+        .iter()
+        .find(|event| {
+            event["kind"] == "cmd"
+                && event["label"]
+                    .as_str()
+                    .is_some_and(|label| label.starts_with("echo"))
+        })
+        .expect("the echo after the block opened a node");
+    assert_ne!(
+        echo["parent"], sandbox["id"],
+        "the echo after the block is not inside the Sandbox node"
     );
 }
 

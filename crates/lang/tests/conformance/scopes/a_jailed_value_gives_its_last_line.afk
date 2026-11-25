@@ -1,0 +1,19 @@
+// case: fail
+// spec: 8.2, 4.1
+// A `jailed` block used as a value gives its last line, as every block whose value is used
+// does: one that ends on a statement that gives nothing is an error.
+import "afkd"
+
+work_jail :: jail { network [ ] }
+
+go :: proc() {
+  report := jailed work_jail {
+    // error-next: the jailed block is used as a value, but its last line gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
+    $ make
+  }
+  total := jailed work_jail {
+    mut n := 0
+    n = 2 // error: the jailed block is used as a value, but its last line gives nothing // hint: end it on the value it gives
+  }
+  $ echo "#{report} #{total}"
+}

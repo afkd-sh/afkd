@@ -1531,7 +1531,7 @@ Inside `build_jail`, a command lists the SSH keys and another fetches a page. Af
 
 <!-- validate: steps -->
 ```afk
-with jail(build_jail) {
+jailed build_jail {
   listed := $ ls /home/you/.ssh
   page := $ curl -sS https://example.com
   match listed {
@@ -1569,7 +1569,7 @@ The run's log, from a `manual` service named `peek` whose `work_dir` is `REPO`:
 - **Processes.** Each confined command runs in a process namespace of its own, so nothing it starts outlives it.
 - **The environment.** A confined command gets only the `HOME` and `PATH` `build_jail` passes of the daemon's variables, so a token in the daemon's environment, such as `GH_TOKEN`, never reaches the repository's build scripts.
 
-The `with jail` block has no line of its own: its commands sit at the depth of the block around it. A command whose result is kept in a local has its failure told under it, with a `✗` line, and the failure does not fail the run, which is why the `echo` runs.
+The `jailed` block has no line of its own: its commands sit at the depth of the block around it. A command whose result is kept in a local has its failure told under it, with a `✗` line, and the failure does not fail the run, which is why the `echo` runs.
 
 Full rules: [declaring a jail](reference.md#81-declaring-a-jail), [applying a jail](reference.md#82-applying-a-jail).
 
@@ -1600,18 +1600,18 @@ verify :: service(manual) {
 ```
 
 - `work_dir` belongs at or under a path the jail binds, or its commands would start in a directory they cannot see. `afkd lint` reports it when it is not.
-- Wrapping every slot of a service in the same `with jail(…)` is a load error: the setting says it once.
+- Wrapping every slot of a service in the same `jailed` block is a load error: the setting says it once.
 
 Full rules: [applying a jail](reference.md#82-applying-a-jail), [service settings](reference.md#102-service-settings).
 
 ### 7.4 Confining a block
 
-`with jail(name) { … }` confines one block. `nightly` needs it that way: `git pull` and the fixer need the network, and only the checks run the repository's code.
+`jailed name { … }` confines one block, and is the one way to confine a block. `nightly` needs it that way: `git pull` and the fixer need the network, and only the checks run the repository's code.
 
 <!-- validate: steps -->
 ```afk
 $ git pull --ff-only
-with jail(build_jail) {
+jailed build_jail {
   r := $(timeout=30m) cargo test --workspace
   match r {
     .Ok(_) => { }
@@ -1628,9 +1628,12 @@ if fs.is_file("#{run.scratch_dir}/tests.failed") {
 
 - **Everything called inside the block is confined:** its commands, the procs it calls and the agents it calls. An agent's command-line tool reaches its vendor over the network, which `network []` takes away, so the call to `fixer` stays outside. That is also why `nightly` does not take the `jail` setting.
 - **A file carries the outcome out.** The run's directory is bound in every jail, so a command inside can leave a file there, and `fs.is_file` reads it after the block.
-- **Nesting tightens.** An inner `with jail(…)` meets the outer one: only what both network lists name, only the paths both bind, and only the variables both `env` lists name. It never widens it.
+- **Or the block's value does.** Where a value stands, a `jailed` block is the value of its last line: `report := jailed build_jail { … }` holds what the block ended on, with the jail left behind. The block reads the locals around it as copies taken when it starts, so it changes none of them: the new value of one comes back as the block's value.
+- **Nothing leaves it early.** `return`, `break` and `continue` stay inside the block, which ends at its last line.
+- **The name is a declared jail.** `jailed build_jail`, or `jailed ops.build_jail` for a package's: not a local and not a parameter.
+- **Nesting tightens.** An inner `jailed` block meets the outer one: only what both network lists name, only the paths both bind, and only the variables both `env` lists name. It never widens it.
 
-Full rules: [applying a jail](reference.md#82-applying-a-jail), [`with`](reference.md#412-with).
+Full rules: [applying a jail](reference.md#82-applying-a-jail).
 
 ### 7.5 The whole config
 
@@ -1706,7 +1709,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with jail(build_jail) {
+    jailed build_jail {
       for check in CHECKS {
         if !run_check(check, run) {
           $ touch #{run.scratch_dir}/#{check.name}.failed
@@ -1740,7 +1743,7 @@ verify :: service(manual) {
 
 ## 8. Scopes with `with`
 
-`with` runs a block inside a scope: the scope's setup runs before the block, and its teardown after it, always. Chapter 7's `jail(…)` is one scope. This chapter adds two more the language has built in, a throwaway git worktree and environment variables, so that the fixer works on a copy of the checkout. The last, `queue(…)`, runs a block on one place of a lane, and comes with lanes in [11.4](#114-sharing-between-packages).
+`with` runs a block inside a scope: the scope's setup runs before the block, and its teardown after it, always. Chapter 7's `jailed` is a block of its own kind, with its own keyword. This chapter adds two scopes the language has built in, a throwaway git worktree and environment variables, so that the fixer works on a copy of the checkout. The last, `queue(…)`, runs a block on one place of a lane, and comes with lanes in [11.4](#114-sharing-between-packages).
 
 ### 8.1 A throwaway worktree: `git.worktree`
 
@@ -1809,7 +1812,7 @@ with git.worktree("HEAD") {
     .Err(e) => fail("fixer: #{e.message}")
   }
   with env.vars({ CARGO_TARGET_DIR: "/home/you/src/app/target" }) {
-    with jail(build_jail) {
+    jailed build_jail {
       $ cargo test --workspace
     }
   }
@@ -1901,7 +1904,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with jail(build_jail) {
+    jailed build_jail {
       for check in CHECKS {
         if !run_check(check, run) {
           $ touch #{run.scratch_dir}/#{check.name}.failed
@@ -1916,7 +1919,7 @@ nightly :: service(daily) {
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
-            with jail(build_jail) {
+            jailed build_jail {
               if !run_check(check, run) {
                 fail("#{check.name} still fails after the fixer")
               }
@@ -2143,7 +2146,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with jail(build_jail) {
+    jailed build_jail {
       parallel(max=2) for check in CHECKS {
         with env.vars({ CARGO_TERM_COLOR: "never" }) {
           if !run_check(check, run) {
@@ -2160,7 +2163,7 @@ nightly :: service(daily) {
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
-            with jail(build_jail) {
+            jailed build_jail {
               if !run_check(check, run) {
                 fail("#{check.name} still fails after the fixer")
               }
@@ -2471,7 +2474,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with jail(build_jail) {
+    jailed build_jail {
       parallel(max=2) for check in CHECKS {
         with env.vars({ CARGO_TERM_COLOR: "never" }) {
           if !run_check(check, run) {
@@ -2488,7 +2491,7 @@ nightly :: service(daily) {
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
-            with jail(build_jail) {
+            jailed build_jail {
               if !run_check(check, run) {
                 fail("#{check.name} still fails after the fixer")
               }
@@ -2734,7 +2737,7 @@ nightly :: service(daily) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with jail(build_jail) {
+    jailed build_jail {
       parallel(max=2) for check in CHECKS {
         with env.vars({ CARGO_TERM_COLOR: "never" }) {
           if !run_check(check, run) {
@@ -2751,7 +2754,7 @@ nightly :: service(daily) {
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
-            with jail(build_jail) {
+            jailed build_jail {
               if !run_check(check, run) {
                 fail("#{check.name} still fails after the fixer")
               }
@@ -3657,7 +3660,7 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It reads and writes comma-separated values through the `csv` package, `import "std:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `.Err` whose error's `line` and `column` say where, and its `message` says so too, so `.Err(err) => fail(err.message)` is enough.
 
-- It calls an API without `curl` through the `net` package, `import "std:net"`: `net.http_get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.decode[Repo](resp.body)` reads it as a struct `Repo` that names each of its keys. `net.http_post(url, body)` sends a body, as JSON when it is JSON, and `net.http_request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with jail(…)` whose network list does not name the host and port, nothing is sent and the error says which jail stopped it.
+- It calls an API without `curl` through the `net` package, `import "std:net"`: `net.http_get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.decode[Repo](resp.body)` reads it as a struct `Repo` that names each of its keys. `net.http_post(url, body)` sends a body, as JSON when it is JSON, and `net.http_request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside a `jailed` block whose network list does not name the host and port, nothing is sent and the error says which jail stopped it.
 
 - It builds paths through the `path` package, `import "std:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `std:path` cannot have a local called `path`; write `import "std:path" as paths` to keep the name.
 

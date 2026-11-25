@@ -19,7 +19,7 @@ develop :: service(manual) {
     dotted := codex.agent(
       session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .Fresh, .Per_Item or .Shared // error: a local agent cannot keep a conversation // hint: declare it with ::, as in dotted :: agent(codex) { session none }
     )
-    with jail(work_jail) {
+    jailed work_jail {
       $ make
     }
     match cold("plan the build — 日本語 ✓\nthen list the risks") {

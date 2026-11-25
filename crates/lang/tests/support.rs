@@ -469,6 +469,10 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             line(out, depth, &format!("with {}", expr(scope)));
             dump_stmts(body, depth + 1, out);
         }
+        StmtKind::Jailed { jail, body } => {
+            line(out, depth, &format!("jailed {}", expr(jail)));
+            dump_stmts(body, depth + 1, out);
+        }
         StmtKind::Return(values) if values.is_empty() => line(out, depth, "return"),
         StmtKind::Return(values) => {
             let values: Vec<String> = values.iter().map(expr).collect();
@@ -708,6 +712,10 @@ fn expr(e: &Expr) -> String {
         ExprKind::With(with) => inline(|out| {
             line(out, 0, &format!("with {}", expr(&with.scope)));
             dump_stmts(&with.body, 1, out);
+        }),
+        ExprKind::Jailed(jailed) => inline(|out| {
+            line(out, 0, &format!("jailed {}", expr(&jailed.jail)));
+            dump_stmts(&jailed.body, 1, out);
         }),
         ExprKind::Proc(proc) => {
             let params: Vec<String> = proc.params.iter().map(param).collect();
@@ -1089,6 +1097,10 @@ fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
             hold_expr(scope, out);
             hold_block(body, out);
         }
+        StmtKind::Jailed { jail, body } => {
+            hold_expr(jail, out);
+            hold_block(body, out);
+        }
         StmtKind::Block(block) => hold_block(block, out),
         StmtKind::Decl(decl) => hold_decl(decl, out),
         StmtKind::Break | StmtKind::Continue | StmtKind::Shell(_) => {}
@@ -1167,6 +1179,10 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         ExprKind::With(with) => {
             hold_expr(&with.scope, out);
             hold_block(&with.body, out);
+        }
+        ExprKind::Jailed(jailed) => {
+            hold_expr(&jailed.jail, out);
+            hold_block(&jailed.body, out);
         }
         ExprKind::Proc(proc) => {
             for param in &proc.params {

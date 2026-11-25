@@ -1,5 +1,5 @@
-//! `with` (reference §4.12): a block run inside a scope, set up before it and torn down
-//! after it however it ends.
+//! `with` (reference §4.12) and `jailed` (§8.2): a block run inside a scope, set up before
+//! it and torn down after it however it ends.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::ir::{Block, Callee, Expr};
+use afkd_lang::ir::{Block, Callee, DefRef, Expr};
 use afkd_lang::{QueuePriority, MAX_QUEUE_WEIGHT};
 
 use super::expr::{plugin_label, PluginArgs};
@@ -31,7 +31,7 @@ const LOCK_POLL: Duration = Duration::from_millis(25);
 
 /// A scope `with` enters (§15.2), its argument evaluated.
 pub(super) enum Withable {
-    /// `jail(j)`: the jail's identity.
+    /// `jailed j { }`: the jail's identity. No `with` enters it; `jailed_` does.
     Sandbox(String),
     /// `queue(q, ~priority, ~weight)`: the lane's identity, and the place the block takes on
     /// it.
@@ -116,7 +116,24 @@ impl Evaluator<'_, '_> {
         body: &Block,
         ctx: &RunContext,
     ) -> Result<Ctl, Fault> {
-        self.within(frame, scope, ctx, |this, frame, inner| {
+        let withable = self.withable(frame, scope, ctx)?;
+        self.within(frame, withable, ctx, |this, frame, inner| {
+            this.block(frame, body, inner)
+        })
+    }
+
+    /// `jailed j { body }`: the body run inside the jail `jail`, which its scope's teardown
+    /// leaves however the body ends. A block's `return`, `break` and `continue` cannot leave
+    /// it: the checker refuses each.
+    pub(super) fn jailed_(
+        &self,
+        frame: &mut Frame,
+        jail: &DefRef,
+        body: &Block,
+        ctx: &RunContext,
+    ) -> Result<Ctl, Fault> {
+        let withable = Withable::Sandbox(jail.identity.clone());
+        self.within(frame, withable, ctx, |this, frame, inner| {
             this.block(frame, body, inner)
         })
     }
@@ -130,21 +147,36 @@ impl Evaluator<'_, '_> {
         body: &Block,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        self.within(frame, scope, ctx, |this, frame, inner| {
+        let withable = self.withable(frame, scope, ctx)?;
+        self.within(frame, withable, ctx, |this, frame, inner| {
             this.block_value(frame, body, inner)
         })
     }
 
-    /// Runs `body` inside the scope `scope` names, which tears down once it has run,
-    /// however it ends, before what it gives is given.
+    /// `jailed j { body }` used as a value (§8.2): the body's value, given once the jail is
+    /// left.
+    pub(super) fn jailed_value(
+        &self,
+        frame: &mut Frame,
+        jail: &DefRef,
+        body: &Block,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let withable = Withable::Sandbox(jail.identity.clone());
+        self.within(frame, withable, ctx, |this, frame, inner| {
+            this.block_value(frame, body, inner)
+        })
+    }
+
+    /// Runs `body` inside `withable`, which tears down once it has run, however it ends,
+    /// before what it gives is given.
     fn within<R>(
         &self,
         frame: &mut Frame,
-        scope: &Expr,
+        withable: Withable,
         ctx: &RunContext,
         body: impl FnOnce(&Self, &mut Frame, &RunContext) -> Result<R, Fault>,
     ) -> Result<R, Fault> {
-        let withable = self.withable(frame, scope, ctx)?;
         // The scopes whose node holds why a setup that fails did, where it arose.
         let says_why = matches!(
             withable,
@@ -217,13 +249,6 @@ impl Evaluator<'_, '_> {
             return Err(frame.fault("with takes an afkd.Scope"));
         };
         match callee {
-            Callee::Std {
-                ns: None,
-                name: "jail",
-            } => {
-                let [sandbox] = self.bind(frame, args, ["j"], ctx)?;
-                Ok(Withable::Sandbox(def(frame, sandbox, DefKind::Sandbox)?))
-            }
             Callee::Std {
                 ns: None,
                 name: "queue",
@@ -400,8 +425,8 @@ impl Interpreter<'_> {
         .signal
     }
 
-    /// Runs `body` confined by the jail named `name` for `with jail(j)`
-    /// (reference §4.12): a `Sandbox` node.
+    /// Runs `body` confined by the jail named `name` for `jailed j`
+    /// (reference §8.2): a `Sandbox` node.
     pub(super) fn in_sandbox(
         &self,
         name: &str,
@@ -686,7 +711,7 @@ impl Interpreter<'_> {
         }
     }
 
-    /// The body of a jail scope: a `with jail(j)`'s, or a service's own jail
+    /// The body of a jail scope: a `jailed j`'s, or a service's own jail
     /// around its slot's code.
     pub(super) fn sandbox_scope(
         &self,
@@ -1194,7 +1219,7 @@ mod tests {
         assert!(p.commands.seen().is_empty(), "no body ran");
     }
 
-    // ---- with jail (ADR-0015 §2) --------------------------------------------
+    // ---- jailed (ADR-0015 §2) -----------------------------------------------
 
     #[test]
     fn in_sandbox_unknown_name_faults() {

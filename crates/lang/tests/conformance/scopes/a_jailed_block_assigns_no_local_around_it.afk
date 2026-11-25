@@ -1,0 +1,22 @@
+// case: fail
+// spec: 8.2
+// A `jailed` block reads the locals and parameters around it as copies, so it changes none:
+// not by assignment, nor as a `mut` argument, nor by `delete_key`. A local it declares itself
+// is its own, and it gives a new value back as its own value.
+import "afkd"; import "std:list"
+
+work_jail :: jail { network [ ] }
+
+go :: proc(dir: str, key: str) -> str {
+  mut xs: list[str] = [ ]
+  mut m := { "k": "値" }
+  moved := jailed work_jail {
+    dir = "/elsewhere" // error: dir is a copy the jail took when the block started, and cannot be assigned // hint: give the new value back as the block's value, as in new_dir := jailed work_jail { … }
+    list.push(mut xs, "日本") // error: xs is a copy the jail took when the block started, and cannot be assigned // hint: give the new value back as the block's value, as in new_xs := jailed work_jail { … }
+    delete_key(m, key) // error: m is a copy the jail took when the block started, and cannot be assigned // hint: give the new value back as the block's value, as in new_m := jailed work_jail { … }
+    mut own := "#{dir}/x"
+    own = "#{own}/y"
+    own
+  }
+  "#{moved} #{len(xs)} #{len(m)}"
+}

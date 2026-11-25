@@ -607,6 +607,15 @@ struct Narrowed<'a> {
     field: Option<&'a str>,
 }
 
+/// What a `return`, `break` or `continue` may not leave.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Barrier {
+    /// A branch of a `parallel` (§7.9).
+    Parallel,
+    /// A `jailed` block (§8.2).
+    Jailed,
+}
+
 /// Where the walk is: the file, the scope stack, and the context.
 struct Scope<'a> {
     file: FileId,
@@ -618,7 +627,10 @@ struct Scope<'a> {
     code: Code<'a>,
     /// How many `parallel` branches the walk is inside.
     branch: usize,
-    /// The enclosing `for`s, counted per branch level, innermost last.
+    /// The innermost block that `return`, `break` and `continue` may not leave: a `parallel`
+    /// branch or a `jailed` block. `None` outside both, and in an inline proc's own body.
+    barrier: Option<Barrier>,
+    /// The enclosing `for`s, counted per barrier level, innermost last.
     loops: Vec<usize>,
     /// The locals narrowed here, innermost last; a block drops those it added.
     narrowed: Vec<Narrowed<'a>>,
@@ -640,6 +652,7 @@ impl<'a> Scope<'a> {
             load_calls: false,
             code: Code::None,
             branch: 0,
+            barrier: None,
             loops: vec![0],
             narrowed: Vec::new(),
             key_dots: None,
@@ -820,6 +833,8 @@ enum Why<'s> {
         what: &'static str,
         at: Span,
     },
+    /// The name after `jailed`, which names a declared jail (§8.2).
+    Jailed,
 }
 
 /// A provider plugin as one file imports it, with its manifest's schema.
@@ -1224,6 +1239,7 @@ impl<'a> Checker<'a> {
                 "the first {what} gives {expected} {}",
                 self.at(sc.file, *at)
             )),
+            Why::Jailed => Some("jailed takes a declared jail".to_owned()),
         }
     }
 
@@ -1527,6 +1543,7 @@ impl<'a> Checker<'a> {
         let site = std::mem::replace(&mut sc.site, site);
         let code = std::mem::replace(&mut sc.code, code);
         let branch = std::mem::take(&mut sc.branch);
+        let barrier = sc.barrier.take();
         let loops = std::mem::replace(&mut sc.loops, vec![0]);
         let narrowed = std::mem::take(&mut sc.narrowed);
         let key_dots = sc.key_dots.take();
@@ -1535,6 +1552,7 @@ impl<'a> Checker<'a> {
         sc.site = site;
         sc.code = code;
         sc.branch = branch;
+        sc.barrier = barrier;
         sc.loops = loops;
         sc.narrowed = narrowed;
         sc.key_dots = key_dots;
@@ -1600,9 +1618,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// §15.1: every slot of a service wrapped entirely in the same `jail(…)` or
+    /// §15.1: every slot of a service wrapped entirely in the same `jailed` block or
     /// `env.vars(…)` belongs in the service's own setting.
     fn slot_wrap(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, body: &'a Body) {
+        /// What a slot is wrapped in: the jail a `jailed` names, or an `env.vars(…)` call.
+        enum Wrap<'e> {
+            Jail(&'e Expr),
+            Env(&'e Expr),
+        }
         let slots: Vec<(&Block, &[SlotParam])> = body
             .settings
             .iter()
@@ -1613,33 +1636,58 @@ impl<'a> Checker<'a> {
                 _ => None,
             })
             .collect();
-        let wraps: Option<Vec<(&str, &Expr)>> = slots
+        let wraps: Option<Vec<Wrap<'_>>> = slots
             .iter()
             .map(|(block, params)| match block.stmts.as_slice() {
                 [Stmt {
                     kind: StmtKind::With { scope, .. },
                     ..
-                }] => self.withable(sc.file, scope, params),
+                }] => self.withable(sc.file, scope, params).map(Wrap::Env),
+                // A slot parameter of the jail's name hides the jail, and the read is the
+                // parameter's, which `jailed` refuses.
+                [Stmt {
+                    kind: StmtKind::Jailed { jail, .. },
+                    ..
+                }] if !params
+                    .iter()
+                    .any(|p| matches!(&flatten(jail).0.kind, ExprKind::Name(root) if *root == p.name.name)) =>
+                {
+                    Some(Wrap::Jail(jail))
+                }
                 _ => None,
             })
             .collect();
         let Some(wraps) = wraps else { return };
-        let Some(&(first, first_call)) = wraps.first() else {
+        let Some(first) = wraps.first() else {
             return;
         };
-        let same = wraps.iter().all(|&(which, call)| {
-            which == first && same_args(call_args(call), call_args(first_call))
-        });
-        if !same {
-            return;
-        }
-        let (scope, setting) = if first == "jail" {
-            ("jail", "jail")
-        } else {
-            ("env overlay", "env")
+        let (scope, setting, shown) = match first {
+            Wrap::Jail(first) => {
+                let Some(first_def) = self.def_ref(sc, first) else {
+                    return;
+                };
+                let same = wraps.iter().all(|wrap| {
+                    matches!(wrap, Wrap::Jail(jail)
+                        if self.def_ref(sc, jail).is_some_and(|def| std::ptr::eq(def, first_def)))
+                });
+                if !same {
+                    return;
+                }
+                let jail = self.text(sc.file, first.span);
+                ("jail", "jail", format!("jailed {jail}"))
+            }
+            Wrap::Env(first) => {
+                let same = wraps.iter().all(|wrap| {
+                    matches!(wrap, Wrap::Env(call) if same_args(call_args(call), call_args(first)))
+                });
+                if !same {
+                    return;
+                }
+                let call = self.text(sc.file, first.span);
+                ("env overlay", "env", call.to_owned())
+            }
         };
         let name = &decl.name;
-        let shown = self.text(sc.file, first_call.span);
         self.push(
             sc.file,
             Diagnostic::error(
@@ -1740,15 +1788,10 @@ impl<'a> Checker<'a> {
         Some((call, &arg.value, place))
     }
 
-    /// `jail(…)` or `env.vars(…)`, the scope `expr` enters, if it is one of them: not when
-    /// its root names one of `params`, the parameters of the slot it wraps, which shadows
-    /// the import in the slot (§3.5).
-    fn withable(
-        &self,
-        file: FileId,
-        expr: &'a Expr,
-        params: &[SlotParam],
-    ) -> Option<(&'static str, &'a Expr)> {
+    /// `env.vars(…)`, the scope `expr` enters, if it is one: not when its root names one of
+    /// `params`, the parameters of the slot it wraps, which shadows the import in the slot
+    /// (§3.5).
+    fn withable(&self, file: FileId, expr: &'a Expr, params: &[SlotParam]) -> Option<&'a Expr> {
         let call = strip_parens(expr);
         let ExprKind::Call { callee, .. } = &call.kind else {
             return None;
@@ -1761,9 +1804,8 @@ impl<'a> Checker<'a> {
             return None;
         }
         match (self.lookup(file, name, root.span), members.as_slice()) {
-            (Some(Target::Prelude("jail")), []) => Some(("jail", call)),
             (Some(Target::Std("env")), [(Member::Name(vars), _)]) if vars.name == "vars" => {
-                Some(("env.vars", call))
+                Some(call)
             }
             _ => None,
         }
@@ -3263,6 +3305,9 @@ impl<'a> Checker<'a> {
             StmtKind::With { scope, body } => {
                 self.with_value(sc, scope, body, Want::Nothing, false);
             }
+            StmtKind::Jailed { jail, body } => {
+                self.jailed_value(sc, jail, body, Want::Nothing, false);
+            }
             StmtKind::Return(values) => self.ret(sc, stmt.span, values),
             StmtKind::Break => self.loop_exit(sc, stmt.span, "break", "ends the innermost for"),
             StmtKind::Continue => self.loop_exit(
@@ -4005,10 +4050,27 @@ impl<'a> Checker<'a> {
     /// Runs `f` one `parallel` branch deeper, with no `for` of its own yet.
     fn branch(&mut self, sc: &mut Scope<'a>, f: impl FnOnce(&mut Self, &mut Scope<'a>)) {
         sc.branch += 1;
+        let outer = sc.barrier.replace(Barrier::Parallel);
         sc.loops.push(0);
         f(self, sc);
         sc.loops.pop();
+        sc.barrier = outer;
         sc.branch -= 1;
+    }
+
+    /// Runs `f` inside a `jailed` block, which `return`, `break` and `continue` may not
+    /// leave, with no `for` of its own yet.
+    pub(super) fn jailed_block<R>(
+        &mut self,
+        sc: &mut Scope<'a>,
+        f: impl FnOnce(&mut Self, &mut Scope<'a>) -> R,
+    ) -> R {
+        let outer = sc.barrier.replace(Barrier::Jailed);
+        sc.loops.push(0);
+        let out = f(self, sc);
+        sc.loops.pop();
+        sc.barrier = outer;
+        out
     }
 
     /// `return values` at `span` (§7.6): one value per return type of the proc.
@@ -4020,13 +4082,19 @@ impl<'a> Checker<'a> {
         };
         // From the first value to the last.
         let spanned = || Span::new(values[0].span.start, values[values.len() - 1].span.end);
-        if sc.branch > 0 {
+        if let Some(barrier) = sc.barrier {
             walk(self, sc);
-            self.push(
-                sc.file,
-                Diagnostic::error(span, "return cannot leave a parallel branch")
-                    .hint("return after the parallel"),
-            );
+            let diag = match barrier {
+                Barrier::Parallel => {
+                    Diagnostic::error(span, "return cannot leave a parallel branch")
+                        .hint("return after the parallel")
+                }
+                Barrier::Jailed => Diagnostic::error(span, "return cannot leave a jailed block")
+                    .hint(
+                        "give the value as the block's last line, as in x := jailed <jail> { … }",
+                    ),
+            };
+            self.push(sc.file, diag);
             return;
         }
         // What returns: a proc, or a schema's slot (§5.11), with its return types and
@@ -4356,7 +4424,7 @@ impl<'a> Checker<'a> {
                 }
                 self.one_value(sc, expr, callee, &rets)
             }
-            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) => {
+            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Jailed(_) => {
                 self.code_value(sc, expr, None)
             }
             ExprKind::Proc(proc) => self.inline_proc(sc, expr, proc, expected),
@@ -4446,12 +4514,17 @@ impl<'a> Checker<'a> {
             return;
         }
         // A `parallel for`'s `for` is the branch, not a loop its body leaves.
-        let diag = if sc.branch > 0 {
-            Diagnostic::error(span, format!("{word} cannot leave a parallel branch"))
-                .hint("a branch ends at the end of its block; skip the rest with if")
-        } else {
-            Diagnostic::error(span, format!("{word} outside a for"))
-                .hint(format!("remove it: {word} {does}"))
+        let diag = match sc.barrier {
+            Some(Barrier::Parallel) => {
+                Diagnostic::error(span, format!("{word} cannot leave a parallel branch"))
+                    .hint("a branch ends at the end of its block; skip the rest with if")
+            }
+            Some(Barrier::Jailed) => {
+                Diagnostic::error(span, format!("{word} cannot leave a jailed block"))
+                    .hint("the block ends at its last line; skip the rest with if")
+            }
+            None => Diagnostic::error(span, format!("{word} outside a for"))
+                .hint(format!("remove it: {word} {does}")),
         };
         self.push(sc.file, diag);
     }
@@ -4504,7 +4577,7 @@ impl<'a> Checker<'a> {
             {
                 EndKind::Match
             }
-            StmtKind::With { body, .. } | StmtKind::Block(body) => {
+            StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } | StmtKind::Block(body) => {
                 return self.block_ends(file, body, breaks)
             }
             _ => return None,
@@ -4604,7 +4677,9 @@ impl<'a> Checker<'a> {
         }
         // Each block of an `if`, `match` or `with` value is checked against `expected`,
         // so a mismatch carries `why`'s note at the value that misses.
-        if let ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) = expr.kind {
+        if let ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Jailed(_) =
+            expr.kind
+        {
             return self.code_value(sc, expr, Some((expected, &why)));
         }
         let ty = self.expr(sc, expr, Some(expected), pos);
@@ -8632,7 +8707,7 @@ impl<'a> Checker<'a> {
         if is_nil(value)
             || matches!(
                 value.kind,
-                ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_)
+                ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Jailed(_)
             )
         {
             self.expect(sc, value, &Type::String, pos, why);
@@ -9316,7 +9391,7 @@ fn syntax_hint(fault: SyntaxFault) -> Option<&'static str> {
     }
 }
 
-/// The scopes `with` enters, as a hint lists them: `jail(…), git.worktree(…) or …`.
+/// The scopes `with` enters, as a hint lists them: `queue(…), git.worktree(…) or …`.
 fn scopes() -> String {
     or_list(&stdlib::withables())
 }
@@ -10165,7 +10240,9 @@ fn stmt_assignments<'s, B>(
             ParallelBody::Block(block) => block_assignments(block, visit),
             ParallelBody::For(stmt) => block_assignments(&stmt.body, visit),
         },
-        StmtKind::With { body, .. } | StmtKind::Block(body) => block_assignments(body, visit),
+        StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } | StmtKind::Block(body) => {
+            block_assignments(body, visit)
+        }
         _ => ControlFlow::Continue(()),
     }
 }
@@ -10179,6 +10256,7 @@ fn expr_assignments<'s, B>(
         ExprKind::If(stmt) => if_assignments(stmt, visit)?,
         ExprKind::Match(stmt) => arm_assignments(stmt, visit)?,
         ExprKind::With(with) => block_assignments(&with.body, visit)?,
+        ExprKind::Jailed(jailed) => block_assignments(&jailed.body, visit)?,
         _ => {}
     }
     for inner in expr.subexprs() {

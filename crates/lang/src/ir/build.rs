@@ -1470,6 +1470,7 @@ impl<'a> Builder<'a> {
             | ExprKind::If(_)
             | ExprKind::Match(_)
             | ExprKind::With(_)
+            | ExprKind::Jailed(_)
             | ExprKind::Proc(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)
@@ -1950,6 +1951,13 @@ impl<'a> Builder<'a> {
                 scope: self.expr(cx, scope),
                 body: self.block(cx, body),
             },
+            ast::StmtKind::Jailed { jail, body } => {
+                let jail = self.jail_ref(cx, jail)?;
+                StmtKind::Jailed {
+                    jail,
+                    body: self.block(cx, body),
+                }
+            }
             ast::StmtKind::Return(values) => {
                 StmtKind::Return(values.iter().map(|value| self.expr(cx, value)).collect())
             }
@@ -1979,6 +1987,7 @@ impl<'a> Builder<'a> {
             }
             ast::StmtKind::Match(stmt) => self.match_value(cx, stmt),
             ast::StmtKind::With { scope, body } => self.with_value(cx, scope, body),
+            ast::StmtKind::Jailed { jail, body } => self.jailed_value(cx, jail, body),
             _ => return self.stmt(cx, stmt),
         };
         Some(Stmt {
@@ -2016,6 +2025,27 @@ impl<'a> Builder<'a> {
             scope: Box::new(self.expr(cx, scope)),
             body: self.block_as(cx, body, Tail::Value),
         }
+    }
+
+    /// A `jailed` where a value stands (§8.2).
+    fn jailed_value(&mut self, cx: &mut Cx<'_>, jail: &ast::Expr, body: &ast::Block) -> Expr {
+        let Some(jail) = self.jail_ref(cx, jail) else {
+            return Expr::Value(poisoned());
+        };
+        Expr::Jailed {
+            jail,
+            body: self.block_as(cx, body, Tail::Value),
+        }
+    }
+
+    /// The jail `jailed` names, by identity: the definition its name lowers to. A name that
+    /// lowers to anything else is a checker error.
+    fn jail_ref(&mut self, cx: &mut Cx<'_>, jail: &ast::Expr) -> Option<DefRef> {
+        if let Expr::Def(def) = self.expr(cx, jail) {
+            return Some(def);
+        }
+        self.not_known(cx.file, jail.span);
+        None
     }
 
     /// A match arm, its body built with the names its pattern binds in scope, its last
@@ -2174,6 +2204,7 @@ impl<'a> Builder<'a> {
             ExprKind::If(stmt) => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),
             ExprKind::Match(stmt) => self.match_value(cx, stmt),
             ExprKind::With(with) => self.with_value(cx, &with.scope, &with.body),
+            ExprKind::Jailed(jailed) => self.jailed_value(cx, &jailed.jail, &jailed.body),
             ExprKind::Proc(proc) => self.inline_proc(cx, proc),
             // A type outside the brackets of json.decode or a generic proc's call is a
             // checker error.

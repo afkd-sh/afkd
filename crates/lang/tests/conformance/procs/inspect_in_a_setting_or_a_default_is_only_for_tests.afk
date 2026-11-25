@@ -13,7 +13,7 @@ site :: service(manual) {
     box :: jail {
       read_only inspect("/srv/日本 ✓") // error: inspect is only for tests // hint: call inspect in a test block
     }
-    with jail(box) {
+    jailed box {
       $ echo #{tag()}
     }
   }

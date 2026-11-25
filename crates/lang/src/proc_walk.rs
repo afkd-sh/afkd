@@ -123,6 +123,7 @@ fn stmt_procs(visitor: &mut impl ProcVisitor, stmt: &Stmt) {
             ..
         }
         | StmtKind::With { body: block, .. }
+        | StmtKind::Jailed { body: block, .. }
         | StmtKind::Block(block) => block_procs(visitor, block),
         StmtKind::Decl(decl) => decl_procs(visitor, decl),
         StmtKind::Let { .. }
@@ -144,6 +145,7 @@ fn expr_procs(visitor: &mut impl ProcVisitor, expr: &Expr) {
         ExprKind::If(stmt) => if_procs(visitor, stmt),
         ExprKind::Match(stmt) => match_procs(visitor, stmt),
         ExprKind::With(with) => block_procs(visitor, &with.body),
+        ExprKind::Jailed(jailed) => block_procs(visitor, &jailed.body),
         // A proc written inline has no name for `visitor.proc`, but its types and its body
         // are read as a declared proc's are.
         ExprKind::Proc(proc) => {

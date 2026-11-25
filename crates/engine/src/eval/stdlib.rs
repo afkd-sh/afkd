@@ -968,7 +968,7 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Session(Box::new(Session { agent, key, made })))
             }
             // The withables are values only `with` takes, which reads them itself.
-            (None, "jail" | "queue") | (Some("git"), "worktree") | (Some("env"), "vars") => {
+            (None, "queue") | (Some("git"), "worktree") | (Some("env"), "vars") => {
                 Err(frame
                     .fault("an afkd.Scope is only valid directly after with (reference §4.12)"))
             }

@@ -886,6 +886,7 @@ impl<'s> Printer<'s> {
                 Doc::Concat(docs)
             }
             StmtKind::With { scope, body } => self.with(scope, body),
+            StmtKind::Jailed { jail, body } => self.jailed(jail, body),
             StmtKind::Return(values) => {
                 let mut docs = vec![Doc::text("return")];
                 for (i, value) in values.iter().enumerate() {
@@ -904,8 +905,17 @@ impl<'s> Printer<'s> {
     }
 
     fn with(&mut self, scope: &Expr, body: &Block) -> Doc {
+        self.scoped("with ", scope, body)
+    }
+
+    fn jailed(&mut self, jail: &Expr, body: &Block) -> Doc {
+        self.scoped("jailed ", jail, body)
+    }
+
+    /// `with scope { }` or `jailed NAME { }`: the keyword and its space, the head, the block.
+    fn scoped(&mut self, keyword: &'static str, scope: &Expr, body: &Block) -> Doc {
         Doc::Concat(vec![
-            Doc::text("with "),
+            Doc::text(keyword),
             self.expr(scope),
             Doc::text(" "),
             self.block(body),
@@ -1057,7 +1067,9 @@ impl<'s> Printer<'s> {
                 ParallelBody::Block(block) => self.short_block(block),
                 ParallelBody::For(stmt) => self.short_block(&stmt.body),
             },
-            StmtKind::With { body, .. } | StmtKind::Block(body) => self.short_block(body),
+            StmtKind::With { body, .. } | StmtKind::Jailed { body, .. } | StmtKind::Block(body) => {
+                self.short_block(body)
+            }
             // A local definition with a body never shares its block's line.
             StmtKind::Decl(decl) => matches!(decl.value, DeclValue::Const(_)),
             _ => true,
@@ -1072,6 +1084,7 @@ impl<'s> Printer<'s> {
             // A match lays its arms out one per line.
             ExprKind::Match(_) => false,
             ExprKind::With(with) => self.short_block(&with.body),
+            ExprKind::Jailed(jailed) => self.short_block(&jailed.body),
             ExprKind::Proc(proc) => self.short_block(&proc.body),
             _ => true,
         };
@@ -1316,6 +1329,7 @@ impl<'s> Printer<'s> {
             ExprKind::If(stmt) => self.if_stmt(stmt),
             ExprKind::Match(stmt) => self.match_stmt(stmt),
             ExprKind::With(with) => self.with(&with.scope, &with.body),
+            ExprKind::Jailed(jailed) => self.jailed(&jailed.jail, &jailed.body),
             ExprKind::Proc(proc) => {
                 let params = proc.params.iter().map(|p| self.param(p)).collect();
                 let mut docs = vec![

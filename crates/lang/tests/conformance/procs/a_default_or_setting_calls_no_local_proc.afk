@@ -20,7 +20,7 @@ site :: service(manual) {
       read_write near() // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
       read_only  "#{near()}/キャッシュ" // error: near() cannot run at load: a proc called at load is a top-level one, and near is local // hint: move near to the top level of the file
     }
-    with jail(box) {
+    jailed box {
       $ echo #{tag()} #{span()}
     }
   }

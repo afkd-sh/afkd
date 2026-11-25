@@ -3,7 +3,7 @@
 // A jail's `env` lists the names of the daemon's environment variables its commands and
 // agents get, a constant's and a lone name too, lowercase and a leading `_` included. `env`
 // alone does not satisfy the rule that a jail sets one of network, read_only and
-// read_write, and `env []` passes none. An inner `with jail(…)` that sets no `env` takes
+// read_write, and `env []` passes none. An inner `jailed` block that sets no `env` takes
 // the outer one's names.
 import "afkd"; import "svc:manual"; import "std:list"
 
@@ -38,13 +38,13 @@ build :: service(manual) {
 
   on_run proc(run: afkd.Run) {
     $ cargo build
-    with jail(offline) {
+    jailed offline {
       $ cargo test --offline -- "大きな入力"
     }
-    with jail(pathed) {
+    jailed pathed {
       $ env
     }
-    with jail(bare) {
+    jailed bare {
       $ /usr/bin/env
     }
   }

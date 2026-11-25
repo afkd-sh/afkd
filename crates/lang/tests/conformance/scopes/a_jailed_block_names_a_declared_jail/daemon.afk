@@ -1,0 +1,53 @@
+// case: fail
+// spec: 8.2
+// `jailed` names a declared jail, bare or through its package: an unknown name is the error a
+// service's `jail` setting gives, a queue is no jail, and a local or a parameter, which only
+// holds one, is not a name of a declaration.
+import "afkd"; import "svc:manual"
+import "ops"
+
+work_jail :: jail { network [ ] }
+lane :: queue
+
+deploy :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo "開始"
+    jailed ops.locked {
+      $ ./deploy.sh "本番 🚀"
+    }
+    jailed work_jall { // error: unknown name "work_jall" // hint: did you mean "work_jail"
+      $ make
+    }
+    jailed nojail { // error: unknown name "nojail" // hint: declare it: nojail :: jail { … }
+      $ make
+    }
+    jailed lane { // error: expected afkd.Jail, found afkd.Queue // note: jailed takes a declared jail
+      $ make
+    }
+    jailed ops.lockd { // error: package ops has no name "lockd" // hint: did you mean "locked"
+      $ make
+    }
+  }
+}
+
+Held :: struct { jail: afkd.Jail }
+
+hold :: proc(held: Held) {
+  jailed held.jail { // error: jailed takes a declared jail, not the parameter held // hint: name the jail, as in jailed work_jail { … }
+    $ make
+  }
+  mine := Held { jail: work_jail }
+  jailed mine.jail { // error: jailed takes a declared jail, not the local mine // hint: name the jail, as in jailed work_jail { … }
+    $ make
+  }
+}
+
+pick :: proc(j: afkd.Jail) {
+  jailed j { // error: jailed takes a declared jail, not the parameter j // hint: name the jail, as in jailed work_jail { … }
+    $ make
+  }
+  chosen := work_jail
+  jailed chosen { // error: jailed takes a declared jail, not the local chosen // hint: name the jail, as in jailed work_jail { … }
+    $ make
+  }
+}

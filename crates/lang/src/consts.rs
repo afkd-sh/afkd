@@ -723,6 +723,7 @@ fn code_word(kind: &ExprKind) -> &'static str {
         ExprKind::If(_) => "an `if`",
         ExprKind::Match(_) => "a `match`",
         ExprKind::Proc(_) => "a proc written inline",
+        ExprKind::Jailed(_) => "a jailed block",
         _ => "a `with`",
     }
 }
@@ -1468,9 +1469,11 @@ impl<'p> Resolver<'p, '_> {
                 None => self.not_load_time(cx, span, "a call"),
             },
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
-            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Proc(_) => {
-                self.not_load_time(cx, span, code_word(&expr.kind))
-            }
+            ExprKind::If(_)
+            | ExprKind::Match(_)
+            | ExprKind::With(_)
+            | ExprKind::Jailed(_)
+            | ExprKind::Proc(_) => self.not_load_time(cx, span, code_word(&expr.kind)),
             // The checker reports a type where a value goes.
             ExprKind::Type(_) | ExprKind::Types(_) | ExprKind::Error => None,
         }
@@ -1817,7 +1820,11 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::Shell(_) => {
                 self.not_load_time(cx, expr.span, "a `$` command");
             }
-            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Proc(_) => {
+            ExprKind::If(_)
+            | ExprKind::Match(_)
+            | ExprKind::With(_)
+            | ExprKind::Jailed(_)
+            | ExprKind::Proc(_) => {
                 self.not_load_time(cx, expr.span, code_word(&expr.kind));
             }
             ExprKind::Paren(inner)

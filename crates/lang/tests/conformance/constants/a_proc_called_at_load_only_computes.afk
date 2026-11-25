@@ -77,6 +77,13 @@ pushes :: proc() -> int {
   list.push(mut xs, 2)
   len(xs)
 }
+cage :: jail { network [ ] }
+caged :: proc() -> str {
+  jailed cage {
+    $ echo held
+  }
+  "done"
+}
 
 A :: via_probe() // error: via_probe() cannot run at load: it reaches sh at daemon.afk:18, through via_probe -> probe // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
 B :: probe() // error: probe() cannot run at load: it reaches sh at daemon.afk:18 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
@@ -93,3 +100,4 @@ L :: untaken() // error: untaken() cannot run at load: it reaches a `$` command 
 M :: via_stamp() // error: via_stamp() cannot run at load: it reaches time.now at daemon.afk:49, through via_stamp -> stamp // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run time.now in a slot
 O :: pushes() // error: pushes() cannot run at load: it reaches list.push at daemon.afk:77 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run list.push in a slot
 N :: home() // error: home() cannot run at load: it reaches path.home at daemon.afk:73 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run path.home in a slot
+P :: caged() // error: caged() cannot run at load: it reaches a jailed block at daemon.afk:82 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a jailed block in a slot

@@ -1,7 +1,7 @@
 // case: check
 // spec: 8.1, 8.2
 // §10's jail, applied to a whole service by its setting, with a `work_dir` under a
-// bound path, and to one block by `with`, beside a plain statement; a `/dev` path is
+// bound path, and to one block by `jailed`, beside a plain statement; a `/dev` path is
 // bound read-write as a device.
 import "afkd"; import "svc:manual"
 
@@ -26,7 +26,7 @@ build :: service(manual) {
   }
   on_run proc(run: afkd.Run) {
     $ cargo build
-    with jail(offline) {
+    jailed offline {
       $ cargo test --offline
     }
   }

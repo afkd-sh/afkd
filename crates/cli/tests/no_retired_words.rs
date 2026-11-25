@@ -2734,7 +2734,7 @@ fn a_tilde_at_a_call_is_found_and_a_signature_is_not() {
         ("f := fn.partial(comment, ~card)", "~card"),
         ("  ~model,", "~model"),
         ("  ~effort", "~effort"),
-        ("with jail(~net = true) {", "~net"),
+        ("with git.worktree(~repo = \"x\") {", "~repo"),
         ("arg = \"~\" IDENT [ \"=\" expr ] | expr ;", "\"~\" IDENT"),
         (
             "arg  = '~' identifier [ '=' expr ] | expr",
@@ -3562,6 +3562,95 @@ fn no_reference_guide_example_or_corpus_says_sandbox() {
         "a jail is called a jail; `sandbox` is an unknown name, and the reference, \
          the guide, the examples and the corpus do not say it:\n{}",
         found.join("\n")
+    );
+}
+
+/// How a block was confined before `jailed` (decision 283): `with` entering a call of the
+/// prelude's `jail`, an unknown name now.
+const WITH_JAIL: &str = "with jail(";
+
+/// The one case that writes it, to pin the unknown name it is.
+const WITH_JAIL_PINNED: &str =
+    "crates/lang/tests/conformance/scopes/with_jail_is_an_unknown_name.afk";
+
+/// The lines of `bytes`, read at the path `path`, that open a `with` with a call of `jail`, as
+/// `path:line`, in any case and however the words are spaced; none for the pinning case.
+fn with_jail_hits(path: &str, bytes: &[u8]) -> Vec<String> {
+    if path == WITH_JAIL_PINNED {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            let spaced = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            spaced.contains(WITH_JAIL) || spaced.contains("with jail (")
+        })
+        .map(|(index, _)| format!("{path}:{}", index + 1))
+        .collect()
+}
+
+#[test]
+fn no_reference_guide_example_or_corpus_writes_with_jail() {
+    let root = Path::new(REPO_ROOT);
+    let mut found = Vec::new();
+    let (mut pages, mut files) = (0, 0);
+    for path in tracked() {
+        let is_tree = SANDBOX_TREES.iter().any(|tree| path.starts_with(tree));
+        let is_page = SANDBOX_PAGES.contains(&path.as_str());
+        if !(is_tree || is_page) {
+            continue;
+        }
+        let bytes = match std::fs::read(root.join(&path)) {
+            Ok(bytes) => bytes,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        pages += usize::from(is_page);
+        files += usize::from(is_tree);
+        found.extend(with_jail_hits(&path, &bytes));
+    }
+    assert_eq!(pages, 2, "the reference and the guide are both read");
+    assert!(
+        files > 500,
+        "only {files} files read — the walk is not reaching the trees"
+    );
+    assert!(
+        root.join(WITH_JAIL_PINNED).is_file(),
+        "the case that pins `with jail(…)` as an unknown name is gone: {WITH_JAIL_PINNED}"
+    );
+    assert!(
+        found.is_empty(),
+        "a block is confined by `jailed NAME {{ … }}`; `with jail(…)` is an unknown name, and \
+         the reference, the guide, the examples and the corpus do not write it:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn with_jail_is_found_in_any_case_and_only_the_pinning_case_may_write_it() {
+    assert_eq!(
+        with_jail_hits("examples/a.afk", b"x := 1\n  With Jail(box) {\n"),
+        ["examples/a.afk:2"]
+    );
+    assert_eq!(
+        with_jail_hits(
+            "docs/language/guide.md",
+            b"`with  jail (j) { \xe2\x80\xa6 }`\n"
+        ),
+        ["docs/language/guide.md:1"]
+    );
+    assert_eq!(
+        with_jail_hits(
+            "examples/a.afk",
+            b"jailed box {\nwith env.vars({}) {\njail box\n"
+        ),
+        [] as [String; 0]
+    );
+    assert_eq!(
+        with_jail_hits(WITH_JAIL_PINNED, b"with jail(box) {\n"),
+        [] as [String; 0]
     );
 }
 

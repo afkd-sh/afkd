@@ -345,6 +345,7 @@ fn stmt_names(names: &mut Names<'_>, stmt: &Stmt) {
             ..
         }
         | StmtKind::With { body: block, .. }
+        | StmtKind::Jailed { body: block, .. }
         | StmtKind::Block(block) => block_names(names, block),
         StmtKind::Decl(decl) => decl_names(names, decl),
         StmtKind::Assign { .. }
@@ -363,6 +364,7 @@ fn expr_names(names: &mut Names<'_>, expr: &Expr) {
         ExprKind::If(stmt) => if_names(names, stmt),
         ExprKind::Match(stmt) => match_names(names, stmt),
         ExprKind::With(with) => block_names(names, &with.body),
+        ExprKind::Jailed(jailed) => block_names(names, &jailed.body),
         ExprKind::Proc(proc) => {
             for param in &proc.params {
                 misnamed(names, &param.name, "parameter", Case::Lower);

@@ -1,0 +1,13 @@
+// case: fail
+// spec: 8.2, 14.2
+// A block is confined by `jailed`: the prelude has no `jail` function to enter with `with`,
+// so the old form is an unknown name, with no hint toward the new one.
+import "afkd"
+
+work_jail :: jail { network [ ] }
+
+go :: proc() {
+  with jail(work_jail) { // error: unknown name "jail"
+    $ make
+  }
+}

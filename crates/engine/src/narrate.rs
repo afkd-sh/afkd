@@ -680,7 +680,7 @@ mod tests {
                 "develop(\"日本\", \"it's\", \"a\nb\tc\")",
                 "",
             ),
-            open(2, Some(1), Sandbox, "with jail(\"strict\")", ""),
+            open(2, Some(1), Sandbox, "strict", ""),
             open(3, Some(2), Workflow, "build()", ""),
             open(4, Some(3), Cmd, "cargo test 2>&1", ""),
             failed(Some(4), "exit status 101"),

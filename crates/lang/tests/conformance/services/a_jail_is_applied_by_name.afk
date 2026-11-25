@@ -1,7 +1,7 @@
 // case: fail
 // spec: 8.1, 8.2
-// A jail is applied by its name, as a service setting or with `with jail(…)`:
-// a queue is not one, nor is an undeclared name.
+// A jail is applied by its name, as a service setting or with `jailed`: a queue is not
+// one, nor is an undeclared name.
 import "afkd"; import "svc:manual"
 
 lane :: queue
@@ -16,10 +16,10 @@ misplaced :: service(manual) {
 scoped :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ echo start
-    with jail(lane) { // error: expected afkd.Jail, found afkd.Queue
+    jailed lane { // error: expected afkd.Jail, found afkd.Queue // note: jailed takes a declared jail
       $ make
     }
-    with jail(nojail) { // error: unknown name "nojail"
+    jailed nojail { // error: unknown name "nojail" // hint: declare it: nojail :: jail { … }
       $ make
     }
   }

@@ -1,5 +1,5 @@
 // A real-world config *matrix* of body regions: an `env` baseline, a `with env.vars`
-// override, an isolated `with git.worktree`, and a `with jail` confinement all
+// override, an isolated `with git.worktree`, and a `jailed` confinement all
 // compose in one service's `on_run`.
 //@ family: structural
 //@ expect: ok
@@ -29,7 +29,7 @@ matrix_build :: service(interval) {
   on_run proc(run: afkd.Run) {
     with env.vars({ PROFILE: "release" }) {
       with git.worktree("origin/main") {
-        with jail(build_box) {
+        jailed build_box {
           $ cargo build --release --offline
         }
       }

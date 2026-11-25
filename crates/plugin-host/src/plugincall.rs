@@ -1131,7 +1131,7 @@ mod tests {
 
     #[test]
     fn the_spawn_carries_the_contexts_sandbox_stack_to_the_chokepoint() {
-        // A call inside `with jail(...)` is confined as the `$` line beside it is: the
+        // A call inside `jailed NAME` is confined as the `$` line beside it is: the
         // context's whole stack reaches the one spawn chokepoint. Observed at a recording
         // confiner.
         use afkd_engine::sandbox::LaunchPlan;

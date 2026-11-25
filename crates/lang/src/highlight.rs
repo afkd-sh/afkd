@@ -114,6 +114,7 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
         paint.import(tokens, index);
         paint.declaration(tokens, index);
         paint.instance_header(tokens, index);
+        paint.jailed_name(tokens, index);
         if let TokenKind::Ident(name) = &token.kind {
             // `agent(…)` heads an agent's block; after a `.`, `claude.agent(…)` is a call.
             let after_dot = paint.src[..token.span.start].ends_with('.');
@@ -168,6 +169,7 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
             | Keyword::Break
             | Keyword::Continue
             | Keyword::With
+            | Keyword::Jailed
             | Keyword::Parallel
             | Keyword::Struct
             | Keyword::Enum
@@ -245,7 +247,7 @@ fn word_role(
         "fs" | "git" | "env" | "int" | "float" | "sh" | "exec" | "len" | "delete_key"
         | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
         | "fail" | "inspect" => Role::Identity,
-        "jail" | "queue" | "unqueue" if next(TokenKind::LParen) => Role::Identity,
+        "queue" | "unqueue" if next(TokenKind::LParen) => Role::Identity,
         "jail" | "queue" | "service" | "daemon" => Role::Structure,
         // A member after a `.` is a package's own: `claude.agent(…)`.
         "agent" if !after_dot => Role::Structure,
@@ -812,6 +814,31 @@ impl<'a> Painter<'a> {
             let span = Span::new(tokens[start].span.start, tokens[last].span.end);
             self.span(span, Role::Identity);
         }
+    }
+
+    /// The grammar's `jailed-name`: the name after `jailed`, `build_jail` or `ci.build_jail`,
+    /// paints as a name.
+    fn jailed_name(&mut self, tokens: &[Token], index: usize) {
+        let (Some(keyword), Some(first)) = (tokens.get(index), tokens.get(index + 1)) else {
+            return;
+        };
+        if keyword.kind != TokenKind::Kw(Keyword::Jailed)
+            || !matches!(first.kind, TokenKind::Ident(_))
+            || !self.spaced(keyword.span.end, first.span.start)
+        {
+            return;
+        }
+        let mut end = first.span.end;
+        if let (Some(dot), Some(member)) = (tokens.get(index + 2), tokens.get(index + 3)) {
+            if dot.kind == TokenKind::Dot
+                && matches!(member.kind, TokenKind::Ident(_))
+                && dot.span.start == first.span.end
+                && dot.span.end == member.span.start
+            {
+                end = member.span.end;
+            }
+        }
+        self.span(Span::new(first.span.start, end), Role::Identity);
     }
 
     /// The grammar's `kind-argument`: `service(…)` and `agent(…)` paint the word as structure

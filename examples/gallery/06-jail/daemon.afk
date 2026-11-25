@@ -1,10 +1,10 @@
-// 06 — Reusable jail: a `with jail` region + the whole-service `jail` setting
+// 06 — Reusable jail: a `jailed` region + the whole-service `jail` setting
 //
 // A `jail` names a confinement policy once; it is then APPLIED in one of two ways,
 // both the same mechanism:
-//   with jail(NAME) { ... }   wrap a REGION: every command and agent inside runs confined.
-//   jail NAME                 a whole-service SETTING: confines every slot of the
-//                             service (`on_start`, `on_run`, `on_stop`) the same way.
+//   jailed NAME { ... }   wrap a REGION: every command and agent inside runs confined.
+//   jail NAME             a whole-service SETTING: confines every slot of the
+//                         service (`on_start`, `on_run`, `on_stop`) the same way.
 // There is no agent or per-call jail setting; confinement is only ever a scope.
 //
 // The policy keys are intent vocabulary (the `network` entries it reaches, the
@@ -34,7 +34,7 @@ build_release :: service(interval) {
 
   on_run proc(run) {
     // A `$` line stops at 10m, so the build and the upload write their own timeouts.
-    with jail(repo_only) {
+    jailed repo_only {
       built := sh("cargo build --release", timeout=30m)
       match built {
         .Ok(_) => { }
@@ -50,7 +50,7 @@ build_release :: service(interval) {
 }
 
 // Whole-service form: `jail repo_only` confines every slot of this service, so
-// `on_start` and `on_run` below both run under the policy without a `with`.
+// `on_start` and `on_run` below both run under the policy without a `jailed`.
 audit_deps :: service(interval) {
   every 12h
 

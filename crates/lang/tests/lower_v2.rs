@@ -802,7 +802,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
     read_only "/srv/日本"
   }
   helper :: proc(text: str) {
-    with jail(work_jail) {
+    jailed work_jail {
       $ echo #{text}
     }
   }

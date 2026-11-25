@@ -219,7 +219,7 @@ pub fn frame_imports(block: &str, agents: &'static [AgentDecl]) -> String {
 /// frames nothing.
 ///
 /// Names come from `code_tokens`, so a prompt, a comment or a `$` line that mentions
-/// `jail(x)` frames nothing.
+/// `jailed x` frames nothing.
 #[must_use]
 pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
     let tokens = code_tokens(block);
@@ -258,8 +258,7 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                 && tokens.get(index + 2).is_none_or(|t| t.line > token.line)
         };
         let (name, definition) = match (token.text, text(index + 1)) {
-            ("jail", "(") if plain(index + 2) => {
-                let name = text(index + 2);
+            ("jailed", name) if plain(index + 1) => {
                 (name, format!("{name} :: jail {{ network [] }}\n"))
             }
             ("jail", name) if setting() && plain(index + 1) => {
@@ -308,7 +307,7 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                 }
             }
             (name, "(")
-                if !matches!(name, "jail" | "queue")
+                if name != "queue"
                     && !is_reserved_word(name)
                     && stdlib::lookup(None, name).is_none() =>
             {

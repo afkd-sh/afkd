@@ -1500,7 +1500,7 @@ fn build_service(
 }
 
 /// Desugars the service-level `jail NAME` for one slot: the code confined to `name` as
-/// its outermost scope, so an inner `with jail` still only narrows. The one place the
+/// its outermost scope, so an inner `jailed` block still only narrows. The one place the
 /// property becomes runtime confinement.
 fn wrap_service_sandbox(sandbox: Option<&str>, code: Option<&Arc<ir::Code>>) -> Body {
     Body::new(code.cloned()).confined(sandbox)
@@ -1619,8 +1619,8 @@ pub(crate) fn sandbox_registry(sandboxes: &[Sandbox]) -> Vec<(String, SandboxPol
 
 /// The distinct sandbox stacks a `service` actually applies, each paired with its policy
 /// name, for `doctor`'s readiness probes. Walks every sandbox a body or reached proc names,
-/// not only a literal `with jail(NAME)`: a proc may confine with its parameter, and
-/// confinement selection fails open on an under-report.
+/// not only a service's `jail` setting: a `jailed NAME` block in a proc it calls confines
+/// too, and confinement selection fails open on an under-report.
 pub(crate) fn confinable_stacks(
     config: &Config,
     service: &Service,
@@ -2949,12 +2949,11 @@ mod tests {
 
     #[test]
     fn uses_in_sandbox_reads_every_sandbox_v2_code_names() {
-        // A v2 body confines through `with jail(…)`, which is code, not an `in_sandbox`
+        // A v2 body confines through `jailed`, which is code, not an `in_sandbox`
         // step. Each service reaches its jail another way: straight in the slot, two
-        // procs down, through a proc's `afkd.Jail` parameter (the jail is written
-        // only at the call site), in an `else`, in `on_stop` alone, and in a `parallel
-        // for` branch. Every one applies a sandbox, so every one must read as confined —
-        // an under-report runs it unconfined (ADR-0011 §5).
+        // procs down, naming a second jail, in an `else`, in `on_stop` alone, and in a
+        // `parallel for` branch. Every one applies a sandbox, so every one must read as
+        // confined — an under-report runs it unconfined (ADR-0011 §5).
         let cfg = load_src(
             r#"import "afkd"; import "svc:interval"
 
@@ -2962,24 +2961,19 @@ mod tests {
             other :: jail { network "*:443" }
 
             inner :: proc() {
-              with jail(work_jail) {
+              jailed work_jail {
                 $ echo "ünïcode — inner" > ok.txt
               }
             }
             outer :: proc() {
               inner()
             }
-            boxed :: proc(j: afkd.Jail) {
-              with jail(j) {
-                $ true
-              }
-            }
 
             direct :: service(interval) {
               every 1s
               on_run proc(run: afkd.Run) {
                 $ echo before
-                with jail(work_jail) {
+                jailed work_jail {
                   $ echo OK > ok.txt
                 }
               }
@@ -2990,10 +2984,13 @@ mod tests {
                 outer()
               }
             }
-            via_param :: service(interval) {
+            via_other :: service(interval) {
               every 1s
               on_run proc(run: afkd.Run) {
-                boxed(other)
+                $ echo before
+                jailed other {
+                  $ true
+                }
               }
             }
             in_else :: service(interval) {
@@ -3004,7 +3001,7 @@ mod tests {
                     $ true
                   }
                   .Err(_) => {
-                    with jail(work_jail) {
+                    jailed work_jail {
                       $ true
                     }
                   }
@@ -3017,7 +3014,7 @@ mod tests {
                 $ true
               }
               on_stop proc() {
-                with jail(work_jail) {
+                jailed work_jail {
                   $ echo torn >> cleanup.txt
                 }
               }
@@ -3026,7 +3023,7 @@ mod tests {
               every 1s
               on_run proc(run: afkd.Run) {
                 parallel for x in [ "a", "b" ] {
-                  with jail(work_jail) {
+                  jailed work_jail {
                     $ true
                   }
                 }
@@ -3045,7 +3042,7 @@ mod tests {
         for name in [
             "direct",
             "via_proc",
-            "via_param",
+            "via_other",
             "in_else",
             "in_on_stop",
             "in_parallel_for",
@@ -3077,7 +3074,7 @@ mod tests {
         };
         assert_eq!(names("direct"), vec!["work_jail"]);
         assert_eq!(names("via_proc"), vec!["work_jail"]);
-        assert_eq!(names("via_param"), vec!["other"]);
+        assert_eq!(names("via_other"), vec!["other"]);
     }
 
     /// Builds a config's service graph and walks it for host requirements — the
@@ -3115,7 +3112,7 @@ mod tests {
         // provider a config names, so a codex-only config needs no claude. A service that
         // applies a sandbox declares one `Confinable` probe naming the policy, however it
         // applies it: the `jail` setting (folded in from the config, so a service whose
-        // slots are all empty still probes), or a `with jail(…)` scope after an unconfined
+        // slots are all empty still probes), or a `jailed` block after an unconfined
         // command. Defining a sandbox is not confinement (ADR-0015 §2), triggers declare
         // nothing, and identical requirements de-duplicate across nodes.
         type Names = &'static [&'static str];
@@ -3164,10 +3161,10 @@ mod tests {
                 &["repo_only"],
             ),
             (
-                "a `with jail` scope",
+                "a `jailed` block",
                 sandboxed(
                     "",
-                    "$ echo before\n    with jail(repo_only) {\n      $ echo OK > ok.txt\n    }",
+                    "$ echo before\n    jailed repo_only {\n      $ echo OK > ok.txt\n    }",
                 ),
                 &[],
                 &[],

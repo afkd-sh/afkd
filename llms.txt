@@ -628,7 +628,7 @@ A **jail** is a named OS confinement policy, enforced by the platform backend
 
 A jail is applied by the service setting `jail name`, which wraps every slot of the
 service — hooks included; a plugin action a hook calls still runs in the plugin's own
-process — or by `with jail(name) { … }` around one block. Nested jails compose by
+process — or by `jailed name { … }` around one block. Nested jails compose by
 **meet**: an inner one only tightens (what every network list names, the intersected paths,
 the names every `env` lists), and confinement carries into every proc called and every agent
 called inside.
@@ -672,7 +672,7 @@ fix_flaky :: service(interval) {
         .Err(_) => { }
       }
     }
-    with jail(offline) {
+    jailed offline {
       $ cargo build --offline
     }
   }

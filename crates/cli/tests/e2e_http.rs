@@ -45,7 +45,7 @@ fn an_http_call_sends_only_where_the_jail_network_lets_it() {
     let server = Loopback::builder().route("GET", "/ping", 200, PONG).start();
     let url = format!("{}/ping", server.base_url());
     let dir = dir_with_config(&format!(
-        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:list"; import "std:net"
+        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:net"
 
 URL :: "{url}"
 
@@ -76,17 +76,16 @@ caller :: service(interval) {{
     match sh("test -f done.marker") {{
       .Ok(_) => {{ }}
       .Err(_) => {{
-        mut lines: list[str] = [ ]
-        with jail(off_box) {{
-          list.push(mut lines, ping())
+        refused := jailed off_box {{
+          ping()
         }}
-        with jail(other_port) {{
-          list.push(mut lines, ping())
+        wrong_port := jailed other_port {{
+          ping()
         }}
-        with jail(local) {{
-          list.push(mut lines, ping())
+        reached := jailed local {{
+          ping()
         }}
-        list.push(mut lines, ping())
+        lines: list[str] = [ refused, wrong_port, reached, ping() ]
         mut out := ""
         for line in lines {{
           out = out + line + "\n"

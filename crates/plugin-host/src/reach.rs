@@ -183,6 +183,10 @@ fn stmt_refs(
             expr_refs(scope, config, refs, seen_workflows);
             block_refs(body, config, refs, seen_workflows);
         }
+        ir::StmtKind::Jailed { jail, body } => {
+            def_ref(jail, config, refs, seen_workflows);
+            block_refs(body, config, refs, seen_workflows);
+        }
         ir::StmtKind::Return(values) => {
             for value in values {
                 expr_refs(value, config, refs, seen_workflows);
@@ -383,6 +387,10 @@ fn expr_refs(
         }
         ir::Expr::With { scope, body } => {
             expr_refs(scope, config, refs, seen_workflows);
+            block_refs(body, config, refs, seen_workflows);
+        }
+        ir::Expr::Jailed { jail, body } => {
+            def_ref(jail, config, refs, seen_workflows);
             block_refs(body, config, refs, seen_workflows);
         }
     }
@@ -616,7 +624,7 @@ strict :: jail { network [] }
 reviewer :: agent(claude) { model "opus" }
 
 helper :: proc() {
-  with jail(strict) {
+  jailed strict {
     _ = reviewer("レビュー — once more")
   }
 }

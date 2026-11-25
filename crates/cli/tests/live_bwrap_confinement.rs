@@ -439,7 +439,7 @@ fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
 
 #[test]
 fn a_nested_run_path_under_its_parents_grant_is_writable() {
-    // Two levels, as a `with jail(…)` block inside a jailed service nests them: the
+    // Two levels, as a `jailed` block inside a jailed service nests them: the
     // outer one grants the whole runs dir, the inner one names `@{run:scratch_dir}`, which
     // binds under it. The run path binds before the meet, so the scratch dir stays
     // read-write rather than dropping out of the meet, while a sibling of it inside the

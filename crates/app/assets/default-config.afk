@@ -134,9 +134,9 @@ welcome :: service(interval) {
 // PROC - a named, typed, reusable sequence of statements that services call.
 // ===========================================================================
 // ship_task :: proc(task: str) {
-//   // `with` runs a block inside a scope and always tears it down afterwards. Here
-//   // every command and agent inside is confined to `repo_only`.
-//   with jail(repo_only) {
+//   // `jailed` runs a block inside a jail. Here every command and agent inside is
+//   // confined to `repo_only`.
+//   jailed repo_only {
 //     // 1) Plan the work. `#{...}` interpolates a value into a string.
 //     planner("Read #{task}, explore the repository, and write a concise plan to plan.md. Do not write code yet.")
 //

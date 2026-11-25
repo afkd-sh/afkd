@@ -312,11 +312,11 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 | Group | Words |
 | --- | --- |
-| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `test` |
+| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `jailed` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `test` |
 | Definition kinds | `agent` `jail` `queue` `service` |
 | Prelude | `sh` `exec` `unqueue` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `inspect` |
 
-`jail` and `queue` are each both a definition kind and a prelude withable, `jail(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `.Ok(…)` and `.Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
+`jail` is a definition kind only: a block is confined by the keyword `jailed` (§8.2). `queue` is both a definition kind and a prelude withable, `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `.Ok(…)` and `.Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -1398,6 +1398,7 @@ product    = unary { ( '*' | '/' ) unary }
 unary      = ( '-' | '!' ) unary | postfix
 postfix    = primary { '.' identifier | '[' expr ']' | '(' [ args ] ')' | '{' [ inits ] '}' }   (§3.6, §3.7, §2.5)
 primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_stmt | with_stmt
+           | jailed_stmt   (§8.2)
            | inline_proc   (§6.4)
 ```
 
@@ -1700,7 +1701,7 @@ Statements stand in proc bodies and in code slots, and run in order. The top lev
 
 ```text
 statement = local | assignment | expr_stmt | if_stmt | match_stmt | for_stmt | 'break' | 'continue'
-          | return_stmt | shell_line | parallel_stmt | with_stmt | block
+          | return_stmt | shell_line | parallel_stmt | with_stmt | jailed_stmt (§8.2) | block
           | local_declaration                              (§5.6)
 ```
 
@@ -1713,8 +1714,8 @@ block = '{' { statement } '}'
 - `{ … }` groups statements and opens a scope. A local declared in a block is visible from its declaration to the block's end, and nowhere else.
 - A bare block is a statement of its own, and gives nothing. Its main use is grouping several statements into one `parallel` branch (§4.11).
 - A block may also hold `::` declarations, which are visible in the whole block (§5.6).
-- A block whose value is used gives the value of its last statement when that statement is an expression, and no value otherwise. Such a block is the body of a proc that declares one return type, `-> T`, which returns that value (§4.8), and a branch of an `if … else` (§4.5), an arm of a `match` written `=> { … }` (§4.14) or the block of a `with` (§4.12) whose value is used: where a value stands, or as the last statement of a block whose value is used. The statements above the last run first, in the block's scope.
-- An `if … else`, a `match` or a `with` as that last statement gives the value its blocks give. When none of its blocks gives a value, each ending on a statement or on `return`, `break`, `continue` or `fail(…)`, it is a statement, and the block gives nothing.
+- A block whose value is used gives the value of its last statement when that statement is an expression, and no value otherwise. Such a block is the body of a proc that declares one return type, `-> T`, which returns that value (§4.8), and a branch of an `if … else` (§4.5), an arm of a `match` written `=> { … }` (§4.14), the block of a `with` (§4.12) or the block of a `jailed` (§8.2) whose value is used: where a value stands, or as the last statement of a block whose value is used. The statements above the last run first, in the block's scope.
+- An `if … else`, a `match`, a `with` or a `jailed` as that last statement gives the value its blocks give. When none of its blocks gives a value, each ending on a statement or on `return`, `break`, `continue` or `fail(…)`, it is a statement, and the block gives nothing.
 - A bare `{ … }` where a value stands is a map literal (§2.3), never a block.
 
 <!-- validate: steps -->
@@ -2233,12 +2234,13 @@ with_stmt = 'with' expr block
 `with` runs a block inside a scope: its setup runs before the block, and its teardown after it, always.
 
 - `with` takes exactly one expression of type `afkd.Scope`, then a block. An `afkd.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
-- The withables are the prelude's `jail(j)`, which confines the block to a jail; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); the prelude's `unqueue(q)`, which gives back the run's place on lane `q` for the block and takes it again after (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
+- The withables are the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); the prelude's `unqueue(q)`, which gives back the run's place on lane `q` for the block and takes it again after (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
 - Teardown runs when the block ends for any reason: success, `return`, `break`, `continue`, `fail(…)`, a failure of the run, a timeout or a stop.
 - A `with` where a value stands is a value: its block's value (§4.1), given once its teardown has run. `version := with git.worktree("origin/master") { fs.read_file("VERSION") ?? "" }` reads the file inside the worktree, and the worktree is gone by the time `version` holds it.
-- Scopes nest, and an inner scope sees the outer ones: jails meet, env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
+- Scopes nest, and an inner scope sees the outer ones: jails meet (§8.2), env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
 - Everything called inside the block runs in the scope, procs and agent calls included.
-- When every slot of a service is wrapped whole in the same `with jail(…)` or `with env.vars(…)`, it is an error: the service's own `jail` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
+- A block is confined by `jailed`, not by `with` (§8.2): the prelude has no `jail` function, so a `with` that calls one is an unknown name.
+- When every slot of a service is wrapped whole in the same `jailed` block or `with env.vars(…)`, it is an error: the service's own `jail` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
 - When a service's `on_run` is wrapped whole in one `with queue(…)`, it is an error: the service's own `queue` setting puts every run on the lane (§9.2). It stays legal when the service's `queue` names another lane, which holds both lanes for the whole run, and in `on_start` and `on_stop`, which never take the service's lane.
 
 ```afk
@@ -2254,7 +2256,7 @@ deploy :: service(manual) {
   on_run proc(run) {
     with git.worktree("origin/master") {
       $ cargo build --release
-      with jail(repo_jail) {
+      jailed repo_jail {
         with env.vars({ DEPLOY_ENV: "staging", REGION: "東京" }) {
           $(timeout=15m) ./deploy.sh
         }
@@ -2266,11 +2268,12 @@ deploy :: service(manual) {
 
 **Errors**
 
-- `with takes an afkd.Scope, found <type>`. Hint: `with enters a scope, such as jail(…), queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)`.
+- `with takes an afkd.Scope, found <type>`. Hint: `with enters a scope, such as queue(…), unqueue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)`.
 - `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }`.
 - `` expected `{`, found `,` ``, for two scopes after one `with`: nest them instead.
-- `expected afkd.Jail, found str`, and the like, for a withable's argument of the wrong type.
-- `every slot of service "<name>" runs inside the same jail(<jail>)`. Hint: `use the service's jail setting, which applies the jail to every slot`. For `env.vars(…)` the hint is `use the service's env setting, which applies the env overlay to every slot`.
+- `expected afkd.Queue, found afkd.Jail`, and the like, for a withable's argument of the wrong type.
+- `unknown name "jail"`, for a `with` that calls the prelude's `jail`, which is no function now: a block is confined by `jailed` (§8.2).
+- `every slot of service "<name>" runs inside the same jailed <jail>`. Hint: `use the service's jail setting, which applies the jail to every slot`. For `env.vars(…)` the hint is `use the service's env setting, which applies the env overlay to every slot`.
 - `every run of service "<name>" runs inside queue(<lane>)`. Hint: `write queue <lane> on the service, which puts every run on the lane`, or, when the service's `queue` already names that lane, `remove the with: the service's queue setting already puts every run on <lane>`.
 - `the with is used as a value, but its last line gives nothing`, at the block's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
 
@@ -3314,7 +3317,7 @@ titled :: proc(cards: list[str], min: int) -> list[str] {
 
 A proc has no context of its own: it runs in the one its caller set up.
 
-- **Its caller's scopes.** A proc runs in the service's `work_dir`, `env` and `jail` (§10.2), inside every `with` scope its call stands in (§4.12), and in the current directory a `with git.worktree(…)` moved to. So a service's jail confines every proc it calls, and every agent those procs call.
+- **Its caller's scopes.** A proc runs in the service's `work_dir`, `env` and `jail` (§10.2), inside every `with` scope and `jailed` block its call stands in (§4.12, §8.2), and in the current directory a `with git.worktree(…)` moved to. So a service's jail confines every proc it calls, and every agent those procs call.
 - **No `self`.** `self` is lexical to a service's own slots (§10.7). A proc that needs the service takes it as a parameter, `s: afkd.Service`, and a proc that needs run data takes `run: afkd.Run`.
 - **No run by itself.** A proc that takes an `afkd.Run` is called from a slot that has one (§10.3).
 - **Tracing.** Each call is a node of the run's tree, labelled with the proc's name, `pkg.proc`, or the plain name in package main, and the arguments the call was given, `add(1, 10)`, with its duration and outcome (§17.7). A local proc's node carries the name it was written under (§5.6), a proc written inline's the name of what holds it and its line (§6.4), a schema slot's its key (§5.5), and a call through a proc value the name of the proc it holds and the arguments that call wrote.
@@ -3328,7 +3331,7 @@ report :: proc(s: afkd.Service, run: afkd.Run, outcome: afkd.Outcome) {
 }
 
 publish :: proc(dir: str) {
-  with jail(repo_jail) {
+  jailed repo_jail {
     match exec([ "./publish.sh", dir ], timeout=15m) {
       .Ok(_) => { }
       .Err(r) => fail("publish #{dir}: #{r.message}")
@@ -4160,9 +4163,16 @@ build_jail :: jail {
 
 ### 8.2 Applying a jail
 
-- **To a service.** The setting `jail repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. A plugin action a slot calls still runs in the plugin's own process: the jail confines the slot's commands and agents, not the plugin.
-- **To a block.** `with jail(repo_jail) { … }` confines one block (§4.12).
-- **Nesting tightens.** Nested jails compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one, and an inner jail that sets no network takes the outer one's, and one that names no path takes the outer one's paths, as one that sets no `env` takes the outer one's names.
+```text
+jailed_stmt = 'jailed' jail_name block
+jail_name   = identifier [ '.' identifier ]
+```
+
+- **To a service.** The setting `jail repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. It is a `jailed repo_jail` around each slot's code, so it meets a `jailed` inside a slot as one `jailed` meets another. A plugin action a slot calls still runs in the plugin's own process: the jail confines the slot's commands and agents, not the plugin.
+- **To a block.** `jailed repo_jail { … }` runs one block inside the jail, and is the one way to confine a block of code. It is a statement, and it is a value where an expression stands (§4.1): the value of its block's last expression, given once the jail is left, as `report := jailed repo_jail { … }` shows below. The name is a declared jail, bare or through its package as `jailed ops.repo_jail { … }`: not a local, not a parameter and not any other expression, so a proc that confines a block names the jail it means.
+- **Copies.** The block reads the locals and parameters around it as copies taken when it starts, as a proc written inline does (§6.4), so it changes none of them: not by assigning one, not by passing one as a `mut` argument and not by `delete_key`. The new value of one comes back as the block's value: `new_dir := jailed repo_jail { … }`. A local the block declares is its own, and it may change it.
+- **No way out.** `return`, `break` and `continue` do not leave a `jailed` block, as they do not leave a `parallel` branch (§4.11): the block ends at its last line. A `for` inside the block takes its own `break` and `continue`, and a proc written inline in it its own `return`. Where `parallel` and `jailed` nest, the inner one decides.
+- **Nesting tightens.** Nested jails compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner jail never widens the outer one, and an inner jail that sets no network takes the outer one's, and one that names no path takes the outer one's paths, as one that sets no `env` takes the outer one's names.
 - **Into calls.** The confinement reaches every proc called inside it and every agent called, calls on a session included (§6.5).
 - **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
 - **To a request afkd sends itself.** A `net` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and gives an `.Err` of a `net.Http_Error` naming the jail whose list does not (§14.17).
@@ -4189,21 +4199,39 @@ ship :: service(manual) {
 
   on_run proc(run) {
     $ cargo build --release
-    with jail(no_network) {
+    jailed no_network {
       $ cargo test --offline
     }
   }
 }
 ```
 
-Inside the `with`, the tests run with no network, only the paths `repo_jail` binds and only the `HOME` and `PATH` it passes.
+Inside the `jailed` block, the tests run with no network, only the paths `repo_jail` binds and only the `HOME` and `PATH` it passes.
+
+A block that gives a value, and reads a local around it:
+
+<!-- validate: steps -->
+```afk
+dir := "/srv/app"
+report := jailed build_jail {
+  $ cargo test --manifest-path #{dir}/Cargo.toml
+  fs.read_file("#{dir}/target/report.txt") ?? ""
+}
+$ echo #{report}
+```
 
 **Errors**
 
-- `unknown name "<name>"`, for a jail that is not declared. Hint: `did you mean "work_jail" (daemon.afk:4)?`, or `declare it: work_jail :: jail { … }`.
-- `expected afkd.Jail, found afkd.Queue`, with the note `setting "jail" takes an afkd.Jail`, and the like for `with jail(…)`'s argument.
+- `unknown name "<name>"`, for a jail that is not declared, in a service's `jail` setting and after `jailed`. Hint: `did you mean "work_jail" (daemon.afk:4)?`, or `declare it: work_jail :: jail { … }`.
+- `expected afkd.Jail, found afkd.Queue`, with the note `setting "jail" takes an afkd.Jail` for the setting, and `jailed takes a declared jail` for the name after `jailed`.
+- `jailed takes a declared jail, not the parameter j`, or `not the local j`, for a name that holds a jail but declares none. Hint: `name the jail, as in jailed work_jail { … }`.
+- `dir is a copy the jail took when the block started, and cannot be assigned`, for an assignment, a `mut` argument or a `delete_key` that changes a local or parameter around the block. Hint: `give the new value back as the block's value, as in new_dir := jailed work_jail { … }`.
+- `return cannot leave a jailed block`. Hint: `give the value as the block's last line, as in x := jailed <jail> { … }`. For `break` and `continue` it is `<word> cannot leave a jailed block`, with the hint `the block ends at its last line; skip the rest with if`.
+- `the jailed block is used as a value, but its last line gives nothing`, at the block's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
+- `` expected a jail's name after `jailed`, found `(` ``, for anything but a name after `jailed`. Hint: `name a declared jail, as in jailed work_jail { … }`.
 - Warning: `work_dir "/srv/api" is not under a path the jail binds`, with the note `jail "work_jail" is declared here (daemon.afk:2)`. Hint: `bind work_dir in read_write or read_only, or move it under a bound path`.
-- `every slot of service "<name>" runs inside the same jail(<jail>)` (§4.12).
+- `every slot of service "<name>" runs inside the same jailed <jail>` (§4.12).
+- `a constant must be known at load: a jailed block is not`, as for a `with` (§4.1).
 
 ## 9. Queues
 
@@ -5883,7 +5911,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 | Package | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| the prelude | nothing: built in | `sh`, `exec`, `jail`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
+| the prelude | nothing: built in | `sh`, `exec`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
 | `afkd` | `afkd` | the runtime's types, the running daemon: its services, itself and its lanes, and whether a stop is draining the run | §2.8, §14.6, §14.7 |
 | `std:fs` | `fs` | files and directories, and their checksums | §14.3, §14.13 |
 | `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
@@ -5918,7 +5946,6 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | --- | --- | --- |
 | `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` warns at each (§16.4) | no |
 | `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
-| `jail(j: afkd.Jail) -> afkd.Scope` | a withable: confines its block to `j` (§8.2) | no |
 | `queue(q: afkd.Queue, ~priority: afkd.Priority = .Normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
 | `unqueue(q: afkd.Queue) -> afkd.Scope` | a withable: gives back the run's place on lane `q` for its block, and takes it again after (§9.4) | no |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
@@ -6948,7 +6975,7 @@ main :: proc(args: list[str]) {
 - **The name** is the one `uname -n` prints. It is not looked up in DNS, so it is not a fully qualified name. Bytes that are not UTF-8 read as U+FFFD.
 - **`os.which` looks in the directories of `PATH` in order**, and gives the first `<dir>/<name>` that is a regular file with an execute bit, a symlink followed to check it. The path comes back as the directory and the name joined: it is not made canonical, and a symlink is not resolved. An empty or relative `PATH` entry is skipped, since it would resolve against the daemon's working directory, not the run's.
 - **It is `nil`** when no directory holds the program, when `name` is `""` or holds a `/`, since it looks up program names on `PATH` only, and when the path it finds is not UTF-8.
-- **It searches the `PATH` a `$` line in the same place would**: the one a service's `env` setting or an `env.vars` block sets (§14.5), else the daemon's own. `env.get` reads the daemon's environment only, but `os.which` answers whether a command will find the program. It looks at the host's files, so inside `with jail(…)` a program it finds may still be hidden from a command. Inside a jail whose `env` passes no `PATH`, and where the config sets none, a `$` line searches only the shell's own default, `/usr/bin` and `/bin` among it, while `os.which` still searches the daemon's `PATH`, so there it can name a program a command will not find (§8.1).
+- **It searches the `PATH` a `$` line in the same place would**: the one a service's `env` setting or an `env.vars` block sets (§14.5), else the daemon's own. `env.get` reads the daemon's environment only, but `os.which` answers whether a command will find the program. It looks at the host's files, so inside a `jailed` block a program it finds may still be hidden from a command. Inside a jail whose `env` passes no `PATH`, and where the config sets none, a `$` line searches only the shell's own default, `/usr/bin` and `/bin` among it, while `os.which` still searches the daemon's `PATH`, so there it can name a program a command will not find (§8.1).
 - **None of the three can fail**, so none returns an error. They read the host the daemon runs on, the same in services, procs and scripts and inside a jail, and they open no node in the run tree. In a proc a constant calls at load, `os.platform` and `os.hostname` read the machine that loads the config (§5.2).
 
 ```afk
@@ -7900,7 +7927,7 @@ Each run records a tree of what it did, one node per the steps below, each label
 | `time.sleep` | `sleep` and its duration |
 | `net.http_get`, `net.http_post` and `net.http_request` | the call, `net.http_get("https://api.acme.example/v1/cards")`, then the status once an answer comes: `… 200`; a status of 400 or more, and a call with no answer, fail the node; the `headers` are `{…}` and the password of a URL's userinfo is `***` |
 | `afkd.start`, `stop`, `restart`, `run`, `reload`, `quit`, `set_capacity`, `get_capacity` and `reset_capacity` | the call: `afkd.stop("web", wait=true)`, `afkd.set_capacity("heavy", 3)`; a deferred one closed at once |
-| `with jail(…)` | the jail |
+| `jailed` | the jail's name, a package's jail by its identity |
 | `with git.worktree(…)` | `git.worktree("origin/master")`, its detail the copy's absolute path |
 | `with fs.temp_dir()` and `with fs.lock(…)` | `fs.temp_dir()` and the directory it made after it, or `fs.lock("build.lock")` |
 | `with` a plugin's scope | a `🔌` call node, `kanban.lock({…})`, holding the block, closed after the teardown |
@@ -7985,7 +8012,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - **Input.** `io.read_line` reads a line the user types, or one piped in, after showing its prompt on stderr (§14.11). In a service run, which has no user, it is `nil`.
 - **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, all of them on stderr, the verdict line too, and exits 1. So do words after the path of a script whose `main` takes nothing, which print `afkd: <file> takes no arguments, given <n>` (§18.2).
 - **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script. An interrupt cancels the run rather than draining it: `afkd.is_stopping()` is `false` until it, and the run ends at its next statement (§14.7).
-- **Confinement.** None, unless the script opens `with jail(…)` (§8.2). The jail binds the scratch directory, as everywhere.
+- **Confinement.** None, unless the script opens a `jailed` block (§8.2). The jail binds the scratch directory, as everywhere.
 
 A script run with no argument fails at its first statement:
 

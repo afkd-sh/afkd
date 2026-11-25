@@ -902,6 +902,11 @@ fn cases() -> Vec<Case> {
             "a slot's parameter takes no mut",
             "import \"afkd\"\nimport \"svc:manual\"\n\nsite :: service(manual) {\n  on_run proc(mut run: afkd.Run) { }\n}\n",
         ),
+        main_case(
+            "parse/jailed_takes_a_name",
+            "expected a jail's name after `jailed`, found `(`",
+            "go :: proc() {\n  jailed (box)\n}\n",
+        ),
         // --- Packages -------------------------------------------------------------------
         main_case(
             "package/unknown_collection",
@@ -1557,6 +1562,16 @@ fn cases() -> Vec<Case> {
             "go :: proc(prefix: str) {\n  f := proc(n: str) -> str {\n    prefix = n\n    prefix\n  }\n  _ = f(\"リポ\")\n}\n",
         ),
         main_case(
+            "resolve/jailed_copy_assigned",
+            "dir is a copy the jail took when the block started, and cannot be assigned",
+            "box :: jail { network [] }\n\ngo :: proc(dir: str) {\n  jailed box {\n    dir = \"/srv/repo\"\n    $ echo #{dir}\n  }\n}\n",
+        ),
+        main_case(
+            "resolve/jailed_unknown_jail",
+            "unknown name \"nojail\"",
+            "go :: proc() {\n  jailed nojail {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
             "resolve/inline_proc_default",
             "a proc written inline takes no default",
             "go :: proc() {\n  f := proc(n: int = 1) -> int { n }\n  _ = f(2)\n}\n",
@@ -1757,7 +1772,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/setting_calls_a_local_proc",
             "a proc called at load is a top-level one",
-            "go :: proc() {\n  near :: proc() -> str {\n    \"/srv/日本 ✓\"\n  }\n  box :: jail {\n    read_write near()\n  }\n  with jail(box) {\n    $ make\n  }\n}\n",
+            "go :: proc() {\n  near :: proc() -> str {\n    \"/srv/日本 ✓\"\n  }\n  box :: jail {\n    read_write near()\n  }\n  jailed box {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "consts/jailed_is_not_known_at_load",
+            "a constant must be known at load: a jailed block is not",
+            "box :: jail { network [] }\n\nSEALED :: jailed box { 1 }\n",
         ),
         // --- Types --------------------------------------------------------------------
         main_case(
@@ -1854,7 +1874,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/every_slot_in_one_scope",
             "runs inside the same",
-            "import \"afkd\"; import \"svc:manual\"\nwork_jail :: jail { network [] }\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    with jail(work_jail) {\n      $ make\n    }\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nwork_jail :: jail { network [] }\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    jailed work_jail {\n      $ make\n    }\n  }\n}\n",
         ),
         main_case(
             "check/whole_run_in_one_queue",
@@ -1945,6 +1965,26 @@ fn cases() -> Vec<Case> {
             "check/with_takes_a_scope",
             "with takes an afkd.Scope",
             "go :: proc() {\n  with sh(\"make\") {\n    $ make test\n  }\n}\n",
+        ),
+        main_case(
+            "check/jailed_takes_a_declared_jail",
+            "jailed takes a declared jail, not the parameter j",
+            "import \"afkd\"\n\ngo :: proc(j: afkd.Jail) {\n  jailed j {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "check/jailed_value_gives_nothing",
+            "the jailed block is used as a value, but its last line gives nothing",
+            "import \"std:io\"\n\nbox :: jail { network [] }\n\ngo :: proc() {\n  report := jailed box {\n    io.println(\"x\")\n  }\n  $ echo #{report}\n}\n",
+        ),
+        main_case(
+            "check/return_leaves_a_jailed_block",
+            "return cannot leave a jailed block",
+            "box :: jail { network [] }\n\ngo :: proc() -> str {\n  jailed box {\n    return \"x\"\n  }\n}\n",
+        ),
+        main_case(
+            "check/break_leaves_a_jailed_block",
+            "break cannot leave a jailed block",
+            "box :: jail { network [] }\n\ngo :: proc(xs: list[str]) {\n  for x in xs {\n    jailed box {\n      $ echo #{x}\n      break\n    }\n  }\n}\n",
         ),
         main_case(
             "check/break_leaves_a_branch",
@@ -4031,7 +4071,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 509;
+const SITES: usize = 514;
 
 #[test]
 fn the_catalogue_covers_every_site() {

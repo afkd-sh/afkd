@@ -824,15 +824,15 @@ fn doctor_reads_a_package_local_jail_setting_exactly_as_the_qualified_one() {
 }
 
 #[test]
-fn doctor_probes_a_with_jail_scope_exactly_as_the_jail_setting() {
+fn doctor_probes_a_jailed_block_exactly_as_the_jail_setting() {
     // `doctor` and the run-time confiner selection find a service's jail in v2 code too:
     // a walk that read only v1 `in_sandbox` steps would read a service confined only by
-    // `with jail(…)` as needing no backend (`0 of 0`), and its confined spawns would fail
+    // `jailed` as needing no backend (`0 of 0`), and its confined spawns would fail
     // closed at run time.
     //
     // A PARITY test, built like the package-local one above: the two configs differ only
-    // in how the service applies `scratch` — the `jail` setting, or a `with
-    // jail(scratch)` scope after an unconfined command — so every check line `doctor`
+    // in how the service applies `scratch` — the `jail` setting, or a `jailed scratch`
+    // block after an unconfined command — so every check line `doctor`
     // prints, and its exit code, must be identical whatever this host's backend answers.
     let doctor_output = |scoped: bool| -> (Option<i32>, String) {
         let home = TempDir::new().expect("tempdir");
@@ -840,7 +840,7 @@ fn doctor_probes_a_with_jail_scope_exactly_as_the_jail_setting() {
         let (setting, body) = if scoped {
             (
                 "",
-                "$ echo \"before — ünïcode\"\n    with jail(scratch) {\n      $ printf 'a\\nb' > out.txt\n    }",
+                "$ echo \"before — ünïcode\"\n    jailed scratch {\n      $ printf 'a\\nb' > out.txt\n    }",
             )
         } else {
             ("  jail     scratch\n", "$ printf 'a\\nb' > out.txt")
@@ -888,7 +888,7 @@ writer :: service(interval) {{
     let (setting_code, setting_checks) = doctor_output(false);
     assert_eq!(
         scoped_checks, setting_checks,
-        "a `with jail` scope and the `jail` setting must read alike"
+        "a `jailed` block and the `jail` setting must read alike"
     );
     assert_eq!(scoped_code, setting_code);
     // …and the shared reading is a real check, not a shared blind spot where no jail
@@ -896,7 +896,7 @@ writer :: service(interval) {{
     assert_eq!(
         sandbox_rows(&scoped_checks),
         1,
-        "the `with jail` scope must be probed: {scoped_checks}"
+        "the `jailed` block must be probed: {scoped_checks}"
     );
     assert!(scoped_checks.contains("of 2 checks"), "{scoped_checks}");
     assert!(

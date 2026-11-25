@@ -296,7 +296,7 @@ fn none_is_no_settings_word_and_password_nil_stays() {
             "notes",
             "manual",
             "",
-            "    with jail(work_jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
+            "    jailed work_jail {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
              _ = cold(\"summarise the notes — 日本語 ✓\\nthen list the risks\") ?? fail(\"no summary\")\n",
         );
         let daemon = "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n";
@@ -336,7 +336,7 @@ fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
                 "notes",
                 "manual",
                 "",
-                "    with jail(work_jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    $ echo done\n",
+                "    jailed work_jail {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    $ echo done\n",
             )
         ))
     };
@@ -412,7 +412,7 @@ fn a_jail_env_lists_variable_names_and_says_how_to_write_one() {
                 "notes",
                 "manual",
                 "",
-                "    with jail(work_jail) {\n      $ env\n    }\n    $ echo \"夜間メモ — notes ✓\"\n",
+                "    jailed work_jail {\n      $ env\n    }\n    $ echo \"夜間メモ — notes ✓\"\n",
             )
         ))
     };

@@ -261,6 +261,10 @@ fn stmt(stmt: &mut Stmt) {
             expr(scope);
             block(body);
         }
+        StmtKind::Jailed { jail, body } => {
+            expr(jail);
+            block(body);
+        }
         StmtKind::Return(values) => values.iter_mut().for_each(expr),
         StmtKind::Expr(value) => expr(value),
         StmtKind::Shell(line) => shell(line),
@@ -386,6 +390,10 @@ fn expr(e: &mut Expr) {
         ExprKind::With(with) => {
             expr(&mut with.scope);
             block(&mut with.body);
+        }
+        ExprKind::Jailed(jailed) => {
+            expr(&mut jailed.jail);
+            block(&mut jailed.body);
         }
         ExprKind::Proc(value) => proc(value),
         ExprKind::Int(_)

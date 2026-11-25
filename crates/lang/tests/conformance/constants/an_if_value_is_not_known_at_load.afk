@@ -1,14 +1,17 @@
 // case: fail
 // spec: 5.2, 4.5, 6.2
-// An `if`, `match` or `with` value holds statements, so it is code: a constant and a
+// An `if`, `match`, `with` or `jailed` value holds statements, so it is code: a constant and a
 // parameter's default, known at load, take none (§4.1, §8.1).
 import "std:fs"
 
 Level :: enum { low, high }
 
+cage :: jail { network [ ] }
+
 LANE :: if true { 1 } else { 2 } // error: a constant must be known at load: an `if` is not // hint: a constant holds literals
 WORD :: match Level.low { .low => "calm"; _ => "page" } // error: a constant must be known at load: a `match` is not
 NOTES :: with fs.temp_dir() { "日本" } // error: a constant must be known at load: a `with` is not
+SEALED :: jailed cage { "日本" } // error: a constant must be known at load: a jailed block is not
 
 pick :: proc(n: int = if true { 1 } else { 2 }) -> int { // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
   n

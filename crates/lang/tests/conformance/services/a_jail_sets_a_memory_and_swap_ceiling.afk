@@ -1,7 +1,7 @@
 // case: check
 // spec: 8.1, 8.2
 // A jail's `memory` and `swap` are size strings counted in 1024s, a constant's too.
-// Each is a ceiling: an inner `with jail(…)` can only lower the service's, and `swap
+// Each is a ceiling: an inner `jailed` block can only lower the service's, and `swap
 // "0"` allows no swap at all.
 import "afkd"; import "svc:manual"
 
@@ -27,7 +27,7 @@ build :: service(manual) {
 
   on_run proc(run: afkd.Run) {
     $ cargo build
-    with jail(probe) {
+    jailed probe {
       $ cargo test -p afkd-lang -- "大きな入力"
     }
   }

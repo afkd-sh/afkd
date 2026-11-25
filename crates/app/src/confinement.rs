@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn a_with_sandbox_scope_alone_selects_a_backend_or_fails_closed() {
-        // No `jail` setting, only a `with jail(…)` scope after an unconfined command.
+        // No `jail` setting, only a `jailed` block after an unconfined command.
         // It must select a backend or fail closed, and never read as unsandboxed. On this
         // host `bwrap_available()` decides which arm is correct, so there is no host-gated
         // dead arm: the expected selection is computed from the same probe. The control, a
@@ -220,7 +220,7 @@ s :: service(interval) {
   work_dir "/repo"
   on_run proc(run: afkd.Run) {
     $ echo before
-    with jail(repo_only) {
+    jailed repo_only {
       $ true
     }
   }
@@ -232,7 +232,7 @@ s :: service(interval) {
             assert!(matches!(selection, ConfinerSelection::Confiner(_)));
         } else {
             let ConfinerSelection::Refused(r) = selection else {
-                unreachable!("no bwrap + with jail ⇒ Refused (fail closed)")
+                unreachable!("no bwrap + jailed ⇒ Refused (fail closed)")
             };
             assert_eq!(r.service, "s");
         }

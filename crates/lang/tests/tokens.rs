@@ -32,7 +32,7 @@ gate :: proc(phase: str, ~build: str = "b", tries := 3) -> Verdict? {
   v := env.get("HOME") ?? "none"
   m := { key: "v", "web-ui": [1,
      2] }
-  with jail(net = true) {
+  jailed box {
     $ echo "#{phase}" // stays
     $(cwd = "web") make
   }
@@ -191,15 +191,10 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 19:7 RBracket "]"
 19:9 RBrace "}"
 19:10 Newline "\n"
-20:3 Kw(with) "with"
-20:8 Ident(jail) "jail"
-20:12 LParen "("
-20:13 Ident(net) "net"
-20:17 Eq "="
-20:19 Kw(true) "true"
-20:23 RParen ")"
-20:25 LBrace "{"
-20:26 Newline "\n"
+20:3 Kw(jailed) "jailed"
+20:10 Ident(box) "box"
+20:14 LBrace "{"
+20:15 Newline "\n"
 21:5 Shell "$ echo \"#{phase}\" // stays"
   text "echo \""
   interp "#{phase}"
@@ -400,7 +395,7 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         );
     }
     // Definition kinds, std namespaces and prelude names are names in expressions
-    // (`afkd.set_capacity`, `jail(...)`); reserving them is the resolver's job.
+    // (`afkd.set_capacity`, `queue(...)`); reserving them is the resolver's job.
     for word in [
         "agent",
         "jail",
@@ -437,6 +432,29 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         "self_",
         "to",
     ] {
+        assert_eq!(
+            support::kinds(word),
+            [TokenKind::Ident(word.to_owned()), TokenKind::Eof],
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn jailed_is_a_keyword_and_the_words_around_it_are_names() {
+    // `jailed` confines a block (§8.2); `jail` stays a definition kind, a name to the
+    // lexer, and a word that only starts with `jailed` is a name too.
+    assert_eq!(Keyword::from_word("jailed"), Some(Keyword::Jailed));
+    assert_eq!(Keyword::from_word("jail"), None);
+    assert_eq!(
+        support::kinds("jailed box"),
+        [
+            TokenKind::Kw(Keyword::Jailed),
+            TokenKind::Ident("box".to_owned()),
+            TokenKind::Eof
+        ]
+    );
+    for word in ["jail", "jailed_in", "jailedness", "Jailed"] {
         assert_eq!(
             support::kinds(word),
             [TokenKind::Ident(word.to_owned()), TokenKind::Eof],

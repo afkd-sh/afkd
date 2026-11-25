@@ -605,6 +605,7 @@ impl Evaluator<'_, '_> {
                 return self.parallel(frame, max.as_ref(), body, ctx)
             }
             StmtKind::With { scope, body } => return self.with_(frame, scope, body, ctx),
+            StmtKind::Jailed { jail, body } => return self.jailed_(frame, jail, body, ctx),
         }
         Ok(Ctl::Next)
     }

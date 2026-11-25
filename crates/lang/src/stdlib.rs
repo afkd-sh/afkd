@@ -27,7 +27,6 @@ enum StdTy {
     Weekday,
     /// `map[str, str]`
     Env,
-    Sandbox,
     Queue,
     /// `afkd.Priority`
     Priority,
@@ -169,7 +168,6 @@ impl StdTy {
             Self::Time => Type::Time,
             Self::Weekday => Type::weekday(),
             Self::Env => Type::Map(Box::new(Type::String), Box::new(Type::String)),
-            Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
             Self::Priority => Type::priority(),
             Self::Daemon => Type::Daemon,
@@ -671,13 +669,6 @@ static FUNCTIONS: &[StdFn] = &[
             "runs `argv[0]` with each further item as one argument, and no shell",
         )
     },
-    fun(
-        None,
-        "jail",
-        &[pos("j", StdTy::Sandbox)],
-        Some(StdTy::Scope),
-        "a withable: confines its block to `j` (§8.2)",
-    ),
     fun(
         None,
         "queue",
@@ -1898,7 +1889,7 @@ pub(crate) fn members(ns: &str, agents: &'static [AgentDecl]) -> Vec<&'static st
 }
 
 /// The functions `with` enters a scope of (§15), each as a call is written:
-/// `jail(…)`, `env.vars(…)`.
+/// `queue(…)`, `env.vars(…)`.
 pub(crate) fn withables() -> Vec<String> {
     FUNCTIONS
         .iter()

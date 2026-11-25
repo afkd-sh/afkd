@@ -18,6 +18,7 @@
     { "include": "#primitive-type" },
     { "include": "#prelude" },
     { "include": "#definition-kind" },
+    { "include": "#jailed-name" },
     { "include": "#keyword-control" },
     { "include": "#keyword-other" },
     { "include": "#self" },
@@ -291,7 +292,7 @@
       "patterns": [
         { "match": "\\b(sh|exec|len|delete_key|has_key|contains|sort|reverse|slice|unique|keys|values|fail|inspect)\\b", "name": "support.function.afk" },
         { "match": "\\b(int|float)(?=\\s*\\()", "name": "support.function.afk" },
-        { "match": "\\b(jail|queue|unqueue)(?=\\s*\\()", "name": "support.function.afk" }
+        { "match": "\\b(queue|unqueue)(?=\\s*\\()", "name": "support.function.afk" }
       ]
     },
 
@@ -301,11 +302,20 @@
       "name": "storage.type.afk"
     },
 
+    "jailed-name": {
+      "comment": "jailed confines the block after it to a declared jail, which it names right after it, bare or through its package: the name is painted as a definition's kind is. A jailed with no name after it is a keyword all the same, by keyword-control.",
+      "match": "\\b(jailed)[ \\t]+([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)?)",
+      "captures": {
+        "1": { "name": "keyword.control.afk" },
+        "2": { "name": "support.class.kind.afk" }
+      }
+    },
+
     "keyword-control": {
       "comment": "match opens a match, as a statement or a value, only before the value it matches, so blanks and a character that can start one follow it: fswatch's match setting before its string, a match := local and re.match after a dot keep the ink.",
       "patterns": [
         {
-          "match": "\\b(if|else|for|in|return|break|continue|with|parallel|mut)\\b",
+          "match": "\\b(if|else|for|in|return|break|continue|with|jailed|parallel|mut)\\b",
           "name": "keyword.control.afk"
         },
         {

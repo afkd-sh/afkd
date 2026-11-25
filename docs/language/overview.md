@@ -1759,7 +1759,7 @@ Full rules: [declaring a jail](reference.md#81-declaring-a-jail), [applying a ja
 
 ### `with`
 
-`with` takes exactly one `afkd.Scope`, `jail(j)`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }`. `with jail(j)` confines just its block, and `with queue(q)` runs just its block on one place of lane `q`. When the same scope would wrap every slot of a service, use the service's `jail` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
+`with` takes exactly one `afkd.Scope`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }`. `with queue(q)` runs just its block on one place of lane `q`. A jail has its own keyword: `jailed j { … }` confines just its block, and where a value stands it gives the block's last line, `report := jailed j { … }`; the block reads the locals around it as copies and changes none, and no `return`, `break` or `continue` leaves it. When the same scope would wrap every slot of a service, use the service's `jail` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
 
 ```afk
 import "svc:manual"
@@ -1776,7 +1776,7 @@ build :: service(manual) {
 
   on_run proc(run) {
     $ git pull --ff-only
-    with jail(offline) {
+    jailed offline {
       $ cargo build --offline
       $ cargo test --offline
     }
@@ -1786,7 +1786,7 @@ build :: service(manual) {
 
 The `git pull` runs with the network; the build and the tests run without it.
 
-Full rules: [`with`](reference.md#412-with).
+Full rules: [`with`](reference.md#412-with), [applying a jail](reference.md#82-applying-a-jail).
 
 ### Worktrees
 
@@ -1880,12 +1880,12 @@ release_check :: service(manual) {
       .Ok(_) => { }
       .Err(fetched) => fail("git fetch: #{fetched.message}")
     }
-    with jail(repo_jail) {
-      with env.vars({ RUST_BACKTRACE: "1" }) {
-        with git.worktree("origin/release") {
-          if fs.is_file("SKIP_CHECKS") {
-            return
-          }
+    with env.vars({ RUST_BACKTRACE: "1" }) {
+      with git.worktree("origin/release") {
+        if fs.is_file("SKIP_CHECKS") {
+          return
+        }
+        jailed repo_jail {
           match sh("cargo test --release", timeout=45m) {
             .Ok(_) => { }
             .Err(_) => fail("the release branch fails its tests")

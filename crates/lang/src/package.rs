@@ -1839,7 +1839,9 @@ impl AgentDecls<'_> {
                 ast::ParallelBody::Block(block) => self.block(block),
                 ast::ParallelBody::For(stmt) => self.for_stmt(stmt),
             },
-            ast::StmtKind::With { body, .. } | ast::StmtKind::Block(body) => self.block(body),
+            ast::StmtKind::With { body, .. }
+            | ast::StmtKind::Jailed { body, .. }
+            | ast::StmtKind::Block(body) => self.block(body),
             ast::StmtKind::Decl(decl) => self.decl(decl),
             ast::StmtKind::Assign { .. }
             | ast::StmtKind::AssignMany { .. }
@@ -1857,6 +1859,7 @@ impl AgentDecls<'_> {
             ast::ExprKind::If(stmt) => self.if_stmt(stmt),
             ast::ExprKind::Match(stmt) => self.match_stmt(stmt),
             ast::ExprKind::With(with) => self.block(&mut with.body),
+            ast::ExprKind::Jailed(jailed) => self.block(&mut jailed.body),
             // A proc written inline: its parameters are in scope in its body.
             ast::ExprKind::Proc(proc) => {
                 let params = proc.params.iter().map(|param| param.name.name.clone());

@@ -1,5 +1,5 @@
 // An offline jail (network [ ]) with explicit read-write and read-only roots,
-// applied to a build region via `with jail`.
+// applied to a build region via `jailed`.
 //@ family: structural
 //@ expect: ok
 //@ services: 1
@@ -24,7 +24,7 @@ offline_build :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: afkd.Run) {
-    with jail(offline) {
+    jailed offline {
       $ cargo build --release --offline
     }
     $ echo built offline

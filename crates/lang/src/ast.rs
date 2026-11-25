@@ -905,6 +905,7 @@ impl Stmt {
                 max.iter().chain(head).collect()
             }
             StmtKind::With { scope, .. } => vec![scope],
+            StmtKind::Jailed { jail, .. } => vec![jail],
             StmtKind::Shell(line) => line.exprs().collect(),
             StmtKind::Break | StmtKind::Continue | StmtKind::Block(_) | StmtKind::Decl(_) => {
                 Vec::new()
@@ -933,6 +934,7 @@ impl Stmt {
                 ..
             }
             | StmtKind::With { body: block, .. }
+            | StmtKind::Jailed { body: block, .. }
             | StmtKind::Block(block) => block.each(visit),
             StmtKind::Let { .. }
             | StmtKind::LetMany { .. }
@@ -971,6 +973,7 @@ impl Stmt {
                 max.iter_mut().chain(head).collect()
             }
             StmtKind::With { scope, .. } => vec![scope],
+            StmtKind::Jailed { jail, .. } => vec![jail],
             StmtKind::Shell(line) => line.exprs_mut().collect(),
             StmtKind::Break | StmtKind::Continue | StmtKind::Block(_) | StmtKind::Decl(_) => {
                 Vec::new()
@@ -1043,6 +1046,13 @@ pub enum StmtKind {
     With {
         /// The scope expression.
         scope: Expr,
+        /// The statements run inside it.
+        body: Block,
+    },
+    /// `jailed NAME { }` (reference §8.2): the block runs inside the declared jail.
+    Jailed {
+        /// The jail's name: a bare or package-qualified name.
+        jail: Expr,
         /// The statements run inside it.
         body: Block,
     },
@@ -1251,6 +1261,15 @@ pub struct WithExpr {
     pub body: Block,
 }
 
+/// `jailed NAME { }` where a value stands; as a statement it is [`StmtKind::Jailed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JailedExpr {
+    /// The jail's name.
+    pub jail: Expr,
+    /// The statements run inside it, the last giving the value.
+    pub body: Block,
+}
+
 /// `for binds in iter { }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForStmt {
@@ -1357,6 +1376,7 @@ impl Expr {
             ExprKind::If(stmt) => stmt.conds(),
             ExprKind::Match(stmt) => vec![&stmt.value],
             ExprKind::With(with) => vec![&with.scope],
+            ExprKind::Jailed(jailed) => vec![&jailed.jail],
             // The body is a block of its own: [`Stmt::exprs`] does not reach it either.
             ExprKind::Proc(_)
             | ExprKind::Int(_)
@@ -1404,6 +1424,7 @@ impl Expr {
             ExprKind::If(stmt) => stmt.conds_mut(),
             ExprKind::Match(stmt) => vec![&mut stmt.value],
             ExprKind::With(with) => vec![&mut with.scope],
+            ExprKind::Jailed(jailed) => vec![&mut jailed.jail],
             ExprKind::Proc(_)
             | ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -1562,6 +1583,8 @@ pub enum ExprKind {
     /// `with scope { }` where a value stands (reference §4.12): its block's value, given
     /// once the scope is torn down.
     With(Box<WithExpr>),
+    /// `jailed NAME { }` where a value stands (reference §8.2): its block's value.
+    Jailed(Box<JailedExpr>),
     /// `proc(params) -> T { body }` written where a value stands (reference §6.4): a proc
     /// with no name, made when the code runs, which copies in the locals it reads. Boxed,
     /// so no expression grows.

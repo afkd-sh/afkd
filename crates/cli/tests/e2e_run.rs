@@ -9,7 +9,7 @@
 //! spring-forward; `daily` and `hourly` running only on the
 //! weekdays their `day` names; a weekday read in code compared with the `time.Weekday`
 //! constant a `day` is set to; and a config that confines only through
-//! `with jail(…)` — nested under `with env.vars`/`with git.worktree`/`parallel`, two proc
+//! `jailed` — nested under `with env.vars`/`with git.worktree`/`parallel`, two proc
 //! levels down, wrapped in a `for` loop, and as `parallel`'s branches — still getting a
 //! confinement backend through the whole binary.
 
@@ -224,8 +224,8 @@ timesheets :: service(hourly) {
     );
 }
 
-/// A **4-level** nest, `with env.vars > with git.worktree("HEAD") > with
-/// jail(locked) > parallel`, composes through the whole binary. The overlay is
+/// A **4-level** nest, `with env.vars > with git.worktree("HEAD") >
+/// jailed locked > parallel`, composes through the whole binary. The overlay is
 /// outermost (a pure binding push, no spawn) and the worktree next, so the
 /// unconfined `git` spawn that cuts the worktree copy sits *inside* the overlay but
 /// *outside* the sandbox: cutting the copy is not itself confined. This exercises the
@@ -248,7 +248,7 @@ timesheets :: service(hourly) {
 /// `bwrap_available`, and the `sandbox_confinement_usable` preflight (which also
 /// skips when `bwrap` is present but user namespaces are denied), so a git-less /
 /// bwrap-less / userns-denied host stays green.
-// Proves that a `with jail` nested under a worktree and an
+// Proves that a `jailed` block nested under a worktree and an
 // overlay confines a parallel fan-out that still sees the overlay.
 #[test]
 fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
@@ -257,7 +257,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
         return;
     }
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (with jail needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (jailed needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -282,7 +282,7 @@ worker :: service(interval) {
         $ echo outside > outside.txt
         with env.vars({ K: "v" }) {
           with git.worktree("HEAD") {
-            with jail(locked) {
+            jailed locked {
               parallel {
                 $ test "$K" = v && echo a > a.txt
                 $ test "$K" = v && echo b > b.txt
@@ -327,10 +327,10 @@ worker :: service(interval) {
 }
 
 /// A jail pushed in the service's `on_run` confines commands that live **two proc
-/// levels below** it — the selfdev shape (`on_run → with jail(locked) →
+/// levels below** it — the selfdev shape (`on_run → jailed locked →
 /// orchestrator() → phase_{a,b}()`). The jail rides in `ctx`, and a proc runs in
 /// its caller's context (reference §6.5), so the phase `$` lines must be confined even
-/// though the `with jail` is two call levels up. Distinct from the nesting tests
+/// though the `jailed` block is two call levels up. Distinct from the nesting tests
 /// above (which nest *scope* constructs); here the proc call is the propagation seam.
 ///
 /// Each phase does a **permitted** write (`phase_{a,b}.ok` into the confined
@@ -351,12 +351,12 @@ worker :: service(interval) {
 /// `sandbox_confinement_usable` preflight (which also skips when `bwrap` is present
 /// but user namespaces are denied); **no** `git_available` — there is no worktree
 /// here — so a bwrap-less / userns-denied host stays green.
-// Proves that a `with jail` confines the commands of procs it
+// Proves that a `jailed` block confines the commands of procs it
 // calls two levels down.
 #[test]
 fn with_sandbox_confines_commands_two_proc_levels_deep() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (with jail needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (jailed needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -407,7 +407,7 @@ worker :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
-        with jail(locked) {{
+        jailed locked {{
           orchestrator()
         }}
         $ touch done.marker
@@ -423,7 +423,7 @@ worker :: service(interval) {{
     std::fs::write(daemon_afk(home.path()), &config).expect("write config");
 
     // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker`
-    // relative to the home cwd); its appearance means the whole `with jail` nest
+    // relative to the home cwd); its appearance means the whole `jailed` nest
     // completed and unwound cleanly.
     let out = run_observing(home.path(), "work/done.marker");
 
@@ -444,7 +444,7 @@ worker :: service(interval) {{
     }
 
     // No phase's out-of-grant probe succeeded → the confinement pushed at the
-    // `on_run`-level `with jail` reached the phase commands two proc levels
+    // `on_run`-level `jailed` reached the phase commands two proc levels
     // below it (an unconfined run *would* land these).
     for leaked in ["phase_a.leak", "phase_b.leak"] {
         assert!(
@@ -454,7 +454,7 @@ worker :: service(interval) {{
     }
 }
 
-/// T-D — `for _ in 0..<2` wrapping **`with jail(locked)`**: each iteration pushes a *fresh*
+/// T-D — `for _ in 0..<2` wrapping **`jailed locked`**: each iteration pushes a *fresh*
 /// sandbox and runs a confined command inside it. This is the per-iteration
 /// fresh-sandbox-push path — the existing sandbox
 /// tests enter the sandbox exactly **once**, never in a loop. Two observables
@@ -480,7 +480,7 @@ worker :: service(interval) {{
 #[test]
 fn for_wraps_sandbox_each_iteration() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (with jail needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (jailed needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -519,7 +519,7 @@ worker :: service(interval) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
         for _ in 0..<2 {{
-          with jail(locked) {{
+          jailed locked {{
             $ echo x >> count.txt; ( touch '{leak}/x.leak' ) 2>/dev/null || true
           }}
         }}
@@ -561,7 +561,7 @@ worker :: service(interval) {{
     );
 }
 
-/// T-F — **`parallel` holding a `with jail` per branch, two *distinct*
+/// T-F — **`parallel` holding a `jailed` block per branch, two *distinct*
 /// policies**: each branch is confined under its **own** policy, granting a
 /// **different** absolute writable zone. This is the first e2e case pushing *two*
 /// confinements concurrently (existing sandbox tests push at most one at a time), so
@@ -591,7 +591,7 @@ worker :: service(interval) {{
 #[test]
 fn parallel_branches_are_sandboxes_two_distinct_policies() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (with jail needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (jailed needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -640,10 +640,10 @@ worker :: service(interval) {{
     match sh("test ! -f done.marker") {{
       .Ok(_) => {{
         parallel {{
-          with jail(pol_a) {{
+          jailed pol_a {{
             $ touch '{zone_a}/own_a.ok'; ( touch '{zone_b}/cross_a.leak' ) 2>/dev/null || true
           }}
-          with jail(pol_b) {{
+          jailed pol_b {{
             $ touch '{zone_b}/own_b.ok'; ( touch '{zone_a}/cross_b.leak' ) 2>/dev/null || true
           }}
         }}

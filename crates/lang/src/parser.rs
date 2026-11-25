@@ -9,9 +9,9 @@ use crate::agent::AgentDecl;
 use crate::ast::{
     self, agent_callee, AliasDecl, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue,
     DefKind, Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File,
-    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, LetName,
-    MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param, Pattern,
-    PatternKind, PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting,
+    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, JailedExpr,
+    LetName, MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param,
+    Pattern, PatternKind, PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting,
     SettingValue, ShellLine, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl,
     Test, Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
 };
@@ -2931,6 +2931,10 @@ impl<'s> Parser<'s> {
                 let WithExpr { scope, body } = self.with()?;
                 StmtKind::With { scope, body }
             }
+            TokenKind::Kw(Keyword::Jailed) => {
+                let JailedExpr { jail, body } = self.jailed()?;
+                StmtKind::Jailed { jail, body }
+            }
             TokenKind::Kw(Keyword::Return) => {
                 self.bump();
                 let mut values = Vec::new();
@@ -3449,6 +3453,39 @@ impl<'s> Parser<'s> {
         let scope = self.expr()?;
         let body = self.block()?;
         Ok(WithExpr { scope, body })
+    }
+
+    /// `jailed NAME { }` (§8.2): NAME is a name, or a package's name and a `.name` of it.
+    fn jailed(&mut self) -> PResult<JailedExpr> {
+        self.bump();
+        let first = self.jail_name()?;
+        let mut jail = Expr::new(ExprKind::Name(first.name), first.span);
+        if self.peek_kind() == &TokenKind::Dot {
+            self.bump();
+            let member = self.jail_name()?;
+            let span = self.since(jail.span.start);
+            jail = Expr::new(
+                ExprKind::Field {
+                    base: Box::new(jail),
+                    member: Member::Name(member),
+                },
+                span,
+            );
+        }
+        let body = self.block()?;
+        Ok(JailedExpr { jail, body })
+    }
+
+    /// A name of the jail after `jailed`, or after the `.` that follows a package's.
+    fn jail_name(&mut self) -> PResult<Ident> {
+        let what = "a jail's name after `jailed`";
+        match self.peek_kind() {
+            TokenKind::Ident(_) | TokenKind::Kw(_) => self.ident(what),
+            _ => Err(self.expected_hint(
+                what,
+                "name a declared jail, as in jailed work_jail { … }".to_owned(),
+            )),
+        }
     }
 
     /// Whether the `match` here starts a match statement (§7.12): no `::`, `:=`, `=`,
@@ -4369,6 +4406,14 @@ impl<'s> Parser<'s> {
                 let with = self.with()?;
                 return Ok(Expr::new(ExprKind::With(Box::new(with)), self.since(start)));
             }
+            TokenKind::Kw(Keyword::Jailed) => {
+                let start = span.start;
+                let jailed = self.jailed()?;
+                return Ok(Expr::new(
+                    ExprKind::Jailed(Box::new(jailed)),
+                    self.since(start),
+                ));
+            }
             // A proc written inline where a value stands (§6.4); one with no block after
             // its header is a proc type, which an argument reads as one.
             TokenKind::Kw(Keyword::Proc) if self.proc_value_here() => {
@@ -5084,6 +5129,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
                     | Keyword::SelfKw
                     | Keyword::If
                     | Keyword::With
+                    | Keyword::Jailed
                     | Keyword::Proc
             )
             | TokenKind::LBracket

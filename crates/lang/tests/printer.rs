@@ -3159,6 +3159,39 @@ fn fmt_prints_if_match_and_with_values() {
     assert_format_keeps_values(before, after);
 }
 
+/// A `jailed` block prints as `with` does: `jailed NAME { … }` as a statement and as a value,
+/// a bare name or a package's, a one-line block staying on one line.
+#[test]
+fn fmt_prints_a_jailed_block_as_a_statement_and_as_a_value() {
+    let before = r##"build :: proc(dir: str) -> str {
+  jailed   work_jail{
+    $ cargo test
+  }
+  report := jailed ops.locked {  len(dir)  }
+  note := jailed work_jail {
+    // read back what the build wrote
+    path := "#{dir}/日本.txt"
+    "#{path} ✓"
+  }
+  "#{report} #{note}"
+}
+"##;
+    let after = r##"build :: proc(dir: str) -> str {
+  jailed work_jail {
+    $ cargo test
+  }
+  report := jailed ops.locked { len(dir) }
+  note := jailed work_jail {
+    // read back what the build wrote
+    path := "#{dir}/日本.txt"
+    "#{path} ✓"
+  }
+  "#{report} #{note}"
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
 #[test]
 fn fmt_drops_a_trailing_return_and_keeps_an_early_one() {
     let before = r##"import "afkd"

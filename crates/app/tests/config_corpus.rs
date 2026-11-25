@@ -556,15 +556,15 @@ narrow :: jail {
 
 nested :: service(manual) {
   on_run proc(run: afkd.Run) {
-    with jail(repo_like) {
-      with jail(offline) {
+    jailed repo_like {
+      jailed offline {
         $ true
       }
-      with jail(narrow) {
+      jailed narrow {
         $ true
       }
     }
-    with jail(offline) {
+    jailed offline {
       $ true
     }
   }

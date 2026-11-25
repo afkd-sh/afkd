@@ -96,7 +96,7 @@ directory, its own `run.log`, and a `trace.jsonl` you can re-render later with
 
 A **step** is one node of the run: a `$` line (a shell command), an agent call
 (`reviewer("…")`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
-a proc call, and the scopes — `with jail(…)`, `with git.worktree(…)` and
+a proc call, and the blocks — `jailed repo_only { … }`, `with git.worktree(…)` and
 `parallel { }`, each of whose branches is a node too — which wrap a block of other
 steps. Control flow (`if`, `for`, `break`, `continue`) and `with env.vars(…)` open no node of
 their own: the steps they run take their place in the tree.
@@ -163,7 +163,7 @@ your config directory's `skills/`, or a plugin such as `@afkd/telegram`.
 
 A **jail** is a named confinement policy: what is readable, what is writable,
 which hosts and ports the network reaches, and which of the daemon's environment
-variables its commands get. Attaching it to a region — `with jail(repo_only) { … }`
+variables its commands get. Attaching it to a region — `jailed repo_only { … }`
 — confines *every* command inside that region, not just the agent's own.
 
 Confinement is **fail-closed by construction**. If a policy needs a confinement

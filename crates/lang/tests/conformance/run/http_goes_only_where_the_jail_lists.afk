@@ -22,26 +22,29 @@ pinger :: service(manual) {
   on_run proc(run: afkd.Run) {
     url := "http://127.0.0.1:9/ping/日本"
     mut seen: list[str] = [ ]
-    with jail(offline) {
+    shut := jailed offline {
       match net.http_get(url, timeout=0s) {
-        .Ok(resp) => list.push(mut seen, "#{resp.status}")
-        .Err(err) => list.push(mut seen, err.message)
+        .Ok(resp) => "#{resp.status}"
+        .Err(err) => err.message
       }
     }
-    with jail(lab) {
+    list.push(mut seen, shut)
+    listed := jailed lab {
       match net.http_post(url, "{\"namn\": \"Åsa ✓\"}") {
-        .Ok(resp) => list.push(mut seen, "#{resp.status}")
-        .Err(err) => list.push(mut seen, err.message)
+        .Ok(resp) => "#{resp.status}"
+        .Err(err) => err.message
       }
     }
-    with jail(wide) {
-      with jail(offline) {
+    list.push(mut seen, listed)
+    narrowed := jailed wide {
+      jailed offline {
         match net.http_request("delete", url) {
-          .Ok(resp) => list.push(mut seen, "#{resp.status}")
-          .Err(err) => list.push(mut seen, err.message)
+          .Ok(resp) => "#{resp.status}"
+          .Err(err) => err.message
         }
       }
     }
+    list.push(mut seen, narrowed)
     for line in seen {
       $ echo #{line}
     }

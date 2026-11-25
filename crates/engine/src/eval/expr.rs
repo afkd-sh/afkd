@@ -62,6 +62,7 @@ impl Evaluator<'_, '_> {
             Expr::If(stmt) => self.if_value(frame, stmt, ctx)?,
             Expr::Match { value, arms } => self.match_value(frame, value, arms, ctx)?,
             Expr::With { scope, body } => self.with_value(frame, scope, body, ctx)?,
+            Expr::Jailed { jail, body } => self.jailed_value(frame, jail, body, ctx)?,
             Expr::Ok(value) => Val::Ok(Box::new(self.eval(frame, value, ctx)?)),
             // A plugin struct's secret field: masked from the moment it holds its value.
             Expr::Secret(value) => {

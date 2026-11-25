@@ -317,6 +317,7 @@ impl<'p> Scan<'_, 'p, '_> {
             StmtKind::For(stmt) => self.for_stmt(stmt),
             StmtKind::Parallel { .. } => self.found("a `parallel`", stmt.span),
             StmtKind::With { .. } => self.found("a `with`", stmt.span),
+            StmtKind::Jailed { .. } => self.found("a jailed block", stmt.span),
             StmtKind::Shell(_) => self.found("a `$` command", stmt.span),
             StmtKind::Return(values) => {
                 for value in values {
@@ -408,6 +409,7 @@ impl<'p> Scan<'_, 'p, '_> {
             }
             ExprKind::Shell(_) => self.found("a `$` command", expr.span),
             ExprKind::With(_) => self.found("a `with`", expr.span),
+            ExprKind::Jailed(_) => self.found("a jailed block", expr.span),
             ExprKind::Proc(_) => self.found("a proc written inline", expr.span),
             ExprKind::If(stmt) => self.if_stmt(stmt),
             ExprKind::Match(stmt) => self.match_stmt(stmt),
@@ -518,7 +520,11 @@ impl<'p> Resolver<'p, '_> {
                     }
                 }
             },
-            ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Shell(_) => {}
+            ExprKind::If(_)
+            | ExprKind::Match(_)
+            | ExprKind::With(_)
+            | ExprKind::Jailed(_)
+            | ExprKind::Shell(_) => {}
             _ => {
                 for sub in expr.subexprs() {
                     self.load_calls_in(file, site, sub);
@@ -1579,6 +1585,7 @@ impl<'p> Resolver<'p, '_> {
             // The scan refused each of these before the proc ran.
             StmtKind::Parallel { .. }
             | StmtKind::With { .. }
+            | StmtKind::Jailed { .. }
             | StmtKind::Shell(_)
             | StmtKind::Decl(_) => Err(Stop::Stuck),
         }
@@ -1933,6 +1940,7 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::SelfRef
             | ExprKind::Shell(_)
             | ExprKind::With(_)
+            | ExprKind::Jailed(_)
             | ExprKind::Proc(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)

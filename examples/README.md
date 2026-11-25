@@ -43,7 +43,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`03-daily-schedule`](gallery/03-daily-schedule/) | `service(daily)` + `at` / `day` / `timezone` / `catch_up` — wall-clock times on chosen weekdays, and `time.weekday`, the `time.Weekday` that `day` lists. |
 | [`04-hourly-window`](gallery/04-hourly-window/) | `service(hourly)` + `at ":MM"` / `between` — minutes past the hour, inside an active window. |
 | [`05-watch-rebuild`](gallery/05-watch-rebuild/) | `service(fswatch)` + `paths` / `events` / `match` / `ignore` / `debounce`, and `on_run proc(run, changes)` — react to filesystem changes. |
-| [`06-jail`](gallery/06-jail/) | A reusable `name :: jail { … }` policy applied two ways: a `with jail(name) { … }` region and the whole-service `jail name` setting. |
+| [`06-jail`](gallery/06-jail/) | A reusable `name :: jail { … }` policy applied two ways: a `jailed name { … }` region and the whole-service `jail name` setting. |
 | [`07-worktree`](gallery/07-worktree/) | `with git.worktree("<rev>") { for _ in 0..<3 { … match sh("cmd") { .Ok(_) => break; .Err(_) => { } } } }` — an isolated worktree with a retry loop. |
 | [`08-service-lifecycle`](gallery/08-service-lifecycle/) | `on_start` / `on_run` / `on_stop` — set up once, run each time, tear down defensively. |
 | [`09-agent-permissions`](gallery/09-agent-permissions/) | An agent with `allow` / `deny`, names and rules, a stricter second agent instead of a call-site override, and `fs.read_file` for a prompt file. |

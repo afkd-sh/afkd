@@ -2811,10 +2811,10 @@ repo_only :: jail {
 heavy :: queue { capacity 2 }
 
 ship_task :: proc(run: afkd.Run) {
-  with jail(repo_only) {
+  jailed repo_only {
     scribe(`
       Prose, never config: do not send to nightwatch or enter
-      jail(scratch_only) here, though both are declared below.
+      jailed scratch_only here, though both are declared below.
       Wide, and unicode: 世界 ✓. Write to #{run.scratch_dir}/plan.md.
       `
     )
@@ -2948,9 +2948,9 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // other things (which the scanner must not read as code), unicode in the text, a
     // qualified name (defined by its own package), and a repeat of a name already framed.
     let partial = "reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
-                   jail(nothing): this is prose.\n  `\n)\n\
+                   jailed nothing: this is prose.\n  `\n)\n\
                    // afkd.run(\"ghost\") in a comment frames nothing\n\
-                   with jail(repo_only) {\n  $ cargo test -- jail(nothing)\n}\n\
+                   jailed repo_only {\n  $ cargo test -- jailed nothing\n}\n\
                    afkd.set_capacity(\"heavy\", 1)\n\
                    afkd.run(\"cleanup_pass\")\n\
                    afkd.stop(self)\n\

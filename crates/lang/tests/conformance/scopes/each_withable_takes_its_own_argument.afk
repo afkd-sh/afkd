@@ -1,6 +1,6 @@
 // case: fail
 // spec: 13.8
-// Each withable takes its own argument: a jail, a revision and the checkout by name, a map of
+// Each withable takes its own argument: a revision and the checkout by name, a map of
 // variables, a lane.
 import "afkd"; import "std:env"; import "std:git"; import "svc:manual"
 
@@ -27,16 +27,13 @@ ship :: service(manual) {
     with git.worktree("main", repo="../plugins — 日本 it's") {
       $ cargo test
     }
-    with jail("work_jail") { // error: expected afkd.Jail, found str // note: parameter j of jail takes an afkd.Jail
-      $ make
-    }
     with queue(work_jail) { // error: expected afkd.Queue, found afkd.Jail // note: parameter q of queue takes an afkd.Queue
       $ make
     }
     lane := queue(heavy) // error: an afkd.Scope is valid only directly after with // hint: enter it: with queue(heavy) { … }
     with git.worktree("origin/master") {
       with env.vars({ DEPLOY_ENV: "日本" }) {
-        with jail(work_jail) {
+        jailed work_jail {
           with queue(heavy) {
             $ ./deploy.sh
           }

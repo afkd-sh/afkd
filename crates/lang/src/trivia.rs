@@ -269,6 +269,10 @@ impl<'t> Tree<'t> {
                 self.expr(scope);
                 self.block(body);
             }
+            StmtKind::Jailed { jail, body } => {
+                self.expr(jail);
+                self.block(body);
+            }
             StmtKind::Return(values) => {
                 for value in values {
                     self.expr(value);
@@ -364,6 +368,10 @@ impl<'t> Tree<'t> {
             ExprKind::With(with) => {
                 self.expr(&mut with.scope);
                 self.block(&mut with.body);
+            }
+            ExprKind::Jailed(jailed) => {
+                self.expr(&mut jailed.jail);
+                self.block(&mut jailed.body);
             }
             ExprKind::Proc(proc) => self.proc(proc),
             ExprKind::Call { callee, args } => {

@@ -93,7 +93,7 @@ acme :: service(interval) {
   every 1h
 
   // `jail` confines every slot of the service, and so every proc and agent they
-  // call. `with jail(repo_only) { ... }` would confine one block instead.
+  // call. `jailed repo_only { ... }` would confine one block instead.
   work_dir REPO
   jail     repo_only
 

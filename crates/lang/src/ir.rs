@@ -421,7 +421,7 @@ impl Stmt {
                 scope.strip_lines();
                 body.strip_lines();
             }
-            StmtKind::Block(body) => body.strip_lines(),
+            StmtKind::Jailed { body, .. } | StmtKind::Block(body) => body.strip_lines(),
             StmtKind::Let { value, .. }
             | StmtKind::LetMany { value, .. }
             | StmtKind::Discard(value)
@@ -522,6 +522,13 @@ pub enum StmtKind {
     With {
         /// The scope entered.
         scope: Expr,
+        /// The statements run inside it.
+        body: Block,
+    },
+    /// `jailed NAME { }` (§8.2): the block runs inside the declared jail.
+    Jailed {
+        /// The jail, by identity.
+        jail: DefRef,
         /// The statements run inside it.
         body: Block,
     },
@@ -790,6 +797,14 @@ pub enum Expr {
         /// The statements run inside it.
         body: Block,
     },
+    /// `jailed NAME { }` where a value stands (§8.2): its block's value, given once the
+    /// jail is left.
+    Jailed {
+        /// The jail, by identity.
+        jail: DefRef,
+        /// The statements run inside it.
+        body: Block,
+    },
     /// A proc written inline (§6.4), made when it is evaluated: the hidden proc `proc`, by
     /// identity, `<holder>::proc@<line>`, which takes each of `copies` as a trailing named-only
     /// parameter. The value is that proc itself when nothing is copied, else the proc bound to
@@ -820,6 +835,7 @@ impl Expr {
                 scope.strip_lines();
                 body.strip_lines();
             }
+            Self::Jailed { body, .. } => body.strip_lines(),
             Self::Agent(made) => {
                 for arg in &mut made.args {
                     arg.value.strip_lines();

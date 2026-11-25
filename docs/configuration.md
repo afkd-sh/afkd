@@ -385,7 +385,8 @@ therefore namespace-local, and a pid recorded in one step means nothing in anoth
 A jail is applied two ways. The service setting `jail name` wraps every slot the
 service has — `on_start`, `on_stop`, its run slots and a tracker's hooks (a plugin action a
 hook calls still runs in the plugin's own process: the jail confines the slot's commands
-and agents, not the plugin). `with jail(name) { … }` confines one block. Nested
+and agents, not the plugin). `jailed name { … }` confines one block, and gives its
+last line as its value where a value stands. Nested
 jails compose by **meet**: an inner scope can only tighten — the network takes the
 narrower value, the paths intersect and only the names every `env` lists pass — and the
 confinement carries into every proc called and every agent called inside.
@@ -413,7 +414,7 @@ fix_flaky :: service(interval) {
 
   on_run proc(run) {
     $ git fetch origin main
-    with jail(repo_only) {
+    jailed repo_only {
       match fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
         .Ok(_) => { }
         .Err(e) => fail("fixer: #{e.message}")
