@@ -25,19 +25,35 @@ pub const MASKED: &str = "***";
 /// copy of its trigger's, so what it registers ends with it. Its `Debug` prints how many
 /// texts it masks, never one of them.
 #[derive(Clone, Default)]
-pub struct Mask(Arc<RwLock<Secrets>>);
+pub struct Mask {
+    /// The texts masked, shared by every clone.
+    held: Arc<RwLock<Secrets>>,
+    /// What each text newly registered is told to, once: a run's secrets forwarded to the
+    /// process that holds the real mask. Shared by every clone and carried over by
+    /// [`detached`](Self::detached).
+    hook: Option<Hook>,
+}
+
+/// What a forwarding [`Mask`] tells each text it newly registers to.
+type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Mask {
+    /// A mask that masks as any does, and calls `hook` once with each text it newly registers
+    /// through [`add`](Self::add) or [`extend`](Self::extend): one it did not already hold. The
+    /// hook runs after the mask's lock is released, and is carried by its clones and its
+    /// [`detached`](Self::detached) copies.
+    #[must_use]
+    pub fn forwarding(hook: Hook) -> Self {
+        Self {
+            held: Arc::default(),
+            hook: Some(hook),
+        }
+    }
+
     /// Registers `text` and each form afkd writes it in; an empty text masks nothing, so it
     /// is never registered.
     pub fn add(&self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        let mut held = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        for form in forms(text) {
-            held.add(&form);
-        }
+        self.register([text]);
     }
 
     /// Registers each of `secrets`, as [`add`](Self::add) does.
@@ -45,31 +61,56 @@ impl Mask {
         if secrets.is_empty() {
             return;
         }
-        let mut held = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        for text in secrets.iter().filter(|text| !text.is_empty()) {
-            for form in forms(text) {
-                held.add(&form);
+        self.register(secrets.iter());
+    }
+
+    /// Registers each non-empty one of `texts` with its forms, then tells the hook of each the
+    /// mask did not already hold, in order, with the lock released. A text already held still
+    /// has its forms registered, as it always did: it may have come in as another's form.
+    fn register<'t>(&self, texts: impl IntoIterator<Item = &'t str>) {
+        let mut new = Vec::new();
+        {
+            let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
+            for text in texts.into_iter().filter(|text| !text.is_empty()) {
+                if !held.contains(text) {
+                    new.push(text);
+                }
+                for form in forms(text) {
+                    held.add(&form);
+                }
+            }
+        }
+        if let Some(hook) = &self.hook {
+            for text in new {
+                hook(text);
             }
         }
     }
 
     /// A mask holding what this one holds now, sharing nothing with it after: what a run
-    /// masks with, so a secret one run registers is not its trigger's, nor the next run's.
+    /// masks with, so a secret one run registers is not its trigger's, nor the next run's. It
+    /// forwards to the same hook, if this one does.
     #[must_use]
     pub fn detached(&self) -> Self {
         let held = self
-            .0
+            .held
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        Self(Arc::new(RwLock::new(held)))
+        Self {
+            held: Arc::new(RwLock::new(held)),
+            hook: self.hook.clone(),
+        }
     }
 
     /// How many texts it masks: each secret, and each form of it afkd writes that differs
     /// from it.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.read().unwrap_or_else(PoisonError::into_inner).len()
+        self.held
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// Whether it holds none.
@@ -98,7 +139,7 @@ impl Mask {
     /// mask, so no part of either shows. Borrowed when it holds none.
     #[must_use]
     pub fn mask_bytes<'t>(&self, bytes: &'t [u8]) -> Cow<'t, [u8]> {
-        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let held = self.held.read().unwrap_or_else(PoisonError::into_inner);
         let mut spans: Vec<(usize, usize)> = Vec::new();
         for secret in held.iter().map(str::as_bytes) {
             if secret.len() > bytes.len() {
@@ -225,6 +266,56 @@ mod tests {
         assert_eq!(mask.len(), 1);
         // Its Debug tells how many, never which.
         assert!(!format!("{mask:?}").contains("tok"), "{mask:?}");
+    }
+
+    /// A forwarding mask tells its hook each text it newly registers once, in order: a text
+    /// it already held, and an empty one, are not told again. It masks locally as any mask
+    /// does, and a clone and a detached copy forward too.
+    #[test]
+    fn a_forwarding_mask_tells_its_hook_each_new_text_once_and_still_masks() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let mask = {
+            let seen = Arc::clone(&seen);
+            Mask::forwarding(Arc::new(move |text: &str| {
+                seen.lock().unwrap().push(text.to_owned());
+            }))
+        };
+        let told = || seen.lock().unwrap().clone();
+
+        mask.add("lin_api_秘密0123");
+        mask.add("lin_api_秘密0123");
+        mask.add("");
+        assert_eq!(told(), ["lin_api_秘密0123"]);
+
+        let mut secrets = Secrets::default();
+        secrets.add("lin_api_秘密0123");
+        secrets.add("tök-é");
+        secrets.add("");
+        mask.extend(&secrets);
+        assert_eq!(told(), ["lin_api_秘密0123", "tök-é"]);
+
+        assert_eq!(
+            mask.mask("a lin_api_秘密0123 and tök-é"),
+            "a *** and ***",
+            "forwarding left the local mask bare"
+        );
+
+        let clone = mask.clone();
+        clone.add("clône-1");
+        let detached = mask.detached();
+        detached.add("détaché-2");
+        assert_eq!(
+            told(),
+            ["lin_api_秘密0123", "tök-é", "clône-1", "détaché-2"]
+        );
+        // The detached copy masks what it held and what it was given, and the mask it came
+        // from has not heard of the second.
+        assert_eq!(detached.mask("tök-é détaché-2"), "*** ***");
+        assert_eq!(mask.mask("détaché-2"), "détaché-2");
+        // A clone shares the set, so a text it already registered is not told twice.
+        assert_eq!(clone.mask("clône-1"), "***");
+        clone.add("clône-1");
+        assert_eq!(told().len(), 4);
     }
 
     #[test]

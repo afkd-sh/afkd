@@ -10,12 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_lang::{Secrets, Value};
+use serde::{Deserialize, Serialize};
 
 use crate::context::RunContext;
 use crate::payload::Item;
 
 /// How a plugin action call ended, when the plugin answered it or the wire failed it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionEnd {
     /// The plugin did the action.
     pub ok: bool,
@@ -32,7 +33,7 @@ pub struct ActionEnd {
 
 /// What a plugin action's call gives besides its error, which its manifest's `returns`
 /// decides (reference §13.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Made {
     /// The action names no `returns`: the call gives `nil`, or its `<leaf>.Error`.
     Nothing,
@@ -259,7 +260,7 @@ impl PluginCalls for NoPluginCalls {
 
 /// What a post-run hook's context carries for its `outcome` parameter. Cost and turns are
 /// not among them: they live on the replies of the sends that spent them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostRun {
     /// Whether the run went well: `true` for `on_done` and `on_park`, `false` for
     /// `on_fail`.
@@ -269,4 +270,45 @@ pub struct PostRun {
     /// Why it did not go well: the run's fault, or `failed` when it failed with none;
     /// empty when ok.
     pub error: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An action's end, in each shape of what it made, and a post-run outcome come back
+    /// equal from their JSON, unicode intact.
+    #[test]
+    fn an_action_end_and_a_post_run_round_trip_through_serde_json() {
+        let mut item = Item::new("カード-7", "kanban:カード-7");
+        item.plugin = "@acme/kanban".to_owned();
+        item.handle = "Card".to_owned();
+        let mut secrets = Secrets::default();
+        secrets.add("pässwörd-🔑");
+        let made = [
+            Made::Nothing,
+            Made::Handle(Some(item.clone())),
+            Made::Handles(Some(vec![item, Item::new("b", "k-b")])),
+            Made::Value(Some(Value::Str("Größe ✓".to_owned()))),
+            Made::Value(None),
+        ];
+        for made in made {
+            let end = ActionEnd {
+                ok: false,
+                error: "überlastet: später versuchen".to_owned(),
+                made,
+                duration: Duration::from_millis(1_250),
+                secrets: secrets.clone(),
+            };
+            let text = serde_json::to_string(&end).unwrap();
+            assert_eq!(serde_json::from_str::<ActionEnd>(&text).unwrap(), end);
+        }
+        let post = PostRun {
+            ok: false,
+            duration: Duration::new(3, 5_000),
+            error: "échec: 失敗".to_owned(),
+        };
+        let text = serde_json::to_string(&post).unwrap();
+        assert_eq!(serde_json::from_str::<PostRun>(&text).unwrap(), post);
+    }
 }

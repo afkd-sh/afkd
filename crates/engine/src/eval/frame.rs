@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use super::value::Val;
 use super::Fault;
 
@@ -17,7 +19,7 @@ pub(crate) fn not_passed(name: &str) -> String {
 /// One step from a local into the collection it holds, its index or key already
 /// evaluated. The evaluator's own, not the IR's: it is what a target's `Field` and
 /// `Index` chain comes to once run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) enum PathStep {
     /// `.name`, a literal map key.
     Field(String),
@@ -29,7 +31,7 @@ pub(crate) enum PathStep {
 
 /// The locals of one proc call or slot run. `Clone` copies every local, as a
 /// `parallel` branch starts from a copy of its statement's (§7.7).
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Frame {
     /// The file the code is written in.
     pub(crate) file: PathBuf,
@@ -270,6 +272,48 @@ mod tests {
         let mut frame = Frame::new(PathBuf::from("daemon.afk"), 4);
         frame.declare(name, value);
         frame
+    }
+
+    /// A frame with nested scopes, an unpassed slot parameter and unicode in its file, its
+    /// locals and its path steps comes back from its JSON as the same frame. `Frame` has no
+    /// `PartialEq`, so the two are compared as `serde_json` values, and as what they read.
+    #[test]
+    fn a_frame_round_trips_through_serde_json() {
+        let mut frame = Frame::slot(
+            PathBuf::from("デーモン/daemon.afk"),
+            9,
+            &[Some("título".to_owned()), Some("mía".to_owned())],
+            vec![Val::Str("Größe ✓".into())],
+        );
+        frame.push();
+        frame.declare(
+            "résumé",
+            Val::Map(BTreeMap::from([(
+                "日本 ✓".into(),
+                Val::List(vec![Val::Int(1), Val::Str("ünï".into())]),
+            )])),
+        );
+        frame.push();
+        frame.declare("n", Val::Int(-3));
+        let text = serde_json::to_string(&frame).unwrap();
+        let back: Frame = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&frame).unwrap()
+        );
+        assert_eq!(back.file, frame.file);
+        assert_eq!(back.line, 9);
+        assert!(back.is_unpassed("mía"));
+        assert!(!back.is_unpassed("título"));
+        assert_eq!(back.get("título"), Some(&Val::Str("Größe ✓".into())));
+        assert_eq!(back.get("n"), Some(&Val::Int(-3)));
+        let steps = vec![
+            PathStep::Field("日本".into()),
+            PathStep::Key("clé".into()),
+            PathStep::Index(-1),
+        ];
+        let text = serde_json::to_string(&steps).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<PathStep>>(&text).unwrap(), steps);
     }
 
     /// A read gives a copy of what is at the place, and faults where a write cannot land: a key

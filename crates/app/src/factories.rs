@@ -442,6 +442,12 @@ impl Worker for WorkerRouter {
             .get(worker_kind)
             .map_or_default(|worker| worker.blank_reply_fields(worker_kind))
     }
+
+    fn runs_in_daemon(&self, worker_kind: &str) -> bool {
+        self.workers
+            .get(worker_kind)
+            .is_some_and(|worker| worker.runs_in_daemon(worker_kind))
+    }
 }
 
 /// The Claude worker's factory: validate the agents' settings and take the host requirements
@@ -1357,6 +1363,40 @@ mod tests {
             BTreeMap::from([("score".into(), Value::Int(0))])
         );
         assert!(router.blank_reply_fields("claude").is_empty());
+    }
+
+    /// The router answers `runs_in_daemon` as the worker it routes the kind to does: a kind
+    /// whose worker says so is in the daemon, one whose worker keeps the default is not, and
+    /// a kind it routes nowhere is not.
+    #[test]
+    fn the_router_forwards_runs_in_daemon_per_kind() {
+        struct Answering;
+        impl Worker for Answering {
+            fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                Ok(RunOutcome::finished())
+            }
+
+            fn runs_in_daemon(&self, _worker_kind: &str) -> bool {
+                true
+            }
+        }
+        struct Default;
+        impl Worker for Default {
+            fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                Ok(RunOutcome::finished())
+            }
+        }
+        let workers: HashMap<String, Box<dyn Worker + Send + Sync>> = HashMap::from([
+            (
+                "@acme/échoer.echoer".to_owned(),
+                Box::new(Answering) as Box<dyn Worker + Send + Sync>,
+            ),
+            ("claude".to_owned(), Box::new(Default)),
+        ]);
+        let router = WorkerRouter { workers };
+        assert!(router.runs_in_daemon("@acme/échoer.echoer"));
+        assert!(!router.runs_in_daemon("claude"));
+        assert!(!router.runs_in_daemon("@acme/nowhere.kind"));
     }
 
     /// A minimal never-emitting [`ServiceCtx`] naming `service` — enough to drive a

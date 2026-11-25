@@ -587,6 +587,12 @@ impl Secrets {
         }
     }
 
+    /// Whether `text` is one of them.
+    #[must_use]
+    pub fn contains(&self, text: &str) -> bool {
+        self.0.contains(text)
+    }
+
     /// Each text, in byte-wise order.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)

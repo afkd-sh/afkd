@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use afkd_lang::{fold_name, instance_family};
+use afkd_lang::{fold_name, instance_family, LifecycleAction};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::clock::{Clock, WaitOutcome};
@@ -200,7 +200,7 @@ pub const QUIT_REFUSAL: &str = "the daemon is shutting down";
 /// How one dispatched [`ServiceControl`] ended, as reported to a `wait true` step. Only
 /// [`TimedOut`](Self::TimedOut) and [`Refused`](Self::Refused) fault the step: shutdown,
 /// an undelivered control and another actor's supersede are not this step's error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LifecycleOutcome {
     /// The command reached its terminal state: parked, re-armed, or the run delivered.
     Completed,
@@ -435,11 +435,50 @@ impl ControlSender {
 /// meets a supervisor sends into the void; a handle outliving the supervisor is inert.
 #[derive(Clone, Debug)]
 pub struct ControlHandle {
-    /// `None` is the detached Null Object; `Some` is the supervisor's own sender.
-    sender: Option<ControlSender>,
+    /// Where the handle's commands go.
+    route: Route,
     /// The services the supervisor's table holds, which a name is judged against before it
     /// is sent.
     roster: Roster,
+}
+
+/// Where a [`ControlHandle`]'s commands go.
+#[derive(Clone, Debug)]
+enum Route {
+    /// Nowhere: the detached Null Object.
+    Detached,
+    /// The supervisor's own control channel.
+    Supervisor(ControlSender),
+    /// A port to the process the supervisor runs in, which answers the lifecycle calls and the
+    /// read of the drain.
+    Port(Arc<dyn ControlPort>),
+}
+
+/// What a run in another process reaches its daemon's control through: the two answers of a
+/// [`ControlHandle`] that are the daemon's to give.
+pub(crate) trait ControlPort: Send + Sync + std::fmt::Debug {
+    /// What [`ControlHandle::lifecycle`] gives, answered by the daemon.
+    fn lifecycle(
+        &self,
+        action: LifecycleAction,
+        name: &str,
+        wait: bool,
+        timeout: Duration,
+        stop: &StopToken,
+    ) -> Option<LifecycleOutcome>;
+
+    /// What [`ControlHandle::is_stopping`] gives, read off the daemon.
+    fn is_stopping(&self) -> bool;
+}
+
+/// The [`ServiceControl`] a lifecycle `action` on the service `name` sends.
+pub(crate) fn control_of(action: LifecycleAction, name: String) -> ServiceControl {
+    match action {
+        LifecycleAction::Start => ServiceControl::Start { name, recipe: None },
+        LifecycleAction::Stop => ServiceControl::Stop(name),
+        LifecycleAction::Restart => ServiceControl::Restart { name },
+        LifecycleAction::Trigger => ServiceControl::Run { name },
+    }
 }
 
 impl ControlHandle {
@@ -447,7 +486,7 @@ impl ControlHandle {
     #[must_use]
     pub fn noop() -> Self {
         Self {
-            sender: None,
+            route: Route::Detached,
             roster: Roster::default(),
         }
     }
@@ -457,30 +496,58 @@ impl ControlHandle {
     #[must_use]
     pub fn new(sender: ControlSender, roster: Roster) -> Self {
         Self {
-            sender: Some(sender),
+            route: Route::Supervisor(sender),
             roster,
         }
     }
 
-    /// Whether a supervisor is on the other end: a daemon's run. A script's handle is
-    /// detached, so its daemon calls go to its daemon over the control endpoint instead.
+    /// An attached handle whose lifecycle calls and read of the drain go through `port`. Its
+    /// sends are inert and it judges no name: the far side's handle does.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a jail's channel makes the port handle; in this part only tests do"
+        )
+    )]
+    #[must_use]
+    pub(crate) fn ported(port: Arc<dyn ControlPort>) -> Self {
+        Self {
+            route: Route::Port(port),
+            roster: Roster::default(),
+        }
+    }
+
+    /// Whether a supervisor is on the other end: a daemon's run, or a port to one. A script's
+    /// handle is detached, so its daemon calls go to its daemon over the control endpoint
+    /// instead.
     #[must_use]
     pub fn is_attached(&self) -> bool {
-        self.sender.is_some()
+        !matches!(self.route, Route::Detached)
+    }
+
+    /// The supervisor's own sender, when the handle has one: a port's far side judges and
+    /// sends for itself.
+    fn supervisor(&self) -> Option<&ControlSender> {
+        match &self.route {
+            Route::Supervisor(sender) => Some(sender),
+            Route::Detached | Route::Port(_) => None,
+        }
     }
 
     /// Whether the supervisor this handle reaches has no service `name` addresses
     /// ([`Roster::reaches`]), so a lifecycle command naming it would change nothing. `false`
-    /// when detached: there is no supervisor to judge it, and a send goes nowhere anyway.
+    /// when detached or ported: there is no supervisor here to judge it, and a send goes
+    /// nowhere anyway.
     pub(crate) fn lacks_service(&self, name: &str) -> bool {
-        self.sender.is_some() && !self.roster.reaches(name)
+        self.supervisor().is_some() && !self.roster.reaches(name)
     }
 
-    /// Enqueues `control` and returns; a no-op when detached. Never re-entrant, but not
-    /// deferred past this run either: the supervisor may dispatch it while the run is still
-    /// running.
+    /// Enqueues `control` and returns; a no-op when detached or ported. Never re-entrant, but
+    /// not deferred past this run either: the supervisor may dispatch it while the run is
+    /// still running.
     pub fn send(&self, control: ServiceControl) {
-        if let Some(sender) = &self.sender {
+        if let Some(sender) = self.supervisor() {
             sender.send(control);
         }
     }
@@ -488,7 +555,7 @@ impl ControlHandle {
     /// [`send`](Self::send) with the name read as a family, dispatched once per live copy.
     /// A run's only producer of [`ControlScope::Family`] beside its awaiting twin.
     pub(crate) fn send_family(&self, control: ServiceControl) {
-        if let Some(sender) = &self.sender {
+        if let Some(sender) = self.supervisor() {
             sender.send_request(ControlRequest {
                 command: control,
                 ack: None,
@@ -498,14 +565,14 @@ impl ControlHandle {
     }
 
     /// [`send_family`](Self::send_family) carrying a completion handle, returning the
-    /// [`AckWaiter`] that resolves once every copy has settled. `None` when detached, so a
-    /// `wait true` step proceeds without waiting. The wake is a child of `stop`.
+    /// [`AckWaiter`] that resolves once every copy has settled. `None` when detached or
+    /// ported, so a `wait true` step proceeds without waiting. The wake is a child of `stop`.
     pub(crate) fn send_family_awaiting(
         &self,
         control: ServiceControl,
         stop: &StopToken,
     ) -> Option<AckWaiter> {
-        let sender = self.sender.as_ref()?;
+        let sender = self.supervisor()?;
         let (ack, waiter) = AckWaiter::pair(stop);
         sender.send_request(ControlRequest {
             command: control,
@@ -513,6 +580,52 @@ impl ControlHandle {
             scope: ControlScope::Family,
         });
         Some(waiter)
+    }
+
+    /// Sends the lifecycle `action` to another service `name`, every live copy of it, and
+    /// waits for the supervisor's answer when `wait` is true, bounded by `timeout` on `clock`:
+    /// `None` when it was queued without waiting. A name the supervisor has no service by is
+    /// sent nowhere and answers `NoOp`, waiting or not. A call on the running service's own
+    /// family never comes here: `service_action` defers it until the code has ended. A ported
+    /// handle asks its port, whose far side judges the name.
+    pub fn lifecycle(
+        &self,
+        action: LifecycleAction,
+        name: &str,
+        wait: bool,
+        timeout: Duration,
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> Option<LifecycleOutcome> {
+        if let Route::Port(port) = &self.route {
+            return port.lifecycle(action, name, wait, timeout, stop);
+        }
+        // A name the daemon has no service by is a no-op: nothing reaches the supervisor, so
+        // it reports no state for a service it does not run.
+        if self.lacks_service(name) {
+            return Some(LifecycleOutcome::NoOp);
+        }
+        let command = control_of(action, name.to_owned());
+        if !wait {
+            self.send_family(command);
+            return None;
+        }
+        // A detached handle makes a waiting action `Undelivered`, and the action proceeds.
+        let outcome = match self.send_family_awaiting(command, stop) {
+            Some(waiter) => waiter.wait(clock, stop, Some(timeout)),
+            None => LifecycleOutcome::Undelivered,
+        };
+        Some(outcome)
+    }
+
+    /// Whether the run is being drained (`afkd.is_stopping`): `stop`'s own reading, or the
+    /// daemon's through a port.
+    #[must_use]
+    pub fn is_stopping(&self, stop: &StopToken) -> bool {
+        match &self.route {
+            Route::Port(port) => port.is_stopping(),
+            Route::Detached | Route::Supervisor(_) => stop.is_stopped(),
+        }
     }
 }
 
@@ -528,6 +641,27 @@ pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ControlReq
 mod tests {
     use super::*;
     use crate::testutil::{FakeClock, Tick};
+
+    /// Every way a lifecycle command can end comes back equal from its JSON.
+    #[test]
+    fn a_lifecycle_outcome_round_trips_through_serde_json() {
+        let outcomes = [
+            LifecycleOutcome::Completed,
+            LifecycleOutcome::NoOp,
+            LifecycleOutcome::Superseded,
+            LifecycleOutcome::Interrupted,
+            LifecycleOutcome::Undelivered,
+            LifecycleOutcome::TimedOut,
+            LifecycleOutcome::Refused,
+        ];
+        for outcome in outcomes {
+            let text = serde_json::to_string(&outcome).unwrap();
+            assert_eq!(
+                serde_json::from_str::<LifecycleOutcome>(&text).unwrap(),
+                outcome
+            );
+        }
+    }
 
     #[test]
     fn a_plain_control_round_trips_and_one_that_holds_a_thread_does_not_serialise() {
@@ -714,6 +848,107 @@ mod tests {
         assert!(handle.is_attached());
         drop(rx);
         assert!(handle.is_attached());
+    }
+
+    /// A port that records each call it is asked and answers as it was told to.
+    #[derive(Debug)]
+    struct RecordingPort {
+        calls: Mutex<Vec<String>>,
+        outcome: Option<LifecycleOutcome>,
+        stopping: bool,
+    }
+
+    impl ControlPort for RecordingPort {
+        fn lifecycle(
+            &self,
+            action: LifecycleAction,
+            name: &str,
+            wait: bool,
+            timeout: Duration,
+            stop: &StopToken,
+        ) -> Option<LifecycleOutcome> {
+            let call = format!(
+                "lifecycle {action:?} {name} wait={wait} timeout={timeout:?} stopped={}",
+                stop.is_stopped()
+            );
+            lock(&self.calls).push(call);
+            self.outcome
+        }
+
+        fn is_stopping(&self) -> bool {
+            lock(&self.calls).push("is_stopping".to_owned());
+            self.stopping
+        }
+    }
+
+    #[test]
+    fn a_ported_handle_is_attached_forwards_both_calls_and_sends_nothing() {
+        let port = Arc::new(RecordingPort {
+            calls: Mutex::new(Vec::new()),
+            outcome: Some(LifecycleOutcome::Superseded),
+            stopping: true,
+        });
+        let handle = ControlHandle::ported(Arc::clone(&port) as Arc<dyn ControlPort>);
+        assert!(handle.is_attached());
+        // The port's far side judges the name: nothing here lacks a service.
+        assert!(!handle.lacks_service("ops/ビルダー"));
+
+        let stop = StopToken::new();
+        let clock = FakeClock::new([]);
+        let timeout = Duration::from_secs(90);
+        let got = handle.lifecycle(
+            LifecycleAction::Restart,
+            "ops/ビルダー",
+            true,
+            timeout,
+            &clock,
+            &stop,
+        );
+        assert_eq!(got, Some(LifecycleOutcome::Superseded));
+        // The stop is the run's own, read by the port as it is handed in; the port's answer
+        // for the drain stands over it.
+        assert!(!stop.is_stopped());
+        assert!(handle.is_stopping(&stop));
+        assert_eq!(
+            *lock(&port.calls),
+            [
+                "lifecycle Restart ops/ビルダー wait=true timeout=90s stopped=false",
+                "is_stopping"
+            ]
+        );
+
+        // Nothing is sent, and an awaiting send has nothing to wait on.
+        handle.send(ServiceControl::Stop("ops/ビルダー".into()));
+        handle.send_family(ServiceControl::Stop("ops/ビルダー".into()));
+        assert!(handle
+            .send_family_awaiting(ServiceControl::Stop("ops/ビルダー".into()), &stop)
+            .is_none());
+        assert_eq!(lock(&port.calls).len(), 2, "a send reached the port");
+        assert!(
+            clock.waits().is_empty(),
+            "the ported call waited on a clock"
+        );
+    }
+
+    /// A handle that is not ported reads the drain off the stop it is handed.
+    #[test]
+    fn an_unported_handle_reads_the_drain_off_its_stop() {
+        let stop = StopToken::new();
+        let (sender, _rx) = control_channel();
+        for handle in [
+            ControlHandle::noop(),
+            ControlHandle::new(sender, Roster::default()),
+        ] {
+            assert!(!handle.is_stopping(&stop));
+        }
+        stop.stop();
+        let (sender, _rx) = control_channel();
+        for handle in [
+            ControlHandle::noop(),
+            ControlHandle::new(sender, Roster::default()),
+        ] {
+            assert!(handle.is_stopping(&stop));
+        }
     }
 
     #[test]

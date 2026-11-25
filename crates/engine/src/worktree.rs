@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::context::RunToken;
@@ -11,7 +12,7 @@ use crate::context::RunToken;
 /// tree and is invisible under deny-by-default confinement, so a confined spawn must be
 /// granted it. Read-write dirs plus read-only carve-outs inside them, carried blindly:
 /// only the worktree adapter knows which paths close a sandbox-escape vector.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackingStore {
     /// Directories granted read-write to a confined spawn, structurally, never via a policy.
     pub read_write: Vec<PathBuf>,
@@ -38,7 +39,7 @@ impl BackingStore {
 }
 
 /// An isolated working copy produced by [`Worktrees::create`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
     repo: PathBuf,
     path: PathBuf,
@@ -137,4 +138,25 @@ pub trait Worktrees {
     /// Removes a copy and deletes its branch, in the repository it was cut in. Best-effort:
     /// never throws and never masks the body's outcome.
     fn teardown(&self, worktree: Worktree);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worktree with a backing store and unicode paths and branch comes back equal from
+    /// its JSON, as does the store alone.
+    #[test]
+    fn a_worktree_and_its_backing_store_round_trip_through_serde_json() {
+        let store = BackingStore::new(
+            vec![PathBuf::from("/repos/prøject/.git")],
+            vec![PathBuf::from("/repos/prøject/.git/hooks")],
+        );
+        let worktree = Worktree::new("/repos/prøject", "/tmp/wt/日本語", "afkd/run-é")
+            .with_backing_store(store.clone());
+        let text = serde_json::to_string(&store).unwrap();
+        assert_eq!(serde_json::from_str::<BackingStore>(&text).unwrap(), store);
+        let text = serde_json::to_string(&worktree).unwrap();
+        assert_eq!(serde_json::from_str::<Worktree>(&text).unwrap(), worktree);
+    }
 }

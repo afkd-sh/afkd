@@ -14,6 +14,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 
@@ -54,7 +56,7 @@ fn skill_under(plugin: &str, name: &str) -> Option<String> {
 /// ordered search roots, each installed plugin's skills directory, and each worker kind's
 /// staging subdir beneath the run's scratch. A worker kind absent
 /// from that map has no skills concept, so staging is a no-op for its agents.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SkillPrep {
     /// The ordered physical roots a skill name is resolved under; first hit wins.
     roots: Vec<PathBuf>,
@@ -332,6 +334,33 @@ mod tests {
     use crate::context::RunToken;
     use crate::testutil::MockFs;
     use std::collections::HashMap;
+
+    /// A skill-prep config with unicode roots and kinds comes back from its JSON as the
+    /// same value. It has no `PartialEq`, so the two are compared as `serde_json` values.
+    #[test]
+    fn a_skill_prep_round_trips_through_serde_json() {
+        let prep = SkillPrep::new(
+            vec![
+                PathBuf::from("/home/zoë/skills"),
+                PathBuf::from("/opt/技能"),
+            ],
+            HashMap::from([
+                ("claude".to_owned(), PathBuf::from(".claude-plugin/skills")),
+                ("gemini".to_owned(), PathBuf::from("扩展/skills")),
+            ]),
+        )
+        .with_plugin_roots(vec![(
+            "@acme/inbox".to_owned(),
+            PathBuf::from("/plugins/acmé/skills"),
+        )]);
+        let text = serde_json::to_string(&prep).unwrap();
+        let back: SkillPrep = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&prep).unwrap()
+        );
+        assert_eq!(back.staging_subdir("gemini"), prep.staging_subdir("gemini"));
+    }
 
     /// A run context whose scratch dir is `/scratch/run1` — the staging anchor the
     /// chokepoint stages skills under. The log sink is the default console sink (the

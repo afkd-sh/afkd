@@ -7,9 +7,11 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 /// How an agent's CLI reaches the server of one send's tools: the stdio MCP server it
 /// starts, and what a confined agent must be able to reach for that server to run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolMount {
     /// The program the CLI starts as its MCP server, named [`crate::mcp::SERVER`].
     pub command: PathBuf,
@@ -72,5 +74,23 @@ pub struct NoToolHost;
 impl ToolHost for NoToolHost {
     fn open(&self) -> Result<Box<dyn ToolListener>, String> {
         Err("this process serves no tools".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mount with unicode paths and arguments comes back equal from its JSON.
+    #[test]
+    fn a_tool_mount_round_trips_through_serde_json() {
+        let mount = ToolMount {
+            command: PathBuf::from("/usr/local/bin/afkd-brücke"),
+            args: vec!["--sock".to_owned(), "/tmp/sôcket/日本".to_owned()],
+            dir: PathBuf::from("/tmp/sôcket"),
+            read_only: vec![PathBuf::from("/usr/lib/libé.so")],
+        };
+        let text = serde_json::to_string(&mount).unwrap();
+        assert_eq!(serde_json::from_str::<ToolMount>(&text).unwrap(), mount);
     }
 }

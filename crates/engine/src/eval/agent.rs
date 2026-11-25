@@ -11,6 +11,7 @@ use std::time::Duration;
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{DefRef, Expr, MadeAgent, MadeArg, ToolItems, ToolList};
 use afkd_lang::{two_tools_fault, written_name, Agent, ReplyShape, Value};
+use serde::{Deserialize, Serialize};
 
 use super::frame::Frame;
 use super::json;
@@ -24,6 +25,31 @@ use crate::skills::prepare_skills;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 use crate::worker::{RunOutcome, WorkerError, WorkerTask};
+
+/// [`Spending::sessions`] as serde reads and writes it: a sequence of `[(agent, key), spent]`
+/// pairs, since `serde_json` can key an object only by a string.
+mod session_pairs {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::Spent;
+
+    pub(super) fn serialize<S: Serializer>(
+        sessions: &BTreeMap<(String, String), Spent>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(sessions)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<(String, String), Spent>, D::Error> {
+        Ok(Vec::<((String, String), Spent)>::deserialize(deserializer)?
+            .into_iter()
+            .collect())
+    }
+}
 
 impl Evaluator<'_, '_> {
     /// `agent(prompt)` or `session(prompt)`: the target, then the prompt, then the settings
@@ -258,15 +284,18 @@ impl Evaluator<'_, '_> {
 
 /// What the run's sends have spent (§9.3, §9.5): each agent's, by its identity, and each
 /// conversation's, by its agent and key, so every copy of a session reads the same sums.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Spending {
     agents: BTreeMap<String, Spent>,
+    /// Written as a sequence of `[(agent, key), spent]` pairs: JSON cannot key an object by
+    /// a pair.
+    #[serde(with = "session_pairs")]
     sessions: BTreeMap<(String, String), Spent>,
 }
 
 /// What an agent's or a conversation's sends have spent: their usage summed, and their
 /// spans.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 struct Spent {
     usage: Usage,
     duration_ms: i64,
@@ -712,6 +741,58 @@ mod tests {
     use crate::testutil::agent;
     use crate::trace::TraceEvent;
     use crate::worker::Worker;
+
+    /// What two agents and two of their conversations have spent, with unicode names and keys,
+    /// comes back from its JSON as the same sums. `Spending` has no `PartialEq`, so the two
+    /// are compared as `serde_json` values and as what they read.
+    #[test]
+    fn a_spending_round_trips_through_serde_json() {
+        let usage = |cost, turns, tokens| Usage {
+            cost,
+            turns,
+            tokens,
+        };
+        let mut spending = Spending::default();
+        spending.agents.insert(
+            "写手".to_owned(),
+            Spent {
+                usage: usage(0.25, Some(4), Some(1_200)),
+                duration_ms: 3_500,
+            },
+        );
+        spending.agents.insert(
+            "critic-é".to_owned(),
+            Spent {
+                usage: usage(0.5, None, None),
+                duration_ms: 90,
+            },
+        );
+        spending.sessions.insert(
+            ("写手".to_owned(), "thread/ü-1".to_owned()),
+            Spent {
+                usage: usage(0.125, Some(2), Some(600)),
+                duration_ms: 1_000,
+            },
+        );
+        spending.sessions.insert(
+            ("critic-é".to_owned(), "thread/ü-2".to_owned()),
+            Spent {
+                usage: usage(0.5, None, None),
+                duration_ms: 90,
+            },
+        );
+        let text = serde_json::to_string(&spending).unwrap();
+        let back: Spending = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&spending).unwrap()
+        );
+        assert_eq!(back.sessions.len(), 2);
+        let key = ("写手".to_owned(), "thread/ü-1".to_owned());
+        assert_eq!(back.sessions[&key].duration_ms, 1_000);
+        assert_eq!(back.sessions[&key].usage.turns, Some(2));
+        assert_eq!(back.agents["critic-é"].usage.tokens, None);
+    }
 
     /// A worker that records the task it was handed and finishes.
     struct CapturingWorker(Mutex<Option<WorkerTask>>);

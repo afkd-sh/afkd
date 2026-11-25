@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_lang::{Agent, ReplyShape, Value};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::inbox::Inbox;
@@ -196,7 +197,7 @@ impl WorkerTask {
 
 /// How a [`WorkerTask`] run ended. Only `Finished` lets a send succeed, and it means only
 /// that the run completed under its own power, not that the task succeeded.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RunOutcome {
     /// The run completed under its own power, with the usage its envelope confirmed and what
     /// a reply reads.
@@ -308,6 +309,14 @@ pub trait Worker {
         let _ = worker_kind;
         BTreeMap::new()
     }
+
+    /// Whether a run of `worker_kind` has to happen in the daemon's own process: a plugin's
+    /// worker, whose child the daemon holds. `false` for every compiled-in kind, which runs
+    /// wherever the code that sends does.
+    fn runs_in_daemon(&self, worker_kind: &str) -> bool {
+        let _ = worker_kind;
+        false
+    }
 }
 
 #[cfg(test)]
@@ -316,6 +325,55 @@ mod tests {
 
     fn sample_task() -> WorkerTask {
         WorkerTask::new("planner", "test-worker", "do it", ".")
+    }
+
+    /// A worker that overrides nothing runs wherever its code does: not in the daemon.
+    #[test]
+    fn a_minimal_worker_does_not_run_in_the_daemon() {
+        struct Minimal;
+        impl Worker for Minimal {
+            fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                Ok(RunOutcome::finished())
+            }
+        }
+        assert!(!Minimal.runs_in_daemon("claude"));
+        assert!(!Minimal.runs_in_daemon("@acme/échoer.echoer"));
+    }
+
+    /// Each shape of outcome, with unicode text and a reply field, comes back equal from its
+    /// JSON.
+    #[test]
+    fn a_run_outcome_round_trips_through_serde_json() {
+        let outcomes = [
+            RunOutcome::Finished {
+                turns: Some(3),
+                cost: Some(0.0123),
+                tokens: Some(4_521),
+                text: "Fertig ✓ — 完了".to_owned(),
+                session: Some("sitzung-é".to_owned()),
+                fields: BTreeMap::from([(
+                    "zusammenfassung".to_owned(),
+                    Value::Str("Größe".to_owned()),
+                )]),
+            },
+            RunOutcome::Unfinished,
+            RunOutcome::NoReply {
+                reason: Some("keine Antwort 🤷".to_owned()),
+            },
+            RunOutcome::Unfit {
+                turns: None,
+                cost: None,
+                tokens: Some(9),
+                session: None,
+                text: Some("plain réponse".to_owned()),
+            },
+            RunOutcome::CutShort,
+            RunOutcome::Abandoned { pending: 2 },
+        ];
+        for outcome in outcomes {
+            let text = serde_json::to_string(&outcome).unwrap();
+            assert_eq!(serde_json::from_str::<RunOutcome>(&text).unwrap(), outcome);
+        }
     }
 
     /// The agent-reachable set is deliberately WIDER than the bind set: it leads

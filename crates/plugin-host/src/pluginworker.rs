@@ -339,6 +339,11 @@ impl Worker for PluginWorker {
             .map(|(name, ty)| (name.clone(), blank(ty)))
             .collect()
     }
+
+    /// A plugin's child is the daemon's to start, so every run of one is in the daemon.
+    fn runs_in_daemon(&self, _worker_kind: &str) -> bool {
+        true
+    }
 }
 
 /// The child's first stdout line, through a [`MAX_LINE`] cap so a peer cannot make it buffer
@@ -1525,6 +1530,15 @@ main = true
         let bare = tempfile::tempdir().expect("tempdir");
         let decl = plugin_dir(bare.path(), &answering("{}"));
         assert!(worker(&decl).blank_reply_fields(ROUTED).is_empty());
+    }
+
+    #[test]
+    fn a_plugin_worker_runs_in_the_daemon() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let decl = v2_plugin_dir(tmp.path(), &answering("{}"));
+        let worker = worker(&decl);
+        assert!(worker.runs_in_daemon("@test/echoer.echoer"));
+        assert!(worker.runs_in_daemon(ROUTED));
     }
 
     /// One `KEY value? block?` settings statement, at line 0.

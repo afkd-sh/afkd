@@ -10,7 +10,7 @@ use afkd_lang::{instance_base, LifecycleAction};
 use super::node::{Flow, Node};
 use super::Interpreter;
 use crate::context::RunContext;
-use crate::control::{LifecycleOutcome, ServiceControl};
+use crate::control::LifecycleOutcome;
 use crate::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use crate::narrate;
 use crate::signal::Signal;
@@ -22,16 +22,6 @@ pub(super) fn targets_self(ctx: &RunContext, name: &str) -> bool {
     ctx.service
         .as_deref()
         .is_some_and(|me| me == name || instance_base(me) == Some(name))
-}
-
-/// The [`ServiceControl`] a lifecycle `action` on the service `name` sends.
-pub(super) fn control_of(action: LifecycleAction, name: String) -> ServiceControl {
-    match action {
-        LifecycleAction::Start => ServiceControl::Start { name, recipe: None },
-        LifecycleAction::Stop => ServiceControl::Stop(name),
-        LifecycleAction::Restart => ServiceControl::Restart { name },
-        LifecycleAction::Trigger => ServiceControl::Run { name },
-    }
 }
 
 /// The `Fs` node a filesystem leaf of verb `verb` opens: `fs.<verb>(args)`, `args` as the call
@@ -253,29 +243,15 @@ impl Interpreter<'_> {
         timeout: Duration,
         ctx: &RunContext,
     ) -> Option<LifecycleOutcome> {
-        // A name the daemon has no service by is a no-op: nothing reaches the supervisor, so
-        // it reports no state for a service it does not run.
-        if ctx.control.lacks_service(name) {
-            return Some(LifecycleOutcome::NoOp);
-        }
-        let command = control_of(action, name.to_owned());
-        if !wait {
-            ctx.control.send_family(command);
-            return None;
-        }
-        // A detached handle makes a waiting action `Undelivered`, and the action proceeds.
-        let outcome = match ctx.control.send_family_awaiting(command, &ctx.stop) {
-            Some(waiter) => waiter.wait(self.clock, &ctx.stop, Some(timeout)),
-            None => LifecycleOutcome::Undelivered,
-        };
-        Some(outcome)
+        ctx.control
+            .lifecycle(action, name, wait, timeout, self.clock, &ctx.stop)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{control_channel, ControlHandle, ControlScope, Roster};
+    use crate::control::{control_channel, ControlHandle, ControlScope, Roster, ServiceControl};
     use crate::eval::fixture::{ctx, Parts};
     use crate::trace::TraceEvent;
 

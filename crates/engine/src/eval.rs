@@ -14,6 +14,7 @@ use afkd_lang::ast::DefKind;
 use afkd_lang::consts;
 use afkd_lang::ir::{self, Arg, Iter, Pattern, ShellLine, ShellPart, StmtKind};
 use afkd_lang::{written_name, Agent, Queue, Secrets, Value, Workflow};
+use serde::{Deserialize, Serialize};
 
 use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
@@ -25,7 +26,7 @@ use crate::host::Host;
 use crate::http::HttpClient;
 use crate::narrate::signal_name;
 use crate::process::ProcessGroups;
-use crate::queue::QueueRegistry;
+use crate::queue::{LaneHost, QueueRegistry};
 use crate::random::Random;
 use crate::sandbox::SandboxPolicy;
 use crate::secret::Mask;
@@ -110,7 +111,7 @@ pub struct Interpreter<'a> {
     /// The daemon's lanes a `with queue(…)` block takes its place on and
     /// `afkd.get_capacity` reads a lane's capacity off; `None` outside the daemon, where no
     /// lane exists.
-    lanes: Option<&'a QueueRegistry>,
+    lanes: Option<&'a dyn LaneHost>,
     /// Runs a plugin action no trigger child in the context serves, in a child of its own.
     plugin_calls: &'a (dyn PluginCalls + Sync),
     /// Opens the server of the procs a send hands its agent as tools (reference §7.6).
@@ -258,7 +259,7 @@ impl<'a> Interpreter<'a> {
 
 /// The agent usage of one send — its envelope's cost, turns and tokens — or the sum of
 /// the sends under a node or a run.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub(crate) struct Usage {
     cost: f64,
     turns: Option<u32>,
@@ -418,6 +419,18 @@ fn unpack(frame: &Frame, value: Val, n: usize) -> Result<Vec<Val>, Fault> {
 /// a node around it closes with that usage. The actions it deferred on its own service
 /// are sent once it has ended, either way.
 fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow {
+    let (flow, deferred) = run_code_deferring(interp, code, ctx);
+    send_deferred(ctx, deferred);
+    flow
+}
+
+/// Runs a code slot's body in `ctx` as [`run_code`] does, but hands back the actions it
+/// deferred on its own service, in the order they were called, instead of sending them.
+fn run_code_deferring(
+    interp: &Interpreter<'_>,
+    code: &ir::Code,
+    ctx: &RunContext,
+) -> (Flow, Vec<SelfAction>) {
     let evaluator = Evaluator {
         seams: interp,
         usage: Mutex::default(),
@@ -451,17 +464,26 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
             Signal::Fault(fault.reason)
         }
     };
-    for action in std::mem::take(&mut *lock(&evaluator.deferred)) {
+    let deferred = std::mem::take(&mut *lock(&evaluator.deferred));
+    let usage = *lock(&evaluator.usage);
+    (
+        Flow {
+            usage,
+            ..Flow::of(signal)
+        },
+        deferred,
+    )
+}
+
+/// Sends the actions a code slot deferred on its own service, in the order they were called,
+/// through `ctx`'s control: a family's to every live copy, the rest to the one service.
+fn send_deferred(ctx: &RunContext, actions: Vec<SelfAction>) {
+    for action in actions {
         if action.family {
             ctx.control.send_family(action.command);
         } else {
             ctx.control.send(action.command);
         }
-    }
-    let usage = *lock(&evaluator.usage);
-    Flow {
-        usage,
-        ..Flow::of(signal)
     }
 }
 

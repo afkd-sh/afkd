@@ -27,8 +27,10 @@
 //! `with queue(…)` block each hold a place or wait for one. [`QueueRegistry::readings`] is
 //! the one census of the declared lanes the daemon's clients read.
 
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Debug;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
@@ -36,12 +38,14 @@ use std::thread::ThreadId;
 use afkd_lang::QueuePriority;
 use serde::{Deserialize, Serialize};
 
+use crate::clock::Clock;
 use crate::context::RunContext;
 use crate::report::ReportHandle;
 use crate::run::InFlightHold;
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
+use crate::trace::{NodeKind, NodeStatus};
 
 /// What one grant adds to the pass of a member at weight 1; a member at weight `w` adds
 /// `STRIDE / w`, rounded up. Large, so rounding shifts a member's share by far less than one
@@ -328,7 +332,7 @@ impl QueueSlot {
     }
 }
 
-impl std::fmt::Debug for QueueSlot {
+impl Debug for QueueSlot {
     /// Reports the lane's name and how full it is.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = lock(&self.state);
@@ -493,6 +497,29 @@ impl Drop for QueueGuard<'_> {
 /// still waits until the owner holds the place again, so the run never goes on without it.
 #[derive(Clone, Debug)]
 pub struct HeldPlace {
+    /// The lane's name.
+    name: String,
+    /// How the place is given back and taken again: on this process's own slot, or through a
+    /// port to the process that holds it.
+    steps: Arc<dyn PlaceSteps>,
+}
+
+/// How a [`HeldPlace`] steps aside for an `unqueue` block and back, which the form of the
+/// place decides: the local one works the slot it was granted on, a remote one asks the
+/// process that holds the slot.
+pub trait PlaceSteps: Send + Sync + Debug {
+    /// Opens an `unqueue` block: gives the place back when it is the first one open.
+    fn step_aside(&self);
+
+    /// Closes an `unqueue` block: when it is the last one open, waits until the place is held
+    /// again, calling `on_wait` once if it has to wait. `false` only when the place's own stop
+    /// won the wait, in which case the place is not held.
+    fn step_back(&self, on_wait: &mut dyn FnMut()) -> bool;
+}
+
+/// The place a run holds on a slot of this process: [`PlaceSteps`] over the slot itself.
+#[derive(Debug)]
+struct LocalPlace {
     slot: Arc<QueueSlot>,
     member: String,
     place: Place,
@@ -505,36 +532,8 @@ pub struct HeldPlace {
     aside: Arc<Mutex<usize>>,
 }
 
-impl HeldPlace {
-    /// `member`'s place at `place` on `slot`, held by the calling thread, whose retake is cut
-    /// by `stop` alone. A retake that is cut cancels `stop`, so it must be the run's own
-    /// child of the scope's token, which the run then also runs under: never a token that
-    /// others share, a drain winds those down and never cancels them.
-    pub fn new(
-        slot: Arc<QueueSlot>,
-        member: impl Into<String>,
-        place: Place,
-        stop: StopToken,
-    ) -> Self {
-        Self {
-            slot,
-            member: member.into(),
-            place,
-            owner: std::thread::current().id(),
-            stop,
-            aside: Arc::new(Mutex::new(0)),
-        }
-    }
-
-    /// The lane's name.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        self.slot.name()
-    }
-
-    /// Opens an `unqueue` block: gives the place back when it is the first one open, which
-    /// lets the next waiter go.
-    pub fn step_aside(&self) {
+impl PlaceSteps for LocalPlace {
+    fn step_aside(&self) {
         let mut open = lock(&self.aside);
         *open += 1;
         if *open == 1 {
@@ -542,13 +541,7 @@ impl HeldPlace {
         }
     }
 
-    /// Closes an `unqueue` block: when it is the last one open, waits in the line at the
-    /// place's own level, member and weight until the owner holds the place again, calling
-    /// `on_wait` once if it has to wait. Returns `false` only when the place's own stop won
-    /// the wait, in which case the place is not held; that stop is then cancelled, so a run
-    /// whose tool call lost the place ends at its next statement and does not go on without
-    /// it.
-    pub fn step_back(&self, on_wait: impl FnOnce()) -> bool {
+    fn step_back(&self, on_wait: &mut dyn FnMut()) -> bool {
         let mut open = lock(&self.aside);
         *open = open.saturating_sub(1);
         if *open > 0 {
@@ -573,6 +566,67 @@ impl HeldPlace {
             self.stop.stop();
         }
         back
+    }
+}
+
+impl HeldPlace {
+    /// `member`'s place at `place` on `slot`, held by the calling thread, whose retake is cut
+    /// by `stop` alone. A retake that is cut cancels `stop`, so it must be the run's own
+    /// child of the scope's token, which the run then also runs under: never a token that
+    /// others share, a drain winds those down and never cancels them.
+    pub fn new(
+        slot: Arc<QueueSlot>,
+        member: impl Into<String>,
+        place: Place,
+        stop: StopToken,
+    ) -> Self {
+        Self {
+            name: slot.name().to_owned(),
+            steps: Arc::new(LocalPlace {
+                slot,
+                member: member.into(),
+                place,
+                owner: std::thread::current().id(),
+                stop,
+                aside: Arc::new(Mutex::new(0)),
+            }),
+        }
+    }
+
+    /// A place on the lane `name` that `steps` gives back and takes again, as a place held by
+    /// another process is.
+    pub fn ported(name: impl Into<String>, steps: Arc<dyn PlaceSteps>) -> Self {
+        Self {
+            name: name.into(),
+            steps,
+        }
+    }
+
+    /// The lane's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Opens an `unqueue` block: gives the place back when it is the first one open, which
+    /// lets the next waiter go.
+    pub fn step_aside(&self) {
+        self.steps.step_aside();
+    }
+
+    /// Closes an `unqueue` block: when it is the last one open, waits in the line at the
+    /// place's own level, member and weight until the owner holds the place again, calling
+    /// `on_wait` once if it has to wait. Returns `false` only when the place's own stop won
+    /// the wait, in which case the place is not held; that stop is then cancelled, so a run
+    /// whose tool call lost the place ends at its next statement and does not go on without
+    /// it.
+    pub fn step_back(&self, on_wait: impl FnOnce()) -> bool {
+        let mut on_wait = Some(on_wait);
+        self.steps.step_back(&mut || {
+            if let Some(on_wait) = on_wait.take() {
+                on_wait();
+            }
+        })
     }
 }
 
@@ -642,6 +696,76 @@ impl From<Arc<QueueSlot>> for Lane {
     fn from(slot: Arc<QueueSlot>) -> Self {
         Self::new(slot, "", Place::default())
     }
+}
+
+/// Runs `take`, a wait for a place on `lane`, which calls the function it is given once if
+/// it has to wait: a `QueueWait` node under the context's node and the wait announced to
+/// the reporter until `take` returns. The node closes `Killed` when `take` gives `None`,
+/// a stop that cut the wait, and `Ok` otherwise, its span read off `clock`. Gives what
+/// `take` gave.
+pub fn wait_for_lane<T>(
+    lane: &str,
+    ctx: &RunContext,
+    clock: &dyn Clock,
+    take: impl FnOnce(&dyn Fn()) -> Option<T>,
+) -> Option<T> {
+    let wait = Cell::new(None);
+    let announce = || {
+        let id = ctx.trace.opened(
+            ctx.trace_node,
+            NodeKind::QueueWait,
+            lane.to_owned(),
+            String::new(),
+        );
+        ctx.report.run_queue_waiting(lane);
+        wait.set(Some((id, clock.now())));
+    };
+    let taken = take(&announce);
+    if let Some((id, started)) = wait.get() {
+        let status = match taken {
+            Some(_) => NodeStatus::Ok,
+            None => NodeStatus::Killed,
+        };
+        let waited = clock.now().saturating_duration_since(started);
+        ctx.trace.closed(
+            id,
+            status,
+            waited.as_millis() as u64,
+            None,
+            None,
+            None,
+            None,
+        );
+        ctx.report.run_queue_entered();
+    }
+    taken
+}
+
+/// Where a `with queue(…)` block takes its place on a lane and `afkd.get_capacity` reads a
+/// lane's capacity: the daemon's own [`QueueRegistry`], or a stand-in that reaches it.
+pub trait LaneHost: Sync + Debug {
+    /// Takes `member`'s place at `place` on the lane `lane`, waiting through
+    /// [`wait_for_lane`] on `ctx`'s node and stop, and runs `body` with the place held, which
+    /// is given back when `body` returns, however it ends. The guard that holds it never
+    /// leaves the host. `retake_stop` is what cuts a retake of the place `body` is given, as
+    /// [`HeldPlace::new`] takes it. `None` when a stop cut the wait, `body` not run.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per fact a place on a lane is taken with"
+    )]
+    fn hold(
+        &self,
+        lane: &str,
+        member: &str,
+        place: Place,
+        retake_stop: StopToken,
+        ctx: &RunContext,
+        clock: &dyn Clock,
+        body: Box<dyn FnOnce(HeldPlace) -> Signal + '_>,
+    ) -> Option<Signal>;
+
+    /// The capacity of the lane `lane`, or `None` for one never minted.
+    fn capacity(&self, lane: &str) -> Option<usize>;
 }
 
 /// The process-wide name → lane registry. Minted once at the composition root and
@@ -735,6 +859,34 @@ impl QueueRegistry {
     }
 }
 
+impl LaneHost for QueueRegistry {
+    fn hold(
+        &self,
+        lane: &str,
+        member: &str,
+        place: Place,
+        retake_stop: StopToken,
+        ctx: &RunContext,
+        clock: &dyn Clock,
+        body: Box<dyn FnOnce(HeldPlace) -> Signal + '_>,
+    ) -> Option<Signal> {
+        let slot = self.slot(lane);
+        let guard = wait_for_lane(lane, ctx, clock, |announce| {
+            slot.acquire_notifying(member, place, &ctx.stop, announce)
+        })?;
+        // Taken by this thread, which the guard is held on.
+        let held = HeldPlace::new(Arc::clone(&slot), member, place, retake_stop);
+        let signal = body(held);
+        // Held to here, so the place is given back however `body` ended.
+        drop(guard);
+        Some(signal)
+    }
+
+    fn capacity(&self, lane: &str) -> Option<usize> {
+        self.existing(lane).map(|slot| QueueSlot::capacity(&slot))
+    }
+}
+
 /// A [`StepsRunner`] decorator that runs the service's runs through one [`Lane`];
 /// `init`/`cleanup` pass straight through.
 ///
@@ -750,7 +902,7 @@ pub struct QueuedRunner {
     report: ReportHandle,
 }
 
-impl std::fmt::Debug for QueuedRunner {
+impl Debug for QueuedRunner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("QueuedRunner")
             .field("lane", &self.lane)
@@ -826,7 +978,7 @@ mod tests {
     use super::*;
     use crate::context::RunToken;
     use crate::report::{ReportHandle, Reporter};
-    use crate::testutil::{RecordingReporter, RecordingRunner, ScriptRunner};
+    use crate::testutil::{FakeClock, RecordingReporter, RecordingRunner, ScriptRunner};
 
     #[test]
     fn a_place_round_trips_through_serde_json() {
@@ -2281,5 +2433,83 @@ mod tests {
         assert_eq!(slot.held(), 1, "the last end did not retake the place");
         drop(guard);
         assert_eq!(slot.held(), 0);
+    }
+
+    /// A place that records what it is asked and answers a retake as it was told to.
+    #[derive(Debug)]
+    struct RecordingSteps {
+        calls: Mutex<Vec<&'static str>>,
+        back: bool,
+        /// How many times the stand-in calls the wait announcement it was given.
+        announces: usize,
+    }
+
+    impl PlaceSteps for RecordingSteps {
+        fn step_aside(&self) {
+            lock(&self.calls).push("aside");
+        }
+
+        fn step_back(&self, on_wait: &mut dyn FnMut()) -> bool {
+            lock(&self.calls).push("back");
+            for _ in 0..self.announces {
+                on_wait();
+            }
+            self.back
+        }
+    }
+
+    #[test]
+    fn a_ported_place_forwards_its_steps_and_their_result() {
+        for back in [true, false] {
+            let steps = Arc::new(RecordingSteps {
+                calls: Mutex::new(Vec::new()),
+                back,
+                announces: 2,
+            });
+            let place =
+                HeldPlace::ported("ops/重い-lane", Arc::clone(&steps) as Arc<dyn PlaceSteps>);
+            assert_eq!(place.name(), "ops/重い-lane");
+            place.step_aside();
+            let announced = Cell::new(0);
+            let got = place.step_back(|| announced.set(announced.get() + 1));
+            assert_eq!(got, back);
+            // The announcement is a `FnOnce`: taken once however often the form calls it.
+            assert_eq!(announced.get(), 1);
+            // A clone steps the same place.
+            place.clone().step_aside();
+            assert_eq!(*lock(&steps.calls), ["aside", "back", "aside"]);
+        }
+    }
+
+    #[test]
+    fn a_registry_holds_a_place_for_its_body_and_reads_a_minted_lanes_capacity() {
+        let registry = QueueRegistry::new();
+        let ctx = base();
+        let clock = FakeClock::new([]);
+        let host: &dyn LaneHost = &*registry;
+        assert_eq!(host.capacity("ops/重い-lane"), None, "an unminted lane");
+        let seen = Cell::new(None);
+        let got = host.hold(
+            "ops/重い-lane",
+            "svc",
+            Place::default(),
+            ctx.stop.child(),
+            &ctx,
+            &clock,
+            Box::new(|held| {
+                let slot = registry
+                    .existing("ops/重い-lane")
+                    .expect("the lane is minted");
+                seen.set(Some((held.name().to_owned(), slot.held())));
+                Signal::Proceed
+            }),
+        );
+        assert_eq!(got, Some(Signal::Proceed));
+        assert_eq!(seen.take(), Some(("ops/重い-lane".to_owned(), 1)));
+        let slot = registry.existing("ops/重い-lane").unwrap();
+        assert_eq!(slot.held(), 0, "the place was not freed after the body");
+        assert_eq!(host.capacity("ops/重い-lane"), Some(1));
+        registry.apply_capacity(&[declared("ops/重い-lane", 3)]);
+        assert_eq!(host.capacity("ops/重い-lane"), Some(3));
     }
 }

@@ -7,11 +7,12 @@
 use std::collections::BTreeMap;
 
 use afkd_lang::Value;
+use serde::{Deserialize, Serialize};
 
 pub use crate::webhooksource::WebhookRequest;
 
 /// A run's payload, by the kind of trigger that started it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Payload {
     /// `fswatch`'s `changes`: the paths that passed the filter in the debounce window
     /// that fired the run, relative to the service's work dir when under it, else
@@ -27,7 +28,7 @@ pub enum Payload {
 
 /// The handle of a claimed unit (reference §11.9), as the plugin named it and with the
 /// fields it sent when it handed the unit over, fixed for every slot the unit reaches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     /// The plugin's own id for the unit.
     pub id: String,
@@ -52,6 +53,40 @@ impl Item {
             fields: BTreeMap::new(),
             plugin: String::new(),
             handle: String::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kind of payload, with unicode text in each, comes back equal from its JSON.
+    #[test]
+    fn a_payload_round_trips_through_serde_json() {
+        let mut item = Item::new("カード-7", "kanban:カード-7");
+        item.plugin = "@acme/kanban".to_owned();
+        item.handle = "Card".to_owned();
+        item.fields.insert(
+            "title".to_owned(),
+            Some(Value::Str("Größe ändern 🚀".to_owned())),
+        );
+        item.fields.insert("owner".to_owned(), None);
+        let request = WebhookRequest {
+            method: "POST".to_owned(),
+            path: "/hook/***?q=é".to_owned(),
+            body: "{\"msg\":\"héllo wörld ✓\"}".to_owned(),
+            headers: BTreeMap::from([("x-note".to_owned(), "naïve, café".to_owned())]),
+        };
+        let payloads = [
+            Payload::Changes(vec!["src/日本語.rs".to_owned(), "docs/ü.md".to_owned()]),
+            Payload::Request(request),
+            Payload::Item(item),
+            Payload::Args(vec!["--name=Zoë".to_owned(), "naïve".to_owned()]),
+        ];
+        for payload in payloads {
+            let text = serde_json::to_string(&payload).unwrap();
+            assert_eq!(serde_json::from_str::<Payload>(&text).unwrap(), payload);
         }
     }
 }

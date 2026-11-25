@@ -1,12 +1,10 @@
 //! `with` (reference §4.12) and `jailed` (§8.2): a block run inside a scope, set up before
 //! it and torn down after it however it ends.
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_lang::ast::DefKind;
@@ -21,7 +19,7 @@ use super::value::Val;
 use super::{expected, millis, vars, Ctl, Evaluator, Fault, Interpreter};
 use crate::clock::WaitOutcome;
 use crate::context::RunContext;
-use crate::queue::{HeldPlace, Place};
+use crate::queue::{wait_for_lane, Place};
 use crate::signal::Signal;
 use crate::trace::{NodeKind, NodeStatus};
 use crate::worktree::Worktree;
@@ -463,72 +461,32 @@ impl Interpreter<'_> {
         let Some(lanes) = self.lanes else {
             return Signal::Fault(format!("queue({lane}) has no lanes outside the daemon"));
         };
-        let slot = lanes.slot(lane);
         // A copy spends its service's share, as the service's own runs on the lane do.
         let member = ctx.service.as_deref().unwrap_or_default();
         let member = afkd_lang::instance_base(member).unwrap_or(member);
-        let guard = self.lane_wait(lane, ctx, |announce| {
-            slot.acquire_notifying(member, place, &ctx.stop, announce)
-        });
-        // Held to the end of this call, so the place is given back however `body` ends.
-        let Some(_place) = guard else {
-            return Signal::Fault(format!("stopped while waiting on queue {lane}"));
-        };
-        let node = (NodeKind::Queue, lane.to_owned(), String::new());
-        self.traced(Some(node), ctx, |ctx| {
-            ctx.report.step_entered(&format!("queue {lane}"));
-            // Taken by this thread, which the guard above is held on.
-            // A retake of it is cut by this scope's own stop alone, not a tool call's under it,
-            // and a cut one cancels that stop. It is a child of the run's, so the cancel ends
-            // the body and no more: the run's own token is never cancelled by it.
-            let scope_stop = ctx.stop.child();
-            let held = HeldPlace::new(Arc::clone(&slot), member, place, scope_stop.clone());
-            Flow::of(body(&ctx.with_lane_held(held).with_stop(scope_stop)))
-        })
-        .0
-        .signal
-    }
-
-    /// Runs `take`, a wait for a place on `lane`, which calls the function it is given once if
-    /// it has to wait: a `QueueWait` node under the context's node and the wait announced to
-    /// the reporter until `take` returns. The node closes `Killed` when `take` gives `None`,
-    /// a stop that cut the wait, and `Ok` otherwise. Gives what `take` gave.
-    fn lane_wait<T>(
-        &self,
-        lane: &str,
-        ctx: &RunContext,
-        take: impl FnOnce(&dyn Fn()) -> Option<T>,
-    ) -> Option<T> {
-        let wait = Cell::new(None);
-        let announce = || {
-            let id = ctx.trace.opened(
-                ctx.trace_node,
-                NodeKind::QueueWait,
-                lane.to_owned(),
-                String::new(),
-            );
-            ctx.report.run_queue_waiting(lane);
-            wait.set(Some((id, self.clock.now())));
-        };
-        let taken = take(&announce);
-        if let Some((id, started)) = wait.get() {
-            let status = match taken {
-                Some(_) => NodeStatus::Ok,
-                None => NodeStatus::Killed,
-            };
-            let waited = self.clock.now().saturating_duration_since(started);
-            ctx.trace.closed(
-                id,
-                status,
-                waited.as_millis() as u64,
-                None,
-                None,
-                None,
-                None,
-            );
-            ctx.report.run_queue_entered();
-        }
-        taken
+        // A retake of the place is cut by this scope's own stop alone, not a tool call's
+        // under it, and a cut one cancels that stop. It is a child of the run's, so the
+        // cancel ends the body and no more: the run's own token is never cancelled by it.
+        let scope_stop = ctx.stop.child();
+        // The host holds the place to the end of `body`, so it is given back however it ends.
+        let held = lanes.hold(
+            lane,
+            member,
+            place,
+            scope_stop.clone(),
+            ctx,
+            self.clock,
+            Box::new(|held| {
+                let node = (NodeKind::Queue, lane.to_owned(), String::new());
+                self.traced(Some(node), ctx, |ctx| {
+                    ctx.report.step_entered(&format!("queue {lane}"));
+                    Flow::of(body(&ctx.with_lane_held(held).with_stop(scope_stop)))
+                })
+                .0
+                .signal
+            }),
+        );
+        held.unwrap_or_else(|| Signal::Fault(format!("stopped while waiting on queue {lane}")))
     }
 
     /// Runs `body` with the run's place on the lane `lane` given back, for `with unqueue(q)`
@@ -566,7 +524,7 @@ impl Interpreter<'_> {
             let signal = body(&ctx.without_lane(lane));
             // Cut by the place's own stop, the run's, not by `ctx.stop`: a tool call's stop
             // ends the call, and the run must not go on without the place it left behind.
-            let back = self.lane_wait(lane, ctx, |announce| {
+            let back = wait_for_lane(lane, ctx, self.clock, |announce| {
                 place.step_back(announce).then_some(())
             });
             match (signal, back) {

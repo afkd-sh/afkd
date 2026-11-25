@@ -32,14 +32,14 @@ use afkd_lang::{
 use super::frame::Frame;
 use super::hash;
 use super::json;
-use super::leaves::{control_of, targets_self};
+use super::leaves::targets_self;
 use super::math;
 use super::rnd;
 use super::value::{self, done, outcome, record, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
-use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
+use crate::control::{control_of, LifecycleOutcome, QUIT_REFUSAL};
 use crate::daemoncall::{Daemon, DaemonReply, DaemonRequest, DaemonTarget};
 use crate::http::{with_content_type, HttpRequest, HttpResponse};
 use crate::log::LogStream;
@@ -895,7 +895,7 @@ impl Evaluator<'_, '_> {
             }
             (Some("afkd"), "is_stopping") => {
                 self.bind(frame, args, [], ctx)?;
-                Ok(Val::Bool(ctx.stop.is_stopped()))
+                Ok(Val::Bool(ctx.control.is_stopping(&ctx.stop)))
             }
             (Some("afkd"), "set_capacity") => {
                 let ([queue, capacity, daemon], written) =
@@ -1205,8 +1205,8 @@ impl Evaluator<'_, '_> {
         let places = self
             .seams
             .lanes
-            .and_then(|lanes| lanes.existing(&declared.name))
-            .map_or(declared.capacity, |slot| slot.capacity());
+            .and_then(|lanes| lanes.capacity(&declared.name))
+            .unwrap_or(declared.capacity);
         let capacity = i64::try_from(places).unwrap_or(i64::MAX);
         Val::Ok(Box::new(Val::Int(capacity)))
     }
