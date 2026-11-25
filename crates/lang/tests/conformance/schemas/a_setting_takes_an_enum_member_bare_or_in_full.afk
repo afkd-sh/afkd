@@ -3,13 +3,13 @@
 // A setting of an enum takes its member as the bare word, `keep_runs On_Fail`, wherever the
 // enum comes from: afkd's words in a service and an agent block, a plugin's enum, and a
 // config's own enum in a schema instance. It takes any other value of the enum as code types
-// it too: the member in full, `Stage.canary`, a constant that holds one, or a list constant of
+// it too: the member in full, `Stage.Canary`, a constant that holds one, or a list constant of
 // them for a list field. A list field takes them mixed, with brackets or without, and a map
 // field's entries take them either way too.
 import "afkd"; import "svc:manual"; import "svc:fswatch"; import "ai:claude"
 import "@test/tracker"
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   stage: Stage,
@@ -19,10 +19,10 @@ Target :: schema {
 }
 
 THOROUGH :: claude.Effort.High
-URGENT   :: tracker.Priority.urgent
-LIVE     :: Stage.canary
-LANES    :: [ Stage.stable, LIVE ]
-BY       :: { web: Stage.canary, "docs — 日本": Stage.stable }
+URGENT   :: tracker.Priority.Urgent
+LIVE     :: Stage.Canary
+LANES    :: [ Stage.Stable, LIVE ]
+BY       :: { web: Stage.Canary, "docs — 日本": Stage.Stable }
 
 reviewer :: agent(claude) {
   effort          High
@@ -49,15 +49,15 @@ watcher :: service(fswatch) {
 
 triage :: service(tracker) {
   team         "ENG"
-  min_priority urgent
-  only         urgent, high
+  min_priority Urgent
+  only         Urgent, High
   on_run proc(run, workspace, issue) { }
 }
 
 full :: service(tracker) {
   team         "OPS"
-  min_priority tracker.Priority.urgent
-  only         [ tracker.Priority.urgent, high ]
+  min_priority tracker.Priority.Urgent
+  only         [ tracker.Priority.Urgent, High ]
   on_run proc(run, workspace, issue) { }
 }
 
@@ -69,15 +69,15 @@ held :: service(tracker) {
 }
 
 staging :: Target {
-  stage canary
-  order canary, stable
-  one   canary
-  by    { web: canary, docs: stable }
+  stage Canary
+  order Canary, Stable
+  one   Canary
+  by    { web: Canary, docs: Stable }
 }
 
 canary_lane :: Target {
-  stage Stage.canary
-  order [ Stage.canary, LIVE ]
+  stage Stage.Canary
+  order [ Stage.Canary, LIVE ]
   one   LIVE
   by    BY
 }
@@ -85,6 +85,6 @@ canary_lane :: Target {
 stable_lane :: Target {
   stage LIVE
   order LANES
-  one   stable
-  by    { "web — 日本": Stage.stable, docs: LIVE }
+  one   Stable
+  by    { "web — 日本": Stage.Stable, docs: LIVE }
 }

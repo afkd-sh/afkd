@@ -330,8 +330,8 @@ impl Hooks {
 }
 
 /// Lowers the trigger settings to the JSON `hello` carries, exactly as the tree spells them:
-/// the plugin owns its keys' meaning. `move_to "Done" { at top }` becomes
-/// `{"@value":"Done","at":"top"}`; `@` is the const sigil, so no settings key collides. A key
+/// the plugin owns its keys' meaning. `move_to "Done" { at Top }` becomes
+/// `{"@value":"Done","at":"Top"}`; `@` is the const sigil, so no settings key collides. A key
 /// in `repeatable` is always one array of its items, so a plugin never gets a string for one
 /// value and an array for two, nor an array of arrays for a list written in one entry.
 fn settings_json(repeatable: &[String], tree: &SettingsTree) -> serde_json::Value {
@@ -3134,7 +3134,7 @@ main = true
             entry(
                 "move_to",
                 Some(SettingsValue::Scalar("Done — 完了".into())),
-                Some(SettingsTree::from_entries(vec![scalar("at", "top")])),
+                Some(SettingsTree::from_entries(vec![scalar("at", "Top")])),
             ),
             entry(
                 "skills",
@@ -3154,7 +3154,7 @@ main = true
                 "label": ["bug"],
                 "verbose": true,
                 "retry": {"times": "3", "label": "flaky"},
-                "move_to": {"@value": "Done — 完了", "at": "top"},
+                "move_to": {"@value": "Done — 完了", "at": "Top"},
                 "skills": ["triage", "ドキュメント"],
             })
         );
@@ -3252,29 +3252,29 @@ main = true
             (hello, typed)
         };
         let both = serde_json::json!({
-            "floor": "high",
-            "mode": "fast",
-            "level": ["high", "low"],
-            "weights": { "web": "urgent", "docs — 日本": "low" },
+            "floor": "High",
+            "mode": "Fast",
+            "level": ["High", "Low"],
+            "weights": { "web": "Urgent", "docs — 日本": "Low" },
         });
         for lines in [
-            "  floor high\n  mode fast\n  level high, low\n  weights { web: urgent, \"docs — 日本\": low }",
-            "  floor high\n  mode fast\n  level [ high, low ]\n  weights { web: urgent, \"docs — 日本\": low }",
+            "  floor High\n  mode Fast\n  level High, Low\n  weights { web: Urgent, \"docs — 日本\": Low }",
+            "  floor High\n  mode Fast\n  level [ High, Low ]\n  weights { web: Urgent, \"docs — 日本\": Low }",
         ] {
             let (hello, typed) = sent(lines);
             assert_eq!(hello, both, "hello: {lines}");
             assert_eq!(typed, both, "typed: {lines}");
         }
-        for lines in ["  level high", "  level [ high ]"] {
+        for lines in ["  level High", "  level [ High ]"] {
             let (hello, typed) = sent(lines);
             assert_eq!(
                 hello["level"],
-                serde_json::json!(["high"]),
+                serde_json::json!(["High"]),
                 "hello: {lines}"
             );
             assert_eq!(
                 typed["level"],
-                serde_json::json!(["high"]),
+                serde_json::json!(["High"]),
                 "typed: {lines}"
             );
         }
@@ -5628,7 +5628,7 @@ main = true
                     // Another card than the unit's: the call acts on the handle passed.
                     vec![
                         (None, card_of("kanban:12")),
-                        (Some("at".into()), text("bottom")),
+                        (Some("at".into()), text("Bottom")),
                         (None, text("Done")),
                     ],
                 )],
@@ -5651,7 +5651,7 @@ main = true
                     "args": {
                         "card": {"id": "7", "key": "kanban:7"},
                         "list": "In Progress — 進行中 ✓\nline two",
-                        "at": "top",
+                        "at": "Top",
                         "note": "`$(id)` \"q\" ; rm",
                     },
                 }),
@@ -5661,7 +5661,7 @@ main = true
                     "args": {
                         "card": {"id": "12", "key": "kanban:12"},
                         "list": "Done",
-                        "at": "bottom",
+                        "at": "Bottom",
                     },
                 }),
             ]
@@ -6456,7 +6456,7 @@ main = true
             "api_key": key,
             "base_url": "https://eu.tracker.example.com",
             "team": null,
-            "watch": ["urgent", "high"],
+            "watch": ["Urgent", "High"],
         })
     }
 
@@ -6481,7 +6481,7 @@ main = true
             scalar("base_url", "https://tracker.example.com"),
             entry(
                 "watch",
-                Some(SettingsValue::List(vec!["urgent".to_owned()])),
+                Some(SettingsValue::List(vec!["Urgent".to_owned()])),
                 None,
             ),
         ]);
@@ -6497,7 +6497,7 @@ main = true
         // item (reference §11.9): typed against the manifest, it reaches each run's context,
         // and its secret is masked there from the run's start.
         let reply = issue_reply(
-            "urgent",
+            "Urgent",
             &serde_json::json!({"workspace": workspace_json(KEY)}),
         );
         let plugin = Plugin::tracker(&[("poll", &[&reply, IDLE])]);
@@ -6519,7 +6519,7 @@ main = true
                 ("team".to_owned(), Value::Nil),
                 (
                     "watch".to_owned(),
-                    Value::List(vec![text("urgent"), text("high")])
+                    Value::List(vec![text("Urgent"), text("High")])
                 ),
             ]))]
         );
@@ -6527,7 +6527,7 @@ main = true
         let Some(Payload::Item(issue)) = &ctx.payload else {
             panic!("the issue is the payload: {:?}", ctx.payload);
         };
-        assert_eq!(issue.fields["priority"], Some(text("urgent")));
+        assert_eq!(issue.fields["priority"], Some(text("Urgent")));
         // The struct setting crossed `hello` as the object of its fields, and the child's
         // stderr, which echoed both `hello` and the unit's poll, shows no secret.
         assert_eq!(
@@ -6535,7 +6535,7 @@ main = true
             serde_json::json!({
                 "api_key": "lin_api_from_settings",
                 "base_url": "https://tracker.example.com",
-                "watch": ["urgent"],
+                "watch": ["Urgent"],
             })
         );
         assert!(
@@ -6557,20 +6557,20 @@ main = true
         let short = serde_json::json!({"base_url": "https://x", "watch": [], "token": KEY});
         let cases = [
             (
-                issue_reply("urgent", &serde_json::json!({})),
+                issue_reply("Urgent", &serde_json::json!({})),
                 "it handed over a unit with no `args.workspace`, which kind `issue`'s slots are \
                  passed"
                     .to_owned(),
             ),
             (
-                issue_reply("urgent", &serde_json::json!({"workspace": short})),
+                issue_reply("Urgent", &serde_json::json!({"workspace": short})),
                 "it handed over a unit whose `args.workspace` is a tracker.Workspace missing \
                  field `api_key`, and kind `issue`'s slots are passed a tracker.Workspace"
                     .to_owned(),
             ),
             (
                 issue_reply(
-                    "urgent",
+                    "Urgent",
                     &serde_json::json!({"workspace": workspace_json(KEY), "team": "ENG"}),
                 ),
                 "it handed over a unit with `args.team`, which kind `issue`'s slots are not \
@@ -6585,10 +6585,10 @@ main = true
             ),
             (
                 issue_reply(
-                    "urgnt",
+                    "Urgnt",
                     &serde_json::json!({"workspace": workspace_json(KEY)}),
                 ),
-                "it handed over a unit whose field `priority` is \"urgnt\", and its manifest \
+                "it handed over a unit whose field `priority` is \"Urgnt\", and its manifest \
                  declares it tracker.Priority"
                     .to_owned(),
             ),

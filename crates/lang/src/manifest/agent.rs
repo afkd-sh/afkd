@@ -297,11 +297,11 @@ session = true
 reply = true
 spend = ["cost", "duration"]
 rules = true
-bypass = { setting = "mode", word = "yolo" }
+bypass = { setting = "mode", word = "Yolo" }
 tools = true
 
 [agent.words]
-yolo = "YOLO"
+Yolo = "YOLO"
 
 [[agent.setting]]
 name = "model"
@@ -315,7 +315,7 @@ values = ["Low", "High"]
 [[agent.setting]]
 name = "mode"
 type = "enum"
-values = ["careful", "yolo"]
+values = ["Careful", "Yolo"]
 
 [[agent.setting]]
 name = "allow"
@@ -343,17 +343,17 @@ type = "list[str]"
                 settings: vec![
                     setting("model", SettingType::Str),
                     setting("effort", SettingType::Words(words(&["Low", "High"]))),
-                    setting("mode", SettingType::Words(words(&["careful", "yolo"]))),
+                    setting("mode", SettingType::Words(words(&["Careful", "Yolo"]))),
                     setting("allow", SettingType::StrList),
                 ],
                 session: true,
                 reply: true,
                 spend: words(&["cost", "duration"]),
-                words: BTreeMap::from([("yolo".to_owned(), "YOLO".to_owned())]),
+                words: BTreeMap::from([("Yolo".to_owned(), "YOLO".to_owned())]),
                 rules: true,
                 bypass: Some(Bypass {
                     setting: "mode".to_owned(),
-                    word: "yolo".to_owned(),
+                    word: "Yolo".to_owned(),
                 }),
                 tools: true,
             }
@@ -436,7 +436,7 @@ type = "list[str]"
              kind's setting is str, list[str] or enum"
         );
         assert_eq!(
-            setting("name = \"modes\"\ntype = \"list[enum]\"\nvalues = [\"a\"]\n"),
+            setting("name = \"modes\"\ntype = \"list[enum]\"\nvalues = [\"A\"]\n"),
             "declares setting `modes` on agent kind `mock` with type `list[enum]`; an agent \
              kind's setting is str, list[str] or enum"
         );
@@ -544,30 +544,30 @@ type = "list[str]"
     fn a_lowered_word_is_a_word_of_an_enum_setting() {
         assert_eq!(
             refused(
-                "[agent.words]\nyolo = \"YOLO\"\n\
-                 [[agent.setting]]\nname = \"mode\"\ntype = \"enum\"\nvalues = [\"careful\"]\n"
+                "[agent.words]\nYolo = \"YOLO\"\n\
+                 [[agent.setting]]\nname = \"mode\"\ntype = \"enum\"\nvalues = [\"Careful\"]\n"
             ),
-            "declares lowered word `yolo` on agent kind `mock`, which none of its enum \
+            "declares lowered word `Yolo` on agent kind `mock`, which none of its enum \
              settings takes"
         );
     }
 
     #[test]
     fn a_bypass_word_is_a_word_of_its_setting() {
-        let mode = "[[agent.setting]]\nname = \"mode\"\ntype = \"enum\"\nvalues = [\"careful\"]\n\
+        let mode = "[[agent.setting]]\nname = \"mode\"\ntype = \"enum\"\nvalues = [\"Careful\"]\n\
                     [[agent.setting]]\nname = \"model\"\ntype = \"str\"\n";
         assert_eq!(
             refused(&format!(
-                "bypass = {{ setting = \"mode\", word = \"yolo\" }}\n{mode}"
+                "bypass = {{ setting = \"mode\", word = \"Yolo\" }}\n{mode}"
             )),
-            "declares bypass word `yolo` of setting `mode` on agent kind `mock`, which is not \
+            "declares bypass word `Yolo` of setting `mode` on agent kind `mock`, which is not \
              one of that setting's enum words"
         );
         assert_eq!(
             refused(&format!(
-                "bypass = {{ setting = \"model\", word = \"careful\" }}\n{mode}"
+                "bypass = {{ setting = \"model\", word = \"Careful\" }}\n{mode}"
             )),
-            "declares bypass word `careful` of setting `model` on agent kind `mock`, which is \
+            "declares bypass word `Careful` of setting `model` on agent kind `mock`, which is \
              not one of that setting's enum words"
         );
     }

@@ -506,7 +506,7 @@ fn companion_config_files_load() {
         // A companion's config file that reads its token from the environment.
         (
             "plugins/@examples/web_ui.afk",
-            "// ~/.config/afkd/plugins/@examples/web_ui.afk\nport  8080\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
+            "// ~/.config/afkd/plugins/@examples/web_ui.afk\nport  8080\ntheme Dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
         ),
         ("plugins/@examples/web_ui/afkd-plugin.toml", "shape = \"companion\"\n"),
         ("plugins/@local/notifier.afk", "package notifier\nchannel \"#ops\"\n"),
@@ -1187,7 +1187,7 @@ fn a_test_file_declares_only_tests_procs_and_constants() {
         job :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\n\
         coder :: agent(claude) {\n}\n\n\
         Row :: struct { name: str }\n\n\
-        Mode :: enum { fast, slow }\n\n\
+        Mode :: enum { Fast, Slow }\n\n\
         Shape :: schema { width: int }\n\n\
         Words :: list[str]\n\n\
         wide :: Shape {\n  width 3\n}\n\n\

@@ -39,7 +39,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
-    _ = kanban.move_to(card, "In Progress — 進行中 ✓", ~at) // error: a named argument takes no ~ // hint: write at=at // error: unknown name "at" // note: an enum value is written with a leading dot // hint: write one of .top or .bottom
+    _ = kanban.move_to(card, "In Progress — 進行中 ✓", ~at) // error: a named argument takes no ~ // hint: write at=at // error: unknown name "at" // note: an enum value is written with a leading dot // hint: write one of .Top or .Bottom
   }
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ make

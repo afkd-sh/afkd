@@ -40,7 +40,7 @@ test "own struct" {
 /// The entry file: one test for each kind of value, each passing.
 const DAEMON: &str = r#"import "shared"
 
-Build :: enum { queued, running(int) }
+Build :: enum { Queued, Running(int) }
 
 Job :: struct {
   name: str,
@@ -65,16 +65,16 @@ test "a struct of another package lists its fields in declaration order" {
 }
 
 test "a member that carries values and one that carries none" {
-  inspect(Build.running(2), want=".running(2)")
-  inspect(Build.queued, want=".queued")
+  inspect(Build.Running(2), want=".Running(2)")
+  inspect(Build.Queued, want=".Queued")
 }
 
 test "members nested in a list, a map and a struct" {
-  inspect([ Build.queued, Build.running(1) ], want="[ .queued, .running(1) ]")
-  inspect({ a: Build.queued }, want="{ a: .queued }")
-  inspect(Job{ name: "x", state: Build.queued }, want="Job{ name: \"x\", state: .queued }")
-  inspect(Job{ name: "queued", state: Build.queued }, want="Job{ name: \"queued\", state: .queued }")
-  inspect("queued", want="\"queued\"")
+  inspect([ Build.Queued, Build.Running(1) ], want="[ .Queued, .Running(1) ]")
+  inspect({ a: Build.Queued }, want="{ a: .Queued }")
+  inspect(Job{ name: "x", state: Build.Queued }, want="Job{ name: \"x\", state: .Queued }")
+  inspect(Job{ name: "Queued", state: Build.Queued }, want="Job{ name: \"Queued\", state: .Queued }")
+  inspect("Queued", want="\"Queued\"")
 }
 
 test "scalars, a piped value and nil" {

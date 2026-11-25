@@ -19,15 +19,15 @@ first :: proc(xs: list[str]) -> str {
   ""
 }
 
-Decision :: enum { go, stop, wait }
+Decision :: enum { Go, Stop, Wait }
 
 decide :: proc(ok: bool) -> Decision {
   if ok {
-    .go
+    .Go
   } else if !ok {
     fail("not ok: 日本語の理由")
   } else {
-    .wait
+    .Wait
   }
 }
 

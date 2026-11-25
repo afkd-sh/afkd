@@ -1,5 +1,5 @@
 QUOTA :: 3
 
-Tier :: enum { silver, gold }
+Tier :: enum { Silver, Gold }
 
 Invoice :: struct { amount: int, note: str }

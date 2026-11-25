@@ -85,7 +85,7 @@ name = "add_relation"
   [[action.param]]
   name = "relation"
   type = "enum"
-  values = ["blocks", "blocked_by", "related"]
+  values = ["Blocks", "Blocked_By", "Related"]
   required = true
 
   [[action.param]]

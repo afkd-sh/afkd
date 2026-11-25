@@ -6,7 +6,7 @@
 // its context, as a `return`'s value does.
 import "std:fs"; import "std:git"
 
-Lane :: enum { fast, slow }
+Lane :: enum { Fast, Slow }
 
 first_big :: proc(xs: list[int]) -> int {
   for x in xs {
@@ -36,9 +36,9 @@ version :: proc() -> str {
 
 pick_lane :: proc(urgent: bool) -> Lane {
   if urgent {
-    return .fast
+    return .Fast
   }
-  .slow
+  .Slow
 }
 
 owner :: proc(name: str) -> str? {

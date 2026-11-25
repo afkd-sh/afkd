@@ -706,7 +706,7 @@ pub enum Expr {
         /// What an `.Err` gives instead.
         fallback: Box<Self>,
     },
-    /// `.failed("red", 101)` in code: a member of an enum that carries values (§5.2),
+    /// `.Failed("red", 101)` in code: a member of an enum that carries values (§5.2),
     /// built when it is evaluated.
     Member {
         /// The member's name.

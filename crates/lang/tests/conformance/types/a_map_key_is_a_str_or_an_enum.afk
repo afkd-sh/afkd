@@ -6,9 +6,9 @@
 // keyed by str.
 import "ai:claude"; import "@test/tracker"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
-Build :: enum { queued, running(int), failed(str, int) }
+Build :: enum { Queued, Running(int), Failed(str, int) }
 
 Counts[K] :: map[K, int] // error: K cannot key a map // hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, int]
 

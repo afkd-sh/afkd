@@ -705,7 +705,7 @@ repo_jail :: jail {
 
 heavy :: queue { capacity 2 }
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 ship :: proc(target: Target) {
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
@@ -728,7 +728,7 @@ nightly :: service(daily) {
 
   on_start proc() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run proc(run) { ship(.production) }
+  on_run proc(run) { ship(.Production) }
 
   on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
@@ -1506,7 +1506,7 @@ develop :: service(trello) {
       .Ok(_) => { }
       .Err(added) => fail("trello.add_member: #{added.message}")
     }
-    match trello.move_to(card, "In Progress", at=.top) {
+    match trello.move_to(card, "In Progress", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
@@ -1515,7 +1515,7 @@ develop :: service(trello) {
   on_run proc(run, card) { task(run, card) }
 
   on_done proc(run, card, outcome) {
-    match trello.move_to(card, "Review", at=.top) {
+    match trello.move_to(card, "Review", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
@@ -1523,7 +1523,7 @@ develop :: service(trello) {
   }
 
   on_fail proc(run, card, outcome) {
-    _ = trello.move_to(card, "Backlog", at=.bottom)
+    _ = trello.move_to(card, "Backlog", at=.Bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")
     }
@@ -1605,7 +1605,7 @@ under the name it imports it `as`:
 |--------------------------------|--------------------------------------------|-------------------------------------------|
 | its main kind, if it marks one | `service(leaf)`, `leaf.agent(…)`           | `service(gitea)`                          |
 | any other kind                 | `service(leaf.kind)`, `leaf.kind_agent(…)` | `service(gitea.pr)`, `acme.fast_agent(…)` |
-| actions, each a `result[nil, leaf.Error]` | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=.top)` |
+| actions, each a `result[nil, leaf.Error]` | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=.Top)` |
 | withables                      | `with leaf.name(args) { … }`               |                                           |
 | handle types                   | `leaf.Type`                                | `trello.Card`                             |
 | hooks, which are code slots    | settings of a service of its kind          | `on_claim`, `on_done`                     |

@@ -12,10 +12,10 @@ Mood :: Verdict
 
 Check :: struct { name: str, step: Step }
 
-Verdict :: enum { yes, no }
+Verdict :: enum { Yes, No }
 
 JOBS :: [ Job{ name: "lint — 日本", step: retry } ]
-LATER :: Mood.no
+LATER :: Mood.No
 
 retry :: proc(cmd: str, tries := 2, ~pause := 1s) -> bool {
   $ echo "#{cmd} tries=#{tries}"
@@ -23,7 +23,7 @@ retry :: proc(cmd: str, tries := 2, ~pause := 1s) -> bool {
 }
 
 feel :: proc(ok: bool) -> Mood {
-  if ok { Mood.yes } else { Verdict.no }
+  if ok { Mood.Yes } else { Verdict.No }
 }
 
 site :: service(manual) {
@@ -33,8 +33,8 @@ site :: service(manual) {
     for job in [ JOBS[0], Job{ name: "fail", step: retry } ] {
       mood := feel(job.step(job.name, pause=0s))
       match mood {
-        .yes => $ echo "#{job.name} passed, #{mood == Verdict.yes}"
-        .no => $ echo "#{job.name} failed, later is #{LATER == mood}"
+        .Yes => $ echo "#{job.name} passed, #{mood == Verdict.Yes}"
+        .No =>$ echo "#{job.name} failed, later is #{LATER == mood}"
       }
     }
     $ echo "lanes=#{len(lanes["Zoë"] ?? [ ])}"

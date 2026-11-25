@@ -53,7 +53,7 @@ site :: service(manual) {
     row := { "name": "日本 ✓" }
     text := json.encode(row, indent=true)
     $ echo #{text}
-    with locker.lock("deploy", wait=1m, mode=.shared) {
+    with locker.lock("deploy", wait=1m, mode=.Shared) {
       $ ./deploy.sh
     }
     wait := 90s
@@ -81,7 +81,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
-    match kanban.move_to(card, "In Progress — 進行中 ✓", at=.top) {
+    match kanban.move_to(card, "In Progress — 進行中 ✓", at=.Top) {
       .Ok(_) => { }
       .Err(err) => fail(err.message)
     }

@@ -145,13 +145,13 @@ mod tests {
         let src = r#"import "ai:claude"
 
 /// How sure a finding is.
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 /// Where a build stands.
 Build :: enum {
-  queued,
+  Queued,
   /// Running, with the jobs left.
-  running(int),
+  Running(int),
 }
 
 /// A directory — ディレクトリ.
@@ -215,7 +215,7 @@ finder :: agent(claude) { tools file_finding }
                 "line": {"type": "integer", "description": "Which line."},
                 "level": {
                     "type": "string",
-                    "enum": ["low", "high"],
+                    "enum": ["Low", "High"],
                     "description": "How sure.\n\nHow sure a finding is.",
                 },
                 "build": {"$ref": "#/$defs/Build", "description": "The build it was seen in."},
@@ -247,11 +247,11 @@ finder :: agent(claude) { tools file_finding }
                 },
                 "Build": {
                     "anyOf": [
-                        {"type": "string", "enum": ["queued"]},
+                        {"type": "string", "enum": ["Queued"]},
                         {
                             "type": "object",
-                            "properties": {"running": {"type": "integer"}},
-                            "required": ["running"],
+                            "properties": {"Running": {"type": "integer"}},
+                            "required": ["Running"],
                             "additionalProperties": false,
                             "description": "Running, with the jobs left.",
                         },

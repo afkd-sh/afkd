@@ -6,11 +6,11 @@ import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    label("it's ünï 日本 — $(id) ✓", .production, 90s)
+    label("it's ünï 日本 — $(id) ✓", .Production, 90s)
   }
 }
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 label :: proc(name: str, t: Target, d: duration) {
   same := "#{name}"

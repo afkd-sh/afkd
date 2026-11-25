@@ -13,14 +13,14 @@ deploy :: service(manual) {
     with locker.lock("deploy", wait=1m) {
       $ ./deploy.sh
     }
-    with locker.lock("cache — キャッシュ ✓", mode=.shared) {
+    with locker.lock("cache — キャッシュ ✓", mode=.Shared) {
       $ ./warm-cache.sh
     }
     with locker.lock("x") {
       $ true
     }
     with git.worktree("origin/master") {
-      with locker.lock("build #{run.id}", wait=90s, mode=.exclusive) {
+      with locker.lock("build #{run.id}", wait=90s, mode=.Exclusive) {
         $ make release NAME="#{run.id}"
       }
     }

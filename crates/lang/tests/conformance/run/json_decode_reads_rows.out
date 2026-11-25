@@ -1,14 +1,14 @@
-[{"name":"Kia — 日本 ✓","level":"high","seats":5,"tags":{"日本":1,"a.b":2}},{"name":"VW \"ID.3\"","level":"low","seats":4,"note":null,"tags":{}}]
-Kia — 日本 ✓ / high / 5 / no note / 2
-VW "ID.3" / low / 4 / no note / 0
+[{"name":"Kia — 日本 ✓","level":"High","seats":5,"tags":{"日本":1,"a.b":2}},{"name":"VW \"ID.3\"","level":"Low","seats":4,"note":null,"tags":{}}]
+Kia — 日本 ✓ / High / 5 / no note / 2
+VW "ID.3" / Low / 4 / no note / 0
 9223372036854775807 -1
-high
+High
 2 Zoë 🦀
 true
 path=[1].name [1].name is missing, not a string
 1
 path=[0].seats [0].seats is 1.5, not an int
-path=[0].level [0].level is "huge", not one of "low", "high"
+path=[0].level [0].level is "huge", not one of "Low", "High"
 path=[0].tags["日本"] [0].tags["日本"] is a string, not an int
 path= the document is null, not an array
 path= invalid JSON: EOF while parsing a list at line 1 column 5

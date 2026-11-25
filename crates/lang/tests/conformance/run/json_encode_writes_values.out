@@ -1,8 +1,8 @@
-{"title":"Kia — 日本 ✓ 🚗","id":690,"level":"high","note":null,"seats":{"":4,"B":2,"a.b":5,"b":1,"日本":3},"price":690.0,"kids":[{"title":"VW \"ID.3\"\tback\\slash","id":-9223372036854775807,"level":"low","note":"a/b","seats":{},"price":0.1,"kids":[]}]}
+{"title":"Kia — 日本 ✓ 🚗","id":690,"level":"High","note":null,"seats":{"":4,"B":2,"a.b":5,"b":1,"日本":3},"price":690.0,"kids":[{"title":"VW \"ID.3\"\tback\\slash","id":-9223372036854775807,"level":"Low","note":"a/b","seats":{},"price":0.1,"kids":[]}]}
 {
   "title": "Kia — 日本 ✓ 🚗",
   "id": 690,
-  "level": "high",
+  "level": "High",
   "note": null,
   "seats": {
     "": 4,
@@ -16,7 +16,7 @@
     {
       "title": "VW \"ID.3\"\tback\\slash",
       "id": -9223372036854775807,
-      "level": "low",
+      "level": "Low",
       "note": "a/b",
       "seats": {},
       "price": 0.1,
@@ -26,7 +26,7 @@
 }
 [1.0,-0.0,2.5,1e+21,0.3333333333333333]
 {"off":false,"on":true}
-null "high" "line\nnext"
+null "High" "line\nnext"
 [
   [],
   [

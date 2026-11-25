@@ -72,7 +72,7 @@ impl ProcAt<'_> {
 
 /// What a call's callee is, as a proc running at load takes it.
 enum Callee<'p> {
-    /// A member it builds, by name: `.Ok(…)`, `.failed(…)`, `Status.failed(…)` (§5.2).
+    /// A member it builds, by name: `.Ok(…)`, `.Failed(…)`, `Status.Failed(…)` (§5.2).
     Member(String),
     /// `fail` or `fn.partial`, which take arguments of their own.
     Builtin(&'static str),
@@ -2008,7 +2008,7 @@ impl<'p> Resolver<'p, '_> {
                             DeclValue::Enum(_) if members.len() > 1 => {
                                 (enum_member(end, members[1].0).ok_or(Stop::Stuck)?, 2)
                             }
-                            // An alias of a plugin's enum, `shared.Prio.urgent` (§16.3).
+                            // An alias of a plugin's enum, `shared.Prio.Urgent` (§16.3).
                             _ if members.len() > 1
                                 && self.plugin_enum_alias(frame.file, pkg, decl).is_some() =>
                             {
@@ -2038,7 +2038,7 @@ impl<'p> Resolver<'p, '_> {
                     Some(Target::Decl { decl, .. }) if matches!(decl.value, DeclValue::Enum(_)) => {
                         (enum_member(decl, first).ok_or(Stop::Stuck)?, 1)
                     }
-                    // An alias of a plugin's enum, `Prio.urgent` (§16.3).
+                    // An alias of a plugin's enum, `Prio.Urgent` (§16.3).
                     Some(Target::Decl { pkg, decl })
                         if self.plugin_enum_alias(frame.file, pkg, decl).is_some() =>
                     {

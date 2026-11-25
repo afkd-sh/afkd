@@ -540,8 +540,8 @@ impl Serialize for Encoded<'_> {
 }
 
 /// What a value of `shape`, a part of `reply`'s, must be, as a message names it: `a
-/// string`, `an array`, `one of "low", "high"`, or `"approve", or an object keyed by
-/// "change" or "reject"`.
+/// string`, `an array`, `one of "Low", "High"`, or `"Approve", or an object keyed by
+/// "Change" or "Reject"`.
 fn needs(shape: &Shape, reply: &ReplyShape) -> String {
     match shape {
         Shape::String => "a string".to_owned(),
@@ -688,10 +688,10 @@ mod tests {
             ))
         );
         let report = decoding(Shape::Struct(0));
-        let with = |key: &str| format!(r#"{{"level":"low","files":[],"counts":{{}},{key}:1}}"#);
+        let with = |key: &str| format!(r#"{{"level":"Low","files":[],"counts":{{}},{key}:1}}"#);
         // `decode` skips a key the struct has no field for, however it is written.
         let fields = map(&[
-            ("level", s("low")),
+            ("level", s("Low")),
             ("files", Val::List(vec![])),
             ("tree", Val::Nil),
             ("counts", map(&[])),
@@ -854,10 +854,10 @@ mod tests {
         }
     }
 
-    /// `Level :: enum { low, high }`.
+    /// `Level :: enum { Low, High }`.
     fn levels() -> Shape {
         Shape::Enum {
-            members: vec!["low".into(), "high".into()],
+            members: vec!["Low".into(), "High".into()],
             description: None,
         }
     }
@@ -928,7 +928,7 @@ mod tests {
     #[test]
     fn a_reply_that_fits_decodes_whole() {
         let text = r#"{"value": {
-          "level": "high",
+          "level": "High",
           "files": [
             {"path": "src/ünï.rs", "score": 1, "ok": false, "lines": {"日本": 7, "": -1}},
             {"path": "docs/a \"b\".md\nnext", "score": 0.25, "ok": true, "lines": {}}
@@ -947,7 +947,7 @@ mod tests {
             ),
         ]);
         let want = map(&[
-            ("level", s("high")),
+            ("level", s("High")),
             (
                 "files",
                 Val::List(vec![
@@ -971,9 +971,9 @@ mod tests {
         assert_eq!(reply(text, &report()), Ok(want));
         // An optional left out, or `null`, is nil, and the struct still holds the field.
         for tree in ["", r#","tree":null"#] {
-            let text = format!(r#"{{"value":{{"level":"low","files":[],"counts":{{}}{tree}}}}}"#);
+            let text = format!(r#"{{"value":{{"level":"Low","files":[],"counts":{{}}{tree}}}}}"#);
             let want = map(&[
-                ("level", s("low")),
+                ("level", s("Low")),
                 ("files", Val::List(vec![])),
                 ("tree", Val::Nil),
                 ("counts", map(&[])),
@@ -996,7 +996,7 @@ mod tests {
     fn a_reply_that_does_not_fit_says_where_and_keeps_nothing() {
         let file = r#"{"path":"a","score":1,"ok":true,"lines":{}}"#;
         let with = |files: &str, rest: &str| {
-            format!(r#"{{"value":{{"level":"low","files":[{files}],"counts":{{}}{rest}}}}}"#)
+            format!(r#"{{"value":{{"level":"Low","files":[{files}],"counts":{{}}{rest}}}}}"#)
         };
         let misfit = |why: &str| format!("the reply does not fit Report: {why}");
         let rows: Vec<(String, String)> = vec![
@@ -1005,7 +1005,7 @@ mod tests {
                 "the reply is invalid JSON: expected value at line 1 column 1".into(),
             ),
             (
-                r#"{"value": {"level": "low",}"#.into(),
+                r#"{"value": {"level": "Low",}"#.into(),
                 "the reply is invalid JSON: trailing comma at line 1 column 27".into(),
             ),
             (
@@ -1049,11 +1049,11 @@ mod tests {
             ),
             (
                 r#"{"value":{"level":"huge","files":[],"counts":{}}}"#.into(),
-                misfit(r#"value.level is "huge", not one of "low", "high""#),
+                misfit(r#"value.level is "huge", not one of "Low", "High""#),
             ),
             (
                 r#"{"value":{"level":3,"files":[],"counts":{}}}"#.into(),
-                misfit(r#"value.level is a number, not one of "low", "high""#),
+                misfit(r#"value.level is a number, not one of "Low", "High""#),
             ),
             (
                 with("", r#","counts":{"a.b":1.5}"#),
@@ -1137,7 +1137,7 @@ mod tests {
             ]))
         );
         let level = decoding(levels());
-        assert_eq!(decode(" \"high\"\n", &level), Ok(s("high")));
+        assert_eq!(decode(" \"High\"\n", &level), Ok(s("High")));
         // An optional at the root: `null` is nil, and so is a list's `null` item.
         let maybe = decoding(Shape::Optional(Box::new(Shape::Struct(1))));
         assert_eq!(decode("null", &maybe), Ok(Val::Nil));
@@ -1151,9 +1151,9 @@ mod tests {
         // An optional field missing or `null` is nil, and a recursive struct reads to its
         // leaves.
         for tree in ["", r#","tree":null"#] {
-            let text = format!(r#"{{"level":"low","files":[],"counts":{{}}{tree}}}"#);
+            let text = format!(r#"{{"level":"Low","files":[],"counts":{{}}{tree}}}"#);
             let want = map(&[
-                ("level", s("low")),
+                ("level", s("Low")),
                 ("files", Val::List(vec![])),
                 ("tree", Val::Nil),
                 ("counts", map(&[])),
@@ -1245,12 +1245,12 @@ mod tests {
         ]);
         assert_eq!(
             decode(
-                r#"{"level":"low","files":[],"counts":{},"x":1,"tree":{"name":"r","y":[1],
+                r#"{"level":"Low","files":[],"counts":{},"x":1,"tree":{"name":"r","y":[1],
                 "kids":[{"name":"k","kids":[],"z":{"w":null}}]}}"#,
                 &report
             ),
             Ok(map(&[
-                ("level", s("low")),
+                ("level", s("Low")),
                 ("files", Val::List(vec![])),
                 ("tree", tree),
                 ("counts", map(&[])),
@@ -1299,14 +1299,14 @@ mod tests {
             ..builds()
         };
         assert_eq!(
-            decode(r#"{"failed":{"0":"red","1":101,"2":true}}"#, &build),
+            decode(r#"{"Failed":{"0":"red","1":101,"2":true}}"#, &build),
             Err(misfit(
-                "failed.2",
-                "failed.2 is not a value of Build.failed"
+                "Failed.2",
+                "Failed.2 is not a value of Build.Failed"
             ))
         );
         assert_eq!(
-            decode(r#"{"running":2,"queued":1}"#, &build),
+            decode(r#"{"Running":2,"Queued":1}"#, &build),
             Err(misfit(
                 "",
                 "the document holds 2 keys, not one member of Build"
@@ -1318,7 +1318,7 @@ mod tests {
     fn arguments_refuse_a_key_a_nested_struct_has_no_field_for() {
         let input = report();
         let given: Value = serde_json::from_str(
-            r#"{"level":"low","counts":{},"files":[{"path":"a","score":1,"ok":true,"lines":{},"size":3}]}"#,
+            r#"{"level":"Low","counts":{},"files":[{"path":"a","score":1,"ok":true,"lines":{},"size":3}]}"#,
         )
         .unwrap();
         assert_eq!(
@@ -1397,12 +1397,12 @@ mod tests {
             decode(r#"{"level":"huge","files":[],"counts":{}}"#, &report),
             Err(misfit(
                 "level",
-                r#"level is "huge", not one of "low", "high""#
+                r#"level is "huge", not one of "Low", "High""#
             ))
         );
         assert_eq!(
             decode(
-                r#"{"level":"low","files":[],"counts":{},"tree":{"name":"r","kids":[{"name":7,"kids":[]}]}}"#,
+                r#"{"level":"Low","files":[],"counts":{},"tree":{"name":"r","kids":[{"name":7,"kids":[]}]}}"#,
                 &report
             ),
             Err(misfit(
@@ -1419,23 +1419,23 @@ mod tests {
         // A map keyed by an enum takes its members' names as keys and no other key, which
         // is refused as that enum's value would be, before its value is read.
         let targets = Shape::Enum {
-            members: vec!["staging".into(), "production".into()],
+            members: vec!["Staging".into(), "Production".into()],
             description: None,
         };
         let by_target = decoding(Shape::Map(Box::new(targets), Box::new(Shape::Int)));
         assert_eq!(
-            decode(r#"{"staging": 2, "production": 0}"#, &by_target),
+            decode(r#"{"Staging": 2, "Production": 0}"#, &by_target),
             Ok(map(&[
-                ("production", Val::Int(0)),
-                ("staging", Val::Int(2))
+                ("Production", Val::Int(0)),
+                ("Staging", Val::Int(2))
             ]))
         );
         assert_eq!(decode("{}", &by_target), Ok(map(&[])));
         assert_eq!(
-            decode(r#"{"staging": 2, "出荷": "x"}"#, &by_target),
+            decode(r#"{"Staging": 2, "出荷": "x"}"#, &by_target),
             Err(misfit(
                 r#"["出荷"]"#,
-                r#"["出荷"] is "出荷", not one of "staging", "production""#
+                r#"["出荷"] is "出荷", not one of "Staging", "Production""#
             ))
         );
     }
@@ -1507,7 +1507,7 @@ mod tests {
             decode(r#""huge""#, &level),
             Err(misfit(
                 "",
-                r#"the document is "huge", not one of "low", "high""#
+                r#"the document is "huge", not one of "Low", "High""#
             )),
             "an enum's words under an alias"
         );
@@ -1540,7 +1540,7 @@ mod tests {
     /// holding unicode, escapes, a nil optional and empty containers.
     fn sample_report() -> Val {
         map(&[
-            ("level", s("high")),
+            ("level", s("High")),
             (
                 "files",
                 Val::List(vec![
@@ -1595,7 +1595,7 @@ mod tests {
         assert_eq!(compact(&Val::Bool(true), Shape::Bool), "true");
         assert_eq!(compact(&Val::Bool(false), Shape::Bool), "false");
         let level = levels();
-        assert_eq!(compact(&s("high"), level), "\"high\"");
+        assert_eq!(compact(&s("High"), level), "\"High\"");
         let maybe = Shape::Optional(Box::new(Shape::Int));
         assert_eq!(compact(&Val::Nil, maybe.clone()), "null");
         assert_eq!(compact(&Val::Int(3), maybe), "3");
@@ -1624,17 +1624,17 @@ mod tests {
         // A struct's fields come out in declaration order, a nil optional as null.
         assert_eq!(
             compact(&sample_report(), Shape::Struct(0)),
-            r#"{"level":"high","files":[{"path":"src/ünï.rs","score":0.25,"ok":false,"lines":{"":-1,"日本":7}},{"path":"docs/a \"b\".md\nnext","score":690.0,"ok":true,"lines":{}}],"tree":null,"counts":{"B":2,"b":1}}"#
+            r#"{"level":"High","files":[{"path":"src/ünï.rs","score":0.25,"ok":false,"lines":{"":-1,"日本":7}},{"path":"docs/a \"b\".md\nnext","score":690.0,"ok":true,"lines":{}}],"tree":null,"counts":{"B":2,"b":1}}"#
         );
         // A field missing from the value is null when its type is optional.
         let bare = map(&[
-            ("level", s("low")),
+            ("level", s("Low")),
             ("files", Val::List(vec![])),
             ("counts", map(&[])),
         ]);
         assert_eq!(
             compact(&bare, Shape::Struct(0)),
-            r#"{"level":"low","files":[],"tree":null,"counts":{}}"#
+            r#"{"level":"Low","files":[],"tree":null,"counts":{}}"#
         );
         assert_eq!(
             compact(&Val::List(vec![]), Shape::List(Box::new(Shape::Int))),
@@ -1668,7 +1668,7 @@ mod tests {
         assert_eq!(
             pretty,
             r#"{
-  "level": "high",
+  "level": "High",
   "files": [
     {
       "path": "src/ünï.rs",
@@ -1719,7 +1719,7 @@ mod tests {
         );
         assert_eq!(
             encode(
-                &map(&[("level", s("low"))]),
+                &map(&[("level", s("Low"))]),
                 &decoding(Shape::Struct(0)),
                 true
             ),
@@ -1798,9 +1798,9 @@ mod tests {
         }
     }
 
-    /// `Build :: enum { queued, running(int), failed(str, int), done(Ran) }` with
-    /// `Ran :: struct { sha: str, took: int }`, `Lane :: enum { fast(int) }` and
-    /// `Gate :: enum { open, shut, held(str), failed(str, int) }`.
+    /// `Build :: enum { Queued, Running(int), Failed(str, int), Done(Ran) }` with
+    /// `Ran :: struct { sha: str, took: int }`, `Lane :: enum { Fast(int) }` and
+    /// `Gate :: enum { Open, Shut, Held(str), Failed(str, int) }`.
     fn builds() -> ReplyShape {
         let member = |name: &str, values| ShapeMember {
             name: name.to_owned(),
@@ -1831,20 +1831,20 @@ mod tests {
                 tagged(
                     "Build",
                     vec![
-                        member("queued", Vec::new()),
-                        member("running", vec![Shape::Int]),
-                        member("failed", vec![Shape::String, Shape::Int]),
-                        member("done", vec![Shape::Struct(0)]),
+                        member("Queued", Vec::new()),
+                        member("Running", vec![Shape::Int]),
+                        member("Failed", vec![Shape::String, Shape::Int]),
+                        member("Done", vec![Shape::Struct(0)]),
                     ],
                 ),
-                tagged("Lane", vec![member("fast", vec![Shape::Int])]),
+                tagged("Lane", vec![member("Fast", vec![Shape::Int])]),
                 tagged(
                     "Gate",
                     vec![
-                        member("open", Vec::new()),
-                        member("shut", Vec::new()),
-                        member("held", vec![Shape::String]),
-                        member("failed", vec![Shape::String, Shape::Int]),
+                        member("Open", Vec::new()),
+                        member("Shut", Vec::new()),
+                        member("Held", vec![Shape::String]),
+                        member("Failed", vec![Shape::String, Shape::Int]),
                     ],
                 ),
             ],
@@ -1862,19 +1862,19 @@ mod tests {
     fn a_member_that_carries_values_decodes_from_its_one_key() {
         let shape = builds();
         let rows = [
-            (r#"{"value":"queued"}"#, s("queued")),
+            (r#"{"value":"Queued"}"#, s("Queued")),
             (
-                r#"{"value":{"running":2}}"#,
-                carried("running", vec![Val::Int(2)]),
+                r#"{"value":{"Running":2}}"#,
+                carried("Running", vec![Val::Int(2)]),
             ),
             (
-                r#"{"value":{"failed":{"1":101,"0":"clippy is red — 日本"}}}"#,
-                carried("failed", vec![s("clippy is red — 日本"), Val::Int(101)]),
+                r#"{"value":{"Failed":{"1":101,"0":"clippy is red — 日本"}}}"#,
+                carried("Failed", vec![s("clippy is red — 日本"), Val::Int(101)]),
             ),
             (
-                r#"{"value":{"done":{"sha":"6ac7e1f","took":95}}}"#,
+                r#"{"value":{"Done":{"sha":"6ac7e1f","took":95}}}"#,
                 carried(
-                    "done",
+                    "Done",
                     vec![map(&[("sha", s("6ac7e1f")), ("took", Val::Int(95))])],
                 ),
             ),
@@ -1887,22 +1887,22 @@ mod tests {
     #[test]
     fn a_member_that_does_not_fit_says_where() {
         let misfit = |why: &str| format!("the reply does not fit Build: {why}");
-        let needs = r#""queued", or an object keyed by "running", "failed" or "done""#;
+        let needs = r#""Queued", or an object keyed by "Running", "Failed" or "Done""#;
         let rows = [
             (
-                r#"{"value":"running"}"#,
-                misfit(&format!(r#"value is "running", not {needs}"#)),
+                r#"{"value":"Running"}"#,
+                misfit(&format!(r#"value is "Running", not {needs}"#)),
             ),
             (
                 r#"{"value":101}"#,
                 misfit(&format!("value is a number, not {needs}")),
             ),
             (
-                r#"{"value":["failed"]}"#,
+                r#"{"value":["Failed"]}"#,
                 misfit(&format!("value is an array, not {needs}")),
             ),
             (
-                r#"{"value":{"running":2,"failed":{"0":"red","1":1}}}"#,
+                r#"{"value":{"Running":2,"Failed":{"0":"red","1":1}}}"#,
                 misfit("value holds 2 keys, not one member of Build"),
             ),
             (
@@ -1910,30 +1910,30 @@ mod tests {
                 misfit("value holds 0 keys, not one member of Build"),
             ),
             (
-                r#"{"value":{"queued":null}}"#,
+                r#"{"value":{"Queued":null}}"#,
                 misfit(
-                    r#"value.queued is not a member of Build that carries values; those are "running", "failed" and "done""#,
+                    r#"value.Queued is not a member of Build that carries values; those are "Running", "Failed" and "Done""#,
                 ),
             ),
             (
-                r#"{"value":{"running":"2"}}"#,
-                misfit("value.running is a string, not an int"),
+                r#"{"value":{"Running":"2"}}"#,
+                misfit("value.Running is a string, not an int"),
             ),
             (
-                r#"{"value":{"failed":{"0":"red"}}}"#,
-                misfit("value.failed.1 is missing, not an int"),
+                r#"{"value":{"Failed":{"0":"red"}}}"#,
+                misfit("value.Failed.1 is missing, not an int"),
             ),
             (
-                r#"{"value":{"failed":{"0":"red","1":101,"2":true}}}"#,
-                misfit("value.failed.2 is not a value of Build.failed"),
+                r#"{"value":{"Failed":{"0":"red","1":101,"2":true}}}"#,
+                misfit("value.Failed.2 is not a value of Build.Failed"),
             ),
             (
-                r#"{"value":{"failed":["red",101]}}"#,
-                misfit("value.failed is an array, not an object"),
+                r#"{"value":{"Failed":["red",101]}}"#,
+                misfit("value.Failed is an array, not an object"),
             ),
             (
-                r#"{"value":{"done":{"sha":"a","took":1.5}}}"#,
-                misfit("value.done.took is 1.5, not an int"),
+                r#"{"value":{"Done":{"sha":"a","took":1.5}}}"#,
+                misfit("value.Done.took is 1.5, not an int"),
             ),
         ];
         let shape = builds();
@@ -1949,13 +1949,13 @@ mod tests {
         assert_eq!(
             reply(r#"{"value":"slow"}"#, &lane),
             Err(
-                r#"the reply does not fit Lane: value is "slow", not an object keyed by "fast""#
+                r#"the reply does not fit Lane: value is "slow", not an object keyed by "Fast""#
                     .into()
             )
         );
         assert_eq!(
             reply(r#"{"value":{"slow":1}}"#, &lane),
-            Err(r#"the reply does not fit Lane: value.slow is not a member of Lane that carries values; that is "fast""#.into())
+            Err(r#"the reply does not fit Lane: value.slow is not a member of Lane that carries values; that is "Fast""#.into())
         );
         let gate = ReplyShape {
             shown: "Gate".into(),
@@ -1964,7 +1964,7 @@ mod tests {
         };
         assert_eq!(
             reply(r#"{"value":"ajar"}"#, &gate),
-            Err(r#"the reply does not fit Gate: value is "ajar", not one of "open", "shut", or an object keyed by "held" or "failed""#.into())
+            Err(r#"the reply does not fit Gate: value is "ajar", not one of "Open", "Shut", or an object keyed by "Held" or "Failed""#.into())
         );
     }
 
@@ -1977,19 +1977,19 @@ mod tests {
             ..shape
         };
         assert_eq!(
-            decode(r#"{"failed":{"0":"red"}}"#, &shape),
-            Err(misfit("failed.1", "failed.1 is missing, not an int"))
+            decode(r#"{"Failed":{"0":"red"}}"#, &shape),
+            Err(misfit("Failed.1", "Failed.1 is missing, not an int"))
         );
         assert_eq!(
             decode(r#""merge""#, &shape),
             Err(misfit(
                 "",
-                r#"the document is "merge", not "queued", or an object keyed by "running", "failed" or "done""#
+                r#"the document is "merge", not "Queued", or an object keyed by "Running", "Failed" or "Done""#
             ))
         );
         assert_eq!(
-            decode(r#"{"failed":{"0":"red","1":101}}"#, &shape),
-            Ok(carried("failed", vec![s("red"), Val::Int(101)]))
+            decode(r#"{"Failed":{"0":"red","1":101}}"#, &shape),
+            Ok(carried("Failed", vec![s("red"), Val::Int(101)]))
         );
     }
 
@@ -1997,18 +1997,18 @@ mod tests {
     fn encode_writes_a_member_as_its_name_or_its_one_key() {
         let shape = builds();
         let rows = [
-            (s("queued"), r#""queued""#),
-            (carried("running", vec![Val::Int(2)]), r#"{"running":2}"#),
+            (s("Queued"), r#""Queued""#),
+            (carried("Running", vec![Val::Int(2)]), r#"{"Running":2}"#),
             (
-                carried("failed", vec![s("clippy is \"red\"\n日本"), Val::Int(101)]),
-                r#"{"failed":{"0":"clippy is \"red\"\n日本","1":101}}"#,
+                carried("Failed", vec![s("clippy is \"red\"\n日本"), Val::Int(101)]),
+                r#"{"Failed":{"0":"clippy is \"red\"\n日本","1":101}}"#,
             ),
             (
                 carried(
-                    "done",
+                    "Done",
                     vec![map(&[("took", Val::Int(95)), ("sha", s("6ac7e1f"))])],
                 ),
-                r#"{"done":{"sha":"6ac7e1f","took":95}}"#,
+                r#"{"Done":{"sha":"6ac7e1f","took":95}}"#,
             ),
         ];
         for (value, want) in rows {
@@ -2018,18 +2018,18 @@ mod tests {
         }
         assert_eq!(
             encode(
-                &carried("failed", vec![s("red"), Val::Int(101)]),
+                &carried("Failed", vec![s("red"), Val::Int(101)]),
                 &shape,
                 true
             )
             .as_deref(),
-            Ok("{\n  \"failed\": {\n    \"0\": \"red\",\n    \"1\": 101\n  }\n}")
+            Ok("{\n  \"Failed\": {\n    \"0\": \"red\",\n    \"1\": 101\n  }\n}")
         );
-        let unfit = "an enum member that carries values does not fit \"queued\", or an object \
-                     keyed by \"running\", \"failed\" or \"done\"";
+        let unfit = "an enum member that carries values does not fit \"Queued\", or an object \
+                     keyed by \"Running\", \"Failed\" or \"Done\"";
         for value in [
-            carried("failed", vec![s("red")]),
-            carried("queued", vec![Val::Int(1)]),
+            carried("Failed", vec![s("red")]),
+            carried("Queued", vec![Val::Int(1)]),
         ] {
             assert_eq!(encode(&value, &shape, false), Err(unfit.to_owned()));
         }

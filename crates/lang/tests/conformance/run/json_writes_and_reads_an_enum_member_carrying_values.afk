@@ -7,16 +7,16 @@
 import "afkd"; import "svc:manual"; import "std:io"; import "std:json"
 
 Ran :: struct { sha: str, took: int }
-Build :: enum { queued, running(int), failed(str, int), done(Ran), changes(list[str]) }
+Build :: enum { Queued, Running(int), Failed(str, int), Done(Ran), Changes(list[str]) }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     builds: list[Build] = [
-      .queued,
-      .running(2),
-      Build.failed("clippy is \"red\" — 日本", 101),
-      .done(Ran { sha: "6ac7e1f", took: 95 }),
-      .changes([ "rename x", "line one\nline two ✓" ]),
+      .Queued,
+      .Running(2),
+      Build.Failed("clippy is \"red\" — 日本", 101),
+      .Done(Ran { sha: "6ac7e1f", took: 95 }),
+      .Changes([ "rename x", "line one\nline two ✓" ]),
     ]
     for b in builds {
       text := json.encode(b)
@@ -24,7 +24,7 @@ site :: service(manual) {
       io.println("#{text} #{back == b}")
     }
     io.println(json.encode(builds[2], indent=true))
-    for text in [ "\"merge\"", "{\"failed\":{\"0\":\"red\"}}", "{\"running\":2,\"queued\":1}", "{\"queued\":1}" ] {
+    for text in [ "\"merge\"", "{\"Failed\":{\"0\":\"red\"}}", "{\"Running\":2,\"Queued\":1}", "{\"Queued\":1}" ] {
       match json.decode[Build](text) {
         .Ok(_) => io.println("fits")
         .Err(why) => io.println("path=#{why.path} #{why.message}")

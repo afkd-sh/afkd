@@ -311,8 +311,8 @@ claims = true
   [[kind.setting]]
   name = "discuss_with"
   type = "enum"
-  values = ["owner", "anyone"]
-  default = "owner"
+  values = ["Owner", "Anyone"]
+  default = "Owner"
 
   [[kind.setting]]
   name = "min_age"
@@ -358,7 +358,7 @@ role = "worker"
   [[kind.setting]]
   name = "tier"
   type = "enum"
-  values = ["small", "large"]
+  values = ["Small", "Large"]
 
   [[kind.reply]]
   name = "tokens"
@@ -380,9 +380,9 @@ name = "move_to"
   [[action.param]]
   name = "at"
   type = "enum"
-  values = ["top", "bottom"]
+  values = ["Top", "Bottom"]
   named_only = true
-  default = "top"
+  default = "Top"
 
 [[withable]]
 name = "lock"
@@ -402,7 +402,7 @@ import "@acme/kanban"
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
 fast    :: agent(kanban.fast) { … }      a worker kind, declared as a block
-kanban.move_to(card, "Review", at=.top)   an action, returning a result
+kanban.move_to(card, "Review", at=.Top)   an action, returning a result
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
 ```
@@ -416,7 +416,7 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 |---|---|
 | `[[handle]]` | a handle type: `name`, `Ada_Case` like every type (`Card`, `Pull_Request`; install refuses another case), which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
 | `[[handle.field]]` | one read-only field of the handle beyond `id` and `key`: `name` and `type` |
-| `[[enum]]` | a type of your own whose values are its members: `name`, `Ada_Case` (`Priority`), which a config writes as `leaf.Name` (`desk.Priority`), and `values`, its members, each `lower_snake` (`urgent`) ([Enums and structs of your own](#enums-and-structs-of-your-own)) |
+| `[[enum]]` | a type of your own whose values are its members: `name`, `Ada_Case` (`Priority`), which a config writes as `leaf.Name` (`desk.Priority`), and `values`, its members, each `Ada_Case` (`Urgent`) ([Enums and structs of your own](#enums-and-structs-of-your-own)) |
 | `[[struct]]` | a type of your own that a config builds and passes whole: `name`, `Ada_Case` (`Account`), which a config builds as `leaf.Name{ … }` (`helpdesk.Account{ token: KEY }`), and its `[[struct.field]]`s |
 | `[[struct.field]]` | one field of the struct: `name`, `lower_snake`, and `type`, and optionally a `default`, which a literal that leaves the field out takes, and `secret = true` on a `str` afkd never prints |
 | `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`every`, `max_attempts`) apply |
@@ -434,12 +434,12 @@ A `type` is one of:
 | `int`, `float`, `bool`, `str` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
 | `time` | a `time.Time`, `time.now()`: a parameter's, a field's or a reply field's, never a setting's; it crosses the wire as an integer of unix milliseconds, read to the whole second, and has no `default` |
-| `enum` | one of `values`, written bare in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
+| `enum` | one of `values`, written bare in a setting, `discuss_with Anyone`, and `.Anyone` as an action's argument |
 | `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, or one of your enums or structs |
 | `map[str, T]` | `{ key: v }` of `T`, a scalar or one of your enums, keyed by `str` |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 | `afkd.Run`, `afkd.Run?` | the run its slot was passed, `run`: an action's or a withable's parameter's only, never a setting's, a field's or a `returns`, and with no `default` ([The run a call is made in](#the-run-a-call-is-made-in)) |
-| an enum's name, `Priority` | one of its members: a bare word in a setting, `priority urgent`, and `.urgent` in code; a `default` is the member's name, `"normal"` |
+| an enum's name, `Priority` | one of its members: a bare word in a setting, `priority Urgent`, and `.Urgent` in code; a `default` is the member's name, `"Normal"` |
 | a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
 | `T?`, `int?`, `Card?` | a value of `T` or `nil`, which crosses the wire as `null`; a `default` is a value of `T`, and a settings file that writes `nil` for a `[config]` setting sends `null` in its place |
 
@@ -485,7 +485,7 @@ and one with another key with
 ``… with type `map[int, str]`; a plugin's map is keyed by str: write `map[str, str]` ``.
 
 **Parameters** follow a proc's ([reference §6.2](language/reference.md#62-parameters)).
-`named_only = true` is the declaration's `~`: the caller writes `at=.top`. A positional
+`named_only = true` is the declaration's `~`: the caller writes `at=.Top`. A positional
 parameter is `required` or has a `default`, the required ones come first, and every
 named-only one comes after them; a named-only one may be required, defaulted, or neither.
 
@@ -508,7 +508,7 @@ plugin's own id for the item, and `key`, afkd's claim key for it, both strings; 
 `[[handle.field]]` declares one more, which your plugin sends in the unit's
 [`fields`](#the-unit-you-hand-over). An action or withable takes each handle it acts on as
 an argument, in any parameter, positional or named-only, of any handle type the manifest
-declares, with no `default` or `values`: `kanban.move_to(card, "Review", at=.top)` acts on
+declares, with no `default` or `values`: `kanban.move_to(card, "Review", at=.Top)` acts on
 the card passed, never on an implied current one, and passing another handle type is a load
 error. A parameter typed `Card?` takes a card or `nil`: `kanban.link(card, ~parent: Card?)`
 clears a card's parent when called `parent=nil` and keeps it when `parent` is left out. An
@@ -530,9 +530,9 @@ anything is placed, and names the rule.
 - **A name a config cannot write**: a handle type, enum, struct, member, field, kind,
   setting, slot, reply field, action, parameter or withable that is not an identifier, is
   `_`, or is a keyword such as `for`, `in` or `return`. A parameter may not be any reserved
-  word at all, `env` and `jail` included. A type of your own is `Ada_Case` and an enum's
-  member or a struct's field `lower_snake`:
-  ``declares member `Urgent` on enum `Priority`, which is not lower_snake; name it `urgent` ``.
+  word at all, `env` and `jail` included. A type of your own is `Ada_Case`, so is an enum's
+  member or a kind setting's `values` word, and a struct's field `lower_snake`:
+  ``declares member `urgent` on enum `Priority`, which is not Ada_Case; name it `Urgent` ``.
 - **An enum with no `values` or a struct with no `[[struct.field]]`**, and a member or
   field listed twice.
 - **More than one main kind.**
@@ -1175,7 +1175,7 @@ answers it.
   plugin as.
 - **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
   positionals in declaration order, named ones by name, an absent parameter its default or
-  left out. A string or an enum value (`at=.top`) is a JSON string, the member's name, an
+  left out. A string or an enum value (`at=.Top`) is a JSON string, the member's name, an
   `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `time` an integer of
   unix milliseconds, a `list` an array, a `map` an object, `nil` `null`, and one of your
   structs an object holding every field, a field the config left out its `default` — so
@@ -1626,7 +1626,7 @@ name = "relate"
   [[action.param]]
   name = "relation"
   type = "enum"
-  values = [ "blocks", "blocked_by" ]
+  values = [ "Blocks", "Blocked_By" ]
   required = true
 
   [[action.param]]
@@ -1671,7 +1671,7 @@ Next, and orders every other issue after it, each blocked by the lead:
 → {"call":"call","proto":2,"action":"move_to","args":{"team":"ENG","issue":{"id":"ENG-421","key":"tracker:ENG-421"},"state":"Next"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true}
 
-→ {"call":"call","proto":2,"action":"relate","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"relation":"blocked_by","other":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
+→ {"call":"call","proto":2,"action":"relate","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"relation":"Blocked_By","other":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true}
 
 → {"call":"call","proto":2,"action":"move_to","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"state":"Next","after":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
@@ -1708,7 +1708,7 @@ order :: service(interval) {
           .Err(moved) => fail("tracker.move_to: #{moved.message}")
         }
         for issue in slice(issues, 1) {
-          match tracker.relate(TEAM, issue, .blocked_by, lead) {
+          match tracker.relate(TEAM, issue, .Blocked_By, lead) {
             .Ok(_) => { }
             .Err(related) => fail("tracker.relate: #{related.message}")
           }
@@ -1763,7 +1763,7 @@ exec = "afkd-desk"
 
 [[enum]]
 name = "Priority"
-values = ["urgent", "high", "normal", "low"]
+values = ["Urgent", "High", "Normal", "Low"]
 
 [[handle]]
 name = "Ticket"
@@ -1782,7 +1782,7 @@ returns = "Ticket"
   name = "priority"
   type = "Priority"
   named_only = true
-  default = "normal"
+  default = "Normal"
 
 [[action]]
 name = "escalate"
@@ -1802,15 +1802,15 @@ A member crosses the wire as its name, a JSON string, both ways:
 
 <!-- example: enum-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"open","args":{"title":"checkout returns 502 — 決済","priority":"high"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/desk"}
-← {"ok":true,"handle":{"id":"T-7","key":"desk:T-7","fields":{"title":"checkout returns 502 — 決済","priority":"high"}}}
+→ {"call":"call","proto":2,"action":"open","args":{"title":"checkout returns 502 — 決済","priority":"High"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/desk"}
+← {"ok":true,"handle":{"id":"T-7","key":"desk:T-7","fields":{"title":"checkout returns 502 — 決済","priority":"High"}}}
 
-→ {"call":"call","proto":2,"action":"escalate","args":{"ticket":{"id":"T-7","key":"desk:T-7"},"to":"urgent"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/desk"}
+→ {"call":"call","proto":2,"action":"escalate","args":{"ticket":{"id":"T-7","key":"desk:T-7"},"to":"Urgent"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/desk"}
 ← {"ok":true}
 ```
 
-A config writes a member `.high` where its type is known, as an argument here, and reads the
-ticket's `priority` as one, so it compares with `.urgent`:
+A config writes a member `.High` where its type is known, as an argument here, and reads the
+ticket's `priority` as one, so it compares with `.Urgent`:
 
 <!-- example: enum-config -->
 ```conf
@@ -1821,10 +1821,10 @@ watch :: service(interval) {
   every 1h
 
   on_run proc(run) {
-    match desk.open("checkout returns 502 — 決済", priority=.high) {
+    match desk.open("checkout returns 502 — 決済", priority=.High) {
       .Ok(ticket) => {
-        if ticket.priority != .urgent {
-          match desk.escalate(ticket, .urgent) {
+        if ticket.priority != .Urgent {
+          match desk.escalate(ticket, .Urgent) {
             .Ok(_) => { }
             .Err(e) => fail("desk.escalate: #{e.message}")
           }
@@ -1837,9 +1837,9 @@ watch :: service(interval) {
 ```
 
 Where no type says which enum a member is of, a config writes it in full,
-`desk.Priority.urgent`, in a constant too. A setting of your enum takes the bare word, as an
-`enum` setting's does, `priority urgent`, or the member in full, `desk.Priority.urgent`, or
-a constant; `priority .urgent` is an error. A string your plugin sends that is no member of
+`desk.Priority.Urgent`, in a constant too. A setting of your enum takes the bare word, as an
+`enum` setting's does, `priority Urgent`, or the member in full, `desk.Priority.Urgent`, or
+a constant; `priority .Urgent` is an error. A string your plugin sends that is no member of
 its enum is a malformed reply, as a value of another type is.
 
 #### A struct
@@ -1859,7 +1859,7 @@ exec = "afkd-helpdesk"
 
 [[enum]]
 name = "Priority"
-values = ["urgent", "high", "normal", "low"]
+values = ["Urgent", "High", "Normal", "Low"]
 
 [[struct]]
 name = "Account"
@@ -1899,7 +1899,7 @@ A struct crosses the wire as an object holding every field, a field the config l
 <!-- example: struct-transcript -->
 ```text
 → {"call":"call","proto":2,"action":"open","args":{"account":{"token":"dsk_live_0123456789","base_url":"https://desk.example.com"},"title":"checkout returns 502 — 決済"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/helpdesk"}
-← {"ok":true,"handle":{"id":"T-8","key":"helpdesk:T-8","fields":{"title":"checkout returns 502 — 決済","priority":"urgent"}}}
+← {"ok":true,"handle":{"id":"T-8","key":"helpdesk:T-8","fields":{"title":"checkout returns 502 — 決済","priority":"Urgent"}}}
 ```
 
 The config builds the account from the environment, opens a ticket with it, and pages the
@@ -1918,7 +1918,7 @@ oncall :: service(interval) {
     account := helpdesk.Account{ token: env.get("DESK_TOKEN") ?? fail("DESK_TOKEN is unset") }
     match helpdesk.open(account, "checkout returns 502 — 決済") {
       .Ok(ticket) => {
-        if ticket.priority == .urgent {
+        if ticket.priority == .Urgent {
           $ notify-oncall #{ticket.title}
         }
       }

@@ -37,7 +37,7 @@ role = "worker"
   [[kind.setting]]
   name = "tier"
   type = "enum"
-  values = ["small", "large"]
+  values = ["Small", "Large"]
 
   [[kind.setting]]
   name = "allow"

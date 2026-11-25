@@ -218,12 +218,12 @@ mod tests {
                 ("api_key".to_owned(), text("lin_api_秘密")),
                 ("base_url".to_owned(), text("https://tracker.example.com")),
                 ("team".to_owned(), team),
-                ("watch".to_owned(), Value::List(vec![text("urgent")])),
+                ("watch".to_owned(), Value::List(vec![text("Urgent")])),
             ]))
         };
         let workspace_json = |team: Json| {
             json!({"api_key": "lin_api_秘密", "base_url": "https://tracker.example.com",
-                "team": team, "watch": ["urgent"]})
+                "team": team, "watch": ["Urgent"]})
         };
         let cases = [
             (ValueType::string(), text("看板 ✓"), json!("看板 ✓")),
@@ -244,9 +244,9 @@ mod tests {
                 json!(5_400_000),
             ),
             (
-                ValueType::list(ValueType::words(&["bug", "chore"])),
-                Value::List(vec![text("chore"), text("bug")]),
-                json!(["chore", "bug"]),
+                ValueType::list(ValueType::words(&["Bug", "Chore"])),
+                Value::List(vec![text("Chore"), text("Bug")]),
+                json!(["Chore", "Bug"]),
             ),
             (
                 ValueType::list(int.clone()),
@@ -345,7 +345,7 @@ mod tests {
             ),
             Some(
                 json!({"api_key": "k", "base_url": "https://tracker.example.com",
-                "team": null, "watch": ["urgent"]})
+                "team": null, "watch": ["Urgent"]})
             )
         );
     }

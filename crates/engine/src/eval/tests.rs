@@ -153,7 +153,7 @@ impl Kanban {
                 "move_to".into(),
                 call(vec![
                     param("list", ValueType::string(), true, false),
-                    param("at", ValueType::words(&["top", "bottom"]), false, true),
+                    param("at", ValueType::words(&["Top", "Bottom"]), false, true),
                 ]),
             ),
             (
@@ -5463,7 +5463,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
 
 /// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
 /// an optional field, and a list of the struct as the reply.
-const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: map[str, int], note: str? }\n\nfinder :: agent(claude) -> list[Bad_File] {\n  timeout 20m\n}\n";
+const FINDER: &str = "\nLevel :: enum { Low, High }\n\nBad_File :: struct { path: str, level: Level, lines: map[str, int], note: str? }\n\nfinder :: agent(claude) -> list[Bad_File] {\n  timeout 20m\n}\n";
 
 #[test]
 fn a_typed_reply_reads_as_the_agents_type() {
@@ -5473,15 +5473,15 @@ fn a_typed_reply_reads_as_the_agents_type() {
         "match finder(\"find the invalid files\") {\n  .Ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n    }\n    $ echo #{finder.turns} #{len(files)}\n  }\n  .Err(e) => fail(e.message)\n}",
         FINDER,
     );
-    let text = r#"{"value":[{"path":"src/ünï.rs","level":"high","lines":{"日本":7,"a":1},"note":null},{"path":"docs/a b.md","level":"low","lines":{},"note":"line one\nline two ✓"},{"path":"x","level":"low","lines":{"日本":-3}}]}"#;
+    let text = r#"{"value":[{"path":"src/ünï.rs","level":"High","lines":{"日本":7,"a":1},"note":null},{"path":"docs/a b.md","level":"Low","lines":{},"note":"line one\nline two ✓"},{"path":"x","level":"Low","lines":{"日本":-3}}]}"#;
     h.worker.push(finished(Some(4), Some(0.5), text, None));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         [
-            "echo 'src/ünï.rs' 'high' '7' 'none'",
-            "echo 'docs/a b.md' 'low' '-1' 'line one\nline two ✓'",
-            "echo 'x' 'low' '-3' 'none'",
+            "echo 'src/ünï.rs' 'High' '7' 'none'",
+            "echo 'docs/a b.md' 'Low' '-1' 'line one\nline two ✓'",
+            "echo 'x' 'Low' '-3' 'none'",
             "echo '4' '3'",
         ]
     );
@@ -5557,7 +5557,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
             finished(
                 Some(4),
                 Some(0.5),
-                r#"{"value":[{"path":"a","level":"low","lines":{}},{"path":7,"level":"low","lines":{}}]}"#,
+                r#"{"value":[{"path":"a","level":"Low","lines":{}},{"path":7,"level":"Low","lines":{}}]}"#,
                 Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
             ),
             "the reply does not fit list[Bad_File]: value[1].path is a number, not a string",
@@ -5566,7 +5566,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
             finished(
                 Some(4),
                 Some(0.5),
-                r#"{"value":[{"path":"a","level":"low","lines":{"日本":1.5}}]}"#,
+                r#"{"value":[{"path":"a","level":"Low","lines":{"日本":1.5}}]}"#,
                 Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
             ),
             "the reply does not fit list[Bad_File]: value[0].lines[\"日本\"] is 1.5, not an int",
@@ -5575,7 +5575,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
             finished(
                 Some(4),
                 Some(0.5),
-                r#"[{"path":"a","level":"low","lines":{}}]"#,
+                r#"[{"path":"a","level":"Low","lines":{}}]"#,
                 Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
             ),
             "the reply does not fit list[Bad_File]: the document is an array, not an object",
@@ -5681,33 +5681,33 @@ fn a_failed_send_reaches_err_with_its_message() {
         "match finder(\"find the invalid files — 日本\") {\n  .Ok(files) => $ echo #{len(files)}\n  .Err(e) => $ echo #{e.message}\n}",
         FINDER,
     );
-    let text = r#"{"value":[{"path":"src/ünï.rs","level":"urgent","lines":{}}]}"#;
+    let text = r#"{"value":[{"path":"src/ünï.rs","level":"Urgent","lines":{}}]}"#;
     h.worker.push(finished(Some(2), Some(0.25), text, None));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'the reply does not fit list[Bad_File]: value[0].level is \"urgent\", not one of \"low\", \"high\"'"]
+        ["echo 'the reply does not fit list[Bad_File]: value[0].level is \"Urgent\", not one of \"Low\", \"High\"'"]
     );
 }
 
 /// Typed agents (§9.3) whose replies are enums with members that carry values (§5.2): a
 /// list, a string, several values, and a struct.
-const VERDICTS: &str = "\nVerdict :: enum { approve, change(list[str]), reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { queued, running(int), failed(str, int), done(Ran) }\n\nreviewer :: agent(claude) -> Verdict {\n  timeout 20m\n}\n\nbuilder :: agent(codex) -> Build {\n  timeout 20m\n}\n";
+const VERDICTS: &str = "\nVerdict :: enum { Approve, Change(list[str]), Reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { Queued, Running(int), Failed(str, int), Done(Ran) }\n\nreviewer :: agent(claude) -> Verdict {\n  timeout 20m\n}\n\nbuilder :: agent(codex) -> Build {\n  timeout 20m\n}\n";
 
 #[test]
 fn a_typed_reply_decodes_into_the_member_it_names() {
     // Each reply reaches the arm of the member it names, which reads the values it carries;
     // one that names no member is an `.Err` that says where it falls short.
     let h = Harness::new(
-        "for _ in 0..<5 {\n  match reviewer(\"review the diff — 日本\") {\n    .Ok(verdict) => {\n      match verdict {\n        .approve => $ echo approve\n        .change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        .reject(why) => $ echo reject #{why}\n      }\n    }\n    .Err(e) => $ echo #{e.message}\n  }\n}",
+        "for _ in 0..<5 {\n  match reviewer(\"review the diff — 日本\") {\n    .Ok(verdict) => {\n      match verdict {\n        .Approve => $ echo approve\n        .Change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        .Reject(why) => $ echo reject #{why}\n      }\n    }\n    .Err(e) => $ echo #{e.message}\n  }\n}",
         VERDICTS,
     );
     for text in [
-        r#"{"value":"approve"}"#,
-        r#"{"value":{"change":["rename x","line one\nline two ✓"]}}"#,
-        r#"{"value":{"reject":"it breaks ünï paths"}}"#,
-        r#"{"value":"merge"}"#,
-        r#"{"value":{"merge":["x"]}}"#,
+        r#"{"value":"Approve"}"#,
+        r#"{"value":{"Change":["rename x","line one\nline two ✓"]}}"#,
+        r#"{"value":{"Reject":"it breaks ünï paths"}}"#,
+        r#"{"value":"Merge"}"#,
+        r#"{"value":{"Merge":["x"]}}"#,
     ] {
         h.worker.push(finished(Some(1), Some(0.25), text, None));
     }
@@ -5719,22 +5719,22 @@ fn a_typed_reply_decodes_into_the_member_it_names() {
             "echo change 'rename x'",
             "echo change 'line one\nline two ✓'",
             "echo reject 'it breaks ünï paths'",
-            "echo 'the reply does not fit Verdict: value is \"merge\", not \"approve\", or an object keyed by \"change\" or \"reject\"'",
-            "echo 'the reply does not fit Verdict: value.merge is not a member of Verdict that carries values; those are \"change\" and \"reject\"'",
+            "echo 'the reply does not fit Verdict: value is \"Merge\", not \"Approve\", or an object keyed by \"Change\" or \"Reject\"'",
+            "echo 'the reply does not fit Verdict: value.Merge is not a member of Verdict that carries values; those are \"Change\" and \"Reject\"'",
         ]
     );
 
     let h = Harness::new(
-        "for _ in 0..<5 {\n  b := builder(\"build it\") ?? Build.queued\n  match b {\n    .queued => $ echo queued\n    .running(lane) => $ echo running #{lane}\n    .failed(why, code) => $ echo failed #{why} #{code}\n    .done(ran) => $ echo done #{ran.sha} #{ran.took}\n  }\n}",
+        "for _ in 0..<5 {\n  b := builder(\"build it\") ?? Build.Queued\n  match b {\n    .Queued => $ echo queued\n    .Running(lane) => $ echo running #{lane}\n    .Failed(why, code) => $ echo failed #{why} #{code}\n    .Done(ran) => $ echo done #{ran.sha} #{ran.took}\n  }\n}",
         VERDICTS,
     );
     for text in [
-        r#"{"value":{"failed":{"0":"red","1":101}}}"#,
-        r#"{"value":{"running":2}}"#,
-        r#"{"value":{"done":{"sha":"6ac7e1f","took":95}}}"#,
-        r#"{"value":"queued"}"#,
+        r#"{"value":{"Failed":{"0":"red","1":101}}}"#,
+        r#"{"value":{"Running":2}}"#,
+        r#"{"value":{"Done":{"sha":"6ac7e1f","took":95}}}"#,
+        r#"{"value":"Queued"}"#,
         // A misfit falls back to the `??`.
-        r#"{"value":{"failed":{"0":"red"}}}"#,
+        r#"{"value":{"Failed":{"0":"red"}}}"#,
     ] {
         h.worker.push(finished(Some(1), None, text, None));
     }
@@ -10152,9 +10152,9 @@ fn the_json_decode_example_sends_each_high_row() {
     // where the answer leaves them out or writes null.
     let h = json_decode_example(
         r#"[
-  { "id": "6ac7…", "title": "Kia Ceed — 日本 ✓", "level": "high", "seats": 5, "labels": {} },
-  { "id": "b2", "title": "VW \"ID.3\"", "level": "low", "labels": { "fuel": "el" } },
-  { "id": "c3", "title": "line one\nline two", "level": "high", "seats": null, "labels": {} }
+  { "id": "6ac7…", "title": "Kia Ceed — 日本 ✓", "level": "High", "seats": 5, "labels": {} },
+  { "id": "b2", "title": "VW \"ID.3\"", "level": "Low", "labels": { "fuel": "el" } },
+  { "id": "c3", "title": "line one\nline two", "level": "High", "seats": null, "labels": {} }
 ]"#,
     );
     for _ in 0..2 {
@@ -10178,12 +10178,12 @@ fn the_json_decode_example_sends_each_high_row() {
             "catalog: : invalid JSON: expected value at line 1 column 1",
         ),
         (
-            r#"[{"id":"a","title":"t","level":"high","labels":{}},{"id":"b","level":"low","labels":{}}]"#,
+            r#"[{"id":"a","title":"t","level":"High","labels":{}},{"id":"b","level":"Low","labels":{}}]"#,
             "catalog: [1].title: [1].title is missing, not a string",
         ),
         (
-            r#"[{"id":"a","title":"t","level":"urgent","labels":{}}]"#,
-            r#"catalog: [0].level: [0].level is "urgent", not one of "low", "high""#,
+            r#"[{"id":"a","title":"t","level":"Urgent","labels":{}}]"#,
+            r#"catalog: [0].level: [0].level is "Urgent", not one of "Low", "High""#,
         ),
         (
             r#"{"items":[]}"#,
@@ -10201,7 +10201,7 @@ fn the_json_decode_example_sends_each_high_row() {
 }
 
 const SHOW_DECODED: &str = r##"
-Level :: enum { low, high }
+Level :: enum { Low, High }
 Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
 
 show_rows :: proc(text: str) -> str {
@@ -10233,13 +10233,13 @@ $ echo #{show_rows(bad)} #{show_rows("null")} #{show_rows("[")}"#,
     );
     h.commands.push_shell(ShellOutcome {
         stdout:
-            "[{\"name\":\"Kia — 日本 ✓\",\"level\":\"high\",\"seats\":5,\"tags\":{\"日本\":1}},\n\
-                 {\"name\":\"VW\",\"level\":\"low\",\"tags\":{}}]\n"
+            "[{\"name\":\"Kia — 日本 ✓\",\"level\":\"High\",\"seats\":5,\"tags\":{\"日本\":1}},\n\
+                 {\"name\":\"VW\",\"level\":\"Low\",\"tags\":{}}]\n"
                 .into(),
         ..ShellOutcome::ok()
     });
     h.commands.push_shell(ShellOutcome {
-        stdout: "[{\"name\":\"a\",\"level\":\"low\",\"tags\":{}},{\"level\":\"low\",\"tags\":{}}]"
+        stdout: "[{\"name\":\"a\",\"level\":\"Low\",\"tags\":{}},{\"level\":\"Low\",\"tags\":{}}]"
             .into(),
         ..ShellOutcome::ok()
     });
@@ -10247,7 +10247,7 @@ $ echo #{show_rows(bad)} #{show_rows("null")} #{show_rows("[")}"#,
     assert_eq!(
         h.commands.seen(),
         [
-            "echo '2: [Kia — 日本 ✓|high|5|1] [VW|low|-1|0]'",
+            "echo '2: [Kia — 日本 ✓|High|5|1] [VW|Low|-1|0]'",
             "echo '<[1].name> [1].name is missing, not a string' \
              '<> the document is null, not an array' \
              '<> invalid JSON: EOF while parsing a list at line 1 column 1'",
@@ -10279,7 +10279,7 @@ fn the_json_encode_example_posts_the_row() {
         h.shell_lines(),
         [
             "curl -fsS -X POST -H 'Content-Type: application/json' --data \
-             '{\"id\":\"6ac7\",\"title\":\"Kia Ceed — 日本 ✓\",\"level\":\"high\",\"seats\":null,\
+             '{\"id\":\"6ac7\",\"title\":\"Kia Ceed — 日本 ✓\",\"level\":\"High\",\"seats\":null,\
              \"labels\":{\"body\":\"hatch\",\"fuel\":\"electric\"}}' \
              https://catalog.example.com/api/rows"
         ]
@@ -10287,7 +10287,7 @@ fn the_json_encode_example_posts_the_row() {
 }
 
 const SHOW_ENCODED: &str = r"
-Level :: enum { low, high }
+Level :: enum { Low, High }
 Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int], price: float }
 ";
 
@@ -10310,9 +10310,9 @@ $ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
         SHOW_ENCODED,
     );
     h.commands.push_shell(ShellOutcome {
-        stdout: "[{\"tags\":{\"日本\":1,\"\":2},\"name\":\"Kia — \\\"日本\\\" ✓\\n\",\"level\":\"high\",\
+        stdout: "[{\"tags\":{\"日本\":1,\"\":2},\"name\":\"Kia — \\\"日本\\\" ✓\\n\",\"level\":\"High\",\
                  \"price\":690,\"seats\":5},\n\
-                 {\"name\":\"VW\",\"level\":\"low\",\"tags\":{},\"price\":0.1}]\n"
+                 {\"name\":\"VW\",\"level\":\"Low\",\"tags\":{},\"price\":0.1}]\n"
             .into(),
         ..ShellOutcome::ok()
     });
@@ -10320,9 +10320,9 @@ $ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
     assert_eq!(
         h.commands.seen(),
         [
-            "echo '{\"name\":\"Kia — \\\"日本\\\" ✓\\n\",\"level\":\"high\",\"seats\":5,\
+            "echo '{\"name\":\"Kia — \\\"日本\\\" ✓\\n\",\"level\":\"High\",\"seats\":5,\
              \"tags\":{\"\":2,\"日本\":1},\"price\":690.0}'",
-            "echo '{\n  \"name\": \"Kia — \\\"日本\\\" ✓\\n\",\n  \"level\": \"high\",\n  \
+            "echo '{\n  \"name\": \"Kia — \\\"日本\\\" ✓\\n\",\n  \"level\": \"High\",\n  \
              \"seats\": 5,\n  \"tags\": {\n    \"\": 2,\n    \"日本\": 1\n  },\n  \
              \"price\": 690.0\n}'",
             "echo 'true' '[1.5,690.0]'",
@@ -10542,7 +10542,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         &kanban(
             "import \"@test/kanban\"",
             r#"  on_claim proc(card: kanban.Card) {
-    kanban.move_to("In Progress — 進行中 ✓", at=.top)
+    kanban.move_to("In Progress — 進行中 ✓", at=.Top)
     kanban.add_member("afkd-bot ✓")
     match kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2]) {
       .Ok(_) => { }
@@ -10566,7 +10566,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
                 "move_to".to_owned(),
                 vec![
                     (None, text("In Progress — 進行中 ✓")),
-                    (Some("at".into()), text("top")),
+                    (Some("at".into()), text("Top")),
                 ],
             ),
             (
@@ -11078,7 +11078,7 @@ site :: service(manual) {
         key: "tracker:ENG-1".into(),
         fields: BTreeMap::from([
             ("title".to_owned(), text("Fix login — ログイン")),
-            ("priority".to_owned(), text("urgent")),
+            ("priority".to_owned(), text("Urgent")),
             ("state_type".to_owned(), None),
             ("weights".to_owned(), None),
             ("estimate".to_owned(), Some(Value::Nil)),
@@ -12602,7 +12602,7 @@ site :: service(manual) {
         }
     }
     assert!(
-        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"urgent\" ] })"),
+        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"Urgent\" ] })"),
         "{reason}"
     );
     assert!(
@@ -12612,7 +12612,7 @@ site :: service(manual) {
     assert!(
         labels
             .iter()
-            .any(|text| text.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"urgent\" ] })")),
+            .any(|text| text.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"Urgent\" ] })")),
         "the fault is on the trace, masked: {labels:?}"
     );
     let echoes: Vec<&str> = labels
@@ -12657,7 +12657,7 @@ import "@test/tracker"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     ws := tracker.Workspace{ api_key: "lin_api_#{run.id}-秘密" }
-    ranks := tracker.ranks(ws) ?? [ tracker.Priority.low ]
+    ranks := tracker.ranks(ws) ?? [ tracker.Priority.Low ]
     for p in ranks {
       $ echo #{p} via #{ws.api_key}
     }
@@ -12666,16 +12666,16 @@ site :: service(manual) {
 "#,
     )]);
     let answered = ValueCalls(Value::List(vec![
-        Value::Str("urgent".into()),
-        Value::Str("high".into()),
+        Value::Str("Urgent".into()),
+        Value::Str("High".into()),
     ]));
     let (signal, _, labels) = masked_run(&h, &answered);
     assert_eq!(signal, Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         [
-            "echo 'urgent' via 'lin_api_run1-秘密'",
-            "echo 'high' via 'lin_api_run1-秘密'",
+            "echo 'Urgent' via 'lin_api_run1-秘密'",
+            "echo 'High' via 'lin_api_run1-秘密'",
         ]
     );
     let echoes: Vec<&str> = labels
@@ -12683,7 +12683,7 @@ site :: service(manual) {
         .map(|label| label.trim_end())
         .filter(|label| label.starts_with("echo"))
         .collect();
-    assert_eq!(echoes, ["echo 'urgent' via '***'", "echo 'high' via '***'"]);
+    assert_eq!(echoes, ["echo 'Urgent' via '***'", "echo 'High' via '***'"]);
 }
 
 #[test]
@@ -12705,7 +12705,7 @@ HOME_WS :: Acct{ api_key: "tok-const-秘密" }
 
 watched :: proc() -> list[tracker.Priority] {
   $ echo watch first
-  return [ .low ]
+  return [ .Low ]
 }
 
 keyed :: proc() -> str {
@@ -12716,14 +12716,14 @@ keyed :: proc() -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     both := tracker.Workspace{ watch: watched(), api_key: keyed() }
-    ws := Acct{ watch: [ .high ], api_key: "tok-alias" }
+    ws := Acct{ watch: [ .High ], api_key: "tok-alias" }
     $ echo #{ws.api_key} #{ws.base_url} #{ws.watch[0]}
     $ echo #{HOME_WS.api_key} #{HOME_WS.base_url} #{HOME_WS.watch[0]}
     if ws.base_url == HOME_WS.base_url && both.base_url == ws.base_url {
       $ echo same
     }
     far := accounts.Acct{ api_key: "tok-package" }
-    $ echo #{far.api_key} #{far.watch[0]} #{accounts.Prio.low}
+    $ echo #{far.api_key} #{far.watch[0]} #{accounts.Prio.Low}
     Local :: tracker.Workspace
     near := Local{ api_key: "tok-local" }
     $ echo local #{near.api_key} #{near.base_url} #{near.watch[0]}
@@ -12743,11 +12743,11 @@ site :: service(manual) {
         [
             "echo watch first",
             "echo key second",
-            "echo 'tok-alias' 'https://tracker.example.com' 'high'",
-            "echo 'tok-const-秘密' 'https://tracker.example.com' 'urgent'",
+            "echo 'tok-alias' 'https://tracker.example.com' 'High'",
+            "echo 'tok-const-秘密' 'https://tracker.example.com' 'Urgent'",
             "echo same",
-            "echo 'tok-package' 'urgent' 'low'",
-            "echo local 'tok-local' 'https://tracker.example.com' 'urgent'",
+            "echo 'tok-package' 'Urgent' 'Low'",
+            "echo local 'tok-local' 'https://tracker.example.com' 'Urgent'",
         ]
     );
     let echoes: Vec<&str> = labels
@@ -12760,11 +12760,11 @@ site :: service(manual) {
         [
             "echo watch first",
             "echo key second",
-            "echo '***' 'https://tracker.example.com' 'high'",
-            "echo '***' 'https://tracker.example.com' 'urgent'",
+            "echo '***' 'https://tracker.example.com' 'High'",
+            "echo '***' 'https://tracker.example.com' 'Urgent'",
             "echo same",
-            "echo '***' 'urgent' 'low'",
-            "echo local '***' 'https://tracker.example.com' 'urgent'",
+            "echo '***' 'Urgent' 'Low'",
+            "echo local '***' 'https://tracker.example.com' 'Urgent'",
         ]
     );
     assert!(!lines.contains("tok-"), "a secret in a line:\n{lines}");
@@ -12781,12 +12781,12 @@ import "@test/tracker"
 
 Prio :: tracker.Priority
 
-FIRST :: Prio.high
+FIRST :: Prio.High
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    now := Prio.urgent
-    if FIRST == tracker.Priority.high && now != FIRST {
+    now := Prio.Urgent
+    if FIRST == tracker.Priority.High && now != FIRST {
       $ echo #{now} #{FIRST}
     }
   }
@@ -12795,7 +12795,7 @@ site :: service(manual) {
     )]);
     let (signal, lines, _) = masked_run(&h, &EchoingCalls);
     assert_eq!(signal, Signal::Proceed, "{lines}");
-    assert_eq!(h.commands.seen(), ["echo 'urgent' 'high'"]);
+    assert_eq!(h.commands.seen(), ["echo 'Urgent' 'High'"]);
 }
 
 #[test]
@@ -12843,7 +12843,7 @@ site :: service(manual) {
         "{labels:?}"
     );
     assert!(
-        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"urgent\" ] })"),
+        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"Urgent\" ] })"),
         "{reason}"
     );
 }
@@ -12909,7 +12909,7 @@ site :: service(tracker) {
         ),
         (
             "watch".to_owned(),
-            Value::List(vec![Value::Str("urgent".into())]),
+            Value::List(vec![Value::Str("Urgent".into())]),
         ),
     ]));
     let issue = Item {
@@ -12920,7 +12920,7 @@ site :: service(tracker) {
                 "title".to_owned(),
                 Some(Value::Str("Fix login — ログイン".into())),
             ),
-            ("priority".to_owned(), Some(Value::Str("urgent".into()))),
+            ("priority".to_owned(), Some(Value::Str("Urgent".into()))),
             ("state_type".to_owned(), None),
             ("weights".to_owned(), None),
         ]),
@@ -12935,7 +12935,7 @@ site :: service(tracker) {
     assert_eq!(
         h.commands.seen(),
         [
-            "echo run 'run1' 'Fix login — ログイン' 'urgent' on 'https://eu.tracker.example.com'",
+            "echo run 'run1' 'Fix login — ログイン' 'Urgent' on 'https://eu.tracker.example.com'",
             "echo claim 'Fix login — ログイン' on 'https://eu.tracker.example.com' as 'lin_api_unit-秘密'",
         ]
     );

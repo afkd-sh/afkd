@@ -365,8 +365,8 @@ groom :: service(kanban) {
   pick_from "Discussion"
 
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=.top)
-    kanban.move_to(card, "In Progress", at=.bottom)
+    kanban.move_to(card, "In Progress", at=.Top)
+    kanban.move_to(card, "In Progress", at=.Bottom)
   }
   on_run proc(_: afkd.Run, card: kanban.Card) {
     label := env.get("AFKD_LABEL") ?? "ラベル"
@@ -426,8 +426,8 @@ groom :: service(kanban) {
     );
     let claim = slot(groom, "on_claim");
     // An enum value is its member's name.
-    assert_eq!(claim[0].kind, move_to(Expr::Value(text("top"))));
-    assert_eq!(claim[1].kind, move_to(Expr::Value(text("bottom"))));
+    assert_eq!(claim[0].kind, move_to(Expr::Value(text("Top"))));
+    assert_eq!(claim[1].kind, move_to(Expr::Value(text("Bottom"))));
 
     let body = slot(groom, "on_run");
     // In code a variable is read when the line runs, not at load.
@@ -701,7 +701,7 @@ fn every_installed_companion_and_configured_provider_is_an_item() {
         ("daemon.afk", "\n"),
         (
             "plugins/@examples/web_ui.afk",
-            "// ~/.config/afkd/plugins/@examples/web_ui.afk\nport  8080\n\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
+            "// ~/.config/afkd/plugins/@examples/web_ui.afk\nport  8080\n\ntheme Dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
         ),
         ("plugins/@local/quiet.afk", "volume 3\n"),
         (
@@ -742,7 +742,7 @@ fn every_installed_companion_and_configured_provider_is_an_item() {
                 settings: Settings {
                     entries: vec![
                         setting("port", SettingValue::Value(Value::Int(8080)), 2),
-                        setting("theme", SettingValue::Word("dark".into()), 4),
+                        setting("theme", SettingValue::Word("Dark".into()), 4),
                         setting(
                             "token",
                             SettingValue::Value(text("d6f1c0de-web-ui — 監視")),
@@ -1008,10 +1008,10 @@ fn shape_field(name: &str, shape: Shape) -> ShapeField {
     }
 }
 
-/// The shape of `Level :: enum { low, high }`, with no description.
+/// The shape of `Level :: enum { Low, High }`, with no description.
 fn levels() -> Shape {
     Shape::Enum {
-        members: vec!["low".into(), "high".into()],
+        members: vec!["Low".into(), "High".into()],
         description: None,
     }
 }
@@ -1025,7 +1025,7 @@ fn json_decode_lowers_to_its_shape() {
         let src = format!(
             r#"import "std:json"{import}
 
-Level :: enum {{ low, high }}
+Level :: enum {{ Low, High }}
 Row :: struct {{ name: str, level: Level, note: str?, tags: map[str, int] }}
 
 read :: proc(text: str) {{
@@ -1130,7 +1130,7 @@ fn a_local_described_struct_lowers_with_its_descriptions() {
 
 read :: proc(text: str) {
   /// How bad a row is.
-  Level :: enum { low, high }
+  Level :: enum { Low, High }
   /// One row of the report — 日本 ✓.
   Row :: struct {
     /// The row's title.
@@ -1170,7 +1170,7 @@ read :: proc(text: str) {
             ShapeField {
                 name: "level".into(),
                 shape: Shape::Enum {
-                    members: vec!["low".into(), "high".into()],
+                    members: vec!["Low".into(), "High".into()],
                     description: described("How bad a row is."),
                 },
                 description: described("How bad it is."),
@@ -1201,7 +1201,7 @@ fn json_encode_lowers_to_its_shape() {
         let src = format!(
             r#"import "std:json"{import}
 
-Level :: enum {{ low, high }}
+Level :: enum {{ Low, High }}
 Row :: struct {{ title: str, id: int, level: Level, note: str? }}
 
 write :: proc(row: Row) {{
@@ -1760,7 +1760,7 @@ WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    ws := tracker.Workspace{ api_key: "lin_api_#{run.id}", watch: [ tracker.Priority.high ] }
+    ws := tracker.Workspace{ api_key: "lin_api_#{run.id}", watch: [ tracker.Priority.High ] }
     $ echo #{WS.base_url} #{ws.base_url}
   }
 }
@@ -1780,7 +1780,7 @@ site :: service(manual) {
                         Part::Interp(field("run", "id")),
                     ]))),
                 ),
-                ("watch".into(), Expr::List(vec![Expr::Value(text("high"))])),
+                ("watch".into(), Expr::List(vec![Expr::Value(text("High"))])),
                 (
                     "base_url".into(),
                     Expr::Value(text("https://tracker.example.com"))
@@ -2475,10 +2475,10 @@ fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
         program.companions[0].settings.clone()
     };
     let bare = read(
-        "token   env.get(\"WEB_UI_TOKEN\") ?? \"\"\norigins \"https://例え.jp\"\npanels  board,\n        log\n",
+        "token   env.get(\"WEB_UI_TOKEN\") ?? \"\"\norigins \"https://例え.jp\"\npanels  Board,\n        Log\n",
     );
     let bracketed =
-        read("token   env.get(\"WEB_UI_TOKEN\") ?? \"\"\norigins [ \"https://例え.jp\" ]\npanels  [ board, log ]\n");
+        read("token   env.get(\"WEB_UI_TOKEN\") ?? \"\"\norigins [ \"https://例え.jp\" ]\npanels  [ Board, Log ]\n");
     assert_eq!(bare.get("origins"), bracketed.get("origins"));
     assert_eq!(bare.get("panels"), bracketed.get("panels"));
     assert_eq!(
@@ -2490,13 +2490,13 @@ fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
     assert_eq!(
         bare.get("panels"),
         Some(&SettingValue::List(vec![
-            SettingValue::Word("board".into()),
-            SettingValue::Word("log".into()),
+            SettingValue::Word("Board".into()),
+            SettingValue::Word("Log".into()),
         ]))
     );
     assert_eq!(
-        read("token env.get(\"WEB_UI_TOKEN\") ?? \"\"\npanels runs\n").get("panels"),
-        Some(&SettingValue::List(vec![SettingValue::Word("runs".into())]))
+        read("token env.get(\"WEB_UI_TOKEN\") ?? \"\"\npanels Runs\n").get("panels"),
+        Some(&SettingValue::List(vec![SettingValue::Word("Runs".into())]))
     );
 }
 
@@ -2514,12 +2514,12 @@ fn a_settings_file_reads_a_bare_word_as_a_word() {
     let token = "token  env.get(\"WEB_UI_TOKEN\") ?? \"\"\n";
     for (bare, bracketed) in [
         (
-            "theme  dark\npanels board, runs\n",
-            "theme  dark\npanels [ board, runs ]\n",
+            "theme  Dark\npanels Board, Runs\n",
+            "theme  Dark\npanels [ Board, Runs ]\n",
         ),
         (
-            "theme  light\npanels log\n",
-            "theme  light\npanels [ log ]\n",
+            "theme  Light\npanels Log\n",
+            "theme  Light\npanels [ Log ]\n",
         ),
     ] {
         assert_eq!(
@@ -2528,18 +2528,18 @@ fn a_settings_file_reads_a_bare_word_as_a_word() {
             "{bracketed}"
         );
     }
-    let words = read(&format!("{token}theme  dark\npanels [ board, runs ]\n"));
-    assert_eq!(words.get("theme"), Some(&SettingValue::Word("dark".into())));
+    let words = read(&format!("{token}theme  Dark\npanels [ Board, Runs ]\n"));
+    assert_eq!(words.get("theme"), Some(&SettingValue::Word("Dark".into())));
     assert_eq!(
         words.get("panels"),
         Some(&SettingValue::List(vec![
-            SettingValue::Word("board".into()),
-            SettingValue::Word("runs".into()),
+            SettingValue::Word("Board".into()),
+            SettingValue::Word("Runs".into()),
         ]))
     );
     assert_eq!(
-        read(&format!("{token}panels log\n")).get("panels"),
-        Some(&SettingValue::List(vec![SettingValue::Word("log".into())]))
+        read(&format!("{token}panels Log\n")).get("panels"),
+        Some(&SettingValue::List(vec![SettingValue::Word("Log".into())]))
     );
 }
 
@@ -2574,24 +2574,24 @@ fn a_provider_config_file_reads_each_bare_word_as_a_word() {
         program.provider_configs[0].settings.clone()
     };
     for (bare, bracketed) in [
-        ("level high\n", "level [ high ]\n"),
-        ("level high, low\n", "level [ high, low ]\n"),
+        ("level High\n", "level [ High ]\n"),
+        ("level High, Low\n", "level [ High, Low ]\n"),
     ] {
         assert_eq!(settings(bracketed), settings(bare), "{bracketed}");
     }
     let word = |w: &str| SettingValue::Word(w.into());
     let file = settings(
-        "floor   high\nmode    fast\nlevel   [ high, low ]\nweights { web: urgent, \"docs — 日本\": low }\n",
+        "floor   High\nmode    Fast\nlevel   [ High, Low ]\nweights { web: Urgent, \"docs — 日本\": Low }\n",
     );
-    assert_eq!(file.get("floor"), Some(&word("high")));
-    assert_eq!(file.get("mode"), Some(&word("fast")));
+    assert_eq!(file.get("floor"), Some(&word("High")));
+    assert_eq!(file.get("mode"), Some(&word("Fast")));
     assert_eq!(
         file.get("level"),
-        Some(&SettingValue::List(vec![word("high"), word("low")]))
+        Some(&SettingValue::List(vec![word("High"), word("Low")]))
     );
     let weights = Entries::from([
-        ("web".to_owned(), text("urgent")),
-        ("docs — 日本".to_owned(), text("low")),
+        ("web".to_owned(), text("Urgent")),
+        ("docs — 日本".to_owned(), text("Low")),
     ]);
     assert_eq!(
         file.get("weights"),
@@ -2599,8 +2599,8 @@ fn a_provider_config_file_reads_each_bare_word_as_a_word() {
     );
     // A lone member of the optional list is the list of it.
     assert_eq!(
-        settings("level high\n").get("level"),
-        Some(&SettingValue::List(vec![word("high")]))
+        settings("level High\n").get("level"),
+        Some(&SettingValue::List(vec![word("High")]))
     );
 }
 
@@ -2634,24 +2634,24 @@ fn a_plugin_kinds_setting_builds_each_bare_word_as_a_word() {
         program.services[0].settings.clone()
     };
     for (bare, bracketed) in [
-        ("  level high", "  level [ high ]"),
-        ("  level high, low", "  level [ high, low ]"),
+        ("  level High", "  level [ High ]"),
+        ("  level High, Low", "  level [ High, Low ]"),
     ] {
         assert_eq!(settings(bracketed), settings(bare), "{bare}");
     }
     let word = |w: &str| SettingValue::Word(w.into());
     let all = settings(
-        "  floor   high\n  mode    fast\n  level   high, low\n  weights { web: urgent, \"docs — 日本\": low }",
+        "  floor   High\n  mode    Fast\n  level   High, Low\n  weights { web: Urgent, \"docs — 日本\": Low }",
     );
-    assert_eq!(all.get("floor"), Some(&word("high")));
-    assert_eq!(all.get("mode"), Some(&word("fast")));
+    assert_eq!(all.get("floor"), Some(&word("High")));
+    assert_eq!(all.get("mode"), Some(&word("Fast")));
     assert_eq!(
         all.get("level"),
-        Some(&SettingValue::List(vec![word("high"), word("low")]))
+        Some(&SettingValue::List(vec![word("High"), word("Low")]))
     );
     let weights = Entries::from([
-        ("web".to_owned(), text("urgent")),
-        ("docs — 日本".to_owned(), text("low")),
+        ("web".to_owned(), text("Urgent")),
+        ("docs — 日本".to_owned(), text("Low")),
     ]);
     assert_eq!(
         all.get("weights"),
@@ -2659,8 +2659,8 @@ fn a_plugin_kinds_setting_builds_each_bare_word_as_a_word() {
     );
     // A lone member of the optional list is the list of it.
     assert_eq!(
-        settings("  level high").get("level"),
-        Some(&SettingValue::List(vec![word("high")]))
+        settings("  level High").get("level"),
+        Some(&SettingValue::List(vec![word("High")]))
     );
     // `nil` is an optional key's own value, an optional list's included.
     for key in ["floor", "mode", "level"] {
@@ -2680,10 +2680,10 @@ const SPELLED_HEADER: &str = r#"import "afkd"; import "std:env"; import "std:tim
 import "svc:manual"; import "svc:fswatch"; import "svc:daily"; import "svc:hourly"; import "svc:monthly"
 import "svc:interval"; import "@test/tracker"
 
-PRIO   :: tracker.Priority.urgent
-PRIOS  :: [ tracker.Priority.urgent, tracker.Priority.high ]
+PRIO   :: tracker.Priority.Urgent
+PRIOS  :: [ tracker.Priority.Urgent, tracker.Priority.High ]
 KEY    :: "lin_api_鍵 — 日本"
-WS     :: tracker.Workspace{ api_key: KEY, watch: [ .urgent ] }
+WS     :: tracker.Workspace{ api_key: KEY, watch: [ .Urgent ] }
 ENV    :: { LOG: "info — 日本" }
 DESC   :: "日本 ✓"
 CAP    :: 2
@@ -2695,7 +2695,7 @@ FRI    :: time.Weekday.Fri
 DAYS   :: [ time.Weekday.Mon, FRI ]
 
 top_priority :: proc() -> tracker.Priority {
-  .urgent
+  .Urgent
 }
 
 work_days :: proc() -> list[time.Weekday] {
@@ -2778,9 +2778,9 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
         (
             "a plugin enum's member",
             tracker,
-            "min_priority urgent",
+            "min_priority Urgent",
             &[
-                "min_priority tracker.Priority.urgent",
+                "min_priority tracker.Priority.Urgent",
                 "min_priority PRIO",
                 "min_priority top_priority()",
             ],
@@ -2788,14 +2788,14 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
         (
             "a list of a plugin enum",
             tracker,
-            "only urgent, high",
-            &["only [ urgent, tracker.Priority.high ]", "only PRIOS"],
+            "only Urgent, High",
+            &["only [ Urgent, tracker.Priority.High ]", "only PRIOS"],
         ),
         (
             "a lone member of a list",
             tracker,
-            "only urgent",
-            &["only PRIO", "only [ urgent ]"],
+            "only Urgent",
+            &["only PRIO", "only [ Urgent ]"],
         ),
         (
             "a list in brackets",
@@ -2812,7 +2812,7 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
         (
             "a struct",
             tracker,
-            "workspace tracker.Workspace{ api_key: KEY, watch: [ .urgent ] }",
+            "workspace tracker.Workspace{ api_key: KEY, watch: [ .Urgent ] }",
             &["workspace WS"],
         ),
         (
@@ -2875,22 +2875,22 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
     for (body, line, key, value) in [
         (
             tracker,
-            "min_priority tracker.Priority.urgent",
+            "min_priority tracker.Priority.Urgent",
             "min_priority",
-            word("urgent"),
+            word("Urgent"),
         ),
-        (tracker, "min_priority PRIO", "min_priority", word("urgent")),
+        (tracker, "min_priority PRIO", "min_priority", word("Urgent")),
         (
             tracker,
             "only PRIOS",
             "only",
-            SettingValue::List(vec![word("urgent"), word("high")]),
+            SettingValue::List(vec![word("Urgent"), word("High")]),
         ),
         (
             tracker,
             "only PRIO",
             "only",
-            SettingValue::List(vec![word("urgent")]),
+            SettingValue::List(vec![word("Urgent")]),
         ),
         (
             daily,

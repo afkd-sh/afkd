@@ -1183,11 +1183,11 @@ mod tests {
             args: vec![made_arg("tier", true), made_arg("model", false)],
             tools: None,
         };
-        let lowered = lower_agent(&made.with_values(vec![text("large"), text("scribe-2")]))
+        let lowered = lower_agent(&made.with_values(vec![text("Large"), text("scribe-2")]))
             .expect("the made agent lowers");
         let written = vec![
             set("label", Val(text("ünï"))),
-            set("tier", Word("large".into())),
+            set("tier", Word("Large".into())),
             set("model", Val(text("scribe-2"))),
         ];
         assert_eq!(
@@ -1198,7 +1198,7 @@ mod tests {
             lowered.plugin_settings,
             [
                 ("label".to_owned(), Val(text("ünï"))),
-                ("tier".to_owned(), Word("large".into())),
+                ("tier".to_owned(), Word("Large".into())),
                 ("model".to_owned(), Val(text("scribe-2"))),
             ]
         );

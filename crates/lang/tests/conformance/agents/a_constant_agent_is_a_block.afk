@@ -57,7 +57,7 @@ reviewer :: agent(codex) {
   effort Minimal
 }
 scribe_agent :: agent(scribe) { model "scribe-2" }
-fast :: agent(kanban.fast) { tier large }
+fast :: agent(kanban.fast) { tier Large }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

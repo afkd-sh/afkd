@@ -514,7 +514,7 @@ enum Noun {
     Members,
     /// The types of the values an enum's member carries.
     Values,
-    /// The places of a member's pattern, `.failed(why, _)`.
+    /// The places of a member's pattern, `.Failed(why, _)`.
     Places,
 }
 
@@ -1460,7 +1460,7 @@ impl<'s> Parser<'s> {
     /// error but a recognised type word's, `List` or `string`, or a map's written with one
     /// type, `map[int]`, and ends the declaration, and whose name, if it is one, reads as a
     /// type's too. So `Step :: shared.Step` and `Paths :: list[str]` name types, and `Step ::
-    /// retry`, `Step :: MAX` and `Step :: Verdict.approved` are values. A name a constant may
+    /// retry`, `Step :: MAX` and `Step :: Verdict.Approved` are values. A name a constant may
     /// have too, a lone capital such as `A`, names a type only when no value is written so, so
     /// `A :: list[A]` and `A :: B?` are aliases and `A :: B` a constant. A name among
     /// `params`, the type parameters in brackets on the declaration's name, reads as a type,
@@ -1875,7 +1875,7 @@ impl<'s> Parser<'s> {
         item: impl FnMut(&mut Self) -> PResult<T>,
     ) -> PResult<(Vec<T>, Span)> {
         let (one, example) = match noun {
-            Noun::Members => ("member", "a, b"),
+            Noun::Members => ("member", "A, B"),
             _ => ("field", "field: type, …"),
         };
         let start = self.bump().start;
@@ -5085,8 +5085,8 @@ fn fold(lhs: Expr, op: BinaryOp, op_span: Span, rhs: Expr) -> Expr {
 }
 
 /// The enum declaration a set of strings written as a type stands for, named after
-/// the parameter, field or proc that `owner` names: `Target :: enum { staging,
-/// production }`. Each plain string becomes a `lower_snake` member; one that
+/// the parameter, field or proc that `owner` names: `Target :: enum { Staging,
+/// Production }`. Each plain string becomes an `Ada_Case` member; one that
 /// interpolates or spells no name is left out.
 fn enum_for(owner: Option<&str>, strings: &[StrLit]) -> String {
     let name = owner
@@ -5098,7 +5098,7 @@ fn enum_for(owner: Option<&str>, strings: &[StrLit]) -> String {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        if let Some(member) = Case::Lower.fix(&word) {
+        if let Some(member) = Case::Ada.fix(&word) {
             if !members.contains(&member) {
                 members.push(member);
             }
@@ -5260,11 +5260,19 @@ fn enum_member_name(expr: &Expr) -> bool {
 }
 
 /// Whether `ty`, read after an `Ada_Case` name's `::`, is spelled as a type: anything but a
-/// name whose last segment reads as a value's or a constant's, a `?` after it making it a
-/// type whatever its name.
+/// name whose last segment reads as a value's or a constant's, or that is an enum's member,
+/// `Verdict.Approved`, its last segment's before it type-like too (see `enum_member_name`),
+/// a `?` after it making it a type whatever its name.
 fn spelled_as_type(ty: &Type) -> bool {
     let name = match &ty.kind {
-        TypeKind::Named(name) => name,
+        TypeKind::Named(name) => {
+            if let [.., owner, _] = name.segments.as_slice() {
+                if type_like(&owner.name) {
+                    return false;
+                }
+            }
+            name
+        }
         TypeKind::Applied { name, .. } => &**name,
         _ => return true,
     };

@@ -5,4 +5,4 @@
 import "@test/scribe"
 
 writer :: agent(scribe) -> list[str] { model "scribe-2" } // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the -> and its type
-thinker :: agent(scribe.deep) -> int { tier large } // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the -> and its type
+thinker :: agent(scribe.deep) -> int { tier Large } // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the -> and its type

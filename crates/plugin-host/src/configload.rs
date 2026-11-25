@@ -724,8 +724,8 @@ board/cards.afk:6:3: error: unknown setting "review_lst" for service(kanban)
 board/cards.afk:7:16: error: discuss_with has no value "nobody"
   discuss_with nobody
                ^^^^^^
-  hint: write one of its words, such as discuss_with owner
-  note: discuss_with takes owner or anyone
+  hint: write one of its words, such as discuss_with Owner
+  note: discuss_with takes Owner or Anyone
 board/cards.afk:8:16: error: settle takes no jitter range
   settle       10s~20s
                ^^^^^^^
@@ -772,7 +772,7 @@ import "@acme/kanban"
 
 develop :: service(kanban) {
   board        "Sprint — 監視"
-  discuss_with anyone
+  discuss_with Anyone
   min_age      1m~3m
   on_claim proc(card: kanban.Card) {
     $ echo claimed

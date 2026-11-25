@@ -24,5 +24,5 @@ nightly :: service(daily) {
 }
 
 tidy :: proc(card: kanban.Card) {
-  _ = kanban.move_to(card, "Review", at=tpo) // error: unknown name "tpo" // note: an enum value is written with a leading dot // hint: did you mean .top?
+  _ = kanban.move_to(card, "Review", at=Tpo) // error: unknown name "Tpo" // note: an enum value is written with a leading dot // hint: did you mean .Top?
 }

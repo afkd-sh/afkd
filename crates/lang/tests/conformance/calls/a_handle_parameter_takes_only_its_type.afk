@@ -17,6 +17,6 @@ order :: service(interval) {
     _ = linear.update(WS, note, "x") // error: expected linear.Issue, found linear.Comment // note: parameter issue of linear.update takes a linear.Issue // note: "note" is a linear.Comment, declared here (daemon.afk:15)
     _ = linear.move_to(WS, first, "Todo", after=reply) // error: expected linear.Issue, found linear.Comment // note: parameter after of linear.move_to takes a linear.Issue // note: "reply" is a linear.Comment, declared here (daemon.afk:16)
     _ = linear.comment(WS, first, "x", reply_to=first) // error: expected linear.Comment, found linear.Issue // note: parameter reply_to of linear.comment takes a linear.Comment // note: "first" is a linear.Issue, declared here (daemon.afk:14)
-    _ = linear.add_relation(WS, first, .blocks, "ENG-1") // error: a linear.Issue cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action
+    _ = linear.add_relation(WS, first, .Blocks, "ENG-1") // error: a linear.Issue cannot be built from a literal // hint: a handle comes from a slot parameter or a plugin action
   }
 }

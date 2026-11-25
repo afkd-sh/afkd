@@ -1,13 +1,13 @@
 // case: fail
 // spec: 5.3, 2.4, 5.5
-// A field of a config's own enum written in full, `Stage.canary`, is judged as code judges it: a
+// A field of a config's own enum written in full, `Stage.Canary`, is judged as code judges it: a
 // member the enum lacks, in full, is the enum's error, and a value of another type is the
 // mismatch any typed setting gives, in a list or a map too, hinted with the enum's members.
 // A dotted word the enum lacks is the error its bare word gives, and a quoted member is still
 // pointed at its bare word. A field of an enum whose member carries values is set in full, so
 // its mismatch names no bare members, and its hint writes a member in full, never with a dot.
-Stage :: enum { canary, stable }
-Rollout :: enum { canary, rolled }
+Stage :: enum { Canary, Stable }
+Rollout :: enum { Canary, Rolled }
 
 Target :: schema {
   stage: Stage,
@@ -15,34 +15,34 @@ Target :: schema {
   by:    map[str, Stage],
 }
 
-PICKED :: Rollout.canary
+PICKED :: Rollout.Canary
 WORDS  :: { web: "x — 日本" }
 
 typo :: Target {
-  stage .cnary // error: stage has no value "cnary" // hint: did you mean "canary"? // note: stage takes canary or stable
-  order [ Stage.cnary ] // error: Stage has no member "cnary" // hint: did you mean Stage.canary?
-  by    { web: canary }
+  stage .Cnary // error: stage has no value "Cnary" // hint: did you mean "Canary"? // note: stage takes Canary or Stable
+  order [ Stage.Cnary ] // error: Stage has no member "Cnary" // hint: did you mean Stage.Canary?
+  by    { web: Canary }
 }
 
 foreign :: Target {
-  stage Rollout.canary // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // hint: write one of canary or stable
-  order [ canary, Rollout.rolled ] // error: expected Stage, found Rollout // note: setting "order" takes a list[Stage] // hint: write one of canary or stable
+  stage Rollout.Canary // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // hint: write one of Canary or Stable
+  order [ Canary, Rollout.Rolled ] // error: expected Stage, found Rollout // note: setting "order" takes a list[Stage] // hint: write one of Canary or Stable
   by    WORDS // error: expected map[str, Stage], found map[str, str] // note: setting "by" takes a map[str, Stage] // note: "WORDS" is a map[str, str], declared here (daemon.afk:19)
 }
 
 named :: Target {
-  stage PICKED // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // note: "PICKED" is a Rollout, declared here (daemon.afk:18) // hint: write one of canary or stable
-  order canary
-  by    { web: "canary" } // error: canary is a bare word here // hint: write canary, without quotes
+  stage PICKED // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // note: "PICKED" is a Rollout, declared here (daemon.afk:18) // hint: write one of Canary or Stable
+  order Canary
+  by    { web: "Canary" } // error: Canary is a bare word here // hint: write Canary, without quotes
 }
 
 quoted :: Target {
-  stage "canary" // error: canary is a bare word here // hint: write canary, without quotes
-  order canary
-  by    { web: stable }
+  stage "Canary" // error: Canary is a bare word here // hint: write Canary, without quotes
+  order Canary
+  by    { web: Stable }
 }
 
-Build :: enum { queued, running(int) }
+Build :: enum { Queued, Running(int) }
 
 Job :: schema {
   state: Build,
@@ -53,9 +53,9 @@ nightly :: Job {
 }
 
 named_member :: Job {
-  state "queued" // error: expected Build, found str // note: setting "state" takes a Build // hint: write Build.queued
+  state "Queued" // error: expected Build, found str // note: setting "state" takes a Build // hint: write Build.Queued
 }
 
 unnamed_member :: Job {
-  state "foo" // error: expected Build, found str // note: setting "state" takes a Build // hint: its members are Build.queued and Build.running
+  state "foo" // error: expected Build, found str // note: setting "state" takes a Build // hint: its members are Build.Queued and Build.Running
 }

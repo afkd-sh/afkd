@@ -1384,9 +1384,9 @@ main = true
         // out reads as the enum's first member, or each field's default or zero.
         let manifest = MANIFEST_V2.replace(
             "[[kind]]\nname = \"echoer\"",
-            "[[enum]]\nname = \"Level\"\nvalues = [\"low\", \"high\"]\n\n\
+            "[[enum]]\nname = \"Level\"\nvalues = [\"Low\", \"High\"]\n\n\
              [[struct]]\nname = \"Meta\"\nfield = [ { name = \"by\", type = \"str\" }, \
-             { name = \"level\", type = \"Level\", default = \"high\" } ]\n\n\
+             { name = \"level\", type = \"Level\", default = \"High\" } ]\n\n\
              [[kind]]\nname = \"echoer\"",
         )
             + "\n  [[kind.reply]]\n  name = \"level\"\n  type = \"Level\"\n\n  [[kind.reply]]\n  \
@@ -1403,13 +1403,13 @@ main = true
             ]))
         };
         let Ok(RunOutcome::Finished { fields, .. }) = run(
-            r#"{"outcome":"finished","proto":2,"text":"ok","fields":{"level":"high","meta":{"by":"レビュー","level":"low"}}}"#,
+            r#"{"outcome":"finished","proto":2,"text":"ok","fields":{"level":"High","meta":{"by":"レビュー","level":"Low"}}}"#,
         ) else {
             panic!("a typed reply reads");
         };
         assert_eq!(
             (&fields["level"], &fields["meta"]),
-            (&Value::Str("high".into()), &meta("レビュー", "low"))
+            (&Value::Str("High".into()), &meta("レビュー", "Low"))
         );
         let Ok(RunOutcome::Finished { fields, .. }) =
             run(r#"{"outcome":"finished","proto":2,"text":"ok"}"#)
@@ -1418,12 +1418,12 @@ main = true
         };
         assert_eq!(
             (&fields["level"], &fields["meta"]),
-            (&Value::Str("low".into()), &meta("", "high"))
+            (&Value::Str("Low".into()), &meta("", "High"))
         );
         for (fields, problem) in [
             (
-                r#"{"level":"medium"}"#,
-                "it reported reply field `level` as \"medium\", and its manifest declares it \
+                r#"{"level":"Medium"}"#,
+                "it reported reply field `level` as \"Medium\", and its manifest declares it \
                  echoer.Level",
             ),
             (

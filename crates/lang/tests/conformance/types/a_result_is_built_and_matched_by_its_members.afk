@@ -3,8 +3,8 @@
 // A result's members are `.Ok` and `.Err`. Each is built with its one value, typed by a
 // return, a proc's last expression, an argument, a typed local, a struct field, a list's
 // item and a `T?`, and a match takes `.Ok(v)`, `.Err(e)`, `.Ok(_)`, `.Err(_)` and `_`.
-// `??` still reads the value, and an enum's own plain `ok` member is built and matched
-// alone.
+// `??` still reads the value, and an enum's own plain `Ok` member, which carries no value,
+// is built and matched alone.
 import "std:fs"; import "std:io"
 
 Lookup :: struct {
@@ -12,7 +12,7 @@ Lookup :: struct {
   lane: result[int, str],
 }
 
-Verdict :: enum { ok, no }
+Verdict :: enum { Ok, No }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -51,9 +51,9 @@ first_lane :: proc(r: result[int, str]) -> int {
 
 judge :: proc(lane: int) -> Verdict {
   if lane > 0 {
-    return .ok
+    return .Ok
   }
-  .no
+  .No
 }
 
 main :: proc() {
@@ -76,7 +76,7 @@ main :: proc() {
     }
   }
   match judge(fallback) {
-    .ok => io.println("ok")
-    .no => io.println("no")
+    .Ok => io.println("ok")
+    .No => io.println("no")
   }
 }

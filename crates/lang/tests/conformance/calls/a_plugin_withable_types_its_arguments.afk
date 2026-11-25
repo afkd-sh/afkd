@@ -1,8 +1,8 @@
 // case: fail
 // spec: 13.8, 3.7, 2.4
 // `@test/locker`'s withable `lock(name: str, ~wait: duration = 30s,
-// ~mode: shared|exclusive = exclusive)` types each argument against its parameter, as
-// an action's call does: `mode` is an enum of its words, written `.shared`.
+// ~mode: Shared|Exclusive = Exclusive)` types each argument against its parameter, as
+// an action's call does: `mode` is an enum of its words, written `.Shared`.
 import "afkd"
 import "svc:manual"
 import "@test/locker"
@@ -15,10 +15,10 @@ deploy :: service(manual) {
     with locker.lock("deploy", wait=5) { // error: expected duration, found int // note: parameter wait of locker.lock takes a duration // hint: a duration has a unit: write 5s or 5m
       $ ./deploy.sh
     }
-    with locker.lock("deploy", mode=shared) { // error: unknown name "shared" // note: an enum value is written with a leading dot // hint: write .shared
+    with locker.lock("deploy", mode=Shared) { // error: unknown name "Shared" // note: an enum value is written with a leading dot // hint: write .Shared
       $ ./deploy.sh
     }
-    with locker.lock("deploy", mode="exclusive") { // error: expected enum { shared, exclusive }, found str // note: parameter mode of locker.lock takes an enum { shared, exclusive } // hint: write .exclusive
+    with locker.lock("deploy", mode="Exclusive") { // error: expected enum { Shared, Exclusive }, found str // note: parameter mode of locker.lock takes an enum { Shared, Exclusive } // hint: write .Exclusive
       $ ./deploy.sh
     }
     stage := "deploy — 配備"

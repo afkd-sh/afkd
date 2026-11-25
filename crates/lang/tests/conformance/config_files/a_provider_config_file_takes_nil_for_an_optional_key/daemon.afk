@@ -8,6 +8,6 @@ import "@local/opt"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = opt.rank(.high)
+    _ = opt.rank(.High)
   }
 }

@@ -5,7 +5,7 @@ import "std:json"
 import "svc:manual"
 import "ai:claude"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
@@ -24,7 +24,7 @@ catalog :: service(manual) {
       .Err(err) => fail("catalog: #{err.path}: #{err.message}")
     }
     for row in rows {
-      if row.level == .high {
+      if row.level == .High {
         match researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
           .Ok(_) => { }
           .Err(e) => fail("researcher: #{e.message}")

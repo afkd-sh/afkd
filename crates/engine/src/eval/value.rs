@@ -29,7 +29,7 @@ pub(crate) enum Val {
     List(Vec<Self>),
     /// In byte-wise key order.
     Map(BTreeMap<String, Self>),
-    /// A member of an enum that carries values (§5.2), `.failed("red", 101)`: a member
+    /// A member of an enum that carries values (§5.2), `.Failed("red", 101)`: a member
     /// that carries none is its name, a [`Str`](Self::Str).
     Member(Box<MemberVal>),
     /// What a program that exited 0 gave, the `.Ok` of `sh(...)`, `exec(...)`, a `$` value or
@@ -993,10 +993,10 @@ mod tests {
     #[test]
     fn written_members_results_and_procs_use_their_written_names() {
         let member = Val::Member(Box::new(MemberVal {
-            name: "failed".to_owned(),
+            name: "Failed".to_owned(),
             values: vec![Val::Str("red".to_owned()), Val::Int(101)],
         }));
-        assert_eq!(written(&member), ".failed(\"red\", 101)");
+        assert_eq!(written(&member), ".Failed(\"red\", 101)");
         assert_eq!(written(&Val::Ok(Box::new(Val::Int(1)))), ".Ok(1)");
         assert_eq!(
             written(&Val::Err(Box::new(Val::Str("no".to_owned())))),

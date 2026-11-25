@@ -6,10 +6,10 @@
 import "afkd"; import "svc:manual"
 import "std:fn"
 
-Effort :: enum { low, high }
+Effort :: enum { Low, High }
 
-add :: proc(x: int, y: int, ~prompt := "Sum", ~effort := Effort.high) -> str {
-  if effort == Effort.low { return "#{prompt}: #{x + y}, low" }
+add :: proc(x: int, y: int, ~prompt := "Sum", ~effort := Effort.High) -> str {
+  if effort == Effort.Low { return "#{prompt}: #{x + y}, low" }
   "#{prompt}: #{x + y}, high"
 }
 
@@ -17,7 +17,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     add_one: proc(y: int, ~prompt: str = _, ~effort: Effort = _) -> str = fn.partial(add, x=1)
     $ echo "#{add_one(10)}"
-    $ echo "#{add_one(10, effort=.low)}"
-    $ echo "#{add_one(-3, prompt="Summe — 合計", effort=.high)}"
+    $ echo "#{add_one(10, effort=.Low)}"
+    $ echo "#{add_one(-3, prompt="Summe — 合計", effort=.High)}"
   }
 }

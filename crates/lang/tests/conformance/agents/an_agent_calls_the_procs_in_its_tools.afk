@@ -15,14 +15,14 @@ import "@test/kanban"
 import "std:fn"
 
 /// How sure a finding is.
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 /// Where a build stands.
 Build :: enum {
-  queued,
+  Queued,
   /// Running, with how many jobs are left.
-  running(int),
-  failed(str, int),
+  Running(int),
+  Failed(str, int),
 }
 
 /// A directory and what it holds — 日本語 included.

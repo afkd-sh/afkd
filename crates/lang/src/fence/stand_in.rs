@@ -200,9 +200,9 @@ name = "move_to"
   [[action.param]]
   name = "at"
   type = "enum"
-  values = ["top", "bottom"]
+  values = ["Top", "Bottom"]
   named_only = true
-  default = "top"
+  default = "Top"
 
 [[action]]
 name = "add_label"
@@ -454,9 +454,9 @@ returns = "Message"
   [[action.param]]
   name = "kind"
   type = "enum"
-  values = ["document", "photo", "video", "audio", "voice"]
+  values = ["Document", "Photo", "Video", "Audio", "Voice"]
   named_only = true
-  default = "document"
+  default = "Document"
 
   [[action.param]]
   name = "caption"

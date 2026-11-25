@@ -237,6 +237,16 @@ fn a_complete_or_whole_file_block_is_its_own_frame() {
 }
 
 #[test]
+fn an_enum_member_that_carries_values_is_no_agent_call_in_a_frame() {
+    // `Failed(str, int)` is written as a call, but an agent is `lower_snake` and a member is
+    // `Ada_Case`, so the frame defines nothing for it.
+    let decl = "Build :: enum {\n  Queued,\n  Running(int),\n  Failed(str, int),\n}\n";
+    assert_eq!(frame_definitions(decl, support::agents()), "");
+    let found = block(Shape::Decl, decl);
+    assert!(found.is_empty(), "{}", rendered(&found));
+}
+
+#[test]
 fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     // A fragment reads std names as the file around it would, without a warning, and a
     // name it declares, binds or imports keeps its own meaning.

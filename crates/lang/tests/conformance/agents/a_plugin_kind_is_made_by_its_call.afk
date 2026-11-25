@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"
 import "@test/scribe"
 
 writer :: agent(scribe) { model "scribe-2"; timeout 10m }
-thinker :: agent(scribe.deep) { tier large; session Shared }
+thinker :: agent(scribe.deep) { tier Large; session Shared }
 
 draft :: proc(a: scribe.Agent, b: scribe.Deep_Agent) -> str {
   notes := a("draft the notes — メモ ✓") ?? fail("no notes")
@@ -17,7 +17,7 @@ draft :: proc(a: scribe.Agent, b: scribe.Deep_Agent) -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    quick := scribe.deep_agent(tier=.small)
+    quick := scribe.deep_agent(tier=.Small)
     $ echo "#{draft(writer, thinker)} #{quick("go") ?? ""}"
   }
 }

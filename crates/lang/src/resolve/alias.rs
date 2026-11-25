@@ -134,7 +134,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `decl` of `pkg`, found from `file`, or the enum it names when it is an alias of one:
-    /// what a member read off it reads, `Mood.yes` as `Verdict.yes`.
+    /// what a member read off it reads, `Mood.Yes` as `Verdict.Yes`.
     pub(crate) fn enum_of(
         &self,
         file: FileId,

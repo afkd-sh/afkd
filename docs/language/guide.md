@@ -964,7 +964,7 @@ route :: service(manual) {
 
 - `.Ok` and `.Err` take the result's other type from where they stand: `.Ok(lane)` here is a `result[int, str]` because the proc returns one.
 - `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
-- `match` takes an enum value too, one arm per member, as `.low => …`. A member that carries values, declared `failed(str, int)` and built `.failed("red", 101)`, is matched with a place for each value: `.failed(why, _) => fail(why)`.
+- `match` takes an enum value too, one arm per member, as `.Low => …`. A member that carries values, declared `Failed(str, int)` and built `.Failed("red", 101)`, is matched with a place for each value: `.Failed(why, _) => fail(why)`.
 - A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { .Ok(n) => n; .Err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
 - `??` gives the `.Ok` value, or the fallback on `.Err`.
 
@@ -2868,7 +2868,7 @@ develop :: service(trello) {
   pick_from "Up for Grabs"
 
   on_claim proc(card) {
-    match trello.move_to(card, "In Progress", at=.top) {
+    match trello.move_to(card, "In Progress", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
@@ -2879,7 +2879,7 @@ develop :: service(trello) {
   }
 
   on_done proc(run, card, outcome) {
-    _ = trello.move_to(card, "Review", at=.top)
+    _ = trello.move_to(card, "Review", at=.Top)
   }
 
   on_fail proc(run, card, outcome) {
@@ -2895,7 +2895,7 @@ develop :: service(trello) {
 - `on_claim` runs once the card is claimed, before the run starts, so it is passed the card and no run. If it fails, the claim is given back and `on_run` never starts.
 - `on_done`, `on_fail` and `on_park` run after the run: when it ended well, when it failed, and when it parked, waiting for a person's reply. Each is passed the run, the card and the run's `outcome`, whose `duration` and `error` say how it went: its `error` is `nil` unless the run failed. A failing one is logged, and never changes the outcome.
 - An action, such as `trello.move_to(…)` or `trello.comment(…)`, returns a `result[nil, trello.Error]`. Match it as section 10.3 matches an `fs` call, or drop it with `_ =` when it does not matter. An action never fails the run by itself, and afkd never retries one.
-- `at=.top` is one of the action's own words, written with a leading dot.
+- `at=.Top` is one of the action's own words, written with a leading dot.
 
 Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds), [actions](reference.md#135-actions).
 
@@ -3071,7 +3071,7 @@ develop :: service(trello) {
   jail     agent_jail
 
   on_claim proc(card) {
-    match trello.move_to(card, "In Progress", at=.top) {
+    match trello.move_to(card, "In Progress", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
@@ -3082,7 +3082,7 @@ develop :: service(trello) {
   }
 
   on_done proc(run, card, outcome) {
-    _ = trello.move_to(card, "Review", at=.top)
+    _ = trello.move_to(card, "Review", at=.Top)
     _ = trello.comment(card, "Built and reviewed in #{outcome.duration} — レビュー待ち")
   }
 
@@ -3091,7 +3091,7 @@ develop :: service(trello) {
   }
 
   on_fail proc(run, card, outcome) {
-    _ = trello.move_to(card, "Backlog", at=.bottom)
+    _ = trello.move_to(card, "Backlog", at=.Bottom)
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
       .Ok(_) => { }
@@ -3111,11 +3111,11 @@ Every name you declare is written in the case of what it names:
 
 | Case | For | Right | Wrong |
 | --- | --- | --- | --- |
-| `Ada_Case` | types: a `struct`, an `enum`, a `schema` or a type alias | `Deploy_Target`, `Check` | `deployTarget`, `DEPLOY_TARGET` |
+| `Ada_Case` | types: a `struct`, an `enum`, a `schema` or a type alias; and an enum's members | `Deploy_Target`, `Check`, `In_Review` | `deployTarget`, `DEPLOY_TARGET`, `in_review` |
 | `UPPER_SNAKE` | constants | `SITES`, `GIT_WRITES` | `sites`, `GitWrites` |
-| `lower_snake` | everything else: procs, agents, jails, queues, services, schema instances, parameters, locals, fields, enum members and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
+| `lower_snake` | everything else: procs, agents, jails, queues, services, schema instances, parameters, locals, fields and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
 
-A type named in `PascalCase`, `DeployTarget`, is the one exception: it loads and works as `Deploy_Target` would, and `afkd lint` warns at its declaration with the `Ada_Case` spelling as its hint, since `Ada_Case` is the language's style.
+A type or an enum member named in `PascalCase`, `DeployTarget` or `InReview`, is the one exception: it loads and works as `Deploy_Target` or `In_Review` would, and `afkd lint` warns at its declaration with the `Ada_Case` spelling as its hint, since `Ada_Case` is the language's style. A plugin's manifest has no such exception: the members and words it declares are `Ada_Case`, and a manifest that spells one otherwise is refused.
 
 The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters: a list, a map and a result are `list[T]`, `map[K, V]` and `result[T, E]`, and `List`, `Map` or `Result` where a type goes is a load error whose hint writes the small letters, `write list`. As names `list`, `map` and `result` stay free, and no struct, enum, schema or alias may take one of them.
 
@@ -3417,7 +3417,7 @@ import "std:fs"
 import "std:time"
 import "svc:interval"
 
-Tier :: enum { critical, best_effort }
+Tier :: enum { Critical, Best_Effort }
 
 Site :: struct {
   name: str,
@@ -3426,10 +3426,10 @@ Site :: struct {
 }
 
 SITES :: [
-  Site{ name: "api", url: "https://api.example.com/health", tier: .critical },
-  Site{ name: "shop", url: "https://shop.example.com/", tier: .critical },
-  Site{ name: "blog", url: "https://blog.example.com/", tier: .best_effort },
-  Site{ name: "docs", url: "https://docs.example.com/ドキュメント/", tier: .best_effort },
+  Site{ name: "api", url: "https://api.example.com/health", tier: .Critical },
+  Site{ name: "shop", url: "https://shop.example.com/", tier: .Critical },
+  Site{ name: "blog", url: "https://blog.example.com/", tier: .Best_Effort },
+  Site{ name: "docs", url: "https://docs.example.com/ドキュメント/", tier: .Best_Effort },
 ]
 
 TEAMS :: { api: "backend", shop: "payments — 決済" }
@@ -3449,7 +3449,7 @@ find_down_sites :: proc() -> map[str, str] {
     if contains(MUTED, site.name) {
       $ echo #{site.name} is muted
     } else if !check_site(site) {
-      if site.tier == .critical {
+      if site.tier == .Critical {
         down[site.name] = TEAMS[site.name] ?? "on-call"
       } else {
         $ echo #{site.name} is down, best effort only

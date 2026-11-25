@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "@test/scribe"
 
 writer :: agent(scribe) { model "scribe-2" }
-thinker :: agent(scribe.deep) { tier large }
+thinker :: agent(scribe.deep) { tier Large }
 
 kept :: proc(r: scribe.Reply) -> str {
   "#{r.verdict}: #{r.value}"

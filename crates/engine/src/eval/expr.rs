@@ -433,7 +433,7 @@ fn plugin_node(ctx: &RunContext, label: String, failure: Option<&String>, span: 
 }
 
 /// The label of a call of plugin `install`'s `action` as written with `args`:
-/// `kanban.move_to("card-7", at="top")`, its install's leaf for the name the config binds
+/// `kanban.move_to("card-7", at="Top")`, its install's leaf for the name the config binds
 /// it under, which the IR does not keep.
 pub(super) fn plugin_label(install: &str, action: &str, args: &str) -> String {
     let leaf = install.rsplit('/').next().unwrap_or(install);

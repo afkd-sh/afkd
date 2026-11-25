@@ -8,7 +8,7 @@
 // names count_down[int].
 import "afkd"; import "svc:manual"; import "std:json"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Row :: struct { name: str, level: Level, note: str? }
 
@@ -32,7 +32,7 @@ site :: service(manual) {
     nums: list[int] = parse("[1, 2, 3]") ?? [ ]
     $ echo #{len(nums)} #{nums[2]}
     rows := parse[list[Row]](
-      "[{\"name\":\"夜間 ✓\",\"level\":\"high\"},{\"name\":\"Zoë 🦀\",\"level\":\"low\",\"note\":\"日本\"}]",
+      "[{\"name\":\"夜間 ✓\",\"level\":\"High\"},{\"name\":\"Zoë 🦀\",\"level\":\"Low\",\"note\":\"日本\"}]",
     ) ?? [ ]
     for row in rows {
       $ echo #{row.name} / #{row.level} / #{row.note ?? "no note"}

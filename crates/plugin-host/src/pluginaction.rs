@@ -580,8 +580,8 @@ pub(crate) fn with_article(text: &str) -> String {
     format!("{} {text}", if vowel { "an" } else { "a" })
 }
 
-/// How a fault names type `ty`: `str`, `list[int]`, `one of top, bottom`, `tracker.Priority`,
-/// `time.Time?`, `nil or one of top, bottom`.
+/// How a fault names type `ty`: `str`, `list[int]`, `one of Top, Bottom`, `tracker.Priority`,
+/// `time.Time?`, `nil or one of Top, Bottom`.
 pub(crate) fn spelled(ty: &ValueType) -> String {
     let words = |words: &[String]| format!("one of {}", words.join(", "));
     match ty {
@@ -698,19 +698,19 @@ mod tests {
         );
         let sent = |file: &str| sent_settings(DAEMON, MANIFEST, file);
         let both = json!({
-            "floor": "high",
-            "mode": "fast",
-            "level": ["high", "low"],
-            "weights": { "web": "urgent", "docs — 日本": "low" },
+            "floor": "High",
+            "mode": "Fast",
+            "level": ["High", "Low"],
+            "weights": { "web": "Urgent", "docs — 日本": "Low" },
         });
         for file in [
-            "floor high\nmode fast\nlevel high, low\nweights { web: urgent, \"docs — 日本\": low }\n",
-            "floor high\nmode fast\nlevel [ high, low ]\nweights { web: urgent, \"docs — 日本\": low }\n",
+            "floor High\nmode Fast\nlevel High, Low\nweights { web: Urgent, \"docs — 日本\": Low }\n",
+            "floor High\nmode Fast\nlevel [ High, Low ]\nweights { web: Urgent, \"docs — 日本\": Low }\n",
         ] {
             assert_eq!(sent(file), both, "{file}");
         }
-        for file in ["level high\n", "level [ high ]\n"] {
-            assert_eq!(sent(file)["level"], json!(["high"]), "{file}");
+        for file in ["level High\n", "level [ High ]\n"] {
+            assert_eq!(sent(file)["level"], json!(["High"]), "{file}");
         }
     }
 
@@ -734,7 +734,7 @@ mod tests {
                 "floor": null,
                 "mode": null,
                 "level": null,
-                "ceiling": "low",
+                "ceiling": "Low",
                 "retries": 3,
                 "weights": {},
             }),
@@ -742,13 +742,13 @@ mod tests {
         );
         assert_eq!(
             sent_settings(DAEMON, MANIFEST, "// nothing set\n"),
-            json!({ "mode": "safe", "ceiling": "low", "retries": 3, "weights": {} }),
+            json!({ "mode": "Safe", "ceiling": "Low", "retries": 3, "weights": {} }),
             "a key left out takes its default, or is not sent"
         );
     }
 
     /// The fixture manifest's `move_to`: the `kanban.Card` it acts on and a `list`, both
-    /// required positionals, and two named-only params, `at` an enum defaulted to `top` and
+    /// required positionals, and two named-only params, `at` an enum defaulted to `Top` and
     /// `note` optional with no default.
     fn move_to() -> CallSchema {
         let param = |name: &str, ty: ValueType, named_only: bool| ParamSchema {
@@ -775,8 +775,8 @@ mod tests {
                     ..param("list", ValueType::string(), false)
                 },
                 ParamSchema {
-                    default: Some(Value::Str("top".into())),
-                    ..param("at", ValueType::words(&["top", "bottom"]), true)
+                    default: Some(Value::Str("Top".into())),
+                    ..param("at", ValueType::words(&["Top", "Bottom"]), true)
                 },
                 param("note", ValueType::string(), true),
             ],
@@ -821,7 +821,7 @@ mod tests {
             json!({
                 "card": {"id": "42", "key": "kanban:42"},
                 "list": "In Progress — 進行中 ✓\n\"quoted\" `$(id)`",
-                "at": "top",
+                "at": "Top",
             }),
             "the defaulted `at` is filled, the optional `note` left out"
         );
@@ -832,7 +832,7 @@ mod tests {
             vec![
                 (None, card_42()),
                 (Some("note".into()), text("")),
-                (Some("at".into()), text("bottom")),
+                (Some("at".into()), text("Bottom")),
                 (Some("list".into()), text("Done")),
             ],
         )
@@ -843,7 +843,7 @@ mod tests {
             json!({
                 "card": {"id": "42", "key": "kanban:42"},
                 "list": "Done",
-                "at": "bottom",
+                "at": "Bottom",
                 "note": "",
             })
         );
@@ -878,7 +878,7 @@ mod tests {
                 "@acme/kanban.move_to: parameter list is passed twice".into(),
             ),
             (
-                vec![(None, card_42()), (Some("at".into()), text("top"))],
+                vec![(None, card_42()), (Some("at".into()), text("Top"))],
                 "@acme/kanban.move_to: parameter list is required".into(),
             ),
             (
@@ -891,7 +891,7 @@ mod tests {
                     (None, text("a")),
                     (Some("at".into()), text("middle")),
                 ],
-                "@acme/kanban.move_to: parameter at takes one of top, bottom, and was given \"middle\""
+                "@acme/kanban.move_to: parameter at takes one of Top, Bottom, and was given \"middle\""
                     .into(),
             ),
             (
@@ -1417,7 +1417,7 @@ mod tests {
             ("api_key".to_owned(), text(key)),
             ("base_url".to_owned(), text("https://tracker.example.com")),
             ("team".to_owned(), Value::Nil),
-            ("watch".to_owned(), Value::List(vec![text("urgent")])),
+            ("watch".to_owned(), Value::List(vec![text("Urgent")])),
         ]))
     }
 
@@ -1438,7 +1438,7 @@ mod tests {
             vec![
                 (None, at_load),
                 (None, text("Fix the login — ログイン\n`$(id)`")),
-                (Some("priority".into()), text("high")),
+                (Some("priority".into()), text("High")),
             ],
         )
         .expect("binds");
@@ -1449,10 +1449,10 @@ mod tests {
                     "api_key": KEY,
                     "base_url": "https://tracker.example.com",
                     "team": null,
-                    "watch": ["urgent"],
+                    "watch": ["Urgent"],
                 },
                 "title": "Fix the login — ログイン\n`$(id)`",
-                "priority": "high",
+                "priority": "High",
             })
         );
         assert_eq!(secrets.iter().collect::<Vec<_>>(), [KEY]);
@@ -1464,7 +1464,7 @@ mod tests {
             vec![(None, workspace(KEY)), (None, text("x"))],
         )
         .expect("binds");
-        assert_eq!(bound["priority"], json!("normal"));
+        assert_eq!(bound["priority"], json!("Normal"));
         let ParamType::Value(ws) = &create.params[0].ty else {
             panic!("workspace is a value");
         };
@@ -1513,7 +1513,7 @@ mod tests {
         let schema = tracker();
         let workspace = ValueType::PluginStruct(Arc::clone(&schema.structs["Workspace"]));
         let one = json!({"api_key": KEY, "base_url": "https://eu.tracker.example.com",
-            "watch": ["urgent"]});
+            "watch": ["Urgent"]});
         let list = ValueType::list(workspace.clone());
         let map = ValueType::Map(Box::new(workspace), MapKeys::Any);
         let cases = [
@@ -1557,7 +1557,7 @@ mod tests {
         let schema = tracker();
         let me = "it answered `me` with a tracker.Workspace";
         let good = json!({"api_key": KEY, "base_url": "https://eu.tracker.example.com",
-            "team": "ENG — エンジ", "watch": ["urgent", "high"]});
+            "team": "ENG — エンジ", "watch": ["Urgent", "High"]});
         let cases: Vec<(&str, serde_json::Value, Result<Ended, String>)> =
             vec![
             (
@@ -1575,7 +1575,7 @@ mod tests {
                         ("team".to_owned(), text("ENG — エンジ")),
                         (
                             "watch".to_owned(),
-                            Value::List(vec![text("urgent"), text("high")]),
+                            Value::List(vec![text("Urgent"), text("High")]),
                         ),
                     ])))),
                 )),
@@ -1633,20 +1633,20 @@ mod tests {
             ),
             (
                 "ranks",
-                json!({"ok": true, "value": ["urgent", "later"]}),
+                json!({"ok": true, "value": ["Urgent", "Later"]}),
                 Err(
-                    "it answered `ranks` with a `value` of [\"urgent\",\"later\"], and its \
+                    "it answered `ranks` with a `value` of [\"Urgent\",\"Later\"], and its \
                      manifest says it returns a list[tracker.Priority]"
                         .to_owned(),
                 ),
             ),
             (
                 "ranks",
-                json!({"ok": true, "value": ["low", "urgent"]}),
+                json!({"ok": true, "value": ["Low", "Urgent"]}),
                 Ok((
                     true,
                     String::new(),
-                    Made::Value(Some(Value::List(vec![text("low"), text("urgent")]))),
+                    Made::Value(Some(Value::List(vec![text("Low"), text("Urgent")]))),
                 )),
             ),
             // A refusal makes nothing, whatever it carries.
@@ -1661,9 +1661,9 @@ mod tests {
             ),
             (
                 "create",
-                json!({"ok": true, "handle": {"id": "ENG-421", "fields": {"priority": "urgnt"}}}),
+                json!({"ok": true, "handle": {"id": "ENG-421", "fields": {"priority": "Urgnt"}}}),
                 Err(
-                    "it answered `create` with a handle whose field `priority` is \"urgnt\", and \
+                    "it answered `create` with a handle whose field `priority` is \"Urgnt\", and \
                      its manifest declares it tracker.Priority"
                         .to_owned(),
                 ),

@@ -7,12 +7,12 @@ NESTED :: [ [ 1, 2 ], [ "a" ] ] // error: list items share one type: expected li
 ROOTS  :: { blog: "/srv/blog", api: 8789 } // error: map values share one type: expected str, found int // hint: write "8789"
 GROWN  :: [ [ ], [ 1 ] ]
 
-Site :: enum { blog, api }
+Site :: enum { Blog, Api }
 
-pick :: proc() -> Site { .api }
+pick :: proc() -> Site { .Api }
 
 join :: proc() {
-  names := [ pick(), .blog ]
+  names := [ pick(), .Blog ]
   for name in names {
     $ echo #{name}
   }

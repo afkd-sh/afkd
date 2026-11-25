@@ -6,16 +6,16 @@
 // two spaces per level. json.decode reads the text back as the value it was.
 import "afkd"; import "svc:manual"; import "std:io"; import "std:json"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 Row :: struct { title: str, id: int, level: Level, note: str?, seats: map[str, int], price: float, kids: list[Row] }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    leaf := Row { title: "VW \"ID.3\"\tback\\slash", id: -9_223_372_036_854_775_807, level: .low, note: "a/b", seats: { }, price: 0.1, kids: [ ] }
+    leaf := Row { title: "VW \"ID.3\"\tback\\slash", id: -9_223_372_036_854_775_807, level: .Low, note: "a/b", seats: { }, price: 0.1, kids: [ ] }
     row := Row {
       title: "Kia — 日本 ✓ 🚗",
       id: 690,
-      level: .high,
+      level: .High,
       note: nil,
       seats: { "b": 1, "B": 2, "日本": 3, "": 4, "a.b": 5 },
       price: 690.0,
@@ -26,7 +26,7 @@ site :: service(manual) {
     io.println(json.encode([ 1.0, -0.0, 2.5, 1_000_000_000_000_000_000_000.0, 1.0 / 3.0 ]))
     io.println(json.encode({ "on": true, "off": false }))
     maybe: Level? = nil
-    io.println("#{json.encode(maybe)} #{json.encode(Level.high)} #{json.encode("line\nnext")}")
+    io.println("#{json.encode(maybe)} #{json.encode(Level.High)} #{json.encode("line\nnext")}")
     io.println(json.encode([ [ ] , [ 1 ] ], indent=true))
     back := json.decode[Row](json.encode(row)) ?? leaf
     pretty := json.decode[Row](json.encode(row, indent=true)) ?? leaf

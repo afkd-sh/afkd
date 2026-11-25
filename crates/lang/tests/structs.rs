@@ -29,7 +29,7 @@ fn a_struct_declaration_parses() {
   checks: list[str],
 }
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Job :: struct { repo: shared.Repo, tags: map[str, str], stage: Stage }
 ";
@@ -37,7 +37,7 @@ Job :: struct { repo: shared.Repo, tags: map[str, str], stage: Stage }
     assert_text(
         &tree(src),
         r"Repo :: struct { path: str, branch: str, checks: list[str] }
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 Job :: struct { repo: shared.Repo, tags: map[str, str], stage: Stage }
 ",
     );

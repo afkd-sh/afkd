@@ -1,29 +1,29 @@
 // case: fail
 // spec: 13.3, 2.4
-// A plugin's enum is checked as a config's own is: a member it lacks, written `.urgnt` or in
+// A plugin's enum is checked as a config's own is: a member it lacks, written `.Urgnt` or in
 // full, a string where it is wanted, a member with no type to name its enum, a literal of it,
 // its name read as a value, and a value of it compared with one of another enum. A member
 // read off an alias of it is checked against the enum the alias names.
 import "afkd"; import "svc:interval"
 import "@test/tracker"
 
-FLOOR :: tracker.Priority.nope // error: tracker.Priority has no member "nope" // hint: its members are tracker.Priority.urgent, tracker.Priority.high, tracker.Priority.normal and tracker.Priority.low
-ALL :: tracker.Priority // error: tracker.Priority is an enum of plugin tracker, not a value // hint: use it as a type: tracker.Priority, or a member: tracker.Priority.urgent
+FLOOR :: tracker.Priority.Nope // error: tracker.Priority has no member "Nope" // hint: its members are tracker.Priority.Urgent, tracker.Priority.High, tracker.Priority.Normal and tracker.Priority.Low
+ALL :: tracker.Priority // error: tracker.Priority is an enum of plugin tracker, not a value // hint: use it as a type: tracker.Priority, or a member: tracker.Priority.Urgent
 
 Prio :: tracker.Priority
-LOUDEST :: Prio.loudest // error: tracker.Priority has no member "loudest" // hint: its members are Prio.urgent, Prio.high, Prio.normal and Prio.low
+LOUDEST :: Prio.Loudest // error: tracker.Priority has no member "Loudest" // hint: its members are Prio.Urgent, Prio.High, Prio.Normal and Prio.Low
 
 loud :: proc(p: tracker.Priority) -> bool {
-  p == .urgnt // error: tracker.Priority has no member "urgnt" // hint: did you mean .urgent?
+  p == .Urgnt // error: tracker.Priority has no member "Urgnt" // hint: did you mean .Urgent?
 }
 
 triage :: service(tracker) {
   team "ENG — エンジニア"
   on_run proc(run: afkd.Run, workspace: tracker.Workspace, issue: tracker.Issue) {
-    _ = loud("urgent") // error: expected tracker.Priority, found str // note: parameter p of loud is declared here // hint: write .urgent
-    picked := .urgent // error: cannot tell which enum .urgent belongs to // hint: write picked: tracker.Priority = .urgent
+    _ = loud("Urgent") // error: expected tracker.Priority, found str // note: parameter p of loud is declared here // hint: write .Urgent
+    picked := .Urgent // error: cannot tell which enum .Urgent belongs to // hint: write picked: tracker.Priority = .Urgent
     built := tracker.Priority{ } // error: a tracker.Priority cannot be built from a literal // hint: an enum value is Name.member, or .member where its type is known
-    as_value := tracker.Priority // error: tracker.Priority is an enum of plugin tracker, not a value // hint: use it as a type: tracker.Priority, or a member: tracker.Priority.urgent
+    as_value := tracker.Priority // error: tracker.Priority is an enum of plugin tracker, not a value // hint: use it as a type: tracker.Priority, or a member: tracker.Priority.Urgent
     if issue.priority == issue.state_type { // error: cannot compare tracker.Priority with tracker.State_Type // hint: compare values of one type
       $ echo "#{issue.title}"
     }

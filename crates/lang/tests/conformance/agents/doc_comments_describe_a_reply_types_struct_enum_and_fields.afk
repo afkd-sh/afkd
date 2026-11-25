@@ -10,8 +10,8 @@ import "afkd"; import "std:json"; import "svc:manual"; import "ai:claude"; impor
 /// How bad a finding is.
 Severity :: enum {
   /// Worth a look.
-  low,
-  high,
+  Low,
+  High,
 }
 
 /// One finding of the review — 日本, ünï and all.
@@ -52,7 +52,7 @@ read :: proc(text: str) -> int {
     level: Level,
   }
   /// How bad a row is.
-  Level :: enum { minor, major }
+  Level :: enum { Minor, Major }
   len(json.decode[list[Row]](text) ?? [ ])
 }
 

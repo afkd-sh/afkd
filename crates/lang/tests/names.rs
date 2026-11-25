@@ -25,7 +25,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 #[test]
 fn the_selfdev_fixture_resolves_clean() {
     // §24's tree: enum words (`effort High`, `network host`, `instances on({"*": n(1)})`,
-    // `at=.top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.get(…)` reads
+    // `at=.Top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.get(…)` reads
     // in constants, settings and interpolations.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
@@ -181,7 +181,7 @@ DONE :: kanban.done_list
 
 review :: service(kanban) {
   on_run proc(run: afkd.Run, card: board.Card) {
-    _ = kanban.move_to(card, "Done — 完了", at=.bottom)
+    _ = kanban.move_to(card, "Done — 完了", at=.Bottom)
   }
 }
 "#,

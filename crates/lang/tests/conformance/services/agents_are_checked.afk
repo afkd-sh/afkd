@@ -22,7 +22,7 @@ sessioned :: agent(claude) {
 }
 
 fast :: agent(kanban.fast) {
-  tier    large
+  tier    Large
   timeout 10m
   model   "fast-1" // error: unknown setting "model" for agent(kanban.fast) // hint: its settings are timeout, skills, session or tier
 }

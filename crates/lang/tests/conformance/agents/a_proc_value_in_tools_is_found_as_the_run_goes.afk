@@ -48,7 +48,7 @@ Row :: struct { name: str, when: duration }
 Job :: struct { name: str, step: proc(n: int) -> int }
 
 /// What a pick gave.
-Pick :: enum { none, one(proc(n: int) -> int) }
+Pick :: enum { None, One(proc(n: int) -> int) }
 
 ADD_ONE :: fn.partial(add, x=1)
 NIGHTLY :: Job{ name: "nightly — 夜", step: fn.partial(scale, by=4) }
@@ -86,10 +86,10 @@ run_steps :: proc(steps: list[proc(n: int) -> int], named: map[str, proc(n: int)
 
 matched :: proc(pick: Pick) {
   match pick {
-    .one(chosen) => {
+    .One(chosen) => {
       _ = helper("Chosen.", tools=[ chosen ])
     }
-    .none => { }
+    .None => { }
   }
 }
 

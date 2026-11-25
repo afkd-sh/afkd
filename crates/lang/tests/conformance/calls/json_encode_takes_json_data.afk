@@ -5,12 +5,12 @@
 // returns one string and no error, and `indent` is a bool, written or computed.
 import "std:json"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 Row :: struct { name: str, level: Level, seats: int?, tags: map[str, float] }
 Tree :: struct { name: str, kids: list[Tree] }
 
 main :: proc(args: list[str]) {
-  row := Row { name: "Kia — 日本 ✓", level: .high, seats: nil, tags: { "a.b": 1.5 } }
+  row := Row { name: "Kia — 日本 ✓", level: .High, seats: nil, tags: { "a.b": 1.5 } }
   tree := Tree { name: "root", kids: [ Tree { name: "leaf", kids: [ ] } ] }
   maybe: Row? = row
   none: list[Row?]? = nil
@@ -19,7 +19,7 @@ main :: proc(args: list[str]) {
     json.encode(690),
     json.encode(690.0),
     json.encode(true),
-    json.encode(Level.low),
+    json.encode(Level.Low),
     json.encode(row),
     json.encode([ row, row ]),
     json.encode({ "日本": [ 1, 2 ] }),

@@ -16,7 +16,7 @@ critic :: agent(claude) { model "sonnet"; effort Medium; timeout 20m }
 reviewer :: agent(codex) { model "gpt-5.1-codex"; effort Low }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 writer :: agent(scribe) { model "scribe-2" }
-thinker :: agent(scribe.deep) { tier large }
+thinker :: agent(scribe.deep) { tier Large }
 
 review :: proc(a: claude.Agent, diff: str, model: str, ~effort: claude.Effort, ~t: duration) -> str {
   quick := a("Review this diff:\n#{diff}")

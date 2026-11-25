@@ -9,15 +9,15 @@
 // rewrite the escapes in the text.
 import "afkd"; import "svc:manual"; import "std:io"; import "std:json"
 
-Level :: enum { low, high }
-Build :: enum { queued, running(int), failed(str, int) }
+Level :: enum { Low, High }
+Build :: enum { Queued, Running(int), Failed(str, int) }
 Row :: struct { name: str, level: Level, seats: int? }
 
-KIA :: Row{ name: "Kia — 日本", level: .high, seats: nil }
+KIA :: Row{ name: "Kia — 日本", level: .High, seats: nil }
 
 FLAT    :: json.encode(KIA)
 PRETTY  :: json.encode([ KIA ], indent=true)
-FAILED  :: json.encode(Build.failed("red", 101))
+FAILED  :: json.encode(Build.Failed("red", 101))
 KEYS    :: json.encode({ b: 1, B: 2, "日本": 3 })
 FLOATS  :: json.encode([ 690.0, 0.1 + 0.2 ])
 QUOTED  :: json.encode("say \"hi\"\ttab / ✓")
@@ -48,6 +48,6 @@ site :: service(manual) {
     io.println(QUOTED)
     io.println(CALLED)
     io.println(SEAT_TEXT)
-    io.println("#{FLAT == json.encode(KIA)} #{PRETTY == json.encode([ KIA ], indent=true)} #{FAILED == json.encode(Build.failed("red", 101))} #{KEYS == json.encode({ b: 1, B: 2, "日本": 3 })} #{FLOATS == json.encode([ 690.0, 0.1 + 0.2 ])} #{QUOTED == json.encode("say \"hi\"\ttab / ✓")} #{CALLED == written(KIA, true)} #{SEAT_TEXT == json.encode(Seat{ row: 2, mark: nil })}")
+    io.println("#{FLAT == json.encode(KIA)} #{PRETTY == json.encode([ KIA ], indent=true)} #{FAILED == json.encode(Build.Failed("red", 101))} #{KEYS == json.encode({ b: 1, B: 2, "日本": 3 })} #{FLOATS == json.encode([ 690.0, 0.1 + 0.2 ])} #{QUOTED == json.encode("say \"hi\"\ttab / ✓")} #{CALLED == written(KIA, true)} #{SEAT_TEXT == json.encode(Seat{ row: 2, mark: nil })}")
   }
 }

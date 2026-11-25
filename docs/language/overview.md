@@ -443,19 +443,19 @@ release :: service(manual) {
 }
 ```
 
-The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters. A config's own types are `Ada_Case`; one named in `PascalCase` loads too, with an `afkd lint` warning.
+The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters. A config's own types and their enum members are `Ada_Case`; one named in `PascalCase` loads too, with an `afkd lint` warning.
 
 Full rules: [the types](reference.md#21-the-types), [primitive types](reference.md#22-primitive-types), [lists and maps](reference.md#23-lists-and-maps).
 
 ### Enums
 
-An enum is a closed set of names, declared with `Name :: enum { ... }`. A value is `.member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(.prodution)` never reaches a run. A value interpolates as its member's name.
+An enum is a closed set of names, declared with `Name :: enum { ... }`, its members `Ada_Case`. A value is `.Member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.Member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(.Prodution)` never reaches a run. A value interpolates as its member's name.
 
 ```afk
 import "svc:manual"
 
-Target :: enum { staging, production }
-Verdict :: enum { approved, rejected }
+Target :: enum { Staging, Production }
+Verdict :: enum { Approved, Rejected }
 
 ship :: proc(target: Target) {
   $ ./deploy #{target}
@@ -463,28 +463,28 @@ ship :: proc(target: Target) {
 
 judge :: proc(passed: bool) -> Verdict {
   if passed {
-    return .approved
+    return .Approved
   }
-  .rejected
+  .Rejected
 }
 
 release :: service(manual) {
   on_run proc(run) {
-    ship(.staging)
+    ship(.Staging)
     passed := match sh("cargo test") {
       .Ok(_) => true
       .Err(_) => false
     }
-    if judge(passed) == .approved {
-      ship(Target.production)
+    if judge(passed) == .Approved {
+      ship(Target.Production)
     }
   }
 }
 ```
 
-afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.High`, and in a setting as the bare word only, `keep_runs On_Fail`: `keep_runs .On_Fail` is an error.
+afkd's and plugins' own sets are written the same way in code, `at=.Top`, and in the call that makes an agent, `effort=.High`, and in a setting as the bare word only, `keep_runs On_Fail`: `keep_runs .On_Fail` is an error.
 
-A member may carry values, each member its own: `failed(str, int)` declares their types in order, `.failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
+A member may carry values, each member its own: `Failed(str, int)` declares their types in order, `.Failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.Failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
 
 Full rules: [enums](reference.md#24-enums).
 
@@ -876,17 +876,17 @@ Full rules: [`return`](reference.md#48-return).
 
 ### `match`
 
-`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `.Ok` or `.Err` ([results](#results)). A member that carries values names a place for each, `.failed(why, _)`, binding what it carries; `_` binds nothing. Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does. A `match` is also a value, the value of the arm that runs, as in `owner` below: every arm gives one type, and an arm that returns or fails fits beside any.
+`match` runs the one arm whose pattern takes its value: an enum's member, or a result's `.Ok` or `.Err` ([results](#results)). A member that carries values names a place for each, `.Failed(why, _)`, binding what it carries; `_` binds nothing. Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does. A `match` is also a value, the value of the arm that runs, as in `owner` below: every arm gives one type, and an arm that returns or fails fits beside any.
 
 ```afk
 import "svc:manual"
 
-Level :: enum { low, medium, high }
+Level :: enum { Low, Medium, High }
 
 notify :: proc(level: Level, site: str) {
   match level {
-    .low => $ echo #{site} is calm
-    .medium => $ ./notify --channel ops #{site}
+    .Low => $ echo #{site} is calm
+    .Medium => $ ./notify --channel ops #{site}
     _ => {
       $ ./page --owner #{site}
       $ echo paged about #{site} — 呼び出し
@@ -896,15 +896,15 @@ notify :: proc(level: Level, site: str) {
 
 owner :: proc(level: Level) -> str {
   match level {
-    .high => "on-call — 当番"
+    .High => "on-call — 当番"
     _ => "ops"
   }
 }
 
 alert :: service(manual) {
   on_run proc(run) {
-    notify(.high, "blog")
-    $ echo told #{owner(.high)}
+    notify(.High, "blog")
+    $ echo told #{owner(.High)}
   }
 }
 ```
@@ -989,19 +989,19 @@ count_failures :: proc(checks: list[str]) -> int {
   failed
 }
 
-Decision :: enum { ship, hold }
+Decision :: enum { Ship, Hold }
 
 verdict :: proc(failed: int) -> Decision {
   if failed == 0 {
-    return .ship
+    return .Ship
   }
-  .hold
+  .Hold
 }
 
 release :: service(manual) {
   on_run proc(run) {
     failed := count_failures(CHECKS)
-    if verdict(failed) == .hold {
+    if verdict(failed) == .Hold {
       fail("#{failed} of #{len(CHECKS)} checks failed")
     }
     $ ./ship
@@ -1540,14 +1540,14 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"failed": {"0": "red", "1": 101}}` into `.failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `.Ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `.Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode[T](text)` reads out of a text, its type in brackets as the agent's is or the typed local's it goes to through `??`, `rows: list[Row] = json.decode(text) ?? [ ]`, and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"Failed": {"0": "red", "1": 101}}` into `.Failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `.Ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `.Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode[T](text)` reads out of a text, its type in brackets as the agent's is or the typed local's it goes to through `??`, `rows: list[Row] = json.decode(text) ?? [ ]`, and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afk
 import "ai:claude"
 import "svc:manual"
 
 /// How much the finding matters: high for a crash waiting to happen.
-Severity :: enum { low, high }
+Severity :: enum { Low, High }
 
 /// One unchecked unwrap.
 Finding :: struct {
@@ -1575,7 +1575,7 @@ audit :: service(manual) {
       .Err(e) => fail("the auditor did not answer: #{e.message}")
     }
     for finding in findings {
-      if finding.severity == .high {
+      if finding.severity == .High {
         $ echo #{finding.file}:#{finding.line} #{finding.why} >> #{run.scratch_dir}/findings.txt
       }
     }
@@ -2394,7 +2394,7 @@ develop :: service(kanban) {
       .Ok(_) => { }
       .Err(added) => fail("kanban.add_member: #{added.message}")
     }
-    match kanban.move_to(card, "In Progress", at=.top) {
+    match kanban.move_to(card, "In Progress", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
@@ -2405,7 +2405,7 @@ develop :: service(kanban) {
   }
 
   on_done proc(run, card, outcome) {
-    match kanban.move_to(card, "Review", at=.top) {
+    match kanban.move_to(card, "Review", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
@@ -2417,7 +2417,7 @@ develop :: service(kanban) {
   }
 
   on_fail proc(run, card, outcome) {
-    _ = kanban.move_to(card, "Backlog", at=.bottom)
+    _ = kanban.move_to(card, "Backlog", at=.Bottom)
     if outcome.error != nil {
       _ = kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error.message}")
     }
@@ -2461,7 +2461,7 @@ develop :: service(kanban) {
       }
     }
     _ = report(card, "Tests pass for #{card.key}, run #{run.id}.")
-    match kanban.move_to(card, "Review", at=.bottom) {
+    match kanban.move_to(card, "Review", at=.Bottom) {
       .Ok(_) => { }
       .Err(err) => fail("cannot move #{card.key}: #{err.message}")
     }

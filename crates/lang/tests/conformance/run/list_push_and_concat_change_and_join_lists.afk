@@ -9,7 +9,7 @@
 import "afkd"; import "svc:manual"
 import "std:list"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Card :: struct { id: str, labels: list[str] }
 
@@ -42,9 +42,9 @@ site :: service(manual) {
     note_twice(mut notes, "日本")
     $ echo #{len(notes)} #{notes[0]} #{notes[1]}
 
-    mut levels: list[Level] = [ .low ]
-    list.push(mut levels, .high)
-    $ echo #{len(levels)} #{levels[1] == .high}
+    mut levels: list[Level] = [ .Low ]
+    list.push(mut levels, .High)
+    $ echo #{len(levels)} #{levels[1] == .High}
 
     base := [ "日本", "✓" ]
     more := [ "ünï" ]

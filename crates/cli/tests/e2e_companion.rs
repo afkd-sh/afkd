@@ -48,7 +48,7 @@ fn companion_manifest(name: &str, required: bool) -> String {
          \n[[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
          \n[[config.setting]]\nname = \"title\"\ntype = \"str\"\n\
          \n[[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
-         values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
+         values = [\"Dark\", \"Light\"]\ndefault = \"Dark\"\n\
          \n[[config.setting]]\nname = \"verbose\"\ntype = \"bool\"\n\
          \n[[config.setting]]\nname = \"token\"\ntype = \"str\"\n"
     )
@@ -231,7 +231,7 @@ fn a_companion_starts_on_install_with_its_manifest_defaults() {
     );
     assert_eq!(
         hello["settings"],
-        serde_json::json!({"port": 8770, "refresh": 30000, "theme": "dark"}),
+        serde_json::json!({"port": 8770, "refresh": 30000, "theme": "Dark"}),
         "the manifest's defaults, typed, and nothing else"
     );
     let state = plugin_state_dir(home.path(), "@acme/webui");

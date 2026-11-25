@@ -40,6 +40,6 @@ develop :: service(manual) {
       $ make c
     }
     fs.make_dir("cache/日本", parents=yes) // error: unknown name "yes" // note: std functions take no bare enum words // hint: did you mean "true"? // warning: the result[nil, fs.Error] that fs.make_dir returns is never used // hint: match it, as in match fs.make_dir(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = fs.make_dir(…)
-    kanban.archive("Review", at=.top) // error: plugin kanban has no action "archive" // hint: its actions are add_label, add_member, comment or move_to
+    kanban.archive("Review", at=.Top) // error: plugin kanban has no action "archive" // hint: its actions are add_label, add_member, comment or move_to
   }
 }

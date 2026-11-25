@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"
 
 DeployTarget :: struct { host: str, port: int } // warning: struct "DeployTarget" is PascalCase, not Ada_Case // hint: rename it to "Deploy_Target"
-BuildPhase :: enum { draft, live } // warning: enum "BuildPhase" is PascalCase, not Ada_Case // hint: rename it to "Build_Phase"
+BuildPhase :: enum { Draft, Live } // warning: enum "BuildPhase" is PascalCase, not Ada_Case // hint: rename it to "Build_Phase"
 ReleaseTarget :: schema { host: str, retries: int = 3 } // warning: schema "ReleaseTarget" is PascalCase, not Ada_Case // hint: rename it to "Release_Target"
 TargetList :: list[DeployTarget] // warning: type alias "TargetList" is PascalCase, not Ada_Case // hint: rename it to "Target_List"
 
@@ -30,7 +30,7 @@ pick :: proc(targets: TargetList, phase: BuildPhase) -> DeployTarget? {
   CheckResult :: struct { ok: bool, target: DeployTarget } // warning: struct "CheckResult" is PascalCase, not Ada_Case // hint: rename it to "Check_Result"
   for target in targets {
     result := CheckResult{ ok: target.port > 0, target: target }
-    if result.ok && phase == BuildPhase.live {
+    if result.ok && phase == BuildPhase.Live {
       return result.target
     }
   }
@@ -40,7 +40,7 @@ pick :: proc(targets: TargetList, phase: BuildPhase) -> DeployTarget? {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     targets := [ DeployTarget{ host: "ブログ.example.com", port: 443 } ]
-    found := pick(targets, .live)
+    found := pick(targets, .Live)
     if found != nil {
       $ echo #{found.host} #{staging.host} #{staging.retries} #{run.id}
     }

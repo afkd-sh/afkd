@@ -256,7 +256,7 @@ end <file> <- "// é🦀" blank=0
     );
 
     let settings = "\
-theme dark
+theme Dark
 keys {
   // only quit
   quit [\"ctrl-q\"]
@@ -483,10 +483,10 @@ Bad_File :: struct {
 /// How bad a finding is.
 Level :: enum {
   /// Worth a look.
-  low,
-  high,
+  Low,
+  High,
   /// The gate said no: why, and the exit code.
-  failed(str, int),
+  Failed(str, int),
 }
 
 // A plain comment only.
@@ -500,7 +500,7 @@ sweep :: proc() {
     cell: str,
   }
   /// A local mark.
-  Mark :: enum { on, off }
+  Mark :: enum { On, Off }
   $ true
 }
 
@@ -521,11 +521,11 @@ fn a_doc_comment_describes_the_struct_enum_or_field_below_it() {
     assert_eq!(
         support::tree(DESCRIBED),
         r#"Bad_File :: struct { path: str /// "Where it is, from the repo root.", reason: str, lines: map[str, int], owner: str, team: str /// "Only this line.", four: str, block: str, late: bool, next: bool } /// "A file afkd found wrong.\n\n Indented once more.\nパス — ünï"
-Level :: enum { low /// "Worth a look.", high, failed(str, int) /// "The gate said no: why, and the exit code." } /// "How bad a finding is."
+Level :: enum { Low /// "Worth a look.", High, Failed(str, int) /// "The gate said no: why, and the exit code." } /// "How bad a finding is."
 Plain :: struct { a: int }
 sweep :: proc() /// "A proc is described by its lines."
   Row :: struct { cell: str /// "Its cell." } /// "A local row."
-  Mark :: enum { on, off } /// "A local mark."
+  Mark :: enum { On, Off } /// "A local mark."
   $ true
 LIMIT :: 3 /// "A constant is described too."
 Target :: schema { retries: <none> = 3 /// "A schema field is described too." }

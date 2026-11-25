@@ -34,8 +34,8 @@ claims = true
   [[kind.setting]]
   name = "discuss_with"
   type = "enum"
-  values = ["owner", "anyone"]
-  default = "owner"
+  values = ["Owner", "Anyone"]
+  default = "Owner"
 
   [[kind.setting]]
   name = "min_age"
@@ -56,8 +56,8 @@ claims = true
   [[kind.setting]]
   name = "labels"
   type = "list[enum]"
-  values = ["bug", "chore"]
-  default = ["bug"]
+  values = ["Bug", "Chore"]
+  default = ["Bug"]
 
   [[kind.setting]]
   name = "limits"
@@ -130,7 +130,7 @@ role = "worker"
   [[kind.setting]]
   name = "tier"
   type = "enum"
-  values = ["small", "large"]
+  values = ["Small", "Large"]
 
   [[kind.reply]]
   name = "tokens"
@@ -156,9 +156,9 @@ name = "move_to"
   [[action.param]]
   name = "at"
   type = "enum"
-  values = ["top", "bottom"]
+  values = ["Top", "Bottom"]
   named_only = true
-  default = "top"
+  default = "Top"
 
   [[action.param]]
   name = "note"
@@ -371,8 +371,8 @@ mod tests {
         let card = KindSchema {
             settings: Schema::new(vec![
                 Key::new("board", ValueType::string()).required(),
-                Key::new("discuss_with", ValueType::words(&["owner", "anyone"]))
-                    .default(Value::Str("owner".into())),
+                Key::new("discuss_with", ValueType::words(&["Owner", "Anyone"]))
+                    .default(Value::Str("Owner".into())),
                 Key::new("min_age", ValueType::Duration)
                     .jitter()
                     .default(Value::Duration(90 * 60_000)),
@@ -381,9 +381,9 @@ mod tests {
                     .default(Value::Str("Revue — 監視 ✓".into())),
                 Key::new(
                     "labels",
-                    ValueType::list(ValueType::words(&["bug", "chore"])),
+                    ValueType::list(ValueType::words(&["Bug", "Chore"])),
                 )
-                .default(Value::List(vec![Value::Str("bug".into())])),
+                .default(Value::List(vec![Value::Str("Bug".into())])),
                 Key::new("limits", ValueType::Map(Box::new(int()), MapKeys::Any)).default(
                     Value::Map(Entries::from([
                         ("in review".into(), Value::Int(1)),
@@ -419,7 +419,7 @@ mod tests {
         let fast = KindSchema {
             settings: Schema::new(vec![Key::new(
                 "tier",
-                ValueType::words(&["small", "large"]),
+                ValueType::words(&["Small", "Large"]),
             )]),
             on_run: Vec::new(),
             claims: false,
@@ -442,10 +442,10 @@ mod tests {
                         param_schema("list", ValueType::string(), false, true, None),
                         param_schema(
                             "at",
-                            ValueType::words(&["top", "bottom"]),
+                            ValueType::words(&["Top", "Bottom"]),
                             true,
                             false,
-                            Some(Value::Str("top".into())),
+                            Some(Value::Str("Top".into())),
                         ),
                         param_schema("note", ValueType::string(), true, false, None),
                     ],
@@ -1229,7 +1229,7 @@ mod tests {
                 card.clone()
                     + &action(
                         "move_to",
-                        &param("card", "type = \"Card\"\nnamed_only = true\nvalues = [\"a\"]"),
+                        &param("card", "type = \"Card\"\nnamed_only = true\nvalues = [\"A\"]"),
                     ),
                 kanban,
                 Provider,
@@ -1249,7 +1249,7 @@ mod tests {
             (
                 action(
                     "note",
-                    &param("run", "type = \"afkd.Run\"\nrequired = true\nvalues = [\"a\"]"),
+                    &param("run", "type = \"afkd.Run\"\nrequired = true\nvalues = [\"A\"]"),
                 ),
                 kanban,
                 Provider,
@@ -1927,7 +1927,7 @@ mod tests {
                  float, bool, str, duration, enum, list[T], map[str, T] or T?",
             ),
             (
-                "type = \"map[enum]\"\nvalues = [\"a\"]",
+                "type = \"map[enum]\"\nvalues = [\"A\"]",
                 "declares setting `pick_from` on kind `card` with `values`, but its type \
                  `map[enum]` is not an enum",
             ),
@@ -1952,11 +1952,26 @@ mod tests {
                  not an identifier; a config writes it bare",
             ),
             (
-                "type = \"enum\"\nvalues = [\"top\", \"top\"]",
-                "declares setting `pick_from` on kind `card` with enum word `top` listed twice",
+                "type = \"enum\"\nvalues = [\"Top\", \"Top\"]",
+                "declares setting `pick_from` on kind `card` with enum word `Top` listed twice",
             ),
             (
-                "type = \"str\"\nvalues = [\"top\"]",
+                "type = \"enum\"\nvalues = [\"Top\", \"bottom\"]",
+                "declares setting `pick_from` on kind `card` with enum word `bottom`, which is \
+                 not Ada_Case; name it `Bottom`",
+            ),
+            (
+                "type = \"list[enum]\"\nvalues = [\"in_review\"]",
+                "declares setting `pick_from` on kind `card` with enum word `in_review`, which \
+                 is not Ada_Case; name it `In_Review`",
+            ),
+            (
+                "type = \"enum\"\nvalues = [\"_1\"]",
+                "declares setting `pick_from` on kind `card` with enum word `_1`, which is not \
+                 Ada_Case; start it with a letter",
+            ),
+            (
+                "type = \"str\"\nvalues = [\"Top\"]",
                 "declares setting `pick_from` on kind `card` with `values`, but its type \
                  `str` is not an enum",
             ),
@@ -1984,7 +1999,7 @@ mod tests {
                  `list[str]`",
             ),
             (
-                "type = \"List[enum]\"\nvalues = [\"top\"]",
+                "type = \"List[enum]\"\nvalues = [\"Top\"]",
                 "declares setting `pick_from` on kind `card` with type `List[enum]`; a type is \
                  int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write \
                  `list[enum]`",
@@ -2033,7 +2048,7 @@ mod tests {
                  type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?",
             ),
             (
-                "type = \"string\"\nvalues = [\"top\"]",
+                "type = \"string\"\nvalues = [\"Top\"]",
                 "declares setting `pick_from` on kind `card` with type `string`; a type is int, \
                  float, bool, str, duration, enum, list[T], map[str, T] or T?; write `str`",
             ),
@@ -2063,7 +2078,7 @@ mod tests {
                  type `duration`",
             ),
             (
-                "type = \"enum\"\nvalues = [\"top\"]\ndefault = \"bottom\"",
+                "type = \"enum\"\nvalues = [\"Top\"]\ndefault = \"Bottom\"",
                 "declares setting `pick_from` on kind `card` with a `default` that is not of \
                  type `enum`",
             ),
@@ -2093,7 +2108,7 @@ mod tests {
                  parameter `at`; named-only parameters come last",
             ),
             (
-                param("at", "type = \"str\"\ndefault = \"top\"")
+                param("at", "type = \"str\"\ndefault = \"Top\"")
                     + &param("list", "type = \"str\"\nrequired = true"),
                 "declares required parameter `list` on action `move_to` after defaulted \
                  parameter `at`; required positionals come first",
@@ -2138,12 +2153,12 @@ mod tests {
         let priority = plugin_enum(
             "@test/tracker",
             "Priority",
-            words(&["urgent", "high", "normal", "low"]),
+            words(&["Urgent", "High", "Normal", "Low"]),
         );
         let state = plugin_enum(
             "@test/tracker",
             "State_Type",
-            words(&["backlog", "started", "completed"]),
+            words(&["Backlog", "Started", "Completed"]),
         );
         let p = || ValueType::DeclaredEnum(Arc::clone(&priority));
         let text = |t: &str| Value::Str(t.into());
@@ -2170,7 +2185,7 @@ mod tests {
                 StructField {
                     name: "watch".into(),
                     ty: ValueType::list(p()),
-                    default: Some(Value::List(vec![text("urgent")])),
+                    default: Some(Value::List(vec![text("Urgent")])),
                     secret: false,
                 },
                 StructField {
@@ -2236,7 +2251,7 @@ mod tests {
         );
         assert_eq!(
             issue.settings.key("min_priority"),
-            Some(&Key::new("min_priority", p()).default(text("normal")))
+            Some(&Key::new("min_priority", p()).default(text("Normal")))
         );
         assert_eq!(issue.settings.key("only").unwrap().ty, ValueType::list(p()));
         assert_eq!(issue.settings.key("workspace").unwrap().ty, ws());
@@ -2283,7 +2298,7 @@ mod tests {
         assert_eq!(returns("filter"), None);
         assert_eq!(
             schema.actions["create"].params[2],
-            param_schema("priority", p(), true, false, Some(text("normal")))
+            param_schema("priority", p(), true, false, Some(text("Normal")))
         );
         assert_eq!(
             schema.actions["filter"].params[1],
@@ -2294,7 +2309,7 @@ mod tests {
                 .config
                 .as_ref()
                 .and_then(|config| config.key("default_priority")),
-            Some(&Key::new("default_priority", p()).default(text("normal")))
+            Some(&Key::new("default_priority", p()).default(text("Normal")))
         );
         // A type is no service, agent, action or withable: none is listed.
         assert_eq!(
@@ -2316,7 +2331,7 @@ mod tests {
     /// The types the optional and time tests declare: an enum, a struct holding a time, and
     /// a handle.
     const OPTIONAL_TYPES: &str =
-        "[[enum]]\nname = \"Priority\"\nvalues = [\"urgent\", \"low\"]\n\n\
+        "[[enum]]\nname = \"Priority\"\nvalues = [\"Urgent\", \"Low\"]\n\n\
          [[struct]]\nname = \"Window\"\nfield = [\n\
            { name = \"start\", type = \"time\" },\n\
            { name = \"end\", type = \"time?\" },\n\
@@ -2340,7 +2355,7 @@ mod tests {
              setting = [\n\
                {{ name = \"owner\", type = \"str?\" }},\n\
                {{ name = \"labels\", type = \"list[str]?\", default = [\"bug\"] }},\n\
-               {{ name = \"mode\", type = \"enum?\", values = [\"fast\", \"slow\"] }},\n\
+               {{ name = \"mode\", type = \"enum?\", values = [\"Fast\", \"Slow\"] }},\n\
              ]\n\
              {}\
              [[kind]]\nname = \"scribe\"\nrole = \"worker\"\n\
@@ -2469,7 +2484,7 @@ mod tests {
             kind.settings.key("mode"),
             Some(&Key::new(
                 "mode",
-                optional(ValueType::words(&["fast", "slow"]))
+                optional(ValueType::words(&["Fast", "Slow"]))
             ))
         );
         // A slot's value may be optional; its run and its item never are.
@@ -2656,7 +2671,7 @@ mod tests {
         // The refusals of a plugin's own types that no conformance case reaches, each naming
         // the table and the rule.
         let types = format!(
-            "[[enum]]\nname = \"Priority\"\nvalues = [\"urgent\", \"low\"]\n\n\
+            "[[enum]]\nname = \"Priority\"\nvalues = [\"Urgent\", \"Low\"]\n\n\
              [[struct]]\nname = \"Workspace\"\nfield = [ {}, {} ]\n",
             "{ name = \"api_key\", type = \"str\", secret = true }",
             "{ name = \"base_url\", type = \"str\", default = \"https://tracker.example.com\" }"
@@ -2751,7 +2766,7 @@ mod tests {
             (
                 action(
                     "triage",
-                    &param("p", "type = \"Priority\"\nvalues = [\"urgent\"]\nrequired = true"),
+                    &param("p", "type = \"Priority\"\nvalues = [\"Urgent\"]\nrequired = true"),
                 ),
                 "declares parameter `p` on action `triage` with `values`, but its type \
                  `Priority` is not `enum`; a declared enum's members are its `[[enum]]`'s \
@@ -2775,13 +2790,13 @@ mod tests {
             ),
             (
                 "[[struct]]\nname = \"Account\"\n\
-                 field = [ { name = \"watch\", type = \"list[Priority]\", default = [\"later\"] } ]\n"
+                 field = [ { name = \"watch\", type = \"list[Priority]\", default = [\"Later\"] } ]\n"
                     .to_owned(),
                 "declares field `watch` on struct `Account` with a `default` that is not of type \
                  `list[Priority]`",
             ),
             (
-                "[[enum]]\nname = \"Error\"\nvalues = [\"lost\"]\n".to_owned(),
+                "[[enum]]\nname = \"Error\"\nvalues = [\"Lost\"]\n".to_owned(),
                 "declares enum `Error`, which afkd provides for every plugin as its actions' \
                  error type; name the enum otherwise",
             ),

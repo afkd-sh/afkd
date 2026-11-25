@@ -968,7 +968,7 @@ mod tests {
              [[config.setting]]\nname = \"limits\"\ntype = \"map[str, int]\"\n\
              [[config.setting]]\nname = \"title\"\ntype = \"str\"\n\
              [[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
-             values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
+             values = [\"Dark\", \"Light\"]\ndefault = \"Dark\"\n\
              [[config.setting]]\nname = \"verbose\"\ntype = \"bool\"\n",
         );
         // A proto 2 companion declaring no `[config]`: it runs, and is told nothing.
@@ -999,7 +999,7 @@ mod tests {
                         ]))),
                     ),
                     ("title", SettingValue::Value(text("監視サービス — afkd"))),
-                    ("theme", SettingValue::Word("light".into())),
+                    ("theme", SettingValue::Word("Light".into())),
                     ("verbose", SettingValue::Value(Value::Bool(true))),
                 ],
             )
@@ -1027,7 +1027,7 @@ mod tests {
                 "allow": ["10.0.0.1", "::1"],
                 "limits": {"burst": 20, "rate": 5},
                 "title": "監視サービス — afkd",
-                "theme": "light",
+                "theme": "Light",
                 "verbose": true,
             }),
         );
@@ -1039,7 +1039,7 @@ mod tests {
         };
         assert_eq!(
             companion_specs(&providers, &fileless)[0].settings,
-            serde_json::json!({"port": 8770, "refresh": 30000, "theme": "dark"}),
+            serde_json::json!({"port": 8770, "refresh": 30000, "theme": "Dark"}),
         );
 
         // `refresh 1m` and `refresh 60s` both reach here as 60 000 ms (lowered by value), so

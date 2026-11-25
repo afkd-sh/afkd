@@ -1,18 +1,18 @@
-{"name":"Kia — 日本","level":"high","seats":null}
+{"name":"Kia — 日本","level":"High","seats":null}
 [
   {
     "name": "Kia — 日本",
-    "level": "high",
+    "level": "High",
     "seats": null
   }
 ]
-{"failed":{"0":"red","1":101}}
+{"Failed":{"0":"red","1":101}}
 {"B":2,"b":1,"日本":3}
 [690.0,0.30000000000000004]
 "say \"hi\"\ttab / ✓"
 {
   "name": "Kia — 日本",
-  "level": "high",
+  "level": "High",
   "seats": null
 }
 {"row":2,"mark":null}

@@ -40,6 +40,6 @@ name = "lock"
   [[withable.param]]
   name = "mode"
   type = "enum"
-  values = ["shared", "exclusive"]
+  values = ["Shared", "Exclusive"]
   named_only = true
-  default = "exclusive"
+  default = "Exclusive"

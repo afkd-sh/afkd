@@ -10,7 +10,7 @@ deploy :: proc( // warning: takes 6 positional parameters, and at most 3 read at
   hook := ( nil ), // error: nil has no type of its own // hint: write `hook: T = default`
   tags := [ ], // error: cannot infer the item type of an empty list // hint: write `tags: T = default`
   labels := { }, // error: cannot infer the value type of an empty map // hint: write `labels: T = default`
-  stage := .canary, // error: cannot tell which enum .canary belongs to // hint: write `stage: T = default`
+  stage := .Canary, // error: cannot tell which enum .Canary belongs to // hint: write `stage: T = default`
 ) {
   $ echo #{host}
 }

@@ -9,7 +9,7 @@ import "std:env"
 staging :: Target {
   host   "staging.example.com"
   tags   "日本"
-  stage  stable
+  stage  Stable
   labels { }
 }
 
@@ -22,7 +22,7 @@ production :: Target {
   labels  { lang: "en", region: "eu" }
 }
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   host:   str,
@@ -30,7 +30,7 @@ Target :: schema {
   pause   := 5s,
   ratio   := 0.5,
   label   := "café — カフェ",
-  stage   := Stage.canary,
+  stage   := Stage.Canary,
   tags    := [ "日本" ],
   labels  := { lang: "ja" },
   tries   := TRIES,
@@ -42,7 +42,7 @@ TRIES :: 4
 deploy :: proc(t: Target) -> int {
   first: str = t.tags[0]
   wait: duration = t.pause + 1s
-  if t.stage == .stable && t.home != nil {
+  if t.stage == .Stable && t.home != nil {
     return t.retries + t.tries
   }
   t.retries + 1

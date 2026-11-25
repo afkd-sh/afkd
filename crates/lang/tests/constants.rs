@@ -566,7 +566,7 @@ TAGS  :: [ "日本 ✓", "b" ]
 SET   :: env.get("LANG_SET")
 UNSET :: env.get("LANG_UNSET")
 
-Color :: enum { red, green }
+Color :: enum { Red, Green }
 
 Batch :: schema {
   items:  list[int]?,
@@ -628,7 +628,7 @@ fn an_optional_enum_field_written_nil_is_nil_and_a_word_is_still_a_member() {
     let dir = config_dir(&[(
         "daemon.afk",
         r"
-Color :: enum { red, green }
+Color :: enum { Red, Green }
 
 Batch :: schema {
   hue:   Color?,
@@ -642,10 +642,10 @@ Batch :: schema {
 
 big :: Batch {
   hue   nil
-  tint  red
+  tint  Red
   paren (nil)
-  order [ nil, green ]
-  one   red
+  order [ nil, Green ]
+  one   Red
   by    { a: nil }
 }
 
@@ -663,15 +663,15 @@ B   :: big.by
     for name in ["H", "P", "L"] {
         assert_eq!(value_of(&values, name), "nil", "{name}");
     }
-    assert_eq!(value_of(&values, "T"), r#""red""#);
-    assert_eq!(value_of(&values, "O"), r#"[ nil, "green" ]"#);
-    assert_eq!(value_of(&values, "ONE"), r#"[ "red" ]"#);
+    assert_eq!(value_of(&values, "T"), r#""Red""#);
+    assert_eq!(value_of(&values, "O"), r#"[ nil, "Green" ]"#);
+    assert_eq!(value_of(&values, "ONE"), r#"[ "Red" ]"#);
     assert_eq!(value_of(&values, "B"), "{ a: nil }");
 
     let dir = config_dir(&[(
         "daemon.afk",
         r"
-Color :: enum { red, green }
+Color :: enum { Red, Green }
 
 Batch :: schema {
   hue:    Color?,
@@ -679,8 +679,8 @@ Batch :: schema {
 }
 
 big :: Batch {
-  hue    redd
-  pinned redd
+  hue    Redd
+  pinned Redd
 }
 ",
     )]);
@@ -688,16 +688,16 @@ big :: Batch {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afk:10:10: error: hue has no value "redd"
-  hue    redd
+        r#"daemon.afk:10:10: error: hue has no value "Redd"
+  hue    Redd
          ^^^^
-  hint: did you mean "red"?
-  note: hue takes red or green
-daemon.afk:11:10: error: pinned has no value "redd"
-  pinned redd
+  hint: did you mean "Red"?
+  note: hue takes Red or Green
+daemon.afk:11:10: error: pinned has no value "Redd"
+  pinned Redd
          ^^^^
-  hint: did you mean "red"?
-  note: pinned takes red or green
+  hint: did you mean "Red"?
+  note: pinned takes Red or Green
 "#,
     );
 }
@@ -706,13 +706,13 @@ daemon.afk:11:10: error: pinned has no value "redd"
 fn a_map_field_of_a_user_enum_takes_its_members_bare_and_an_unknown_word_once() {
     // An entry value of a map that is a setting's whole value takes a bare enum word as a
     // list item does (§4.3, §5.11), a `map[str, E?]`'s `nil` and a `map[str, E]?`'s members
-    // included. Every member was refused as `unknown name "red"`, by the resolver and
+    // included. Every member was refused as `unknown name "Red"`, by the resolver and
     // again by the evaluator. An unknown word is one error with its did-you-mean, as for
     // an `E` field.
     let dir = config_dir(&[(
         "daemon.afk",
         r"
-Color :: enum { red, green }
+Color :: enum { Red, Green }
 
 Batch :: schema {
   by:  map[str, Color],
@@ -721,9 +721,9 @@ Batch :: schema {
 }
 
 big :: Batch {
-  by  { a: red, b: green }
-  opt { a: nil, b: green }
-  may { a: red }
+  by  { a: Red, b: Green }
+  opt { a: nil, b: Green }
+  may { a: Red }
 }
 
 B :: big.by
@@ -733,14 +733,14 @@ M :: big.may
     )]);
     assert_typecheck(dir.path(), &[], &[], "");
     let values = evaluated(dir.path(), &[], &[], "main");
-    assert_eq!(value_of(&values, "B"), r#"{ a: "red", b: "green" }"#);
-    assert_eq!(value_of(&values, "O"), r#"{ a: nil, b: "green" }"#);
-    assert_eq!(value_of(&values, "M"), r#"{ a: "red" }"#);
+    assert_eq!(value_of(&values, "B"), r#"{ a: "Red", b: "Green" }"#);
+    assert_eq!(value_of(&values, "O"), r#"{ a: nil, b: "Green" }"#);
+    assert_eq!(value_of(&values, "M"), r#"{ a: "Red" }"#);
 
     let dir = config_dir(&[(
         "daemon.afk",
         r"
-Color :: enum { red, green }
+Color :: enum { Red, Green }
 
 Batch :: schema {
   by:  map[str, Color],
@@ -749,9 +749,9 @@ Batch :: schema {
 }
 
 big :: Batch {
-  by  { a: redd }
-  opt { a: gren }
-  may { a: redd }
+  by  { a: Redd }
+  opt { a: Gren }
+  may { a: Redd }
 }
 ",
     )]);
@@ -759,21 +759,21 @@ big :: Batch {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afk:11:12: error: by has no value "redd"
-  by  { a: redd }
+        r#"daemon.afk:11:12: error: by has no value "Redd"
+  by  { a: Redd }
            ^^^^
-  hint: did you mean "red"?
-  note: by takes red or green
-daemon.afk:12:12: error: opt has no value "gren"
-  opt { a: gren }
+  hint: did you mean "Red"?
+  note: by takes Red or Green
+daemon.afk:12:12: error: opt has no value "Gren"
+  opt { a: Gren }
            ^^^^
-  hint: did you mean "green"?
-  note: opt takes red or green
-daemon.afk:13:12: error: may has no value "redd"
-  may { a: redd }
+  hint: did you mean "Green"?
+  note: opt takes Red or Green
+daemon.afk:13:12: error: may has no value "Redd"
+  may { a: Redd }
            ^^^^
-  hint: did you mean "red"?
-  note: may takes red or green
+  hint: did you mean "Red"?
+  note: may takes Red or Green
 "#,
     );
 }
@@ -786,7 +786,7 @@ fn a_bare_word_is_its_member_whole_as_a_list_item_and_as_a_map_entry() {
     let dir = config_dir(&[(
         "daemon.afk",
         r#"
-Color :: enum { red, green }
+Color :: enum { Red, Green }
 
 Batch :: schema {
   one:  Color,
@@ -798,12 +798,12 @@ Batch :: schema {
 }
 
 big :: Batch {
-  one  red
-  days red, green
-  dot  { a: green, b: red }
-  opt  { a: green }
-  may  { a: red }
-  q    { "x-y — 日本": red }
+  one  Red
+  days Red, Green
+  dot  { a: Green, b: Red }
+  opt  { a: Green }
+  may  { a: Red }
+  q    { "x-y — 日本": Red }
 }
 
 ONE  :: big.one
@@ -817,12 +817,12 @@ Q    :: big.q
     assert_typecheck(dir.path(), &[], &[], "");
     let values = evaluated(dir.path(), &[], &[], "main");
     for (name, value) in [
-        ("ONE", r#""red""#),
-        ("DAYS", r#"[ "red", "green" ]"#),
-        ("DOT", r#"{ a: "green", b: "red" }"#),
-        ("OPT", r#"{ a: "green" }"#),
-        ("MAY", r#"{ a: "red" }"#),
-        ("Q", r#"{ "x-y — 日本": "red" }"#),
+        ("ONE", r#""Red""#),
+        ("DAYS", r#"[ "Red", "Green" ]"#),
+        ("DOT", r#"{ a: "Green", b: "Red" }"#),
+        ("OPT", r#"{ a: "Green" }"#),
+        ("MAY", r#"{ a: "Red" }"#),
+        ("Q", r#"{ "x-y — 日本": "Red" }"#),
     ] {
         assert_eq!(value_of(&values, name), value, "{name}");
     }
@@ -837,8 +837,8 @@ fn only_an_enum_of_plain_members_hints_its_members_under_a_mismatch() {
     let dir = config_dir(&[(
         "daemon.afk",
         r"
-Stage :: enum { canary, stable }
-Build :: enum { queued, running(int) }
+Stage :: enum { Canary, Stable }
+Build :: enum { Queued, Running(int) }
 
 Target :: schema {
   stage: Stage,
@@ -853,7 +853,7 @@ one :: Target {
 }
 
 two :: Target {
-  stage canary
+  stage Canary
   state 3
 }
 ",
@@ -866,7 +866,7 @@ two :: Target {
   stage 3
         ^
   note: setting "stage" takes a Stage
-  hint: write one of canary or stable
+  hint: write one of Canary or Stable
 daemon.afk:14:9: error: expected Build, found int
   state THREE
         ^^^^^
@@ -884,12 +884,12 @@ daemon.afk:19:9: error: expected Build, found int
 fn an_unknown_word_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_key() {
     // A word a setting does not take, bare or dotted, with no near member, is one error
     // whose hint writes one it does take (§4.3, §5.2): for an entry value of a map, the entry
-    // with its key as written, `such as a: red`, since the setting's key would write a word
-    // where a map is expected; for a whole value and a list item, the key, `such as one red`.
+    // with its key as written, `such as a: Red`, since the setting's key would write a word
+    // where a map is expected; for a whole value and a list item, the key, `such as one Red`.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"
-Color :: enum { red, green }
+Color :: enum { Red, Green }
 
 Batch :: schema {
   one:  Color,
@@ -902,13 +902,13 @@ Batch :: schema {
 }
 
 big :: Batch {
-  one  blue
-  days blue, green
-  bad  { a: blue }
-  dot  { a: green, b: .blue }
-  opt  { a: blue }
-  may  { a: .blue }
-  q    { "x-y": blue }
+  one  Blue
+  days Blue, Green
+  bad  { a: Blue }
+  dot  { a: Green, b: .Blue }
+  opt  { a: Blue }
+  may  { a: .Blue }
+  q    { "x-y": Blue }
 }
 "#,
     )]);
@@ -916,41 +916,41 @@ big :: Batch {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afk:15:8: error: one has no value "blue"
-  one  blue
+        r#"daemon.afk:15:8: error: one has no value "Blue"
+  one  Blue
        ^^^^
-  hint: write one of its words, such as one red
-  note: one takes red or green
-daemon.afk:16:8: error: days has no value "blue"
-  days blue, green
+  hint: write one of its words, such as one Red
+  note: one takes Red or Green
+daemon.afk:16:8: error: days has no value "Blue"
+  days Blue, Green
        ^^^^
-  hint: write one of its words, such as days red
-  note: days takes red or green
-daemon.afk:17:13: error: bad has no value "blue"
-  bad  { a: blue }
+  hint: write one of its words, such as days Red
+  note: days takes Red or Green
+daemon.afk:17:13: error: bad has no value "Blue"
+  bad  { a: Blue }
             ^^^^
-  hint: write one of its words, such as a: red
-  note: bad takes red or green
-daemon.afk:18:23: error: dot has no value "blue"
-  dot  { a: green, b: .blue }
+  hint: write one of its words, such as a: Red
+  note: bad takes Red or Green
+daemon.afk:18:23: error: dot has no value "Blue"
+  dot  { a: Green, b: .Blue }
                       ^^^^^
-  hint: write one of its words, such as b: red
-  note: dot takes red or green
-daemon.afk:19:13: error: opt has no value "blue"
-  opt  { a: blue }
+  hint: write one of its words, such as b: Red
+  note: dot takes Red or Green
+daemon.afk:19:13: error: opt has no value "Blue"
+  opt  { a: Blue }
             ^^^^
-  hint: write one of its words, such as a: red
-  note: opt takes red or green
-daemon.afk:20:13: error: may has no value "blue"
-  may  { a: .blue }
+  hint: write one of its words, such as a: Red
+  note: opt takes Red or Green
+daemon.afk:20:13: error: may has no value "Blue"
+  may  { a: .Blue }
             ^^^^^
-  hint: write one of its words, such as a: red
-  note: may takes red or green
-daemon.afk:21:17: error: q has no value "blue"
-  q    { "x-y": blue }
+  hint: write one of its words, such as a: Red
+  note: may takes Red or Green
+daemon.afk:21:17: error: q has no value "Blue"
+  q    { "x-y": Blue }
                 ^^^^
-  hint: write one of its words, such as "x-y": red
-  note: q takes red or green
+  hint: write one of its words, such as "x-y": Red
+  note: q takes Red or Green
 "#,
     );
 }
@@ -965,7 +965,7 @@ fn an_instance_set_in_full_holds_what_its_bare_words_hold() {
     ];
     const SPELLINGS: [&str; 2] = ["full", "named"];
     let mut src = r#"
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Repo :: struct {
   name:  str,
@@ -986,10 +986,10 @@ Target :: schema {
   tags:    list[str],
 }
 
-LIVE     :: Stage.canary
-LANES    :: [ Stage.canary, Stage.stable ]
-BY       :: { web: Stage.canary, "docs — 日本": Stage.stable }
-WEB_REPO :: Repo{ name: "web — ウェブ", stage: .canary }
+LIVE     :: Stage.Canary
+LANES    :: [ Stage.Canary, Stage.Stable ]
+BY       :: { web: Stage.Canary, "docs — 日本": Stage.Stable }
+WEB_REPO :: Repo{ name: "web — ウェブ", stage: .Canary }
 NOTE     :: "note — 日本"
 RETRIES  :: 3
 WAIT     :: 5m
@@ -997,12 +997,12 @@ NAME     :: "名前 ✓"
 TAGS     :: [ "a — α", "b" ]
 
 bare :: Target {
-  stage   canary
-  hue     canary
-  order   canary, stable
-  one     canary
-  by      { web: canary, "docs — 日本": stable }
-  repo    Repo{ name: "web — ウェブ", stage: .canary }
+  stage   Canary
+  hue     Canary
+  order   Canary, Stable
+  one     Canary
+  by      { web: Canary, "docs — 日本": Stable }
+  repo    Repo{ name: "web — ウェブ", stage: .Canary }
   note    "note — 日本"
   retries 3
   wait    5m
@@ -1011,11 +1011,11 @@ bare :: Target {
 }
 
 full :: Target {
-  stage   Stage.canary
-  hue     Stage.canary
-  order   [ Stage.canary, Stage.stable ]
-  one     Stage.canary
-  by      { web: Stage.canary, "docs — 日本": Stage.stable }
+  stage   Stage.Canary
+  hue     Stage.Canary
+  order   [ Stage.Canary, Stage.Stable ]
+  one     Stage.Canary
+  by      { web: Stage.Canary, "docs — 日本": Stage.Stable }
   repo    WEB_REPO
   note    NOTE
   retries RETRIES
@@ -1048,9 +1048,9 @@ named :: Target {
     let dir = config_dir(&[("daemon.afk", src.as_str())]);
     assert_typecheck(dir.path(), &[], &[], "");
     let values = evaluated(dir.path(), &[], &[], "main");
-    assert_eq!(value_of(&values, "BARE_STAGE"), r#""canary""#);
-    assert_eq!(value_of(&values, "BARE_ORDER"), r#"[ "canary", "stable" ]"#);
-    assert_eq!(value_of(&values, "BARE_ONE"), r#"[ "canary" ]"#);
+    assert_eq!(value_of(&values, "BARE_STAGE"), r#""Canary""#);
+    assert_eq!(value_of(&values, "BARE_ORDER"), r#"[ "Canary", "Stable" ]"#);
+    assert_eq!(value_of(&values, "BARE_ONE"), r#"[ "Canary" ]"#);
     for field in FIELDS {
         let bare = value_of(&values, &format!("BARE_{}", field.to_uppercase()));
         assert_ne!(bare, "-", "bare.{field} has a value");
@@ -1087,32 +1087,32 @@ Target :: schema {
   by:    map[str, tracker.Priority],
   maybe: tracker.Priority?,
   alias: Rank,
-  floor := tracker.Priority.normal,
-  lanes := [ tracker.Priority.normal ],
+  floor := tracker.Priority.Normal,
+  lanes := [ tracker.Priority.Normal ],
 }
 "#;
     let mut src = SCHEMA.to_owned()
         + r#"
 bare :: Target {
-  prio  high
-  ranks urgent, low
-  one   high
-  by    { web: normal, "docs — 日本": low }
-  maybe urgent
-  alias high
-  floor low
-  lanes urgent, low
+  prio  High
+  ranks Urgent, Low
+  one   High
+  by    { web: Normal, "docs — 日本": Low }
+  maybe Urgent
+  alias High
+  floor Low
+  lanes Urgent, Low
 }
 
 full :: Target {
-  prio  tracker.Priority.high
-  ranks [ tracker.Priority.urgent, tracker.Priority.low ]
-  one   [ tracker.Priority.high ]
-  by    { web: tracker.Priority.normal, "docs — 日本": tracker.Priority.low }
-  maybe tracker.Priority.urgent
-  alias Rank.high
-  floor tracker.Priority.low
-  lanes [ tracker.Priority.urgent, tracker.Priority.low ]
+  prio  tracker.Priority.High
+  ranks [ tracker.Priority.Urgent, tracker.Priority.Low ]
+  one   [ tracker.Priority.High ]
+  by    { web: tracker.Priority.Normal, "docs — 日本": tracker.Priority.Low }
+  maybe tracker.Priority.Urgent
+  alias Rank.High
+  floor tracker.Priority.Low
+  lanes [ tracker.Priority.Urgent, tracker.Priority.Low ]
 }
 
 "#;
@@ -1127,14 +1127,14 @@ full :: Target {
     assert_typecheck(dir.path(), &installed, &[], "");
     let values = evaluated(dir.path(), &installed, &[], "main");
     for (field, member) in [
-        ("prio", r#""high""#),
-        ("ranks", r#"[ "urgent", "low" ]"#),
-        ("one", r#"[ "high" ]"#),
-        ("by", r#"{ "docs — 日本": "low", web: "normal" }"#),
-        ("maybe", r#""urgent""#),
-        ("alias", r#""high""#),
-        ("floor", r#""low""#),
-        ("lanes", r#"[ "urgent", "low" ]"#),
+        ("prio", r#""High""#),
+        ("ranks", r#"[ "Urgent", "Low" ]"#),
+        ("one", r#"[ "High" ]"#),
+        ("by", r#"{ "docs — 日本": "Low", web: "Normal" }"#),
+        ("maybe", r#""Urgent""#),
+        ("alias", r#""High""#),
+        ("floor", r#""Low""#),
+        ("lanes", r#"[ "Urgent", "Low" ]"#),
     ] {
         let constant = format!("BARE_{}", field.to_uppercase());
         assert_eq!(
@@ -1158,14 +1158,14 @@ full :: Target {
     let src = SCHEMA.to_owned()
         + r"
 bad :: Target {
-  prio  hgh
-  ranks high, lw
-  one   hgh
-  by    { web: urgnt }
-  maybe nrmal
-  alias hig
-  floor lw
-  lanes urgnt
+  prio  Hgh
+  ranks High, Lw
+  one   Hgh
+  by    { web: Urgnt }
+  maybe Nrmal
+  alias Hig
+  floor Lw
+  lanes Urgnt
 }
 ";
     let dir = config_dir(&[("daemon.afk", src.as_str())]);
@@ -1174,46 +1174,46 @@ bad :: Target {
         dir.path(),
         &installed,
         &[],
-        r#"daemon.afk:17:9: error: prio has no value "hgh"
-  prio  hgh
+        r#"daemon.afk:17:9: error: prio has no value "Hgh"
+  prio  Hgh
         ^^^
-  hint: did you mean "high"?
-  note: prio takes urgent, high, normal or low
-daemon.afk:18:15: error: ranks has no value "lw"
-  ranks high, lw
+  hint: did you mean "High"?
+  note: prio takes Urgent, High, Normal or Low
+daemon.afk:18:15: error: ranks has no value "Lw"
+  ranks High, Lw
               ^^
-  hint: did you mean "low"?
-  note: ranks takes urgent, high, normal or low
-daemon.afk:19:9: error: one has no value "hgh"
-  one   hgh
+  hint: did you mean "Low"?
+  note: ranks takes Urgent, High, Normal or Low
+daemon.afk:19:9: error: one has no value "Hgh"
+  one   Hgh
         ^^^
-  hint: did you mean "high"?
-  note: one takes urgent, high, normal or low
-daemon.afk:20:16: error: by has no value "urgnt"
-  by    { web: urgnt }
+  hint: did you mean "High"?
+  note: one takes Urgent, High, Normal or Low
+daemon.afk:20:16: error: by has no value "Urgnt"
+  by    { web: Urgnt }
                ^^^^^
-  hint: did you mean "urgent"?
-  note: by takes urgent, high, normal or low
-daemon.afk:21:9: error: maybe has no value "nrmal"
-  maybe nrmal
+  hint: did you mean "Urgent"?
+  note: by takes Urgent, High, Normal or Low
+daemon.afk:21:9: error: maybe has no value "Nrmal"
+  maybe Nrmal
         ^^^^^
-  hint: did you mean "normal"?
-  note: maybe takes urgent, high, normal or low
-daemon.afk:22:9: error: alias has no value "hig"
-  alias hig
+  hint: did you mean "Normal"?
+  note: maybe takes Urgent, High, Normal or Low
+daemon.afk:22:9: error: alias has no value "Hig"
+  alias Hig
         ^^^
-  hint: did you mean "high"?
-  note: alias takes urgent, high, normal or low
-daemon.afk:23:9: error: floor has no value "lw"
-  floor lw
+  hint: did you mean "High"?
+  note: alias takes Urgent, High, Normal or Low
+daemon.afk:23:9: error: floor has no value "Lw"
+  floor Lw
         ^^
-  hint: did you mean "low"?
-  note: floor takes urgent, high, normal or low
-daemon.afk:24:9: error: lanes has no value "urgnt"
-  lanes urgnt
+  hint: did you mean "Low"?
+  note: floor takes Urgent, High, Normal or Low
+daemon.afk:24:9: error: lanes has no value "Urgnt"
+  lanes Urgnt
         ^^^^^
-  hint: did you mean "urgent"?
-  note: lanes takes urgent, high, normal or low
+  hint: did you mean "Urgent"?
+  note: lanes takes Urgent, High, Normal or Low
 "#,
     );
 }

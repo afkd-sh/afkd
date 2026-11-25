@@ -411,31 +411,27 @@ die :: proc(msg: str) -> !? {
 daemon.afk:1:22: error: a type is not a set of strings
 ship :: proc(target: "staging" | "Production — 本番") {
                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: declare an enum and name it here: `Target :: enum { staging, production }`
+  hint: declare an enum and name it here: `Target :: enum { Staging, Production }`
 == parser/empty_enum ==
 daemon.afk:1:11: error: an enum declares at least one member
 Target :: enum { }
           ^^^^^^^^
-  hint: write its members: `Name :: enum { a, b }`
+  hint: write its members: `Name :: enum { A, B }`
 == parser/a_member_names_its_values ==
 daemon.afk:1:32: error: the values a member carries have no names
-Build :: enum { queued, failed(why: str, code: int) }
+Build :: enum { Queued, Failed(why: str, code: int) }
                                ^^^^^^^^
-  hint: write failed(str, int)
+  hint: write Failed(str, int)
 == parser/a_member_named_Ok_carries_values ==
 daemon.afk:1:19: error: a member named Ok cannot carry values
-Verdict :: enum { Ok(str), refused }
+Verdict :: enum { Ok(str), Refused }
                   ^^
   hint: .Ok(…) builds a result; pick another name for the member
-daemon.afk:1:19: error: enum member "Ok" is not lower_snake
-Verdict :: enum { Ok(str), refused }
-                  ^^
-  hint: rename it to "ok"
 == parser/a_member_with_empty_parentheses ==
 daemon.afk:1:31: error: a member's ( ) hold at least one type
-Build :: enum { queued, failed() }
+Build :: enum { Queued, Failed() }
                               ^^
-  hint: write failed alone, or the types it carries: failed(str)
+  hint: write Failed alone, or the types it carries: Failed(str)
 == parser/lowercase_builtin_type ==
 daemon.afk:1:15: error: unknown type "agent"
 go :: proc(a: agent) {
@@ -1035,8 +1031,8 @@ import "@test/kanban" as board
   note: the declaration is here (daemon.afk:4)
   hint: rename the declaration, or import the plugin under another name: import "@test/kanban" as test_kanban
 == resolve/enum_member_twice ==
-daemon.afk:4:3: error: member "staging" is declared twice
-  staging,
+daemon.afk:4:3: error: member "Staging" is declared twice
+  Staging,
   ^^^^^^^
   note: the first is here (daemon.afk:2)
   hint: delete one
@@ -1199,7 +1195,7 @@ daemon.afk:2:12: error: "key" is already declared
   hint: rename one
 == resolve/a_pattern_binds_a_name_twice ==
 daemon.afk:5:18: error: "why" is already declared
-    .failed(why, why) => $ echo 失敗 #{why}
+    .Failed(why, why) => $ echo 失敗 #{why}
                  ^^^
   note: the first is here (daemon.afk:5)
   hint: rename one
@@ -1379,6 +1375,16 @@ daemon.afk:1:6: error: type parameter "item" is not Ada_Case
 same[item] :: proc(x: item) -> item {
      ^^^^
   hint: rename it to "Item"
+== naming/enum_member ==
+daemon.afk:1:23: error: enum member "on_fail" is not Ada_Case
+Step :: enum { Fetch, on_fail }
+                      ^^^^^^^
+  hint: rename it to "On_Fail"
+== naming/pascal_case_enum_member ==
+daemon.afk:1:24: warning: enum member "InReview" is PascalCase, not Ada_Case
+Review :: enum { Open, InReview }
+                       ^^^^^^^^
+  hint: rename it to "In_Review"
 == consts/cycle ==
 daemon.afk:1:1: error: constant cycle: ROOT -> HOME -> ROOT
 ROOT :: "#{HOME}/リポ"
@@ -1555,10 +1561,10 @@ daemon.afk:5:11: error: expected list[str], found str
   hint: write [ "cargo test — 日本" ]
 == check/mismatch_enum ==
 daemon.afk:7:8: error: expected Target, found str
-  ship("staging")
+  ship("Staging")
        ^^^^^^^^^
   note: parameter target of ship is declared here (daemon.afk:3)
-  hint: write .staging
+  hint: write .Staging
 == check/mismatch_struct_from_map ==
 daemon.afk:7:9: error: expected Repo, found map[str, str]
   build({ url: "/srv/リポ", branch: "main" })
@@ -1965,45 +1971,45 @@ daemon.afk:5:28: error: unknown name "txt"
   note: only an enum parameter of a plugin action or withable takes a bare word
   hint: did you mean "text" (daemon.afk:4)?
 == check/no_enum_member ==
-daemon.afk:7:9: error: Target has no member "stagng"
-  ship(.stagng)
+daemon.afk:7:9: error: Target has no member "Stagng"
+  ship(.Stagng)
         ^^^^^^
-  hint: did you mean .staging?
+  hint: did you mean .Staging?
 == check/enum_value_without_its_type ==
-daemon.afk:4:8: error: cannot tell which enum .staging belongs to
-  t := .staging
+daemon.afk:4:8: error: cannot tell which enum .Staging belongs to
+  t := .Staging
        ^^^^^^^^
-  hint: write t: Target = .staging
+  hint: write t: Target = .Staging
 == check/a_member_build_without_its_enum ==
-daemon.afk:4:12: error: cannot tell which enum .running belongs to
-  $ echo #{.running(2)} 走行
+daemon.afk:4:12: error: cannot tell which enum .Running belongs to
+  $ echo #{.Running(2)} 走行
            ^^^^^^^^^^^
-  hint: write it in full: Build.running(…)
+  hint: write it in full: Build.Running(…)
 == check/a_member_build_as_an_untyped_default ==
-daemon.afk:3:17: error: cannot tell which enum .running belongs to
-go :: proc(b := .running(1)) {
+daemon.afk:3:17: error: cannot tell which enum .Running belongs to
+go :: proc(b := .Running(1)) {
                 ^^^^^^^^^^^
   hint: write `b: T = default`
 == check/a_member_build_of_a_plain_member ==
-daemon.afk:7:8: error: Build.queued takes no values
-  ship(.queued(1))
+daemon.afk:7:8: error: Build.Queued takes no values
+  ship(.Queued(1))
        ^^^^^^^^^^
-  hint: write .queued
+  hint: write .Queued
 == check/a_member_build_names_its_values ==
 daemon.afk:7:16: error: the values a member carries have no names
-  ship(.failed(why="clippy は赤", code=101))
+  ship(.Failed(why="clippy は赤", code=101))
                ^^^
-  hint: drop the names: .failed("clippy は赤", 101)
+  hint: drop the names: .Failed("clippy は赤", 101)
 == check/a_member_build_with_too_few_values ==
-daemon.afk:7:8: error: Build.failed takes 2 values, found 1
-  ship(Build.failed("clippy は赤"))
+daemon.afk:7:8: error: Build.Failed takes 2 values, found 1
+  ship(Build.Failed("clippy は赤"))
        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write a value for each of failed(str, int)
+  hint: write a value for each of Failed(str, int)
 == check/a_member_without_its_values ==
-daemon.afk:7:8: error: Build.failed takes 2 values
-  ship(.failed)
+daemon.afk:7:8: error: Build.Failed takes 2 values
+  ship(.Failed)
        ^^^^^^^
-  hint: write .failed(…, …) with a value for each of failed(str, int)
+  hint: write .Failed(…, …) with a value for each of Failed(str, int)
 == check/an_enum_carrying_values_keys_no_map ==
 daemon.afk:3:34: error: Build cannot key a map
 go :: proc(b: Build, counts: map[Build, int]) -> int {
@@ -2015,11 +2021,11 @@ go :: proc(m: map[int, str]) {
                   ^^^
   hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, str]
 == check/bare_enum_word ==
-daemon.afk:4:46: error: unknown name "top"
-  _ = kanban.move_to(card, "Review — 査読", at=top)
+daemon.afk:4:46: error: unknown name "Top"
+  _ = kanban.move_to(card, "Review — 査読", at=Top)
                                                ^^^
   note: an enum value is written with a leading dot
-  hint: write .top
+  hint: write .Top
 == check/cannot_interpolate ==
 daemon.afk:2:12: error: cannot interpolate a list[str]
   $ echo #{xs}
@@ -2757,7 +2763,7 @@ go :: proc(p: tracker.Priorty) {
 daemon.afk:3:8: error: tracker.Priority is an enum of plugin tracker, not a value
 ALL :: tracker.Priority
        ^^^^^^^^^^^^^^^^
-  hint: use it as a type: tracker.Priority, or a member: tracker.Priority.urgent
+  hint: use it as a type: tracker.Priority, or a member: tracker.Priority.Urgent
 == check/plugin_struct_read_as_a_value ==
 daemon.afk:4:9: error: tracker.Workspace is a struct of plugin tracker, not a value
   ws := tracker.Workspace
@@ -2794,7 +2800,7 @@ tick :: service(manual) {
 ^^^^
 == check/a_match_arm_after_any ==
 daemon.afk:6:5: error: this arm never runs: _ above takes every case
-    .low => $ echo low
+    .Low => $ echo low
     ^^^^
   hint: move _ last, or drop this arm
 == check/a_match_case_with_two_arms ==
@@ -2804,15 +2810,15 @@ daemon.afk:8:5: error: .Ok has two arms
   note: the first is here (daemon.afk:7)
   hint: merge them into one arm
 == check/a_match_missing_a_case ==
-daemon.afk:4:3: error: match does not cover .medium and .high
+daemon.afk:4:3: error: match does not cover .Medium and .High
   match level {
   ^^^^^
   hint: add an arm for each, or _ => … for the rest
 == check/a_member_pattern_with_too_few_places ==
-daemon.afk:5:5: error: .failed carries 2 values, found 1
-    .failed(why) => $ echo 失敗 #{why}
+daemon.afk:5:5: error: .Failed carries 2 values, found 1
+    .Failed(why) => $ echo 失敗 #{why}
     ^^^^^^^^^^^^
-  hint: write .failed(_, _)
+  hint: write .Failed(_, _)
 == check/a_match_on_an_optional ==
 daemon.afk:4:9: error: cannot match a Level?, which may be nil
   match level {
@@ -2824,8 +2830,8 @@ daemon.afk:2:9: error: cannot match a str
         ^^^^
   hint: match takes a result[T, E] or an enum value
 == check/a_member_pattern_on_a_result ==
-daemon.afk:7:5: error: .low is not a pattern of a result[int, str]
-    .low => $ echo 日本
+daemon.afk:7:5: error: .Low is not a pattern of a result[int, str]
+    .Low => $ echo 日本
     ^^^^
   hint: its patterns are .Ok(…), .Err(…) and _
 == check/a_result_member_takes_one_value ==

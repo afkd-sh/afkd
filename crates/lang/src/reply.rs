@@ -601,7 +601,7 @@ mod tests {
         let src = "import \"ai:claude\"
 
 /// Where a build ships — 出荷先.
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 counter :: agent(claude) -> map[Target, int] {
   timeout 5m
@@ -622,7 +622,7 @@ tally :: agent(claude) -> map[str, int] {
         };
         let target = json!({
             "type": "string",
-            "enum": ["staging", "production"],
+            "enum": ["Staging", "Production"],
             "description": "Where a build ships — 出荷先.",
         });
         let value = |schema: Json| strict_object(&json!({ "value": schema }), &["value"]);
@@ -653,9 +653,9 @@ tally :: agent(claude) -> map[str, int] {
             "a str key bounds no property name"
         );
         // A reply in the strict form folds back keyed by the members' names.
-        let mut written = json!({"value": [{"key": "staging", "value": 2}]});
+        let mut written = json!({"value": [{"key": "Staging", "value": 2}]});
         counter.unpair(&mut written);
-        assert_eq!(written, json!({"value": {"staging": 2}}), "pairs folded");
+        assert_eq!(written, json!({"value": {"Staging": 2}}), "pairs folded");
     }
 
     #[test]
@@ -685,7 +685,7 @@ Bad_File :: struct {
 }
 
 /// How bad a finding is.
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 // A person.
 Owner :: struct { name: str }
@@ -701,7 +701,7 @@ finder :: agent(claude) -> list[Bad_File] {
             .expect("finder's reply shape");
         let level = json!({
             "type": "string",
-            "enum": ["low", "high"],
+            "enum": ["Low", "High"],
             "description": "How bad a finding is.",
         });
         let bad_file = |lines: Json| {
@@ -710,7 +710,7 @@ finder :: agent(claude) -> list[Bad_File] {
                     "path": {"type": "string", "description": "The path, from the repo root."},
                     "level": {
                         "type": "string",
-                        "enum": ["low", "high"],
+                        "enum": ["Low", "High"],
                         "description": "How bad it is.\n\nHow bad a finding is.",
                     },
                     "seen": {
@@ -790,7 +790,7 @@ Signer :: Person_Name
 Sureness :: Level
 
 /// How sure a finding is.
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 /// Line counts by author.
 Counts :: map[str, int]
@@ -822,7 +822,7 @@ finder :: agent(claude) -> Findings {
             json!({"type": "string", "description": "A person's name, as written: 山田 太郎."});
         let sure = json!({
             "type": "string",
-            "enum": ["low", "high"],
+            "enum": ["Low", "High"],
             "description": "How sure the reviewer is.\n\nHow sure a finding is.",
         });
         let want = |lines: Json| {
@@ -884,7 +884,7 @@ finder :: agent(claude) -> Findings {
             "owner": "山田 太郎",
             "seen_by": [],
             "signer": "Ana",
-            "sure": "high",
+            "sure": "High",
             "second": null,
             "lines": [{"key": "山田 太郎", "value": 12}],
         }]});
@@ -942,11 +942,11 @@ finder :: agent(claude) -> Labels[Finding] {
 
 /// What the reviewer decided.
 Verdict :: enum {
-  approve,
+  Approve,
   /// It goes in once these change, one line each.
-  change(list[str]),
+  Change(list[str]),
   /// It can never go in, and why.
-  reject(str),
+  Reject(str),
 }
 
 Ran :: struct { sha: str, took: int }
@@ -955,12 +955,12 @@ Ran :: struct { sha: str, took: int }
 Build :: enum {
   /// It waits for a lane.
   ///   Nothing has run.
-  queued,
+  Queued,
   /// It builds, on the lane it was given.
-  running(int),
+  Running(int),
   /// The gate said no: why, and the exit code.
-  failed(str, int),
-  done(Ran),
+  Failed(str, int),
+  Done(Ran),
 }
 
 reviewer :: agent(claude) -> Verdict { model \"sonnet\" }
@@ -969,9 +969,9 @@ builder :: agent(claude) -> Build { model \"sonnet\" }
 review :: proc(diff: str) -> int {
   verdict := reviewer(\"Review this diff:\\n#{diff}\") ?? fail(\"no verdict\")
   match verdict {
-    .approve => 0
-    .change(items) => len(items)
-    .reject(why) => fail(\"rejected: #{why}\")
+    .Approve => 0
+    .Change(items) => len(items)
+    .Reject(why) => fail(\"rejected: #{why}\")
   }
 }
 ";
@@ -998,16 +998,16 @@ review :: proc(diff: str) -> int {
             "Verdict",
             json!({"Verdict": {
                 "anyOf": [
-                    {"type": "string", "enum": ["approve"]},
+                    {"type": "string", "enum": ["Approve"]},
                     described(
                         strict_object(
-                            &json!({"change": {"type": "array", "items": {"type": "string"}}}),
-                            &["change"],
+                            &json!({"Change": {"type": "array", "items": {"type": "string"}}}),
+                            &["Change"],
                         ),
                         "It goes in once these change, one line each.",
                     ),
                     described(
-                        strict_object(&json!({"reject": {"type": "string"}}), &["reject"]),
+                        strict_object(&json!({"Reject": {"type": "string"}}), &["Reject"]),
                         "It can never go in, and why.",
                     ),
                 ],
@@ -1021,24 +1021,24 @@ review :: proc(diff: str) -> int {
                     "anyOf": [
                         {
                             "type": "string",
-                            "enum": ["queued"],
-                            "description": "queued: It waits for a lane.\n  Nothing has run.",
+                            "enum": ["Queued"],
+                            "description": "Queued: It waits for a lane.\n  Nothing has run.",
                         },
                         described(
-                            strict_object(&json!({"running": {"type": "integer"}}), &["running"]),
+                            strict_object(&json!({"Running": {"type": "integer"}}), &["Running"]),
                             "It builds, on the lane it was given.",
                         ),
                         described(
                             strict_object(
-                                &json!({"failed": strict_object(
+                                &json!({"Failed": strict_object(
                                     &json!({"0": {"type": "string"}, "1": {"type": "integer"}}),
                                     &["0", "1"],
                                 )}),
-                                &["failed"],
+                                &["Failed"],
                             ),
                             "The gate said no: why, and the exit code.",
                         ),
-                        strict_object(&json!({"done": {"$ref": "#/$defs/Ran"}}), &["done"]),
+                        strict_object(&json!({"Done": {"$ref": "#/$defs/Ran"}}), &["Done"]),
                     ],
                     "description": "Where an issue's build stands — 日本 ✓.",
                 },
@@ -1061,16 +1061,16 @@ review :: proc(diff: str) -> int {
 /// How bad a finding is.
 Level :: enum {
   /// It can wait.
-  low,
-  high,
+  Low,
+  High,
 }
 
 Mood :: enum {
-  glad,
+  Glad,
   /// Nothing went right.
-  sad,
+  Sad,
   /// It could go either way.
-  meh,
+  Meh,
 }
 
 leveler :: agent(claude) -> Level
@@ -1086,8 +1086,8 @@ mooder :: agent(claude) -> Mood
             value("leveler"),
             json!({
                 "type": "string",
-                "enum": ["low", "high"],
-                "description": "How bad a finding is.\n\nlow: It can wait.",
+                "enum": ["Low", "High"],
+                "description": "How bad a finding is.\n\nLow: It can wait.",
             }),
             "the enum's text, then its members'"
         );
@@ -1095,8 +1095,8 @@ mooder :: agent(claude) -> Mood
             value("mooder"),
             json!({
                 "type": "string",
-                "enum": ["glad", "sad", "meh"],
-                "description": "sad: Nothing went right.\nmeh: It could go either way.",
+                "enum": ["Glad", "Sad", "Meh"],
+                "description": "Sad: Nothing went right.\nMeh: It could go either way.",
             }),
             "the members' text alone"
         );
@@ -1106,7 +1106,7 @@ mooder :: agent(claude) -> Mood
     fn an_enum_that_carries_itself_refers_to_its_own_def() {
         let src = "import \"ai:codex\"
 
-Expr :: enum { lit(int), add(list[Expr]), neg(Expr?, str) }
+Expr :: enum { Lit(int), Add(list[Expr]), Neg(Expr?, str) }
 
 parser :: agent(codex) -> map[str, Expr]
 ";
@@ -1121,14 +1121,14 @@ parser :: agent(codex) -> map[str, Expr]
             &["value"],
         );
         want["$defs"] = json!({"Expr": {"anyOf": [
-            strict_object(&json!({"lit": {"type": "integer"}}), &["lit"]),
-            strict_object(&json!({"add": {"type": "array", "items": expr}}), &["add"]),
+            strict_object(&json!({"Lit": {"type": "integer"}}), &["Lit"]),
+            strict_object(&json!({"Add": {"type": "array", "items": expr}}), &["Add"]),
             strict_object(
-                &json!({"neg": strict_object(
+                &json!({"Neg": strict_object(
                     &json!({"0": {"anyOf": [expr, {"type": "null"}]}, "1": {"type": "string"}}),
                     &["0", "1"],
                 )}),
-                &["neg"],
+                &["Neg"],
             ),
         ]}});
         assert_eq!(
@@ -1140,7 +1140,7 @@ parser :: agent(codex) -> map[str, Expr]
 
     #[test]
     fn unpair_folds_the_pairs_inside_a_members_values() {
-        // `Found :: enum { none, lines(map[str, int]), pair(string, map[str, int]) }`.
+        // `Found :: enum { None, Lines(map[str, int]), Pair(string, map[str, int]) }`.
         let ints = || Shape::Map(Box::new(Shape::String), Box::new(Shape::Int));
         let member = |name: &str, values| ShapeMember {
             name: name.into(),
@@ -1155,27 +1155,27 @@ parser :: agent(codex) -> map[str, Expr]
                 name: "Found".into(),
                 def: "Found".into(),
                 members: vec![
-                    member("none", Vec::new()),
-                    member("lines", vec![ints()]),
-                    member("pair", vec![Shape::String, ints()]),
+                    member("None", Vec::new()),
+                    member("Lines", vec![ints()]),
+                    member("Pair", vec![Shape::String, ints()]),
                 ],
                 description: None,
             }],
         };
         let mut reply = json!({"value": [
-            "none",
-            {"lines": [{"key": "日本", "value": 7}]},
-            {"pair": {"0": "a", "1": [{"key": "ünï", "value": 1}]}},
-            {"none": [{"key": "a", "value": 1}]},
-            {"lines": [], "pair": []},
+            "None",
+            {"Lines": [{"key": "日本", "value": 7}]},
+            {"Pair": {"0": "a", "1": [{"key": "ünï", "value": 1}]}},
+            {"None": [{"key": "a", "value": 1}]},
+            {"Lines": [], "Pair": []},
         ]});
         shape.unpair(&mut reply);
         let want = json!({"value": [
-            "none",
-            {"lines": {"日本": 7}},
-            {"pair": {"0": "a", "1": {"ünï": 1}}},
-            {"none": [{"key": "a", "value": 1}]},
-            {"lines": [], "pair": []},
+            "None",
+            {"Lines": {"日本": 7}},
+            {"Pair": {"0": "a", "1": {"ünï": 1}}},
+            {"None": [{"key": "a", "value": 1}]},
+            {"Lines": [], "Pair": []},
         ]});
         assert_eq!(
             reply, want,

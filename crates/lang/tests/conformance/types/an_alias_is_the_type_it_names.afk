@@ -34,7 +34,7 @@ Check :: struct {
   mood: Mood,
 }
 
-Verdict :: enum { yes, no }
+Verdict :: enum { Yes, No }
 
 Batch :: struct {
   job: Job,
@@ -52,8 +52,8 @@ staging :: Target {
   dirs "b", "日本 ✓"
 }
 
-CHECKS :: [ Check{ name: "lint", step: retry, dirs: [ "src" ], owners: nil, mood: Mood.yes } ]
-MOODS :: { lint: Mood.no }
+CHECKS :: [ Check{ name: "lint", step: retry, dirs: [ "src" ], owners: nil, mood: Mood.Yes } ]
+MOODS :: { lint: Mood.No }
 
 judge :: agent(claude) -> Mood { model "opus" }
 
@@ -81,11 +81,11 @@ owners_of :: proc(owners: Owners) -> Owners {
 }
 
 job_of :: proc(name: Text, step: Step) -> Job {
-  Job{ name, step, dirs: [ "a" ], owners: { "日本": "Zoë" }, mood: Mood.yes }
+  Job{ name, step, dirs: [ "a" ], owners: { "日本": "Zoë" }, mood: Mood.Yes }
 }
 
 step_of :: proc(job: Job, mood: Mood) -> Step {
-  if mood == Mood.no {
+  if mood == Mood.No {
     return retry
   }
   job.step
@@ -118,7 +118,7 @@ title :: proc(card: Card_Of) -> str {
 }
 
 asked :: proc(critic: Critic) -> Mood {
-  critic("is it ready?") ?? Mood.no
+  critic("is it ready?") ?? Mood.No
 }
 
 dirs_of :: proc(place: Place) -> list[str] {
@@ -159,12 +159,12 @@ site :: service(manual) {
     n := count_dirs(dirs)
     first := first_dir([ "x" ])
     job := job_of("test", retry)
-    mood := Mood.yes
+    mood := Mood.Yes
     picked := steps(list.concat(CHECKS, [ job ]), MOODS, [ ], places={ staging: staging })
     ok := maybe(retry, nil) && maybe(nil, [ "a" ]) && apply(try_step)
     decoded := json.decode[Paths]("[\"a\"]") ?? [ ]
     verdict := asked(judge)
-    $ echo "#{n} #{first} #{job.name} #{mood == Verdict.yes} #{len(picked)} #{ok}"
+    $ echo "#{n} #{first} #{job.name} #{mood == Verdict.Yes} #{len(picked)} #{ok}"
     $ echo "#{each_dir(count_dirs)} #{len(decoded)} #{verdict == mood} #{run_id(run)}"
     $ echo "#{len(dirs_of(staging))} #{len(owners_of(nil) ?? { })}"
     batch := Batch{ job, names: [ "a", "日本" ], sets: [ dirs, [ "b" ] ], owned: { lint: { "a": "Zoë" }, none: nil } }

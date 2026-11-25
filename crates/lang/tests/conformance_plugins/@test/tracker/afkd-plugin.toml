@@ -17,11 +17,11 @@ exec = "afkd-test-tracker"
 
 [[enum]]
 name = "Priority"
-values = ["urgent", "high", "normal", "low"]
+values = ["Urgent", "High", "Normal", "Low"]
 
 [[enum]]
 name = "State_Type"
-values = ["backlog", "started", "completed"]
+values = ["Backlog", "Started", "Completed"]
 
 [[struct]]
 name = "Workspace"
@@ -39,7 +39,7 @@ name = "Workspace"
   [[struct.field]]
   name = "watch"
   type = "list[Priority]"
-  default = ["urgent"]
+  default = ["Urgent"]
 
   [[struct.field]]
   name = "team"
@@ -86,7 +86,7 @@ claims = true
   [[kind.setting]]
   name = "min_priority"
   type = "Priority"
-  default = "normal"
+  default = "Normal"
 
   [[kind.setting]]
   name = "only"
@@ -169,7 +169,7 @@ returns = "Issue"
   name = "priority"
   type = "Priority"
   named_only = true
-  default = "normal"
+  default = "Normal"
 
 [[action]]
 name = "filter"
@@ -276,4 +276,4 @@ returns = "Issue?"
   [[config.setting]]
   name = "default_priority"
   type = "Priority"
-  default = "normal"
+  default = "Normal"

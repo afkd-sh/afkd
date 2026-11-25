@@ -1600,8 +1600,8 @@ mod tests {
 
     #[test]
     fn an_enum_fits_and_joins_only_itself_never_a_string() {
-        let verdict = user_enum("main", "Verdict", &["blocked", "approved", "rejected"]);
-        let shared = user_enum("shared", "Verdict", &["blocked", "approved", "rejected"]);
+        let verdict = user_enum("main", "Verdict", &["Blocked", "Approved", "Rejected"]);
+        let shared = user_enum("shared", "Verdict", &["Blocked", "Approved", "Rejected"]);
         assert!(verdict.fits(&verdict));
         assert!(!verdict.fits(&shared) && !shared.fits(&verdict));
         assert!(!verdict.fits(&Type::String) && !Type::String.fits(&verdict));
@@ -1611,17 +1611,17 @@ mod tests {
         assert_eq!(verdict.join(&shared), None);
         assert_eq!(verdict.join(&Type::String), None);
         assert_eq!(verdict.join(&Type::Unknown), Some(verdict.clone()));
-        let at = words(&["top", "bottom"]);
-        assert!(at.fits(&words(&["top", "bottom"])));
-        assert!(!at.fits(&words(&["top"])) && !at.fits(&Type::String));
-        assert!(!user_enum("main", "At", &["top", "bottom"]).fits(&at));
+        let at = words(&["Top", "Bottom"]);
+        assert!(at.fits(&words(&["Top", "Bottom"])));
+        assert!(!at.fits(&words(&["Top"])) && !at.fits(&Type::String));
+        assert!(!user_enum("main", "At", &["Top", "Bottom"]).fits(&at));
     }
 
     #[test]
     fn an_enum_compares_and_interpolates_but_is_not_ordered() {
         for ty in [
-            user_enum("main", "Target", &["staging", "production"]),
-            words(&["top", "bottom"]),
+            user_enum("main", "Target", &["Staging", "Production"]),
+            words(&["Top", "Bottom"]),
         ] {
             assert!(ty.comparable() && ty.interpolates(), "{ty}");
             assert!(!ty.ordered() && !ty.is_string(), "{ty}");
@@ -1739,7 +1739,7 @@ mod tests {
     #[test]
     fn a_map_fits_and_joins_a_map_of_its_key_type_only() {
         let map = |key, value| Type::Map(Box::new(key), Box::new(value));
-        let target = user_enum("main", "Target", &["staging", "production"]);
+        let target = user_enum("main", "Target", &["Staging", "Production"]);
         let by_target = map(target.clone(), Type::Int);
         let by_name = map(Type::String, Type::Int);
         assert!(by_target.fits(&by_target) && by_name.fits(&by_name));
@@ -1764,7 +1764,7 @@ mod tests {
             map(Type::String, list(Type::String)).to_string(),
             "map[str, list[str]]"
         );
-        let target = user_enum("shared", "Target", &["staging", "production"]);
+        let target = user_enum("shared", "Target", &["Staging", "Production"]);
         assert_eq!(
             map(target.clone(), list(Type::String)).to_string(),
             "map[Target, list[str]]"
@@ -1774,9 +1774,9 @@ mod tests {
         assert_eq!(target.to_string(), "Target");
         assert_eq!(list(target.clone()).to_string(), "list[Target]");
         assert_eq!(with_article(&target), "a Target");
-        let at = words(&["top", "bottom", "in_review"]);
-        assert_eq!(at.to_string(), "enum { top, bottom, in_review }");
-        assert_eq!(with_article(&at), "an enum { top, bottom, in_review }");
+        let at = words(&["Top", "Bottom", "In_Review"]);
+        assert_eq!(at.to_string(), "enum { Top, Bottom, In_Review }");
+        assert_eq!(with_article(&at), "an enum { Top, Bottom, In_Review }");
         assert_eq!(Type::agent(claude_kind()).to_string(), "claude.Agent");
         assert_eq!(with_article(&Type::agent(codex_kind())), "a codex.Agent");
         assert_eq!(Type::agent(fast()).to_string(), "kanban.Fast_Agent");
@@ -1808,7 +1808,7 @@ mod tests {
         );
         // A typed agent shows its reply type as it is declared; an open one, as a std
         // function's parameter takes it, shows none.
-        let files = list(user_enum("main", "Level", &["low", "high"]));
+        let files = list(user_enum("main", "Level", &["Low", "High"]));
         let typed = Type::Agent(claude_kind(), Box::new(files.clone()));
         assert_eq!(typed.to_string(), "claude.Agent[list[Level]]");
         assert_eq!(with_article(&typed), "a claude.Agent[list[Level]]");
@@ -2582,7 +2582,7 @@ mod tests {
         );
         // A map's value is read, and its key, which a written type never makes a parameter,
         // reads nothing of it.
-        let target = user_enum("main", "Target", &["staging", "production"]);
+        let target = user_enum("main", "Target", &["Staging", "Production"]);
         assert_eq!(
             read(
                 &Type::Map(Box::new(Type::String), Box::new(t.clone())),
@@ -2792,7 +2792,7 @@ mod tests {
         let rows = [
             (1, Type::Int),
             (1, Type::optional(Type::String)),
-            (1, user_enum("main", "Target", &["staging"])),
+            (1, user_enum("main", "Target", &["Staging"])),
             (2, list(Type::Int)),
             (3, list(map(Type::Bool))),
             (3, Type::optional(list(Type::optional(list(Type::Int))))),

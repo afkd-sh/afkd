@@ -1,6 +1,6 @@
 //! A generic, vendor-blind settings tree the core stores per agent and trigger and never
 //! interprets. An entry is `KEY value? block?`, its inline value and nested block
-//! independent, so `move_to "Done" { at top }` keeps both. Each provider reads the parts
+//! independent, so `move_to "Done" { at Top }` keeps both. Each provider reads the parts
 //! it wants through the typed accessors here, pointing a [`SettingsError`] at the
 //! source line.
 
@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn settings_value_and_block_coexist_without_a_fold() {
-        // ADR-0007 §2.3: `move_to "Done" { at top }` keeps its scalar value AND its
+        // ADR-0007 §2.3: `move_to "Done" { at Top }` keeps its scalar value AND its
         // block as separate parts — no `to` key is folded into the block.
         let inner = tree(vec![("at", Some(SettingsValue::Scalar("top".into())))]);
         let t = SettingsTree::from_entries(vec![SettingsEntry {

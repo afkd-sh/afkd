@@ -1,22 +1,24 @@
 //! Naming conventions (reference §1.5): the §16.3 "Names" check that every declared
 //! name is written in its case.
 //!
-//! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct,
-//!   an enum, a schema or a type alias here, and a plugin's handle type where the app
-//!   reads its manifest. A type named here in `PascalCase`, `DeployTarget`, loads all the
-//!   same, and is a warning of `afkd lint`'s `pascal-case` rule instead of an error.
+//! - **Types and enum members are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`,
+//!   `Full_Rollout`. A type is a struct, an enum, a schema or a type alias here, and a
+//!   plugin's handle type where the app reads its manifest. One named here in
+//!   `PascalCase`, `DeployTarget`, `InReview`, loads all the same, and is a warning of
+//!   `afkd lint`'s `pascal-case` rule instead of an error.
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
 //!   too), schema instances, parameters, locals, loop variables, struct and schema
-//!   fields, enum members and every import's `as` name. A package's name is its
-//!   directory's, which the loader checks with [`is_package_name`].
+//!   fields and every import's `as` name. A package's name is its directory's, which
+//!   the loader checks with [`is_package_name`].
 //!
 //! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
 //! [`Case::spell`] leaves it as it is, so the hint an error gives always passes the check.
-//! Map keys, afkd's and plugins' enum words, kinds, named arguments and struct literal
-//! fields are data or someone else's vocabulary, and are never looked at: [`check`]
-//! walks declarations and statements, never expressions. `_` and reserved words are the
-//! resolver's to report, so they are skipped here.
+//! Map keys, afkd's enum words, kinds, named arguments and struct literal fields are data
+//! or someone else's vocabulary, and are never looked at: [`check`] walks declarations
+//! and statements, never expressions. A plugin's enum members and words are no part of an
+//! app's file: the manifest reader holds them to `Ada_Case` where it reads the manifest.
+//! `_` and reserved words are the resolver's to report, so they are skipped here.
 
 use crate::ast::{
     Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForStmt, Ident, IfStmt, ImportKind,
@@ -189,7 +191,9 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
                     .iter()
                     .any(|m| m.name.name.eq_ignore_ascii_case(name))
                 {
-                    misnamed(names, &member.name, "enum member", Case::Lower);
+                    // Not `type_named`: a member called `result`, `list` or `map`
+                    // is a member, and is reported like any other.
+                    misnamed(names, &member.name, "enum member", Case::Ada);
                 }
             }
         }
@@ -397,9 +401,9 @@ fn if_names(names: &mut Names<'_>, stmt: &IfStmt) {
 }
 
 /// `<noun> "<name>" is not <Case>` if `ident` is not written in `case`, with the name
-/// converted to it for the hint. A type's name written in `PascalCase` loads, so for it this
-/// is the `pascal-case` warning `<noun> "<name>" is PascalCase, not Ada_Case`, with the same
-/// hint. `_` and reserved words are the resolver's to report.
+/// converted to it for the hint. A type's or an enum member's name written in `PascalCase`
+/// loads, so for it this is the `pascal-case` warning `<noun> "<name>" is PascalCase, not
+/// Ada_Case`, with the same hint. `_` and reserved words are the resolver's to report.
 fn misnamed(names: &mut Names<'_>, ident: &Ident, noun: &str, case: Case) {
     let name = ident.name.as_str();
     if name == "_" || is_reserved_word(name) || case.fits(name) {
@@ -434,6 +438,7 @@ mod tests {
         let cases = [
             (Case::Lower, "myRepo", "my_repo"),
             (Case::Ada, "MyStruct", "My_Struct"),
+            (Case::Ada, "on_fail", "On_Fail"),
             (Case::Upper, "sites", "SITES"),
             (Case::Ada, "repo_info", "Repo_Info"),
             (Case::Ada, "HTTPRequest", "Http_Request"),

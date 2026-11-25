@@ -15,7 +15,7 @@ const PATH: &str = "plugins/@examples/web_ui.afk";
 const WEB_UI: &str = r#"// ~/.config/afkd/plugins/@examples/web_ui.afk
 port  8080
 token env.get("WEB_UI_TOKEN") ?? "REPLACE_ME"
-theme dark
+theme Dark
 
 panels {
   board   { origins [ "https://ウェブ.example" ] }
@@ -81,7 +81,7 @@ fn load_settings_reads_a_file_or_finds_none() {
     assert_eq!(file.diagnostics, Vec::<Diagnostic>::new());
     assert_eq!(file.body.settings.len(), 4);
 
-    std::fs::write(&path, b"theme dark\n// caf\xe9\n").unwrap();
+    std::fs::write(&path, b"theme Dark\n// caf\xe9\n").unwrap();
     let file = load_settings(&path, PATH, support::agents()).expect("the file is there");
     let rendered: Vec<String> = file
         .diagnostics

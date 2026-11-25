@@ -1,7 +1,7 @@
 // case: fail
 // spec: 13.3
-// refused: declares member `high` on enum `Priority` twice
-// An enum's members are one each, so a plugin's enum that lists `high` twice is refused at
+// refused: declares member `High` on enum `Priority` twice
+// An enum's members are one each, so a plugin's enum that lists `High` twice is refused at
 // install and at load.
 import "afkd"; import "svc:interval"
 import "@test/tracker"
@@ -9,6 +9,6 @@ import "@test/tracker"
 nightly :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
-    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .Urgent, .High ])
   }
 }

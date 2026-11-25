@@ -4,14 +4,14 @@
 // constants, and its type is the call's.
 import "afkd"; import "svc:manual"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 SITES   :: { blog: 1, "web-ui": 2, "日本": 3 }
-TARGETS :: [ Target.staging ]
+TARGETS :: [ Target.Staging ]
 HAS     :: has_key(SITES, "blog")
 NAMED   :: has_key(SITES, "web-ui")
 LISTED  :: contains([ "blog", "日本" ], "日本")
-STAGED  :: contains(TARGETS, .staging)
+STAGED  :: contains(TARGETS, .Staging)
 WIDTH   :: len("日本 ✓") + len(SITES) + len([ [ 1 ], [ 2, 3 ] ])
 ALL     :: HAS && NAMED && LISTED && STAGED && WIDTH == 9
 

@@ -1,8 +1,8 @@
 /// What the reviewer decided.
 Verdict :: enum {
-  approve,
+  Approve,
   /// It goes in once these change, one line each.
-  change(list[str]),
+  Change(list[str]),
   /// It can never go in, and why.
-  reject(str),
+  Reject(str),
 }

@@ -7,7 +7,7 @@
 // whichever way a chain of `??` nests.
 import "std:json"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 Row :: struct { name: str, level: Level, seats: int?, tags: map[str, float] }
 Tree :: struct { name: str, kids: list[Tree] }
 

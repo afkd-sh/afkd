@@ -14,13 +14,13 @@ Target :: schema {
 
 Repo :: struct { path: str }
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 main_repo :: Repo { // error: "Repo" is a struct, not a schema // hint: a struct's value is a literal: NAME :: Repo{ … }
   path "/srv/リポ"
 }
 
-first :: Stage { // error: "Stage" is an enum, not a schema // hint: an enum's value is a member: NAME :: Stage.canary
+first :: Stage { // error: "Stage" is an enum, not a schema // hint: an enum's value is a member: NAME :: Stage.Canary
 }
 
 staging :: Targte { // error: unknown type "Targte" // hint: did you mean "Target"?

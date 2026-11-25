@@ -1,4 +1,4 @@
-Level :: enum { low, high }
+Level :: enum { Low, High }
 Mood :: Level
 
 Spot :: struct { x: int }

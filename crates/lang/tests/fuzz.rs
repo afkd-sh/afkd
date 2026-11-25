@@ -870,7 +870,7 @@ impl<'a> Writer<'a> {
             self.out.push_str("}\n\n");
         }
         for (k, variants) in program.enums.iter().enumerate() {
-            let variants: Vec<String> = (0..*variants).map(|v| format!("v{v}")).collect();
+            let variants: Vec<String> = (0..*variants).map(|v| format!("V{v}")).collect();
             let _ = writeln!(self.out, "Col_{k} :: enum {{ {} }}\n", variants.join(", "));
         }
         self.in_constant = true;
@@ -920,7 +920,7 @@ impl<'a> Writer<'a> {
             self.bind(format!("a{p}"), Holds::Value(ty, false));
         }
         if let Some(of) = self.choice(def) {
-            params.push(format!("pick: Col_{of} = .v0"));
+            params.push(format!("pick: Col_{of} = .V0"));
             self.bind("pick".to_owned(), Holds::Choice(of));
         }
         let ret = Ty::pick(def.ret);
@@ -1103,7 +1103,7 @@ impl<'a> Writer<'a> {
                 }
                 Holds::Choice(of) if want == Ty::Bool => {
                     let last = self.program.enums[of] - 1;
-                    choices.push(format!("({name} == .v{last})"));
+                    choices.push(format!("({name} == .V{last})"));
                 }
                 _ => {}
             }

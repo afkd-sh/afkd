@@ -78,7 +78,7 @@ pub enum Value {
         /// The fields.
         fields: Entries,
     },
-    /// A member of an enum that carries values (§5.2), `.failed("red", 101)`: a member
+    /// A member of an enum that carries values (§5.2), `.Failed("red", 101)`: a member
     /// that carries none is its name, a [`Str`](Self::Str). A result a proc builds at load
     /// (§5.4) is the member `.Ok(value)` or `.Err(error)`, which no enum declares with a
     /// value.
@@ -263,7 +263,7 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
-/// `Repo{ branch: "main", path: "/srv" }`, `.failed("red", 101)`, a std error as a struct of
+/// `Repo{ branch: "main", path: "/srv" }`, `.Failed("red", 101)`, a std error as a struct of
 /// its fields, `Error{ message: "not a number" }`, an instance by its name, `staging`, a proc
 /// by its identity, `lint`, and a bound one as its `fn.partial`,
 /// `fn.partial(comment, text="hi")`.
@@ -1702,7 +1702,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Whether bare `name`, read from `file`, names a constant: a member is `lower_snake` and
+    /// Whether bare `name`, read from `file`, names a constant: a member is `Ada_Case` and
     /// a constant `UPPER_SNAKE` (§1.5), so a name that is a member never is, and a member
     /// sharing another definition's name, such as an instance's, stays the member.
     fn names_constant(&self, file: FileId, name: &str) -> bool {
@@ -2059,7 +2059,7 @@ impl<'p> Resolver<'p, '_> {
                                 value: DeclValue::Enum(_),
                                 ..
                             } if members.len() > 1 => (enum_member(decl, members[1].0)?, 2),
-                            // An alias of a plugin's enum, `shared.Prio.urgent` (§16.3).
+                            // An alias of a plugin's enum, `shared.Prio.Urgent` (§16.3).
                             _ if members.len() > 1
                                 && self.plugin_enum_alias(cx.file, pkg, top.decl).is_some() =>
                             {
@@ -2109,7 +2109,7 @@ impl<'p> Resolver<'p, '_> {
                     Some(Target::Plugin) => {
                         let key = member_key(member);
                         let schema = self.plugin_schema(cx.file, name);
-                        // A member of an enum the plugin declares, `tracker.Priority.urgent`,
+                        // A member of an enum the plugin declares, `tracker.Priority.Urgent`,
                         // whose value is its name (§16.3); one it has not is the checker's.
                         if let (Some(e), Some(&(next, _))) =
                             (schema.and_then(|s| s.enums.get(&key)), members.get(1))
@@ -2152,7 +2152,7 @@ impl<'p> Resolver<'p, '_> {
                             },
                         ..
                     }) => (enum_member(decl, member)?, 1),
-                    // An alias of a plugin's enum, `Prio.urgent` (§16.3); a member it has not
+                    // An alias of a plugin's enum, `Prio.Urgent` (§16.3); a member it has not
                     // is the checker's.
                     Some(Target::Decl { pkg, decl })
                         if self.plugin_enum_alias(cx.file, pkg, decl).is_some() =>

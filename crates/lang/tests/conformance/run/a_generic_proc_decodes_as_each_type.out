@@ -1,6 +1,6 @@
 3 3
-夜間 ✓ / high / no note
-Zoë 🦀 / low / 日本
+夜間 ✓ / High / no note
+Zoë 🦀 / Low / 日本
 7 -1
-path=[0].level [0].level is "huge", not one of "low", "high"
+path=[0].level [0].level is "huge", not one of "Low", "High"
 fail: daemon.afk:27: count_down[int]() nests 257 calls deep, past the limit of 256

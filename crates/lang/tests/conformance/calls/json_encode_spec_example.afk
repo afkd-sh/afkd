@@ -4,7 +4,7 @@ import "afkd"
 import "std:json"
 import "svc:manual"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
@@ -13,7 +13,7 @@ catalog :: service(manual) {
     row := Row{
       id: "6ac7",
       title: "Kia Ceed — 日本 ✓",
-      level: .high,
+      level: .High,
       seats: nil,
       labels: { fuel: "electric", body: "hatch" },
     }

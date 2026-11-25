@@ -11,11 +11,11 @@ likes :: proc() {
     helper()
   }
   Repo :: struct { path: str, tries: int }
-  Stage :: enum { draft, live }
+  Stage :: enum { Draft, Live }
   R :: Repo{ path: "/srv/日本", tries: 2 }
   p: str = R.path
-  st: Stage = .live
-  q: Stage = Stage.live
+  st: Stage = .Live
+  q: Stage = Stage.Live
   wrong: int = R.path // error: expected int, found str // note: local wrong is declared here (apps/likes.afk:19)
   ZERO :: 0
   parallel(max=ZERO) { // error: max must be at least 1, not 0 // hint: give max 1 or more, or drop it to start every branch at once

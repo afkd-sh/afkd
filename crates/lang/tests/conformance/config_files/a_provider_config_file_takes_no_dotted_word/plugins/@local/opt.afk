@@ -1,5 +1,5 @@
 // ~/.config/afkd/plugins/@local/opt.afk
-floor   .high // error: .high is no setting value // hint: write high
-mode    .fast // error: .fast is no setting value // hint: write fast
-level   [ .high, .low ] // error: .high is no setting value // hint: write high // error: .low is no setting value // hint: write low
-weights { web: .urgent, "docs — 日本": .low } // error: .urgent is no setting value // hint: write urgent // error: .low is no setting value // hint: write low
+floor   .High // error: .High is no setting value // hint: write High
+mode    .Fast // error: .Fast is no setting value // hint: write Fast
+level   [ .High, .Low ] // error: .High is no setting value // hint: write High // error: .Low is no setting value // hint: write Low
+weights { web: .Urgent, "docs — 日本": .Low } // error: .Urgent is no setting value // hint: write Urgent // error: .Low is no setting value // hint: write Low

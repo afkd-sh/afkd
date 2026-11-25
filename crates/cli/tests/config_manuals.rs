@@ -2585,7 +2585,7 @@ develop :: service(kanban) {
 {settings}
 
   on_claim proc(card: kanban.Card) {
-    match kanban.move_to(card, "In Progress — 進行中", at=.top) {
+    match kanban.move_to(card, "In Progress — 進行中", at=.Top) {
       .Ok(_) => { }
       .Err(err) => fail(err.message)
     }

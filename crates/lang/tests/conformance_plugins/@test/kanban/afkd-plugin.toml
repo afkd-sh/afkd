@@ -63,7 +63,7 @@ claims = true
   [[kind.setting]]
   name = "discuss_with"
   type = "enum"
-  values = ["owner", "anyone"]
+  values = ["Owner", "Anyone"]
 
   [[kind.slot]]
   name = "on_run"
@@ -176,7 +176,7 @@ role = "worker"
   [[kind.setting]]
   name = "tier"
   type = "enum"
-  values = ["small", "large"]
+  values = ["Small", "Large"]
 
 [[action]]
 name = "add_label"
@@ -220,9 +220,9 @@ name = "move_to"
   [[action.param]]
   name = "at"
   type = "enum"
-  values = ["top", "bottom"]
+  values = ["Top", "Bottom"]
   named_only = true
-  default = "top"
+  default = "Top"
 
 [[action]]
 name = "comment"

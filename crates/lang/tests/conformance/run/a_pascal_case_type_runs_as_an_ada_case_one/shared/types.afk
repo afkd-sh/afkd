@@ -3,13 +3,13 @@ DeployTarget :: struct { // warning: struct "DeployTarget" is PascalCase, not Ad
   port: int,
 }
 
-BuildPhase :: enum { draft, live } // warning: enum "BuildPhase" is PascalCase, not Ada_Case // hint: rename it to "Build_Phase"
+BuildPhase :: enum { Draft, Live } // warning: enum "BuildPhase" is PascalCase, not Ada_Case // hint: rename it to "Build_Phase"
 
 TargetList :: list[DeployTarget] // warning: type alias "TargetList" is PascalCase, not Ada_Case // hint: rename it to "Target_List"
 
 describe :: proc(target: DeployTarget, phase: BuildPhase) -> str {
   match phase {
-    .draft => "#{target.host}:#{target.port} (draft)"
-    .live => "#{target.host}:#{target.port} (live)"
+    .Draft => "#{target.host}:#{target.port} (draft)"
+    .Live =>"#{target.host}:#{target.port} (live)"
   }
 }

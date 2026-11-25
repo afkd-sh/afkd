@@ -6,23 +6,23 @@
 // hinted as the member in brackets.
 import "afkd"; import "svc:manual"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    counts: map[Target, int] = { staging: 1 }
+    counts: map[Target, int] = { Staging: 1 }
     names: map[str, int] = { "日本": 1 }
-    t := Target.production
-    if has_key(counts, "staging") { // error: expected Target, found str // hint: write .staging
+    t := Target.Production
+    if has_key(counts, "Staging") { // error: expected Target, found str // hint: write .Staging
       $ echo staged
     }
     n := names[t] ?? 0 // error: expected str, found Target // hint: interpolate it: "#{t}"
-    typo: map[Target, int] = { stagng: 1, "本番": 2 } // error: Target has no member "stagng" // hint: did you mean staging? // error: Target has no member "本番" // hint: its members are staging and production
+    typo: map[Target, int] = { Stagng: 1, "本番": 2 } // error: Target has no member "Stagng" // hint: did you mean Staging? // error: Target has no member "本番" // hint: its members are Staging and Production
     labels: list[str] = keys(counts) // error: expected list[str], found list[Target]
-    if { stagng: 1 } == counts { // error: Target has no member "stagng" // hint: did you mean staging?
+    if { Stagng: 1 } == counts { // error: Target has no member "Stagng" // hint: did you mean Staging?
       $ echo same
     }
-    m := counts.staging // error: a map key is read with brackets // hint: write counts[.staging]
+    m := counts.Staging // error: a map key is read with brackets // hint: write counts[.Staging]
     $ echo #{n} #{len(typo)} #{len(labels)} #{m ?? 0}
   }
 }

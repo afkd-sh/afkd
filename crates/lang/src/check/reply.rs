@@ -22,7 +22,7 @@ const REPLY_LEAD: &str = "a reply is";
 /// Why a reply type has no shape.
 pub(super) enum Misfit {
     /// Part of it is not JSON data: the struct field it sits in, as `Bad_File.when`, or the
-    /// member's value, as `Build.running`, or `Build.failed.1` for one of several, and that
+    /// member's value, as `Build.Running`, or `Build.Failed.1` for one of several, and that
     /// value's type, or none at the top.
     Data(Option<(String, Type)>),
     /// Part of it is already reported.
@@ -666,8 +666,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The shape of `ty`, enum `e` with a member that carries values, added to `defs` once.
-    /// A value that is not JSON data is named by its member, `Build.running`, and by its
-    /// place too when the member carries several, `Build.failed.1`.
+    /// A value that is not JSON data is named by its member, `Build.Running`, and by its
+    /// place too when the member carries several, `Build.Failed.1`.
     fn tagged(&self, ty: &Type, e: &EnumType, defs: &mut Defs) -> Result<Shape, Misfit> {
         if let Some(i) = defs.enums.iter().position(|(seen, _)| seen == ty) {
             return Ok(Shape::Tagged(i));

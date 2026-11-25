@@ -5,7 +5,7 @@
 // lone item, an instance by name, `nil`, a struct literal, a constant and `env.get(…)`.
 import "afkd"; import "std:env"
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Repo :: struct { path: str, branch: str }
 
@@ -15,7 +15,7 @@ Hook :: schema {
 
 Target :: schema {
   host:    str,
-  stage:   Stage = .canary,
+  stage:   Stage = .Canary,
   regions: list[str] = [ "eu" ],
   stages:  list[Stage],
   backup:  Hook?,
@@ -33,9 +33,9 @@ pager :: Hook {
 
 staging :: Target {
   host    "staging.example.com"
-  stage   stable
+  stage   Stable
   regions "us-east"
-  stages  canary
+  stages  Canary
   backup  pager
   notify  nil
   repo    Repo{ path: "/srv/リポ", branch: MAIN_BRANCH }

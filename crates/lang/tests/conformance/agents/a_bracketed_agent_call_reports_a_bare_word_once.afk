@@ -16,6 +16,6 @@ main :: proc(args: list[str]) {
   quick := codex.agent(effort=High) // error: unknown name "High" // note: an enum value is written with a leading dot // hint: write .High
   writer := scribe.agent[int](model=draft) // error: only a claude or codex agent declares its reply type // error: unknown name "draft" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "draft"
   scribbler := scribe.agent(model=draft) // error: unknown name "draft" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "draft"
-  thinker := scribe.deep_agent[int](tier=large) // error: only a claude or codex agent declares its reply type // error: unknown name "large" // note: an enum value is written with a leading dot // hint: write .large
-  deep := scribe.deep_agent(tier=large) // error: unknown name "large" // note: an enum value is written with a leading dot // hint: write .large
+  thinker := scribe.deep_agent[int](tier=Large) // error: only a claude or codex agent declares its reply type // error: unknown name "Large" // note: an enum value is written with a leading dot // hint: write .Large
+  deep := scribe.deep_agent(tier=Large) // error: unknown name "Large" // note: an enum value is written with a leading dot // hint: write .Large
 }

@@ -5,7 +5,7 @@
 // a `$` line is the statement of an arm that starts its line.
 import "std:io"
 
-Level :: enum { low, medium, high }
+Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -24,17 +24,17 @@ route :: proc(name: str, level: Level) {
   }
   match lane_of(name) { .Ok(_) => io.println("known"); .Err(_) => io.println("unknown") }
   match level {
-    .low => $ echo "calm — 平穏"
-    .medium => io.println("watch #{name}")
-    .high => io.println("page the owner")
+    .Low => $ echo "calm — 平穏"
+    .Medium => io.println("watch #{name}")
+    .High => io.println("page the owner")
   }
   match level {
-    .high => io.println("urgent")
+    .High => io.println("urgent")
     _ => { }
   }
 }
 
 main :: proc() {
-  route("ops", .low)
-  route("ウェブ", .high)
+  route("ops", .Low)
+  route("ウェブ", .High)
 }

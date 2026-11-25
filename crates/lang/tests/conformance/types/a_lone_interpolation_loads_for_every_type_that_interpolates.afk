@@ -6,7 +6,7 @@ import "ai:claude"
 
 MODEL :: "opus — 日本"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 builder :: agent(claude) {
   model "#{MODEL}"

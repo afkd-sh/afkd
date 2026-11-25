@@ -25,7 +25,7 @@ hook :: service(webhook) {
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_claim proc(item: kanban.Card) {
-    kanban.move_to(item, "進行中 🚧", at=.top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
+    kanban.move_to(item, "進行中 🚧", at=.Top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
   }
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration}: #{outcome.error == nil}") // warning: the result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)

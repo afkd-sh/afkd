@@ -401,7 +401,7 @@ config.
 | `sh-duplicates-std` | No `sh` or `exec` command does what a std call does. |
 | `sh-interpolation` | No `sh` command holds a `#{…}`, written in the call or given to a local the call runs. |
 | `redundant-as` | No `as` renames an import to the name it binds without it. |
-| `pascal-case` | Every type's name is `Ada_Case`, not `PascalCase`. |
+| `pascal-case` | Every type's and enum member's name is `Ada_Case`, not `PascalCase`. |
 | `too-many-positionals` | A proc declares at most three positional parameters; the rest are named-only. |
 | `too-many-lines` | A proc body is at most 100 lines, blank and comment lines not counted. |
 | `shadowed-name` | No proc or slot reads a name that one of its own locals or parameters shadows. |

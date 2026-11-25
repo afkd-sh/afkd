@@ -3,7 +3,7 @@
 // A map field of a user enum takes its members bare as entry values, as a list field
 // takes them as items, a `map[str, E?]` takes `nil` too, and an unknown word is one error
 // with its did-you-mean.
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   by:     map[str, Stage],
@@ -13,8 +13,8 @@ Target :: schema {
 }
 
 staging :: Target {
-  by     { web: canary, docs: stable }
-  maybe  { web: nil, docs: stable }
-  some   { web: canary }
-  pinned { web: stabel } // error: pinned has no value "stabel" // hint: did you mean "stable"? // note: pinned takes canary or stable
+  by     { web: Canary, docs: Stable }
+  maybe  { web: nil, docs: Stable }
+  some   { web: Canary }
+  pinned { web: Stabel } // error: pinned has no value "Stabel" // hint: did you mean "Stable"? // note: pinned takes Canary or Stable
 }

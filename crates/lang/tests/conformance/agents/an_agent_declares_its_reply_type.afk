@@ -7,7 +7,7 @@
 // and on a session opened on a typed agent too.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 Bad_File :: struct { path: str, reason: str, level: Level, lines: map[str, int] }
 Report :: struct { files: list[Bad_File], note: str? }
 Tree :: struct { name: str, kids: list[Tree] }
@@ -34,7 +34,7 @@ site :: service(manual) {
     n: int = count("how many?") ?? 0
     x: float = ratio("what share?") ?? 0.5
     ok: bool = yes("safe to ship?") ?? false
-    l: Level = grader("how bad?") ?? .low
+    l: Level = grader("how bad?") ?? .Low
     found := finder("find all invalid files in the dir — 日本")
     files: list[Bad_File] = found ?? []
     m: map[str, int] = counts("count them") ?? {}

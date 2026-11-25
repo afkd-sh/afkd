@@ -2,7 +2,7 @@
 // spec: 5.3, 2.4
 // A word a setting does not take is hinted with one it does: after the key for a whole
 // value or a list item, and as the entry itself for a map entry.
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   pinned: Stage,
@@ -11,7 +11,7 @@ Target :: schema {
 }
 
 staging :: Target {
-  pinned beta // error: pinned has no value "beta" // hint: write one of its words, such as pinned canary
-  order  beta, stable // error: order has no value "beta" // hint: write one of its words, such as order canary
-  by     { web: canary, docs: beta } // error: by has no value "beta" // hint: write one of its words, such as docs: canary
+  pinned Beta // error: pinned has no value "Beta" // hint: write one of its words, such as pinned Canary
+  order  Beta, Stable // error: order has no value "Beta" // hint: write one of its words, such as order Canary
+  by     { web: Canary, docs: Beta } // error: by has no value "Beta" // hint: write one of its words, such as docs: Canary
 }

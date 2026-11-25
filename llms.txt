@@ -1008,7 +1008,7 @@ heavy :: queue { capacity 2 }
 
 architect :: agent(claude) { model "opus" }
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 ship :: proc(run: afkd.Run, target: Target) {
   match architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
@@ -1039,7 +1039,7 @@ nightly :: service(daily) {
 
   on_start proc() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run proc(run) { ship(run, .production) }
+  on_run proc(run) { ship(run, .Production) }
 
   on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
@@ -1310,7 +1310,7 @@ develop :: service(trello) {
       .Ok(_) => { }
       .Err(added) => fail("trello.add_member: #{added.message}")
     }
-    match trello.move_to(card, "In Progress", at=.top) {
+    match trello.move_to(card, "In Progress", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
@@ -1319,7 +1319,7 @@ develop :: service(trello) {
   on_run proc(run, card) { task(run, card) }
 
   on_done proc(run, card, outcome) {
-    match trello.move_to(card, "Review", at=.top) {
+    match trello.move_to(card, "Review", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("trello.move_to: #{moved.message}")
     }
@@ -1327,7 +1327,7 @@ develop :: service(trello) {
   }
 
   on_fail proc(run, card, outcome) {
-    _ = trello.move_to(card, "Backlog", at=.bottom)
+    _ = trello.move_to(card, "Backlog", at=.Bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")
     }
@@ -1368,7 +1368,7 @@ it made or a `result[list[<leaf>.<Handle>], <leaf>.Error]` of the handles it rea
 `result[T, <leaf>.Error]` of any other type its manifest says it returns, a `str` or a
 `list[str]` as much as one of its enums or structs. It takes the
 handles it acts on as arguments, in any parameter: `trello.move_to(card, "Review",
-at=.top)`. It may take the run its slot was passed, `run=run`, typed `afkd.Run?` in its
+at=.Top)`. It may take the run its slot was passed, `run=run`, typed `afkd.Run?` in its
 manifest, which reaches the plugin as the run's machine, service, instance and id. afkd
 provides `<leaf>.Error` for every provider; no manifest declares a handle type `Error`.
 

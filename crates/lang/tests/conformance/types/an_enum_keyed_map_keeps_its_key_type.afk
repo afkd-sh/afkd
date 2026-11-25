@@ -1,13 +1,13 @@
 // case: check
 // spec: 2.4, 3.6, 2.3
 // A map keyed by an enum keeps its key type through every use: a literal written with the
-// members' names, bare or quoted, an index, has_key and delete_key with a `.member`, a `for`'s
+// members' names, bare or quoted, an index, has_key and delete_key with a `.Member`, a `for`'s
 // key, keys, which gives the members back, values, len, and an empty literal and a literal
 // beside `==`, which take their key type from where they stand.
 import "afkd"; import "svc:manual"
 
 /// Where a build ships — 出荷先.
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 ship :: proc(t: Target) {
   $ echo deploy --target #{t}
@@ -18,14 +18,14 @@ tally :: proc(counts: map[Target, int]) -> list[Target] {
 }
 
 fresh_of :: proc() -> map[Target, int] {
-  return { staging: 0, production: 0 }
+  return { Staging: 0, Production: 0 }
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut counts: map[Target, int] = {
-      staging: 1,
-      "production": 2,
+      Staging: 1,
+      "Production": 2,
     }
     targets: list[Target] = keys(counts)
     for t in keys(counts) {
@@ -35,17 +35,17 @@ site :: service(manual) {
       ship(t)
       $ echo #{t} #{n} 日本
     }
-    if has_key(counts, .staging) {
-      counts[.staging] = 3
+    if has_key(counts, .Staging) {
+      counts[.Staging] = 3
     }
-    delete_key(counts, .production)
-    if counts == { staging: 3 } && { "staging": 3 } != fresh_of() {
+    delete_key(counts, .Production)
+    if counts == { Staging: 3 } && { "Staging": 3 } != fresh_of() {
       $ echo same — 同じ
     }
-    n := counts[.staging] ?? 0
+    n := counts[.Staging] ?? 0
     total: list[int] = values(counts)
     mut fresh: map[Target, int] = { }
-    fresh[.production] = len(counts) + n + len(total) + len(targets)
-    $ echo #{len(tally(fresh))} #{fresh[.production] ?? 0}
+    fresh[.Production] = len(counts) + n + len(total) + len(targets)
+    $ echo #{len(tally(fresh))} #{fresh[.Production] ?? 0}
   }
 }

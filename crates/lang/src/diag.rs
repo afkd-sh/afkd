@@ -77,7 +77,8 @@ pub enum Lint {
     ShInterpolation,
     /// An `as` that renames an import to the name it binds anyway.
     RedundantAs,
-    /// A type's name written in `PascalCase`, which loads, rather than `Ada_Case`.
+    /// A type's or an enum member's name written in `PascalCase`, which loads, rather than
+    /// `Ada_Case`.
     PascalCase,
     /// A proc or a proc type that takes more than three positional parameters.
     TooManyPositionals,

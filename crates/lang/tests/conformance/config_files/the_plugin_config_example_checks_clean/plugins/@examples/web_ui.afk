@@ -1,4 +1,4 @@
 // ~/.config/afkd/plugins/@examples/web_ui.afk
 port  8080
-theme dark
+theme Dark
 token env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")

@@ -24,11 +24,11 @@ session = true
 reply = true
 spend = ["turns", "duration"]
 rules = true
-bypass = { setting = "mode", word = "slow" }
+bypass = { setting = "mode", word = "Slow" }
 tools = true
 
 [agent.words]
-fast = "Fast"
+Fast = "FAST"
 
 [[agent.setting]]
 name = "model"
@@ -37,12 +37,12 @@ type = "str"
 [[agent.setting]]
 name = "effort"
 type = "enum"
-values = ["low", "high"]
+values = ["Low", "High"]
 
 [[agent.setting]]
 name = "mode"
 type = "enum"
-values = ["fast", "slow"]
+values = ["Fast", "Slow"]
 
 [[agent.setting]]
 name = "allow"
@@ -194,7 +194,7 @@ fn lowered(src: &str, name: &str) -> afkd_lang::Agent {
 #[test]
 fn a_declared_kind_loads_from_the_seam() {
     let src = config(
-        "a :: agent(mock) { model \"m\"; effort high }\nb :: agent(stub) { model \"m\" }\n",
+        "a :: agent(mock) { model \"m\"; effort High }\nb :: agent(stub) { model \"m\" }\n",
         "    s := mock.session(a)\n    n := a.turns\n    $ echo #{n} #{s == s}\n",
     );
     let outcome = load(&src);
@@ -255,33 +255,33 @@ fn spend_fields_come_from_the_declaration() {
 
 #[test]
 fn the_effort_enum_is_the_declarations() {
-    let src = config("E :: mock.Effort.high\na :: agent(mock) { effort E }\n", "");
+    let src = config("E :: mock.Effort.High\na :: agent(mock) { effort E }\n", "");
     assert_eq!(
         lowered(&src, "a").settings.opt_scalar("effort"),
-        Some("high")
+        Some("High")
     );
-    let src = config("a :: agent(mock) { effort medium }\n", "");
+    let src = config("a :: agent(mock) { effort Medium }\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afk:6:27: error: effort has no value \"medium\"\n\
-         a :: agent(mock) { effort medium }\n                          \
+        "daemon.afk:6:27: error: effort has no value \"Medium\"\n\
+         a :: agent(mock) { effort Medium }\n                          \
          ^^^^^^\n  \
-         hint: write one of its words, such as effort low\n  \
-         note: effort takes low or high\n"
+         hint: write one of its words, such as effort Low\n  \
+         note: effort takes Low or High\n"
     );
 }
 
 #[test]
 fn lowering_respells_by_the_declarations_words() {
-    let fast = config("a :: agent(mock) { mode fast }\n", "");
+    let fast = config("a :: agent(mock) { mode Fast }\n", "");
     assert_eq!(
         lowered(&fast, "a").settings.opt_scalar("mode"),
-        Some("Fast")
+        Some("FAST")
     );
-    let slow = config("a :: agent(mock) { mode slow }\n", "");
+    let slow = config("a :: agent(mock) { mode Slow }\n", "");
     assert_eq!(
         lowered(&slow, "a").settings.opt_scalar("mode"),
-        Some("slow")
+        Some("Slow")
     );
     // A declared kind's settings go to its worker as a tree, not typed as a plugin's.
     let stub = lowered(
@@ -313,16 +313,16 @@ fn a_kind_without_rules_refuses_a_rule() {
 
 #[test]
 fn the_bypass_word_is_the_declarations() {
-    let src = config("a :: agent(mock) { mode slow; allow \"Bash(x)\" }\n", "");
+    let src = config("a :: agent(mock) { mode Slow; allow \"Bash(x)\" }\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afk:6:37: error: under .slow the rule \"Bash(x)\" refuses nothing\n\
-         a :: agent(mock) { mode slow; allow \"Bash(x)\" }\n                                    \
+        "daemon.afk:6:37: error: under .Slow the rule \"Bash(x)\" refuses nothing\n\
+         a :: agent(mock) { mode Slow; allow \"Bash(x)\" }\n                                    \
          ^^^^^^^^^\n  \
-         hint: drop mode slow, write \"Bash\" alone, or put what is refused in deny\n"
+         hint: drop mode Slow, write \"Bash\" alone, or put what is refused in deny\n"
     );
     // Under any other word the rule refuses what it names.
-    let src = config("a :: agent(mock) { mode fast; allow \"Bash(x)\" }\n", "");
+    let src = config("a :: agent(mock) { mode Fast; allow \"Bash(x)\" }\n", "");
     assert_eq!(errors(&src), Vec::<String>::new());
 }
 

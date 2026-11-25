@@ -15,7 +15,7 @@ nightly :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
     ws: tracker.Workspace = { api_key: "k" } // error: expected tracker.Workspace, found map[str, str] // note: ws is declared here // hint: build a tracker.Workspace with tracker.Workspace{ … }
-    real := tracker.Workspace{ api_key: "lin_api_日本", watch: [ .urgent, .later ] } // error: tracker.Priority has no member "later" // hint: its members are .urgent, .high, .normal and .low
+    real := tracker.Workspace{ api_key: "lin_api_日本", watch: [ .Urgent, .Later ] } // error: tracker.Priority has no member "Later" // hint: its members are .Urgent, .High, .Normal and .Low
     // error-next: cannot interpolate a tracker.Workspace // hint: interpolate one of its fields: #{real.<field>}
     $ echo "#{real}"
     _ = json.encode(real) // error: json.encode writes JSON data, not a tracker.Workspace

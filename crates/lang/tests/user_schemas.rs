@@ -263,7 +263,7 @@ fn settings_values_take_every_settings_form() {
     assert_text(
         &instances(&files, &home, "main"),
         r#"pager :: Hook { command = "./page.sh --to 'on call'" } slots { }
-staging :: Target { backup = pager, home = "/home/ünï", host = "staging.example.com", labels = { }, notify = nil, regions = [ "us-east" ], repo = Repo{ branch: "日本/main", path: "/srv/リポ" }, stage = "stable", stages = [ "canary" ] } slots { }
+staging :: Target { backup = pager, home = "/home/ünï", host = "staging.example.com", labels = { }, notify = nil, regions = [ "us-east" ], repo = Repo{ branch: "日本/main", path: "/srv/リポ" }, stage = "Stable", stages = [ "Canary" ] } slots { }
 "#,
     );
 }
@@ -271,8 +271,8 @@ staging :: Target { backup = pager, home = "/home/ünï", host = "staging.exampl
 /// What [`a_default_typed_field_folds_as_a_typed_one`] declares beside its schemas: the
 /// enums, a proc and an instance named for an enum's members, and the constants and the
 /// instance of another schema the defaults read an enum member through.
-const SHADOWED: &str = r#"Mode :: enum { fast, safe }
-Stage :: enum { canary, stable }
+const SHADOWED: &str = r#"Mode :: enum { Fast, Safe }
+Stage :: enum { Canary, Stable }
 
 safe :: proc() {
 }
@@ -281,30 +281,30 @@ stable :: Base { }
 
 shared :: Base { }
 
-DEFAULT_MODE :: Mode.fast
-MODES :: { a: Mode.fast }
-MODE_LIST :: [ Mode.fast ]
+DEFAULT_MODE :: Mode.Fast
+MODES :: { a: Mode.Fast }
+MODE_LIST :: [ Mode.Fast ]
 
 Defaults :: struct { mode: Mode }
-PRESET :: Defaults{ mode: Mode.fast }
+PRESET :: Defaults{ mode: Mode.Fast }
 
 one :: Target {
   host   "one — 一"
-  mode   safe
-  mode2  safe
-  mode3  safe
-  mode4  safe
-  mode5  safe
-  mode6  safe
-  tags   stable
-  labels { a: stable, b: canary }
+  mode   Safe
+  mode2  Safe
+  mode3  Safe
+  mode4  Safe
+  mode5  Safe
+  mode6  Safe
+  tags   Stable
+  labels { a: Stable, b: Canary }
   names  "日本語"
 }
 
 two :: Target {
   host    "two"
   retries 5
-  tags    [ canary, stable ]
+  tags    [ Canary, Stable ]
   labels  { }
 }
 
@@ -319,39 +319,39 @@ fn a_default_typed_field_folds_as_a_typed_one() {
     // with its type: a bare word that names a proc or an instance as well as a member of
     // the field's enum is that member, through every read a default reaches the enum by,
     // a lone item is a list of it, and a field left out is its default.
-    let untyped = r#"Base :: schema { mode := Mode.fast }
+    let untyped = r#"Base :: schema { mode := Mode.Fast }
 
 Target :: schema {
   host:   str,
   retries := 3,
   pause   := 5s,
   label   := "café — カフェ",
-  mode    := Mode.fast,
+  mode    := Mode.Fast,
   mode2   := DEFAULT_MODE,
   mode3   := shared.mode,
-  mode4   := MODES["a"] ?? Mode.fast,
+  mode4   := MODES["a"] ?? Mode.Fast,
   mode5   := MODE_LIST[0],
   mode6   := PRESET.mode,
-  tags    := [ Stage.canary ],
-  labels  := { a: Stage.canary },
+  tags    := [ Stage.Canary ],
+  labels  := { a: Stage.Canary },
   names   := [ "日本" ],
 }
 "#;
-    let typed = r#"Base :: schema { mode: Mode = Mode.fast }
+    let typed = r#"Base :: schema { mode: Mode = Mode.Fast }
 
 Target :: schema {
   host:    str,
   retries: int = 3,
   pause:   duration = 5s,
   label:   str = "café — カフェ",
-  mode:    Mode = Mode.fast,
+  mode:    Mode = Mode.Fast,
   mode2:   Mode = DEFAULT_MODE,
   mode3:   Mode = shared.mode,
-  mode4:   Mode = MODES["a"] ?? Mode.fast,
+  mode4:   Mode = MODES["a"] ?? Mode.Fast,
   mode5:   Mode = MODE_LIST[0],
   mode6:   Mode = PRESET.mode,
-  tags:    list[Stage] = [ Stage.canary ],
-  labels:  map[str, Stage] = { a: Stage.canary },
+  tags:    list[Stage] = [ Stage.Canary ],
+  labels:  map[str, Stage] = { a: Stage.Canary },
   names:   list[str] = [ "日本" ],
 }
 "#;
@@ -367,12 +367,12 @@ Target :: schema {
     assert_eq!(out, folded(typed));
     assert_text(
         &out,
-        r#"MODE_LIST = [ "fast" ]
-one :: Target { host = "one — 一", label = "café — カフェ", labels = { a: "stable", b: "canary" }, mode = "safe", mode2 = "safe", mode3 = "safe", mode4 = "safe", mode5 = "safe", mode6 = "safe", names = [ "日本語" ], pause = 5s, retries = 3, tags = [ "stable" ] } slots { }
-shared :: Base { mode = "fast" } slots { }
-stable :: Base { mode = "fast" } slots { }
-three :: Target { host = "three", label = "café — カフェ", labels = { a: "canary" }, mode = "fast", mode2 = "fast", mode3 = "fast", mode4 = "fast", mode5 = "fast", mode6 = "fast", names = [ "日本" ], pause = 5s, retries = 3, tags = [ "canary" ] } slots { }
-two :: Target { host = "two", label = "café — カフェ", labels = { }, mode = "fast", mode2 = "fast", mode3 = "fast", mode4 = "fast", mode5 = "fast", mode6 = "fast", names = [ "日本" ], pause = 5s, retries = 5, tags = [ "canary", "stable" ] } slots { }
+        r#"MODE_LIST = [ "Fast" ]
+one :: Target { host = "one — 一", label = "café — カフェ", labels = { a: "Stable", b: "Canary" }, mode = "Safe", mode2 = "Safe", mode3 = "Safe", mode4 = "Safe", mode5 = "Safe", mode6 = "Safe", names = [ "日本語" ], pause = 5s, retries = 3, tags = [ "Stable" ] } slots { }
+shared :: Base { mode = "Fast" } slots { }
+stable :: Base { mode = "Fast" } slots { }
+three :: Target { host = "three", label = "café — カフェ", labels = { a: "Canary" }, mode = "Fast", mode2 = "Fast", mode3 = "Fast", mode4 = "Fast", mode5 = "Fast", mode6 = "Fast", names = [ "日本" ], pause = 5s, retries = 3, tags = [ "Canary" ] } slots { }
+two :: Target { host = "two", label = "café — カフェ", labels = { }, mode = "Fast", mode2 = "Fast", mode3 = "Fast", mode4 = "Fast", mode5 = "Fast", mode6 = "Fast", names = [ "日本" ], pause = 5s, retries = 5, tags = [ "Canary", "Stable" ] } slots { }
 "#,
     );
 }
@@ -381,7 +381,7 @@ two :: Target { host = "two", label = "café — カフェ", labels = { }, mode 
 fn a_field_and_a_parameter_default_report_alike() {
     // A default that does not show its type is one error on a schema field and on a
     // parameter, with the same message and hint.
-    for default in ["nil", "( nil )", "[ ]", "{ }", ".canary"] {
+    for default in ["nil", "( nil )", "[ ]", "{ }", ".Canary"] {
         let reported = |src: String| {
             let dir = config_dir(&[("daemon.afk", &src)]);
             let diagnostics = check_diagnostics(dir.path());

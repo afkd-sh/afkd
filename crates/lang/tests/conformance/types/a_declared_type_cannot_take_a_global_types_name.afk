@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 
 list :: struct { items: list[str] } // error: "list" is a global type and cannot be declared // hint: pick another name
 
-map :: enum { north, south } // error: "map" is a global type and cannot be declared // hint: pick another name
+map :: enum { North, South } // error: "map" is a global type and cannot be declared // hint: pick another name
 
 result :: schema { // error: "result" is a global type and cannot be declared // hint: pick another name
   passed: bool,

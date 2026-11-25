@@ -1197,7 +1197,7 @@ pub struct Pattern {
 
 impl Pattern {
     /// The names the pattern binds, in order: `v` of `.Ok(v)` or `.Err(v)`, `why` and `code`
-    /// of `.failed(why, code)`; a `_` binds nothing.
+    /// of `.Failed(why, code)`; a `_` binds nothing.
     #[must_use]
     pub fn bindings(&self) -> Vec<&Ident> {
         self.bound_places()
@@ -1239,7 +1239,7 @@ pub enum PatternKind {
     Error,
 }
 
-/// One place of a member pattern: `why` or `_` of `.failed(why, _)`.
+/// One place of a member pattern: `why` or `_` of `.Failed(why, _)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternPlace {
     /// The `mut` that lets the arm change what it binds.

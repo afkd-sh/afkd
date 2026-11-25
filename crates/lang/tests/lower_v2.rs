@@ -60,7 +60,7 @@ impl TestSchemas {
         let fast = KindSchema {
             settings: Schema::new(vec![Key::new(
                 "tier",
-                ValueType::words(&["small", "large"]),
+                ValueType::words(&["Small", "Large"]),
             )]),
             claims: false,
             ..KindSchema::default()
@@ -82,7 +82,7 @@ impl TestSchemas {
         let text = |name: &str| param(name, ParamType::Value(ValueType::string()), false);
         let at = param(
             "at",
-            ParamType::Value(ValueType::words(&["top", "bottom"])),
+            ParamType::Value(ValueType::words(&["Top", "Bottom"])),
             true,
         );
         let kanban = PluginSchema {
@@ -121,7 +121,7 @@ impl TestSchemas {
                 Key::new("refresh", ValueType::Duration),
                 Key::new("allow", ValueType::list(ValueType::string())),
                 Key::new("title", ValueType::string()),
-                Key::new("theme", ValueType::words(&["dark", "light"])),
+                Key::new("theme", ValueType::words(&["Dark", "Light"])),
             ])),
             ..PluginSchema::default()
         };
@@ -861,7 +861,7 @@ import "@test/kanban"
 
 groomer :: agent(kanban.fast) {
   timeout 5m
-  tier    large
+  tier    Large
 }
 
 groom :: service(kanban) {
@@ -878,11 +878,11 @@ groom :: service(kanban) {
     );
     // Routed as a trigger kind is, so two plugins may share a kind name.
     assert_eq!(config.agents[0].worker_kind, "@test/kanban.fast");
-    assert_eq!(config.agents[0].settings.opt_scalar("tier"), Some("large"));
+    assert_eq!(config.agents[0].settings.opt_scalar("tier"), Some("Large"));
     // The plugin's own keys, typed, for its worker to send; afkd's `timeout` is not one.
     assert_eq!(
         config.agents[0].plugin_settings,
-        [("tier".to_owned(), SettingValue::Word("large".into()))]
+        [("tier".to_owned(), SettingValue::Word("Large".into()))]
     );
     assert_eq!(config.agents[0].timeout, Duration::from_secs(300));
     let trigger = &config.services[0].trigger;
@@ -912,11 +912,11 @@ fn a_plugin_struct_setting_lowers_to_a_block_of_every_field_and_a_list_of_them_t
 
 import "@test/tracker"
 
-WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "", watch: [ .urgent, .high ] }
+WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "", watch: [ .Urgent, .High ] }
 
 triage :: service(tracker) {
   team         "ENG — エンジニア"
-  min_priority high
+  min_priority High
   assignee     nil
   workspace    WS
   mirrors      [ tracker.Workspace{ api_key: "lin_api_eu", base_url: "https://eu.example.com" }, WS ]
@@ -962,9 +962,9 @@ triage :: service(tracker) {
         pair("api_key", "lin_api_秘密0123"),
         pair("base_url", "https://tracker.example.com"),
         pair("team", "nil"),
-        pair("watch", "[urgent, high]"),
+        pair("watch", "[Urgent, High]"),
     ];
-    assert_eq!(settings.opt_scalar("min_priority"), Some("high"));
+    assert_eq!(settings.opt_scalar("min_priority"), Some("High"));
     assert_eq!(
         entries("assignee")
             .iter()
@@ -981,7 +981,7 @@ triage :: service(tracker) {
                 pair("api_key", "lin_api_eu"),
                 pair("base_url", "https://eu.example.com"),
                 pair("team", "nil"),
-                pair("watch", "urgent"),
+                pair("watch", "Urgent"),
             ],
             ws,
         ]
@@ -1225,7 +1225,7 @@ groom :: service(kanban) {
   }
   board     "https://kanban.example/b/42/看板"
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress — 進行中", at=.top)
+    kanban.move_to(card, "In Progress — 進行中", at=.Top)
     $ echo "claimed #{card.key}"
   }
   pick_from "Discussion"
@@ -1492,7 +1492,7 @@ fn a_providers_file_lowers_by_value_and_is_part_of_the_config() {
 
 #[test]
 fn every_installed_companion_lowers_with_its_file_by_value() {
-    let file = "port    8771\nrefresh 1m\nallow   [ \"10.0.0.1\", \"::1\" ]\ntitle   env.get(\"WEBUI_TITLE\") ?? \"afkd\"\ntheme   light\n";
+    let file = "port    8771\nrefresh 1m\nallow   [ \"10.0.0.1\", \"::1\" ]\ntitle   env.get(\"WEBUI_TITLE\") ?? \"afkd\"\ntheme   Light\n";
     let config = with_companions(file);
     let text = |t: &str| afkd_lang::Value::Str(t.into());
     assert_eq!(
@@ -1520,7 +1520,7 @@ fn every_installed_companion_lowers_with_its_file_by_value() {
                         "title".into(),
                         SettingValue::Value(text("監視サービス — afkd"))
                     ),
-                    ("theme".into(), SettingValue::Word("light".into())),
+                    ("theme".into(), SettingValue::Word("Light".into())),
                 ],
             },
             PluginConfig {

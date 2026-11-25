@@ -10,7 +10,7 @@ exec = "afkd-probe"
 
 [[enum]]
 name = "Priority"
-values = ["urgent", "high", "normal", "low"]
+values = ["Urgent", "High", "Normal", "Low"]
 
 [[kind]]
 name = "check"
@@ -24,7 +24,7 @@ main = true
   [[kind.setting]]
   name = "mode"
   type = "enum?"
-  values = ["fast", "safe"]
+  values = ["Fast", "Safe"]
 
   [[kind.setting]]
   name = "level"

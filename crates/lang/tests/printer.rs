@@ -417,7 +417,7 @@ nightly :: service(daily) {
 
 develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=.top)
+    kanban.move_to(card, "In Progress", at=.Top)
   }
   // back for review: 再確認 ✅
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
@@ -448,7 +448,7 @@ nightly :: service(daily) {
 
 develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=.top)
+    kanban.move_to(card, "In Progress", at=.Top)
   }
 
   // back for review: 再確認 ✅
@@ -482,7 +482,7 @@ nightly :: service(daily) {
 
 develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=.top)
+    kanban.move_to(card, "In Progress", at=.Top)
   }
 
   // back for review: 再確認 ✅
@@ -1946,7 +1946,7 @@ f :: proc() {
 fn arguments_maps_struct_literals_and_params_wrap() {
     let before = r##"gate :: proc(run: afkd.Run, phase: str, build: str, critique_text: str, verdict: Verdict) -> Verdict {
   notify(run, "the nightly release is blocked on review by #{REVIEWER}", channel="#releases", mention=true)
-  .approved
+  .Approved
 }
 
 ENV :: { HOME: "/home/user", PATH: "/usr/local/bin:/usr/bin", LANG: "ja_JP.UTF-8", TZ: "Asia/Tokyo" }
@@ -1965,7 +1965,7 @@ MAIN :: Repo{ path: "/home/user/Projects/webshop", branch: "master", remote: "gi
     channel="#releases",
     mention=true,
   )
-  .approved
+  .Approved
 }
 
 ENV :: {
@@ -2122,7 +2122,7 @@ x: int,
     /// How bad.
 Level :: enum {
       /// A plain comment on a member.
-  low, high, }
+  Low, High, }
 
 /// A plain comment on a proc.
 sweep :: proc() {
@@ -2167,8 +2167,8 @@ Point :: struct {
 /// How bad.
 Level :: enum {
   /// A plain comment on a member.
-  low,
-  high,
+  Low,
+  High,
 }
 
 /// A plain comment on a proc.
@@ -2224,17 +2224,17 @@ fn schema_fields_keep_the_spelling_they_are_given() {
     // the type, even where the default shows it.
     let before = r#"Target :: schema {retries:=3,
   tries: int = 3, // 日本 ✓
-  stage: Stage=.canary,
+  stage: Stage=.Canary,
   label :=  "café — カフェ",
-  tags := [ Stage.canary ],
+  tags := [ Stage.Canary ],
 }
 "#;
     let after = r#"Target :: schema {
   retries := 3,
   tries: int = 3, // 日本 ✓
-  stage: Stage = .canary,
+  stage: Stage = .Canary,
   label := "café — カフェ",
-  tags := [ Stage.canary ],
+  tags := [ Stage.Canary ],
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -2305,43 +2305,43 @@ fn enum_declarations_keep_the_authors_layout_and_values_glue_their_dot() {
     // An enum is laid out as a struct is: on one line when written on a quiet one, else
     // one member per line, each keeping its comments. A `.member` prints glued, as an
     // argument, a return, a list item, a comparison and a named argument.
-    let before = r"Target :: enum {staging,production}
+    let before = r"Target :: enum {Staging,Production}
 Locale :: enum {
-  ja_jp, // 日本語 — the default
+  Ja_Jp, // 日本語 — the default
 
-  en_gb,
-  /* last */ pt_br,
+  En_Gb,
+  /* last */ Pt_Br,
 }
-Wide :: enum { a_very_long_member_name, another_quite_long_member_name, and_a_third_long_member_name }
+Wide :: enum { A_Very_Long_Member_Name, Another_Quite_Long_Member_Name, And_A_Third_Long_Member_Name }
 
 ship :: proc(target: Target, locales: list[Locale]) -> Target {
-  if target==.production {
+  if target==.Production {
     $ ./deploy --prod
   }
-  pick(target, [ .ja_jp,.en_gb ], at=.top)
-  .staging
+  pick(target, [ .Ja_Jp,.En_Gb ], at=.Top)
+  .Staging
 }
 ";
-    let after = r"Target :: enum { staging, production }
+    let after = r"Target :: enum { Staging, Production }
 Locale :: enum {
-  ja_jp, // 日本語 — the default
+  Ja_Jp, // 日本語 — the default
 
-  en_gb,
+  En_Gb,
   /* last */
-  pt_br,
+  Pt_Br,
 }
 Wide :: enum {
-  a_very_long_member_name,
-  another_quite_long_member_name,
-  and_a_third_long_member_name,
+  A_Very_Long_Member_Name,
+  Another_Quite_Long_Member_Name,
+  And_A_Third_Long_Member_Name,
 }
 
 ship :: proc(target: Target, locales: list[Locale]) -> Target {
-  if target == .production {
+  if target == .Production {
     $ ./deploy --prod
   }
-  pick(target, [ .ja_jp, .en_gb ], at=.top)
-  .staging
+  pick(target, [ .Ja_Jp, .En_Gb ], at=.Top)
+  .Staging
 }
 ";
     assert_format_keeps_values(before, after);
@@ -2353,23 +2353,23 @@ fn enum_members_that_carry_values_keep_their_types_descriptions_and_places() {
     // build and a pattern print their values and places glued to the member.
     let before = r#"/// Where a build stands.
 Build :: enum {
-  queued,
+  Queued,
   /// It builds, on the lane it was given.
-  running( int ),
+  Running( int ),
   /// The gate said no — 赤: why, and the exit code.
-  failed(str,int),
-  changes(list[str]), // one line each
+  Failed(str,int),
+  Changes(list[str]), // one line each
 }
-Short :: enum {idle,ran(int,map[str, str])}
+Short :: enum {Idle,Ran(int,map[str, str])}
 
-report :: proc(b: Build = .running( 7 )) -> int {
+report :: proc(b: Build = .Running( 7 )) -> int {
   match b {
-    .queued => $ echo waits
-    .running( lane ) => $ echo #{lane}
-    .failed(why,_) => $ echo #{why}
-    .changes(_) => $ echo changes
+    .Queued => $ echo waits
+    .Running( lane ) => $ echo #{lane}
+    .Failed(why,_) => $ echo #{why}
+    .Changes(_) => $ echo changes
   }
-  if b==Build.failed("red",101) {
+  if b==Build.Failed("red",101) {
     return 1
   }
   0
@@ -2377,23 +2377,23 @@ report :: proc(b: Build = .running( 7 )) -> int {
 "#;
     let after = r#"/// Where a build stands.
 Build :: enum {
-  queued,
+  Queued,
   /// It builds, on the lane it was given.
-  running(int),
+  Running(int),
   /// The gate said no — 赤: why, and the exit code.
-  failed(str, int),
-  changes(list[str]), // one line each
+  Failed(str, int),
+  Changes(list[str]), // one line each
 }
-Short :: enum { idle, ran(int, map[str, str]) }
+Short :: enum { Idle, Ran(int, map[str, str]) }
 
-report :: proc(b: Build = .running(7)) -> int {
+report :: proc(b: Build = .Running(7)) -> int {
   match b {
-    .queued => $ echo waits
-    .running(lane) => $ echo #{lane}
-    .failed(why, _) => $ echo #{why}
-    .changes(_) => $ echo changes
+    .Queued => $ echo waits
+    .Running(lane) => $ echo #{lane}
+    .Failed(why, _) => $ echo #{why}
+    .Changes(_) => $ echo changes
   }
-  if b == Build.failed("red", 101) {
+  if b == Build.Failed("red", 101) {
     return 1
   }
   0
@@ -2407,8 +2407,8 @@ fn a_comment_inside_a_members_types_stays_on_the_type_it_was_written_by() {
     // A member's type list with a comment in it breaks one type per line, as an argument
     // list does, each comment kept before or after its type.
     let before = "Build :: enum {
-  queued,
-  failed( // opens
+  Queued,
+  Failed( // opens
     // why it failed
     str,
     /* the code */ int , // the exit code, 終了
@@ -2417,8 +2417,8 @@ fn a_comment_inside_a_members_types_stays_on_the_type_it_was_written_by() {
 }
 ";
     let after = "Build :: enum {
-  queued,
-  failed(
+  Queued,
+  Failed(
     // opens
     // why it failed
     str,
@@ -2434,11 +2434,11 @@ fn a_comment_inside_a_members_types_stays_on_the_type_it_was_written_by() {
 fn a_comment_inside_a_patterns_places_stays_on_the_place_it_was_written_by() {
     // A pattern's place list with a comment in it breaks one place per line, each comment
     // kept before or after its place, and the arm's statement follows the `)`.
-    let before = "Build :: enum { queued, failed(str, int) }
+    let before = "Build :: enum { Queued, Failed(str, int) }
 
 go :: proc(b: Build) {
   match b {
-    .failed(
+    .Failed(
       why , // the reason, 理由
       /* the code */ _,
     ) => $ echo #{why}
@@ -2446,11 +2446,11 @@ go :: proc(b: Build) {
   }
 }
 ";
-    let after = "Build :: enum { queued, failed(str, int) }
+    let after = "Build :: enum { Queued, Failed(str, int) }
 
 go :: proc(b: Build) {
   match b {
-    .failed(
+    .Failed(
       why, // the reason, 理由
       /* the code */ _,
     ) => $ echo #{why}
@@ -2496,7 +2496,7 @@ LOOP_B :: LOOP_A
 retry :: proc(tries: int = 3, ratio: float = 0.5, name: str = "nightly", verbose: bool = !false, tags: list[str] = [ "a", "b" ], repo: Repo = Repo{ path: "." }, limit: int = TRIES, labels: map[str, str] = { lang: "ja" }, total: int = (2 + 3) * 4, late: bool = 1 < 2, home: str = env.get("HOME") ?? "/root", ~pause: duration = -5s) {
   return
 }
-open :: proc(mode: Mode = .fast, stage: Mode = Mode.full, none: list[str] = [ ], empty: map[str, int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: str? = env.get("HOME")) {
+open :: proc(mode: Mode = .Fast, stage: Mode = Mode.Full, none: list[str] = [ ], empty: map[str, int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: str? = env.get("HOME")) {
   return
 }
 poll :: proc(cmd: str, limit := shared.TRIES, home := env.get("HOME"), tries := 3) {
@@ -2527,8 +2527,8 @@ retry :: proc(
   return
 }
 open :: proc(
-  mode: Mode = .fast,
-  stage: Mode = Mode.full,
+  mode: Mode = .Fast,
+  stage: Mode = Mode.Full,
   none: list[str] = [ ],
   empty: map[str, int] = { },
   ratio: float = 1,
@@ -3200,7 +3200,7 @@ import "std:io"
 
 Repo :: struct { name: str, stars: int }
 
-Lane :: enum { fast, slow }
+Lane :: enum { Fast, Slow }
 
 count :: proc(xs: list[str]) -> int {
   if len(xs) == 0 {
@@ -3242,7 +3242,7 @@ make_repo :: proc(name: str) -> Repo {
 }
 
 pick_lane :: proc() -> Lane {
-  return .fast
+  return .Fast
 }
 
 version :: proc() -> str {
@@ -3288,7 +3288,7 @@ import "std:io"
 
 Repo :: struct { name: str, stars: int }
 
-Lane :: enum { fast, slow }
+Lane :: enum { Fast, Slow }
 
 count :: proc(xs: list[str]) -> int {
   if len(xs) == 0 {
@@ -3330,7 +3330,7 @@ make_repo :: proc(name: str) -> Repo {
 }
 
 pick_lane :: proc() -> Lane {
-  .fast
+  .Fast
 }
 
 version :: proc() -> str {
@@ -3897,7 +3897,7 @@ fn fmt_keeps_a_settings_member_as_written() {
     let before = r#"import "afkd"
 import "svc:fswatch"
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   stage: Stage,
@@ -3905,8 +3905,8 @@ Target :: schema {
 }
 
 staging :: Target {
-  stage Stage.canary
-  order [ canary, Stage.stable ]
+  stage Stage.Canary
+  order [ Canary, Stage.Stable ]
 }
 
 docs :: service(fswatch) {
@@ -3922,7 +3922,7 @@ docs :: service(fswatch) {
     let after = r#"import "afkd"
 import "svc:fswatch"
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   stage: Stage,
@@ -3930,8 +3930,8 @@ Target :: schema {
 }
 
 staging :: Target {
-  stage Stage.canary
-  order canary, Stage.stable
+  stage Stage.Canary
+  order Canary, Stage.Stable
 }
 
 docs :: service(fswatch) {
@@ -3954,7 +3954,7 @@ fn settings_files_format() {
     let before = r#"// web_ui.afk - the dashboard's port, and its panels.
 
 port 8080   // the dashboard
-theme dark
+theme Dark
 panels {
   // Board: the cards in flight.
   board {
@@ -3968,7 +3968,7 @@ panels {
     let after = r#"// web_ui.afk - the dashboard's port, and its panels.
 
 port  8080 // the dashboard
-theme dark
+theme Dark
 panels {
   // Board: the cards in flight.
   board {
@@ -4005,7 +4005,7 @@ fn a_lone_interpolation_stays_as_written() {
 
 MODEL :: "opus"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 builder :: claude.agent(model="#{MODEL}")
 
@@ -4019,7 +4019,7 @@ go :: proc(name: str, t: Target) {
 
 MODEL :: "opus"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 builder :: claude.agent(model="#{MODEL}")
 
@@ -4190,18 +4190,18 @@ fn settings_struct_fields_and_match_arms_take_markers() {
 
 Tier :: enum {
   // fmt: off
-  low,   mid,
-  high,
+  Low,   Mid,
+  High,
   // fmt: on
 }
 
 label :: proc(t: Tier) -> str {
   match t {
     // fmt: off
-    .low  => "低"
-    .mid  => "中"
+    .Low  => "低"
+    .Mid  => "中"
     // fmt: on
-    .high   =>   "高"
+    .High   =>   "高"
   }
 }
 
@@ -4225,18 +4225,18 @@ nightly :: service(daily) {
 
 Tier :: enum {
   // fmt: off
-  low,   mid,
-  high,
+  Low,   Mid,
+  High,
   // fmt: on
 }
 
 label :: proc(t: Tier) -> str {
   match t {
     // fmt: off
-    .low  => "低"
-    .mid  => "中"
+    .Low  => "低"
+    .Mid  => "中"
     // fmt: on
-    .high => "高"
+    .High => "高"
   }
 }
 
@@ -4252,8 +4252,8 @@ nightly :: service(daily) {
     assert_format(before, after);
     // A settings file takes them at its top level and in its bodies.
     assert_settings_format(
-        "port   8080\n// fmt: off\norigins  \"https://ウェブ.example\",\n         \"https://b.example\"\n// fmt: on\ntheme   dark\npanels {\n  // fmt: off\n  board  { rows 3 }\n}\n",
-        "port 8080\n// fmt: off\norigins  \"https://ウェブ.example\",\n         \"https://b.example\"\n// fmt: on\ntheme dark\npanels {\n  // fmt: off\n  board  { rows 3 }\n}\n",
+        "port   8080\n// fmt: off\norigins  \"https://ウェブ.example\",\n         \"https://b.example\"\n// fmt: on\ntheme   Dark\npanels {\n  // fmt: off\n  board  { rows 3 }\n}\n",
+        "port 8080\n// fmt: off\norigins  \"https://ウェブ.example\",\n         \"https://b.example\"\n// fmt: on\ntheme Dark\npanels {\n  // fmt: off\n  board  { rows 3 }\n}\n",
     );
 }
 

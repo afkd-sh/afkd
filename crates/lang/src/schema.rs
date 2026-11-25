@@ -2060,7 +2060,7 @@ pub(crate) fn listed_scratch(expr: &Expr) -> bool {
 /// The hint under a mismatch where a value of `want` goes, when `want` is a declared enum of
 /// plain members and the two types call for no hint of their own: the members, which a
 /// setting writes bare (§5.2). An enum with a member that carries values is set in full,
-/// `Build.queued`, so it gets none.
+/// `Build.Queued`, so it gets none.
 pub(crate) fn members_hint(want: &Type) -> Option<String> {
     match want {
         Type::Enum(e) if !e.carries => Some(format!("write one of {}", or_list(&e.members))),
@@ -2070,7 +2070,7 @@ pub(crate) fn members_hint(want: &Type) -> Option<String> {
 
 /// The hint under a mismatch where a string `expr` stands for a value of `want`, an enum whose
 /// members carry values (or its optional): such an enum is set in full, so the hint writes
-/// the member as `Build.queued` for a string that names one, and otherwise lists the members
+/// the member as `Build.Queued` for a string that names one, and otherwise lists the members
 /// in full. `None` for any other pair of types (§5.3).
 pub(crate) fn carrying_hint(expr: &Expr, want: &Type, found: &Type) -> Option<String> {
     let Type::Enum(e) = want.non_nil() else {
@@ -2251,8 +2251,8 @@ fn no_setting_value(span: Span, member: &str, write: &str) -> Diagnostic {
 }
 
 /// Whether `expr`, a value of type `want` (or its optional), is a dotted member of an enum
-/// whose members carry values, `.queued` or `.running(2)`, which settles it as an error: such
-/// an enum has no bare spelling, so a setting takes it in full, `Build.queued` (§5.3). A
+/// whose members carry values, `.Queued` or `.Running(2)`, which settles it as an error: such
+/// an enum has no bare spelling, so a setting takes it in full, `Build.Queued` (§5.3). A
 /// member of the enum is `.member is no setting value`, hinted with the member in full; any
 /// other is the enum's `has no member` error.
 fn dotted_member<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr, want: &Type) -> bool {

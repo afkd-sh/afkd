@@ -2867,9 +2867,9 @@ mod tests {
         // required; no effort enum of a compiled-in kind and no other kind to note.
         let manifest = KindSchema {
             settings: Schema::new(vec![
-                Key::new("tier", ValueType::words(&["small", "large"])),
+                Key::new("tier", ValueType::words(&["Small", "Large"])),
                 Key::new("budget", ValueType::Int { min: 1, max: 100 }).required(),
-                Key::new("effort", ValueType::words(&["quick", "deep"])),
+                Key::new("effort", ValueType::words(&["Quick", "Deep"])),
             ]),
             ..KindSchema::default()
         };
@@ -2886,9 +2886,9 @@ mod tests {
         assert_eq!(
             shown(&plugin)[3..],
             [
-                ("tier", "enum { small, large }", true, Optional),
+                ("tier", "enum { Small, Large }", true, Optional),
                 ("budget", "int", true, Required),
-                ("effort", "enum { quick, deep }", true, Optional),
+                ("effort", "enum { Quick, Deep }", true, Optional),
             ]
             .map(|(name, ty, named, presence)| (
                 name.to_owned(),

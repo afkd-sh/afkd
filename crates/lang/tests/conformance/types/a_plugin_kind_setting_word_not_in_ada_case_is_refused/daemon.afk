@@ -1,0 +1,15 @@
+// case: fail
+// spec: 13.3
+// refused: declares setting `tier` on kind `deep` with enum word `large`, which is not Ada_Case; name it `Large`
+// A config writes a kind setting's word bare, `tier Large`, so a plugin lists its `values`
+// in Ada_Case as it lists an enum's members: one listed as `large` is refused at install
+// and at load, with the word it should have.
+import "afkd"; import "svc:interval"
+import "@test/scribe"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    thinker := scribe.deep_agent(tier=.Small)
+  }
+}

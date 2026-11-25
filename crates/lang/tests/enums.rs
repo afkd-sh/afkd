@@ -45,9 +45,9 @@ fn the_enum_program_formats_as_written_and_folds_to_names() {
     assert_eq!(
         consts,
         [
-            r#"FIRST [apps.FIRST] = apps.Release{ locale: "ja_jp", target: "staging" }"#,
-            r"PORTS [apps.PORTS] = { production: 443, staging: 8080 }",
-            r#"PROD [apps.PROD] = "production""#,
+            r#"FIRST [apps.FIRST] = apps.Release{ locale: "Ja_Jp", target: "Staging" }"#,
+            r"PORTS [apps.PORTS] = { Production: 443, Staging: 8080 }",
+            r#"PROD [apps.PROD] = "Production""#,
         ]
     );
 }
@@ -67,20 +67,20 @@ fn an_enum_value_lowers_to_its_members_name() {
     };
     let text = |s: &str| Expr::Value(Value::Str(s.into()));
     let StmtKind::Expr(Expr::Call { args, .. }) = &code.body.stmts[0].kind else {
-        panic!("ship(.staging) is a call");
+        panic!("ship(.Staging) is a call");
     };
     assert_eq!(
         args,
         &[Arg {
             name: None,
             mutable: false,
-            value: text("staging")
+            value: text("Staging")
         }]
     );
     let StmtKind::Let { value, .. } = &code.body.stmts[1].kind else {
-        panic!("t := Target.production");
+        panic!("t := Target.Production");
     };
-    assert_eq!(value, &text("production"));
+    assert_eq!(value, &text("Production"));
     let StmtKind::Discard(Expr::Call { callee, args }) = &code.body.stmts[3].kind else {
         panic!("kanban.move_to is a call");
     };
@@ -90,7 +90,7 @@ fn an_enum_value_lowers_to_its_members_name() {
         Some(&Arg {
             name: Some("at".into()),
             mutable: false,
-            value: text("bottom"),
+            value: text("Bottom"),
         })
     );
 }

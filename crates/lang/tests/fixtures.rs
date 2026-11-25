@@ -244,7 +244,7 @@ fn the_complete_example_parses_clean() {
         .iter()
         .map(|m| m.name.name.as_str())
         .collect();
-    assert_eq!(members, ["blocked", "approved", "rejected"]);
+    assert_eq!(members, ["Blocked", "Approved", "Rejected"]);
 }
 
 #[test]
@@ -261,15 +261,15 @@ fn the_complete_example_reads_as_written() {
       .Err(e) =>
         fail("builder: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
-      return .blocked
+      return .Blocked
     match critic(prompt(critique))
       .Ok(_) =>
         {block}
       .Err(e) =>
         fail("critic: #{e.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
-      return .approved
-  .rejected
+      return .Approved
+  .Rejected
 "##
     );
     // A `$` line continued with `\` is one statement, its text as the shell reads it.
@@ -320,13 +320,13 @@ fn the_complete_example_reads_as_written() {
         {block}
       .Err(added) =>
         fail("kanban.add_member: #{added.message}")
-    match kanban.move_to(card, "In Progress", at=.top)
+    match kanban.move_to(card, "In Progress", at=.Top)
       .Ok(_) =>
         {block}
       .Err(moved) =>
         fail("kanban.move_to: #{moved.message}")
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-    match kanban.move_to(card, "Review", at=.top)
+    match kanban.move_to(card, "Review", at=.Top)
       .Ok(_) =>
         {block}
       .Err(moved) =>
@@ -343,7 +343,7 @@ fn the_complete_example_reads_as_written() {
       .Err(commented) =>
         fail("kanban.comment: #{commented.message}")
   on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-    match kanban.move_to(card, "Backlog", at=.bottom)
+    match kanban.move_to(card, "Backlog", at=.Bottom)
       .Ok(_) =>
         {block}
       .Err(moved) =>

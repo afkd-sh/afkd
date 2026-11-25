@@ -382,11 +382,11 @@ fn cases() -> Vec<(&'static str, Row)> {
 /// `json.encode`'s rows, each a value with the shape of its type and the `indent` it is
 /// passed, `None` when left out: the §14.10 table, over `Row :: struct { name: str, level:
 /// Level, seats: int? }`, whose declaration order is not byte-wise, and `Build :: enum {
-/// queued, running(int), failed(str, int) }`. Kept apart from [`cases`]: the twin takes a
+/// Queued, Running(int), Failed(str, int) }`. Kept apart from [`cases`]: the twin takes a
 /// lookup of the struct's fields, and the engine a shape.
 fn json_cases() -> Vec<(&'static str, Value, ReplyShape, Option<bool>)> {
     let level = Shape::Enum {
-        members: vec!["low".to_owned(), "high".to_owned()],
+        members: vec!["Low".to_owned(), "High".to_owned()],
         description: None,
     };
     let field = |name: &str, shape: Shape| ShapeField {
@@ -416,9 +416,9 @@ fn json_cases() -> Vec<(&'static str, Value, ReplyShape, Option<bool>)> {
             name: "Build".to_owned(),
             def: "Build".to_owned(),
             members: vec![
-                member("queued", vec![]),
-                member("running", vec![Shape::Int]),
-                member("failed", vec![Shape::String, Shape::Int]),
+                member("Queued", vec![]),
+                member("Running", vec![Shape::Int]),
+                member("Failed", vec![Shape::String, Shape::Int]),
             ],
             description: None,
         }],
@@ -426,7 +426,7 @@ fn json_cases() -> Vec<(&'static str, Value, ReplyShape, Option<bool>)> {
     let row = Value::Struct {
         name: "Row".to_owned(),
         fields: Entries::from([
-            ("level".to_owned(), text("high")),
+            ("level".to_owned(), text("High")),
             ("name".to_owned(), text("Kia — 日本")),
             ("seats".to_owned(), Value::Nil),
         ]),
@@ -446,20 +446,20 @@ fn json_cases() -> Vec<(&'static str, Value, ReplyShape, Option<bool>)> {
             None,
         ),
         (
-            "Build.failed",
-            build("failed", vec![text("red"), Value::Int(101)]),
+            "Build.Failed",
+            build("Failed", vec![text("red"), Value::Int(101)]),
             shaped("Build", Shape::Tagged(0)),
             None,
         ),
         (
-            "Build.running",
-            build("running", vec![Value::Int(2)]),
+            "Build.Running",
+            build("Running", vec![Value::Int(2)]),
             shaped("Build", Shape::Tagged(0)),
             None,
         ),
         (
-            "Level.low",
-            text("low"),
+            "Level.Low",
+            text("Low"),
             shaped("Level", level.clone()),
             None,
         ),

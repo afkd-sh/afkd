@@ -23,7 +23,7 @@ develop :: service(kanban) {
       .Ok(_) => { }
       .Err(added) => fail("kanban.add_member: #{added.message}")
     }
-    match kanban.move_to(card, "In Progress", at=.top) {
+    match kanban.move_to(card, "In Progress", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }

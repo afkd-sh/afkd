@@ -600,7 +600,7 @@ mod tests {
                     // A handle crosses as the item it names, nothing else of it.
                     "card": {"id": "42", "key": "kanban:42"},
                     "list": "In Progress — 進行中",
-                    "at": "top",
+                    "at": "Top",
                     "note": "two\nlines `$(id)` \"q\" — 注記 ✓",
                 },
                 // The fixture's manifest declares no `[config]`.

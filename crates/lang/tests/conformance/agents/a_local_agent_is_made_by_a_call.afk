@@ -18,7 +18,7 @@ site :: service(manual) {
       tools   "Read", "Grep"
       skills  "review — 日本"
     }
-    fast := agent(kanban.fast) { tier large } // error: a local agent is made by a call: kanban.fast_agent(…) // hint: write fast := kanban.fast_agent(tier=.large)
+    fast := agent(kanban.fast) { tier Large } // error: a local agent is made by a call: kanban.fast_agent(…) // hint: write fast := kanban.fast_agent(tier=.Large)
     quick := agent(claude) // error: a local agent is made by a call: claude.agent(…) // hint: write quick := claude.agent()
     files: list[Bad_File] = finder("find every invalid file") ?? []
     $ echo "#{len(files)} #{writer("w") ?? ""} #{fast("f") ?? ""} #{quick("q") ?? ""}"

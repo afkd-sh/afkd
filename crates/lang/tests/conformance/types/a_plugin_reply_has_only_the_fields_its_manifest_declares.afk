@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "@test/scribe"
 
 writer :: agent(scribe) { model "scribe-2" }
-thinker :: agent(scribe.deep) { tier large }
+thinker :: agent(scribe.deep) { tier Large }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

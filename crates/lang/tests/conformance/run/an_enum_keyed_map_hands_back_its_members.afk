@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"; import "std:json"
 
 /// Where a build ships — 出荷先.
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 deploy :: proc(t: Target) {
   $ echo deploy --target #{t}
@@ -14,22 +14,22 @@ deploy :: proc(t: Target) {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    mut counts: map[Target, int] = { production: 2 }
-    counts[.staging] = 1
+    mut counts: map[Target, int] = { Production: 2 }
+    counts[.Staging] = 1
     for t in keys(counts) {
       match t {
-        .staging => $ echo #{t}: 試験 #{counts[t] ?? 0}
-        .production => $ echo #{t}: 本番 #{counts[t] ?? 0}
+        .Staging => $ echo #{t}: 試験 #{counts[t] ?? 0}
+        .Production => $ echo #{t}: 本番 #{counts[t] ?? 0}
       }
       deploy(t)
     }
-    delete_key(counts, .production)
-    $ echo left #{len(counts)} #{has_key(counts, .staging)} #{has_key(counts, .production)}
-    match json.decode[map[Target, int]]("{\"staging\": 2, \"production\": 0}") {
-      .Ok(read) => $ echo decoded #{len(read)}, staging #{read[.staging] ?? -1}
+    delete_key(counts, .Production)
+    $ echo left #{len(counts)} #{has_key(counts, .Staging)} #{has_key(counts, .Production)}
+    match json.decode[map[Target, int]]("{\"Staging\": 2, \"Production\": 0}") {
+      .Ok(read) => $ echo decoded #{len(read)}, staging #{read[.Staging] ?? -1}
       .Err(e) => $ echo #{e.path}: #{e.message}
     }
-    match json.decode[map[Target, int]]("{\"staging\": 1, \"nope 🦀\": 1}") {
+    match json.decode[map[Target, int]]("{\"Staging\": 1, \"nope 🦀\": 1}") {
       .Ok(read) => $ echo decoded #{len(read)}
       .Err(e) => $ echo #{e.path}: #{e.message}
     }

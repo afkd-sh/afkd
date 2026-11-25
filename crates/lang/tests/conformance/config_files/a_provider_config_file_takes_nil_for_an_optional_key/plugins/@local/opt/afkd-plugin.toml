@@ -11,7 +11,7 @@ exec = "afkd-opt"
 
 [[enum]]
 name = "Priority"
-values = ["urgent", "high", "normal", "low"]
+values = ["Urgent", "High", "Normal", "Low"]
 
 [[action]]
 name = "rank"
@@ -30,8 +30,8 @@ type = "Priority?"
 [[config.setting]]
 name = "mode"
 type = "enum?"
-values = ["fast", "safe"]
-default = "safe"
+values = ["Fast", "Safe"]
+default = "Safe"
 
 [[config.setting]]
 name = "level"
@@ -40,7 +40,7 @@ type = "list[Priority]?"
 [[config.setting]]
 name = "ceiling"
 type = "Priority"
-default = "low"
+default = "Low"
 
 [[config.setting]]
 name = "retries"

@@ -24,7 +24,7 @@ pick :: proc(model: str, t: duration, plan: Plan) -> str {
   planned := claude.agent(effort=plan.effort)
   sums := codex.agent[int](model=model, timeout=t)
   notes := scribe.agent(model=model)
-  thinker := scribe.deep_agent(tier=.small, timeout=t)
+  thinker := scribe.deep_agent(tier=.Small, timeout=t)
   chat := claude.session(writer)
 
   n := count(finder) + (sums("add 2 and 3") ?? 0)

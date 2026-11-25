@@ -8,7 +8,7 @@ exec = "afkd-ranks"
 
 [[enum]]
 name = "Priority"
-values = ["urgent", "high", "normal", "low"]
+values = ["Urgent", "High", "Normal", "Low"]
 
 [[action]]
 name = "rank"
@@ -23,19 +23,19 @@ name = "rank"
 [[config.setting]]
 name = "default_priority"
 type = "Priority"
-default = "normal"
+default = "Normal"
 
 [[config.setting]]
 name = "floor"
 type = "Priority"
-default = "low"
+default = "Low"
 
 [[config.setting]]
 name = "ceiling"
 type = "Priority"
-default = "urgent"
+default = "Urgent"
 
 [[config.setting]]
 name = "mode"
 type = "enum"
-values = ["fast", "safe"]
+values = ["Fast", "Safe"]

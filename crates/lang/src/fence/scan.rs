@@ -306,8 +306,11 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                     _ => continue,
                 }
             }
+            // An agent is `lower_snake`, so a name written as a type's before its `(` is an
+            // enum member that carries values, `Failed(str, int)`, not a call.
             (name, "(")
                 if name != "queue"
+                    && !name.starts_with(|c: char| c.is_ascii_uppercase())
                     && !is_reserved_word(name)
                     && stdlib::lookup(None, name).is_none() =>
             {

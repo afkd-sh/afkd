@@ -1079,23 +1079,23 @@ fn an_enum_keyed_maps_keys_come_back_as_its_members() {
     let path = place.write(
         "ship.afk",
         r"/// Where a build ships — 出荷先.
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 deploy :: proc(t: Target) {
   match t {
-    .staging => $ echo deploy #{t} — 出荷 試験
-    .production => $ echo deploy #{t} — 出荷 本番
+    .Staging => $ echo deploy #{t} — 出荷 試験
+    .Production => $ echo deploy #{t} — 出荷 本番
   }
 }
 
 main :: proc() {
-  mut counts: map[Target, int] = { production: 2 }
-  counts[.staging] = 1
+  mut counts: map[Target, int] = { Production: 2 }
+  counts[.Staging] = 1
   for t in keys(counts) {
     deploy(t)
   }
-  delete_key(counts, .production)
-  $ echo #{has_key(counts, .staging)} #{has_key(counts, .production)} #{counts[.staging] ?? 0}
+  delete_key(counts, .Production)
+  $ echo #{has_key(counts, .Staging)} #{has_key(counts, .Production)} #{counts[.Staging] ?? 0}
 }
 ",
     );
@@ -1103,7 +1103,7 @@ main :: proc() {
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "deploy production — 出荷 本番\ndeploy staging — 出荷 試験\ntrue false 1\n"
+        "deploy Production — 出荷 本番\ndeploy Staging — 出荷 試験\ntrue false 1\n"
     );
     assert_eq!(text(&out.stderr), "", "nothing went wrong");
 }
@@ -2546,7 +2546,7 @@ fn json_decode_reads_rows_through_a_script() {
 import "std:io"
 import "std:json"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
 
@@ -2568,15 +2568,15 @@ main :: proc(args: list[str]) {
     );
     place.write(
         "rader.json",
-        "[\n  {\"name\": \"Kia Ceed — 日本 ✓\", \"level\": \"high\", \"seats\": 5, \
+        "[\n  {\"name\": \"Kia Ceed — 日本 ✓\", \"level\": \"High\", \"seats\": 5, \
          \"tags\": {\"日本\": 1, \"a.b\": 2}},\n  {\"name\": \"VW \\\"ID.3\\\"\", \"level\": \
-         \"low\", \"seats\": null, \"tags\": {}},\n  {\"name\": \"Volvo\", \"level\": \"low\", \
+         \"Low\", \"seats\": null, \"tags\": {}},\n  {\"name\": \"Volvo\", \"level\": \"Low\", \
          \"tags\": {}}\n]\n",
     );
     place.write(
         "trasig.json",
-        "[{\"name\": \"a\", \"level\": \"low\", \"tags\": {}}, {\"name\": \"b\", \"level\": \
-         \"urgent\", \"tags\": {}}]",
+        "[{\"name\": \"a\", \"level\": \"Low\", \"tags\": {}}, {\"name\": \"b\", \"level\": \
+         \"Urgent\", \"tags\": {}}]",
     );
     let script = script.to_str().unwrap();
 
@@ -2584,7 +2584,7 @@ main :: proc(args: list[str]) {
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "Kia Ceed — 日本 ✓ | high | 5 | 2\nVW \"ID.3\" | low | 0 | 0\nVolvo | low | 0 | 0\n"
+        "Kia Ceed — 日本 ✓ | High | 5 | 2\nVW \"ID.3\" | Low | 0 | 0\nVolvo | Low | 0 | 0\n"
     );
 
     let out = place.run(&[script, "trasig.json"]);
@@ -2592,7 +2592,7 @@ main :: proc(args: list[str]) {
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert_eq!(
         text(&out.stdout),
-        "path=[1].level [1].level is \"urgent\", not one of \"low\", \"high\"\n"
+        "path=[1].level [1].level is \"Urgent\", not one of \"Low\", \"High\"\n"
     );
     assert!(
         stderr.contains("trasig.json is no list of rows"),
@@ -2762,7 +2762,7 @@ Box[T] :: struct { value: T, seen: list[T] }
 
 Job :: struct { name: str }
 
-Stage :: enum { canary, full }
+Stage :: enum { Canary, Full }
 
 Slot[T]  :: Box[T]
 Ints     :: Box[int]
@@ -2777,7 +2777,7 @@ Target :: schema {
 
 staging :: Target {
   hosts "夜間.example.com"
-  stages canary
+  stages Canary
 }
 
 FIRST  :: Slot{ value: 1, seen: [ ] }
@@ -2799,7 +2799,7 @@ NOTHING :: total([ ])
 main :: proc() {
   io.println("#{FIRST.value} #{TWO.value} #{WORKER.name} #{LIST[0].seen[0]} #{MADE.value} #{NOTHING}")
   for host in staging.hosts {
-    io.println("#{host} #{len(staging.stages)} #{staging.stages[0] == .canary}")
+    io.println("#{host} #{len(staging.stages)} #{staging.stages[0] == .Canary}")
   }
 }
 "##,
@@ -2832,7 +2832,7 @@ fn json_encode_writes_rows_through_a_script() {
 import "std:io"
 import "std:json"; import "std:list"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int], price: float }
 
@@ -2859,8 +2859,8 @@ main :: proc(args: list[str]) {
     place.write(
         "rader.json",
         "[\n  {\"tags\": {\"日本\": 1, \"B\": 2, \"a.b\": 3}, \"price\": 345, \"name\": \
-         \"Kia Ceed — 日本 ✓\", \"level\": \"high\", \"seats\": 5},\n  {\"name\": \"VW \
-         \\\"ID.3\\\"\\ttab\", \"level\": \"low\", \"seats\": null, \"tags\": {}, \"price\": \
+         \"Kia Ceed — 日本 ✓\", \"level\": \"High\", \"seats\": 5},\n  {\"name\": \"VW \
+         \\\"ID.3\\\"\\ttab\", \"level\": \"Low\", \"seats\": null, \"tags\": {}, \"price\": \
          0.05}\n]\n",
     );
     let script = script.to_str().unwrap();
@@ -2869,10 +2869,10 @@ main :: proc(args: list[str]) {
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "[{\"name\":\"Kia Ceed — 日本 ✓\",\"level\":\"high\",\"seats\":5,\"tags\":{\"B\":2,\
+        "[{\"name\":\"Kia Ceed — 日本 ✓\",\"level\":\"High\",\"seats\":5,\"tags\":{\"B\":2,\
          \"a.b\":3,\"日本\":1},\"price\":690.0},{\"name\":\"VW \\\"ID.3\\\"\\ttab\",\"level\":\
-         \"low\",\"seats\":null,\"tags\":{},\"price\":0.1}]\n\
-         {\n  \"name\": \"Kia Ceed — 日本 ✓\",\n  \"level\": \"high\",\n  \"seats\": 5,\n  \
+         \"Low\",\"seats\":null,\"tags\":{},\"price\":0.1}]\n\
+         {\n  \"name\": \"Kia Ceed — 日本 ✓\",\n  \"level\": \"High\",\n  \"seats\": 5,\n  \
          \"tags\": {\n    \"B\": 2,\n    \"a.b\": 3,\n    \"日本\": 1\n  },\n  \"price\": 690.0\n}\n\
          true\n"
     );

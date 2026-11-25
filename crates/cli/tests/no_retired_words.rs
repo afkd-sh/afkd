@@ -225,11 +225,15 @@ const RESULT_WORD_CASE: &str = "crates/lang/tests/conformance/types/\
 const RESULT_WORD_ALLOWED: &[(&str, &str)] = &[
     (
         "crates/lang/tests/conformance/types/an_enum_member_named_ok_carries_no_values.afk",
-        "Verdict :: enum { Ok(int), Err(str), no }",
+        "Verdict :: enum { Ok(int), Err(str), No }",
     ),
     (
         "crates/lang/tests/conformance/types/a_result_member_carries_one_value.afk",
         "with a value for each of Ok(int)",
+    ),
+    (
+        "docs/lang-v2.md",
+        "`Ok(int)` is a load error, `a member named Ok cannot carry values`",
     ),
     ("docs/language/reference.md", "for `Ok(int)`. Hint:"),
     (

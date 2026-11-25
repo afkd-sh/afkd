@@ -8,7 +8,7 @@
 import "afkd"; import "svc:manual"
 import "std:env"; import "std:list"; import "std:os"
 
-Tier :: enum { small, large }
+Tier :: enum { Small, Large }
 
 HOME :: env.get("HOME") ?? "/root"
 
@@ -31,7 +31,7 @@ repo_dirs :: proc() -> list[str] {
 ///
 /// Returns its tier.
 size_of :: proc(dir: str, cutoff := 9) -> Tier {
-  if len(dir) > cutoff { .large } else { .small }
+  if len(dir) > cutoff { .Large } else { .Small }
 }
 
 /// Each dir with its tier's word, in order.
@@ -44,8 +44,8 @@ labelled :: proc(dirs: list[str]) -> list[str] {
   mut out: list[str] = [ ]
   for i, dir in dirs {
     word := match size_of(dir) {
-      .small => "small"
-      .large => "large"
+      .Small => "small"
+      .Large => "large"
     }
     out = list.concat(out, [ "#{i}:#{dir}:#{word}" ])
   }

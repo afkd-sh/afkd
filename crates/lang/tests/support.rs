@@ -1324,12 +1324,12 @@ pub(crate) fn assert_check(
 ///   hook the outcome too, written out as a manifest would. Its actions each take a
 ///   `kanban.Card` first: `add_label(card, label)`, `add_member(card, member)` with
 ///   `member` defaulting to `"me"`, as the real tracker's,
-///   `move_to(card, list, ~at)` with `at` `top` or `bottom`, defaulting to `top`, and
+///   `move_to(card, list, ~at)` with `at` `Top` or `Bottom`, defaulting to `Top`, and
 ///   `comment(card, text)`;
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` (a `model`
 ///   string), made by `scribe.agent(…)`, whose reply declares `verdict`, `score` (an int)
-///   and `tags` (a `list[str]`), and `deep` (a `tier`, `small` or `large`, and its own
+///   and `tags` (a `list[str]`), and `deep` (a `tier`, `Small` or `Large`, and its own
 ///   tools by name in `allow` and `deny`, each a `list[str]`), made by
 ///   `scribe.deep_agent(…)`, whose reply declares none;
 /// - `@acme/kanban`, a provider that declares nothing, whose leaf clashes with
@@ -1362,7 +1362,7 @@ impl TestSchemas {
                 Key::new("token", string()).required(),
                 Key::new("pick_from", string()).required(),
                 Key::new("min_age", ValueType::Duration),
-                Key::new("discuss_with", ValueType::words(&["owner", "anyone"])),
+                Key::new("discuss_with", ValueType::words(&["Owner", "Anyone"])),
                 Key::new("on_claim", slot(Timing::PreRun, vec![card()])),
                 Key::new(
                     "on_done",
@@ -1397,7 +1397,7 @@ impl TestSchemas {
         let fast = KindSchema {
             settings: Schema::new(vec![Key::new(
                 "tier",
-                ValueType::words(&["small", "large"]),
+                ValueType::words(&["Small", "Large"]),
             )]),
             claims: false,
             ..KindSchema::default()
@@ -1414,8 +1414,8 @@ impl TestSchemas {
         let at = ParamSchema {
             named_only: true,
             required: false,
-            default: Some(afkd_lang::Value::Str("top".into())),
-            ..action_param("at", ParamType::Value(ValueType::words(&["top", "bottom"])))
+            default: Some(afkd_lang::Value::Str("Top".into())),
+            ..action_param("at", ParamType::Value(ValueType::words(&["Top", "Bottom"])))
         };
         let member = ParamSchema {
             required: false,
@@ -1504,7 +1504,7 @@ impl TestSchemas {
                 (
                     "deep".into(),
                     worker(vec![
-                        Key::new("tier", ValueType::words(&["small", "large"])),
+                        Key::new("tier", ValueType::words(&["Small", "Large"])),
                         Key::new("allow", ValueType::list(string())),
                         Key::new("deny", ValueType::list(string())),
                     ]),
@@ -1521,12 +1521,12 @@ impl TestSchemas {
                         max: 65_535,
                     },
                 ),
-                Key::new("theme", ValueType::words(&["light", "dark"])),
+                Key::new("theme", ValueType::words(&["Light", "Dark"])),
                 Key::new("token", string()).required(),
                 Key::new("origins", ValueType::list(string())),
                 Key::new(
                     "panels",
-                    ValueType::list(ValueType::words(&["board", "runs", "log"])),
+                    ValueType::list(ValueType::words(&["Board", "Runs", "Log"])),
                 ),
             ])),
             ..PluginSchema::default()

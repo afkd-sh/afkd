@@ -5,7 +5,7 @@
 // the proc, and an arm's statement may assign a local outside the match.
 import "afkd"; import "svc:manual"
 
-Level :: enum { low, medium, high }
+Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -16,8 +16,8 @@ lane_of :: proc(name: str) -> result[int, str] {
 
 word :: proc(level: Level) -> str {
   match level {
-    .low => return "calm"
-    .medium => return "watch"
+    .Low => return "calm"
+    .Medium => return "watch"
     _ => { }
   }
   "page — 呼び出し"
@@ -41,7 +41,7 @@ site :: service(manual) {
         .Err(e) => $ echo #{e}
       }
     }
-    $ echo #{word(.low)} #{word(.medium)} #{word(.high)}
+    $ echo #{word(.Low)} #{word(.Medium)} #{word(.High)}
     $ echo first #{first_lane([ "web", "ops", "db" ])}
     mut lane := 5
     match lane_of("db") { .Ok(found) => lane = found; .Err(_) => lane = 0 }

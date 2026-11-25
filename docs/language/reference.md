@@ -271,19 +271,20 @@ Every declared name is written in the case its kind takes:
 
 | Case | Example | Applies to |
 | --- | --- | --- |
-| `Ada_Case` | `Repo`, `Http_Request` | types: structs, enums, schemas and type aliases, which also load in `PascalCase` with a warning, and a plugin's handle types, which `afkd install` refuses otherwise |
+| `Ada_Case` | `Repo`, `Http_Request`, `In_Review` | types: structs, enums, schemas and type aliases, and an enum's members, which also load in `PascalCase` with a warning; and a plugin's types, members and words, which `afkd install` refuses otherwise |
 | `UPPER_SNAKE` | `REPO`, `GIT_WRITES` | constants: every `name :: value`, top-level or in a block, that is not a definition, proc, struct, enum, schema, type alias or instance |
-| `lower_snake` | `run_tests`, `repo_jail` | everything else declared: procs, agents, jails, queues, services, schema instances, parameters, locals, loop variables, struct and schema fields, enum members, package directories and `as` names |
+| `lower_snake` | `run_tests`, `repo_jail` | everything else declared: procs, agents, jails, queues, services, schema instances, parameters, locals, loop variables, struct and schema fields, package directories and `as` names |
 
 - A name is split into words at each `_` and wherever its case changes: `myRepo` is `my` `Repo`, `HTTPRequest` is `HTTP` `Request`, and `SHA256SUM` and `v2` are one word each.
 - `lower_snake` writes every word in lower case, `UPPER_SNAKE` every word in upper case, and `Ada_Case` capitalises each word. The words are joined by one `_`, so a leading, trailing or doubled `_` is out of case.
-- A name out of case is an error whose hint writes it in case: `myRepo` to `my_repo`, `sites` to `SITES`, a struct `repo_info` to `Repo_Info`.
-- A struct, enum, schema or type alias may be named in `PascalCase` instead, every word capitalised and the words joined with no `_`: `DeployTarget`, `HttpRequest`. Such a name loads and means the same as any other type's name, and a config writes it as declared wherever it uses the type. `afkd lint` warns at each such declaration with its `pascal-case` rule, whose hint writes the name in `Ada_Case`, `DeployTarget` to `Deploy_Target`, since `Ada_Case` is the language's own style (§16.4). A name in capitals, `HTTPRequest`, or with a lower-case first word, `deployTarget`, is in neither case and is an error. A plugin's handle type stays `Ada_Case`.
-- Map keys are data and are not checked, and neither are afkd's and plugins' own words: enum words, kind names, and the names a plugin gives its actions and fields.
+- A name out of case is an error whose hint writes it in case: `myRepo` to `my_repo`, `sites` to `SITES`, a struct `repo_info` to `Repo_Info`, an enum member `in_review` to `In_Review`.
+- A struct, enum, schema or type alias, or an enum's member, may be named in `PascalCase` instead, every word capitalised and the words joined with no `_`: `DeployTarget`, `HttpRequest`, `InReview`. Such a name loads and means the same as any other name of its kind, and a config writes it as declared wherever it uses it. `afkd lint` warns at each such declaration with its `pascal-case` rule, whose hint writes the name in `Ada_Case`, `DeployTarget` to `Deploy_Target`, `InReview` to `In_Review`, since `Ada_Case` is the language's own style (§16.4). A name in capitals, `HTTPRequest`, or with a lower-case first word, `deployTarget`, `in_review`, is in neither case and is an error. A plugin's types, members and words stay `Ada_Case`.
+- An enum's members are checked as a type's name is, wherever the enum is declared: a member named `result`, `list` or `map` is out of case like any other lower-case member, and a member named `Ok` or `Err` is `Ada_Case` and subject to §2.4's rule for them. A member that differs only in case from an earlier one is left to the duplicate check (§2.4), and a reserved word or `_` is not a member name at all (§1.6).
+- Map keys are data and are not checked, and neither are kind names and the names a plugin gives its actions and fields. The members and words that afkd and plugins declare, `.On_Fail`, `.High`, `.Bypass_Permissions`, are `Ada_Case` themselves: a plugin's manifest that declares one in another case, a member of an `[[enum]]`, a `values` word of an `enum` parameter, field or setting, is refused at install (§13.3).
 - The eight global built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters (§2.1). Every declared or package type is `Ada_Case`, or `PascalCase` with a warning, and a declared struct, enum, schema or type alias cannot take a global type's name, nor `List`, `Map` or `Result`, which a written type reads as the global one.
 
 ```afk
-Method :: enum { get, post }
+Method :: enum { Get, Post }
 
 Http_Request :: struct {
   url: str,
@@ -301,7 +302,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 **Errors**
 
-- `<kind> "<name>" is not <case>`, where `<kind>` is what the name declares: `constant "sites" is not UPPER_SNAKE`, `struct "HTTPRequest" is not Ada_Case`, `type alias "HTTPRequest" is not Ada_Case`, `parameter "phaseName" is not lower_snake`, `enum member "POST" is not lower_snake`. Hint: `rename it to "<name in case>"`.
+- `<kind> "<name>" is not <case>`, where `<kind>` is what the name declares: `constant "sites" is not UPPER_SNAKE`, `struct "HTTPRequest" is not Ada_Case`, `type alias "HTTPRequest" is not Ada_Case`, `parameter "phaseName" is not lower_snake`, `enum member "in_review" is not Ada_Case`. Hint: `rename it to "<name in case>"`.
 - For a name that no case can spell, such as `_1`, the hint is `start it with a letter`.
 - `constant "Again" is not UPPER_SNAKE`, for an `Ada_Case` name with a value after `::`, which would declare a type alias were the value a type (§2.14), with the note `an Ada_Case name declares a type alias, and retry is not a type`. Hint: `write AGAIN :: retry`. A `PascalCase` name, `DeployStep :: retry`, gets the note `a PascalCase name declares a type alias, and retry is not a type`. A value longer than 40 bytes or over more than one line is not quoted: the note reads `an Ada_Case name declares a type alias, and its value is not a type`, and the hint `write DEFAULTS :: …`.
 - `proc "step" has no block`, for a `lower_snake` or `UPPER_SNAKE` name with a proc type and no block after `::`. Hint: `a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)`, the name in `Ada_Case`.
@@ -376,7 +377,7 @@ entry         = ( identifier | string_lit ) ':' expr
 
 **`nil`** is the value of a `T?` that holds nothing (§2.6). It is written only where a `T?` is expected: an argument, a return value, a struct field, an `=` to a `T?` place, an item of a list of `T?`, a parameter's default, and either side of `==` or `!=`.
 
-**Enum values** are a `.` directly followed by a member's name, `.staging`, where an expression starts. The value belongs to the enum its context expects (§2.4).
+**Enum values** are a `.` directly followed by a member's name, `.Staging`, where an expression starts. The value belongs to the enum its context expects (§2.4).
 
 **Lists** are `[ a, b, c ]`, items separated by commas. A list on one line has no trailing comma; a list over several lines ends every item, the last one included, with a comma. `[ ]` is the empty list. A setting writes a list without its brackets, `paths "docs/", "README.md"` (§5.3); code and constants always write them.
 
@@ -516,7 +517,7 @@ The language is statically typed: every expression's type is known at load, befo
 | `list[T]` | ordered items of one type | `[ "blog", "docs" ]` | §2.3 |
 | `map[K, V]` | keys of type `K`, a `str` or an enum, to values of type `V` | `{ blog: "/srv/blog" }` | §2.3 |
 | `result[T, E]` | a `T` that worked or an `E` that did not | `.Ok(3)`, `.Err("no lane")` | §2.13 |
-| enum types | a member of a declared set | `Target.staging`, `.staging` | §2.4 |
+| enum types | a member of a declared set | `Target.Staging`, `.Staging` | §2.4 |
 | struct types | declared records | `Repo{ path: "/srv/afkd" }` | §2.5 |
 | `T?` | a `T` or `nil` | `str?`, `nil` | §2.6 |
 | proc types | a proc of the signature | `proc(dir: str) -> bool` | §2.7 |
@@ -593,10 +594,10 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 
 - `list[T]` is an ordered sequence of `T`s, indexed from `0` (§3.6).
 - `map[K, V]` maps keys of type `K` to `V` values. The key type is always written: a `str` or an enum whose members carry no values, as in `map[str, int]` and `map[Target, int]`.
-- An index, a `for`, `has_key` and `delete_key` take a `K`, so a `.member` key takes the map's enum, `counts[.staging]`, and `keys` gives a `list[K]` (§2.4, §14.2). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names["#{t}"]` keys a `str` map by a member's name.
-- A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ staging: 1 }`, as a `.member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
+- An index, a `for`, `has_key` and `delete_key` take a `K`, so a `.Member` key takes the map's enum, `counts[.Staging]`, and `keys` gives a `list[K]` (§2.4, §14.2). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names["#{t}"]` keys a `str` map by a member's name.
+- A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ Staging: 1 }`, as a `.Member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
 - Reading a key gives a `V?`, since the key may be missing (§2.6).
-- A literal's items, or its values, share one type: the first item's. A `.member` item takes the enum a typed context gives, or the one the first item names.
+- A literal's items, or its values, share one type: the first item's. A `.Member` item takes the enum a typed context gives, or the one the first item names.
 - An empty `[ ]` or `{ }` takes its item type from where it stands: an argument, as in `list.concat(xs, [ ])`, or an assignment to a typed local or field. Where nothing gives it one, such as `x := [ ]`, it is an error.
 - A list or map is copied on assignment and on every call (§2.12), and changed only through the name that holds it (§4.4).
 - Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `contains` and `has_key` look for one (§3.3), and `list.concat` joins two lists (§14.24). `sort`, `reverse`, `slice` and `unique` give a new list from one, and `keys` and `values` list a map's keys and values in key order (§14.2).
@@ -617,7 +618,7 @@ $ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
 
 - `list items share one type: expected <type>, found <type>`, and `map values share one type: …`. The hint writes the item as the first one's type where a literal can be, as in `write "3"`, and otherwise says `every item has the first item's type, <type>`.
 - `cannot infer the item type of an empty list`, and `cannot infer the value type of an empty map`. Hint: `write it where its type is known, such as an argument or an assignment to a typed local`.
-- `expected str, found int`, for a key that is not of the map's key type, here `str`. Hint: `write "1"`. For a `map[Target, int]` keyed by `"staging"` it is `expected Target, found str`, hint `write .staging`.
+- `expected str, found int`, for a key that is not of the map's key type, here `str`. Hint: `write "1"`. For a `map[Target, int]` keyed by `"Staging"` it is `expected Target, found str`, hint `write .Staging`.
 - `a map's type names its key and its value`, for a map type written with one type, as in `seen: map[int]`. Hint: `write map[str, int]`. The map is read as that, so nothing else is reported of it.
 - `<K> cannot key a map`, for any other key type, as `int cannot key a map` for `map[int, str]`, a type parameter's `T cannot key a map` for `map[T, int]` (§6.7), and an enum whose members carry values. Hint: `a map is keyed by str or by an enum whose members carry no values, as in map[str, str]`, with the map's own value type.
 - `Target has no member "stagng"`, for a literal's key where a `map[Target, V]` is expected. Hint: `did you mean staging?`.
@@ -627,31 +628,31 @@ $ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
 ```text
 enum_decl = identifier '::' 'enum' '{' member { ',' member } [ ',' ] '}'
 member    = identifier [ '(' type { ',' type } [ ',' ] ')' ]
-enum_val  = '.' identifier | qualified_name '.' identifier     (Target.staging, shared.Target.staging)
-member_build = enum_val '(' expr { ',' expr } [ ',' ] ')'      (.failed("red", 101), Build.failed("red", 101))
+enum_val  = '.' identifier | qualified_name '.' identifier     (Target.Staging, shared.Target.Staging)
+member_build = enum_val '(' expr { ',' expr } [ ',' ] ')'      (.Failed("red", 101), Build.Failed("red", 101))
 ```
 
 An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.6). A member may carry values, each member its own.
 
-- The enum's name is `Ada_Case` and its members are `lower_snake` (§1.5). It has at least one member, no member twice, and no two members that differ only in case.
-- **`.member`** is a value wherever the expected enum is known: an argument, a return value, a parameter's default, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, a key of a map keyed by the enum, `counts[.staging]` and `has_key(counts, .staging)`, and an item of a list whose item type is known. Elsewhere the value is written in full, `Target.staging`, or `shared.Target.staging` for another package's enum.
+- The enum's name and its members are `Ada_Case` (§1.5), `Target` and `In_Review`. It has at least one member, no member twice, and no two members that differ only in case.
+- **`.Member`** is a value wherever the expected enum is known: an argument, a return value, a parameter's default, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, a key of a map keyed by the enum, `counts[.Staging]` and `has_key(counts, .Staging)`, and an item of a list whose item type is known. Elsewhere the value is written in full, `Target.Staging`, or `shared.Target.Staging` for another package's enum.
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail`, and only that: `keep_runs .On_Fail` is an error (§5.3). So does a member of a config's own enum in a schema instance's settings (§5.5).
-- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above: `.urgent` where its type is known and `desk.Priority.urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority high`, or the member in full or a constant of it, `min_priority desk.Priority.high`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.urgent` beside `Prio :: desk.Priority` (§2.14).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.Bottom`, and so does the call that makes an agent, `effort=.High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail`, and only that: `keep_runs .On_Fail` is an error (§5.3). So does a member of a config's own enum in a schema instance's settings (§5.5).
+- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above, its members `Ada_Case` as a config's own are and a manifest that spells one otherwise refused (§13.3): `.Urgent` where its type is known and `desk.Priority.Urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority High`, or the member in full or a constant of it, `min_priority desk.Priority.High`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.Urgent` beside `Prio :: desk.Priority` (§2.14).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
-**Members that carry values.** A member may declare the types of values it carries, in order: `failed(str, int)`.
+**Members that carry values.** A member may declare the types of values it carries, in order: `Failed(str, int)`.
 
-- A member is `name`, or `name(type, …)` with at least one type, which follow the comma rules of lists (§1.7). Each is any type a struct field may have (§2.5): a primitive, a list, a map, a struct, another enum, a `T?` or a result. The places have no names. One enum may mix members that carry values with members that carry nothing, and an enum none of whose members carries a value is a set of names, with every rule above.
-- **Building.** `.failed("clippy is red", 101)` builds one, its values in the member's order, wherever `.member` stands, and `Build.failed(…)` or `shared.Build.failed(…)` elsewhere. Each value is checked against its place's type. A constant and a parameter's default may be one, `X :: Build.running(2)`.
-- **Reading.** Only `match` reads the values, by position: `.failed(why, code)` binds each as a local of the arm, and `_` in a place binds nothing (§4.14). There is no field or index on such a value.
+- A member is `Name`, or `Name(type, …)` with at least one type, which follow the comma rules of lists (§1.7). Each is any type a struct field may have (§2.5): a primitive, a list, a map, a struct, another enum, a `T?` or a result. The places have no names. One enum may mix members that carry values with members that carry nothing, and an enum none of whose members carries a value is a set of names, with every rule above.
+- **Building.** `.Failed("clippy is red", 101)` builds one, its values in the member's order, wherever `.Member` stands, and `Build.Failed(…)` or `shared.Build.Failed(…)` elsewhere. Each value is checked against its place's type. A constant and a parameter's default may be one, `X :: Build.Running(2)`.
+- **Reading.** Only `match` reads the values, by position: `.Failed(why, code)` binds each as a local of the arm, and `_` in a place binds nothing (§4.14). There is no field or index on such a value.
 - **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
 - **Text and keys.** An enum with a member that carries values does not interpolate and keys no map; match it first and use what an arm reads. It is still a list item.
 - **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
-- **Settings.** An enum of plain members is set in a schema instance's settings bare, `stage canary`, or as `stage Stage.canary` or a constant of it (§5.5); `stage .canary` is an error. One with a member that carries values has no bare word and is set in full, `Build.running(2)` or `Build.queued`, or as a constant of it; its `.running(2)` or `.queued` is an error, as every setting's `.member` is (§5.3).
-- **`Ok` and `Err`.** A member named `Ok` or `Err` carries no values: `.Ok(…)` and `.Err(…)` build a result (§2.13), wherever they stand. A plain `ok` member, as in `Verdict :: enum { ok, no }`, is an ordinary member, written `.ok`.
+- **Settings.** An enum of plain members is set in a schema instance's settings bare, `stage Canary`, or as `stage Stage.Canary` or a constant of it (§5.5); `stage .Canary` is an error. One with a member that carries values has no bare word and is set in full, `Build.Running(2)` or `Build.Queued`, or as a constant of it; its `.Running(2)` or `.Queued` is an error, as every setting's `.Member` is (§5.3).
+- **`Ok` and `Err`.** A member named `Ok` or `Err` carries no values: `.Ok(…)` and `.Err(…)` build a result (§2.13), wherever they stand. A plain `Ok` member, as in `Verdict :: enum { Ok, No }`, is an ordinary member, and `.Ok` where a `Verdict` is expected is that member, not a result.
 
 <!-- validate: decl -->
 ```afk
@@ -659,27 +660,27 @@ Ran :: struct { sha: str, took: duration }
 
 /// Where an issue's build stands.
 Build :: enum {
-  queued,
+  Queued,
   /// It builds, on the lane it was given.
-  running(int),
+  Running(int),
   /// The gate said no: why, and the exit code.
-  failed(str, int),
-  done(Ran),
+  Failed(str, int),
+  Done(Ran),
 }
 
 state_of :: proc(name: str) -> Build {
   if name == "ops" {
-    return .running(2)
+    return .Running(2)
   }
-  Build.failed("clippy is red — 赤", 101)
+  Build.Failed("clippy is red — 赤", 101)
 }
 
 report :: proc(name: str) {
   match state_of(name) {
-    .queued => io.println("#{name} waits")
-    .running(lane) => io.println("#{name} on lane #{lane}")
-    .failed(why, _) => fail("#{name}: #{why}")
-    .done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
+    .Queued => io.println("#{name} waits")
+    .Running(lane) => io.println("#{name} on lane #{lane}")
+    .Failed(why, _) => fail("#{name}: #{why}")
+    .Done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
   }
 }
 ```
@@ -687,18 +688,18 @@ report :: proc(name: str) {
 ```afk
 import "@acme/kanban"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 ship :: proc(target: Target) {
-  if target == .production {
+  if target == .Production {
     $ ./deploy --prod
   }
   $ ./deploy --target #{target}
 }
 
 pick :: proc(urgent: bool) -> Target {
-  if urgent { return .production }
-  .staging
+  if urgent { return .Production }
+  .Staging
 }
 
 release :: service(kanban) {
@@ -710,9 +711,9 @@ release :: service(kanban) {
   on_run proc(run, card) {
     target := pick(contains(card.labels, "urgent"))
     ship(target)
-    shipped := [ Target.staging, .production ]
+    shipped := [ Target.Staging, .Production ]
     if contains(shipped, target) {
-      _ = kanban.move_to(card, "Shipped — 出荷済み", at=.bottom)
+      _ = kanban.move_to(card, "Shipped — 出荷済み", at=.Bottom)
     }
     $ echo #{card.title} went to #{target}
   }
@@ -721,27 +722,28 @@ release :: service(kanban) {
 
 **Errors**
 
-- `an enum declares at least one member`. Hint: ``write its members: `Name :: enum { a, b }` ``.
+- `an enum declares at least one member`. Hint: ``write its members: `Name :: enum { A, B }` ``.
 - `member "<member>" is declared twice`, with a note at the first. Hint: `delete one`.
-- `cannot tell which enum .<member> belongs to`. Hint: `write it in full: Target.staging`, or, when several enums have the member, `write it in full, as in Http.get or Method.get`. For a local, `t := .staging`, the hint writes the local with its type: `write t: Target = .staging`, or `write it with its enum, as in y: Http = .get or y: Method = .get`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := .High` is `write effort: claude.Effort = .High` and `day := .Fri` is `write day: time.Weekday = .Fri`.
-- `<Enum> has no member "<member>"`. Hint: `did you mean Target.staging?`, or `its members are Target.staging and Target.production`, for a member written in full; for a bare `.member` they are `did you mean .staging?` and `its members are .staging and .production`.
-- `.queued is no setting value`, for `.queued` or `.running(2)` written as the value of a setting of an enum with a member that carries values, which has no bare word. Hint: `write Build.queued`, or `write Build.running(2)`, the member in full with its values as written. A dotted word the enum lacks is `Build has no member "stagng"`, hinted in full, `did you mean Build.queued?` or `its members are Build.queued and Build.running`.
-- `expected Target, found str`, for a string where the enum goes. Hint: `write .staging`. For a setting of an enum with a member that carries values, the hint writes the member in full: `write Build.queued` for `"queued"`, and `its members are Build.queued and Build.running` for a string that names none.
+- `enum member "<member>" is not Ada_Case`, for a member such as `in_review` or `POST`, the hint `rename it to "In_Review"`, `"Post"`; and `enum member "<member>" is PascalCase, not Ada_Case`, a warning of the `pascal-case` lint rule (§1.5, §16.4), for `InReview`.
+- `cannot tell which enum .<Member> belongs to`. Hint: `write it in full: Target.Staging`, or, when several enums have the member, `write it in full, as in Http.Get or Method.Get`. For a local, `t := .Staging`, the hint writes the local with its type: `write t: Target = .Staging`, or `write it with its enum, as in y: Http = .Get or y: Method = .Get`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := .High` is `write effort: claude.Effort = .High` and `day := .Fri` is `write day: time.Weekday = .Fri`.
+- `<Enum> has no member "<member>"`. Hint: `did you mean Target.Staging?`, or `its members are Target.Staging and Target.Production`, for a member written in full; for a bare `.Member` they are `did you mean .Staging?` and `its members are .Staging and .Production`.
+- `.Queued is no setting value`, for `.Queued` or `.Running(2)` written as the value of a setting of an enum with a member that carries values, which has no bare word. Hint: `write Build.Queued`, or `write Build.Running(2)`, the member in full with its values as written. A dotted word the enum lacks is `Build has no member "Stagng"`, hinted in full, `did you mean Build.Queued?` or `its members are Build.Queued and Build.Running`.
+- `expected Target, found str`, for a string where the enum goes. Hint: `write .Staging`. For a setting of an enum with a member that carries values, the hint writes the member in full: `write Build.Queued` for `"Queued"`, and `its members are Build.Queued and Build.Running` for a string that names none.
 - `expected str, found Target`. Hint: `interpolate it: "#{t}"`.
-- `cannot compare Target with str`. Hint: `write .production`. Between two enums it is `cannot compare Target with Http`, hint `compare values of one type`.
+- `cannot compare Target with str`. Hint: `write .Production`. Between two enums it is `cannot compare Target with Http`, hint `compare values of one type`.
 - `cannot order Target`. Hint: `enum values are not ordered: compare them with == or !=`.
-- `enum "Target" is a type, not a value`. Hint: `write one of its members: Target.staging`. For a plugin's own enum it is `desk.Priority is an enum of plugin desk, not a value`, hint `use it as a type: desk.Priority, or a member: desk.Priority.urgent`.
-- `a Target cannot be built from a literal`. Hint: `an enum value is Name.member, or .member where its type is known`.
-- `unknown name "<word>"`, for a bare word as a plugin action's enum argument, with the note `an enum value is written with a leading dot`. Hint: `write .top`, or `did you mean .top?`.
-- `expected enum { top, bottom }, found str`. Hint: `write .bottom`.
-- `a type is not a set of strings`. Hint: ``declare an enum and name it here: `Target :: enum { staging, production }` ``, named after the parameter, field or proc.
-- `the values a member carries have no names`, for `failed(why: str)`. Hint: `write failed(str)`, the member's types as written. A build with a named value, `.failed(why="red", code=1)`, is the same error, hint `drop the names: .failed("red", 1)`.
-- `a member's ( ) hold at least one type`, for `failed()`. Hint: `write failed alone, or the types it carries: failed(str)`.
+- `enum "Target" is a type, not a value`. Hint: `write one of its members: Target.Staging`. For a plugin's own enum it is `desk.Priority is an enum of plugin desk, not a value`, hint `use it as a type: desk.Priority, or a member: desk.Priority.Urgent`.
+- `a Target cannot be built from a literal`. Hint: `an enum value is Name.Member, or .Member where its type is known`.
+- `unknown name "<word>"`, for a bare word as a plugin action's enum argument, with the note `an enum value is written with a leading dot`. Hint: `write .Top`, or `did you mean .Top?`.
+- `expected enum { Top, Bottom }, found str`. Hint: `write .Bottom`.
+- `a type is not a set of strings`. Hint: ``declare an enum and name it here: `Target :: enum { Staging, Production }` ``, named after the parameter, field or proc.
+- `the values a member carries have no names`, for `Failed(why: str)`. Hint: `write Failed(str)`, the member's types as written. A build with a named value, `.Failed(why="red", code=1)`, is the same error, hint `drop the names: .Failed("red", 1)`.
+- `a member's ( ) hold at least one type`, for `Failed()`. Hint: `write Failed alone, or the types it carries: Failed(str)`.
 - `` trailing `,` in a one-line value type list ``, hint `` drop it; only a value type list spanning lines ends in `,` ``, and `` missing `,` between value types ``, hint `` separate value types with `,` ``, as for lists.
-- `Build.failed takes 2 values, found 1`, for too few or too many values, the enum written in even for `.failed(…)`. Hint: `write a value for each of failed(str, int)`.
-- `Build.failed takes 2 values`, for `.failed` or `Build.failed` without its values. Hint: `write .failed(…, …) with a value for each of failed(str, int)`, the member as written.
-- `Build.queued takes no values`, for `.queued(1)`. Hint: `write .queued`, the member as written.
-- `cannot tell which enum .running belongs to`, for `.running(2)` where no enum is expected, as for `.member`, with the hint `write it in full: Build.running(…)`, one `…` for each value. For a local, `x := .running(2)`, the hint is `write x: Build = .running(…)`, and for a parameter's default, `lane := .running(1)`, it is ``write `lane: T = default` ``.
+- `Build.Failed takes 2 values, found 1`, for too few or too many values, the enum written in even for `.Failed(…)`. Hint: `write a value for each of Failed(str, int)`.
+- `Build.Failed takes 2 values`, for `.Failed` or `Build.Failed` without its values. Hint: `write .Failed(…, …) with a value for each of Failed(str, int)`, the member as written.
+- `Build.Queued takes no values`, for `.Queued(1)`. Hint: `write .Queued`, the member as written.
+- `cannot tell which enum .Running belongs to`, for `.Running(2)` where no enum is expected, as for `.Member`, with the hint `write it in full: Build.Running(…)`, one `…` for each value. For a local, `x := .Running(2)`, the hint is `write x: Build = .Running(…)`, and for a parameter's default, `lane := .Running(1)`, it is ``write `lane: T = default` ``.
 - `cannot interpolate a Build`, for an enum with a member that carries values. Hint: `match it first, then interpolate what an arm reads`.
 - `Build cannot key a map`, for such an enum as a map's key type, `map[Build, int]`. Hint: `a map is keyed by str or by an enum whose members carry no values, as in map[str, int]`. Its value as a key of a `str` map is `expected str, found Build`, hint `match it first, then interpolate what an arm reads`.
 - `Build values cannot be compared`, for an enum with a place whose type does not compare, as a proc or a result. Hint: `match them and compare what the arms read`.
@@ -1126,7 +1128,7 @@ A handle is an item a plugin hands over, such as a tracker's card. Its type is d
 - A handle carries the values the plugin sent when it handed the item over, fixed for the run. A field its manifest types `T?` reads `nil` when the plugin sent `null`, and narrows as any `T?` does once copied into a local (§7.4); a field typed `time` is a `time.Time`.
 - Handles are passed, returned, stored in locals, struct fields, lists and maps, and compared: `==` is true when two name the same item, one plugin's under one handle type and one `key`. Their other fields, `id` among them, are not compared, so a handle read again after a change equals the one claimed, and `contains` finds it.
 - No literal builds a handle: it arrives as a slot parameter or from an action.
-- A plugin's actions take the handle they act on as an argument: `kanban.move_to(card, "Review", at=.top)`. A parameter typed `kanban.Card?` takes a card or `nil`.
+- A plugin's actions take the handle they act on as an argument: `kanban.move_to(card, "Review", at=.Top)`. A parameter typed `kanban.Card?` takes a card or `nil`.
 - A handle does not interpolate; interpolate a field, `#{card.title}`.
 
 ```afk
@@ -1168,7 +1170,7 @@ note :: proc(card: kanban.Card, text: str) {
 
 - A constant takes the type of its value and is never annotated.
 - A local takes the type of its value, `name := value`, or carries an annotation, `name: T = value`, which its value must fit (§4.3). An annotation is how a local holds a type its value does not show: `hint: str? = nil`, `items: list[str] = [ ]`.
-- A parameter has a type, a default, or both: `tries: int`, `tries := 3`, `tries: int = 3`. An enum parameter's default and an optional parameter need the annotation: `target: Target = .staging`, `hint: str? = nil`.
+- A parameter has a type, a default, or both: `tries: int`, `tries := 3`, `tries: int = 3`. An enum parameter's default and an optional parameter need the annotation: `target: Target = .Staging`, `hint: str? = nil`.
 - A proc that returns a value declares `-> T`, or `-> (A, B)` for several (§6.1).
 - An empty list or map literal takes its item type from where it stands (§2.3).
 - `afkd fmt` keeps a local's annotation as written.
@@ -1274,7 +1276,7 @@ route :: proc(name: str) {
 - `the values a member carries have no names`, for `.Ok(value=3)`. Hint: `drop the names: .Ok(3)`.
 - `result[int, str].Ok takes 1 value`, for `.Ok` or `.Err` alone where a result is expected. Hint: `write .Ok(…) with a value for each of Ok(int)`, the type the member carries, and for a result of `nil`, `a result that gives nothing carries nil: write .Ok(nil)`.
 - `` `nil` is a type only as a result's value type ``, for `nil` written as a type anywhere else, as in `last: nil` or `result[str, nil]`. Hint: `a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]`.
-- `unknown name "Ok"`, and `unknown name "Err"`, for `Ok` and `Err` called as a value, or `struct "Ok" is not callable` where the package declares a type of that name; and `` expected a pattern: .member, .member(…) or _, found `Ok` `` before `(` in a match arm. Hint: `write .Ok(3)`, what was written with `.Ok` or `.Err`. The file is checked on as if it said so.
+- `unknown name "Ok"`, and `unknown name "Err"`, for `Ok` and `Err` called as a value, or `struct "Ok" is not callable` where the package declares a type of that name; and `` expected a pattern: .Member, .Member(…) or _, found `Ok` `` before `(` in a match arm. Hint: `write .Ok(3)`, what was written with `.Ok` or `.Err`. The file is checked on as if it said so.
 - `<type> has no field "value"`, as in `result[int, str] has no field "value"`. Hint: `read the value with ?? or match: r ?? …, or match r { .Ok(v) => …; .Err(e) => … }`, with the result as written. Any other field: `read the error with match: match r { .Ok(v) => …; .Err(e) => … }`, but `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
 
 - `<type> values cannot be compared`, for `==`, `!=` and a comparison with `nil`. Hint: `read a result with match or ??`.
@@ -1326,16 +1328,16 @@ run_all :: proc(checks: list[Check], dirs: Paths) {
 CHECKS :: [ Check{ name: "lint", step: retry } ]
 ```
 
-- **Which `::` declares one.** An `Ada_Case` or `PascalCase` name (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.6). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: list[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: list[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
+- **Which `::` declares one.** An `Ada_Case` or `PascalCase` name (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.6). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: list[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.Approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: list[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
 - **A proc type with no block.** After `::`, `proc(…)` declares a proc when its block opens on the header's line (§6.1), and a type when the line ends first, whatever the name's case.
 - **What it names.** Any type a parameter takes: a primitive, a `list`, `map` or `result`, a `T?`, a proc type, a struct, an enum, a schema, an `afkd` or agent type such as `afkd.Run` or `claude.Agent[Verdict]`, a plugin's handle type, another package's type, `shared.Step`, or another alias. It is judged as the type written out: a handle type its plugin does not declare is the error a parameter's would be (§2.10), and `afkd.Scope`, valid only after `with`, cannot be aliased.
 - **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`, a `Paths` a `list[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct or schema field, a list or map item, a `T?`, a proc type, `json.decode`'s type, `json.decode[Paths](text)` (§14.10), and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
-- **Structs and enums.** An alias of a struct or an enum builds and names it as the type does: with `Job :: Check`, `Job{ name: "lint", step: retry }` builds a `Check`, and with `Mood :: Verdict`, `Mood.approved` is `Verdict.approved`.
+- **Structs and enums.** An alias of a struct or an enum builds and names it as the type does: with `Job :: Check`, `Job{ name: "lint", step: retry }` builds a `Check`, and with `Mood :: Verdict`, `Mood.Approved` is `Verdict.Approved`.
 - **A schema field.** A schema field typed by an alias of a proc type holds a proc value, as a struct field does. A code slot is written `name: proc(…)` (§5.4).
 - **Type parameters.** An alias takes them in brackets on its name, `Slot[T] :: Box[T]`, as a struct does (§2.5), each named as a type is and used anywhere in its type, and is then written with its types wherever a type is written: `Slot[int]` is `Box[int]`, `Swap[A, B] :: Pair[B, A]` reorders a struct's types and `Parsed[T] :: result[T, json.Error]` fills in one of `result`'s. An alias with no brackets on its name names one whole type, so a generic struct in it is written with all its types, `Ints :: Box[int]`, and brackets after it hold no types, but for an alias of an agent or session type, whose brackets hold its reply type, `Bot[Verdict]` with `Bot :: claude.Agent`. A literal through an alias of a generic struct builds the struct: `Ints{ value: 1, seen: [ ] }` with the types the alias names, and `Slot{ … }` reading the alias's own types from brackets after its name, then the type expected, then the struct's fields, so with `Dup[T] :: Pair[T, T]`, `Dup{ first: 1, second: 2 }` is a `Pair[int, int]`. `Id[T] :: T` names its type parameter alone. One with type parameters is declared at the top level.
 - **Bounded.** An alias's type, and the type an alias with type parameters makes with the types it is given, is made of at most 256 types (§6.7), so a chain of aliases whose type doubles at each step is an error once, where it first passes that, and every alias that names it is unknown. A deep type written through an alias loads as it does written out.
 - **Not a value.** An alias is a type, so it is never read as a value, called or assigned.
-- **Messages.** A mismatch names the type its place wants the way the code wrote it, the alias where an alias was written: a parameter's, a return's, a struct field's, an annotated local's or a parameter default's, `expected Step`, `expected list[Step]` or `expected proc(dir: Paths) -> bool`. Under the note that says where the place is declared comes one note for each alias the type names, in the order written, that writes out the type it stands for and where it is declared. The found type is the value's, which names no alias. A struct literal and an enum member written through an alias name it the same way, with its note: `Pal is missing field "x"`, `Mood has no member "maybe"`, `Mood.failed takes 1 value`. An alias with type parameters is named as written, `expected Slot[int]`, with the note `Slot[T] is Box[T] (daemon.afk:4)`.
+- **Messages.** A mismatch names the type its place wants the way the code wrote it, the alias where an alias was written: a parameter's, a return's, a struct field's, an annotated local's or a parameter default's, `expected Step`, `expected list[Step]` or `expected proc(dir: Paths) -> bool`. Under the note that says where the place is declared comes one note for each alias the type names, in the order written, that writes out the type it stands for and where it is declared. The found type is the value's, which names no alias. A struct literal and an enum member written through an alias name it the same way, with its note: `Pal is missing field "x"`, `Mood has no member "Maybe"`, `Mood.Failed takes 1 value`. An alias with type parameters is named as written, `expected Slot[int]`, with the note `Slot[T] is Box[T] (daemon.afk:4)`.
 - **Descriptions.** `///` lines above an alias are its description (§1.2). A typed agent's schema carries it at each place written as the alias, or as the alias with its types: the reply type itself, a struct field's type, a list's or map's item, and under `?` (§7.4).
 - **No cycles.** An alias that reaches itself through the aliases its type names, `A :: list[A]`, or `Left :: Right` with `Right :: Left`, is an error. A struct, an enum or a schema ends the chain, so a struct may hold itself through an alias: `Tree :: struct { kids: Kids }` with `Kids :: list[Tree]` loads.
 - **Packages.** An alias is a top-level name of its package, reached from another as `shared.Step`, as a struct is (§12.6).
@@ -1357,7 +1359,7 @@ daemon.afk:16:19: error: expected Step, found proc(cmd: str) -> bool
 - `afkd.Scope cannot be named by a type alias`. Hint: `an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }`.
 - `plugin kanban has no handle type "Nope"`, for `Nope :: kanban.Nope`, with a parameter's hint (§2.10).
 - `type alias "Paths" is a type, not a value`. Hint: `write a value of the type it names`.
-- `Pal is missing field "x"` and `Pal has no field "y"`, for a struct literal written through an alias, `Mood has no member "maybe"`, for an enum member, each with the note `Pal is Pt (daemon.afk:6)` or `Mood is Verdict (daemon.afk:4)` and the hint the type's own message has.
+- `Pal is missing field "x"` and `Pal has no field "y"`, for a struct literal written through an alias, `Mood has no member "Maybe"`, for an enum member, each with the note `Pal is Pt (daemon.afk:6)` or `Mood is Verdict (daemon.afk:4)` and the hint the type's own message has.
 - `type alias "Step" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `declare a parameter of type Step and call that`.
 - `cannot assign to type alias "Paths"`. Hint: `a type alias is a type`.
 - `expected Step, found proc(cmd: str) -> bool`, with the note `Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afk:4)` after the note at the place, one for each alias the expected type names.
@@ -1461,7 +1463,7 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.
 - Some values never compare: proc values, an `afkd.Process_Result`, an `afkd.Run`, errors (only with `nil`), and a struct with such a field.
-- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `.member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.6), a setting (§5.3) and a parameter's default (§6.2) may call either. A schema field's default (§5.4), a schema instance's field (§5.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
+- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `.Member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.6), a setting (§5.3) and a parameter's default (§6.2) may call either. A schema field's default (§5.4), a schema instance's field (§5.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
 
 <!-- validate: steps -->
 ```afk
@@ -1481,7 +1483,7 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 - `cannot compare int with str`. Hint: `compare values of one type`. For an int and a float the hint converts one side: ``write `float(n) < 0.5` ``.
 - `cannot order list[str]`. Hint: `<, <=, > and >= take ints, floats, durations, strings and time.Time values`.
 - `afkd.Process_Result values cannot be compared`, and the same for other values that do not compare. Hint: `compare their fields one by one`.
-- `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, .staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
+- `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, .Staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
 - `cannot compare int with str`, for a `contains` item of another type. Hint: `the second argument of contains is one item of the list`.
 - `expected a list, found str`, for `contains` given a string, with §14.2's hint toward `str.contains`; `expected a map, found list[str]`, for `has_key`.
 - `a constant must be known at load: a call is not`, for a call of any std function but `env.get(…)`, `len` among them, in a schema field's default (§5.4), a schema instance's field (§5.5) or the arguments of an agent declared with `::` (§7.1). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
@@ -1544,7 +1546,7 @@ index = postfix '[' expr ']'
 ```
 
 - `a.b` reads a field of a struct, a schema instance, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
-- `m[key]` reads a map's key, any key of its key type: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`, and `counts[.staging]` for a map keyed by an enum. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
+- `m[key]` reads a map's key, any key of its key type: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`, and `counts[.Staging]` for a map keyed by an enum. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
 - A key read is a `T?` (§2.6), off a constant too. A path of literal keys off a constant, `SITES["blog"]`, is checked at load besides: a key the constant does not have is a load error, on the left of `??` too. A read past a key, `SITES["blog"]["dir"]`, indexes a `T?`, which is an error: read the key into a local or give it a fallback first.
 - `xs[i]` indexes a list from `0`. A negative or out-of-range index fails the run, and in a constant it is a load error.
 
@@ -1652,7 +1654,7 @@ After `push(mut problems, head)`, `problems` holds two items.
 - `mut <name> of <callee> is a <type>, and <argument> is a <type>`, for a place whose declared type is not the parameter's. Hint: `a mut argument has its parameter's type: pass a <type> variable`.
 - `<name> is passed mut twice`, at the second of two places of one call where one holds the other, with a note at the first. Hint: `pass it once`.
 - `` `mut` passes a variable only to a mut parameter ``, for a `mut` before an argument of a call that has no parameter to take it. Hint: `drop the mut`.
-- `<name> is named-only`, for a positional argument past the positional parameters, naming the first `~` parameter that takes its type, or for a `.member` the first whose enum has it. Hint: `pass it by name: timeout=5m`.
+- `<name> is named-only`, for a positional argument past the positional parameters, naming the first `~` parameter that takes its type, or for a `.Member` the first whose enum has it. Hint: `pass it by name: timeout=5m`.
 - `a positional argument cannot follow a named one`. Hint: `pass positional arguments first`.
 - `<callee> takes 1 positional argument`, for one past them that no `~` parameter takes, or past a callee's with none. Hint: `its named-only parameters are via and retries, and none takes a bool`, `its named-only parameter is at, which does not take a str`, or `remove the extra argument`.
 - `expected str, found int`, for an argument of the wrong type, with a note at the parameter.
@@ -1900,12 +1902,12 @@ owner :: proc(name: str, claimed: bool) -> str {
 
 <!-- validate: decl -->
 ```afk
-Verdict :: enum { approved, rejected, blocked }
+Verdict :: enum { Approved, Rejected, Blocked }
 
 settle :: proc(verdict: Verdict, hint: str?) {
-  if verdict == .blocked {
+  if verdict == .Blocked {
     fail("card unimplementable as written — see the card's comment")
-  } else if verdict == .rejected {
+  } else if verdict == .Rejected {
     fail("plan not approved within retries")
   } else {
     $ echo approved
@@ -2036,13 +2038,13 @@ return_stmt = 'return' [ value { ',' expr } ]
 
 <!-- validate: decl -->
 ```afk
-Decision :: enum { go, stop }
+Decision :: enum { Go, Stop }
 
 decide :: proc(ok: bool) -> Decision {
   if ok {
-    return .go
+    return .Go
   }
-  .stop
+  .Stop
 }
 
 split :: proc(line: str) -> (str, str) {
@@ -2361,7 +2363,7 @@ place      = [ 'mut' ] name | '_'
 `match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { .Ok(_) => io.println("known"); .Err(_) => io.println("unknown") }`.
 
 - On a result, `.Ok(v)` takes a result that worked, binding `v` to its `T`, and `.Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing.
-- On an enum, a member written `.low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `.failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `.failed(why, _)`. Two places of one pattern bind no name twice.
+- On an enum, a member written `.Low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `.Failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `.Failed(why, _)`. Two places of one pattern bind no name twice.
 - `_` alone takes every case no arm above it names, and is the last arm.
 - Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of a local, parameter or local definition around it. Two arms may each bind the same name.
 - A name an arm binds is immutable as any local is (§4.3). `mut` before it, `.Ok(mut v) => v = v + 1`, lets the arm change it. `mut` before `_` binds nothing and is an error.
@@ -2374,7 +2376,7 @@ place      = [ 'mut' ] name | '_'
 
 <!-- validate: decl -->
 ```afk
-Level :: enum { low, medium, high }
+Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -2385,8 +2387,8 @@ lane_of :: proc(name: str) -> result[int, str] {
 
 route :: proc(name: str, level: Level) -> int {
   match level {
-    .low => $ echo "calm — 平穏"
-    .medium => io.println("watch #{name}")
+    .Low => $ echo "calm — 平穏"
+    .Medium => io.println("watch #{name}")
     _ => {
       io.println("page the owner about #{name}")
       $ echo paged
@@ -2409,18 +2411,18 @@ label :: proc(name: str) -> str {
 
 **Errors**
 
-- `match does not cover <cases>`, at `match`, as in `match does not cover .Err` or `match does not cover .medium and .high`. Hint: `add an arm for it: .Err(e) => …, or _ => … for the rest`, the arm written for the case, `.Ok(v)` for `.Ok`, or `add an arm for each, or _ => … for the rest`.
+- `match does not cover <cases>`, at `match`, as in `match does not cover .Err` or `match does not cover .Medium and .High`. Hint: `add an arm for it: .Err(e) => …, or _ => … for the rest`, the arm written for the case, `.Ok(v)` for `.Ok`, or `add an arm for each, or _ => … for the rest`.
 - `this arm never runs: _ above takes every case`. Hint: `move _ last, or drop this arm`.
-- `<case> has two arms`, as in `.Ok has two arms` or `.low has two arms`, with the note `the first is here <place>`. Hint: `merge them into one arm`.
-- `<pattern> is not a pattern of a result[T, E]`, as in `.low is not a pattern of a result[int, str]`. Hint: `its patterns are .Ok(…), .Err(…) and _`.
+- `<case> has two arms`, as in `.Ok has two arms` or `.Low has two arms`, with the note `the first is here <place>`. Hint: `merge them into one arm`.
+- `<pattern> is not a pattern of a result[T, E]`, as in `.Low is not a pattern of a result[int, str]`. Hint: `its patterns are .Ok(…), .Err(…) and _`.
 - `<enum> has no member "<name>"`, for a member the enum lacks (§2.4), `.Ok(v)` on an enum without an `Ok` among them.
 - `cannot match <type>, which may be nil`, as in `cannot match a Level?, which may be nil`. Its hint checks it first or gives a fallback, as §2.6's does.
 - `cannot match <type>`, as in `cannot match a str`. Hint: `match takes a result[T, E] or an enum value`.
 - `` unexpected `|` before a match arm ``. Hint: `write the arm without it: .Ok(v) => v`, the arm as written.
-- `expected a pattern: .member, .member(…) or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
+- `expected a pattern: .Member, .Member(…) or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
 - `expected a name to bind, or _, found <token>`, inside `.Ok(…)`, `.Err(…)` or a member's places.
-- `.failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `.failed carries 2 values` for `.failed` alone. Hint: `write .failed(_, _)`, a `_` for each value. For a member that carries none, `.queued(x)`, it is `.queued carries no values`, hint `write .queued`. On a result it is `.Ok carries 1 value, found 2`, and `.Ok carries 1 value` for `.Ok` alone, hint `write .Ok(_)`.
-- A missing member that carries values is written with its places in the coverage hint: `match does not cover .failed`, hint `add an arm for it: .failed(_, _) => …, or _ => … for the rest`.
+- `.Failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `.Failed carries 2 values` for `.Failed` alone. Hint: `write .Failed(_, _)`, a `_` for each value. For a member that carries none, `.Queued(x)`, it is `.Queued carries no values`, hint `write .Queued`. On a result it is `.Ok carries 1 value, found 2`, and `.Ok carries 1 value` for `.Ok` alone, hint `write .Ok(_)`.
+- A missing member that carries values is written with its places in the coverage hint: `match does not cover .Failed`, hint `add an arm for it: .Failed(_, _) => …, or _ => … for the rest`.
 - `"<name>" is already declared`, for an arm that binds a name a local, parameter or local definition around it holds (§4.3).
 - `` `<name>` is not mut ``, for an arm that changes a name it binds without `mut`. Hint: `write mut before it where the arm binds it: mut <name>`.
 - `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before `_`. Hint: `drop the mut: _ binds nothing`.
@@ -2476,7 +2478,7 @@ import "svc:daily"
 
 REPO :: "/srv/afkd"
 
-Verdict :: enum { approved, rejected }
+Verdict :: enum { Approved, Rejected }
 
 reviewer :: agent(claude) { model "opus" }
 
@@ -2485,14 +2487,14 @@ nightly :: service(daily) {
   work_dir REPO
 
   on_run proc(run) {
-    if review(run) == .rejected { fail("the nightly diff was rejected — 却下") }
+    if review(run) == .Rejected { fail("the nightly diff was rejected — 却下") }
   }
 }
 
 review :: proc(run: afkd.Run) -> Verdict {
   reply := reviewer("Review the diff in #{run.scratch_dir}. Answer approved or rejected.") ?? ""
-  if reply == "approved" { return .approved }
-  .rejected
+  if reply == "approved" { return .Approved }
+  .Rejected
 }
 ```
 
@@ -2628,8 +2630,8 @@ The bodies of a queue, a jail, a service, an agent and a schema instance are set
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a jail, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
-- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `jail repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
-- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs On_Fail`, and only so: `keep_runs .On_Fail` is an error. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day Mon` is `time.Weekday.Mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values has no bare word and is set in full, `state Build.queued` (§2.4).
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.Canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `jail repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
+- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs On_Fail`, and only so: `keep_runs .On_Fail` is an error. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage Canary`, and any other value of the enum code writes: the member in full, `Stage.Canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day Mon` is `time.Weekday.Mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values has no bare word and is set in full, `state Build.Queued` (§2.4).
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day Mon, Wed, Fri`, `events Create, Modify`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
@@ -2673,18 +2675,18 @@ A word is written bare, and a schema's enum field takes a member in full or a co
 ```afk
 import "svc:fswatch"
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   stage: Stage,
   order: list[Stage],
 }
 
-LIVE :: Stage.canary
+LIVE :: Stage.Canary
 
 staging :: Target {
-  stage canary
-  order Stage.stable, LIVE
+  stage Canary
+  order Stage.Stable, LIVE
 }
 
 heavy :: queue { capacity 2 }
@@ -2733,9 +2735,9 @@ repo_jail :: jail {
 - `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `jail` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
-- `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of canary or stable`.
+- `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of Canary or Stable`.
 - `<key> has no value "<word>"`, with the note `keep_runs takes Always or On_Fail`. Hint: `did you mean "Always"?`, or `write one of its words, such as keep_runs Always`.
-- `.<word> is no setting value`, for a word a key takes written with its dot, as `keep_runs .On_Fail`, `stage .canary`, a `monthly` day token `.Fifth_Mon` or an `instances` form `.n(2)`, in a whole value, a list item or a map entry. Hint: `write On_Fail`, `write n(2)`, the word or form without its dot. A dotted word the key lacks is `<key> has no value "<word>"`, as for a bare one. An enum with a member that carries values is set in full (§2.4), and its hint writes the member so: `write Build.queued`.
+- `.<word> is no setting value`, for a word a key takes written with its dot, as `keep_runs .On_Fail`, `stage .Canary`, a `monthly` day token `.Fifth_Mon` or an `instances` form `.n(2)`, in a whole value, a list item or a map entry. Hint: `write On_Fail`, `write n(2)`, the word or form without its dot. A dotted word the key lacks is `<key> has no value "<word>"`, as for a bare one. An enum with a member that carries values is set in full (§2.4), and its hint writes the member so: `write Build.Queued`.
 - `<key> takes a bare word`, for a value of a key of afkd's or a plugin's words that is no word: no type names those words, so no constant or call holds one. Hint: `write one of always or on_fail`.
 - `<word> is a bare word here`, for a quoted word. Hint: `write always, without quotes`.
 - `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: work_jail :: jail { … }` where the key takes a definition.
@@ -2765,7 +2767,7 @@ schema_field = identifier ':' type [ '=' expr ]
 A schema is a settings type of the config's own: an agent or a service is a body afkd's schemas check, and an instance is a body a config's schema checks.
 
 - `Name :: schema { field: type, … }`, at the top level only. The schema's name is `Ada_Case`, its fields are `lower_snake` (§1.5), and its fields follow the comma rules of lists (§1.7). A schema declares at least one field.
-- **Defaults.** A field may carry a default, `retries := 3`, whose type is the default's, or `stage: Stage = .canary`. Either is a load-time value of the field's type, as a constant's value is (§5.2), and an instance sets the field as its type takes it: a bare word of an enum, a lone item of a list (§5.5). As on a parameter (§6.2), a default that does not show its type, an enum member written `.member`, an empty list or map, or `nil`, is written with it. `afkd fmt` keeps each field in the spelling it is written in.
+- **Defaults.** A field may carry a default, `retries := 3`, whose type is the default's, or `stage: Stage = .Canary`. Either is a load-time value of the field's type, as a constant's value is (§5.2), and an instance sets the field as its type takes it: a bare word of an enum, a lone item of a list (§5.5). As on a parameter (§6.2), a default that does not show its type, an enum member written `.Member`, an empty list or map, or `nil`, is written with it. `afkd fmt` keeps each field in the spelling it is written in.
 - **Optional fields.** A field typed `T?` may be left out of an instance, and is then `nil` (§2.6).
 - **Slots.** A field whose whole type is a proc type, `on_done: proc()` or `pick: proc(xs: list[str]) -> str`, is a code slot, with each parameter written `name: T`. A slot field has no default, in either spelling, and is never optional.
 - **Proc values.** A value field may hold proc values inside a list or a map, `checks: list[proc(dir: str) -> bool]`, which an instance fills by name (§6.4).
@@ -2774,12 +2776,12 @@ A schema is a settings type of the config's own: an agent or a service is a body
 
 <!-- validate: decl -->
 ```afk
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   host: str,
   retries := 3,
-  stage: Stage = .canary,
+  stage: Stage = .Canary,
   notify: str?,
   checks: list[proc(dir: str) -> bool],
   on_done: proc(),
@@ -2791,7 +2793,7 @@ Target :: schema {
 
 - `a schema declares at least one field`. Hint: ``write its fields: `Name :: schema { field: type, … }` ``.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
-- `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `retries: T = default` ``, with the field's name.
+- `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<Member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `retries: T = default` ``, with the field's name.
 - `a slot field has no default`, for a slot written with a default or a `:=` default that is a proc. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done proc(note) { … }` ``, with the slot's parameters.
 - `a slot field is never optional`. Hint: `a slot that returns nothing may be left out of an instance already`.
 - ``parameter `<name>` of a slot type needs a type``. Hint: ``write `xs: T` ``.
@@ -2810,7 +2812,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 **Filling one in.**
 
 - `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
-- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member as the bare word, `stage stable`, or as `Stage.stable` or a constant of it, and so does an item of a list of it or an entry of a map of it; `stage .stable` is an error. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set in full, `Build.running(2)` or `Build.queued`.
+- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member as the bare word, `stage Stable`, or as `Stage.Stable` or a constant of it, and so does an item of a list of it or an entry of a map of it; `stage .Stable` is an error. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set in full, `Build.Running(2)` or `Build.Queued`.
 - A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
 - A slot is written as a service's slot is (§10.3), naming the schema's parameters: `on_done proc() { … }`, `pick proc(hosts) { … }`. Every parameter is named in order, the names are free, and `_` skips one. A parameter's type may be left out, and is then the schema's; one that is written must be the schema's. The return type is the schema's and is not written again.
 - Or a slot names a proc of the slot's whole type, its return type included: `pick first_host`, with `first_host :: proc(hosts: list[str]) -> str`. The parameter names are free, as in §10.3.
@@ -2831,12 +2833,12 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 ```afk
 import "svc:manual"
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   host: str,
   retries: int = 3,
-  stage: Stage = .canary,
+  stage: Stage = .Canary,
   notify: str?,
   on_done: proc(),
   pick: proc(hosts: list[str]) -> str,
@@ -2844,7 +2846,7 @@ Target :: schema {
 
 staging :: Target {
   host  "staging.example.com"
-  stage canary
+  stage Canary
 
   on_done proc() {
     $ ./notify.sh "staging is live — ステージング"
@@ -2859,7 +2861,7 @@ staging :: Target {
 production :: Target {
   host    "example.com"
   retries 5
-  stage   stable
+  stage   Stable
   notify  "#ops"
 
   pick proc(_) {
@@ -2896,7 +2898,7 @@ deploy :: service(manual) {
 - `<slot> is a code slot`, for a value that is not a proc's name where a slot goes. Hint: `write on_done proc() { statements }`.
 - `slot "<slot>" of "<instance>" can reach its end without returning <type>`. Hint: `end every path with return or fail(…)`.
 - `slot "<slot>" declares no return type, so return takes no value`. Hint: `declare it in the schema's slot type, as in name: proc() -> T`.
-- `"Repo" is a struct, not a schema`. Hint: `a struct's value is a literal: NAME :: Repo{ … }`. For an enum it is `"Stage" is an enum, not a schema`, hint `an enum's value is a member: NAME :: Stage.canary`, and for another type `"afkd.Run" is not a schema`, hint `an instance fills in a schema, declared with Name :: schema { field: type, … }`.
+- `"Repo" is a struct, not a schema`. Hint: `a struct's value is a literal: NAME :: Repo{ … }`. For an enum it is `"Stage" is an enum, not a schema`, hint `an enum's value is a member: NAME :: Stage.Canary`, and for another type `"afkd.Run" is not a schema`, hint `an instance fills in a schema, declared with Name :: schema { field: type, … }`.
 - `a schema's instance is a settings body, not a literal`, for `Target{ host: "x" }`. Hint: `declare it at the top level: name :: Target { host "staging.example.com"; retries 5 }`, with the fields written.
 - `an instance is declared at the top level, not inside a proc or slot`. Hint: `move "staging" to the top level of the file`.
 - `cannot assign to instance "<name>"`, and `cannot assign to a field of t, an instance of Target`. Hint: `an instance is fixed at load; copy the field into a local with mut name := …`.
@@ -2939,16 +2941,16 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
     effort High
   }
   MAX_TRIES :: 3
-  Verdict :: enum { yes, no }
+  Verdict :: enum { Yes, No }
 
   ask :: proc(question: str) -> Verdict {
     reply := critic(question) ?? ""
-    if reply == "yes" { return .yes }
-    .no
+    if reply == "yes" { return .Yes }
+    .No
   }
 
   for _ in 0..<MAX_TRIES {
-    if ask("Is this diff safe to ship? Answer yes or no.\n#{diff}") == .yes { return true }
+    if ask("Is this diff safe to ship? Answer yes or no.\n#{diff}") == .Yes { return true }
   }
   $ echo "not approved after #{MAX_TRIES} tries — #{run.id}"
   false
@@ -2988,7 +2990,7 @@ A proc is a named, typed sequence of statements that code calls: the language's 
 
 <!-- validate: decl -->
 ```afk
-Verdict :: enum { blocked, approved, rejected }
+Verdict :: enum { Blocked, Approved, Rejected }
 
 prompt :: proc(name: str) -> str {
   match fs.read_file("prompts/#{name}") {
@@ -3003,10 +3005,10 @@ gate :: proc(run: afkd.Run, phase: str) -> Verdict {
       .Ok(_) => { }
       .Err(e) => fail("builder: #{e.message}")
     }
-    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
-    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .Blocked }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .Approved }
   }
-  .rejected
+  .Rejected
 }
 
 split :: proc(line: str) -> (str, str) {
@@ -3047,7 +3049,7 @@ die :: proc(msg: str) -> ! {
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, without the `~`, never by position (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
 - **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
 - **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a jail, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
-- **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
+- **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .Staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body, and holds a copy of its argument. It is immutable unless it is declared `mut`, which makes it the caller's variable, as the next item says. A proc changes a copy of what it is given in a local of its own, `mut t := tries`, and changes that.
 - **`mut` parameters.** `mut xs: list[str]` is the variable its caller passes with `mut`, `push(mut problems, "x")` (§3.7): an assignment to it, or to one of its fields or items at any depth, is made to that variable, and the caller sees it once the call returns (§2.12). It is positional and has no default, so `mut` stands first and takes no `~`: `mut ~xs: list[str]` and `mut xs: list[str] = [ ]` are errors. The proc's type marks it (§2.7), `fn.partial` cannot set it (§6.6), and neither a slot's parameter (§10.3), a tool's proc (§7.6) nor a script's `main` (§18.2) has one. A `mut` parameter that nothing changes is the `unused-mut` warning (§16.4), though passing it on with `mut` is a change.
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
@@ -3055,7 +3057,7 @@ die :: proc(msg: str) -> ! {
 
 <!-- validate: decl -->
 ```afk
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 /// The wait between tries: longer on the shared build host.
 ///
@@ -3075,7 +3077,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
   false
 }
 
-ship :: proc(name: str, target: Target = .staging, ~into: str, ~notes: list[str] = [ ]) {
+ship :: proc(name: str, target: Target = .Staging, ~into: str, ~notes: list[str] = [ ]) {
   match exec(list.concat([ "./ship.sh", name, "#{target}", into ], notes), timeout=30m) {
     .Ok(_) => { }
     .Err(r) => fail("ship #{name}: #{r.message}")
@@ -3085,7 +3087,7 @@ ship :: proc(name: str, target: Target = .staging, ~into: str, ~notes: list[str]
 nightly :: proc() {
   if !retry("cargo test --workspace", 5, pause=1m) { fail("the tests never passed") }
   ship("café — カフェ", into="/srv/releases")
-  ship("web-ui", .production, into="/srv/releases", notes=[ "--tag", "nightly" ])
+  ship("web-ui", .Production, into="/srv/releases", notes=[ "--tag", "nightly" ])
 }
 ```
 
@@ -3094,7 +3096,7 @@ nightly :: proc() {
 **Errors**
 
 - `` parameter `<name>` needs a type or a default `` (§2.11).
-- `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `tries: T = default` ``, with the parameter's name.
+- `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<Member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `tries: T = default` ``, with the parameter's name.
 - `required parameter cmd follows a defaulted one`. Hint: `move cmd before the defaulted parameters, or give it a default`.
 - `positional parameter target follows a named-only one`. Hint: `move target before the ~ parameters`.
 - `a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load`. Hint: `a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body`. For a default that names a definition, the hint names it: `agent "builder" is not known at load; drop the default and pass it, or name it in the body`.
@@ -3719,8 +3721,8 @@ An agent made with a type in brackets, `claude.agent[T](…)`, replies with a `T
 
 <!-- validate: decl -->
 ```afk
-/// How bad it is: low for style, high for a bug.
-Level :: enum { low, high }
+/// How bad it is: Low for style, High for a bug.
+Level :: enum { Low, High }
 
 /// A file the review found invalid.
 Bad_File :: struct {
@@ -3749,22 +3751,22 @@ audit :: proc() -> int {
 ```
 
 - **The type** is JSON data: `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, recursive structs included. Only a `claude` or `codex` agent declares one; a plugin kind's agent replies with text.
-- **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. An enum with a member that carries values (§2.4) is an `anyOf` on its `$defs` entry: the members that carry nothing as one `{"type": "string", "enum": [...]}` case, then each member that carries values as an object of that one key, required and nothing else allowed. A member of one value holds that value's schema, `{"running": 2}`, and one of several an object keyed by position, `"0"`, `"1"` and on, every key required, `{"failed": {"0": "clippy is red", "1": 101}}`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
+- **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. An enum with a member that carries values (§2.4) is an `anyOf` on its `$defs` entry: the members that carry nothing as one `{"type": "string", "enum": [...]}` case, then each member that carries values as an object of that one key, required and nothing else allowed. A member of one value holds that value's schema, `{"Running": 2}`, and one of several an object keyed by position, `"0"`, `"1"` and on, every key required, `{"Failed": {"0": "clippy is red", "1": 101}}`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
 - **Descriptions.** A described struct, enum or field has its text as `"description"` on the struct's `$defs` entry, on the enum's schema and on the field's property: `"path": {"type": "string", "description": "The file's path, from the repo root."}`. A field whose type is a struct keeps its own beside the `$ref`, and one around an optional, a list or a map sits on that, outside its type's. A member that carries values has its text on its case, and the described members that carry nothing have theirs as `name: text` lines, one each, on the string case, or on a plain enum's schema after its own text and a blank line. A field whose type is a described enum, as `level` above, has the two in one text, the field's first and a blank line between, or the enum's alone when the field has none. A place written as a described type alias (§2.14), the reply type itself, a field's type, a list's or map's item or a type under `?`, has the alias's text there too, after the field's and before the enum's, a blank line between each: with `/// Who signs off.` above `Signer :: str`, `signer: Signer` is `{"type": "string", "description": "Who signs off."}`. Both forms carry them: codex's strict form takes a `"description"` everywhere the open form has one.
-- **The value** is the `.Ok`'s `T`, read with `match` or `??`. A reply decodes into the member it names: `"approve"` into `.approve`, `{"change": ["rename x"]}` into `.change(["rename x"])`.
+- **The value** is the `.Ok`'s `T`, read with `match` or `??`. A reply decodes into the member it names: `"Approve"` into `.Approve`, `{"Change": ["rename x"]}` into `.Change(["rename x"])`.
 - **A reply that does not fit** is a failed call. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction, a word that is not a member of the enum and an object that names no member that carries values each give an `.Err`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The call's cost, turns and time still count to its agent's fields, and its node in the run tree is failed.
 
-A reply of an enum whose members carry values names one member, and a `match` reads what it carries. `reviewer` below is handed `{"anyOf": [{"type": "string", "enum": ["approve"]}, {"type": "object", "properties": {"change": {"type": "array", "items": {"type": "string"}}}, "required": ["change"], "additionalProperties": false, "description": "It goes in once these change, one line each."}, …], "description": "What the reviewer decided."}` as `Verdict`'s `$defs` entry, and replies `"approve"`, `{"change": ["rename x"]}` or `{"reject": "it breaks the build"}`:
+A reply of an enum whose members carry values names one member, and a `match` reads what it carries. `reviewer` below is handed `{"anyOf": [{"type": "string", "enum": ["Approve"]}, {"type": "object", "properties": {"Change": {"type": "array", "items": {"type": "string"}}}, "required": ["Change"], "additionalProperties": false, "description": "It goes in once these change, one line each."}, …], "description": "What the reviewer decided."}` as `Verdict`'s `$defs` entry, and replies `"Approve"`, `{"Change": ["rename x"]}` or `{"Reject": "it breaks the build"}`:
 
 <!-- validate: decl -->
 ```afk
 /// What the reviewer decided.
 Verdict :: enum {
-  approve,
+  Approve,
   /// It goes in once these change, one line each.
-  change(list[str]),
+  Change(list[str]),
   /// It can never go in, and why.
-  reject(str),
+  Reject(str),
 }
 
 reviewer :: agent(claude) -> Verdict { model "sonnet" }
@@ -3772,20 +3774,20 @@ reviewer :: agent(claude) -> Verdict { model "sonnet" }
 review :: proc(diff: str) {
   verdict := reviewer("Review this diff — 差分:\n#{diff}") ?? fail("no verdict")
   match verdict {
-    .approve => $ gh pr merge --squash
-    .change(items) => {
+    .Approve => $ gh pr merge --squash
+    .Change(items) => {
       for item in items {
         io.println("change: #{item}")
       }
     }
-    .reject(why) => fail("rejected: #{why}")
+    .Reject(why) => fail("rejected: #{why}")
   }
 }
 ```
 
 **Errors**
 
-- `a reply is JSON data, not a duration`, or `a reply is JSON data, and Bad_File.when is a duration` for a struct's field, and `… and Build.waited is a duration` or `… and Build.failed.1 is a duration` for a member's value, by its place's key when the member carries several. Hint: `declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
+- `a reply is JSON data, not a duration`, or `a reply is JSON data, and Bad_File.when is a duration` for a struct's field, and `… and Build.Waited is a duration` or `… and Build.Failed.1 is a duration` for a member's value, by its place's key when the member carries several. Hint: `declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `only a claude or codex agent declares its reply type`, with the note `an agent of a plugin's worker kind replies with text`. Hint: `drop the brackets: echoer.agent(…)`, or for a block, `drop the -> and its type`.
 - `expected claude.Agent, found claude.Agent[list[Bad_File]]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session. A proc that takes a typed agent writes its type, `claude.Agent[list[Bad_File]]` (§2.8).
 - `expected result[str, claude.Error], found result[list[Bad_File], claude.Error]`, for a typed agent's result where a text one is wanted.
@@ -3796,8 +3798,8 @@ A reply that does not fit is no load error. Its `.Err`'s `message` reads:
 - `the reply is invalid JSON: EOF while parsing a list at line 1 column 11`, for a reply that opens as JSON and breaks off;
 - `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`, and `… value[0].lines["日本"] is 1.5, not an int`, for a value of the wrong type;
 - `the reply does not fit list[Bad_File]: value[0].size is not a field of Bad_File`, for an extra key;
-- `the reply does not fit list[Bad_File]: value[0].level is "huge", not one of "low", "high"`, for a word the enum lacks;
-- `the reply does not fit Verdict: value is "merge", not "approve", or an object keyed by "change" or "reject"`, for a word no member that carries nothing has, in an enum with members that carry values; `value.merge is not a member of Verdict that carries values; those are "change" and "reject"`, for an object of a key that names none; and `value holds 2 keys, not one member of Verdict`, for an object of more keys or none;
+- `the reply does not fit list[Bad_File]: value[0].level is "huge", not one of "Low", "High"`, for a word the enum lacks;
+- `the reply does not fit Verdict: value is "Merge", not "Approve", or an object keyed by "Change" or "Reject"`, for a word no member that carries nothing has, in an enum with members that carry values; `value.Merge is not a member of Verdict that carries values; those are "Change" and "Reject"`, for an object of a key that names none; and `value holds 2 keys, not one member of Verdict`, for an object of more keys or none;
 - `the agent gave up fitting its reply to list[Bad_File]`, for a claude run that ran out of its own retries to fit the schema.
 
 **Errors**
@@ -5188,7 +5190,7 @@ develop :: service(kanban) {
       .Ok(_) => { }
       .Err(added) => fail("kanban.add_member: #{added.message}")
     }
-    match kanban.move_to(card, "In Progress", at=.top) {
+    match kanban.move_to(card, "In Progress", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
@@ -5582,10 +5584,10 @@ A provider's manifest declares, with types, everything a config can name of it:
 | its main kind, if it marks one | `service(<leaf>)` or `<leaf>.agent(…)` | `service(kanban)`, `echoer.agent(…)` | §11.9, §7.1 |
 | every other kind | `service(<leaf>.<kind>)` or `<leaf>.<kind>_agent(…)` | `service(kanban.pr)`, `kanban.fast_agent(…)` | §13.4 |
 | a worker kind's agent type, and its reply type when it declares reply fields | `<leaf>.Agent` and `<leaf>.Reply` for the main kind, `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for another | `echoer.Agent`, `echoer.Reply`, `kanban.Fast_Agent` | §7.4 |
-| actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the type its `returns` names: a handle type or a list of one, or any type a parameter takes but `enum` | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
+| actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the type its `returns` names: a handle type or a list of one, or any type a parameter takes but `enum` | `kanban.move_to(card, "Review", at=.Top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
-| enums | `<leaf>.<Enum>`, a member `.member` in code where its type is known and `<leaf>.<Enum>.<member>` elsewhere, the bare word in a setting | `desk.Priority`, `desk.Priority.urgent`, `min_priority urgent` | §2.4, §5.3 |
+| enums | `<leaf>.<Enum>`, a member `.Member` in code where its type is known and `<leaf>.<Enum>.<Member>` elsewhere, the bare word in a setting | `desk.Priority`, `desk.Priority.Urgent`, `min_priority Urgent` | §2.4, §5.3 |
 | structs | `<leaf>.<Struct>`, built `<leaf>.<Struct>{ … }` with its fields' defaults | `helpdesk.Account{ token: KEY }` | §2.5 |
 | its error type | `<leaf>.Error`, which its actions return and its worker kinds' calls give as their `.Err` | `kanban.Error` | §2.9 |
 | skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
@@ -5602,7 +5604,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 | `[[action]]` | an action, its parameters, and the type it returns, if any: a handle type, optional or a list of one, or any type a parameter takes but `enum` |
 | `[[withable]]` | a withable and its parameters |
 | `[[handle]]` | a handle type and its fields |
-| `[[enum]]` | an enum: its `name` in `Ada_Case` and its `values`, the members, in `lower_snake` |
+| `[[enum]]` | an enum: its `name` in `Ada_Case` and its `values`, the members, in `Ada_Case` |
 | `[[struct]]`, `[[struct.field]]` | a struct and each of its fields: `name`, `type`, an optional `default`, and `secret = true` on a `str` it holds a credential in |
 | `[config]` | a companion's or provider's config file schema |
 
@@ -5620,7 +5622,7 @@ import "svc:interval"
 import "@local/helpdesk"
 
 ACCOUNT :: helpdesk.Account{ token: env.get("DESK_TOKEN") ?? fail("DESK_TOKEN is unset") }
-LOUD    :: [ helpdesk.Priority.urgent, helpdesk.Priority.high ]
+LOUD    :: [ helpdesk.Priority.Urgent, helpdesk.Priority.High ]
 
 watch :: service(interval) {
   every 15m
@@ -5630,7 +5632,7 @@ watch :: service(interval) {
     eu.base_url = "https://eu.desk.example.com"
     match helpdesk.open(eu, "disk full on build-03 — ディスク") {
       .Ok(ticket) => {
-        if contains(LOUD, ticket.priority) && ticket.priority != .low {
+        if contains(LOUD, ticket.priority) && ticket.priority != .Low {
           $ echo #{ticket.title} is #{ticket.priority} at #{eu.base_url}
         }
       }
@@ -5648,7 +5650,7 @@ watch :: service(interval) {
 - ``Plugin manifest <path>: declares action `send` returning type `Mesage`; a type is int, float, bool, str, duration, time, list[T], map[str, T], T? or a handle type it declares (Message)``, at the manifest, for a `returns` that names no type, a misspelt handle type included: the fault every other type a manifest writes gives, naming every type the plugin declares, its handle types among them, `or a type it declares (Account, Priority, Ticket)` for a plugin that declares enums or structs, and none for one that declares no type. A list of one is ``declares action `issues` returning type `list[Isue]`; a type is int, float, bool, str, duration, time, list[T], map[str, T], T? or a handle type it declares (Issue)``. A `[[withable]]` with a `returns` is ``declares withable `lock` with `returns`; only an action returns a handle``.
 - ``Plugin manifest <path>: declares field `workspace` on handle `Issue` with type `Workspace`, a struct; a handle's field is never a struct``, and the same for a struct's field, `a struct's field is never a struct`. A struct's field typed with a handle type is ``… with type `Issue`, a handle type; a struct's field is never a handle``, and a `map` of a struct ``… with type `map[str, Workspace]`; a map's values are scalars or an enum's members``.
 - ``Plugin manifest <path>: declares field `watch` on struct `Workspace` with `secret`, but its type is not `str`; only a str field is secret``.
-- ``Plugin manifest <path>: declares enum `Priority` with no `values`; an enum lists its members``, and ``declares struct `Workspace` with no `[[struct.field]]`; a struct declares its fields``. An enum's or a struct's name not in `Ada_Case`, a member or a field not in `lower_snake` or a keyword, a member or field listed twice, and an enum and a struct of one name, ``declares `Priority` as both an enum and a struct; a plugin's kinds, actions, withables, handle types, enums and structs share one namespace``, are refused alike.
+- ``Plugin manifest <path>: declares enum `Priority` with no `values`; an enum lists its members``, and ``declares struct `Workspace` with no `[[struct.field]]`; a struct declares its fields``. An enum's or a struct's name or an enum's member not in `Ada_Case`, as in ``declares member `in_review` on enum `Status`, which is not Ada_Case; name it `In_Review` ``, a field not in `lower_snake`, a member or a field that is a keyword, a member or field listed twice, an `enum` setting's, parameter's or field's word not in `Ada_Case`, as in ``declares setting `tier` on kind `deep` with enum word `large`, which is not Ada_Case; name it `Large` ``, and an enum and a struct of one name, ``declares `Priority` as both an enum and a struct; a plugin's kinds, actions, withables, handle types, enums and structs share one namespace``, are refused alike.
 - ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write `list[str]` ``, at the manifest, and `afkd install` prints the same after the staged manifest's path. A map's fix is `` write `map[str, str]` ``. The fix writes the whole type in the language's own words. Anywhere but a setting the list names `time` too, ``a type is int, float, bool, str, duration, time, enum, list[T], map[str, T] or T?``.
 - ``Plugin manifest <path>: declares field `estimate` on handle `Issue` with type `int??`; a type is optional once: write `int?` ``.
 - ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `map[str]`; a map's type names its key and its value: write `map[str, str]` ``, and ``… with type `map[int, str]`; a plugin's map is keyed by str: write `map[str, str]` `` for another key.
@@ -5693,7 +5695,7 @@ count_words :: proc(text: str) -> int {
 action_call = identifier '.' identifier '(' [ args ] ')'      (§3.7)
 ```
 
-An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progress", at=.top)`.
+An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progress", at=.Top)`.
 
 - **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action takes each handle it acts on, in any parameter (§13.7).
 - **It may take the run it is called in.** A parameter the manifest types `afkd.Run` or `afkd.Run?` takes the run its slot was passed, `notes.note("deployed", run=run)`, or a proc's `afkd.Run` parameter that a slot passed on; `afkd.Run?` takes `nil` too. It follows a parameter's rules (§3.7), positional or named-only, and has no default. It crosses as the four facts that name the run, `{"machine":…,"service":…,"instance":…,"id":…}`, `instance` a string, as `run.instance` holds it; the run's `scratch_dir` is a path on this machine and stays here. `nil` is sent as `null`, and a named-only one left out is not sent. A withable's parameter takes it the same way (§13.8).
@@ -5767,7 +5769,7 @@ nightly :: service(interval) {
 
 ### 13.6 Values
 
-A plugin exposes no values but its enums' members, `desk.Priority.urgent` (§2.4): `<leaf>.<name>` read as a value is a load error, whatever the manifest holds, and so is one of its enums or structs, which are types. What a config needs from the plugin's side is an action parameter's default, `kanban.add_member(card)`, whose `member` defaults to `"me"`, or an action that takes no argument. Anything else is the config's own: a constant, or `env.get(…)`.
+A plugin exposes no values but its enums' members, `desk.Priority.Urgent` (§2.4): `<leaf>.<name>` read as a value is a load error, whatever the manifest holds, and so is one of its enums or structs, which are types. What a config needs from the plugin's side is an action parameter's default, `kanban.add_member(card)`, whose `member` defaults to `"me"`, or an action that takes no argument. Anything else is the config's own: a constant, or `env.get(…)`.
 
 A manifest that still declares `[[value]]` tables is refused by `afkd install` and `afkd update`, and an installed one is a load fault at its manifest, so `afkd validate` and daemon start refuse it too.
 
@@ -5784,7 +5786,7 @@ A handle is an item a plugin hands over, such as a tracker's card, typed `<leaf>
 - A handle reaches code as a slot's parameter, when a claiming trigger passes the claimed item (§11.9), or from code that passes one along. No literal builds one.
 - An action or withable takes each item it acts on as an argument: `kanban.move_to(card, "Review")` acts on `card`, never on an implied current item. A handle parameter may sit anywhere, after a value that is no handle, positional or named-only, and one action may take handles of several types. It follows a parameter's rules (§3.7): a positional one is required, a named-only one may be optional, and none has a default. An absent one is left out of the plugin's request.
 - Passing a handle of another type, or of another plugin, is a load error, whichever parameter takes it.
-- A field may be one of the plugin's own enums (§2.4), a list of it or a map of it, `ticket.priority`, read and compared as any value of it, `ticket.priority == .urgent`. A member the plugin sends that its enum lacks is a malformed reply. A field is never a struct.
+- A field may be one of the plugin's own enums (§2.4), a list of it or a map of it, `ticket.priority`, read and compared as any value of it, `ticket.priority == .Urgent`. A member the plugin sends that its enum lacks is a malformed reply. A field is never a struct.
 
 The plugin guide's `@local/tracker` lists issues and orders them, passing a listed issue as a later positional and as a named-only argument ([A handle in any parameter](../plugins.md#a-handle-in-any-parameter)):
 
@@ -5800,7 +5802,7 @@ order :: service(interval) {
     if len(issues) < 2 { return }
     lead := issues[0]
     for issue in slice(issues, 1) {
-      _ = tracker.relate("ENG", issue, .blocked_by, lead)
+      _ = tracker.relate("ENG", issue, .Blocked_By, lead)
       _ = tracker.move_to("ENG", issue, "Next", after=lead)
     }
   }
@@ -5857,7 +5859,7 @@ log_lines 500
 ```
 
 - **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afk` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file. A configuration a joined machine runs reads the file among its own files, `plugins/@examples/web_ui.afk` from its root, and never the machine's.
-- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5). The fallback is a literal, or a `fail(…)` that fails the load when the variable is unset, for a value the plugin cannot do without: `token env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")` (§5.2). A key of an enum takes its member as the bare word, `theme dark`, as a setting does (§5.3): `theme .dark` is `.dark is no setting value`, hint `write dark`.
+- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5). The fallback is a literal, or a `fail(…)` that fails the load when the variable is unset, for a value the plugin cannot do without: `token env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")` (§5.2). A key of an enum takes its member as the bare word, `theme Dark`, as a setting does (§5.3): `theme .Dark` is `.Dark is no setting value`, hint `write Dark`.
 - **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result: a companion at start and on every reload, a provider in each request that starts it for one action or withable (§13.5, §13.8). A reload's changed file reaches a provider's next call. A key written `nil` reaches the plugin as `null`, its default not filled in; a key left out takes its default, or is not sent when it has none.
 - **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.
 - **Ignored files.** A file for a plugin that is not installed, for a conf pack, or for a companion or provider with no config schema, is a warning, and nothing reads it.
@@ -6772,35 +6774,35 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - **At load.** `json.encode` runs at load (§5.2), in a constant, a setting, a parameter's default and a proc one of them calls, and writes the text a run writes; `json.decode` does not.
 - A call opens no node in the run tree.
 
-With `Level :: enum { low, high }` and `Row :: struct { name: str, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"high","seats":5},{"name":"VW","level":"low","seats":null}]`, each `.Err` written as its error's `path`, then its `message`:
+With `Level :: enum { Low, High }` and `Row :: struct { name: str, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"High","seats":5},{"name":"VW","level":"Low","seats":null}]`, each `.Err` written as its error's `path`, then its `message`:
 
 | Call | Gives |
 | --- | --- |
-| `json.decode[list[Row]](r)` | `.Ok([ Row{ name: "Kia — 日本", level: .high, seats: 5 }, Row{ name: "VW", level: .low, seats: nil } ])` |
+| `json.decode[list[Row]](r)` | `.Ok([ Row{ name: "Kia — 日本", level: .High, seats: 5 }, Row{ name: "VW", level: .Low, seats: nil } ])` |
 | `json.decode[list[map[str, str]]](r)` | `.Err`: `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
 | `json.decode[Row?]("null")` | `.Ok(nil)` |
 | `json.decode[Row]("null")` | `.Err`: `""`: `the document is null, not an object` |
-| `json.decode[Row]("{\"name\":\"a\",\"level\":\"low\"}")` | `.Ok(Row{ name: "a", level: .low, seats: nil })` |
-| `json.decode[Row]("{\"name\":\"a\",\"level\":\"low\",\"size\":3}")` | `.Ok(Row{ name: "a", level: .low, seats: nil })` |
-| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"low\",\"owner\":{\"id\":1}}]")` | `.Ok([ Row{ name: "a", level: .low, seats: nil } ])` |
-| `json.decode[list[Row]]("[{\"level\":\"low\"}]")` | `.Err`: `[0].name`: `[0].name is missing, not a string` |
-| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5}]")` | `.Err`: `[0].seats`: `[0].seats is 1.5, not an int` |
-| `json.decode[Level]("\"urgent\"")` | `.Err`: `""`: `the document is "urgent", not one of "low", "high"` |
-| `json.decode[map[Level, int]]("{\"low\":1,\"huge\":2}")` | `.Err`: `["huge"]`: `["huge"] is "huge", not one of "low", "high"` |
-| `json.decode[Build]("{\"failed\":{\"0\":\"red\",\"1\":101}}")` | `.Ok(Build.failed("red", 101))`, with `Build :: enum { queued, running(int), failed(str, int) }` |
-| `json.decode[Build]("{\"failed\":{\"0\":\"red\"}}")` | `.Err`: `failed.1`: `failed.1 is missing, not an int` |
-| `json.decode[Build]("\"merge\"")` | `.Err`: `""`: `the document is "merge", not "queued", or an object keyed by "running" or "failed"` |
+| `json.decode[Row]("{\"name\":\"a\",\"level\":\"Low\"}")` | `.Ok(Row{ name: "a", level: .Low, seats: nil })` |
+| `json.decode[Row]("{\"name\":\"a\",\"level\":\"Low\",\"size\":3}")` | `.Ok(Row{ name: "a", level: .Low, seats: nil })` |
+| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"Low\",\"owner\":{\"id\":1}}]")` | `.Ok([ Row{ name: "a", level: .Low, seats: nil } ])` |
+| `json.decode[list[Row]]("[{\"level\":\"Low\"}]")` | `.Err`: `[0].name`: `[0].name is missing, not a string` |
+| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"Low\",\"seats\":1.5}]")` | `.Err`: `[0].seats`: `[0].seats is 1.5, not an int` |
+| `json.decode[Level]("\"Urgent\"")` | `.Err`: `""`: `the document is "Urgent", not one of "Low", "High"` |
+| `json.decode[map[Level, int]]("{\"Low\":1,\"huge\":2}")` | `.Err`: `["huge"]`: `["huge"] is "huge", not one of "Low", "High"` |
+| `json.decode[Build]("{\"Failed\":{\"0\":\"red\",\"1\":101}}")` | `.Ok(Build.Failed("red", 101))`, with `Build :: enum { Queued, Running(int), Failed(str, int) }` |
+| `json.decode[Build]("{\"Failed\":{\"0\":\"red\"}}")` | `.Err`: `Failed.1`: `Failed.1 is missing, not an int` |
+| `json.decode[Build]("\"Merge\"")` | `.Err`: `""`: `the document is "Merge", not "Queued", or an object keyed by "Running" or "Failed"` |
 | `json.decode[list[int]]("[1, 2")` | `.Err`: `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
 
-With the same `Level`, `Row` and `Build`, and `row := Row{ name: "Kia — 日本", level: .high, seats: nil }`:
+With the same `Level`, `Row` and `Build`, and `row := Row{ name: "Kia — 日本", level: .High, seats: nil }`:
 
 | Call | Text |
 | --- | --- |
-| `json.encode(row)` | `{"name":"Kia — 日本","level":"high","seats":null}` |
+| `json.encode(row)` | `{"name":"Kia — 日本","level":"High","seats":null}` |
 | `json.encode(row.seats)` | `null` |
-| `json.encode(Build.failed("red", 101))` | `{"failed":{"0":"red","1":101}}` |
-| `json.encode(Build.running(2))` | `{"running":2}` |
-| `json.encode(Level.low)` | `"low"` |
+| `json.encode(Build.Failed("red", 101))` | `{"Failed":{"0":"red","1":101}}` |
+| `json.encode(Build.Running(2))` | `{"Running":2}` |
+| `json.encode(Level.Low)` | `"Low"` |
 | `json.encode({ b: 1, B: 2, "日本": 3 })` | `{"B":2,"b":1,"日本":3}` |
 | `json.encode([ 690, -1 ])` | `[690,-1]` |
 | `json.encode(690.0)` | `690.0` |
@@ -6813,7 +6815,7 @@ and `json.encode([ row ], indent=true)` is the text
 [
   {
     "name": "Kia — 日本",
-    "level": "high",
+    "level": "High",
     "seats": null
   }
 ]
@@ -6826,7 +6828,7 @@ import "ai:claude"
 import "std:json"
 import "svc:manual"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
@@ -6845,7 +6847,7 @@ catalog :: service(manual) {
       .Err(err) => fail("catalog: #{err.path}: #{err.message}")
     }
     for row in rows {
-      if row.level == .high {
+      if row.level == .High {
         match researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
           .Ok(_) => { }
           .Err(e) => fail("researcher: #{e.message}")
@@ -6862,7 +6864,7 @@ A row posted as JSON, its unset seats written `null`; the body is one argument o
 import "std:json"
 import "svc:manual"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
@@ -6871,7 +6873,7 @@ catalog :: service(manual) {
     row := Row{
       id: "6ac7",
       title: "Kia Ceed — 日本 ✓",
-      level: .high,
+      level: .High,
       seats: nil,
       labels: { fuel: "electric", body: "hatch" },
     }
@@ -7590,8 +7592,8 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 | `list.concat(a: list[T], b: list[T]) -> list[T]` | a new list of the items of `a`, then those of `b`; both are left as they were | yes |
 
 - **`push` changes the caller's variable** as any `mut` argument does (§3.7): `xs` is written `mut`, and is a local, or a field or an item of one, of any list type, whose item type is the `T` of the call. It is the one std parameter that takes `mut`. It is a statement, as `delete_key` is (§14.2), and gives no value.
-- **`x` is typed by the list.** `x` is typed as an assignment to the list's item type is (§2.12), so a `.member` takes the list's enum, and an item of another type is an error naming both types. A `str?` does not enter a `list[str]`. An empty `[ ]` given as `xs` takes its item type from `x`.
-- **`concat` types `b` as `a`**, so a `.member` in `b` takes the enum of `a`'s items and a list of another type is an error naming both. An empty `[ ]` on either side takes the type of the other.
+- **`x` is typed by the list.** `x` is typed as an assignment to the list's item type is (§2.12), so a `.Member` takes the list's enum, and an item of another type is an error naming both types. A `str?` does not enter a `list[str]`. An empty `[ ]` given as `xs` takes its item type from `x`.
+- **`concat` types `b` as `a`**, so a `.Member` in `b` takes the enum of `a`'s items and a list of another type is an error naming both. An empty `[ ]` on either side takes the type of the other.
 - **`concat` leaves both lists as they were** and gives a new one, `a`'s items and then `b`'s, in order. It never fails and opens no node. It runs at load (§5.2), so a constant may call it, `TRUST :: list.concat(BASE_TRUST, [ "/etc/resolv.conf" ])`; `push` does not, since it changes a variable, so a proc a constant calls that pushes is refused as one that calls `delete_key` is.
 - **`push` fails only where its place is not there**: `list.push(mut m[k], x)` on a key `m` lacks, or a list index past the end, fails the run (§4.4, §4.13), and no key is added. It opens no node. It is a step of the run as an assignment is.
 - **`list` stays the type's name** in a file that imports `std:list`: `list[str]` is the type where a type is written and `list.push` the package's function, as `str` is both (§14.19). A local named `list` shadows the package in its scope, as `str` does.
@@ -7735,7 +7737,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Lexical | UTF-8 and the 4 MiB cap; nesting deeper than 256; comments; separators and continuations; identifiers; numbers, durations and jitter ranges; strings, escapes, backtick strings and interpolation; commas in lists, maps and argument lists | §1 |
 | Packages | an entry file missing or not named `.afk`; a `package` line; import paths; directories that are no package; directory names; two packages of one name; cycles; depth past 64; `main`; unknown collections and std packages; plugins not installed, companions imported, manifests older than proto 2; conf packs | §12.1 to §12.5, §13.1, §13.10 |
 | Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and recognised misspellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
-| Types | every expression, argument, return value and setting value; enums and `.member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
+| Types | every expression, argument, return value and setting value; enums and `.Member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
 | Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
 | Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
@@ -7757,7 +7759,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
 | `never-runs` | `code after fail(…) never runs`, and the same after a call of a `-> !` proc (`code after die(…) never runs`), `return`, `break`, `continue` and `if/else` | §4.7 to §4.9, §4.5, §6.1 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
-| `pascal-case` | `<kind> "<name>" is PascalCase, not Ada_Case`, as in `struct "DeployTarget" is PascalCase, not Ada_Case`, with the hint `rename it to "Deploy_Target"` | §1.5 |
+| `pascal-case` | `<kind> "<name>" is PascalCase, not Ada_Case`, as in `struct "DeployTarget" is PascalCase, not Ada_Case` or `enum member "InReview" is PascalCase, not Ada_Case`, with the hint `rename it to "Deploy_Target"` or `"In_Review"` | §1.5 |
 | `too-many-positionals` | `` `<name>` takes <n> positional parameters, and at most 3 read at a call ``, at a proc's name or the name a proc type is the type of, and `a proc type takes <n> positional parameters, and at most 3 read at a call` for one with no name, with the hint `make the rest named-only with ~, or pass them as one struct` | §6.2, §6.4 |
 | `too-many-lines` | `` `<name>` is <n> lines long, and a proc reads best at 100 or fewer ``, at a proc's name or a slot's key, when its body holds more than 100 lines of code between its braces: a blank line and a line of nothing but a comment are not counted, a string counts as the line it opens on, and a proc declared inside another counts toward it and is held on its own, with the hint `split it into procs that each do one step` | §6.1, §10.3 |
 | `shadowed-name` | `<name> here is <what>, and a <role> of this <proc or slot> shadows it`, at each read of a name that means a top-level name of the package, an import or a prelude function, `<what>` being `a top-level name of this package`, `the imported package`, `the imported plugin`, `the std package` or `the prelude function`, where the same top-level proc or slot, its local procs included, declares a local, a loop variable or a parameter of that name: before it, after its block, inside a local proc, or as a written type's package. The note is `the <role> <name> is here (daemon.afk:5)` and the hint `rename the <role>, so <name> means one thing in this <proc or slot>` | §12.6 |
@@ -7921,7 +7923,7 @@ Each run records a tree of what it did, one node per the steps below, each label
 | proc call, schema slot or call through a proc value | the proc's name and its arguments: `add(1, 10)`, `tidy()`, `lib.tidy()`, `on_done()` (a slot by its key); a proc passed as an argument by its name, `retry_with(lint, "/srv/app")` (§6.5); a proc written inline (§6.4) by the last name of what holds it and the line it is written on, `review::proc@12("api")`, `on_run::proc@30("web")`, the copies it holds not shown |
 | `$` line, `sh(…)` and `exec(…)` | the command, an `exec` list's items shell-quoted where they need it; an `exec` node's detail is `exec` |
 | every `git` call but `git.worktree` | a `🔌` call node, `git.fetch("origin", "master")`, with the command it ran beneath it |
-| a plugin's action | a `🔌` call node, `kanban.move_to("card-7", at="top")`, its name the plugin's own, opened once the call has returned |
+| a plugin's action | a `🔌` call node, `kanban.move_to("card-7", at="Top")`, its name the plugin's own, opened once the call has returned |
 | agent call | the agent's name as written, `reviewer`, not its identity; its detail is the first line of its prompt with any text, and `…` after it when more follows |
 | `fs.write_file`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` | the call: `fs.write_file("notes — メモ.md", "meeting notes\n")`, `fs.make_dir("a/b", parents=true)`, `fs.remove_file("missing.txt")`, `fs.copy("docs", "backup")` |
 | `time.sleep` | `sleep` and its duration |
@@ -8153,7 +8155,7 @@ test "a subject is split" {
 }
 ```
 
-- **`inspect(x, want="…")`** writes `x` as afk source on one line, the form a constant of the value is written in (§5.8): `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`, `.failed("red", 101)`. Two changes are made to it: a member that carries no values is written `.name`, and a struct the configuration declares lists its fields in declaration order, `Commit_Message{ subject: "fix: x", body: "" }`, under the name the test's package writes it, bare in the package that declares it and `pkg.Name` in any other. The test fails at the `inspect` unless that text is `want`.
+- **`inspect(x, want="…")`** writes `x` as afk source on one line, the form a constant of the value is written in (§5.8): `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`, `.Failed("red", 101)`. Two changes are made to it: a member that carries no values is written `.Name`, and a struct the configuration declares lists its fields in declaration order, `Commit_Message{ subject: "fix: x", body: "" }`, under the name the test's package writes it, bare in the package that declares it and `pkg.Name` in any other. The test fails at the `inspect` unless that text is `want`.
 - **A statement only.** `inspect` returns nothing, and only a test may call it, directly in its own body, in a loop or an `if` of it too: a proc, one only tests call and one in a test file included, a constant, a setting, a parameter's default and a proc written inline are refused, as one call site there could hand it a different value each time. It is a reserved prelude word (§1.6) that a local or a parameter may shadow.
 - **Failing.** A text that is not `want` fails the test at the `inspect`, with the reason `inspect got <text>, want <want>`. A call with no `want`, or a `want=nil`, fails it with `inspect has no want yet, run afkd test --update`.
 - **`--update`.** Each `inspect` of a test that passes whose `want` is missing or is not what it wrote records its text in place of failing, so its test passes, and the text is written into the file after the run: the value of its `want` argument is replaced by a string literal, or `want="…"` is added after the last argument written inside the parentheses, which a call piped into, `x |> inspect`, takes as `x |> inspect(want="…")`. A call reached twice in one test, in a loop, is held to the text it wrote the first time and fails the test with `inspect got <text>, want <the first text>` when it writes another. A test that fails, or stops before its end, records nothing, and neither does a load that finds an error.

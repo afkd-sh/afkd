@@ -1,23 +1,23 @@
 // case: fail
 // spec: 2.4, 2.13
 // `.Ok(…)` and `.Err(…)` build a result, so an enum's member named `Ok` or `Err` carries no
-// values, and is not lower_snake either. A plain `ok` or `err` member is an ordinary enum's
-// own, built and matched alone.
+// values. One that carries none is an ordinary member of its enum, as any other is, built and
+// matched alone.
 import "std:io"
 
-Verdict :: enum { Ok(int), Err(str), no } // error: a member named Ok cannot carry values // hint: .Ok(…) builds a result; pick another name for the member // error: enum member "Ok" is not lower_snake // hint: rename it to "ok" // error: a member named Err cannot carry values // hint: .Err(…) builds a result; pick another name for the member // error: enum member "Err" is not lower_snake // hint: rename it to "err"
+Verdict :: enum { Ok(int), Err(str), No } // error: a member named Ok cannot carry values // hint: .Ok(…) builds a result; pick another name for the member // error: a member named Err cannot carry values // hint: .Err(…) builds a result; pick another name for the member
 
-Gate :: enum { ok, err, held }
+Gate :: enum { Ok, Err, Held }
 
 say :: proc(gate: Gate) {
   match gate {
-    .ok => io.println("通過 — ok")
-    .err => io.println("err")
-    .held => io.println("held")
+    .Ok => io.println("通過 — ok")
+    .Err => io.println("err")
+    .Held => io.println("held")
   }
 }
 
 main :: proc() {
-  say(.ok)
-  say(.err)
+  say(.Ok)
+  say(.Err)
 }

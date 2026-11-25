@@ -4,7 +4,7 @@
 // structs, enums, procs and jails are declared as in any file.
 GREETING :: "hello"
 
-Mode :: enum { quick, full }
+Mode :: enum { Quick, Full }
 
 Job :: struct {
   name: str,
@@ -21,6 +21,6 @@ greet :: proc(job: Job) {
 
 main :: proc(words: list[str]) {
   for w in words {
-    greet(Job { name: w, mode: .quick })
+    greet(Job { name: w, mode: .Quick })
   }
 }

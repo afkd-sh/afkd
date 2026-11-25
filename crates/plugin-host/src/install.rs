@@ -2082,7 +2082,7 @@ import "@acme/kanban"
 
 fast :: agent(kanban.fast) {
   timeout 30m
-  tier    large
+  tier    Large
 }
 
 scribe :: agent(claude) {

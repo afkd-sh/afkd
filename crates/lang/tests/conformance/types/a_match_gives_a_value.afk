@@ -5,7 +5,7 @@
 // block arm may declare what it uses, a local proc among them.
 import "std:io"
 
-Level :: enum { low, medium, high }
+Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -17,8 +17,8 @@ lane_of :: proc(name: str) -> result[int, str] {
 route :: proc(name: str, level: Level) -> str {
   lane := match lane_of(name) { .Ok(v) => v; .Err(_) => 0 }
   word := match level {
-    .low => "calm"
-    .medium => {
+    .Low => "calm"
+    .Medium => {
       io.println("watching #{name}")
       "watch"
     }

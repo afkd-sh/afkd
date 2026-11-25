@@ -1,11 +1,11 @@
 // case: run
 // spec: 5.5, 2.4
-// An instance whose enum fields are set with the member in full, `Stage.canary`, or a
+// An instance whose enum fields are set with the member in full, `Stage.Canary`, or a
 // constant that holds one runs as one set with their bare words: a member, a list of them and
 // a map of them hold the same values, and each field of the two compares equal.
 import "afkd"; import "svc:manual"
 
-Stage :: enum { canary, stable }
+Stage :: enum { Canary, Stable }
 
 Target :: schema {
   stage: Stage,
@@ -13,24 +13,24 @@ Target :: schema {
   by:    map[str, Stage],
 }
 
-LIVE :: Stage.canary
+LIVE :: Stage.Canary
 
 bare :: Target {
-  stage canary
-  order stable, canary
-  by    { web: stable, "docs — 日本": canary }
+  stage Canary
+  order Stable, Canary
+  by    { web: Stable, "docs — 日本": Canary }
 }
 
 coded :: Target {
   stage LIVE
-  order [ Stage.stable, LIVE ]
-  by    { web: Stage.stable, "docs — 日本": Stage.canary }
+  order [ Stage.Stable, LIVE ]
+  by    { web: Stage.Stable, "docs — 日本": Stage.Canary }
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     for t in [ bare, coded ] {
-      $ echo #{t.stage} #{t.order[0]} #{t.order[1]} #{t.by["web"] ?? .canary} #{t.by["docs — 日本"] ?? .stable}
+      $ echo #{t.stage} #{t.order[0]} #{t.order[1]} #{t.by["web"] ?? .Canary} #{t.by["docs — 日本"] ?? .Stable}
     }
     $ echo #{bare.stage == coded.stage} #{bare.order == coded.order} #{bare.by == coded.by}
   }

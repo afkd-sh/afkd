@@ -6,7 +6,7 @@
 // items `==` cannot compare; `keys` read as a value; `values` giving the map's value type,
 // which a local of another type refuses; a result left unused; and one in a constant, typed
 // as in code.
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 greet :: proc() {
   $ echo hi
@@ -18,7 +18,7 @@ go :: proc(names: list[str], counts: map[str, int]) {
   _ = sort() // error: missing argument xs of sort
   _ = sort(3) // error: expected a list of strings or numbers, found int
   _ = sort([ true ]) // error: expected a list of strings or numbers, found list[bool]
-  _ = sort([ Target.staging, .production ]) // error: expected a list of strings or numbers, found list[Target]
+  _ = sort([ Target.Staging, .Production ]) // error: expected a list of strings or numbers, found list[Target]
   _ = sortt(names) // error: unknown name "sortt" // hint: did you mean "sort"?
   _ = sort([ ]) // error: cannot infer the item type of an empty list // hint: write it where its type is known
   _ = reverse() // error: missing argument xs of reverse

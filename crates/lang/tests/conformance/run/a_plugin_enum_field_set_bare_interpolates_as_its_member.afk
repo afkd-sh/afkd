@@ -14,10 +14,10 @@ Target :: schema {
 }
 
 pinned :: Target {
-  prio  high
-  ranks urgent, low
-  by    { web: normal, "docs — 日本": low }
-  maybe urgent
+  prio  High
+  ranks Urgent, Low
+  by    { web: Normal, "docs — 日本": Low }
+  maybe Urgent
 }
 
 PRIO :: pinned.prio
@@ -29,7 +29,7 @@ site :: service(manual) {
     for rank in pinned.ranks {
       $ echo rank #{rank}
     }
-    $ echo docs #{DOCS ?? .low}
-    $ echo maybe #{pinned.maybe ?? .low}
+    $ echo docs #{DOCS ?? .Low}
+    $ echo maybe #{pinned.maybe ?? .Low}
   }
 }

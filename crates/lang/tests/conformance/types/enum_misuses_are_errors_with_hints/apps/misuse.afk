@@ -2,12 +2,12 @@ import "afkd"; import "ai:claude"
 import "shared"
 import "@test/kanban"
 
-Target :: enum { staging, production }
-Method :: enum { get, POST } // error: enum member "POST" is not lower_snake // hint: rename it to "post"
-Http :: enum { get, post }
-Empty :: enum { } // error: an enum declares at least one member // hint: write its members: `Name :: enum { a, b }`
-Twice :: enum { a, b, a } // error: member "a" is declared twice // note: the first is here (apps/misuse.afk:9) // hint: delete one
-Cased :: enum { draft, Draft } // error: "Draft" and "draft" differ only in case // note: "draft" is declared here (apps/misuse.afk:10) // hint: names are case-sensitive but must not differ only in case; rename one
+Target :: enum { Staging, Production }
+Method :: enum { Get, POST } // error: enum member "POST" is not Ada_Case // hint: rename it to "Post"
+Http :: enum { Get, Post }
+Empty :: enum { } // error: an enum declares at least one member // hint: write its members: `Name :: enum { A, B }`
+Twice :: enum { A, B, A } // error: member "A" is declared twice // note: the first is here (apps/misuse.afk:9) // hint: delete one
+Cased :: enum { Draft, DRAFT } // error: "DRAFT" and "Draft" differ only in case // note: "Draft" is declared here (apps/misuse.afk:10) // hint: names are case-sensitive but must not differ only in case; rename one
 
 ship :: proc(target: Target) {
   $ ./deploy #{target}
@@ -22,7 +22,7 @@ coder :: agent(claude) {
   model  "opus"
 }
 
-legacy :: proc(target: "staging" | "production") -> "ok" | "no — いいえ" { // error: a type is not a set of strings // hint: declare an enum and name it here: `Target :: enum { staging, production }` // error: a type is not a set of strings // hint: declare an enum and name it here: `Legacy :: enum { ok, no }`
+legacy :: proc(target: "staging" | "production") -> "ok" | "no — いいえ" { // error: a type is not a set of strings // hint: declare an enum and name it here: `Target :: enum { Staging, Production }` // error: a type is not a set of strings // hint: declare an enum and name it here: `Legacy :: enum { Ok, No }`
   "ok"
 }
 
@@ -33,27 +33,27 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_claim proc(card: kanban.Card) {
-    ship("staging") // error: expected Target, found str // note: parameter target of ship is declared here (apps/misuse.afk:12) // hint: write .staging
-    ship(.stagng) // error: Target has no member "stagng" // hint: did you mean .staging?
-    mut m := Http.get
-    m = .POST // error: Http has no member "POST" // hint: did you mean .post?
-    x := .staging // error: cannot tell which enum .staging belongs to // hint: write x: Target = .staging
-    y := .get // error: cannot tell which enum .get belongs to // hint: write it with its enum, as in y: Http = .get or y: Method = .get
-    t := Target.production
-    if t == "production" { // error: cannot compare Target with str // hint: write .production
+    ship("Staging") // error: expected Target, found str // note: parameter target of ship is declared here (apps/misuse.afk:12) // hint: write .Staging
+    ship(.Stagng) // error: Target has no member "Stagng" // hint: did you mean .Staging?
+    mut m := Http.Get
+    m = .POST // error: Http has no member "POST" // hint: did you mean .Post?
+    x := .Staging // error: cannot tell which enum .Staging belongs to // hint: write x: Target = .Staging
+    y := .Get // error: cannot tell which enum .Get belongs to // hint: write it with its enum, as in y: Http = .Get or y: Method = .Get
+    t := Target.Production
+    if t == "Production" { // error: cannot compare Target with str // hint: write .Production
       $ echo prod
     }
-    late := t < .staging // error: cannot order Target // hint: enum values are not ordered: compare them with == or !=
-    mixed := t == Http.post // error: cannot compare Target with Http // hint: compare values of one type
+    late := t < .Staging // error: cannot order Target // hint: enum values are not ordered: compare them with == or !=
+    mixed := t == Http.Post // error: cannot compare Target with Http // hint: compare values of one type
     label(t) // error: expected str, found Target // note: parameter text of label is declared here (apps/misuse.afk:16) // note: "t" is a Target, declared here (apps/misuse.afk:42) // hint: interpolate it: "#{t}"
-    v := Target // error: enum "Target" is a type, not a value // hint: write one of its members: Target.staging
+    v := Target // error: enum "Target" is a type, not a value // hint: write one of its members: Target.Staging
     built := Target{} // error: a Target cannot be built from a literal // hint: an enum value is Name.member, or .member where its type is known
-    gone := Target.canary // error: Target has no member "canary" // hint: its members are Target.staging and Target.production
-    near := Target.stagin // error: Target has no member "stagin" // hint: did you mean Target.staging?
-    bare: Target = .qqq // error: Target has no member "qqq" // hint: its members are .staging and .production
-    far := shared.Stage.canry // error: Stage has no member "canry" // hint: did you mean shared.Stage.canary?
-    kanban.move_to(card, "Review — 査読", at=top) // error: unknown name "top" // note: an enum value is written with a leading dot // hint: write .top // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
-    kanban.move_to(card, "Review — 査読", at=.middle) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: enum { top, bottom } has no member "middle" // hint: its members are .top and .bottom
+    gone := Target.Canary // error: Target has no member "Canary" // hint: its members are Target.Staging and Target.Production
+    near := Target.Stagin // error: Target has no member "Stagin" // hint: did you mean Target.Staging?
+    bare: Target = .Qqq // error: Target has no member "Qqq" // hint: its members are .Staging and .Production
+    far := shared.Stage.Canry // error: Stage has no member "Canry" // hint: did you mean shared.Stage.Canary?
+    kanban.move_to(card, "Review — 査読", at=Top) // error: unknown name "Top" // note: an enum value is written with a leading dot // hint: write .Top // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
+    kanban.move_to(card, "Review — 査読", at=.Middle) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: enum { Top, Bottom } has no member "Middle" // hint: its members are .Top and .Bottom
     Target = t // error: cannot assign to enum "Target" // hint: an enum is a type
   }
 

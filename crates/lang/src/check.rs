@@ -112,7 +112,7 @@ pub struct Checked {
     /// and span: what the IR builder hands the engine to write the text with.
     pub(crate) encode_shapes: HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each call that builds an enum's member (§5.2), by file and span, with
-    /// the member's name: what tells the IR builder, which has no types, `Build.failed(…)`
+    /// the member's name: what tells the IR builder, which has no types, `Build.Failed(…)`
     /// from a call of a package's proc.
     pub(crate) member_calls: HashMap<(FileId, Span), String>,
     /// What each proc is as an agent's tool (§9.8), once for each set of parameters an
@@ -639,7 +639,7 @@ struct Scope<'a> {
     narrowed: Vec<Narrowed<'a>>,
     /// The map keys read with a dot along the field and index path being typed, each as
     /// the span from its base's end to the key's end, and the key as an index writes it,
-    /// `"blog"` or `.staging`; `None` outside a path (§6.5).
+    /// `"blog"` or `.Staging`; `None` outside a path (§6.5).
     key_dots: Option<Vec<(Span, String)>>,
     /// The code body the walk is in: the first block it entered since [`Checker::in_code`],
     /// whose assignments an `sh` call that runs a local looks through (§18.3).
@@ -3486,7 +3486,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The case `pattern` takes of `cases`, the cases of a match on a `ty`, as a message
-    /// names it: `.Ok`, `.Err` or `.low`. A pattern of another type's cases, or an enum's
+    /// names it: `.Ok`, `.Err` or `.Low`. A pattern of another type's cases, or an enum's
     /// member it lacks, is reported; `_`, and any pattern of a match not judged, takes
     /// none.
     fn pattern_case(
@@ -6321,7 +6321,7 @@ impl<'a> Checker<'a> {
                 Head::done(all)
             }
             Target::Plugin => {
-                // A member of an enum the plugin declares, `tracker.Priority.urgent` (§16.3),
+                // A member of an enum the plugin declares, `tracker.Priority.Urgent` (§16.3),
                 // at every site: its value is its name, known at load too.
                 if let (Some(&(next, _)), Member::Name(first)) = (members.get(1), member) {
                     if let Some(e) = self.plugin_enum(sc.file, name, &first.name) {
@@ -9868,7 +9868,7 @@ fn bracketed(text: &str, start: usize, dots: &[(Span, String)]) -> String {
 }
 
 /// Key `name`, read with a dot off `map`, as an index of it writes the key (§6.5): a member,
-/// `.staging`, for a map keyed by an enum, else a string, `"blog"`. A key read with a dot is
+/// `.Staging`, for a map keyed by an enum, else a string, `"blog"`. A key read with a dot is
 /// an identifier, so it needs no escape.
 fn written_key(map: &Type, name: &str) -> String {
     match map {
@@ -9978,7 +9978,7 @@ pub(crate) fn no_member_of(
     Diagnostic::error(span, format!("{ty} has no member \"{member}\"")).hint(hint)
 }
 
-/// `write .production` for a plain string literal `value` whose text is a member of
+/// `write .Production` for a plain string literal `value` whose text is a member of
 /// `other`, an enum it is used as.
 fn enum_literal_hint(value: &Expr, other: &Type) -> Option<String> {
     let Type::Enum(e) = other else {
@@ -10083,7 +10083,7 @@ enum Cases {
 }
 
 impl Cases {
-    /// Every case, as a match's message names it: `.Ok`, `.Err`, `.low`.
+    /// Every case, as a match's message names it: `.Ok`, `.Err`, `.Low`.
     fn all(&self) -> Vec<String> {
         match self {
             Self::Result(..) => [parser::OK_MEMBER, parser::ERR_MEMBER]

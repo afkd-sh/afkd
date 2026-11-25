@@ -133,7 +133,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     load_rule(
         Lint::PascalCase,
-        "Every type's name is `Ada_Case`, not `PascalCase`.",
+        "Every type's and enum member's name is `Ada_Case`, not `PascalCase`.",
     ),
     load_rule(
         Lint::TooManyPositionals,

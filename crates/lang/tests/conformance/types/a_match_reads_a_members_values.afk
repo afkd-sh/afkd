@@ -7,37 +7,37 @@ import "std:io"; import "std:str"
 
 Repo :: struct { path: str, branch: str }
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Event :: enum {
-  ping,
-  pushed(Repo, list[str]),
-  failed(str, int),
-  paged(Level, str),
-  waited(duration),
+  Ping,
+  Pushed(Repo, list[str]),
+  Failed(str, int),
+  Paged(Level, str),
+  Waited(duration),
 }
 
 describe :: proc(event: Event) -> str {
   match event {
-    .ping => "ping"
-    .pushed(repo, shas) => "#{repo.path}@#{repo.branch}: #{len(shas)} — #{str.join(shas, ", ")}"
-    .failed(why, code) => "exit #{code + 1 - 1}: #{why}"
-    .paged(level, why) => match level { .low => "quiet: #{why}"; .high => "loud: #{why}" }
-    .waited(took) => "waited #{took + 1s}"
+    .Ping => "ping"
+    .Pushed(repo, shas) => "#{repo.path}@#{repo.branch}: #{len(shas)} — #{str.join(shas, ", ")}"
+    .Failed(why, code) => "exit #{code + 1 - 1}: #{why}"
+    .Paged(level, why) => match level { .Low => "quiet: #{why}"; .High => "loud: #{why}" }
+    .Waited(took) => "waited #{took + 1s}"
   }
 }
 
 code_of :: proc(event: Event) -> int {
   match event {
-    .failed(_, code) => code
-    .paged(_, _) => 1
+    .Failed(_, code) => code
+    .Paged(_, _) => 1
     _ => 0
   }
 }
 
 go :: proc() {
   repo := Repo{ path: "/srv/日本/afkd", branch: "main" }
-  for event in [ Event.ping, .pushed(repo, [ "a1", "b2" ]), .failed("red — 赤", 101), .waited(90s) ] {
+  for event in [ Event.Ping, .Pushed(repo, [ "a1", "b2" ]), .Failed("red — 赤", 101), .Waited(90s) ] {
     io.println("#{describe(event)} #{code_of(event)}")
   }
 }

@@ -440,21 +440,29 @@ fn declared(what: &str, name: &str, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What is wrong with `name`'s case if it is not `Ada_Case`, the case a config writes a type
+/// and an enum member in (reference §1.5): the clause ``which is not Ada_Case; name it `X` ``,
+/// or `which is not Ada_Case; start it with a letter` where no spelling of it names anything.
+/// `None` when the name fits.
+fn ada_case_fault(name: &str) -> Option<String> {
+    if Case::Ada.fits(name) {
+        return None;
+    }
+    let fix = match Case::Ada.fix(name) {
+        Some(fixed) => format!("name it `{fixed}`"),
+        None => "start it with a letter".to_owned(),
+    };
+    Some(format!("which is not {}; {fix}", Case::Ada.label()))
+}
+
 /// Holds the name of a type the plugin declares, a `what` (`enum`, `struct` or `handle
 /// type`), to what every declared name follows, to the case every type is written in (reference
 /// §1.5), so a config names it as it names its own structs, and to a name afkd does not
 /// provide for every plugin itself.
 fn type_name(what: &str, name: &str) -> Result<(), String> {
     declared(what, name, "")?;
-    if !Case::Ada.fits(name) {
-        let fix = match Case::Ada.fix(name) {
-            Some(fixed) => format!("name it `{fixed}`"),
-            None => "start it with a letter".to_owned(),
-        };
-        return Err(format!(
-            "declares {what} `{name}`, which is not {}; {fix}",
-            Case::Ada.label()
-        ));
+    if let Some(fault) = ada_case_fault(name) {
+        return Err(format!("declares {what} `{name}`, {fault}"));
     }
     if name == "Error" {
         return Err(format!(
@@ -465,9 +473,8 @@ fn type_name(what: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Holds `name`, a `what` declared `owner` (`member` `` on enum `Priority` ``), to what every
-/// declared name follows and to the case a config writes a member or a field in (reference
-/// §1.5).
+/// Holds `name`, a `what` declared `owner` (`field` `` on struct `Ticket` ``), to what every
+/// declared name follows and to the case a config writes a field in (reference §1.5).
 fn lower_snake(what: &str, name: &str, owner: &str) -> Result<(), String> {
     declared(what, name, owner)?;
     if Case::Lower.fits(name) {
@@ -684,7 +691,10 @@ fn read_enum(decl: &EnumDecl) -> Result<Vec<String>, String> {
     }
     let owner = format!(" on enum `{name}`");
     for (i, member) in decl.values.iter().enumerate() {
-        lower_snake("member", member, &owner)?;
+        declared("member", member, &owner)?;
+        if let Some(fault) = ada_case_fault(member) {
+            return Err(format!("declares member `{member}`{owner}, {fault}"));
+        }
         if decl.values[..i].contains(member) {
             return Err(format!("declares member `{member}`{owner} twice"));
         }
@@ -1499,6 +1509,9 @@ fn bare_type(
                     "enum word `{word}`, which is not an identifier; a config writes it bare"
                 ));
             }
+            if let Some(fault) = ada_case_fault(word) {
+                return Err(format!("enum word `{word}`, {fault}"));
+            }
             if words[..i].contains(word) {
                 return Err(format!("enum word `{word}` listed twice"));
             }
@@ -1605,4 +1618,44 @@ fn default_value(default: &toml::Value, ty: &ValueType) -> Option<Value> {
         ),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+    use crate::package::PluginShape;
+
+    /// The refusal `read` gives a provider's manifest holding `tables` under its header.
+    fn refused(tables: &str) -> String {
+        let text = format!(
+            "name = \"@test/tracker\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
+             exec = \"afkd-test-tracker\"\n\n{tables}"
+        );
+        read(&text, "@test/tracker", PluginShape::Provider)
+            .expect_err("a manifest with a member or word out of Ada_Case is refused")
+    }
+
+    #[test]
+    fn an_enum_member_in_lower_snake_is_refused() {
+        let problem =
+            refused("[[enum]]\nname = \"Status\"\nvalues = [\"Backlog\", \"in_review\"]\n");
+        assert_eq!(
+            problem,
+            "declares member `in_review` on enum `Status`, which is not Ada_Case; name it \
+             `In_Review`"
+        );
+    }
+
+    #[test]
+    fn a_kind_settings_word_in_lower_snake_is_refused() {
+        let problem = refused(
+            "[[kind]]\nname = \"deep\"\nrole = \"worker\"\n\n[[kind.setting]]\nname = \"tier\"\n\
+             type = \"enum\"\nvalues = [\"Small\", \"large\"]\n",
+        );
+        assert_eq!(
+            problem,
+            "declares setting `tier` on kind `deep` with enum word `large`, which is not \
+             Ada_Case; name it `Large`"
+        );
+    }
 }

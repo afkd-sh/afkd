@@ -4,25 +4,25 @@
 // member after a dot, as `re.match` is.
 import "afkd"; import "std:re"; import "svc:fswatch"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 docs :: service(fswatch) {
   paths [ "docs/" ]
   match "**/*.md"
 
   on_run proc(run: afkd.Run, changes: list[str]) {
-    mut level := Level.low
+    mut level := Level.Low
     match re.match("^ドキュメント", changes[0]) {
       .Ok(found) => {
         if found {
-          level = .high
+          level = .High
         }
       }
       .Err(err) => fail(err.message)
     }
     match level {
-      .low => $ echo calm
-      .high => $ make docs
+      .Low => $ echo calm
+      .High => $ make docs
     }
   }
 }

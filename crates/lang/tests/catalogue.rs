@@ -653,17 +653,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/a_member_names_its_values",
             "the values a member carries have no names",
-            "Build :: enum { queued, failed(why: str, code: int) }\n",
+            "Build :: enum { Queued, Failed(why: str, code: int) }\n",
         ),
         main_case(
             "parser/a_member_named_Ok_carries_values",
             "a member named Ok cannot carry values",
-            "Verdict :: enum { Ok(str), refused }\n",
+            "Verdict :: enum { Ok(str), Refused }\n",
         ),
         main_case(
             "parser/a_member_with_empty_parentheses",
             "a member's ( ) hold at least one type",
-            "Build :: enum { queued, failed() }\n",
+            "Build :: enum { Queued, Failed() }\n",
         ),
         main_case(
             "parser/lowercase_builtin_type",
@@ -1291,8 +1291,8 @@ fn cases() -> Vec<Case> {
         .installed(&[("@test/kanban", Provider), ("@acme/kanban", Provider)]),
         main_case(
             "resolve/enum_member_twice",
-            "member \"staging\" is declared twice",
-            "Target :: enum {\n  staging,\n  production,\n  staging,\n}\n",
+            "member \"Staging\" is declared twice",
+            "Target :: enum {\n  Staging,\n  Production,\n  Staging,\n}\n",
         ),
         case(
             "resolve/declared_twice",
@@ -1474,7 +1474,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/a_pattern_binds_a_name_twice",
             "\"why\" is already declared",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    .failed(why, why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    .Failed(why, why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "resolve/shadowing",
@@ -1647,6 +1647,16 @@ fn cases() -> Vec<Case> {
             "type parameter \"item\" is not Ada_Case",
             "same[item] :: proc(x: item) -> item {\n  x\n}\n",
         ),
+        main_case(
+            "naming/enum_member",
+            "enum member \"on_fail\" is not Ada_Case",
+            "Step :: enum { Fetch, on_fail }\n",
+        ),
+        main_case(
+            "naming/pascal_case_enum_member",
+            "enum member \"InReview\" is PascalCase, not Ada_Case",
+            "Review :: enum { Open, InReview }\n",
+        ),
         // --- Constants ---------------------------------------------------------------
         main_case(
             "consts/cycle",
@@ -1818,7 +1828,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/mismatch_enum",
             "expected Target, found str",
-            "Target :: enum { staging, production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(\"staging\")\n}\n",
+            "Target :: enum { Staging, Production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(\"Staging\")\n}\n",
         ),
         main_case(
             "check/mismatch_struct_from_map",
@@ -2223,48 +2233,48 @@ fn cases() -> Vec<Case> {
         .installed(&[("@test/kanban", Provider)]),
         main_case(
             "check/no_enum_member",
-            "Target has no member \"stagng\"",
-            "Target :: enum { staging, production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(.stagng)\n}\n",
+            "Target has no member \"Stagng\"",
+            "Target :: enum { Staging, Production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(.Stagng)\n}\n",
         ),
         main_case(
             "check/enum_value_without_its_type",
-            "cannot tell which enum .staging belongs to",
-            "Target :: enum { staging, production }\n\ngo :: proc() {\n  t := .staging\n}\n",
+            "cannot tell which enum .Staging belongs to",
+            "Target :: enum { Staging, Production }\n\ngo :: proc() {\n  t := .Staging\n}\n",
         ),
         main_case(
             "check/a_member_build_without_its_enum",
-            "cannot tell which enum .running belongs to",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc() {\n  $ echo #{.running(2)} 走行\n}\n",
+            "cannot tell which enum .Running belongs to",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc() {\n  $ echo #{.Running(2)} 走行\n}\n",
         ),
         main_case(
             "check/a_member_build_as_an_untyped_default",
-            "cannot tell which enum .running belongs to",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc(b := .running(1)) {\n}\n",
+            "cannot tell which enum .Running belongs to",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b := .Running(1)) {\n}\n",
         ),
         main_case(
             "check/a_member_build_of_a_plain_member",
-            "Build.queued takes no values",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.queued(1))\n}\n",
+            "Build.Queued takes no values",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.Queued(1))\n}\n",
         ),
         main_case(
             "check/a_member_build_names_its_values",
             "the values a member carries have no names",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.failed(why=\"clippy は赤\", code=101))\n}\n",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.Failed(why=\"clippy は赤\", code=101))\n}\n",
         ),
         main_case(
             "check/a_member_build_with_too_few_values",
-            "Build.failed takes 2 values, found 1",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(Build.failed(\"clippy は赤\"))\n}\n",
+            "Build.Failed takes 2 values, found 1",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(Build.Failed(\"clippy は赤\"))\n}\n",
         ),
         main_case(
             "check/a_member_without_its_values",
-            "Build.failed takes 2 values",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.failed)\n}\n",
+            "Build.Failed takes 2 values",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.Failed)\n}\n",
         ),
         main_case(
             "check/an_enum_carrying_values_keys_no_map",
             "Build cannot key a map",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc(b: Build, counts: map[Build, int]) -> int {\n  return counts[b] ?? 0\n}\n",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build, counts: map[Build, int]) -> int {\n  return counts[b] ?? 0\n}\n",
         ),
         main_case(
             "check/a_map_keyed_by_an_int",
@@ -2273,8 +2283,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/bare_enum_word",
-            "unknown name \"top\"",
-            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  _ = kanban.move_to(card, \"Review — 査読\", at=top)\n}\n",
+            "unknown name \"Top\"",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  _ = kanban.move_to(card, \"Review — 査読\", at=Top)\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -2939,7 +2949,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_block_tools_go_in_allow",
             "an agent's own tools go in allow",
-            "import \"@test/scribe\"\n\ndeep :: agent(scribe.deep) {\n  tier  large\n  tools \"Read\", \"Grep — 日本\"\n}\n",
+            "import \"@test/scribe\"\n\ndeep :: agent(scribe.deep) {\n  tier  Large\n  tools \"Read\", \"Grep — 日本\"\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -3044,7 +3054,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_match_arm_after_any",
             "this arm never runs",
-            "Level :: enum { low, high }\n\ngo :: proc(level: Level) {\n  match level {\n    _ => $ echo 日本\n    .low => $ echo low\n  }\n}\n",
+            "Level :: enum { Low, High }\n\ngo :: proc(level: Level) {\n  match level {\n    _ => $ echo 日本\n    .Low => $ echo low\n  }\n}\n",
         ),
         main_case(
             "check/a_match_case_with_two_arms",
@@ -3053,18 +3063,18 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/a_match_missing_a_case",
-            "match does not cover .medium and .high",
-            "Level :: enum { low, medium, high }\n\ngo :: proc(level: Level) {\n  match level {\n    .low => $ echo 日本\n  }\n}\n",
+            "match does not cover .Medium and .High",
+            "Level :: enum { Low, Medium, High }\n\ngo :: proc(level: Level) {\n  match level {\n    .Low => $ echo 日本\n  }\n}\n",
         ),
         main_case(
             "check/a_member_pattern_with_too_few_places",
-            ".failed carries 2 values, found 1",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    .failed(why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
+            ".Failed carries 2 values, found 1",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    .Failed(why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "check/a_match_on_an_optional",
             "cannot match a Level?, which may be nil",
-            "Level :: enum { low, high }\n\ngo :: proc(level: Level?) {\n  match level {\n    .low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
+            "Level :: enum { Low, High }\n\ngo :: proc(level: Level?) {\n  match level {\n    .Low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "check/a_match_on_a_string",
@@ -3073,8 +3083,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/a_member_pattern_on_a_result",
-            ".low is not a pattern of a result[int, str]",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
+            ".Low is not a pattern of a result[int, str]",
+            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .Low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "check/a_result_member_takes_one_value",
@@ -3542,7 +3552,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/slot_run_before_the_run",
             "on_claim under service(kanban) takes no run",
-            "import \"@test/kanban\"; import \"afkd\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim proc(run: afkd.Run, card: kanban.Card) {\n    _ = kanban.move_to(card, \"In Progress — 進行中\", at=.top)\n  }\n  on_run proc(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+            "import \"@test/kanban\"; import \"afkd\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim proc(run: afkd.Run, card: kanban.Card) {\n    _ = kanban.move_to(card, \"In Progress — 進行中\", at=.Top)\n  }\n  on_run proc(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(

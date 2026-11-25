@@ -2,8 +2,8 @@
 // spec: 5.5
 // A schema's map field keyed by an enum takes the enum's members as keys in an instance's
 // settings, bare or quoted as any key is, an optional one too, and a key that is no member is
-// the enum's own error, with its did-you-mean. Code reads the field keyed by a `.member`.
-Target :: enum { staging, production }
+// the enum's own error, with its did-you-mean. Code reads the field keyed by a `.Member`.
+Target :: enum { Staging, Production }
 
 Rollout :: schema {
   counts: map[Target, int],
@@ -11,14 +11,14 @@ Rollout :: schema {
 }
 
 nightly :: Rollout {
-  counts { staging: 1, production: 2 }
-  owners { "staging": "ada — 試験" }
+  counts { Staging: 1, Production: 2 }
+  owners { "Staging": "ada — 試験" }
 }
 
 broken :: Rollout {
-  counts { stagng: 1 } // error: Target has no member "stagng" // hint: did you mean staging?
+  counts { Stagng: 1 } // error: Target has no member "Stagng" // hint: did you mean Staging?
 }
 
 total :: proc(r: Rollout) -> int {
-  (r.counts[.staging] ?? 0) + len(r.owners ?? { })
+  (r.counts[.Staging] ?? 0) + len(r.owners ?? { })
 }

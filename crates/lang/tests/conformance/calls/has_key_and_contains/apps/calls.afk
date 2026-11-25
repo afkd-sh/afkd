@@ -1,9 +1,9 @@
 // Where a build ships.
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 Site :: struct { name: str, owners: map[str, str] }
 
-TARGETS :: [ Target.staging ]
+TARGETS :: [ Target.Staging ]
 OWNERS  :: { blog: "ada", "web-ui": "グレース", "日本": "花子" }
 
 report :: proc(found: bool) {
@@ -11,19 +11,19 @@ report :: proc(found: bool) {
 }
 
 ship :: proc(t: Target, m: map[str, int], site: Site, ~names: list[str]) {
-  mut counts: map[Target, int] = { staging: 1, production: 2 }
+  mut counts: map[Target, int] = { Staging: 1, Production: 2 }
   if has_key(counts, t) {
     $ echo #{counts[t] ?? 0}
   }
-  if !contains(TARGETS, t) && contains(TARGETS, .staging) {
+  if !contains(TARGETS, t) && contains(TARGETS, .Staging) {
     $ echo not listed
   }
   mut found := has_key(m, "日本") || has_key(site.owners, site.name) || !has_key(OWNERS, "web-ui")
   found = found && has_key({ "naïve — 素朴": 1 }, site.name)
   report(contains(names, "naïve — 素朴") || !contains([ ], t))
-  report(contains([ 1, 2, 3 ], len(names)) && !contains([ Target.production, .staging ], t))
+  report(contains([ 1, 2, 3 ], len(names)) && !contains([ Target.Production, .Staging ], t))
   delete_key(counts, t)
-  if !has_key(counts, t) || contains([ Target.production ], .production) {
+  if !has_key(counts, t) || contains([ Target.Production ], .Production) {
     $ echo #{found}
   }
 }

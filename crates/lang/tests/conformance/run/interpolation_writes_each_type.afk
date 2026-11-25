@@ -5,11 +5,11 @@
 // is a literal `#{`, and `$NAME` reaches the output as written.
 import "afkd"; import "svc:manual"; import "std:io"; import "std:time"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    t: Target = .production
+    t: Target = .Production
     $ echo #{0.1 + 0.2} #{3.0} #{1_250.50} #{-1.5} #{1.0 / 3.0} #{true} #{t}
     io.println("##{x} stays, and so does $HOME — 日本")
     at := time.from_unix(1_793_379_907)

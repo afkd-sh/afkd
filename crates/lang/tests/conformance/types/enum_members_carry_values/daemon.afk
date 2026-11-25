@@ -1,8 +1,8 @@
 // case: check
 // spec: 2.4, 3.3, 4.14
 // An enum may mix plain members with members that carry values, each its own types in
-// order: `.member(…)` builds one wherever a `.member` stands, `Enum.member(…)` and
-// `pkg.Enum.member(…)` anywhere, a constant or a default included, and a match reads the
+// order: `.Member(…)` builds one wherever a `.Member` stands, `Enum.Member(…)` and
+// `pkg.Enum.Member(…)` anywhere, a constant or a default included, and a match reads the
 // values by position, `_` binding nothing. Two values compare, member and values both,
 // and an enum of plain members still interpolates and keys a map.
 import "std:io"
@@ -12,82 +12,82 @@ Ran :: struct { sha: str, took: duration }
 
 /// Where an issue's build stands.
 Build :: enum {
-  queued,
+  Queued,
   /// It builds, on the lane it was given.
-  running(int),
+  Running(int),
   /// The gate said no: why, and the exit code.
-  failed(str, int),
+  Failed(str, int),
   /// What it would change, one line each.
-  changes(list[str]),
-  done(Ran),
+  Changes(list[str]),
+  Done(Ran),
 }
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 
 Job :: struct { name: str, state: Build }
 
-LANE :: Build.running(2)
-RED  :: Build.failed("clippy は赤 — red", 101)
-SAME :: RED == Build.failed("clippy は赤 — red", 101)
+LANE :: Build.Running(2)
+RED  :: Build.Failed("clippy は赤 — red", 101)
+SAME :: RED == Build.Failed("clippy は赤 — red", 101)
 
 state_of :: proc(name: str) -> Build {
   if name == "ops" {
-    return .running(2)
+    return .Running(2)
   }
   if name == "web" {
-    return Build.done(Ran{ sha: "a1b2c3", took: 90s })
+    return Build.Done(Ran{ sha: "a1b2c3", took: 90s })
   }
   if name == "docs" {
-    return .changes([ "rename x", "drop the \"old\" flag" ])
+    return .Changes([ "rename x", "drop the \"old\" flag" ])
   }
   if name == "idle" {
-    return .queued
+    return .Queued
   }
-  Build.failed("clippy is red", 101)
+  Build.Failed("clippy is red", 101)
 }
 
-report :: proc(name: str, b: Build = .running(7)) {
+report :: proc(name: str, b: Build = .Running(7)) {
   match b {
-    .queued => io.println("#{name} waits")
-    .running(lane) => io.println("#{name} on lane #{lane}")
-    .failed(why, _) => io.println("#{name}: #{why}")
-    .changes(items) => {
+    .Queued => io.println("#{name} waits")
+    .Running(lane) => io.println("#{name} on lane #{lane}")
+    .Failed(why, _) => io.println("#{name}: #{why}")
+    .Changes(items) => {
       for item in items {
         io.println("#{name} changes: #{item}")
       }
     }
-    .done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
+    .Done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
   }
 }
 
 lane_of :: proc(b: Build) -> int {
-  match b { .running(n) => n; _ => 0 }
+  match b { .Running(n) => n; _ => 0 }
 }
 
 review :: proc(verdict: shared.Verdict) -> str {
   match verdict {
-    .approve => "merge"
-    .change(items) => "#{len(items)} to change"
-    .reject(why) => "no: #{why}"
+    .Approve => "merge"
+    .Change(items) => "#{len(items)} to change"
+    .Reject(why) => "no: #{why}"
   }
 }
 
 go :: proc(name: str, level: Level) {
-  mut b: Build = .queued
-  b = .failed("timed out — タイムアウト", 124)
+  mut b: Build = .Queued
+  b = .Failed("timed out — タイムアウト", 124)
   report(name, b)
   report(name)
   report(name, LANE)
-  report(name, Build.running(3))
-  report(name, Build.queued)
-  report(name, Build.changes([ "rename x", "" ]))
-  report(name, .done(Ran{ sha: "d4e5f6", took: 2m }))
-  job := Job{ name, state: .running(lane_of(state_of(name))) }
-  states: list[Build] = [ .queued, .running(1), RED, job.state ]
-  io.println("#{contains(states, .running(1))} #{b == .failed("timed out — タイムアウト", 124)}")
+  report(name, Build.Running(3))
+  report(name, Build.Queued)
+  report(name, Build.Changes([ "rename x", "" ]))
+  report(name, .Done(Ran{ sha: "d4e5f6", took: 2m }))
+  job := Job{ name, state: .Running(lane_of(state_of(name))) }
+  states: list[Build] = [ .Queued, .Running(1), RED, job.state ]
+  io.println("#{contains(states, .Running(1))} #{b == .Failed("timed out — タイムアウト", 124)}")
   io.println("#{b != RED} #{SAME} #{state_of(name) == state_of("ops")}")
-  io.println(review(shared.Verdict.reject("unsafe — 危険")))
-  io.println(review(shared.Verdict.change([ "rename x" ])))
-  counts: map[Level, int] = { low: 1, high: 2 }
+  io.println(review(shared.Verdict.Reject("unsafe — 危険")))
+  io.println(review(shared.Verdict.Change([ "rename x" ])))
+  counts: map[Level, int] = { Low: 1, High: 2 }
   io.println("#{level} #{counts[level] ?? 0}")
 }

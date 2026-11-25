@@ -1148,7 +1148,7 @@ fn a_setting_takes_the_bare_word_and_code_keeps_its_dot() {
         "  paths  \"docs — 日本\"\n  events [ Create ]",
         "    $ echo \"#{len(changes)}\"\n",
     );
-    let stages = "Stage :: enum { canary, stable }\n\nTarget :: schema {\n  stage: Stage,\n  order: list[Stage],\n}\n\nLIVE :: Stage.canary\n\nstaging :: Target {\n  stage Stage.canary\n  order [ canary, LIVE ]\n}\n";
+    let stages = "Stage :: enum { Canary, Stable }\n\nTarget :: schema {\n  stage: Stage,\n  order: list[Stage],\n}\n\nLIVE :: Stage.Canary\n\nstaging :: Target {\n  stage Stage.Canary\n  order [ Canary, LIVE ]\n}\n";
     let dir = dir_with_config(&main(&format!("{lane}\n{ship}\n{docs}\n{stages}")));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
@@ -1204,15 +1204,15 @@ fn a_provider_settings_file_takes_each_word_bare_and_no_dot() {
     ));
     let config = main(&format!(
         "import \"@local/opt\"\n\n{}",
-        service("site", "manual", "", "    _ = opt.rank(.high)\n")
+        service("site", "manual", "", "    _ = opt.rank(.High)\n")
     ));
     for line in [
-        "floor high",
-        "mode fast",
-        "level high",
-        "level high, low",
-        "level [ high ]",
-        "weights { web: urgent, \"docs — 日本\": low }",
+        "floor High",
+        "mode Fast",
+        "level High",
+        "level High, Low",
+        "level [ High ]",
+        "weights { web: Urgent, \"docs — 日本\": Low }",
     ] {
         let dir = dir_with_config(&config);
         write_sibling(dir.path(), "plugins/@local/opt/afkd-plugin.toml", OPT);
@@ -1223,10 +1223,10 @@ fn a_provider_settings_file_takes_each_word_bare_and_no_dot() {
         assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
     }
     for (line, word) in [
-        ("floor .high", "high"),
-        ("mode .fast", "fast"),
-        ("level .high, low", "high"),
-        ("weights { web: .urgent }", "urgent"),
+        ("floor .High", "High"),
+        ("mode .Fast", "Fast"),
+        ("level .High, Low", "High"),
+        ("weights { web: .Urgent }", "Urgent"),
     ] {
         let dir = dir_with_config(&config);
         write_sibling(dir.path(), "plugins/@local/opt/afkd-plugin.toml", OPT);
@@ -1256,7 +1256,7 @@ fn a_provider_settings_file_takes_nil_for_an_optional_key() {
     ));
     let config = main(&format!(
         "import \"@local/opt\"\n\n{}",
-        service("site", "manual", "", "    _ = opt.rank(.high)\n")
+        service("site", "manual", "", "    _ = opt.rank(.High)\n")
     ));
     let validate_file = |file: &str| {
         let dir = dir_with_config(&config);
@@ -1308,12 +1308,12 @@ fn a_plugin_kinds_setting_takes_each_word_bare() {
         "a_plugin_kinds_setting_takes_its_words_bare/plugins/@local/probe/afkd-plugin.toml"
     ));
     for line in [
-        "floor high",
-        "mode fast",
-        "level high",
-        "level high, low",
-        "level [ high ]",
-        "weights { web: urgent, \"docs — 日本\": low }",
+        "floor High",
+        "mode Fast",
+        "level High",
+        "level High, Low",
+        "level [ High ]",
+        "weights { web: Urgent, \"docs — 日本\": Low }",
     ] {
         let config = main(&format!(
             "import \"@local/probe\"\n\n{}",

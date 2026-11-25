@@ -6,12 +6,12 @@
 // why. Without brackets it reads the type the local it goes to through `??` declares.
 import "afkd"; import "svc:manual"; import "std:json"
 
-Level :: enum { low, high }
+Level :: enum { Low, High }
 Row :: struct { name: str, level: Level, seats: int, note: str?, tags: map[str, int] }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := sh("printf '%s\\n' '[{\"name\":\"Kia — 日本 ✓\",\"level\":\"high\",\"seats\":5,\"tags\":{\"日本\":1,\"a.b\":2}},{\"name\":\"VW \\\"ID.3\\\"\",\"level\":\"low\",\"seats\":4,\"note\":null,\"tags\":{}}]'") ?? fail("no page")
+    page := sh("printf '%s\\n' '[{\"name\":\"Kia — 日本 ✓\",\"level\":\"High\",\"seats\":5,\"tags\":{\"日本\":1,\"a.b\":2}},{\"name\":\"VW \\\"ID.3\\\"\",\"level\":\"Low\",\"seats\":4,\"note\":null,\"tags\":{}}]'") ?? fail("no page")
     match json.decode[list[Row]](page.stdout) {
       .Ok(rows) => {
         for row in rows {
@@ -22,7 +22,7 @@ site :: service(manual) {
     }
     counts := json.decode[map[str, int]]("{\"ünï\": 9223372036854775807, \"\": -1}") ?? fail("no counts")
     $ echo #{counts["ünï"] ?? 0} #{counts[""] ?? 0}
-    level := json.decode[Level]("\"high\"") ?? Level.low
+    level := json.decode[Level]("\"High\"") ?? Level.Low
     $ echo #{level}
     names: list[str] = json.decode("[\"夜間\", \"Zoë 🦀\"]") ?? [ ]
     $ echo #{len(names)} #{names[1]}
@@ -31,11 +31,11 @@ site :: service(manual) {
       .Err(nothing) => $ echo #{nothing.message}
     }
     for text in [
-      "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1,\"tags\":{}},{\"level\":\"low\",\"seats\":1,\"tags\":{}}]",
-      "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1,\"tags\":{},\"size\":3}]",
-      "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5,\"tags\":{}}]",
+      "[{\"name\":\"a\",\"level\":\"Low\",\"seats\":1,\"tags\":{}},{\"level\":\"Low\",\"seats\":1,\"tags\":{}}]",
+      "[{\"name\":\"a\",\"level\":\"Low\",\"seats\":1,\"tags\":{},\"size\":3}]",
+      "[{\"name\":\"a\",\"level\":\"Low\",\"seats\":1.5,\"tags\":{}}]",
       "[{\"name\":\"a\",\"level\":\"huge\",\"seats\":1,\"tags\":{}}]",
-      "[{\"name\":\"a\",\"level\":\"low\",\"seats\":1,\"tags\":{\"日本\":\"x\"}}]",
+      "[{\"name\":\"a\",\"level\":\"Low\",\"seats\":1,\"tags\":{\"日本\":\"x\"}}]",
       "null",
       "[1, 2",
     ] {

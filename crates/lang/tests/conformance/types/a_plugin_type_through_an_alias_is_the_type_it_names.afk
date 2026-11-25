@@ -3,8 +3,8 @@
 // An alias of a plugin's struct builds it as the plugin's own name does, in a constant and in
 // code, declared at the top level or in a block: a field the literal leaves out holds its
 // default, and the value is a `tracker.Workspace` in both directions. An alias of a plugin's
-// enum names its members, `Prio.urgent`, in a constant too, and types a parameter that takes
-// `.high`.
+// enum names its members, `Prio.Urgent`, in a constant too, and types a parameter that takes
+// `.High`.
 import "afkd"; import "svc:manual"
 import "@test/tracker"
 
@@ -12,20 +12,20 @@ Acct :: tracker.Workspace
 Prio :: tracker.Priority
 
 HOME_WS :: Acct{ api_key: "lin_api_alias — 別名" }
-FLOOR :: Prio.high
+FLOOR :: Prio.High
 BOTH :: [ HOME_WS, tracker.Workspace{ api_key: "lin_api_direct" } ]
 
 loud :: proc(p: Prio) -> bool {
-  p == .urgent || p == FLOOR
+  p == .Urgent || p == FLOOR
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     Local :: tracker.Workspace
-    ws := Acct{ watch: [ Prio.urgent, .low ], api_key: "lin_api_#{run.id}" }
+    ws := Acct{ watch: [ Prio.Urgent, .Low ], api_key: "lin_api_#{run.id}" }
     near := Local{ api_key: "lin_api_local" }
     direct: tracker.Workspace = ws
-    if ws.base_url == HOME_WS.base_url && near.base_url == direct.base_url && loud(Prio.urgent) {
+    if ws.base_url == HOME_WS.base_url && near.base_url == direct.base_url && loud(Prio.Urgent) {
       $ echo "#{ws.watch[0]} #{len(BOTH)} #{FLOOR}"
     }
   }

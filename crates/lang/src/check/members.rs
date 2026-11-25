@@ -1,6 +1,6 @@
-//! Enum members that carry values (reference §2.4): building one, `.failed("red", 101)` or
-//! `Build.failed(…)`, each value checked against its place's type, and reading the values
-//! by position in a match arm's pattern, `.failed(why, _)` (§4.14). The value types live
+//! Enum members that carry values (reference §2.4): building one, `.Failed("red", 101)` or
+//! `Build.Failed(…)`, each value checked against its place's type, and reading the values
+//! by position in a match arm's pattern, `.Failed(why, _)` (§4.14). The value types live
 //! in the declaration alone, read once an enum as struct fields are, so an enum that
 //! carries itself needs no cyclic type.
 
@@ -82,7 +82,7 @@ impl<'a> Checker<'a> {
             .unwrap_or_else(|| Rc::from([]))
     }
 
-    /// Member `member` of enum `e` as a pattern writes it: `.queued`, or `.failed(_, _)`
+    /// Member `member` of enum `e` as a pattern writes it: `.Queued`, or `.Failed(_, _)`
     /// with a `_` for each value it carries.
     pub(super) fn member_pattern(&self, e: &EnumType, member: &str) -> String {
         let places = self.member_values(e, member).len();
@@ -228,7 +228,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Reports member `member` of enum `e`, named `ty`, which carries values, written at
-    /// `span` without them, as `shown`: `.failed` or `Build.failed`.
+    /// `span` without them, as `shown`: `.Failed` or `Build.Failed`.
     pub(super) fn member_alone(
         &mut self,
         sc: &Scope<'a>,

@@ -6,7 +6,7 @@
 // ends so.
 import "afkd"; import "std:env"; import "svc:manual"
 
-Verdict :: enum { blocked, approved, rejected }
+Verdict :: enum { Blocked, Approved, Rejected }
 
 stop :: proc(why: str) -> ! {
   fail(why)
@@ -18,9 +18,9 @@ die :: proc(msg: str) -> ! {
 
 refuse :: proc(v: Verdict, reason: str) -> ! {
   match v {
-    .blocked => die("blocked — #{reason}")
-    .approved => fail("approved, yet refused: #{reason}")
-    .rejected => stop("rejected — 日本 ✓")
+    .Blocked => die("blocked — #{reason}")
+    .Approved => fail("approved, yet refused: #{reason}")
+    .Rejected => stop("rejected — 日本 ✓")
   }
 }
 
@@ -49,7 +49,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mode := env.get("STOP_MODE") ?? ""
     if mode == "refuse" {
-      refuse(.rejected, "refused in #{run.scratch_dir}")
+      refuse(.Rejected,"refused in #{run.scratch_dir}")
     }
     if mode == "either" {
       either(true, "twice")

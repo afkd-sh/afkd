@@ -77,7 +77,7 @@ nightly :: service(kanban.board) {
     jailed repo_only { sh("ls") }
     with queue(heavy) { sh("make") }
     for i in 0..<len(hooks) { time.sleep(1s) }
-    if reply.verdict == .blocked { return false }
+    if reply.verdict == .Blocked { return false }
     seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
     first := slice(sort(keys({ b: 2 })), 0, to=1)
     inspect(first)
@@ -173,7 +173,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("time", 0, Identity),
         ("sleep", 0, Plain),
         ("1s", 0, Literal),
-        (".blocked", 0, Literal),
+        (".Blocked", 0, Literal),
         ("false", 0, Literal),
         ("self", 0, Structure),
         ("??", 1, Structure),
@@ -753,16 +753,16 @@ fn enum_values_are_literals_and_field_access_is_not() {
     // A `.name` where an operand starts is a value, as `true` is; the `.` of a field, of a
     // call's or an index's result, of a copy index and the point in a float are not.
     use Role::*;
-    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == .blocked {\n    return .blocked\n  }\n  board.move_to(card, \"In Progress\", at=.top)\n  ok := fs.is_file(path) && contains(stages, .canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(.rejected) } // 日本 ✓\n  return .approved\n}\n";
+    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == .Blocked {\n    return .Blocked\n  }\n  board.move_to(card, \"In Progress\", at=.Top)\n  ok := fs.is_file(path) && contains(stages, .Canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(.Rejected) } // 日本 ✓\n  return .Approved\n}\n";
     assert_roles(
         src,
         &[
-            (".blocked", 0, Literal),
-            (".blocked", 1, Literal),
-            (".top", 0, Literal),
-            (".canary", 0, Literal),
-            (".rejected", 0, Literal),
-            (".approved", 0, Literal),
+            (".Blocked", 0, Literal),
+            (".Blocked", 1, Literal),
+            (".Top", 0, Literal),
+            (".Canary", 0, Literal),
+            (".Rejected", 0, Literal),
+            (".Approved", 0, Literal),
             ("fs", 0, Identity),
             (".is_file", 0, Plain),
             ("move_to", 0, Plain),
@@ -1107,21 +1107,21 @@ fn a_compound_duration_is_one_literal() {
 
 #[test]
 fn a_member_s_values_paint_as_types_built_and_bound() {
-    // A member that carries values (§2.4) paints its name as a member and its types as
-    // types; building one paints `.failed` as an enum value, and `Build.running` as any
-    // `Enum.member` is, a type then a member; a pattern's places are names the arm binds.
-    let src = "Build :: enum {\n  queued,\n  /// It builds, on its lane — 日本.\n  running(int),\n  failed(str, int),\n}\n\nstate :: proc(ok: bool) -> Build {\n  if ok { return .failed(\"red ✓\", 101) }\n  Build.running(2)\n}\n\nreport :: proc(b: Build) {\n  match b {\n    .failed(why, _) => fail(why)\n    _ => $ echo fine\n  }\n}\n";
+    // A member that carries values (§2.4) is written in a type's case, so it paints as one
+    // beside its types; building one paints `.Failed` as an enum value, and `Build.Running`
+    // as any `Enum.Member` is, a type then a member; a pattern's places are names the arm binds.
+    let src = "Build :: enum {\n  Queued,\n  /// It builds, on its lane — 日本.\n  Running(int),\n  Failed(str, int),\n}\n\nstate :: proc(ok: bool) -> Build {\n  if ok { return .Failed(\"red ✓\", 101) }\n  Build.Running(2)\n}\n\nreport :: proc(b: Build) {\n  match b {\n    .Failed(why, _) => fail(why)\n    _ => $ echo fine\n  }\n}\n";
     for (needle, nth, role) in [
-        ("running", 0, Role::Plain),
+        ("Running", 0, Role::Identity),
         ("int", 0, Role::Identity),
-        ("failed", 0, Role::Plain),
+        ("Failed", 0, Role::Identity),
         ("str", 0, Role::Identity),
         ("int", 1, Role::Identity),
-        (".failed", 0, Role::Literal),
+        (".Failed", 0, Role::Literal),
         ("101", 0, Role::Literal),
         ("Build", 2, Role::Identity),
-        ("running", 1, Role::Plain),
-        (".failed", 1, Role::Literal),
+        ("Running", 1, Role::Identity),
+        (".Failed", 1, Role::Literal),
         ("why", 0, Role::Plain),
         ("_", 0, Role::Plain),
     ] {

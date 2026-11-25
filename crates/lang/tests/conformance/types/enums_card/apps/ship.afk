@@ -3,32 +3,32 @@ import "shared"
 import "@test/kanban"
 
 // Where a build ships.
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 // The locales a release is cut for, 日本語 first.
 Locale :: enum {
-  ja_jp, // 日本語
-  en_gb,
-  pt_br,
+  Ja_Jp, // 日本語
+  En_Gb,
+  Pt_Br,
 }
 
 Release :: struct { target: Target, locale: Locale }
 
-FIRST :: Release{ target: .staging, locale: Locale.ja_jp }
-PROD  :: Target.production
+FIRST :: Release{ target: .Staging, locale: Locale.Ja_Jp }
+PROD  :: Target.Production
 
-PORTS :: { staging: 8080, production: 443 }
+PORTS :: { Staging: 8080, Production: 443 }
 
 ship :: proc(target: Target) {
-  if target == .production {
+  if target == .Production {
     $ ./deploy --prod
   }
   $ ./deploy --target #{target} --label "出荷 — #{target}"
 }
 
-ship_all :: proc(targets: list[Target], ~locale: Locale = .ja_jp) {
+ship_all :: proc(targets: list[Target], ~locale: Locale = .Ja_Jp) {
   for target in targets {
-    if .staging != target {
+    if .Staging != target {
       ship(target)
     }
   }
@@ -36,9 +36,9 @@ ship_all :: proc(targets: list[Target], ~locale: Locale = .ja_jp) {
 
 pick :: proc(urgent: bool) -> Target {
   if urgent {
-    return .production
+    return .Production
   }
-  .staging
+  .Staging
 }
 
 develop :: service(kanban) {
@@ -48,30 +48,30 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_claim proc(card: kanban.Card) {
-    ship(.staging)
-    t := Target.production
+    ship(.Staging)
+    t := Target.Production
     $ echo shipped to #{t}
-    _ = kanban.move_to(card, "Review — 着地", at=.bottom)
-    ship_all([ .staging, .production ], locale=.pt_br)
-    mixed := [ Target.staging, .production ]
+    _ = kanban.move_to(card, "Review — 着地", at=.Bottom)
+    ship_all([ .Staging, .Production ], locale=.Pt_Br)
+    mixed := [ Target.Staging, .Production ]
     mut x := pick(false)
-    x = .production
-    release := Release{ target: x, locale: .en_gb }
+    x = .Production
+    release := Release{ target: x, locale: .En_Gb }
     if release.target == FIRST.target || release == FIRST {
       $ echo same
     }
-    mut counts: map[Target, int] = { staging: 1, production: 2 }
+    mut counts: map[Target, int] = { Staging: 1, Production: 2 }
     if has_key(counts, t) {
       $ echo #{counts[t] ?? 0} on #{PORTS["#{t}"] ?? 0}
     }
-    if contains(mixed, .staging) && !contains(mixed, x) {
+    if contains(mixed, .Staging) && !contains(mixed, x) {
       $ echo listed
     }
     counts[t] = 3
     delete_key(counts, t)
     label := "#{t}"
     $ echo #{label} #{len(mixed)} #{PROD}
-    if shared.roll(.canary) && shared.Stage.stable != .canary {
+    if shared.roll(.Canary) && shared.Stage.Stable != .Canary {
       $ echo rolled
     }
   }

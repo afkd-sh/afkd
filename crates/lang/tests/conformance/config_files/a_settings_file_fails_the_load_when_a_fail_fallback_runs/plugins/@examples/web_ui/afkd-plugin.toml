@@ -13,7 +13,7 @@ type = "int"
 [[config.setting]]
 name = "theme"
 type = "enum"
-values = ["light", "dark"]
+values = ["Light", "Dark"]
 
 [[config.setting]]
 name = "token"
@@ -27,7 +27,7 @@ type = "list[str]"
 [[config.setting]]
 name = "panels"
 type = "list[enum]"
-values = ["board", "runs", "log"]
+values = ["Board", "Runs", "Log"]
 
 [[config.setting]]
 name = "title"

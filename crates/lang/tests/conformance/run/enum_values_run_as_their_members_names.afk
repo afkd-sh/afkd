@@ -6,25 +6,25 @@ import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    ship(.staging)
+    ship(.Staging)
     t := pick(true)
     ship(t)
     $ echo shipped to #{t} — 出荷
-    mut counts: map[Target, int] = { staging: 1, production: 2 }
+    mut counts: map[Target, int] = { Staging: 1, Production: 2 }
     if has_key(counts, t) {
       $ echo count #{counts[t] ?? 0}
     }
     delete_key(counts, t)
-    if !has_key(counts, t) && t != .staging {
+    if !has_key(counts, t) && t != .Staging {
       $ echo gone
     }
   }
 }
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 ship :: proc(target: Target) {
-  if target == .production {
+  if target == .Production {
     $ echo deploy --prod
   }
   $ echo deploy --target #{target}
@@ -32,7 +32,7 @@ ship :: proc(target: Target) {
 
 pick :: proc(urgent: bool) -> Target {
   if urgent {
-    return .production
+    return .Production
   }
-  Target.staging
+  Target.Staging
 }

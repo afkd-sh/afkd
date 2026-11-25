@@ -1,0 +1,16 @@
+# `@test/scribe` with the word `Large` of its `deep` kind's `tier` listed as `large`.
+name = "@test/scribe"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-scribe"
+
+[[kind]]
+name = "deep"
+role = "worker"
+main = true
+
+  [[kind.setting]]
+  name = "tier"
+  type = "enum"
+  values = ["Small", "large"]

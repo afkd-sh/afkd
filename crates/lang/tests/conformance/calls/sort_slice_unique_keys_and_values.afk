@@ -7,7 +7,7 @@
 // of one is of its item type.
 import "std:math"
 
-Target :: enum { staging, production }
+Target :: enum { Staging, Production }
 
 Site :: struct { name: str, owners: map[str, str] }
 
@@ -23,7 +23,7 @@ ship :: proc(names: list[str], counts: map[str, int], sites: list[Site], ~title:
   ws: list[str] = reverse(names)
   t: str = slice("naïve — 素朴", 2, to=5)
   head: str = slice(title, 0)
-  xs: list[Target] = unique([ Target.staging, .production, .staging ])
+  xs: list[Target] = unique([ Target.Staging, .Production, .Staging ])
   ks: list[str] = keys(OWNERS)
   vs: list[float] = values({ a: 1.5 })
   for k in keys(counts) {

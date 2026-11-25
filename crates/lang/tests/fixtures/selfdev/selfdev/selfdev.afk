@@ -96,7 +96,7 @@ prep :: proc() {
 }
 
 // How a gated phase ended.
-Verdict :: enum { blocked, approved, rejected }
+Verdict :: enum { Blocked, Approved, Rejected }
 
 // A prompt file's text; a missing or unreadable one fails the run.
 prompt :: proc(name: str) -> str {
@@ -113,31 +113,31 @@ gate :: proc(run: afkd.Run, phase: str, ~build: str, ~critique: str) -> Verdict 
       .Ok(_) => { }
       .Err(e) => fail("builder: #{e.message}")
     }
-    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .Blocked }
 
     match critic(prompt(critique)) {
       .Ok(_) => { }
       .Err(e) => fail("critic: #{e.message}")
     }
-    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .Approved }
   }
-  .rejected
+  .Rejected
 }
 
 plan :: proc(run: afkd.Run) {
   verdict := gate(run, "plan", build="20-plan-build.md", critique="21-plan-critique.md")
-  if verdict == .blocked {
+  if verdict == .Blocked {
     fail("card unimplementable as written - see card comment")
-  } else if verdict == .rejected {
+  } else if verdict == .Rejected {
     fail("plan not approved within retries")
   }
 }
 
 implement :: proc(run: afkd.Run) {
   verdict := gate(run, "impl", build="30-implement-build.md", critique="31-implement-critique.md")
-  if verdict == .blocked {
+  if verdict == .Blocked {
     fail("implementation blocked - see card comment")
-  } else if verdict == .rejected {
+  } else if verdict == .Rejected {
     fail("implementation not approved within retries")
   }
 }
@@ -185,14 +185,14 @@ develop :: service(kanban) {
       .Ok(_) => { }
       .Err(added) => fail("kanban.add_member: #{added.message}")
     }
-    match kanban.move_to(card, "In Progress", at=.top) {
+    match kanban.move_to(card, "In Progress", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
   }
 
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    match kanban.move_to(card, "Review", at=.top) {
+    match kanban.move_to(card, "Review", at=.Top) {
       .Ok(_) => { }
       .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
@@ -210,7 +210,7 @@ develop :: service(kanban) {
   }
 
   on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    match kanban.move_to(card, "Backlog", at=.bottom) {
+    match kanban.move_to(card, "Backlog", at=.Bottom) {
       .Ok(_) => { }
       .Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
@@ -266,7 +266,7 @@ discuss :: service(kanban) {
   api_key      KANBAN_API_KEY
   token        KANBAN_TOKEN
   pick_from    "Discussion"
-  discuss_with anyone
+  discuss_with Anyone
   min_age      1m
   max_attempts 1
   every        1m~3m

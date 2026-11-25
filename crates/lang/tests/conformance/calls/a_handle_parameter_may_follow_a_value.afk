@@ -17,7 +17,7 @@ order :: service(interval) {
     lead := issues[0]
     other := issues[1]
     _ = linear.update(WS, lead, "#{lead.title} — 先頭")
-    _ = linear.add_relation(WS, other, .blocked_by, lead)
+    _ = linear.add_relation(WS, other, .Blocked_By, lead)
     _ = linear.move_to(WS, other, "Todo", after=lead)
     _ = linear.move_to(WS, lead, "In Progress")
   }

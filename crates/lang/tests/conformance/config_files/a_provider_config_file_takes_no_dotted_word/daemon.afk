@@ -1,14 +1,14 @@
 // case: fail
 // spec: 13.9, 2.4, 5.3
-// A provider's settings file takes each of its words bare, `high`, and `.high` is no setting
+// A provider's settings file takes each of its words bare, `High`, and `.High` is no setting
 // value wherever the file takes the word: an optional key of the plugin's enum or of an `enum`
-// of words, an optional list of the enum, and a map's entries. Code keeps `.high`, as the call
+// of words, an optional list of the enum, and a map's entries. Code keeps `.High`, as the call
 // below writes it.
 import "afkd"; import "svc:manual"
 import "@local/opt"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = opt.rank(.high)
+    _ = opt.rank(.High)
   }
 }
