@@ -3309,6 +3309,7 @@ main = true
             turns: Some(3),
             tokens: Some(45012),
             run_id: None,
+            parked: false,
         }));
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
         assert_eq!(
@@ -4550,6 +4551,7 @@ main = true
             turns: None,
             tokens: None,
             run_id: None,
+            parked: false,
         }
     }
 

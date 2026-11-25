@@ -942,7 +942,7 @@ slots make.
 | `release` | at the top of a beat, for each claim a previous run left in afkd's journal or whose `finish` you answered `held` — and right after a `poll` that handed over a unit while afkd was stopping, so no run starts on it during a shutdown. That hand-back carries `"handed_back":true`: no `on_claim` and no attempt started on the unit, so a queue may keep its place | `{"released":true}` if you released it; `false` to keep it and be asked again next arming; `null` if the key names nothing you can release, so afkd forgets it |
 | `renew` | every 5 minutes while a unit's run is in flight, `renewal` counting from 1 | `{"ok":true}`; `false` is logged and the run carries on |
 | `comments` | every 25-35 s while a unit runs, and once more when its last agent stops | `{"comments":[…]}` — every comment on the unit, each with an `id`, an `author`, a `body` and an RFC 3339 `at` (`author_name` defaults to `author`); `null` if you could not look |
-| `classify` | after every attempt, with afkd's own verdict and the attempt's scratch directory — under `keep_runs On_Fail`, the default, a directory in the OS temp dir that is gone or moved once you reply | `{"outcome":"clean"}`, `"park"` or `"failed"` — yours is final |
+| `classify` | after every attempt, with afkd's own verdict and the attempt's scratch directory — under `keep_runs On_Fail`, the default, a directory in the OS temp dir that is gone or moved once you reply | `{"outcome":"clean"}`, `"park"` or `"failed"` — yours is final. A run you park is reported and recorded as parked, not failed, whatever its signal |
 | `attempt_failed` | after an attempt faulted: attempt `n` of `max`, with the fault's own sentence | `{"ok":true}`; `false` is logged and the next attempt runs |
 
 - **Your claim race lives in `poll`.** If other agents take work from the same place, post
@@ -959,7 +959,10 @@ slots make.
   can read it — afkd never needs to know its name. Read it during `classify` and keep no
   path into it for later: under `keep_runs On_Fail`, the default, the directory is in the
   OS temp dir, and as soon as `classify` returns it is deleted (clean) or moved onto the
-  runs tree (park or failed).
+  runs tree (park or failed). A run you park is parked wherever afkd reports runs, whatever
+  its signal — even a run that ended with `fail`, as one that asks a person does: `afkd
+  status` counts it apart from the failures, the app's problems and notifications leave it
+  out, and the run's record and `afkd runs` say `parked`, not `failed`.
 - **The calls share one child.** A `renew` or a `comments` can arrive while you are between
   other calls, never during one: afkd sends one request at a time and waits for its reply.
 - **A bare run gets none of them.** `{"fire":true}` with no unit has nothing to release,

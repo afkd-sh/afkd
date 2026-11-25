@@ -565,6 +565,14 @@ afkd@orion:8788: running (pid 8123, up 2h14m) · 184320 tok · $4.02
   noodles.discuss      idle      runs 3  fail 1  run 6m12s  $0.92  last ok 8s ago
 ```
 
+A run its plugin parked, such as one that asked a person and ended with `fail`, is no
+failure: `parked` counts those apart from `runs` and `fail`, and is printed only once
+there is one.
+
+```text
+  planner              idle      runs 1  fail 0  parked 1  run 41s  last parked 8s ago
+```
+
 `run` is the total time of every run since the daemon started, the one in flight
 included. A busy service adds `this run`, how long its run in flight has gone,
 which is the figure `afkd top`'s Busy badge shows. With the daemon not running,
@@ -612,6 +620,9 @@ lunchbox.develop  260905-101831-card-DW0mkCWQ-1  2h14m ago  18m02s  ok
 lunchbox.develop  260905-074410-card-0uVBm0aV-1  5h51m ago  4m19s   failed
 lunchbox.develop  260905-071002-card-Ef1Xj2xH-1  6h22m ago  -       unfinished
 ```
+
+A run ends `ok`, `failed` or `parked`: a run whose plugin parked its unit reads `parked`,
+whatever its signal.
 
 A run that has not ended reads `unfinished`, or `waiting on <lane>` while one of its
 `with queue(…)` blocks waits for a place on that lane.

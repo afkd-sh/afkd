@@ -2656,6 +2656,9 @@ impl Reporter for RecordingReporter {
     fn run_failed(&self, service: &str, reason: &str, _elapsed: Duration) {
         self.push(format!("run_failed:{service}:{reason}"));
     }
+    fn run_parked(&self, service: &str, _elapsed: Duration) {
+        self.push(format!("run_parked:{service}"));
+    }
     fn agent_finished(
         &self,
         _service: &str,

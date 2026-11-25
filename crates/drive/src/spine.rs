@@ -3,6 +3,7 @@
 //! is won and released and what the brief says, is a [`UnitsHalf`] impl; the drive,
 //! which names no upstream concept, is [`UnitTrigger`].
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -303,7 +304,9 @@ pub trait UnitsHalf: Send + Sync {
     }
 
     /// Reclassifies one finished attempt, given its scratch dir; a half with a clarification
-    /// gate reads its own marker there.
+    /// gate reads its own marker there. Called inside the run's bracket, before the run's end
+    /// is reported and recorded, so a run this parks is reported and recorded as parked, not
+    /// failed; the run's duration and run id are not yet stamped on the `facts` it gets.
     fn classify(&self, _unit: &Self::Unit, _scratch: &Path, facts: &RunFacts) -> UnitOutcome {
         UnitOutcome::from_facts(facts)
     }
@@ -1034,16 +1037,28 @@ impl<U: UnitsHalf> UnitTrigger<U> {
             }
             None => None,
         };
-        let facts = runner.run_once_facts(&ctx);
+        // The plugin's verdict is taken inside the run's bracket, before the run's end is
+        // reported and recorded, so a run it parks ends as parked and never as failed. The
+        // same `scratch` the agent got, which survives a worktree teardown and belongs to
+        // this attempt alone.
+        let classified = Cell::new(None);
+        let parks = |facts: &RunFacts| {
+            let outcome = self.units.classify(unit, &scratch, facts);
+            classified.set(Some(outcome));
+            outcome == UnitOutcome::Park
+        };
+        let facts = runner.run_once_settled(&ctx, &parks);
         // The last moment anything said can be answered in this run: unpublish the poke
         // handle and read the unit once more. Nothing this finds was heard.
         let unheard = watch_guard
             .as_mut()
             .and_then(LiveWatch::take)
             .map_or_default(|watch| watch.end_with_sweep(stop));
-        // The same `scratch` the agent got, which survives a worktree teardown and belongs to
-        // this attempt alone.
-        let outcome = self.units.classify(unit, &scratch, &facts);
+        // A bracket that refused the run (the in-flight latch, the lane) never called
+        // `parks`, so the verdict is taken here: exactly once either way.
+        let outcome = classified
+            .take()
+            .unwrap_or_else(|| self.units.classify(unit, &scratch, &facts));
         if let Some((_, dispose)) = &self.ephemeral {
             // Close the watch and the transcripts first, so they are complete before they move.
             drop(watch_guard);
@@ -1939,6 +1954,7 @@ mod tests {
             turns: Some(n),
             tokens: Some(120 * u64::from(n)),
             run_id: Some(format!("260708-094000-issue-7-{n}")),
+            parked: false,
         };
         let runner = FactsRunner::new([attempt(1, 0.17), attempt(2, 0.42)]);
 
@@ -4478,6 +4494,81 @@ mod tests {
         );
         assert!(kept.join(TASK_FILE).is_file());
         assert!(!h.temp_root.exists(), "nothing is left in temp");
+    }
+
+    /// A runner standing in for a run that asks a person: it writes the `park` marker, then
+    /// ends with `fail`, as the plugins' READMEs say.
+    struct AskingRunner;
+    impl StepsRunner for AskingRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            std::fs::write(base.scratch_dir.join(PARK_MARKER), b"").unwrap();
+            Signal::Fault("parked: waiting for an answer on #7".into())
+        }
+        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    #[test]
+    fn a_run_that_asked_and_failed_is_classified_once_and_reported_parked_not_failed() {
+        let h = Harness::new(Script::shared());
+        let runner = ReportingRunner::new(
+            Arc::new(AskingRunner),
+            h.recorder.handle("svc"),
+            RecordingSink::shared() as Arc<dyn LogSink>,
+            ControlHandle::noop(),
+            "svc".to_owned(),
+            TraceHandle::noop(),
+            true,
+        );
+
+        let (outcome, facts, _) = h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            1,
+            &ClaimMemory::default(),
+        );
+
+        assert_eq!(outcome, UnitOutcome::Park);
+        assert!(facts.parked, "the bracket stamped the verdict on the facts");
+        assert_eq!(lock(&h.script.classified).len(), 1, "classified once");
+        assert_eq!(
+            h.recorder.snapshot(),
+            ["run_started:svc".to_owned(), "run_parked:svc".to_owned()],
+            "reported parked and never failed"
+        );
+    }
+
+    #[test]
+    fn a_bracket_that_refused_the_run_is_still_classified_once() {
+        let h = Harness::new(Script::shared());
+        let latch = Arc::new(InFlight::new(ReportHandle::noop()));
+        let runner = ReportingRunner::new(
+            Arc::new(AskingRunner),
+            h.recorder.handle("svc"),
+            RecordingSink::shared() as Arc<dyn LogSink>,
+            ControlHandle::noop(),
+            "svc".to_owned(),
+            TraceHandle::noop(),
+            false,
+        )
+        .with_in_flight(Arc::clone(&latch));
+        // A retired latch refuses every run.
+        assert_eq!(latch.retire(&StopToken::new()), Retire::Now);
+
+        let (outcome, _, _) = h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            1,
+            &ClaimMemory::default(),
+        );
+
+        // The refused run's facts are `RunFacts::none()`, so afkd's own verdict is clean.
+        assert_eq!(outcome, UnitOutcome::Clean);
+        assert_eq!(lock(&h.script.classified).len(), 1, "classified once");
+        assert_eq!(h.recorder.snapshot(), [] as [String; 0], "nothing ran");
     }
 
     #[test]

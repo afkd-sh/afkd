@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime};
 
 use afkd_engine::log::{RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logtext::sanitize_log_line;
+use afkd_engine::step::RunVerdict;
 use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent};
 use afkd_tui::{LOG_RING_CAPACITY, TRACE_TREE_CAPACITY};
 
@@ -329,8 +330,8 @@ pub struct RunEntry {
     pub(crate) run: String,
     /// When the run last wrote output; `None` when unstattable.
     pub(crate) at: Option<SystemTime>,
-    /// `(succeeded, elapsed_ms)`, `None` for a run that has not ended.
-    pub verdict: Option<(bool, u64)>,
+    /// `(verdict, elapsed_ms)`, `None` for a run that has not ended.
+    pub verdict: Option<(RunVerdict, u64)>,
     /// The lane an unended run's `with queue(…)` block is waiting on, the newest one opened
     /// and not closed; `None` for an ended run or one waiting on nothing.
     pub(crate) waiting: Option<String>,
@@ -474,15 +475,16 @@ pub fn run_history_seed(corpus: &RunCorpus, seed: &[ServiceState]) -> HashMap<St
             let service_runs = corpus.history_runs(&s.name)?;
             let mut history = RunHistory::default();
             for dir in recent_run_dirs(&service_runs, usize::MAX) {
-                let Some((succeeded, elapsed_ms)) = run_verdict(&dir) else {
+                let Some((verdict, elapsed_ms)) = run_verdict(&dir) else {
                     continue;
                 };
                 history.runs_total += 1;
                 history.run_time_total_ms += elapsed_ms;
-                if succeeded {
-                    history.ok_run_time_total_ms += elapsed_ms;
-                } else {
+                // A parked run is no failure, as the live edge reports it as `RunOk`.
+                if verdict == RunVerdict::Failed {
                     history.run_failures_total += 1;
+                } else {
+                    history.ok_run_time_total_ms += elapsed_ms;
                 }
             }
             // No key rather than a fabricated "0 runs" entry.
@@ -491,24 +493,27 @@ pub fn run_history_seed(corpus: &RunCorpus, seed: &[ServiceState]) -> HashMap<St
         .collect()
 }
 
-/// One run dir's `(succeeded, elapsed_ms)`, or `None` when it records no countable run: no
+/// One run dir's `(verdict, elapsed_ms)`, or `None` when it records no countable run: no
 /// run node, or a run begun and not ended (in flight, or its daemon went away; between two
 /// top-level steps every root is closed, so only the end record says it is over). An ended run
 /// takes its end record's verdict, mapped as the live edge maps it, so both halves agree. A
 /// trace from before the records falls back to its roots: their summed time, failed iff any
 /// failed or was killed, uncountable if any never closed.
-fn run_verdict(dir: &Path) -> Option<(bool, u64)> {
+fn run_verdict(dir: &Path) -> Option<(RunVerdict, u64)> {
     let (events, span, _) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
     verdict_of(&events, span)
 }
 
 /// [`run_verdict`] over a run dir's trace already read.
-fn verdict_of(events: &[TraceEvent], span: RunSpan) -> Option<(bool, u64)> {
+fn verdict_of(events: &[TraceEvent], span: RunSpan) -> Option<(RunVerdict, u64)> {
     if !events.iter().any(is_run_node) {
         return None;
     }
     match span {
-        RunSpan::Ended { ok, elapsed_ms } => return Some((ok, elapsed_ms)),
+        RunSpan::Ended {
+            verdict,
+            elapsed_ms,
+        } => return Some((verdict, elapsed_ms)),
         RunSpan::Begun => return None,
         RunSpan::Unrecorded => {}
     }
@@ -542,7 +547,12 @@ fn verdict_of(events: &[TraceEvent], span: RunSpan) -> Option<(bool, u64)> {
         elapsed_ms += root_ms;
         succeeded &= !matches!(status, NodeStatus::Failed | NodeStatus::Killed);
     }
-    Some((succeeded, elapsed_ms))
+    let verdict = if succeeded {
+        RunVerdict::Ok
+    } else {
+        RunVerdict::Failed
+    };
+    Some((verdict, elapsed_ms))
 }
 
 /// The lane of the newest `QueueWait` node `events` opened and never closed: what a run that
@@ -576,26 +586,26 @@ mod tests {
 
     /// How a fixture run is bracketed by the run's own records: `None` writes none (a trace
     /// from before the records existed), `Some(end)` begins the run and, when `end` is
-    /// `Some((ok, elapsed_ms))`, ends it — see [`write_bracketed_run`].
-    type Bracket = Option<Option<(bool, u64)>>;
+    /// `Some((verdict, elapsed_ms))`, ends it — see [`write_bracketed_run`].
+    type Bracket = Option<Option<(RunVerdict, u64)>>;
 
     /// [`write_trace_run`] with the run's own records, as the runner writes them: begun before
-    /// `events`, and ended after them when `ended` is `Some((ok, elapsed_ms))` — `None` leaves
-    /// a run that has not ended.
+    /// `events`, and ended after them when `ended` is `Some((verdict, elapsed_ms))` — `None`
+    /// leaves a run that has not ended.
     fn write_bracketed_run(
         home: &Path,
         service: &str,
         run: &str,
         events: &[TraceEvent],
-        ended: Option<(bool, u64)>,
+        ended: Option<(RunVerdict, u64)>,
     ) -> PathBuf {
         let (run_dir, sink) = trace_sink_at(home, service, run);
         sink.run_began("main");
         for ev in events {
             sink.emit(ev.clone());
         }
-        if let Some((ok, elapsed_ms)) = ended {
-            sink.run_ended(ok, elapsed_ms);
+        if let Some((verdict, elapsed_ms)) = ended {
+            sink.run_ended(verdict, elapsed_ms);
         }
         sink.clear();
         run_dir
@@ -713,7 +723,7 @@ mod tests {
             "lunchbox.digest",
             "260724-073949",
             &[failed(None)],
-            Some((false, 5)),
+            Some((RunVerdict::Failed, 5)),
         );
         let mut under_sandbox = scope_wrapper_events(NodeKind::Sandbox);
         under_sandbox.push(failed(Some(1)));
@@ -722,20 +732,20 @@ mod tests {
             "lunchbox.digest",
             "260724-073950",
             &under_sandbox,
-            Some((false, 9)),
+            Some((RunVerdict::Failed, 9)),
         );
         let empty = write_bracketed_run(
             home.path(),
             "lunchbox.digest",
             "260724-073951",
             &scope_wrapper_events(NodeKind::Sandbox),
-            Some((true, 1)),
+            Some((RunVerdict::Ok, 1)),
         );
         assert!(records_a_run(&bare), "a fault before any step is a run");
         assert!(records_a_run(&sandboxed), "so is a wrapper that failed");
         assert!(!records_a_run(&empty), "a wrapper alone is none");
-        assert_eq!(run_verdict(&bare), Some((false, 5)));
-        assert_eq!(run_verdict(&sandboxed), Some((false, 9)));
+        assert_eq!(run_verdict(&bare), Some((RunVerdict::Failed, 5)));
+        assert_eq!(run_verdict(&sandboxed), Some((RunVerdict::Failed, 9)));
         assert_eq!(run_verdict(&empty), None);
     }
 
@@ -874,7 +884,7 @@ mod tests {
         );
         assert_eq!(listed[0].verdict, None);
         assert_eq!(listed[0].waiting.as_deref(), Some(SPLIT_LANE));
-        assert_eq!(listed[1].verdict, Some((false, 61_000)));
+        assert_eq!(listed[1].verdict, Some((RunVerdict::Failed, 61_000)));
         let kept = bases.kept.clone().expect("a kept base");
         let live = bases.live.clone().expect("a live base");
         let dirs = recent_run_dirs(&service, 10);
@@ -944,7 +954,7 @@ mod tests {
                     service,
                     run,
                     &crate::testutil::run_history_events(NodeStatus::Failed, elapsed_ms),
-                    Some((false, elapsed_ms)),
+                    Some((RunVerdict::Failed, elapsed_ms)),
                 );
             }
         }
@@ -967,6 +977,37 @@ mod tests {
                 ok_run_time_total_ms: 0,
             }),
             "a keep_runs Always service folds every dir it kept",
+        );
+    }
+
+    #[test]
+    fn run_history_seed_counts_a_parked_run_as_completed_and_not_failed() {
+        // The live edge reports a parked run as `RunOk`, so the boot seed reads its end
+        // record the same way: a run, its time in both totals, no failure.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let service = "lunchbox.planner";
+        write_bracketed_run(
+            scratch.path(),
+            service,
+            "261030-081502-m",
+            &crate::testutil::run_history_events(NodeStatus::Failed, 7_000),
+            Some((RunVerdict::Parked, 7_100)),
+        );
+        write_bracketed_run(
+            scratch.path(),
+            service,
+            "261030-091744-m",
+            &crate::testutil::run_history_events(NodeStatus::Failed, 2_000),
+            Some((RunVerdict::Failed, 2_100)),
+        );
+        assert_eq!(
+            history_of(scratch.path(), service),
+            RunHistory {
+                runs_total: 2,
+                run_failures_total: 1,
+                run_time_total_ms: 7_100 + 2_100,
+                ok_run_time_total_ms: 7_100,
+            },
         );
     }
 
@@ -1028,7 +1069,7 @@ mod tests {
             // Ended: its end's verdict and time, not its roots'.
             (
                 crate::testutil::run_history_events(NodeStatus::Ok, 89_990),
-                Some(Some((true, 90_000))),
+                Some(Some((RunVerdict::Ok, 90_000))),
             ),
             (cmd_under_scope_events(NodeKind::Worktree), None),
             (in_progress_events(), None),
@@ -1109,28 +1150,35 @@ mod tests {
             (
                 "ended failed over ok roots",
                 two_roots(NodeStatus::Ok),
-                Some(Some((false, 75_000))),
-                Some((false, 75_000)),
+                Some(Some((RunVerdict::Failed, 75_000))),
+                Some((RunVerdict::Failed, 75_000)),
             ),
             // The end's wall time, not the roots' sum: untraced work between steps counts.
             (
                 "ended ok, its own time",
                 two_roots(NodeStatus::Ok),
-                Some(Some((true, 61_000))),
-                Some((true, 61_000)),
+                Some(Some((RunVerdict::Ok, 61_000))),
+                Some((RunVerdict::Ok, 61_000)),
+            ),
+            // A parked run: its plugin parked the unit, whatever the roots say.
+            (
+                "ended parked over a failed root",
+                two_roots(NodeStatus::Failed),
+                Some(Some((RunVerdict::Parked, 62_000))),
+                Some((RunVerdict::Parked, 62_000)),
             ),
             // A root left open (a cancel the body returned through) still follows the end.
             (
                 "ended over an open root",
                 vec![open_ev(1, None, "sleep 30")],
-                Some(Some((true, 5_000))),
-                Some((true, 5_000)),
+                Some(Some((RunVerdict::Ok, 5_000))),
+                Some((RunVerdict::Ok, 5_000)),
             ),
             (
                 "unrecorded, any faulted root fails the summed run",
                 two_roots(NodeStatus::Failed),
                 None,
-                Some((false, 60_000)),
+                Some((RunVerdict::Failed, 60_000)),
             ),
             (
                 "unrecorded, an open second root",
@@ -1143,17 +1191,17 @@ mod tests {
                 None,
             ),
         ];
-        for (status, ok) in [
-            (NodeStatus::Ok, true),
-            (NodeStatus::Skipped, true),
-            (NodeStatus::Failed, false),
-            (NodeStatus::Killed, false),
+        for (status, verdict) in [
+            (NodeStatus::Ok, RunVerdict::Ok),
+            (NodeStatus::Skipped, RunVerdict::Ok),
+            (NodeStatus::Failed, RunVerdict::Failed),
+            (NodeStatus::Killed, RunVerdict::Failed),
         ] {
             rows.push((
                 "unrecorded, one root",
                 crate::testutil::run_history_events(status, 45_000),
                 None,
-                Some((ok, 45_000)),
+                Some((verdict, 45_000)),
             ));
         }
         for (label, events, bracket, want) in rows {
@@ -1216,7 +1264,7 @@ mod tests {
             (
                 "ended mid-wait",
                 vec![wait(1, "ops.heavy")],
-                Some((false, 9_000)),
+                Some((RunVerdict::Failed, 9_000)),
                 None,
             ),
         ];

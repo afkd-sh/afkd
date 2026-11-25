@@ -798,6 +798,13 @@ impl StepsRunner for QueuedRunner {
         }
     }
 
+    fn run_once_settled(&self, base: &RunContext, parks: &dyn Fn(&RunFacts) -> bool) -> RunFacts {
+        match self.acquire(base) {
+            None => RunFacts::none(),
+            Some(_guard) => self.inner.run_once_settled(base, parks),
+        }
+    }
+
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
         // The lane serializes jobs, not the brackets around them: gating `init` parks a
         // service un-armed behind a lane-mate's run, and gating `cleanup` makes a

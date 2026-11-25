@@ -2893,7 +2893,7 @@ develop :: service(trello) {
 ```
 
 - `on_claim` runs once the card is claimed, before the run starts, so it is passed the card and no run. If it fails, the claim is given back and `on_run` never starts.
-- `on_done`, `on_fail` and `on_park` run after the run: when it ended well, when it failed, and when it parked, waiting for a person's reply. Each is passed the run, the card and the run's `outcome`, whose `duration` and `error` say how it went: its `error` is `nil` unless the run failed. A failing one is logged, and never changes the outcome.
+- `on_done`, `on_fail` and `on_park` run after the run: when it ended well, when it failed, and when it parked, waiting for a person's reply. A run that parked counts as parked, not failed, even when it ended with `fail`. Each is passed the run, the card and the run's `outcome`, whose `duration` and `error` say how it went: its `error` is `nil` unless the run failed. A failing one is logged, and never changes the outcome.
 - An action, such as `trello.move_to(…)` or `trello.comment(…)`, returns a `result[nil, trello.Error]`. Match it as section 10.3 matches an `fs` call, or drop it with `_ =` when it does not matter. An action never fails the run by itself, and afkd never retries one.
 - `at=.Top` is one of the action's own words, written with a leading dot.
 

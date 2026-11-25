@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use afkd_engine::log::TRACE_FILE;
 use afkd_engine::logclock::StampTime;
+use afkd_engine::step::RunVerdict;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 use serde::Deserialize;
 
@@ -79,8 +80,11 @@ pub(crate) enum RunSpan {
     Unrecorded,
     /// Begun and not ended: still in flight, or its daemon went away mid-run.
     Begun,
-    /// Ended, with the run's outcome and wall time.
-    Ended { ok: bool, elapsed_ms: u64 },
+    /// Ended, with how the run ended and its wall time.
+    Ended {
+        verdict: RunVerdict,
+        elapsed_ms: u64,
+    },
 }
 
 /// Reads a `trace.jsonl` into its events, its [`RunSpan`] and the run's root line, the one its
@@ -112,7 +116,11 @@ fn trace_and_span_from_body(body: &str) -> (Vec<TraceEvent>, RunSpan, String) {
             }) => {
                 span = RunSpan::Ended {
                     // An unknown outcome reads as failed.
-                    ok: outcome == "ok",
+                    verdict: match outcome.as_str() {
+                        "ok" => RunVerdict::Ok,
+                        "parked" => RunVerdict::Parked,
+                        _ => RunVerdict::Failed,
+                    },
                     elapsed_ms,
                 }
             }
@@ -207,7 +215,8 @@ enum JsonlEvent {
 enum JsonlRunRecord {
     /// The run's body has begun, as the line its tree's root reads as.
     Began { root: String },
-    /// The run's body has returned: `outcome` is `ok` or `failed`, `elapsed_ms` its wall time.
+    /// The run's body has returned: `outcome` is `ok`, `failed` or `parked`, `elapsed_ms`
+    /// its wall time.
     Ended { outcome: String, elapsed_ms: u64 },
 }
 
@@ -644,7 +653,11 @@ mod tests {
 
     /// Writes `events` through the real `JsonlTraceSink` to `path`, bracketed by the run's
     /// own records when `ended` is `Some` — the shape `ServiceRunner::interpret` writes.
-    fn write_through_the_sink(path: &Path, events: &[TraceEvent], ended: Option<(bool, u64)>) {
+    fn write_through_the_sink(
+        path: &Path,
+        events: &[TraceEvent],
+        ended: Option<(RunVerdict, u64)>,
+    ) {
         use afkd_engine::log::JsonlTraceSink;
         use afkd_engine::trace::TraceSink;
 
@@ -661,8 +674,8 @@ mod tests {
         for ev in events {
             sink.emit(ev.clone());
         }
-        if let Some((ok, elapsed_ms)) = ended {
-            sink.run_ended(ok, elapsed_ms);
+        if let Some((verdict, elapsed_ms)) = ended {
+            sink.run_ended(verdict, elapsed_ms);
         }
         sink.clear();
     }
@@ -742,7 +755,7 @@ mod tests {
         let bare = dir.path().join("bare.jsonl");
         let bracketed = dir.path().join("bracketed.jsonl");
         write_through_the_sink(&bare, &events, None);
-        write_through_the_sink(&bracketed, &events, Some((false, 61_075)));
+        write_through_the_sink(&bracketed, &events, Some((RunVerdict::Failed, 61_075)));
 
         assert_eq!(read_trace_events(&bare), read_trace_events(&bracketed));
         let tree = |path: &Path| {
@@ -769,7 +782,7 @@ mod tests {
         assert_eq!(
             bracketed_span,
             RunSpan::Ended {
-                ok: false,
+                verdict: RunVerdict::Failed,
                 elapsed_ms: 61_075
             }
         );
@@ -804,7 +817,7 @@ mod tests {
         assert_eq!(
             span,
             RunSpan::Ended {
-                ok: false,
+                verdict: RunVerdict::Failed,
                 elapsed_ms: 7
             }
         );
@@ -816,8 +829,19 @@ mod tests {
         assert_eq!(
             span,
             RunSpan::Ended {
-                ok: true,
+                verdict: RunVerdict::Ok,
                 elapsed_ms: 3012
+            }
+        );
+
+        let (_, span) = span_of(&format!(
+            "{began}\n{node}\n{{\"ev\":\"ended\",\"outcome\":\"parked\",\"elapsed_ms\":41}}\n"
+        ));
+        assert_eq!(
+            span,
+            RunSpan::Ended {
+                verdict: RunVerdict::Parked,
+                elapsed_ms: 41
             }
         );
 
@@ -827,7 +851,7 @@ mod tests {
         assert_eq!(
             span,
             RunSpan::Ended {
-                ok: false,
+                verdict: RunVerdict::Failed,
                 elapsed_ms: 9
             }
         );
@@ -922,7 +946,7 @@ mod tests {
             for ev in events.clone() {
                 sink.emit(ev);
             }
-            sink.run_ended(false, 90);
+            sink.run_ended(RunVerdict::Failed, 90);
             sink.clear();
         }
         let (read, span, root) = read_trace_and_span(&path);
@@ -930,7 +954,7 @@ mod tests {
         assert_eq!(
             span,
             RunSpan::Ended {
-                ok: false,
+                verdict: RunVerdict::Failed,
                 elapsed_ms: 90
             }
         );
@@ -1121,7 +1145,7 @@ mod tests {
             for event in events.clone() {
                 narrator.emit(event);
             }
-            file.run_ended(false, 4_000);
+            file.run_ended(RunVerdict::Failed, 4_000);
             file.clear();
 
             let live: Vec<String> = recorded

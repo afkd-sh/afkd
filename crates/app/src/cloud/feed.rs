@@ -980,6 +980,13 @@ impl Reporter for FeedReporter {
         self.feed.run_ended(service, Some(reason));
     }
 
+    /// A parked run is nothing wrong with the service: it ends the run as an ok one does, so
+    /// the failure streak resets and the instance's problem goes.
+    fn run_parked(&self, service: &str, elapsed: Duration) {
+        self.inner.run_parked(service, elapsed);
+        self.feed.run_ended(service, None);
+    }
+
     fn agent_finished(
         &self,
         service: &str,
@@ -1760,6 +1767,7 @@ mod tests {
         reporter.step_entered("develop/triage", "claim");
         reporter.run_ok("develop/triage", Duration::ZERO);
         reporter.run_failed("develop/triage", "boom", Duration::ZERO);
+        reporter.run_parked("develop/triage", Duration::ZERO);
         reporter.service_error("develop/triage", "board unreachable");
         reporter.service_crashed("develop/triage", "init failed");
         reporter.service_paused("develop/triage", true);
@@ -1777,6 +1785,7 @@ mod tests {
                 "step:develop/triage:claim",
                 "run_ok:develop/triage",
                 "run_failed:develop/triage:boom",
+                "run_parked:develop/triage",
                 "service_error:develop/triage:board unreachable",
                 "crashed:develop/triage:init failed",
                 "paused:develop/triage:true",
@@ -2303,6 +2312,39 @@ mod tests {
         reporter.run_started("develop/builder.0");
         reporter.run_ok("develop/builder.0", Duration::ZERO);
         assert_eq!(problems(&feed), Vec::<Shown>::new(), "a run that ends ok");
+    }
+
+    #[test]
+    fn a_parked_run_is_no_problem_and_ends_the_failure_streak() {
+        let (feed, reporter) = develop(noop());
+        // A run its plugin parked adds no problem of its own.
+        reporter.run_started("develop/builder.0");
+        reporter.run_parked("develop/builder.0", Duration::from_secs(3));
+        assert_eq!(problems(&feed), Vec::<Shown>::new());
+
+        // Failed, then parked, then failed: the park ended the streak, so the second failure
+        // is the first of a new one and the instance's problem reads `failed`, not
+        // `failed twice`.
+        let what = |feed: &Feed| -> Vec<String> {
+            feed.problems()
+                .list()
+                .into_iter()
+                .map(|problem| problem.what)
+                .collect()
+        };
+        reporter.run_started("develop/builder.0");
+        reporter.run_failed("develop/builder.0", "exit 1", Duration::ZERO);
+        assert_eq!(what(&feed), ["builder.0 failed"]);
+        reporter.run_started("develop/builder.0");
+        reporter.run_parked("develop/builder.0", Duration::ZERO);
+        assert_eq!(
+            what(&feed),
+            Vec::<String>::new(),
+            "the standing problem goes"
+        );
+        reporter.run_started("develop/builder.0");
+        reporter.run_failed("develop/builder.0", "exit 1", Duration::ZERO);
+        assert_eq!(what(&feed), ["builder.0 failed"]);
     }
 
     #[test]

@@ -367,6 +367,7 @@ impl Reporter for ScriptReporter {
     fn step_entered(&self, _: &str, _: &str) {}
     fn run_ok(&self, _: &str, _: Duration) {}
     fn run_failed(&self, _: &str, _: &str, _: Duration) {}
+    fn run_parked(&self, _: &str, _: Duration) {}
     fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
     fn service_error(&self, _: &str, _: &str) {}
     fn service_crashed(&self, _: &str, _: &str) {}

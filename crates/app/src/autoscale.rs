@@ -912,6 +912,11 @@ impl Reporter for Autoscale {
         self.set_member(service, self.idle_now());
     }
 
+    fn run_parked(&self, service: &str, elapsed: Duration) {
+        self.inner.run_parked(service, elapsed);
+        self.set_member(service, self.idle_now());
+    }
+
     fn agent_finished(
         &self,
         service: &str,

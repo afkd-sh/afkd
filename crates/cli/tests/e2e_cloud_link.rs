@@ -5298,3 +5298,237 @@ fn a_run_that_fails_while_the_link_is_down_reaches_the_server_once_it_is_back() 
     );
     drain(daemon);
 }
+
+// --- a run whose item its plugin parked is parked, not failed ---
+
+/// `@acme/asker`, a provider whose main trigger kind claims units and passes `on_run` the
+/// `Ticket` it claimed.
+const ASKER_MANIFEST: &str = r#"name = "@acme/asker"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-asker"
+exec = "afkd-asker"
+
+[[handle]]
+name = "Ticket"
+field = [ { name = "title", type = "str" } ]
+
+[[kind]]
+name = "ticket"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "ticket", type = "Ticket" } ]
+"#;
+
+/// `@acme/asker`'s executable, which logs every request to `calls.jsonl`. It asks for
+/// `classify` in its `hello`, hands out `ASK-7` on its first poll and, once the test creates
+/// `go8`, `ASK-8` on its second, and has nothing after. `classify` answers `park` when the
+/// attempt's scratch directory holds `park`, and afkd's own verdict otherwise.
+const ASKER_EXEC: &str = r#"#!/bin/sh
+dir='@DIR@'
+reply() { printf '%s\n' "$1"; }
+field() { printf '%s\n' "$request" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+while IFS= read -r request; do
+  printf '%s\n' "$request" >> "$dir/calls.jsonl"
+  call=$(printf '%s\n' "$request" | sed -n 's/^{"call":"\([a-z_]*\)".*/\1/p')
+  case "$call" in
+    hello) reply '{"ok":true,"proto":2,"calls":["classify"]}' ;;
+    poll)
+      n=$(( $(cat "$dir/polls" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" > "$dir/polls"
+      case "$n" in
+        1) reply '{"fire":true,"unit":{"id":"ASK-7","key":"ASK-7","env":{},"fields":{"title":"Ask — 質問 7"}}}' ;;
+        2)
+          while [ ! -e "$dir/go8" ]; do sleep 0.05; done
+          reply '{"fire":true,"unit":{"id":"ASK-8","key":"ASK-8","env":{},"fields":{"title":"Ask — 質問 8"}}}' ;;
+        *) reply '{"fire":false}' ;;
+      esac ;;
+    classify)
+      if [ -e "$(field scratch)/park" ]; then
+        reply '{"outcome":"park"}'
+      else
+        reply "{\"outcome\":\"$(field outcome)\"}"
+      fi ;;
+    *) reply '{"ok":true}' ;;
+  esac
+done
+"#;
+
+/// A configuration's `daemon.afk`: its `inbox` writes the `park` marker and fails for `ASK-7`,
+/// as a run that asks a person does, and fails with no marker for any other unit.
+const CLOUD_ASKING: &str = r#"import "afkd"
+import "@acme/asker"
+
+// @MARKER@ — 質問
+inbox :: service(asker) {
+  every        100ms
+  max_attempts 1
+
+  on_run proc(run: afkd.Run, ticket: asker.Ticket) {
+    if ticket.id == "ASK-7" {
+      $ touch "$AFKD_SCRATCH_DIR/park"
+      fail("parked: waiting for an answer on #{ticket.id}")
+    }
+    fail("failed: nobody asked on #{ticket.id}")
+  }
+}
+"#;
+
+/// Installs `@acme/asker` under `home`, its child [`ASKER_EXEC`].
+fn asker_provider(home: &Path) {
+    let asker = plugins_root(home).join("@acme/asker");
+    fs::create_dir_all(&asker).expect("mk the provider's dir");
+    fs::write(asker.join("afkd-plugin.toml"), ASKER_MANIFEST).expect("the provider's manifest");
+    write_executable(
+        &asker.join("afkd-asker"),
+        ASKER_EXEC.replace("@DIR@", &home.display().to_string()),
+    );
+}
+
+/// Each run `afkd runs` lists under `home`, newest first, as its service, its run and its
+/// outcome.
+fn listed_runs(home: &Path) -> Vec<[String; 3]> {
+    let out = run_subcommand_args(home, &["runs"]);
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            Some([
+                (*words.first()?).to_owned(),
+                (*words.get(1)?).to_owned(),
+                (*words.last()?).to_owned(),
+            ])
+        })
+        .collect()
+}
+
+/// The `finish` requests the plugin was sent under `home`, each its unit's key and outcome.
+fn finishes(home: &Path) -> Vec<(String, String)> {
+    json_lines(home, "calls.jsonl")
+        .iter()
+        .filter(|call| call["call"] == "finish")
+        .map(|call| {
+            (
+                call["key"].as_str().unwrap_or_default().to_owned(),
+                call["outcome"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The run problem of `inbox` among `problems`, if there is one.
+fn inbox_problem(problems: &[serde_json::Value]) -> Option<serde_json::Value> {
+    problems
+        .iter()
+        .find(|problem| problem["kind"] == "run" && problem["instance"] == "inbox")
+        .cloned()
+}
+
+#[test]
+fn a_run_whose_item_its_plugin_parked_is_parked_not_failed_in_status_problems_and_record() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    asker_provider(home.path());
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afk", CLOUD_ASKING)])],
+    ));
+    let daemon = start_daemon(home.path());
+
+    // ASK-7 asks and fails; its plugin parks it. The run counts apart from the failures.
+    eventually_logged(home.path(), "ASK-7 is finished", || {
+        finishes(home.path()).iter().any(|(key, _)| key == "ASK-7")
+    });
+    eventually_logged(home.path(), "the run reads parked in status", || {
+        status_row(home.path(), "develop/inbox").contains("  parked 1")
+    });
+    let row = status_row(home.path(), "develop/inbox");
+    assert!(row.contains("fail 0  parked 1"), "{row}");
+    assert!(row.contains("last parked"), "{row}");
+
+    // Nothing told the server of a problem with the service, and the record says parked.
+    std::thread::sleep(QUIET);
+    for report in server.problems() {
+        assert!(
+            report["problems"]
+                .as_array()
+                .is_some_and(|problems| inbox_problem(problems).is_none()),
+            "a parked run reached the server as a problem: {report}"
+        );
+    }
+    let [parked] = listed_runs(home.path())
+        .try_into()
+        .expect("ASK-7's is the only run so far");
+    assert_eq!(parked[2], "parked", "{parked:?}");
+
+    // ASK-8 fails with no marker: a failure, the first of its streak.
+    fs::write(home.path().join("go8"), "").expect("let the plugin hand out ASK-8");
+    eventually_sent(
+        home.path(),
+        &server,
+        "the server is told ASK-8 failed",
+        || inbox_problem(&last_problems(&server)).is_some(),
+    );
+    let problem = inbox_problem(&last_problems(&server)).expect("just seen");
+    assert_eq!(problem["what"], "inbox failed", "{problem}");
+
+    // The plugin was told each verdict: park for ASK-7, failed for ASK-8.
+    assert_eq!(
+        finishes(home.path()),
+        [
+            ("ASK-7".to_owned(), "park".to_owned()),
+            ("ASK-8".to_owned(), "failed".to_owned())
+        ]
+    );
+    let classified: Vec<(String, String)> = json_lines(home.path(), "calls.jsonl")
+        .iter()
+        .filter(|call| call["call"] == "classify")
+        .map(|call| {
+            (
+                call["key"].as_str().unwrap_or_default().to_owned(),
+                call["outcome"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        classified,
+        [
+            ("ASK-7".to_owned(), "failed".to_owned()),
+            ("ASK-8".to_owned(), "failed".to_owned())
+        ],
+        "classify is asked once per run, with afkd's own verdict"
+    );
+
+    // The problem names ASK-8's run, and `afkd runs` lists it failed beside ASK-7's, parked.
+    let runs = listed_runs(home.path());
+    let [failed, was_parked] = runs.as_slice() else {
+        panic!("two runs: {runs:?}")
+    };
+    assert_eq!(
+        (failed[2].as_str(), was_parked[2].as_str()),
+        ("failed", "parked")
+    );
+    assert_eq!(problem["run"], serde_json::json!(failed[1]), "{problem}");
+
+    // ASK-7's kept trace ends with its record of the run, `parked`.
+    let trace = fs::read_to_string(
+        runs_root(home.path())
+            .join(&was_parked[0])
+            .join(&was_parked[1])
+            .join("trace.jsonl"),
+    )
+    .expect("a parked run's trace is kept");
+    let ended = trace.lines().last().expect("a trace");
+    assert!(
+        ended.starts_with("{\"ev\":\"ended\",\"outcome\":\"parked\","),
+        "{ended}"
+    );
+    drain(daemon);
+    assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
+}

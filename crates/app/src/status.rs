@@ -17,7 +17,7 @@ use afkd_wire::status::now_ms;
 struct LastRun {
     /// When the run finished (epoch ms).
     at_ms: u64,
-    /// `"ok"` or `"failed"`.
+    /// `"ok"`, `"failed"` or `"parked"`.
     outcome: &'static str,
     /// The engine-measured run duration, in milliseconds.
     duration_ms: u64,
@@ -32,6 +32,8 @@ struct ServiceState {
     runs: u64,
     /// Faulted runs.
     failures: u64,
+    /// Runs whose trigger parked their unit: neither a run nor a failure above.
+    parked: u64,
     /// afkd-side, non-run diagnostics.
     errors: u64,
     /// The last step entered in the current run, cleared at run end.
@@ -128,6 +130,7 @@ impl StatusModel {
                     "state": s.state,
                     "runs": s.runs,
                     "failures": s.failures,
+                    "parked": s.parked,
                     "errors": s.errors,
                     "breadcrumb": s.breadcrumb,
                     "last_error": s.last_error,
@@ -357,6 +360,25 @@ impl StatusHandle {
         });
     }
 
+    /// A run ended whose trigger parked its unit: counted apart from runs and failures, the
+    /// last run recorded `parked`, return to idle. No fault, so the last error stays.
+    pub(crate) fn run_parked(&self, service: &str, duration_ms: u64) {
+        self.update(|m| {
+            let now = now_ms();
+            let s = m.service_mut(service);
+            s.parked += 1;
+            "idle".clone_into(&mut s.state);
+            s.breadcrumb = None;
+            s.busy_ms += duration_ms;
+            s.run_started_ms = None;
+            s.last_run = Some(LastRun {
+                at_ms: now,
+                outcome: "parked",
+                duration_ms,
+            });
+        });
+    }
+
     /// An agent run finished: accumulate its confirmed turns/tokens/cost.
     pub(crate) fn agent_finished(
         &self,
@@ -496,6 +518,35 @@ mod tests {
                 "the retired `{retired}` key is still written; json=\n{json}"
             );
         }
+    }
+
+    #[test]
+    fn a_parked_run_is_counted_apart_from_runs_and_failures() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &["s".to_owned()],
+        );
+        handle.armed("s");
+        handle.run_started("s");
+        handle.step_entered("s", "in_worktree");
+        handle.run_parked("s", 400);
+
+        let json = std::fs::read_to_string(&path).expect("status written");
+        let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        let svc = &v["services"][0];
+        assert_eq!(svc["runs"], 0);
+        assert_eq!(svc["failures"], 0);
+        assert_eq!(svc["parked"], 1);
+        assert_eq!(svc["state"], "idle");
+        assert!(svc["breadcrumb"].is_null());
+        assert!(svc["last_error"].is_null(), "a park is no fault");
+        assert_eq!(svc["last_run"]["outcome"], "parked");
+        assert_eq!(svc["last_run"]["duration_ms"], 400);
+        assert_eq!(svc["busy_ms"], 400);
+        assert!(svc["run_started_ms"].is_null());
     }
 
     /// Reads back the on-disk snapshot and returns the service object named `name`, if any.

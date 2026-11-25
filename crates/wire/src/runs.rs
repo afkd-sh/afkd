@@ -13,6 +13,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
+use afkd_engine::step::RunVerdict;
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
@@ -48,9 +49,10 @@ pub struct RunRow {
     /// The run's wall time, or `None` for a run whose spine never closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
-    /// Whether the run succeeded, or `None` for a run whose spine never closed.
+    /// How the run ended (`ok`, `failed` or `parked`), or `None` for a run whose spine never
+    /// closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ok: Option<bool>,
+    pub outcome: Option<RunVerdict>,
     /// The lane an unfinished run's `with queue(…)` block is waiting on, or `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
@@ -167,7 +169,7 @@ fn rows_for(bases: &RunBases, segment: &str, n: usize) -> Vec<RunRow> {
                 .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |since| since.as_millis() as u64),
             took_ms: entry.verdict.map(|(_, elapsed_ms)| elapsed_ms),
-            ok: entry.verdict.map(|(succeeded, _)| succeeded),
+            outcome: entry.verdict.map(|(verdict, _)| verdict),
             waiting: entry.waiting,
         })
         .collect()
@@ -226,9 +228,8 @@ fn cells(row: &RunRow, now_ms: u64) -> [String; 5] {
         },
         row.took_ms
             .map_or_else(|| UNKNOWN.to_owned(), human_duration),
-        match (row.ok, &row.waiting) {
-            (Some(true), _) => "ok".to_owned(),
-            (Some(false), _) => "failed".to_owned(),
+        match (row.outcome, &row.waiting) {
+            (Some(verdict), _) => verdict.as_str().to_owned(),
             (None, Some(lane)) => format!("waiting on {lane}"),
             // Not ended: the very run an operator most wants to `trace`.
             (None, None) => "unfinished".to_owned(),
@@ -335,11 +336,18 @@ mod tests {
         );
         // The verdicts ride along: an ok, a failed, an unfinished, and a `Skipped` root (a
         // false guard, which the daemon reported as a successful run).
-        assert_eq!(rows[0].ok, None, "the unfinished run carries no verdict");
+        assert_eq!(
+            rows[0].outcome, None,
+            "the unfinished run carries no verdict"
+        );
         assert_eq!(rows[0].took_ms, None);
-        assert_eq!(rows[1].ok, Some(false));
+        assert_eq!(rows[1].outcome, Some(RunVerdict::Failed));
         assert_eq!(rows[1].took_ms, Some(259_000));
-        assert_eq!(rows[4].ok, Some(true), "a skipped root is a successful run");
+        assert_eq!(
+            rows[4].outcome,
+            Some(RunVerdict::Ok),
+            "a skipped root is a successful run"
+        );
     }
 
     /// A joined daemon's services list under their configuration's root, `develop/builder`,
@@ -543,7 +551,7 @@ mod tests {
                 run: "260905-101831-card-DW0mkCWQ-1".to_owned(),
                 at_ms: NOW - (2 * 3600 + 14 * 60) * 1000,
                 took_ms: Some(1_082_000),
-                ok: Some(true),
+                outcome: Some(RunVerdict::Ok),
                 waiting: None,
             },
             RunRow {
@@ -551,7 +559,7 @@ mod tests {
                 run: "260905-074410-1".to_owned(),
                 at_ms: NOW - 5 * 3600 * 1000,
                 took_ms: None,
-                ok: None,
+                outcome: None,
                 waiting: None,
             },
         ];
@@ -608,17 +616,17 @@ mod tests {
         // An unfinished run whose `with queue(…)` block waits reads `waiting on <lane>`, its
         // OUTCOME column measured in cells over a wide lane; a verdict outranks a stale lane,
         // and the field crosses the wire both ways.
-        let row = |run: &str, ok: Option<bool>, waiting: Option<&str>| RunRow {
+        let row = |run: &str, outcome: Option<RunVerdict>, waiting: Option<&str>| RunRow {
             service: "lun.blocker".to_owned(),
             run: run.to_owned(),
             at_ms: NOW - 90_000,
-            took_ms: ok.map(|_| 4_000),
-            ok,
+            took_ms: outcome.map(|_| 4_000),
+            outcome,
             waiting: waiting.map(str::to_owned),
         };
         let rows = vec![
             row("261028-101500-1", None, Some("ops.重い-heavy")),
-            row("261028-101400-1", Some(true), Some("ops.heavy")),
+            row("261028-101400-1", Some(RunVerdict::Ok), Some("ops.heavy")),
             row("261028-101300-1", None, None),
         ];
         let report = render_runs(&rows, NOW, None);
@@ -652,6 +660,33 @@ mod tests {
         );
         let bare = serde_json::to_string(&rows[2]).expect("serialize");
         assert!(!bare.contains("waiting"), "{bare}");
+    }
+
+    #[test]
+    fn a_parked_run_reads_parked_in_the_outcome_column_and_across_the_wire() {
+        let row = |run: &str, outcome| RunRow {
+            service: "planner".to_owned(),
+            run: run.to_owned(),
+            at_ms: NOW - 90_000,
+            took_ms: Some(4_000),
+            outcome: Some(outcome),
+            waiting: None,
+        };
+        let rows = [
+            row("261028-101500-1", RunVerdict::Parked),
+            row("261028-101400-1", RunVerdict::Failed),
+        ];
+        let report = render_runs(&rows, NOW, None);
+        assert!(report.lines[1].ends_with("parked"), "{:?}", report.lines);
+        assert!(report.lines[2].ends_with("failed"), "{:?}", report.lines);
+
+        // The same field on both transports, spelled as the trace records it.
+        let wire = serde_json::to_string(&rows[0]).expect("serialize");
+        assert!(wire.contains(r#""outcome":"parked""#), "{wire}");
+        assert_eq!(
+            serde_json::from_str::<RunRow>(&wire).expect("decode"),
+            rows[0]
+        );
     }
 
     /// The tail of `line` beginning at terminal cell `column` — how the alignment case reads a

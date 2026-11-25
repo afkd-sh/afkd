@@ -251,6 +251,7 @@ impl<'a> Interpreter<'a> {
             turns: flow.usage.turns,
             tokens: flow.usage.tokens,
             run_id: None,
+            parked: false,
         }
     }
 }

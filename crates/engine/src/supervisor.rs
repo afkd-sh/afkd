@@ -34,7 +34,7 @@ use crate::recover::recovered;
 use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::run::{InFlight, InFlightHold, Retire};
 use crate::signal::Signal;
-use crate::step::{Body, RunFacts, StepsRunner};
+use crate::step::{Body, RunFacts, RunVerdict, StepsRunner};
 use crate::sync::StopToken;
 use crate::trace::TraceHandle;
 use crate::trigger::{DriveOutcome, Trigger};
@@ -194,14 +194,11 @@ impl ReportingRunner {
             ..base.clone()
         }
     }
-}
 
-impl StepsRunner for ReportingRunner {
-    fn run_once(&self, base: &RunContext) -> Signal {
-        self.run_once_facts(base).outcome
-    }
-
-    fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+    /// The run bracket both entries share. `parks` is the trigger's verdict, handed down to
+    /// the innermost runner, which takes it before it records the run's end; a run it parks
+    /// is reported as parked, not failed, and never stops a `stop_on_error` service.
+    fn bracket(&self, base: &RunContext, parks: &dyn Fn(&RunFacts) -> bool) -> RunFacts {
         // The run is in flight for its whole bracket. A reload's restart that already wound
         // the arm refuses it, so nothing starts on a recipe that is going.
         let Some(_hold) = self.in_flight.enter() else {
@@ -218,14 +215,15 @@ impl StepsRunner for ReportingRunner {
         // A raw `Instant`, not the `Clock` seam: the runner holds no clock and the span never
         // reaches the deterministic model fold.
         let started = std::time::Instant::now();
-        let facts = self.inner.run_once_facts(&base);
+        let facts = self.inner.run_once_settled(&base, parks);
         let elapsed = started.elapsed();
         // Name the run dir before its end, so a front-end can point a failure at the run.
         if let Some(run) = &facts.run_id {
             self.handle.run_named(run);
         }
-        match &facts.outcome {
-            Signal::Fault(reason) => {
+        match (facts.verdict(), &facts.outcome) {
+            (RunVerdict::Parked, _) => self.handle.run_parked(elapsed),
+            (RunVerdict::Failed, Signal::Fault(reason)) => {
                 self.handle.run_failed(reason, elapsed);
                 if self.stop_on_error {
                     // Enqueue, never re-enter: the drive loop sees the stop at its next
@@ -240,10 +238,24 @@ impl StepsRunner for ReportingRunner {
                         .send(ServiceControl::Stop(self.service.clone()));
                 }
             }
-            Signal::Proceed | Signal::Break => self.handle.run_ok(elapsed),
+            _ => self.handle.run_ok(elapsed),
         }
         // The inner runner leaves `duration` at zero; this is the authoritative span.
         facts.with_duration(elapsed)
+    }
+}
+
+impl StepsRunner for ReportingRunner {
+    fn run_once(&self, base: &RunContext) -> Signal {
+        self.run_once_facts(base).outcome
+    }
+
+    fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+        self.bracket(base, &|_| false)
+    }
+
+    fn run_once_settled(&self, base: &RunContext, parks: &dyn Fn(&RunFacts) -> bool) -> RunFacts {
+        self.bracket(base, parks)
     }
 
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
@@ -2599,6 +2611,7 @@ mod tests {
                 turns,
                 tokens,
                 run_id: run_id.map(str::to_owned),
+                parked: false,
             }));
             let runner = reporting_runner_over(inner, Arc::clone(&recorder));
             let facts = runner.run_once_facts(&base());
@@ -2813,6 +2826,52 @@ mod tests {
                     lines,
                     events.iter().map(ToString::to_string).collect()
                 ),
+                "{label}"
+            );
+        }
+    }
+
+    /// A faulting run its trigger parks, taken through `run_once_settled`, is reported as
+    /// parked and never as failed, and it does not stop a `stop_on_error` service: parking
+    /// is no fault. With the trigger's verdict `false` the same run is a plain failure.
+    #[test]
+    fn a_run_its_trigger_parks_is_reported_parked_and_stops_nothing() {
+        let failed = format!("run_failed:svc:{FAULT_REASON}");
+        let rows = [
+            ("parked", true, vec!["run_started:svc", "run_parked:svc"]),
+            ("not parked", false, vec!["run_started:svc", &failed]),
+        ];
+        for (label, parks, events) in rows {
+            let inner = Arc::new(CraftedFactsRunner(RunFacts::of(Signal::Fault(
+                FAULT_REASON.to_owned(),
+            ))));
+            let (runner, rx, sink, reporter) = fault_stop_rig(inner, true);
+            let calls = std::cell::Cell::new(0);
+            let facts = runner.run_once_settled(&base(), &|_| {
+                calls.set(calls.get() + 1);
+                parks
+            });
+            assert_eq!(calls.get(), 1, "{label}: the verdict is taken once");
+            assert_eq!(facts.parked, parks, "{label}");
+            assert_eq!(
+                reporter.snapshot(),
+                events.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "{label}"
+            );
+            let (controls, lines) = if parks {
+                (vec![], vec![])
+            } else {
+                (
+                    vec![r#"Stop("svc")"#.to_owned()],
+                    vec![(
+                        LogStream::Stderr,
+                        format!("[svc] stopped after a faulted run: {FAULT_REASON}\n"),
+                    )],
+                )
+            };
+            assert_eq!(
+                (drain(&rx), sink.stream_texts()),
+                (controls, lines),
                 "{label}"
             );
         }

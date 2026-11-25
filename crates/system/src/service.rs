@@ -488,8 +488,16 @@ impl ServiceRunner {
     /// trace is narrated on the service's channel, the tree of its steps as they happen,
     /// under that same root line, masked. A panic inside the interpretation is the run's
     /// fault, `panicked: <message>`, recorded like any other on the same narrated trace, so the
-    /// run closes its trace, says why and is kept.
-    fn interpret(&self, body: &Body, base: &RunContext, on_lane: bool) -> RunFacts {
+    /// run closes its trace, says why and is kept. `parks` is the trigger's verdict on the
+    /// finished run, taken once before the `ended` record: a run it parks is recorded
+    /// `parked` and its facts come back parked; `None` for a body no trigger classifies.
+    fn interpret(
+        &self,
+        body: &Body,
+        base: &RunContext,
+        on_lane: bool,
+        parks: Option<&dyn Fn(&RunFacts) -> bool>,
+    ) -> RunFacts {
         let sink = self.trace_sink.as_deref();
         let root = base
             .mask
@@ -509,7 +517,7 @@ impl ServiceRunner {
         let ctx = &narrated;
         let started = self.clock.now();
         let declared = self.queues.declared();
-        let facts = afkd_engine::recover::recovered(|| {
+        let mut facts = afkd_engine::recover::recovered(|| {
             panic_on_request(ctx, on_lane);
             Interpreter::new(
                 &*self.worker,
@@ -539,10 +547,14 @@ impl ServiceRunner {
             afkd_engine::eval::record_fault(ctx, &reason);
             RunFacts::of(Signal::Fault(reason))
         });
-        if let Some(sink) = sink {
-            let elapsed = self.clock.now().saturating_duration_since(started);
+        // Measured before the trigger's verdict, so its call is not the run's wall time.
+        let elapsed = sink.map(|_| self.clock.now().saturating_duration_since(started));
+        // The verdict is taken here, ahead of the end record, so the record and the report
+        // read the same facts.
+        facts.parked = parks.is_some_and(|parks| parks(&facts));
+        if let (Some(sink), Some(elapsed)) = (sink, elapsed) {
             sink.run_ended(
-                matches!(facts.outcome, Signal::Proceed | Signal::Break),
+                facts.verdict(),
                 u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             );
         }
@@ -611,7 +623,11 @@ impl StepsRunner for ServiceRunner {
 
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
         // `duration` stays zero: the `ReportingRunner` stamps the authoritative span.
-        self.run_in(base, &self.on_trigger, true)
+        self.run_in(base, &self.on_trigger, true, None)
+    }
+
+    fn run_once_settled(&self, base: &RunContext, parks: &dyn Fn(&RunFacts) -> bool) -> RunFacts {
+        self.run_in(base, &self.on_trigger, true, Some(parks))
     }
 
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
@@ -620,7 +636,7 @@ impl StepsRunner for ServiceRunner {
         if body.is_empty() {
             return Signal::Proceed;
         }
-        self.run_in(base, body, false).outcome
+        self.run_in(base, body, false, None).outcome
     }
 }
 
@@ -629,8 +645,15 @@ impl ServiceRunner {
     /// lifecycle spawn is confined exactly as a run's: derives the context, opens the run's
     /// files and registers its token for the body's extent, interprets, disposes of the run dir.
     /// `on_lane` is whether `body` holds the service's lane: a run does, and `init`/`cleanup`
-    /// never take it.
-    fn run_in(&self, base: &RunContext, body: &Body, on_lane: bool) -> RunFacts {
+    /// never take it. `parks` is the trigger's verdict on the run, `None` for a body none
+    /// classifies.
+    fn run_in(
+        &self,
+        base: &RunContext,
+        body: &Body,
+        on_lane: bool,
+        parks: Option<&dyn Fn(&RunFacts) -> bool>,
+    ) -> RunFacts {
         let ctx = match self.context_for(base) {
             Ok(ctx) => ctx,
             // An unresolvable run-injected reference faults the run before any step.
@@ -662,7 +685,7 @@ impl ServiceRunner {
             let _run_files = self.run_files(&ctx);
             // A wedge never drops this guard, leaving the token for `Force`.
             let _active_run = self.install_active_run(&ctx);
-            self.interpret(body, &ctx, on_lane)
+            self.interpret(body, &ctx, on_lane, parks)
         };
         // The dir's last component is the run id on both policies; read back rather than
         // recomputed, so `@{run:name}` cannot disagree with the directory on disk.
@@ -1945,6 +1968,81 @@ mod tests {
             .filter(|l| l.contains("\"kind\":\"lifecycle\""))
             .collect();
         (failed, lifecycle)
+    }
+
+    #[test]
+    fn a_run_its_trigger_parks_is_recorded_and_returned_parked() {
+        // A body that `fail`s, run with a trigger that parks it: the `ended` record says
+        // `parked` and the facts come back parked, the verdict taken once and given the run's
+        // own facts. Run with no verdict to take (`run_once_facts`, or the `init`/`cleanup`
+        // entry `run_body`), the same body ends `failed` and nothing is asked.
+        let body = v2_site("$ echo before\nfail(\"parked: waiting for an answer\")");
+        let ended_line = |work: &TempDir| {
+            let trace = std::fs::read_to_string(
+                work.path()
+                    .join(format!("scratch/{FIXED_NAME}"))
+                    .join(TRACE_FILE),
+            )
+            .expect("the run wrote its trace");
+            trace.lines().last().unwrap_or_default().to_owned()
+        };
+        let rig = |work: &TempDir| {
+            let trace_sink = Arc::new(JsonlTraceSink::new());
+            let runner = v2_runner(work, &body)
+                .with_naming_clock(fixed_clock())
+                .with_trace_sink(Some(Arc::clone(&trace_sink)));
+            let handle = afkd_engine::trace::TraceHandle::new(
+                Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+                "site",
+                fixed_clock(),
+            );
+            (runner, handle)
+        };
+
+        let work = TempDir::new().unwrap();
+        let (runner, handle) = rig(&work);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let facts = runner.run_once_settled(&base_in(&work).with_trace(handle), &|facts| {
+            asked.borrow_mut().push(facts.outcome.clone());
+            true
+        });
+        assert!(facts.parked);
+        assert_eq!(facts.verdict(), afkd_engine::step::RunVerdict::Parked);
+        assert!(matches!(facts.outcome, Signal::Fault(_)), "the fault stays");
+        assert_eq!(
+            asked.borrow().as_slice(),
+            std::slice::from_ref(&facts.outcome),
+            "asked once, of the run's facts"
+        );
+        assert!(
+            ended_line(&work).starts_with("{\"ev\":\"ended\",\"outcome\":\"parked\","),
+            "{}",
+            ended_line(&work)
+        );
+
+        let work = TempDir::new().unwrap();
+        let (runner, handle) = rig(&work);
+        let facts = runner.run_once_settled(&base_in(&work).with_trace(handle), &|_| false);
+        assert!(!facts.parked);
+        assert!(ended_line(&work).starts_with("{\"ev\":\"ended\",\"outcome\":\"failed\","));
+
+        let work = TempDir::new().unwrap();
+        let (runner, handle) = rig(&work);
+        let facts = runner.run_once_facts(&base_in(&work).with_trace(handle));
+        assert!(!facts.parked);
+        assert!(ended_line(&work).starts_with("{\"ev\":\"ended\",\"outcome\":\"failed\","));
+
+        // `run_body` takes no verdict, so no hook can be called through it.
+        let work = TempDir::new().unwrap();
+        let (runner, handle) = rig(&work);
+        let config = v2_config(&body);
+        let site = config.services.iter().find(|s| s.name == "site").unwrap();
+        let signal = runner.run_body(
+            &base_in(&work).with_trace(handle),
+            &Body::new(site.on_trigger.clone()),
+        );
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert!(ended_line(&work).starts_with("{\"ev\":\"ended\",\"outcome\":\"failed\","));
     }
 
     #[test]

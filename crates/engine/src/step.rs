@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_lang::ir;
+use serde::{Deserialize, Serialize};
 
 use crate::action::PostRun;
 use crate::context::RunContext;
@@ -31,6 +32,34 @@ pub struct RunFacts {
     /// The name of the run directory this run wrote, stamped from the directory actually
     /// used rather than recomputed; `None` until stamped.
     pub run_id: Option<String>,
+    /// The run's trigger parked its unit, so the run is reported and recorded as parked
+    /// whatever its signal; `false` until the trigger's verdict is stamped.
+    pub parked: bool,
+}
+
+/// How a run ended, as it is reported and recorded: the one word a trace's `ended` record,
+/// `afkd status` and `afkd runs` give for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunVerdict {
+    /// The run ended without a fault.
+    Ok,
+    /// The run ended in a fault.
+    Failed,
+    /// The run's trigger parked its unit: not a fault, whatever the run's signal.
+    Parked,
+}
+
+impl RunVerdict {
+    /// The word the verdict is recorded and shown as.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+            Self::Parked => "parked",
+        }
+    }
 }
 
 impl RunFacts {
@@ -44,6 +73,7 @@ impl RunFacts {
             turns: None,
             tokens: None,
             run_id: None,
+            parked: false,
         }
     }
 
@@ -57,6 +87,19 @@ impl RunFacts {
     #[must_use]
     pub fn succeeded(&self) -> bool {
         !matches!(self.outcome, Signal::Fault(_))
+    }
+
+    /// How the run ended: [`RunVerdict::Parked`] when its trigger parked it, else
+    /// [`RunVerdict::Failed`] on a fault, else [`RunVerdict::Ok`].
+    #[must_use]
+    pub fn verdict(&self) -> RunVerdict {
+        if self.parked {
+            RunVerdict::Parked
+        } else if self.succeeded() {
+            RunVerdict::Ok
+        } else {
+            RunVerdict::Failed
+        }
     }
 
     /// The facts a post-run hook's `outcome` parameter is made of, `ok` the hook's verdict.
@@ -166,6 +209,17 @@ pub trait StepsRunner {
         RunFacts::of(self.run_once(base))
     }
 
+    /// [`run_once_facts`](StepsRunner::run_once_facts), with the trigger's verdict taken
+    /// inside the run's bracket: `parks` is called once with the run's facts, and says
+    /// whether the trigger parks the run's unit, so the run's end is reported and recorded
+    /// as parked rather than failed. The default stamps `parked` after the run; a runner
+    /// that records the run's end calls `parks` before it writes the record.
+    fn run_once_settled(&self, base: &RunContext, parks: &dyn Fn(&RunFacts) -> bool) -> RunFacts {
+        let mut facts = self.run_once_facts(base);
+        facts.parked = parks(&facts);
+        facts
+    }
+
     /// Runs an arbitrary `body` once against a context derived from `base` exactly as
     /// `run_once` derives it; an empty body is an immediate [`Signal::Proceed`].
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal;
@@ -204,6 +258,24 @@ mod tests {
         let parked = faulted.post_run(true);
         assert!(parked.ok);
         assert_eq!(parked.error, "");
+    }
+
+    #[test]
+    fn a_verdict_is_parked_over_a_fault_over_ok() {
+        assert_eq!(RunFacts::of(Signal::Proceed).verdict(), RunVerdict::Ok);
+        assert_eq!(RunFacts::of(Signal::Break).verdict(), RunVerdict::Ok);
+        let fault = RunFacts::of(Signal::Fault("boom".into()));
+        assert_eq!(fault.verdict(), RunVerdict::Failed);
+        let mut parked = fault.clone();
+        parked.parked = true;
+        assert_eq!(parked.verdict(), RunVerdict::Parked);
+        let mut clean = RunFacts::of(Signal::Proceed);
+        clean.parked = true;
+        assert_eq!(clean.verdict(), RunVerdict::Parked);
+        assert_eq!(
+            [RunVerdict::Ok, RunVerdict::Failed, RunVerdict::Parked].map(RunVerdict::as_str),
+            ["ok", "failed", "parked"]
+        );
     }
 
     #[test]

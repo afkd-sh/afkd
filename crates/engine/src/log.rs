@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use crate::logclock::LogClock;
 use crate::logtext::{is_format_char, sanitize_console_bytes};
 use crate::secret::Mask;
+use crate::step::RunVerdict;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
 
@@ -310,11 +311,12 @@ impl JsonlTraceSink {
         }
     }
 
-    /// Records that this run's body has returned; only an open file takes it.
-    pub fn run_ended(&self, ok: bool, elapsed_ms: u64) {
+    /// Records that this run's body has returned, with how the run ended; only an open file
+    /// takes it.
+    pub fn run_ended(&self, verdict: RunVerdict, elapsed_ms: u64) {
         let mut dest = lock(&self.current);
         if let TraceDest::Open(writer) = &mut *dest {
-            write_jsonl_line(writer, render_run_ended(ok, elapsed_ms));
+            write_jsonl_line(writer, render_run_ended(verdict, elapsed_ms));
         }
     }
 
@@ -371,8 +373,8 @@ fn render_run_began(root: &str) -> String {
 }
 
 /// Renders the run's end record, its outcome and wall time, as one JSON line.
-fn render_run_ended(ok: bool, elapsed_ms: u64) -> String {
-    let outcome = if ok { "ok" } else { "failed" };
+fn render_run_ended(verdict: RunVerdict, elapsed_ms: u64) -> String {
+    let outcome = verdict.as_str();
     format!("{{\"ev\":\"ended\",\"outcome\":\"{outcome}\",\"elapsed_ms\":{elapsed_ms}}}")
 }
 
@@ -1347,14 +1349,14 @@ mod tests {
         let idle = JsonlTraceSink::new();
         idle.emit(closed());
         idle.run_began("main");
-        idle.run_ended(true, 1);
+        idle.run_ended(RunVerdict::Ok, 1);
 
         let sink = JsonlTraceSink::new();
         let buf = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(AtomicUsize::new(0));
         sink.install(counting_factory(&buf, &calls));
         sink.run_began("main");
-        sink.run_ended(false, 5);
+        sink.run_ended(RunVerdict::Failed, 5);
         sink.clear();
         sink.emit(closed());
         assert_eq!(
@@ -1422,7 +1424,7 @@ mod tests {
             turns: None,
             tokens: None,
         });
-        sink.run_ended(true, 3012);
+        sink.run_ended(RunVerdict::Ok, 3012);
 
         let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = written.lines().collect();
@@ -1459,7 +1461,7 @@ mod tests {
             label: "early".into(),
         });
         sink.run_began("init");
-        sink.run_ended(false, 7);
+        sink.run_ended(RunVerdict::Failed, 7);
 
         let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = written.lines().collect();
@@ -1469,6 +1471,32 @@ mod tests {
             lines[2],
             "{\"ev\":\"ended\",\"outcome\":\"failed\",\"elapsed_ms\":7}"
         );
+    }
+
+    /// Each verdict renders as its own `outcome`: a parked run's record says parked, not
+    /// failed.
+    #[test]
+    fn a_runs_end_record_names_its_verdict() {
+        for (verdict, outcome) in [
+            (RunVerdict::Ok, "ok"),
+            (RunVerdict::Failed, "failed"),
+            (RunVerdict::Parked, "parked"),
+        ] {
+            let sink = JsonlTraceSink::new();
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let calls = Arc::new(AtomicUsize::new(0));
+            sink.install(counting_factory(&buf, &calls));
+            sink.emit(TraceEvent::Relabeled {
+                id: 1,
+                label: "early".into(),
+            });
+            sink.run_ended(verdict, 11);
+            let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+            assert_eq!(
+                written.lines().last().unwrap(),
+                format!("{{\"ev\":\"ended\",\"outcome\":\"{outcome}\",\"elapsed_ms\":11}}")
+            );
+        }
     }
 
     /// A root line is escaped as any label is, so a quote, a newline or a wide character in
@@ -1586,7 +1614,7 @@ mod tests {
                 turns: None,
                 tokens: None,
             });
-            sink.run_ended(true, 3012);
+            sink.run_ended(RunVerdict::Ok, 3012);
 
             let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
             let lines: Vec<&str> = written.lines().collect();

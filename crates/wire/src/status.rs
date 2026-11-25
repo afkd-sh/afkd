@@ -122,6 +122,11 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
     let total_run = busy_ms + tail;
 
     let mut line = format!("  {name:<20} {state:<9} runs {runs}  fail {failures}");
+    // Runs a plugin parked count apart, and print only once there is one.
+    let parked = s["parked"].as_u64().unwrap_or(0);
+    if parked > 0 {
+        let _ = write!(line, "  parked {parked}");
+    }
     if total_run > 0 {
         let _ = write!(line, "  run {}", human_duration(total_run));
         if let Some(current) = current_run_ms(s, running, now_ms) {
@@ -211,6 +216,34 @@ mod tests {
                 report.lines
             );
         }
+    }
+
+    #[test]
+    fn a_line_counts_parked_runs_apart_and_prints_none_at_zero() {
+        const NOW: u64 = 1_800_000_000_000;
+        let doc = serde_json::json!({
+            "pid": 4123, "config_path": "/h/.config/afkd/afkd.conf",
+            "started_ms": NOW - 60_000, "updated_ms": NOW,
+            "services": [
+                {"name": "planner", "state": "idle", "runs": 1, "failures": 0, "parked": 1,
+                 "breadcrumb": null,
+                 "last_run": {"at_ms": NOW - 8_000, "outcome": "parked"},
+                 "tokens": 0, "cost": 0.0, "busy_ms": 12_000, "run_started_ms": null},
+                {"name": "builder", "state": "idle", "runs": 1, "failures": 0, "parked": 0,
+                 "breadcrumb": null,
+                 "last_run": {"at_ms": NOW - 8_000, "outcome": "ok"},
+                 "tokens": 0, "cost": 0.0, "busy_ms": 12_000, "run_started_ms": null}
+            ]
+        });
+        let report = render_status(Some(&doc.to_string()), Some(4123), NOW, None);
+        assert_eq!(
+            report.lines[1..],
+            [
+                "  planner              idle      runs 1  fail 0  parked 1  run 12s  \
+                 last parked 8s ago",
+                "  builder              idle      runs 1  fail 0  run 12s  last ok 8s ago",
+            ]
+        );
     }
 
     #[test]
