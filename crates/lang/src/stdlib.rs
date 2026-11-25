@@ -8,6 +8,9 @@
 
 pub use lexicon::std_lexicon;
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use crate::agent::{self, AgentDecl};
 use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, ProcSig, SigParam, Signature, Type};
 
@@ -1833,8 +1836,18 @@ const RENAMED: &[(&str, &str, &str)] = &[
 /// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`, of
 /// `afkd`'s, `std`'s and `svc`'s packages; [`find`] reads the agent packages' too.
 pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
-    FUNCTIONS.iter().find(|f| f.ns == ns && f.name == name)
+    BY_NAME.get(name)?.iter().copied().find(|f| f.ns == ns)
 }
+
+/// [`FUNCTIONS`] by name, each name's functions in the order the table lists them, so
+/// [`lookup`] reads a few and not the whole table at every call.
+static BY_NAME: LazyLock<HashMap<&'static str, Vec<&'static StdFn>>> = LazyLock::new(|| {
+    let mut by_name: HashMap<&'static str, Vec<&'static StdFn>> = HashMap::new();
+    for f in FUNCTIONS {
+        by_name.entry(f.name).or_default().push(f);
+    }
+    by_name
+});
 
 /// Function `name` of the `ai` package of `decl` (§9.5).
 pub(crate) fn agent_fn(decl: &'static AgentDecl, name: &str) -> Option<StdFn> {

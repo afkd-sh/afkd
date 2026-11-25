@@ -16,8 +16,11 @@
 //! Following a local reads one index of its body's assignments, built once per body, and
 //! each local is followed once in a load: the locals a local reaches are walked depth first
 //! on a stack of their own, and a ring of locals that reach one another is cached whole,
-//! since each of them is given what all of them are given (Tarjan's lowlink bookkeeping).
+//! since each of them is given what all of them are given (Tarjan's lowlink bookkeeping). A
+//! local that reaches no other local is cached without a walk. A local's hint is built only
+//! for a local that warns, on the first call that warns at it, and kept for the rest.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -103,7 +106,17 @@ impl Let<'_> {
 impl<'a> BodyIndex<'a> {
     /// The index of `body`, built in one walk of its statements.
     fn new(body: &'a Block) -> Self {
-        let mut index = Self::default();
+        // Room for the body's own `:=` locals, which a long body holds by the thousand.
+        let locals = body
+            .stmts
+            .iter()
+            .filter(|stmt| matches!(stmt.kind, StmtKind::Let { .. }))
+            .count();
+        let mut index = Self {
+            lets: HashMap::with_capacity(locals),
+            top_lets: HashMap::with_capacity(locals),
+            ..Self::default()
+        };
         let _ = block_assignments(body, &mut |stmt, block| {
             index.record(stmt, block);
             ControlFlow::<()>::Continue(())
@@ -223,7 +236,10 @@ impl<'a> BodyIndex<'a> {
 #[derive(Debug)]
 pub(super) struct Given<'a> {
     found: Found<'a>,
-    form: Form,
+    /// The span of the local's name, which finds its `:=` in the body's index.
+    at: Span,
+    /// How it is given its strings, built by the first call that warns at it.
+    form: OnceCell<Form>,
 }
 
 /// The two earliest `#{…}` a local is given, by their place in the file, each with its
@@ -279,8 +295,8 @@ enum Form {
 struct Walk<'a> {
     /// The locals being followed, the one the walk started at first.
     frames: Vec<Frame<'a>>,
-    /// The locals followed whose answer waits on a local below them, each with its form.
-    ring: Vec<(Span, Form)>,
+    /// The locals followed whose answer waits on a local below them.
+    ring: Vec<Span>,
     /// The place in the walk of each local on the ring.
     on_ring: HashMap<Span, usize>,
     /// The place the next local entered takes.
@@ -289,8 +305,8 @@ struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     /// Starts following the local at `at`, which its own statements give `followed`.
-    fn enter(&mut self, at: Span, followed: (Found<'a>, Vec<Span>, Form)) {
-        let (found, next, form) = followed;
+    fn enter(&mut self, at: Span, followed: (Found<'a>, Vec<Span>)) {
+        let (found, next) = followed;
         self.on_ring.insert(at, self.order);
         self.frames.push(Frame {
             next,
@@ -300,7 +316,7 @@ impl<'a> Walk<'a> {
             ring_at: self.ring.len(),
             found,
         });
-        self.ring.push((at, form));
+        self.ring.push(at);
         self.order += 1;
     }
 }
@@ -391,8 +407,16 @@ impl<'a> Checker<'a> {
                         snippet(text),
                         self.at(sc.file, first)
                     );
+                    let Some(index) = self.body_index(sc) else {
+                        continue;
+                    };
+                    let Some(of) = index.lets.get(&given.at) else {
+                        continue;
+                    };
+                    // Built here, for a local that warns, and once for all the calls that run it.
+                    let form = given.form.get_or_init(|| self.form(sc, &index, of));
                     // A local's own hint holds only where the call runs it alone.
-                    let hint = match &given.form {
+                    let hint = match form {
                         _ if pieces.len() > 1 => ENV_HINT.to_owned(),
                         Form::Fixed(Some(command)) => {
                             dollar_hint(&self.written_options(sc.file, sig, bound), command)
@@ -523,8 +547,19 @@ impl<'a> Checker<'a> {
             return Some(Rc::clone(given));
         }
         let of = index.lets.get(&local)?;
+        let (found, next) = self.follow(sc, index, of);
+        if next.is_empty() {
+            // A local that reaches no local needs no walk.
+            let given = Rc::new(Given {
+                found,
+                at: local,
+                form: OnceCell::new(),
+            });
+            self.sh_locals.insert((file, local), Rc::clone(&given));
+            return Some(given);
+        }
         let mut walk = Walk::default();
-        walk.enter(local, self.follow(sc, index, of));
+        walk.enter(local, (found, next));
         while let Some(top) = walk.frames.last_mut() {
             if let Some(&next) = top.next.get(top.taken) {
                 top.taken += 1;
@@ -541,11 +576,12 @@ impl<'a> Checker<'a> {
             // A local that reaches no local above it on the ring closes a ring of its own:
             // each local on it reaches every other, so each is given what all are.
             if done.low == done.order {
-                for (at, form) in walk.ring.drain(done.ring_at..) {
+                for at in walk.ring.drain(done.ring_at..) {
                     walk.on_ring.remove(&at);
                     let given = Given {
                         found: done.found,
-                        form,
+                        at,
+                        form: OnceCell::new(),
                     };
                     self.sh_locals.insert((file, at), Rc::new(given));
                 }
@@ -558,14 +594,43 @@ impl<'a> Checker<'a> {
         self.sh_locals.get(&(file, local)).map(Rc::clone)
     }
 
-    /// What local `of` is given by its own statements: their `#{…}`, the locals their
-    /// values read, and how it is given its strings.
+    /// What local `of` is given by its own statements: their `#{…}` and the locals their
+    /// values read.
     fn follow(
         &self,
         sc: &Scope<'a>,
         index: &BodyIndex<'a>,
         of: &Let<'a>,
-    ) -> (Found<'a>, Vec<Span>, Form) {
+    ) -> (Found<'a>, Vec<Span>) {
+        let source = self.program.source(sc.file).text();
+        let mut values = vec![(of.at, of.value)];
+        for assigned in index.assigned_in(of.name, of.rest()) {
+            if let Change::Set(value) | Change::Add(value) = assigned.change {
+                values.push((assigned.at, value));
+            }
+        }
+        let mut found = Found::default();
+        let mut next = Vec::new();
+        for &(at, value) in &values {
+            for piece in pieces(value) {
+                match piece {
+                    Piece::Literal(lit) => {
+                        for value in lit.interps() {
+                            let span = interp_span(source, value.span);
+                            found.add(span, &source[span.start..span.end]);
+                        }
+                    }
+                    Piece::Name(name, _) => next.extend(index.resolve(sc, of, name, at)),
+                    Piece::Other => {}
+                }
+            }
+        }
+        (found, next)
+    }
+
+    /// How local `of` is given its strings, which decides what its hint can write. Built
+    /// only for a local that warns.
+    fn form(&self, sc: &Scope<'a>, index: &BodyIndex<'a>, of: &Let<'a>) -> Form {
         let source = self.program.source(sc.file).text();
         let rest = of.rest();
         let mut values = vec![(of.at, of.value)];
@@ -585,22 +650,6 @@ impl<'a> Checker<'a> {
                 }
                 Change::Other => chosen = true,
                 Change::Part => {}
-            }
-        }
-        let mut found = Found::default();
-        let mut next = Vec::new();
-        for &(at, value) in &values {
-            for piece in pieces(value) {
-                match piece {
-                    Piece::Literal(lit) => {
-                        for value in lit.interps() {
-                            let span = interp_span(source, value.span);
-                            found.add(span, &source[span.start..span.end]);
-                        }
-                    }
-                    Piece::Name(name, _) => next.extend(index.resolve(sc, of, name, at)),
-                    Piece::Other => {}
-                }
             }
         }
         // Spell the values' text only when each is string literals whose every `#{…}` reads a
@@ -624,7 +673,7 @@ impl<'a> Checker<'a> {
             }
             Some(out)
         };
-        let form = match last_add {
+        match last_add {
             _ if chosen => Form::Chosen,
             None => Form::Fixed(
                 spelled(&values)
@@ -642,8 +691,7 @@ impl<'a> Checker<'a> {
                     .map(|items| cut_to(&items, HINT_CHARS));
                 Form::Built { items, last_add }
             }
-        };
-        (found, next, form)
+        }
     }
 }
 

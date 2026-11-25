@@ -482,6 +482,9 @@ struct Checker<'a> {
     sh_bodies: HashMap<(FileId, Span), Rc<sh_interp::BodyIndex<'a>>>,
     /// What each local an `sh` call runs is given, by its file and declaration.
     sh_locals: HashMap<(FileId, Span), Rc<sh_interp::Given<'a>>>,
+    /// The signature of each std function a call has bound against, by its namespace and
+    /// name, built once, not at every call.
+    std_sigs: HashMap<(Option<&'static str>, &'static str), Rc<Signature>>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -1034,6 +1037,7 @@ impl<'a> Checker<'a> {
             proc_instances: ProcInstances::default(),
             sh_bodies: HashMap::new(),
             sh_locals: HashMap::new(),
+            std_sigs: HashMap::new(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -6840,11 +6844,16 @@ impl<'a> Checker<'a> {
                     Some(_) => Words::Std,
                     None => Words::Resolver,
                 };
-                let mut sig = f.signature();
+                let built = Rc::clone(
+                    self.std_sigs
+                        .entry((f.ns, f.name))
+                        .or_insert_with(|| Rc::new(f.signature())),
+                );
                 // The retired `session_open` took its key by position, which its error's
                 // hint writes by name, so its arguments report nothing more, by position
                 // or by name.
-                if retired {
+                let sig = if retired {
+                    let mut sig = Signature::clone(&built);
                     let named = |name: &str| {
                         args.iter()
                             .any(|a| a.name.as_ref().is_some_and(|n| n.name == name))
@@ -6852,8 +6861,11 @@ impl<'a> Checker<'a> {
                     for param in sig.params.iter_mut().filter(|p| !named(&p.name)) {
                         param.named_only = false;
                     }
-                }
-                (Rc::new(sig), Some(f), words)
+                    Rc::new(sig)
+                } else {
+                    built
+                };
+                (sig, Some(f), words)
             }
             Callee::Action(sig, schema) => {
                 self.defaulted_reads(sc, schema, args);
