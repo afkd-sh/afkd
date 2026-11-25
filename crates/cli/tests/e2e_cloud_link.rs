@@ -3369,6 +3369,75 @@ fn a_machine_joining_a_configuration_whose_plugin_it_lacks_installs_it_first() {
     drain(daemon);
 }
 
+/// A configuration importing the poller plugin `@acme/inbox`, whose `crew` is a pool of up to two
+/// on every machine. Each run writes its copy's `run.instance` to `started`, then waits for the
+/// file `gate`, so the base stays busy and the pool mints a second copy.
+const CLOUD_POOL_ON_PLUGIN: &str = r#"import "afkd"
+
+import "@acme/inbox"
+
+// @MARKER@ — a pool on an installed plugin's trigger
+crew :: service(inbox) {
+  dir       "@HOME@/watched"
+  every     100ms
+  instances on({ "*": n(2) })
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run, item: inbox.Item) {
+    $ sh -c "echo #{run.instance} >> started; while [ ! -f gate ]; do sleep 0.05; done"
+  }
+}
+"#;
+
+#[test]
+fn a_pool_grows_on_a_plugin_a_save_installed_after_the_daemon_started() {
+    if !git_available() || !python3_available() {
+        eprintln!("SKIP: git or python3 is not on PATH");
+        return;
+    }
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let sources = tempfile::tempdir().expect("a sources dir");
+    let inbox = sources.path().join("inbox");
+    write_poller_plugin(&inbox, "@acme/inbox", Duration::from_millis(50));
+    git_repo(&inbox);
+    let index = serve_index(&index_listing(&[("@acme/inbox", &inbox)]));
+    fs::create_dir_all(home.path().join("watched")).expect("mk the watched dir");
+    fs::write(home.path().join("watched").join("one.md"), "# one\n").expect("drop an item");
+
+    // The daemon boots on a configuration that does not import the plugin.
+    server.set(&frame(
+        home.path(),
+        &[(
+            "develop",
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
+        )],
+    ));
+    let daemon = start_daemon_indexed(home.path(), &index.url);
+    eventually_logged(home.path(), "the configuration runs", || {
+        !lines(home.path(), "cloud-ticks").is_empty()
+    });
+
+    // A save importing it: the machine installs the plugin, and the pool on its trigger grows.
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afk", CLOUD_POOL_ON_PLUGIN)])],
+    ));
+    eventually_logged(home.path(), "both copies run", || {
+        let started = lines(home.path(), "started");
+        started.contains(&"0".to_owned()) && started.contains(&"1".to_owned())
+    });
+    let log_text = log(home.path());
+    assert!(
+        log_text.contains("cloud: installed @acme/inbox"),
+        "{log_text}"
+    );
+    assert!(!log_text.contains("spawn failed"), "{log_text}");
+
+    fs::write(home.path().join("gate"), "").expect("open the gate");
+    drain(daemon);
+}
+
 #[test]
 fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running() {
     if !git_available() {

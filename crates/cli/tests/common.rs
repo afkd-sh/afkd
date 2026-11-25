@@ -1919,16 +1919,26 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
 /// ([`python3_available`]).
 pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
     let dir = plugins_root(home).join("@local").join("inbox");
-    std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+    write_poller_plugin(&dir, "inbox", poll_delay);
+}
+
+/// The poller plugin of [`plant_poller_plugin`] written into `dir`, its manifest named `name`:
+/// `inbox` installs as `@local/inbox` from a path, `@acme/inbox` as itself from an index. The
+/// source tree is the same either way, so a test can plant it where `afkd install` or a joined
+/// machine's index fetch will read it.
+pub(crate) fn write_poller_plugin(dir: &Path, name: &str, poll_delay: Duration) {
+    std::fs::create_dir_all(dir).expect("mk the plugin dir");
     std::fs::write(
         dir.join("afkd-plugin.toml"),
-        "name = \"inbox\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
-         source = \"https://example.com/afkd-inbox\"\nexec = \"afkd-inbox\"\n\
-         \n[[handle]]\nname = \"Item\"\n\
-         \n[[kind]]\nname = \"inbox\"\nrole = \"trigger\"\nmain = true\nclaims = true\n\
-         \n  [[kind.setting]]\n  name = \"dir\"\n  type = \"str\"\n  required = true\n\
-         \n  [[kind.slot]]\n  name = \"on_run\"\n  \
-         param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"item\", type = \"Item\" } ]\n",
+        format!(
+            "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
+             source = \"https://example.com/afkd-inbox\"\nexec = \"afkd-inbox\"\n\
+             \n[[handle]]\nname = \"Item\"\n\
+             \n[[kind]]\nname = \"inbox\"\nrole = \"trigger\"\nmain = true\nclaims = true\n\
+             \n  [[kind.setting]]\n  name = \"dir\"\n  type = \"str\"\n  required = true\n\
+             \n  [[kind.slot]]\n  name = \"on_run\"\n  \
+             param = [ {{ name = \"run\", type = \"afkd.Run\" }}, {{ name = \"item\", type = \"Item\" }} ]\n",
+        ),
     )
     .expect("write the manifest");
     write_executable(

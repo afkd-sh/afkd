@@ -422,7 +422,10 @@ pub fn run_headless(
 
     // A mint builds against the same handles every configured service holds.
     autoscale.attach_build(
-        // The boot build's registry, so a scale-up does no filesystem work.
+        // The boot build's registry, until a reload hands over the one it discovered
+        // (`adopt_providers`): a mint does no filesystem work either way. The provider
+        // settings need no such hand-off: this is the live table each reload applies into,
+        // and a call reads it when it runs.
         Arc::new(providers),
         Arc::clone(&process_groups),
         Arc::clone(&active_runs),
@@ -942,6 +945,8 @@ fn headless_reload(
             (providers, build)
         }
     };
+    // This reload's one discovery, shared: the controller keeps it for its mints.
+    let providers = Arc::new(providers);
     // The compiled-in kinds' duration keys; a plugin's settings are typed by the checker.
     let schema = BuiltinSchema;
     match build {
@@ -969,6 +974,10 @@ fn headless_reload(
             // configurations decides which pools the controller grows, and a reload that
             // changes nothing still tells it.
             autoscale.serve(!matches!(source, ConfigSource::Files(_)));
+            // Likewise above it: a reload that builds hands over the registry it discovered,
+            // so a plugin installed since boot reaches every copy the pool mints. A failed or
+            // refused reload keeps the previous one.
+            autoscale.adopt_providers(Arc::clone(&providers));
             let mut applied = Applied {
                 services: new.services.iter().map(|svc| svc.name.clone()).collect(),
                 autostart: new

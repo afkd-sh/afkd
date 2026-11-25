@@ -356,6 +356,105 @@ fn a_reload_restarts_each_changed_service_once_its_run_finishes_and_starts_what_
     }
 }
 
+/// A pool grows with a plugin installed after the daemon started. The daemon boots on a config
+/// with no plugin; `afkd install` places the poller `@local/inbox`, and a reload brings in a
+/// config whose `n(2)` pool `crew` runs its trigger. The base `crew.0` takes the one item in
+/// the watched dir and holds its run at a gate, so the pool mints `crew.1`, which must build
+/// with the registry the reload discovered: a mint on the boot registry fails with `unknown
+/// trigger kind`, and the pool never grows.
+#[test]
+fn a_pool_grows_on_a_plugin_installed_after_the_daemon_started() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let dir = dir_with_config(&main_package(&[], &guarded_service("idle")));
+    let child = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("idle.marker"), Duration::from_secs(10)),
+        "the daemon never ran `idle`; log=\n{}",
+        std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default()
+    );
+
+    // The plugin's source, installed from a path while the daemon runs.
+    write_poller_plugin(
+        &dir.path().join("sources").join("inbox"),
+        "inbox",
+        Duration::from_millis(50),
+    );
+    let installed = run_subcommand_args(dir.path(), &["install", "sources/inbox"]);
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+
+    // One item to claim, and a config whose pool runs on the plugin's trigger.
+    let watched = dir.path().join("watched");
+    std::fs::create_dir_all(&watched).expect("mk the watched dir");
+    std::fs::write(watched.join("one.md"), "# one\n").expect("drop an item");
+    rewrite_config(
+        dir.path(),
+        &format!(
+            r#"import "afkd"
+
+import "@local/inbox"
+
+crew :: service(inbox) {{
+  dir       "{watched}"
+  every     100ms
+  instances n(2)
+  work_dir  "{root}"
+
+  on_run proc(run: afkd.Run, item: inbox.Item) {{
+    $ sh -c "echo #{{run.instance}} >> started; while [ ! -f gate ]; do sleep 0.05; done"
+  }}
+}}
+"#,
+            watched = watched.display(),
+            root = dir.path().display(),
+        ),
+    );
+    let reload = run_subcommand_args(dir.path(), &["reload"]);
+    assert_eq!(
+        reload.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&reload.stderr)
+    );
+
+    // Both copies run: the base, and the copy the pool minted once the base was busy.
+    let started = dir.path().join("started");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !(lines_of(&started).contains(&"0".to_owned())
+        && lines_of(&started).contains(&"1".to_owned()))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the pool never ran both copies: {:?}; log=\n{}",
+            lines_of(&started),
+            std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
+    assert!(log.contains("service crew.1: spawned"), "{log}");
+    for refusal in ["spawn failed", "unknown trigger kind"] {
+        assert!(!log.contains(refusal), "the log says {refusal:?}: {log}");
+    }
+
+    std::fs::write(dir.path().join("gate"), "").expect("open the gate");
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(15));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn an_agents_raw_lines_go_to_run_log_not_the_daemon_console_and_its_words_to_the_tree() {
     // ADR-0059 (firehose split): under a daemon — stdout is a journald pipe, not a

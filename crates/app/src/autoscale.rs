@@ -9,7 +9,9 @@
 //! ephemeral retires on its cool-down. [`Autoscale`] decorates the [`Reporter`], forwarding
 //! every event and folding the ones it needs, and grows and retires through the existing
 //! seams, building each copy through [`crate::build_selected`], so a minted copy is
-//! indistinguishable from a configured one. The policy is the one pure [`decide`].
+//! indistinguishable from a configured one. A mint builds with the provider registry the
+//! newest reload discovered ([`Autoscale::adopt_providers`]) and does no discovery of its own,
+//! so a plugin installed after boot reaches the copies. The policy is the one pure [`decide`].
 //!
 //! An `instances n(N)` pool, one of the whole configuration, is grown the same way on a
 //! daemon of its own files. On a daemon that runs a server's configurations
@@ -300,10 +302,12 @@ fn pool_order(config: &Config, ephemerals: &BTreeMap<String, BTreeSet<usize>>) -
 }
 
 /// The build handles retained for the run, which a mint builds its copy against: the same
-/// chokepoint, run registry, lanes, provider registry and settings table, so a scale-up walks
-/// no plugin directory.
+/// chokepoint, run registry, lanes, provider registry and settings table. The registry is the
+/// one the newest successful reload discovered ([`Autoscale::adopt_providers`]), so a plugin
+/// installed after boot is in it; a mint reads it and walks no plugin directory. The settings
+/// table is the live one every applied reload writes into.
 struct Retained {
-    providers: Arc<ProviderRegistry>,
+    providers: Mutex<Arc<ProviderRegistry>>,
     process_groups: Arc<ChildProcessGroups>,
     active_runs: Arc<ActiveRuns>,
     queues: Arc<QueueRegistry>,
@@ -389,7 +393,8 @@ impl Autoscale {
     }
 
     /// Hands the controller the run's build handles, once `build_first` minted them; the tick
-    /// thread only starts after.
+    /// thread only starts after. `providers` is the boot registry, which each later reload's
+    /// [`Self::adopt_providers`] replaces.
     pub(crate) fn attach_build(
         &self,
         providers: Arc<ProviderRegistry>,
@@ -400,13 +405,30 @@ impl Autoscale {
         format: LogFormat,
     ) {
         let _ = self.build.set(Retained {
-            providers,
+            providers: Mutex::new(providers),
             process_groups,
             active_runs,
             queues,
             provider_settings,
             format,
         });
+    }
+
+    /// Swaps in the provider registry a reload just discovered, so the next mint builds with
+    /// every trigger and agent kind a plugin installed since boot brings. Does nothing while
+    /// the build handles are not attached.
+    pub(crate) fn adopt_providers(&self, providers: Arc<ProviderRegistry>) {
+        if let Some(build) = self.build.get() {
+            *lock(&build.providers) = providers;
+        }
+    }
+
+    /// The provider registry a mint builds with now: the newest reload's, or the boot build's
+    /// before any reload handed one over. `None` while the build handles are not attached.
+    fn current_providers(&self) -> Option<Arc<ProviderRegistry>> {
+        let build = self.build.get()?;
+        let providers = Arc::clone(&lock(&build.providers));
+        Some(providers)
     }
 
     /// Runs the decision loop until `stop`: one [`decide`] per pool per [`TICK`].
@@ -534,8 +556,12 @@ impl Autoscale {
         let Some(me) = self.me.upgrade() else {
             return;
         };
+        // The newest reload's registry, cloned out so no lock is held across the build.
+        let Some(providers) = self.current_providers() else {
+            return self.mint_failed(base, index, "the build handles are not attached");
+        };
         let minted = crate::build_selected(
-            &build.providers,
+            &providers,
             &cfg,
             Some(&copy.name),
             &build.process_groups,
@@ -564,7 +590,7 @@ impl Autoscale {
         if let Some(host) = &self.host {
             let registry = sandbox_registry(&cfg.sandboxes);
             host.broadcast_spawned(
-                service_state(&cfg, &copy, &registry, &build.providers),
+                service_state(&cfg, &copy, &registry, &providers),
                 &self.minting_order(&config, base, index),
             );
         }
@@ -3581,6 +3607,97 @@ mod tests {
 
         run.inbox.raise(Interrupt::Signal);
         let _ = run.handle.join();
+    }
+
+    /// A reload of `POOLED`'s base onto an `n(copies)` pool of the `linear` plugin trigger,
+    /// the plugin discovered after the harness booted on the builtin registry. Returns the
+    /// registry that reload discovered, not yet handed to the controller.
+    fn reload_onto_linear(
+        h: &Harness,
+        work: &std::path::Path,
+        copies: usize,
+    ) -> Arc<ProviderRegistry> {
+        let providers = linear_registry(&work.join("plugins"));
+        let new = crate::testconfig::load_tree_with(
+            &[(
+                "daemon.afk",
+                format!(
+                    r#"import "afkd"
+
+                    import "@local/linear"
+
+                    bosse :: service(linear) {{
+                      board     "https://linear.example/acme/backlog"
+                      every     1h
+                      instances n({copies})
+                      on_run proc(run: afkd.Run) {{
+                        $ true
+                      }}
+                    }}
+                    "#,
+                ),
+            )],
+            &providers,
+        );
+        let running: HashSet<String> = ["bosse.0".to_owned()].into();
+        let result = reconcile_of(&h.autoscale.config(), &new, &running);
+        h.autoscale.on_reload(&new, &result, &running);
+        Arc::new(providers)
+    }
+
+    #[test]
+    fn a_pool_mints_a_copy_on_a_plugin_installed_after_boot() {
+        // The daemon booted on the builtin registry; a reload then discovered `linear`.
+        // Without the hand-off the mint builds with the boot registry and fails with
+        // `unknown trigger kind`.
+        let home = tempfile::TempDir::new().unwrap();
+        let h = Harness::logging(POOLED, home.path());
+        let providers = reload_onto_linear(&h, home.path(), 2);
+        h.autoscale.adopt_providers(providers);
+
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.run_started("bosse.0");
+        h.autoscale.tick();
+
+        let log = daemon_log(home.path());
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:bosse.1".to_owned(), "Start:bosse.1".to_owned()],
+            "{log}",
+        );
+        assert!(!log.contains("spawn failed"), "{log}");
+    }
+
+    #[test]
+    fn every_mint_after_a_reload_builds_with_the_registry_it_handed_over() {
+        // The registry is discovered once per reload: two mints see the same `Arc`, not a
+        // fresh walk each.
+        let home = tempfile::TempDir::new().unwrap();
+        let h = Harness::logging(POOLED, home.path());
+        let providers = reload_onto_linear(&h, home.path(), 3);
+        h.autoscale.adopt_providers(Arc::clone(&providers));
+
+        h.autoscale.service_armed("bosse.0");
+        for copy in 0..2 {
+            let name = format!("bosse.{copy}");
+            h.autoscale.run_started(&name);
+            h.autoscale.tick();
+            let current = h.autoscale.current_providers().expect("handles attached");
+            assert!(Arc::ptr_eq(&current, &providers), "mint {copy}");
+            h.autoscale.service_armed(&format!("bosse.{}", copy + 1));
+        }
+        let log = daemon_log(home.path());
+        assert_eq!(
+            h.drain(),
+            [
+                "Insert:bosse.1",
+                "Start:bosse.1",
+                "Insert:bosse.2",
+                "Start:bosse.2"
+            ],
+            "{log}",
+        );
+        assert!(!log.contains("spawn failed"), "{log}");
     }
 
     /// A status snapshot on a temp home, so the seed/drop halves are observable.
