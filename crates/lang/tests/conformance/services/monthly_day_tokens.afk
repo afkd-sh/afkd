@@ -1,11 +1,11 @@
 // case: fail
 // spec: 11.5
-// A day token is 1 to 31, `last`, or `<ordinal>_<weekday>`: no day 0, and no weekday
-// but `mon` to `sun` and `weekday`.
+// A day token is 1 to 31, `Last`, or `<Ordinal>_<Weekday>`: no day 0, and no weekday
+// but `Mon` to `Sun` and `Weekday`.
 import "afkd"; import "svc:monthly"
 
 zero :: service(monthly) {
-  day 0 // error: day must be 1 to 31 or last, first_mon
+  day 0 // error: day must be 1 to 31 or Last, First_Mon
   at  "18:00"
   on_run proc(run: afkd.Run) {
     $ echo "零"
@@ -13,7 +13,7 @@ zero :: service(monthly) {
 }
 
 funday :: service(monthly) {
-  day first_funday // error: day has no value "first_funday" // hint: write one of its words, such as day last
+  day First_Funday // error: day has no value "First_Funday" // hint: write one of its words, such as day Last
   at  "18:00"
   on_run proc(run: afkd.Run) {
     $ echo "楽日"

@@ -13,7 +13,7 @@ use crate::headless::HeadlessReporter;
 
 /// The [`RunTimes`] a headless daemon hands its supervisor.
 pub(crate) struct DaemonRunTimes {
-    /// The kept run corpus alone, with no kept base when the home did not resolve: an `on_fail`
+    /// The kept run corpus alone, with no kept base when the home did not resolve: an `On_Fail`
     /// service's last run is read off the status model.
     runs: RunBases,
     /// The reporter whose status model holds each service's last run.

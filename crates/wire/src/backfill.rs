@@ -30,7 +30,7 @@ use crate::tracefile::{self, RunSpan};
 use crate::transport::framed;
 
 /// Where one daemon's run dirs sit: the kept base a finished run persists under, and the live
-/// base a run that keeps no dir of its own (`keep_runs on_fail`, `persist_runs false`) runs
+/// base a run that keeps no dir of its own (`keep_runs On_Fail`, `persist_runs false`) runs
 /// under until it ends. A run is read from either, so one still in flight lists, traces and
 /// backfills like a kept one. `None` reads nothing there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -420,15 +420,15 @@ pub struct RunHistory {
 }
 
 /// The daemon's run corpus as its two boot seeds read it: its [`RunBases`], and the services
-/// whose kept run dirs are every run they made. A `keep_runs always` service keeps them all. A
-/// `keep_runs on_fail` service keeps only its failures, so its kept dirs seed nothing: they
+/// whose kept run dirs are every run they made. A `keep_runs Always` service keeps them all. A
+/// `keep_runs On_Fail` service keeps only its failures, so its kept dirs seed nothing: they
 /// would count every run as a fault and date its last activity to its last failure. A run any
 /// service still has in flight on the live base is its newest activity all the same.
 #[derive(Debug, Clone, Default)]
 pub struct RunCorpus {
     /// The daemon's kept and live bases.
     pub bases: RunBases,
-    /// The registry names of the services under `keep_runs always`.
+    /// The registry names of the services under `keep_runs Always`.
     pub keeps_every_run: HashSet<String>,
 }
 
@@ -842,7 +842,7 @@ mod tests {
     }
 
     /// The run corpus at `base` in which each of `names` keeps every run, as `keep_runs
-    /// always` does.
+    /// Always` does.
     fn corpus(base: PathBuf, names: &[&str]) -> RunCorpus {
         RunCorpus {
             bases: RunBases::kept(base),
@@ -930,10 +930,10 @@ mod tests {
 
     #[test]
     fn run_history_seed_skips_a_service_that_keeps_only_its_failures() {
-        // A `keep_runs on_fail` service keeps its failed runs and deletes its clean ones, so
+        // A `keep_runs On_Fail` service keeps its failed runs and deletes its clean ones, so
         // its dirs are its failures, not its history: folded, a service that ran 200 times and
         // failed twice would boot as 2 runs and 2 failures. It gets no key, and the wire reads
-        // zeros, as for a service that has not run. `keeper`, under `keep_runs always`, holds
+        // zeros, as for a service that has not run. `keeper`, under `keep_runs Always`, holds
         // the very same two dirs and folds them, so the missing key is the policy's and not an
         // unreadable fixture's.
         let scratch = tempfile::tempdir().expect("tempdir");
@@ -966,7 +966,7 @@ mod tests {
                 run_time_total_ms: 61_250 + 4_020,
                 ok_run_time_total_ms: 0,
             }),
-            "a keep_runs always service folds every dir it kept",
+            "a keep_runs Always service folds every dir it kept",
         );
     }
 

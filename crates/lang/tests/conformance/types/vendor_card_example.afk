@@ -2,7 +2,7 @@
 // spec: 14.23
 import "ai:claude"
 
-coder :: agent(claude) { model "opus"; effort high }
+coder :: agent(claude) { model "opus"; effort High }
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
   match a(task) {

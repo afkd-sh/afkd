@@ -11,9 +11,9 @@
 // config that defines it would be a reentrancy hazard), so the in-flight run finishes
 // against the config it started with and the next run sees the new one.
 //
-// `events create, modify`, not `modify` alone: an editor saves by writing a temp
-// and renaming it over the target, which afkd reports as a `modify` of the file, but
-// a fresh write of a file that was not there is a `create`.
+// `events Create, Modify`, not `Modify` alone: an editor saves by writing a temp
+// and renaming it over the target, which afkd reports as a `Modify` of the file, but
+// a fresh write of a file that was not there is a `Create`.
 
 import "afkd"
 import "std:env"
@@ -29,7 +29,7 @@ config_reload :: service(fswatch) {
   // Watch the config DIRECTORY and narrow to its `.afk` files with `match`.
   paths    CONFIG         // the daemon's own config directory
   match    "**/*.afk"     // ...narrowed to the config files, any depth
-  events   create, modify // a save may arrive as either (see above)
+  events   Create, Modify // a save may arrive as either (see above)
   debounce 2s             // collapse a save's write burst into one run
 
   // Config-only reload: re-reads and reconciles in place, no drain-and-bounce.

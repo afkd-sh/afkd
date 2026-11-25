@@ -15,7 +15,7 @@
 //! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
 //! `work_dir` it gives is judged against the jail's binds by `afkd lint` alone. A chain of
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
-//! A setting takes a word bare, `keep_runs always`, and refuses `.always`, and a schema's enum
+//! A setting takes a word bare, `keep_runs Always`, and refuses `.Always`, and a schema's enum
 //! field takes a member in full or a constant of it, while code keeps its dot. A provider's
 //! settings file takes the bare word only, and takes `nil` for an optional key, and refuses it,
 //! with the nil hint, for any other. A `fail(…)` on the right of `??` in a constant, a setting
@@ -285,7 +285,7 @@ fn main(rest: &str) -> String {
 fn none_is_no_settings_word_and_password_nil_stays() {
     // reference §7.5, §8.1, §15.1: `nil` is the one spelling of an absent value, so a jail
     // with no network is an empty list, an agent that starts a new conversation every send
-    // is `session fresh`, and a written `none` for either is an error whose hint names the
+    // is `session Fresh`, and a written `none` for either is an error whose hint names the
     // word to write. `password nil` stays valid.
     let config = |network: &str, session: &str| {
         let jail = format!(
@@ -311,14 +311,14 @@ fn none_is_no_settings_word_and_password_nil_stays() {
         "hint: nothing to reach is written network []",
         "note: network takes a list of name:port entries",
         "error: session has no value \"none\"",
-        "hint: write session fresh",
-        "note: session takes fresh, per_item or shared",
+        "hint: write session Fresh",
+        "note: session takes Fresh, Per_Item or Shared",
     ] {
         assert!(stderr.contains(line), "{line}:\n{stderr}");
     }
     assert_eq!(stderr.matches("error: ").count(), 2, "{stderr}");
 
-    let dir = dir_with_config(&config("[]", "fresh"));
+    let dir = dir_with_config(&config("[]", "Fresh"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(!stderr.contains("error: "), "{stderr}");
@@ -546,14 +546,14 @@ fn days_is_unknown_and_day_validates() {
         let digest = service(
             "digest",
             "daily",
-            &format!("  at       \"09:00\", \"17:30\"\n  {key:<8} mon, tue\n"),
+            &format!("  at       \"09:00\", \"17:30\"\n  {key:<8} Mon, Tue\n"),
             "    $ echo \"朝のまとめ — digest ✓\"\n",
         );
         let sweep = service(
             "sweep",
             "hourly",
             &format!(
-                "  at       \":15\"\n  between  \"08:00\", \"20:00\"\n  {key:<8} sat, sun\n  \
+                "  at       \":15\"\n  between  \"08:00\", \"20:00\"\n  {key:<8} Sat, Sun\n  \
                  timezone \"Asia/Tokyo\"\n"
             ),
             "    $ echo \"週末の掃除 — sweep ✓\"\n",
@@ -1131,21 +1131,21 @@ fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
 
 #[test]
 fn a_setting_takes_the_bare_word_and_code_keeps_its_dot() {
-    // A setting takes a word bare, `always`, and an enum field of a schema takes a member in
-    // full or a constant of it (reference §2.4, §5.3); `.always` is no setting value, hinted
+    // A setting takes a word bare, `Always`, and an enum field of a schema takes a member in
+    // full or a constant of it (reference §2.4, §5.3); `.Always` is no setting value, hinted
     // with the bare word. Code keeps its dot, so a bare word for `effort` in the call that
     // makes an agent is still an unknown name hinted with its dot.
     let lane = "heavy :: queue { capacity 2 }\n";
     let ship = service(
         "ship",
         "manual",
-        "  queue     heavy\n  keep_runs always",
+        "  queue     heavy\n  keep_runs Always",
         "    $ echo \"出荷 — ship ✓\"\n",
     );
     let docs = service(
         "docs",
         "fswatch",
-        "  paths  \"docs — 日本\"\n  events [ create ]",
+        "  paths  \"docs — 日本\"\n  events [ Create ]",
         "    $ echo \"#{len(changes)}\"\n",
     );
     let stages = "Stage :: enum { canary, stable }\n\nTarget :: schema {\n  stage: Stage,\n  order: list[Stage],\n}\n\nLIVE :: Stage.canary\n\nstaging :: Target {\n  stage Stage.canary\n  order [ canary, LIVE ]\n}\n";
@@ -1162,13 +1162,13 @@ fn a_setting_takes_the_bare_word_and_code_keeps_its_dot() {
     let dotted = service(
         "ship",
         "manual",
-        "  queue     heavy\n  keep_runs .always",
+        "  queue     heavy\n  keep_runs .Always",
         "    $ echo \"出荷 — ship ✓\"\n",
     );
     let dir = dir_with_config(&main(&format!("{lane}\n{dotted}")));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for line in ["error: .always is no setting value", "hint: write always"] {
+    for line in ["error: .Always is no setting value", "hint: write Always"] {
         assert!(stderr.contains(line), "{line}:\n{stderr}");
     }
     assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
@@ -1177,15 +1177,15 @@ fn a_setting_takes_the_bare_word_and_code_keeps_its_dot() {
         "review",
         "manual",
         "",
-        "    critic := claude.agent(model=\"sonnet\", effort=high)\n    \
+        "    critic := claude.agent(model=\"sonnet\", effort=High)\n    \
          _ = critic(\"レビュー — review ✓\")\n",
     )));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     for line in [
-        "error: unknown name \"high\"",
+        "error: unknown name \"High\"",
         "note: an enum value is written with a leading dot",
-        "hint: write .high",
+        "hint: write .High",
     ] {
         assert!(stderr.contains(line), "{line}:\n{stderr}");
     }

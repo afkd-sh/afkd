@@ -9,7 +9,7 @@ CARD :: "card"
 coder :: agent(codex) {
   allow   "Bash" // error: unknown setting "allow" for agent(codex) // note: allow is a setting of agent(claude) // hint: its settings are timeout, skills, session, model or effort
   modle   "gpt-5.1-codex" // error: unknown setting "modle" for agent(codex) // hint: did you mean "model"?
-  effort  max // error: effort has no value "max" // hint: write one of its words, such as effort minimal // note: effort takes minimal, low, medium, high or xhigh
+  effort  Max // error: effort has no value "Max" // hint: write one of its words, such as effort Minimal // note: effort takes Minimal, Low, Medium, High or Xhigh
   timeout "4h" // error: expected duration, found str // note: setting "timeout" takes a duration // hint: write 4h without quotes
 }
 
@@ -18,7 +18,7 @@ zero :: agent(claude) {
 }
 
 sessioned :: agent(claude) {
-  session per_item // error: session=.per_item needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afk:58), and service(interval) claims nothing // hint: drop session=.per_item, or use the agent only under a claiming trigger
+  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afk:58), and service(interval) claims nothing // hint: drop session=.Per_Item, or use the agent only under a claiming trigger
 }
 
 fast :: agent(kanban.fast) {

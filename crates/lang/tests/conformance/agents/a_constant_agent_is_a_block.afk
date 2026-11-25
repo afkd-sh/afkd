@@ -13,7 +13,7 @@ import "@test/scribe"
 
 Bad_File :: struct { path: str, reason: str }
 
-EFFORT :: claude.Effort.high
+EFFORT :: claude.Effort.High
 
 /// Runs one make target.
 ///
@@ -37,24 +37,24 @@ count_words :: proc(line: str) -> int {
 
 finder :: agent(claude) -> list[Bad_File] {
   model           "sonnet"
-  effort          high
-  permission_mode dont_ask
+  effort          High
+  permission_mode Dont_Ask
   allow           "Read", "Grep", "Bash(ls *)"
   deny            "Bash(rm *)"
   skills          "@test/kanban/kanban"
-  session         shared
+  session         Shared
   tools           run_check, count_words
 }
 notes :: agent(claude) { model "sonnet" }
 quick :: agent(claude)
 careful :: agent(claude) {
-  effort high
+  effort High
   tools  run_check
 }
 steady :: agent(claude) { effort EFFORT; timeout 2h }
 reviewer :: agent(codex) {
   model  "gpt-5.1-codex"
-  effort minimal
+  effort Minimal
 }
 scribe_agent :: agent(scribe) { model "scribe-2" }
 fast :: agent(kanban.fast) { tier large }
@@ -62,10 +62,10 @@ fast :: agent(kanban.fast) { tier large }
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     critic :: agent(claude) { model "opus" }
-    judge :: agent(claude) -> Bad_File? { model "opus"; effort high }
+    judge :: agent(claude) -> Bad_File? { model "opus"; effort High }
     writer := claude.agent(model="haiku")
     files: list[Bad_File] = finder("find every invalid file — 無効なファイル") ?? []
-    match finder("again", model="opus", effort=.high, timeout=2h) {
+    match finder("again", model="opus", effort=.High, timeout=2h) {
       .Ok(found) => {
         again: list[Bad_File] = found
         $ echo "#{len(again)}"

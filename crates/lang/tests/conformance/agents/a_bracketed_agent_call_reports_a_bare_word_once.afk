@@ -12,8 +12,8 @@ import "@test/scribe"
 main :: proc(args: list[str]) {
   critic := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
   plain := claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
-  checker := codex.agent[list[str]](effort=high) // error: unknown name "high" // note: an enum value is written with a leading dot // hint: write .high
-  quick := codex.agent(effort=high) // error: unknown name "high" // note: an enum value is written with a leading dot // hint: write .high
+  checker := codex.agent[list[str]](effort=High) // error: unknown name "High" // note: an enum value is written with a leading dot // hint: write .High
+  quick := codex.agent(effort=High) // error: unknown name "High" // note: an enum value is written with a leading dot // hint: write .High
   writer := scribe.agent[int](model=draft) // error: only a claude or codex agent declares its reply type // error: unknown name "draft" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "draft"
   scribbler := scribe.agent(model=draft) // error: unknown name "draft" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "draft"
   thinker := scribe.deep_agent[int](tier=large) // error: only a claude or codex agent declares its reply type // error: unknown name "large" // note: an enum value is written with a leading dot // hint: write .large

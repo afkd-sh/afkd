@@ -12,7 +12,7 @@ import "svc:daily"
 scanner :: agent(claude) {
   timeout 30m
   model   "sonnet"
-  effort  high
+  effort  High
 }
 
 scheduled_scan :: service(daily) {

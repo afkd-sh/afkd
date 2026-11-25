@@ -29,24 +29,24 @@ fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "svc:interval"; import "ai:claude"; import "ai:codex"
 
-coder :: agent(claude) {{ model "sonnet"; effort medium; timeout 5m }}
-reviewer :: agent(codex) {{ model "gpt-5.1-codex"; effort low; timeout 5m }}
+coder :: agent(claude) {{ model "sonnet"; effort Medium; timeout 5m }}
+reviewer :: agent(codex) {{ model "gpt-5.1-codex"; effort Low; timeout 5m }}
 
 worker :: service(interval) {{
   every     100ms
   work_dir  "{work}"
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{
       .Ok(_) => {{
         chat := claude.session(coder)
-        match chat("first — 一 ✓", model="opus", effort=.high) {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
+        match chat("first — 一 ✓", model="opus", effort=.High) {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
         match chat("second") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
-        match reviewer("third", model="gpt-5.1-codex-mini", effort=.xhigh) {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
+        match reviewer("third", model="gpt-5.1-codex-mini", effort=.Xhigh) {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
         match reviewer("fourth") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
         notes := codex.session(reviewer, key="notes — メモ")
-        match notes("fifth", effort=.high) {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
+        match notes("fifth", effort=.High) {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
         match notes("sixth") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
         $ touch {DONE}
       }}

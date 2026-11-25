@@ -3,7 +3,7 @@
 // A setting reads no local: the bare word `canary` is a member, not a name, and
 // `Stage.stable` and a constant are read where the setting stands, outside every proc
 // and slot. So a slot of the same instance whose locals are named like the setting's words,
-// and a proc whose local agent is made by a call, `effort=.high`, beside a local `high`, warn
+// and a proc whose local agent is made by a call, `effort=.High`, beside a local `high`, warn
 // of nothing.
 import "ai:claude"
 
@@ -29,6 +29,6 @@ canary_lane :: Target {
 
 review :: proc(diff: str) -> str {
   high := "高 — #{diff}"
-  critic := claude.agent(model="opus", effort=.high)
+  critic := claude.agent(model="opus", effort=.High)
   critic("is this safe? #{high}") ?? ""
 }

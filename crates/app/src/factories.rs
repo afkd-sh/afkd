@@ -1402,14 +1402,14 @@ mod tests {
     #[test]
     fn monthly_trigger_factory_builds_every_day_list() {
         // Every `day` list builds the trigger, as written: a numeric `31` that skips the short
-        // months and a `fifth-<wd>` that skips the months with four (ADR-0054) as surely as
-        // `1`, `last`, `first-`…`fourth-` and `last-<wd>`, which always occur.
+        // months and a `Fifth_<Wd>` that skips the months with four (ADR-0054) as surely as
+        // `1`, `Last`, `First_`…`Fourth_` and `Last_<Wd>`, which always occur.
         let groups = ChildProcessGroups::new();
         for days in [
             "31",
-            "first-mon fifth-mon last-fri",
-            "1 last first-mon second-tue third-wed fourth-thu last-fri",
-            "31 fifth-sun",
+            "First_Mon Fifth_Mon Last_Fri",
+            "1 Last First_Mon Second_Tue Third_Wed Fourth_Thu Last_Fri",
+            "31 Fifth_Sun",
         ] {
             let built = monthly_trigger_factory(
                 &settings(&[("day", days), ("at", "09:00")]),

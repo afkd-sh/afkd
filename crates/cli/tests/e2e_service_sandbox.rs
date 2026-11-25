@@ -544,7 +544,7 @@ locked :: jail {
 
 boxed_none :: service(manual) {
   jail      locked
-  keep_runs always
+  keep_runs Always
 
   on_start proc() {
   }
@@ -560,7 +560,7 @@ boxed_none :: service(manual) {
 boxed_empty :: service(interval) {
   every     100ms
   jail      locked
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
   }

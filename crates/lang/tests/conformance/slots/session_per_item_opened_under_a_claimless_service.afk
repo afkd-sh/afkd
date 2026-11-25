@@ -1,11 +1,11 @@
 // case: check
 // spec: 7.5, 10.3
-// A slot whose trigger claims nothing may open a session with a per_item agent: a call
+// A slot whose trigger claims nothing may open a session with a Per_Item agent: a call
 // on the session continues it, and the agent's session setting governs only calls to the agent.
 import "afkd"; import "svc:daily"; import "ai:claude"
 
 groomer :: agent(claude) {
-  session per_item
+  session Per_Item
 }
 
 nightly :: service(daily) {

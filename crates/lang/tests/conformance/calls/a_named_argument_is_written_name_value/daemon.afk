@@ -27,7 +27,7 @@ paced :: proc(pause: duration) -> str {
 }
 
 pick :: proc(model: str) -> int {
-  effort: claude.Effort = .high
+  effort: claude.Effort = .High
   ag := claude.agent[int](
     model=model,
     effort=effort,

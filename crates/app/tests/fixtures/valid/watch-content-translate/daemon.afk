@@ -12,13 +12,13 @@ import "svc:fswatch"
 translator :: agent(claude) {
   timeout 20m
   model   "sonnet"
-  effort  medium
+  effort  Medium
 }
 
 translate_content :: service(fswatch) {
   paths    "content/en"
   match    "**/*.md"
-  events   create
+  events   Create
   debounce 2s
 
   work_dir "/home/user/Projects/site"

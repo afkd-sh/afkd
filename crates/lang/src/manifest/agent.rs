@@ -310,7 +310,7 @@ type = "str"
 [[agent.setting]]
 name = "effort"
 type = "enum"
-values = ["low", "high"]
+values = ["Low", "High"]
 
 [[agent.setting]]
 name = "mode"
@@ -342,7 +342,7 @@ type = "list[str]"
                 types: words(&["Agent", "Session", "Error", "Effort"]),
                 settings: vec![
                     setting("model", SettingType::Str),
-                    setting("effort", SettingType::Words(words(&["low", "high"]))),
+                    setting("effort", SettingType::Words(words(&["Low", "High"]))),
                     setting("mode", SettingType::Words(words(&["careful", "yolo"]))),
                     setting("allow", SettingType::StrList),
                 ],
@@ -534,7 +534,7 @@ type = "list[str]"
              `enum`; the Effort type is that setting's words"
         );
         assert_eq!(
-            refused("[[agent.setting]]\nname = \"effort\"\ntype = \"enum\"\nvalues = [\"low\"]\n"),
+            refused("[[agent.setting]]\nname = \"effort\"\ntype = \"enum\"\nvalues = [\"Low\"]\n"),
             "declares an `effort` setting of type `enum` on agent kind `mock` without type \
              `Effort`; the Effort type is that setting's words"
         );

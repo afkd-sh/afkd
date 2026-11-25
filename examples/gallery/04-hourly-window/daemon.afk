@@ -12,7 +12,7 @@ import "svc:hourly"
 poll_inbox :: service(hourly) {
   at       ":15", ":45"            // one or more minutes past the hour
   between  "08:00", "20:00"        // optional active window; default: all day
-  day      mon, tue, wed, thu, fri // default: every day
+  day      Mon, Tue, Wed, Thu, Fri // default: every day
   timezone "Europe/Lisbon"         // default: system local
 
   work_dir "/path/to/repo"

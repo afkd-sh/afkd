@@ -638,7 +638,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body takes the bare word, `keep_runs on_fail`, and only that: `keep_runs .on_fail` is an error (§5.3). So does a member of a config's own enum in a schema instance's settings (§5.5).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail`, and only that: `keep_runs .On_Fail` is an error (§5.3). So does a member of a config's own enum in a schema instance's settings (§5.5).
 - **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above: `.urgent` where its type is known and `desk.Priority.urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority high`, or the member in full or a constant of it, `min_priority desk.Priority.high`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.urgent` beside `Prio :: desk.Priority` (§2.14).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
@@ -723,7 +723,7 @@ release :: service(kanban) {
 
 - `an enum declares at least one member`. Hint: ``write its members: `Name :: enum { a, b }` ``.
 - `member "<member>" is declared twice`, with a note at the first. Hint: `delete one`.
-- `cannot tell which enum .<member> belongs to`. Hint: `write it in full: Target.staging`, or, when several enums have the member, `write it in full, as in Http.get or Method.get`. For a local, `t := .staging`, the hint writes the local with its type: `write t: Target = .staging`, or `write it with its enum, as in y: Http = .get or y: Method = .get`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := .high` is `write effort: claude.Effort = .high` and `day := .fri` is `write day: time.Weekday = .fri`.
+- `cannot tell which enum .<member> belongs to`. Hint: `write it in full: Target.staging`, or, when several enums have the member, `write it in full, as in Http.get or Method.get`. For a local, `t := .staging`, the hint writes the local with its type: `write t: Target = .staging`, or `write it with its enum, as in y: Http = .get or y: Method = .get`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := .High` is `write effort: claude.Effort = .High` and `day := .Fri` is `write day: time.Weekday = .Fri`.
 - `<Enum> has no member "<member>"`. Hint: `did you mean Target.staging?`, or `its members are Target.staging and Target.production`, for a member written in full; for a bare `.member` they are `did you mean .staging?` and `its members are .staging and .production`.
 - `.queued is no setting value`, for `.queued` or `.running(2)` written as the value of a setting of an enum with a member that carries values, which has no bare word. Hint: `write Build.queued`, or `write Build.running(2)`, the member in full with its values as written. A dotted word the enum lacks is `Build has no member "stagng"`, hinted in full, `did you mean Build.queued?` or `its members are Build.queued and Build.running`.
 - `expected Target, found str`, for a string where the enum goes. Hint: `write .staging`. For a setting of an enum with a member that carries values, the hint writes the member in full: `write Build.queued` for `"queued"`, and `its members are Build.queued and Build.running` for a string that names none.
@@ -974,12 +974,12 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | `afkd.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
-| `time.Weekday` | none | `time.weekday`, the enum of `mon` to `sun` a `daily` or `hourly` service's `day` takes (§11.3): `time.Weekday.fri`, or `.fri` where the type is known |
+| `time.Weekday` | none | `time.weekday`, the enum of `Mon` to `Sun` a `daily` or `hourly` service's `day` takes (§11.3): `time.Weekday.Fri`, or `.Fri` where the type is known |
 | `net.Http_Response` | `status`, `headers`, `body` | `net.http_get`, `net.http_post` and `net.http_request` (§14.17) |
 | `fs.Stat` | `size`, `modified`, `is_file`, `is_dir`, `is_link` | `fs.stat` (§14.3) |
 | `claude.Agent`, `claude.Session` | `cost`, `turns`, `duration` | a reference to a claude agent, and `claude.session` (§7.5) |
 | `codex.Agent`, `codex.Session` | `turns`, `duration` | a reference to a codex agent, and `codex.session` |
-| `claude.Effort`, `codex.Effort` | none | the enum of the kind's `effort` words (§7.2): `claude.Effort.high`, or `.high` where the type is known |
+| `claude.Effort`, `codex.Effort` | none | the enum of the kind's `effort` words (§7.2): `claude.Effort.High`, or `.High` where the type is known |
 | `<leaf>.Agent` | `duration` | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` for its other kinds |
 | `<leaf>.Reply` | `value`, and the fields the plugin declares | the `.Ok` of a call to such an agent, when its manifest declares reply fields; `<leaf>.<Kind>_Reply` for its other kinds (§7.4) |
 
@@ -1019,8 +1019,8 @@ The other rules:
 - An outcome has no `ok`: a failure is its `error`, `nil` when it worked, so `outcome.error != nil` tests a failure and `outcome.error == nil` a success. A process result has no `ok` and no `error`: it is what worked, and its call's result is matched (§4.14).
 - There is no subtyping: a `codex.Agent` does not fit a `claude.Agent`, nor a `codex.Session` a `claude.Session`, nor a `codex.Effort` a `claude.Effort`. There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 - An `afkd.Daemon` is a handle, as a session is (§7.5): copies name one daemon, two are `==` when they were named alike, and it does not interpolate. Its password shows in no message, trace or log.
-- `claude.Effort` and `codex.Effort` are enums (§2.4) whose members are their kind's `effort` words, so a local, a field or a parameter may hold one, `effort: claude.Effort = .high`, and pass it to the call that makes an agent (§7.2). A plugin worker kind has no `Effort`.
-- `time.Weekday` is an enum (§2.4) of `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun`, Monday first, so a local, a field, a parameter or a constant may hold one, `PAYDAY :: time.Weekday.fri`, set a `day` with it and compare it with `==` against what `time.weekday` reads (§14.8).
+- `claude.Effort` and `codex.Effort` are enums (§2.4) whose members are their kind's `effort` words, so a local, a field or a parameter may hold one, `effort: claude.Effort = .High`, and pass it to the call that makes an agent (§7.2). A plugin worker kind has no `Effort`.
+- `time.Weekday` is an enum (§2.4) of `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat` and `Sun`, Monday first, so a local, a field, a parameter or a constant may hold one, `PAYDAY :: time.Weekday.Fri`, set a `day` with it and compare it with `==` against what `time.weekday` reads (§14.8).
 
 <!-- validate: decl -->
 ```afk
@@ -2626,8 +2626,8 @@ The bodies of a queue, a jail, a service, an agent and a schema instance are set
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a jail, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
 - **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `jail repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
-- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, and only so: `keep_runs .on_fail` is an error. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day mon` is `time.Weekday.mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values has no bare word and is set in full, `state Build.queued` (§2.4).
-- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`, `events create, modify`.
+- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs On_Fail`, and only so: `keep_runs .On_Fail` is an error. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day Mon` is `time.Weekday.Mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values has no bare word and is set in full, `state Build.queued` (§2.4).
+- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day Mon, Wed, Fri`, `events Create, Modify`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
   - A line that ends in `,` carries the list onto the next line (§1.3), so a long list is one item per line.
@@ -2649,7 +2649,7 @@ SITES     :: { blog: "/srv/blog", "web-ui": "/srv/web ui" }
 
 docs :: service(fswatch) {
   paths    DOC_PATHS
-  events   create, modify
+  events   Create, Modify
   match    "**/*.md"
   ignore   "**/node_modules/**", "**/下書き/**", "*.tmp"
   debounce 2s
@@ -2688,9 +2688,9 @@ heavy :: queue { capacity 2 }
 
 docs :: service(fswatch) {
   paths     "docs"
-  events    create, modify
-  queue     heavy(priority=.high)
-  keep_runs always
+  events    Create, Modify
+  queue     heavy(priority=.High)
+  keep_runs Always
 
   on_run proc(run, changes) {
     $ ./build-docs.sh #{len(changes)} #{staging.stage}
@@ -2731,8 +2731,8 @@ repo_jail :: jail {
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of canary or stable`.
-- `<key> has no value "<word>"`, with the note `keep_runs takes always or on_fail`. Hint: `did you mean "always"?`, or `write one of its words, such as keep_runs always`.
-- `.<word> is no setting value`, for a word a key takes written with its dot, as `keep_runs .on_fail`, `stage .canary`, a `monthly` day token `.fifth_mon` or an `instances` form `.n(2)`, in a whole value, a list item or a map entry. Hint: `write on_fail`, `write n(2)`, the word or form without its dot. A dotted word the key lacks is `<key> has no value "<word>"`, as for a bare one. An enum with a member that carries values is set in full (§2.4), and its hint writes the member so: `write Build.queued`.
+- `<key> has no value "<word>"`, with the note `keep_runs takes Always or On_Fail`. Hint: `did you mean "Always"?`, or `write one of its words, such as keep_runs Always`.
+- `.<word> is no setting value`, for a word a key takes written with its dot, as `keep_runs .On_Fail`, `stage .canary`, a `monthly` day token `.Fifth_Mon` or an `instances` form `.n(2)`, in a whole value, a list item or a map entry. Hint: `write On_Fail`, `write n(2)`, the word or form without its dot. A dotted word the key lacks is `<key> has no value "<word>"`, as for a bare one. An enum with a member that carries values is set in full (§2.4), and its hint writes the member so: `write Build.queued`.
 - `<key> takes a bare word`, for a value of a key of afkd's or a plugin's words that is no word: no type names those words, so no constant or call holds one. Hint: `write one of always or on_fail`.
 - `<word> is a bare word here`, for a quoted word. Hint: `write always, without quotes`.
 - `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: work_jail :: jail { … }` where the key takes a definition.
@@ -2933,7 +2933,7 @@ ship :: service(manual) {
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: agent(claude) {
     model  "opus"
-    effort high
+    effort High
   }
   MAX_TRIES :: 3
   Verdict :: enum { yes, no }
@@ -3490,7 +3490,7 @@ An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a p
 - `name :: agent(claude) -> T { … }` declares the type of the agent's reply, which a call returns in its `.Ok` (§7.4). Without it the agent replies with text, as `-> str` does.
 - `name := claude.agent(model="opus")`. The call names the worker kind, and its named arguments are the local's settings (§7.2). A call with none makes an agent of every default: `reviewer := claude.agent()`. `name := claude.agent[T](…)` declares the type of its reply, as a block's `-> T` does.
 - **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.6). Its settings are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.6, §7.5). It is a block everywhere: `critic :: claude.agent(…)` is an error, at the top level and in a proc's block alike.
-- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `.fresh`, and a session made on it takes no key (§7.5).
+- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `.Fresh`, and a session made on it takes no key (§7.5).
 - **Only as the value of a `:=` local.** The call makes an agent only as the whole value of a `:=` local, since an agent is known by its name: passed, returned, assigned or listed, it is an error, and so is `name :: claude.agent(…)`, which is a block's to write.
 - **Compiled-in kinds.** `claude.agent(…)` comes from `import "ai:claude"` and `codex.agent(…)` from `import "ai:codex"`. A file writes the call under the name its import binds, so one that imports `"ai:claude" as claude_agent` writes `claude_agent.agent(…)`. Neither name is reserved.
 - **Plugin kinds.** A plugin that provides worker kinds makes agents of them in the files that import it: `echoer.agent(…)` for the kind its manifest marks main, and `echoer.deep_agent(…)` for any other. How a manifest declares a kind is §13.4's.
@@ -3507,15 +3507,15 @@ import "@local/echoer"
 builder :: agent(claude) {
   timeout         4h
   model           "opus"
-  effort          high
-  permission_mode bypass_permissions
+  effort          High
+  permission_mode Bypass_Permissions
   allow           "Bash", "Edit", "Read", "Write"
 }
 
 reviewer :: agent(codex) {
   timeout 20m
   model   "gpt-5.1-codex"
-  effort  high
+  effort  High
 }
 
 counter :: agent(echoer) { model "small" }
@@ -3535,12 +3535,12 @@ pick :: proc(model: str) -> str {
 - `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `plugin kanban marks no main agent kind`, for `kanban.agent(…)`. Hint: `name one of its kinds: kanban.fast_agent(…)`.
 - `kanban.pr_agent is a service kind, not an agent kind`. Hint: `declare a service of it: service(kanban.pr)`.
-- `an agent declared with :: is a block: agent(claude) { … }`, for an agent declared with `::` and made by its call, at the top level or in a proc's block, `critic :: claude.agent[Verdict](model="opus", effort=.high)`, on the callee and its brackets. Hint: `write critic :: agent(claude) -> Verdict { model "opus"; effort high }`, the block on one line with each argument a setting: a member as its word, a list as its items, and a value over several lines as `…`. A kind the file does not import, or one not found, is that error alone.
-- `a local agent is made by a call: claude.agent(…)`, for an agent's block written as a local's value, `finder := agent(claude) -> list[Bad_File] { … }`. Hint: `write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, a `tools` of strings in `allow`, and a value over several lines as `…`.
+- `an agent declared with :: is a block: agent(claude) { … }`, for an agent declared with `::` and made by its call, at the top level or in a proc's block, `critic :: claude.agent[Verdict](model="opus", effort=.High)`, on the callee and its brackets. Hint: `write critic :: agent(claude) -> Verdict { model "opus"; effort High }`, the block on one line with each argument a setting: a member as its word, a list as its items, and a value over several lines as `…`. A kind the file does not import, or one not found, is that error alone.
+- `a local agent is made by a call: claude.agent(…)`, for an agent's block written as a local's value, `finder := agent(claude) -> list[Bad_File] { … }`. Hint: `write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.High)`, the call with each setting an argument: a word as its member, a list in brackets, a `tools` of strings in `allow`, and a value over several lines as `…`.
 - `the brackets after claude.agent hold its reply type`, for brackets that hold no type. Hint: `write a type, as in claude.agent[list[Bad_File]](…)`.
 - `a constant must be known at load: a call is not`, for an argument such as `fs.read_file("model.txt") ?? "opus"` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
 - `claude.agent(…) makes an agent only as the value of a := local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
-- `a local agent cannot keep a conversation`, at a local's `session` other than `.fresh`. Hint, the local declared as a constant, the block with the local's settings: `declare it with ::, as in writer :: agent(claude) { model "opus"; session shared }`, written as the block hint above writes it.
+- `a local agent cannot keep a conversation`, at a local's `session` other than `.Fresh`. Hint, the local declared as a constant, the block with the local's settings: `declare it with ::, as in writer :: agent(claude) { model "opus"; session Shared }`, written as the block hint above writes it.
 - Fails the run, for a local's argument known only when the call runs: `timeout must be longer than 0s`, and the refusals of `allow` and `deny` in §7.2, without their hints, a plugin kind named by its install name and kind, as in `@local/echoer.deep takes no rules in deny`.
 - `agent "<name>" is not lower_snake` (§1.5).
 
@@ -3552,27 +3552,27 @@ The call's arguments are the agent's settings, each named-only:
 | --- | --- | --- | --- | --- |
 | `timeout` | every kind | `duration` | `1h` | the deadline of one call; above `0s` |
 | `skills` | every kind | `list[str]` | `[ ]` | skill names, resolved as below |
-| `session` | every kind | `.fresh`, `.per_item` or `.shared` | `.fresh` | which conversation a call to the agent continues (§7.5) |
+| `session` | every kind | `.Fresh`, `.Per_Item` or `.Shared` | `.Fresh` | which conversation a call to the agent continues (§7.5) |
 | `model` | `claude`, `codex` | `str` | the vendor's | passed to the vendor as written |
-| `effort` | `claude` | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh` or `.max` | the vendor's | |
-| `effort` | `codex` | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high` or `.xhigh` | the vendor's | |
-| `permission_mode` | `claude` | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual` or `.plan` | none passed | |
+| `effort` | `claude` | `claude.Effort`: `.Low`, `.Medium`, `.High`, `.Xhigh` or `.Max` | the vendor's | the CLI is given its own spelling, `--effort high` |
+| `effort` | `codex` | `codex.Effort`: `.Minimal`, `.Low`, `.Medium`, `.High` or `.Xhigh` | the vendor's | the CLI is given its own spelling, `model_reasoning_effort=high` |
+| `permission_mode` | `claude` | `.Accept_Edits`, `.Auto`, `.Bypass_Permissions`, `.Dont_Ask`, `.Manual` or `.Plan` | none passed | the CLI is given its own spelling, `--permission-mode bypassPermissions` |
 | `allow` | `claude` | `list[str]` | every tool | tool names and permission rules: the built-in tools the agent has, and what it may use |
-| `deny` | `claude` | `list[str]` | none passed | tool names and rules it may never use; wins over `allow` in every mode, `.bypass_permissions` included |
+| `deny` | `claude` | `list[str]` | none passed | tool names and rules it may never use; wins over `allow` in every mode, `.Bypass_Permissions` included |
 | `tools` | `claude`, `codex` | any expression of a list of procs | none | the procs the agent may call as tools (§7.6) |
 
 - **An argument is the kind's.** An argument the agent's kind does not take is an error. A plugin kind takes the settings its manifest declares, beside the three every kind has, and one the manifest marks `required` must be passed; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
 - **By name.** Every argument is named-only, so a positional one is §3.7's argument error.
 - **A call overrides four.** A call to the agent may pass `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, for that one call (§7.3). The others are the agent's alone.
-- **Enums.** A setting of words takes a member, written as an expression writes one: `effort=.high`, `session=.shared`, `permission_mode=.bypass_permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `effort=THOROUGH`, with `THOROUGH :: claude.Effort.high`. `session`, `permission_mode` and a plugin's word settings take their members only.
+- **Enums.** A setting of words takes a member, written as an expression writes one: `effort=.High`, `session=.Shared`, `permission_mode=.Bypass_Permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `effort=THOROUGH`, with `THOROUGH :: claude.Effort.High`. `session`, `permission_mode` and a plugin's word settings take their members only.
 - **Lists** are written as lists, `allow=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
 - **Own tools.** An item of `allow` or `deny` is a tool's name, `"Edit"`, or a rule in Claude's grammar, `"Bash(make *)"`, whose tool is the text before its `(`. afkd splits `allow` itself: each item's tool goes to `--tools` once, however many rules name it, and the item as written to `--allowed-tools`, so `[ "Read", "Bash(make *)" ]` gives the agent Read and a Bash that runs make and nothing else. With no `allow` the agent has every tool of its kind, and `allow=[ ]` gives it no built-in tool. `deny` goes to `--disallowed-tools` as written, and a call it matches is refused whatever `allow` says, so `allow=[ "Bash" ], deny=[ "Bash(glab *)" ]` runs every command but `glab`.
-- **`allow` bounds built-in tools only.** `--tools` restricts claude's built-in tools and leaves MCP tools alone, so an MCP tool, one a `.mcp.json` in the work dir configures, stays loaded whatever `allow` names. An `allow` rule bounds it only under a mode that refuses, where a call to it no item gives is refused; under `.bypass_permissions` the agent may call it. `deny=[ "mcp__*" ]` takes every MCP tool away, in every mode.
-- **A rule needs a mode that refuses.** An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in every permission mode but `.bypass_permissions`, which runs anything. Under it a rule in `allow` bounds nothing, so the two are an error together; a name in `allow` and anything in `deny` are not.
+- **`allow` bounds built-in tools only.** `--tools` restricts claude's built-in tools and leaves MCP tools alone, so an MCP tool, one a `.mcp.json` in the work dir configures, stays loaded whatever `allow` names. An `allow` rule bounds it only under a mode that refuses, where a call to it no item gives is refused; under `.Bypass_Permissions` the agent may call it. `deny=[ "mcp__*" ]` takes every MCP tool away, in every mode.
+- **A rule needs a mode that refuses.** An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in every permission mode but `.Bypass_Permissions`, which runs anything. Under it a rule in `allow` bounds nothing, so the two are an error together; a name in `allow` and anything in `deny` are not.
 - **A bare name in `deny` takes the tool away**, so one whose tool `allow` also gives, by name or by a rule, is an error. A rule in `deny` takes a part of a tool and is never one.
 - **Rules are claude's.** A plugin kind whose manifest declares `allow` or `deny` takes tool names in them, and a rule is an error. `allowed_tools` and `disallowed_tools` are no parameters of an agent, and `tools` takes procs (§7.6): given a list of strings, each is refused with the list written into `allow` or `deny`.
 - **Skills** are relative paths, each resolved first hit wins through three tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, and an installed plugin's skills under its install name (`@local/inbox/triage`). `afkd lint` reports a name no installed plugin provides (`unknown-skill`), and `afkd doctor` looks in the first two tiers as well.
-- **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the jail it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a jail.
+- **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the jail it runs in bounds what it can reach (§8.2). `.Bypass_Permissions` widens nothing about a jail.
 
 ```afk
 import "ai:claude"
@@ -3582,8 +3582,8 @@ GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 critic :: agent(claude) {
   timeout         30m
   model           "sonnet"
-  effort          medium
-  permission_mode plan
+  effort          Medium
+  permission_mode Plan
   skills          "@local/inbox/triage"
   allow           "Read", "Grep", "Bash(cargo test *)", "Bash(git diff *)"
   deny            GIT_WRITES
@@ -3596,14 +3596,14 @@ critic :: agent(claude) {
 - `unknown setting "<name>" for agent(claude)`, for a block agent's line its kind does not take. Hint: `did you mean "model"?`, or `its settings are …` when nothing is near. A setting of the other compiled-in kind gets the note `allow is a setting of agent(claude)`. `allowed_tools "Read"` and `disallowed_tools "Read"` hint `write allow "Read"` and `write deny "Read"`, and a block's `tools "Read", "Grep"` is `an agent's own tools go in allow` with the hint `write allow "Read", "Grep"`.
 - `an agent's own tools go in allow`, for `tools` given a list of strings on a claude agent, or on a plugin kind whose manifest declares `allow`. Hint: `write allow=[ "Read", "Grep" ]`, the list as written, or `[ … ]` for one over several lines. Any other value is §7.6's.
 - `claude.agent has no parameter "allowed_tools"`, given a list of strings. Hint: `write allow=[ "Bash(git *)" ]`. `disallowed_tools` the same, hint `write deny=[ "Bash(rm *)" ]`.
-- `under .bypass_permissions the rule "Bash(make *)" refuses nothing`, at each rule in `allow`. Hint: `drop permission_mode=.bypass_permissions, write "Bash" alone, or put what is refused in deny`.
+- `under .Bypass_Permissions the rule "Bash(make *)" refuses nothing`, at each rule in `allow`. Hint: `drop permission_mode=.Bypass_Permissions, write "Bash" alone, or put what is refused in deny`.
 - `deny takes away Bash, which allow gives`, at the name in `deny`. Hint: `drop "Bash" from allow`, which names each item of `allow` that gives the tool, as in `drop "Bash(make *)" and "Bash(git diff *)" from allow`.
 - `echoer.deep_agent takes no rules in allow`, or `in deny`, at a rule given a plugin kind. Hint: `write the tool's name alone: "Bash"`.
 - `model is named-only`, for a positional argument a setting takes, as in `claude.agent("sonnet")`. Hint: `pass it by name: model="sonnet"`. One no setting takes, such as `claude.agent([ 1 ])`, is `claude.agent takes 0 positional arguments` (§3.7).
 - `missing argument budget of kanban.fast_agent`, for a setting the manifest marks `required`.
-- `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh`, or `did you mean .high?`. A `session` or `permission_mode` member names its enum by its members: `enum { fresh, per_item, shared } has no member "none"`.
+- `codex.Effort has no member "Max"`. Hint: `its members are .Minimal, .Low, .Medium, .High and .Xhigh`, or `did you mean .High?`. A `session` or `permission_mode` member names its enum by its members: `enum { Fresh, Per_Item, Shared } has no member "none"`.
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of claude.agent takes a claude.Effort`.
-- `unknown name "high"`, for a member written without its dot, with the note `an enum value is written with a leading dot`. Hint: `write .high`.
+- `unknown name "High"`, for a member written without its dot, with the note `an enum value is written with a leading dot`. Hint: `write .High`.
 - `expected list[str], found str`, for `skills="review"`, with the note `parameter skills of claude.agent takes a list[str]`. Hint: `write [ "review" ]`.
 - `timeout must be longer than 0s`. Hint: `write a duration above 0s, such as 30m`.
 - `unknown name "opus"`, for an unquoted model, with the note `only an agent's enum setting takes a word, as .word`. Hint: `a string is quoted: "opus"`.
@@ -3619,7 +3619,7 @@ call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 `critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `result[T, claude.Error]`, `result[T, codex.Error]` for codex: `.Ok` of its reply, a `T` for an agent made `claude.agent[T](…)` and the final message as a `str` otherwise, or `.Err` of why it failed (§7.4).
 
 - **The prompt** is the first argument, passed by position. No prompt, a named one or a prompt of another type is §3.7's argument error, naming the agent as the call writes it.
-- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, model="opus", effort=.high, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
+- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, model="opus", effort=.High, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
 - **Known when it runs.** A setting's value may be any expression of its type, a parameter or a local included. One §7.2 refuses is an error where load knows it, as a `timeout` of `0s` written in, and fails the run when the call runs otherwise, as a local agent's does (§7.1).
 - The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`c.critic(prompt)`), or a session (§7.5).
 - `prompt |> critic` is `critic(prompt)` (§3.8), and gives what that call gives.
@@ -3648,7 +3648,7 @@ reply := critic(``
 if reply == "yes" {
   $ echo approved in #{critic.duration}
 }
-match critic("Review it again — 再確認", model="opus", effort=.high, timeout=2h) {
+match critic("Review it again — 再確認", model="opus", effort=.High, timeout=2h) {
   .Ok(_) => { }
   .Err(e) => fail("critic: #{e.message}")
 }
@@ -3663,7 +3663,7 @@ _ = builder("Summarise what changed for the changelog")
 - `expected str, found int`, for a prompt of another type, with the note `parameter prompt of critic takes a str`. Hint: `write "3"`.
 - `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model, effort and tools` when nothing is near, as for `allow` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
 - `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: model="b"`, or `timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model, effort and tools, and none takes a list[int]` (§3.7).
-- `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh` (§7.2).
+- `codex.Effort has no member "Max"`. Hint: `its members are .Minimal, .Low, .Medium, .High and .Xhigh` (§7.2).
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.
 - `writer takes no tools`, for `tools` at a call to an agent of a plugin kind (§7.6).
 - `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.
@@ -3812,20 +3812,20 @@ The `session` setting says which conversation a call to the agent continues:
 
 | `session` | A call to the agent |
 | --- | --- |
-| `.fresh` | starts a new conversation, every time |
-| `.per_item` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
-| `.shared` | continues one conversation of this agent in this service |
+| `.Fresh` | starts a new conversation, every time |
+| `.Per_Item` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
+| `.Shared` | continues one conversation of this agent in this service, kept under the key `shared` |
 
 - Conversations are always scoped by the service and the agent, so two services, or two agents of one service, never share one.
-- `.per_item` is valid only where every service that calls the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `.per_item` (§18.1). Making a session with the agent, as in `claude.session(coder)`, is not a use either rule counts, since a call on the session continues the session's own conversation. A call to the agent, or the agent passed to a proc, still is.
+- `.Per_Item` is valid only where every service that calls the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `.Per_Item` (§18.1). Making a session with the agent, as in `claude.session(coder)`, is not a use either rule counts, since a call on the session continues the session's own conversation. A call to the agent, or the agent passed to a proc, still is.
 
 **Session values.** Code that picks which calls share a conversation makes one with a call, its kind's package's `session`, as `claude.agent` names the call that makes an agent:
 
 - `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, and `codex.session(agent: codex.Agent[T], ~key: str? = nil) -> codex.Session[T]`. The session replies as its agent does.
 - **No key** makes a new conversation that lasts as long as the run. Nothing else can name it.
-- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `per_item` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
+- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `Per_Item` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
 - **A local agent** (§7.1) keeps no conversation across runs, so a session made on one takes no key; with none it is a conversation that lasts the run, as any keyless session is.
-- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, effort=.high)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
+- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, effort=.High)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
 - **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). Its fields are its kind's spend, summed over the calls on its conversation this run (§7.4), and it does not interpolate. `==` is true when two name the same conversation, so two `claude.session(coder)` are never equal.
 - **Turns.** Within a run, calls on one conversation run one at a time, whichever handle each goes through, in the order they start. A `parallel` branch cancelled while it waits its turn ends without calling the agent.
 - **Plugin kinds** have no sessions: `<leaf>.session(…)` on a plugin with worker kinds is an error, and a manifest may not name an action `session` (§13.5).
@@ -3836,7 +3836,7 @@ import "@acme/kanban"
 
 coder :: agent(claude) {
   model   "opus"
-  session per_item
+  session Per_Item
 }
 
 develop :: service(kanban) {
@@ -3873,9 +3873,9 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 
 **Errors**
 
-- `session=.per_item needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afk:6), and service(daily) claims nothing`. Hint: `drop session=.per_item, or use the agent only under a claiming trigger`.
-- `session=.per_item needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
-- `enum { fresh, per_item, shared } has no member "none"`. Hint: `its members are .fresh, .per_item and .shared` (§7.2).
+- `session=.Per_Item needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afk:6), and service(daily) claims nothing`. Hint: `drop session=.Per_Item, or use the agent only under a claiming trigger`.
+- `session=.Per_Item needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=.Shared, or make a session with claude.session(…)`, or `write session=.Shared` for a plugin kind.
+- `enum { Fresh, Per_Item, Shared } has no member "none"`. Hint: `its members are .Fresh, .Per_Item and .Shared` (§7.2).
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent`.
 - `expected str?, found int`, with the note `parameter key of claude.session takes a str?`.
 - `key is named-only`, for a key passed by position. Hint: `pass it by name: key="notes"` (§3.7).
@@ -3964,7 +3964,7 @@ comment :: proc(card: kanban.Card, text: str) {
 
 creator :: agent(claude) {
   model   "sonnet"
-  session per_item
+  session Per_Item
 }
 
 groom :: service(kanban) {
@@ -4245,13 +4245,13 @@ frozen :: queue { capacity 0 }
 ### 9.2 Joining a queue
 
 - A service joins at most one lane with its `queue` setting, `queue heavy`, or `queue shared.heavy` for a lane of another package (§10.2).
-- **Its place.** The setting may call the lane with the place the service takes on it, `queue heavy(priority=.high, weight=99)`, or `queue shared.heavy(priority=.low)` across packages. The arguments are the prelude `queue`'s two named-only parameters (§14.2), so a block takes its place the same way (§9.4):
-  - `priority=`, an `afkd.Priority`: `.low`, `.normal` or `.high`, `.normal` by default.
+- **Its place.** The setting may call the lane with the place the service takes on it, `queue heavy(priority=.High, weight=99)`, or `queue shared.heavy(priority=.Low)` across packages. The arguments are the prelude `queue`'s two named-only parameters (§14.2), so a block takes its place the same way (§9.4):
+  - `priority=`, an `afkd.Priority`: `.Low`, `.Normal` or `.High`, `.Normal` by default.
   - `weight=`, an `int` from 1 to 1000, 1 by default.
 
-  A bare `queue heavy` is `.normal` at weight 1. The call runs nothing: it only names the place, and a lane is called nowhere else.
+  A bare `queue heavy` is `.Normal` at weight 1. The call runs nothing: it only names the place, and a lane is called nowhere else.
 - **What counts.** Every run of a service on the lane holds one of its places while it runs, and so does every `with queue(…)` block on it (§9.4). `on_start` and `on_stop` never take their service's lane. A run inside `with unqueue(…)` holds no place on that lane for the block (§9.4).
-- **Who goes next.** When a place frees, the highest level waiting goes next, always: nothing is preempted, so a `.low` service may wait as long as higher ones keep arriving, and no weight lifts a waiter over a higher level.
+- **Who goes next.** When a place frees, the highest level waiting goes next, always: nothing is preempted, so a `.Low` service may wait as long as higher ones keep arriving, and no weight lifts a waiter over a higher level.
 - **The share within a level.** Of the waiters at one level, the lane is shared by weight. Each service keeps a pass, how much of the lane it has had: every turn adds 1/weight of a stride to it, and the waiter with the lowest pass goes next, of equal passes the one that arrived first. Two services that both keep waiting, one at weight 99 and one at 1, get the lane 99 times out of 100.
 - **No banked turns.** A service that joins the line again after time away is lifted to the pass its level last granted at, so its time away banks no turns. A block on a lane its run already holds takes no turn (§9.4). A beat of a trigger that claims work takes the lane before it polls, and gives its turn back when it claims nothing, so a tracker service that polls often spends its weight on work, not on empty checks.
 - **One pending run.** A service has at most one run waiting, so a paused lane holds one run per service, not one per missed trigger.
@@ -4265,7 +4265,7 @@ heavy :: queue { capacity 2 }
 
 builder :: service(fswatch) {
   paths "src"
-  queue heavy(priority=.high)
+  queue heavy(priority=.High)
 
   on_run proc(run, changes) {
     $ ./build.sh #{len(changes)}
@@ -4274,7 +4274,7 @@ builder :: service(fswatch) {
 
 indexer :: service(interval) {
   every 15m
-  queue heavy(priority=.low)
+  queue heavy(priority=.Low)
 
   on_run proc(run) {
     $ ./reindex.sh --lang ja
@@ -4284,11 +4284,11 @@ indexer :: service(interval) {
 
 **Errors**
 
-- `priority is an argument of the queue, not a service setting`, at a service's `priority` key. Hint: `write queue heavy(priority=.high)`, the service's own `queue` call with the level added after any argument it already passes, `<lane>` for a service on no lane, and `priority=…` for a value that is no level.
+- `priority is an argument of the queue, not a service setting`, at a service's `priority` key. Hint: `write queue heavy(priority=.High)`, the service's own `queue` call with the level added after any argument it already passes, `<lane>` for a service on no lane, and `priority=…` for a value that is no level.
 - `weight must be 1 to 1000, not 0`, at the value, for a weight known at load. A weight known only at run time fails the run at the `with`: `queue(heavy): weight must be 1 to 1000, not 0`.
-- `priority is named-only`, for an argument passed by position. Hint: `pass it by name: priority=.high`.
+- `priority is named-only`, for an argument passed by position. Hint: `pass it by name: priority=.High`.
 - `heavy has no parameter "colour"`. Hint: `its parameters are priority and weight`.
-- `afkd.Priority has no member "urgent"`. Hint: `its members are .low, .normal and .high`.
+- `afkd.Priority has no member "Urgent"`. Hint: `its members are .Low, .Normal and .High`.
 - `unknown name "<name>"`, for a lane that is not declared. Hint: `did you mean "lane" (daemon.afk:3)?`, or `declare it: lane :: queue { … }`.
 - `expected afkd.Queue, found afkd.Jail`, with the note `setting "queue" takes an afkd.Queue`.
 - `queue "heavy" is not callable`, for a lane called in code. Hint: `remove the ( ) to read it: heavy`.
@@ -4319,7 +4319,7 @@ _ = afkd.reset_capacity("heavy")
 `with queue(q) { … }` runs one block of a run on one place of lane `q`, so a run that needs the lane for one step, a build or a GPU job, takes it for that step alone and the rest of the run stays off it.
 
 - **Wait, hold, give back.** The block waits for a place on the lane, holds it while it runs, and gives it back when it ends for any reason, as every withable's teardown runs (§4.12): success, `return`, `break`, `continue`, `fail(…)`, a failure, a timeout or a stop.
-- **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line, at its own call's place: `with queue(heavy, priority=.high, weight=4)`, `.normal` at weight 1 unless the call says otherwise, whatever place its service's own runs take. Its turns count against its service's pass, as the service's runs do.
+- **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line, at its own call's place: `with queue(heavy, priority=.High, weight=4)`, `.Normal` at weight 1 unless the call says otherwise, whatever place its service's own runs take. Its turns count against its service's pass, as the service's runs do.
 - **Capacity.** A block holding a place counts against the lane's capacity as a run does. A paused lane holds the block, and a capacity set by `afkd.set_capacity`, the CLI or the dashboard lets it in (§9.3).
 - **A lane the run holds.** A block on a lane the run already holds, through its service's `queue` or an enclosing `with queue(…)`, goes straight through and takes no second place, so a lane of capacity 1 never waits on itself. The `parallel` branches inside such a block hold it too. `on_start` and `on_stop` hold no lane, so a block in them waits for its place.
 - **The wait is part of the run.** The run has started when its block waits, so the wait counts in the run's time, in `afkd runs` and the dashboard alike, and it has no bound of its own. A stop or a drain during the wait ends it: the run fails at the `with` with `stopped while waiting on queue <lane>`, and the block does not run. A block whose lane is free still runs after a stop, as every other statement does (§17.6).
@@ -4433,7 +4433,7 @@ heavy :: queue { capacity 2 }
 
 nightly :: service(daily) {
   at       "02:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
 
   work_dir    REPO
@@ -4480,10 +4480,10 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `on_stop` | slot | empty | once when it stops; passed nothing |
 | `work_dir` | `str`, an absolute path | afkd's working directory | where each run starts; a relative path is an error, `"."` included |
 | `jail` | a jail | unconfined | confines every slot (§8.2) |
-| `queue` | a queue, or a call of one, `heavy(priority=.high, weight=99)` | no lane | the lane the service's runs take turns on, and their place among its waiting runs (§9.2) |
+| `queue` | a queue, or a call of one, `heavy(priority=.High, weight=99)` | no lane | the lane the service's runs take turns on, and their place among its waiting runs (§9.2) |
 | `env` | `map[str, str]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
 | `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
-| `keep_runs` | `always` or `on_fail` | `on_fail` | which run directories are kept (§10.5) |
+| `keep_runs` | `Always` or `On_Fail` | `On_Fail` | which run directories are kept (§10.5) |
 | `stop_on_fail` | `bool` | `false` | `true` stops the service after its first faulted run |
 | `instances` | `n(N)`, `each(LIST)` or `on({"<pattern>": n(N) or each(LIST), …})`, N an `int` and `LIST` a `list[str]`, each from 1 to 10 | `n(1)` | a pool of up to N copies of the service, or a copy per string of a list, in the configuration or on each machine a pattern matches (§10.6) |
 | `description` | `str` | none | what the service is for: 1 to 200 characters, no control characters |
@@ -4500,7 +4500,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 - `priority is an argument of the queue, not a service setting` (§9.2).
 - `"GH-TOKEN" is not an environment variable name` (§5.3).
 - `n takes 1 to 10 copies, not 11`, and `instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})` (§10.6).
-- `keep_runs has no value "never"`, with the note `keep_runs takes always or on_fail`. Hint: `write one of its words, such as keep_runs always`.
+- `keep_runs has no value "never"`, with the note `keep_runs takes Always or On_Fail`. Hint: `write one of its words, such as keep_runs Always`.
 - `description is empty`. Hint: `describe the service, or drop the setting`.
 - `description is 202 characters long, over the 200 allowed`.
 - `description holds the control character \t`. Hint: `remove it: a description is one line of text`.
@@ -4630,7 +4630,7 @@ preview :: service(interval) {
 
 Each run has a directory, `runs/<identity>/<run id>/`, holding its log, its trace and its scratch directory. `keep_runs` says which are kept:
 
-|  | `always` | `on_fail` (the default) |
+|  | `Always` | `On_Fail` (the default) |
 | --- | --- | --- |
 | while the run runs | `runs/<identity>/<run id>/` | `$TMPDIR/afkd/runs/<identity>/<run id>/` |
 | after a success | kept | deleted |
@@ -4807,7 +4807,7 @@ The compiled-in kinds' slots:
 | `fswatch` | `on_run` | `run: afkd.Run, changes: list[str]` |
 | `webhook` | `on_run` | `run: afkd.Run, request: webhook.Request` |
 
-A compiled-in kind claims nothing, so none of them takes `session=.per_item` agents (§7.5) or gains capacity from a pool above one copy (§10.6).
+A compiled-in kind claims nothing, so none of them takes `session=.Per_Item` agents (§7.5) or gains capacity from a pool above one copy (§10.6).
 
 **Errors**
 
@@ -4862,12 +4862,12 @@ inbox_sync :: service(interval) {
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `at` | `list[str]` of `"HH:MM"` times | required | when each day the service runs |
-| `day` | `list[time.Weekday]`: `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun` | every day | the days it runs on |
+| `day` | `list[time.Weekday]`: `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat` and `Sun` | every day | the days it runs on |
 | `timezone` | `str`, an IANA zone name | the system's | the zone `at` and `day` are read in |
 | `catch_up` | `bool` | `false` | make up one time missed while afkd was down |
 
 - `at` times are 24-hour, `"02:30"`, `"17:05"`.
-- **`day`** holds `time.Weekday` members (§14.8), written bare, `day mon, fri`, as `time.Weekday.fri`, or as a constant or a call at load that gives one or a list of them (§5.3). A bare `mon` is the weekday even beside a queue or other definition named `mon`. So code compares the day it reads with the setting's own with `==`, as the second example does.
+- **`day`** holds `time.Weekday` members (§14.8), written bare, `day Mon, Fri`, as `time.Weekday.Fri`, or as a constant or a call at load that gives one or a list of them (§5.3). A bare `Mon` is the weekday even beside a queue or other definition named `mon`. So code compares the day it reads with the setting's own with `==`, as the second example does.
 - **`catch_up`.** Without it, a time that passes while afkd is down is skipped. With it, one missed time runs once when afkd is back, however many passed.
 - `timezone` names a zone such as `"Europe/Oslo"` or `"Asia/Tokyo"`, in any case: `"asia/tokyo"` is
   Tokyo too. A name afkd's zone database does not know is an error.
@@ -4877,7 +4877,7 @@ import "svc:daily"
 
 standup :: service(daily) {
   at       "09:00", "13:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Asia/Tokyo"
   catch_up true
 
@@ -4894,7 +4894,7 @@ import "std:time"
 import "svc:daily"
 import "svc:hourly"
 
-PAYDAY :: time.Weekday.fri
+PAYDAY :: time.Weekday.Fri
 
 payroll :: service(daily) {
   at  "16:00"
@@ -4908,7 +4908,7 @@ payroll :: service(daily) {
 timesheets :: service(hourly) {
   at      ":00"
   between "09:00", "16:00"
-  day     mon, tue, wed, thu, fri
+  day     Mon, Tue, Wed, Thu, Fri
 
   on_run proc(run) {
     $ ./sync-timesheets.sh
@@ -4922,9 +4922,9 @@ timesheets :: service(hourly) {
 **Errors**
 
 - `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, at the setting's line.
-- `day has no value "mnday"`, for `day mnday`, or `day .mnday`, a dotted word that is no member, with the note `day takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as day mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
-- `expected time.Weekday, found int`, for `day [ mon, LIMIT ]` with `LIMIT :: 3`, with the note `setting "day" takes a list[time.Weekday]`. Hint: `write one of mon, tue, wed, thu, fri, sat or sun`. A lone value of another type is `expected list[time.Weekday], found Weekday`, for `day OURS` with `OURS :: Weekday.fri` of a config's own `Weekday`, which is another enum.
-- `time.Weekday has no member "mnday"`, for `day time.Weekday.mnday`. Hint: `its members are time.Weekday.mon, time.Weekday.tue, time.Weekday.wed, time.Weekday.thu, time.Weekday.fri, time.Weekday.sat and time.Weekday.sun`.
+- `day has no value "mnday"`, for `day mnday`, or `day .mnday`, a dotted word that is no member, with the note `day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun`. Hint: `write one of its words, such as day Mon`. A quoted day is `Tue is a bare word here`, hint `write Tue, without quotes`.
+- `expected time.Weekday, found int`, for `day [ Mon, LIMIT ]` with `LIMIT :: 3`, with the note `setting "day" takes a list[time.Weekday]`. Hint: `write one of Mon, Tue, Wed, Thu, Fri, Sat or Sun`. A lone value of another type is `expected list[time.Weekday], found Weekday`, for `day OURS` with `OURS :: Weekday.fri` of a config's own `Weekday`, which is another enum.
+- `time.Weekday has no member "mnday"`, for `day time.Weekday.mnday`. Hint: `its members are time.Weekday.Mon, time.Weekday.Tue, time.Weekday.Wed, time.Weekday.Thu, time.Weekday.Fri, time.Weekday.Sat and time.Weekday.Sun`.
 - `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
 - `unknown timezone "Europe/Olso"`. Hint: `did you mean "Europe/Oslo"?`. A name with no zone near it, `"Mars/Olympus"`, has the hint `write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone`.
 
@@ -4944,7 +4944,7 @@ import "svc:hourly"
 office_sync :: service(hourly) {
   at       ":00", ":30"
   between  "08:00", "18:00"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
 
   on_run proc(run) {
@@ -4973,16 +4973,16 @@ office_sync :: service(hourly) {
 A day token is:
 
 - an int from `1` to `31`, the day of the month;
-- `last`, the month's last day;
-- `<ordinal>_<weekday>`, where the ordinal is `first`, `second`, `third`, `fourth`, `fifth` or `last`, and the weekday is `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun` or `weekday`, a day from Monday to Friday: `first_mon`, `last_fri`, `last_weekday`.
+- `Last`, the month's last day;
+- `<Ordinal>_<Weekday>`, where the ordinal is `First`, `Second`, `Third`, `Fourth`, `Fifth` or `Last`, and the weekday is `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`, `Sun` or `Weekday`, a day from Monday to Friday: `First_Mon`, `Last_Fri`, `Last_Weekday`.
 
-A token is a bare word, as every setting's word is: `.fifth_mon` is no setting value (§5.3). A month without the day is skipped, never moved to its last day: day `31` skips the months of 30 days and February, and `fifth_mon` the months with four Mondays. Each is a warning whose hint gives `last` and `last_<weekday>` for the end of every month.
+A token is a bare word, as every setting's word is: `.Fifth_Mon` is no setting value (§5.3). A month without the day is skipped, never moved to its last day: day `31` skips the months of 30 days and February, and `Fifth_Mon` the months with four Mondays. Each is a warning whose hint gives `Last` and `Last_<Weekday>` for the end of every month.
 
 ```afk
 import "svc:monthly"
 
 reconcile :: service(monthly) {
-  day      1, 15, last, last_weekday
+  day      1, 15, Last, Last_Weekday
   at       "18:00"
   timezone "UTC"
 
@@ -4995,11 +4995,11 @@ reconcile :: service(monthly) {
 **Errors**
 
 - `day must be 1 to 31 or <the day words>, not 32`, for an int out of range.
-- `day has no value "first_funday"`, with a note listing the words. Hint: `write one of its words, such as day last`.
-- `.fifth_mon is no setting value`, for a token written with its dot. Hint: `write fifth_mon`.
+- `day has no value "First_Funday"`, with a note listing the words. Hint: `write one of its words, such as day Last`.
+- `.Fifth_Mon is no setting value`, for a token written with its dot. Hint: `write Fifth_Mon`.
 - `` Invalid monthly setting `at`: `6pm` is not a `HH:MM` time ``.
-- Warning: `day 31 never runs in a month shorter than 31 days`, and the same for days 29 and 30, with the note `such a month is skipped, not shifted to its last day`. Hint: `use last or a last_<weekday> token for the end of every month`.
-- Warning: `fifth_fri never runs in a month with only four Fridays`, with the same note and hint.
+- Warning: `day 31 never runs in a month shorter than 31 days`, and the same for days 29 and 30, with the note `such a month is skipped, not shifted to its last day`. Hint: `use Last or a Last_<Weekday> token for the end of every month`.
+- Warning: `Fifth_Fri never runs in a month with only four Fridays`, with the same note and hint.
 - The `timezone` error is §11.3's.
 
 ### 11.6 `fswatch`
@@ -5025,7 +5025,7 @@ HOME :: env.get("HOME") ?? "/root"
 
 notes :: service(fswatch) {
   paths    "docs", "#{HOME}/メモ"
-  events   create, modify
+  events   Create, Modify
   match    "**/*.md"
   ignore   "**/node_modules/**", "**/.git/**"
   debounce 2s
@@ -5044,7 +5044,7 @@ notes :: service(fswatch) {
 **Errors**
 
 - `a path in paths cannot start with ~`. Hint: `write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"`.
-- `events has no value "modfy"`, with the note `events takes create, modify or delete`. Hint: `did you mean "modify"?`.
+- `events has no value "Modfy"`, with the note `events takes Create, Modify or Delete`. Hint: `did you mean "Modify"?`.
 - `debounce takes no jitter range`. Hint: `write one duration`.
 - `parameter "changes" of on_run is list[str] under service(fswatch), not list[int]` (§10.3).
 
@@ -5919,7 +5919,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` warns at each (§16.4) | no |
 | `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
 | `jail(j: afkd.Jail) -> afkd.Scope` | a withable: confines its block to `j` (§8.2) | no |
-| `queue(q: afkd.Queue, ~priority: afkd.Priority = .normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
+| `queue(q: afkd.Queue, ~priority: afkd.Priority = .Normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
 | `unqueue(q: afkd.Queue) -> afkd.Scope` | a withable: gives back the run's place on lane `q` for its block, and takes it again after (§9.4) | no |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
 | `delete_key(m, key)` | removes `key` from a map that a local holds (§4.4); a statement only | no |
@@ -6492,7 +6492,7 @@ $ echo "heavy on lab: #{on_lab}"
 | `time.from_unix(seconds: int) -> time.Time` | the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC | yes |
 | `time.today() -> time.Time` | the first second of today's date in the daemon's zone, its midnight | no |
 | `time.add(t: time.Time, d: duration) -> time.Time` | `t` moved by `d`, back when `d` is negative | yes |
-| `time.weekday(t: time.Time) -> time.Weekday` | `t`'s day of the week in the daemon's zone, `mon` to `sun` | yes |
+| `time.weekday(t: time.Time) -> time.Weekday` | `t`'s day of the week in the daemon's zone, `Mon` to `Sun` | yes |
 | `time.format(t: time.Time, layout: str) -> str` | `t` written by the strftime `layout` in the daemon's zone | yes |
 | `time.parse(text: str, layout: str) -> result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none | yes |
 
@@ -6505,7 +6505,7 @@ $ echo "heavy on lab: #{on_lab}"
 - **The zone** of `time.format`, `time.today` and `time.weekday` is the daemon's local zone, which `TZ` sets, and so is `time.parse`'s when the text gives no offset or zone of its own.
 - **`time.add`** moves the wall reading by `d`'s whole seconds, rounded down, so `time.add(t, 1500ms)` moves `time.to_unix(t)` on by 1 and `time.add(t, -500ms)` back by 1. It moves a monotonic reading by `d` exactly. A day is `24h` of elapsed time, so on the day summer time starts or ends, `time.add(time.today(), 24h)` is 01:00 or 23:00.
 - **`time.today`** is the first second of today's date: its midnight, or, where a change of offset skips midnight, the first second after it.
-- **`time.weekday`** gives a `time.Weekday` (§2.8), Monday first as ISO 8601 counts, the enum a `daily` or `hourly` service's `day` takes, so `time.weekday(time.now()) == PAYDAY` compares with a setting's day (§11.3). It is not ordered, so the weekend is `day == .sat || day == .sun`; `#{day}` writes `sat`, and `time.format(t, "%u")` gives the number, Monday 1.
+- **`time.weekday`** gives a `time.Weekday` (§2.8), Monday first as ISO 8601 counts, the enum a `daily` or `hourly` service's `day` takes, so `time.weekday(time.now()) == PAYDAY` compares with a setting's day (§11.3). It is not ordered, so the weekend is `day == .Sat || day == .Sun`; `#{day}` writes `Sat`, and `time.format(t, "%u")` gives the number, Monday 1.
 - **A layout** is strftime's, as `date +FORMAT` writes it, and every other character in it is written as it is. `%-d` and the like drop a number's padding. `%c`, `%x`, `%X` and `%r` are the POSIX locale's, `Fri Oct  9 15:16:05 2026`, and the names are English. The full set is that of the Rust crate `jiff`'s strftime. A `%` that names no conversion is written as it is: `time.format(t, "%Y %Ö")` is `2026 %Ö`. So `time.format` cannot fail. The common conversions, for Friday 2026-10-09 15:16:05 in a zone at `+02:00`:
 
   | Conversion | Writes | Conversion | Writes |
@@ -6566,7 +6566,7 @@ import "std:time"
 main :: proc(args: list[str]) {
   now := time.now()
   day := time.weekday(now)
-  if day == .sat || day == .sun {
+  if day == .Sat || day == .Sun {
     $ echo no releases at the weekend — 週末 ✓
     return
   }
@@ -7542,7 +7542,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 | `ai:codex` | `codex` | `codex.Agent`, `codex.Session`, `codex.Error`, `codex.Effort` | `codex.session(agent: codex.Agent[T], ~key: str? = nil) -> codex.Session[T]` | no |
 
 - An agent of the kind is made by the call `claude.agent(…)`, under the name the file binds the package as (§7.1). Its arguments are §7.2's settings, and a call to it returns §7.4's result. An agent and a session read their spend as fields, `cost`, `turns` and `duration` on claude and `turns` and `duration` on codex (§7.4).
-- `claude.Effort` is the enum of the kind's `effort` words, `claude.Effort.high` (§2.8).
+- `claude.Effort` is the enum of the kind's `effort` words, `claude.Effort.High` (§2.8).
 - `session` makes or resumes a conversation with an agent of the package's kind (§7.5), which replies as the agent does. With no key, or a `nil` one, it makes a conversation that lasts the run, and an empty key fails the run.
 - `import "vendor:claude"` and `import "vendor:codex"` are the unknown collection `vendor`, an error at the import whose hint writes the `ai` one (§12.5).
 
@@ -7713,7 +7713,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
-| Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
+| Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=.Per_Item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Jails and queues | a jail that sets nothing; relative paths; capacity; a `priority` setting on a service; a queue weight outside 1 to 1000 | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
@@ -7746,7 +7746,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `paused-queue` | `queue "<name>" is paused at capacity 0` | §9.1 |
 | `instances-pool` | `a pool of up to N copies behind service(<kind>) adds runs, not capacity` | §10.6 |
 | `instances-pool` | `a pool of up to N copies on a lane of capacity 1 never grows` | §10.6 |
-| `monthly-day` | `day 31 never runs in a month shorter than 31 days`, and `fifth_fri never runs in a month with only four Fridays` | §11.5 |
+| `monthly-day` | `day 31 never runs in a month shorter than 31 days`, and `Fifth_Fri never runs in a month with only four Fridays` | §11.5 |
 | `short-webhook-secret` | `webhook secret is shorter than 32 characters` | §11.7 |
 | `unread-file` | `<plugin> is a conf pack, which reads no config file, so this file is ignored`, and the same for a plugin that is not installed and a plugin with no config schema | §13.9 |
 | `password-nil` | `password nil binds the TCP endpoint unauthenticated` | §15.1 |
@@ -7966,7 +7966,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afk` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
 - It declares constants, structs, enums, schemas, type aliases, procs, agents and jails. A queue or a `daemon` block is an error. A service is skipped, as above.
-- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=.per_item` (§7.5). Write `session=.shared`, or make a session with the kind's `session`, `claude.session(…)`.
+- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=.Per_Item` (§7.5). Write `session=.Shared`, or make a session with the kind's `session`, `claude.session(…)`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
 ### 18.2 `main`
@@ -8042,7 +8042,7 @@ main :: proc() {
 - `a script's main takes no run`, at `main`, for a `main` with an `afkd.Run` parameter, with the note `the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line`. Hint: `write main :: proc(args: list[str])`, or `write main :: proc()` when the run is its only parameter.
 - `a script's main takes () or (args: list[str])`, at `main`, for any other signature. Hint: `write main :: proc()` for a `main` that declares no parameter, else `write main :: proc(args: list[str])`.
 - `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
-- `session=.per_item needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
+- `session=.Per_Item needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=.Shared, or make a session with claude.session(…)`, or `write session=.Shared` for a plugin kind.
 
 **Warnings**
 

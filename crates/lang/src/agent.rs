@@ -63,7 +63,7 @@ pub enum SettingType {
 }
 
 /// The setting word of an [`AgentDecl`] under which its allow rules refuse nothing:
-/// `permission_mode` set to `bypass_permissions`.
+/// `permission_mode` set to `Bypass_Permissions`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bypass {
     /// The setting's key.
@@ -202,17 +202,17 @@ mod tests {
         assert_eq!(
             ty("claude", "permission_mode"),
             ValueType::words(&[
-                "accept_edits",
-                "auto",
-                "bypass_permissions",
-                "dont_ask",
-                "manual",
-                "plan",
+                "Accept_Edits",
+                "Auto",
+                "Bypass_Permissions",
+                "Dont_Ask",
+                "Manual",
+                "Plan",
             ])
         );
         assert_eq!(
             ty("codex", "effort"),
-            ValueType::words(&["minimal", "low", "medium", "high", "xhigh"])
+            ValueType::words(&["Minimal", "Low", "Medium", "High", "Xhigh"])
         );
         assert!(find(fixture(), "kanban").is_none());
     }
@@ -221,15 +221,17 @@ mod tests {
     fn a_word_lowers_by_its_kinds_spelling() {
         let claude = find(fixture(), "claude").unwrap();
         assert_eq!(
-            claude.lowered_word("bypass_permissions"),
+            claude.lowered_word("Bypass_Permissions"),
             "bypassPermissions"
         );
-        assert_eq!(claude.lowered_word("accept_edits"), "acceptEdits");
-        assert_eq!(claude.lowered_word("dont_ask"), "dontAsk");
-        assert_eq!(claude.lowered_word("manual"), "manual");
-        assert_eq!(claude.lowered_word("high"), "high");
+        assert_eq!(claude.lowered_word("Accept_Edits"), "acceptEdits");
+        assert_eq!(claude.lowered_word("Dont_Ask"), "dontAsk");
+        assert_eq!(claude.lowered_word("Manual"), "manual");
+        assert_eq!(claude.lowered_word("High"), "high");
+        assert_eq!(claude.lowered_word("Xhigh"), "xhigh");
         let codex = find(fixture(), "codex").unwrap();
-        assert_eq!(codex.lowered_word("accept_edits"), "accept_edits");
+        assert_eq!(codex.lowered_word("Accept_Edits"), "Accept_Edits");
+        assert_eq!(codex.lowered_word("Minimal"), "minimal");
     }
 
     #[test]

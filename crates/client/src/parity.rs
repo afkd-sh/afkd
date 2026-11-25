@@ -1876,7 +1876,7 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
 
 #[test]
 fn a_run_in_flight_reads_alike_off_the_live_base_on_both_transports() {
-    // Criterion 20: a `keep_runs on_fail` run lives in the live base until it ends, and a
+    // Criterion 20: a `keep_runs On_Fail` run lives in the live base until it ends, and a
     // failed one is copied to the kept base before its source goes. A local client reads both
     // bases off its own disk, a remote one has the daemon read them and serve the result, so
     // the tree, the log ring and the listing are each folded both ways off one split corpus.
@@ -1989,7 +1989,7 @@ pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
         name: name.to_owned(),
         group: group.to_owned(),
         queue: queue.to_owned(),
-        queue_priority: if queue.is_empty() { "" } else { "high" }.to_owned(),
+        queue_priority: if queue.is_empty() { "" } else { "High" }.to_owned(),
         queue_capacity: capacity,
         ..blank_state()
     };

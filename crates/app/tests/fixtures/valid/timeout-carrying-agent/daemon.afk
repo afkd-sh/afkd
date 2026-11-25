@@ -12,7 +12,7 @@ import "svc:interval"
 slow_worker :: agent(claude) {
   timeout 45m
   model   "opus"
-  effort  high
+  effort  High
 }
 
 deadline_job :: service(interval) {

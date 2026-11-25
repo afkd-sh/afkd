@@ -1244,7 +1244,7 @@ mod tests {
             Some("time.Error".into())
         );
         assert_eq!(type_of(pkg("std:time"), "Weekday"), Some(Type::weekday()));
-        // `time.Weekday` is an enum, read as `time.Weekday.fri`; `time.Time` is none.
+        // `time.Weekday` is an enum, read as `time.Weekday.Fri`; `time.Time` is none.
         assert_eq!(std_enum("time", "Weekday", agents()), Some(Type::weekday()));
         assert_eq!(std_enum("time", "Time", agents()), None);
         assert_eq!(

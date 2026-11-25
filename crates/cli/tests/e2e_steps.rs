@@ -85,7 +85,7 @@ work_jail :: jail {
 
 bosse :: service(interval) {
   every     100ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     $ echo before

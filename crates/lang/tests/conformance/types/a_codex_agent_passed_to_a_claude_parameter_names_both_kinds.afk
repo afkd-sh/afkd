@@ -2,7 +2,7 @@
 // spec: 2.8
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-coder :: agent(claude) { model "opus"; effort high }
+coder :: agent(claude) { model "opus"; effort High }
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
   match a(task) {

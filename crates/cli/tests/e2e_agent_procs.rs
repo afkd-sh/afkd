@@ -321,7 +321,7 @@ comment :: proc(card: str, text: str) -> str {
 const SERVED_BODY: &str = r#"mut card := "card-1 — 日本"
 fixer := claude.agent[str](
   allow=[ "Read" ],
-  permission_mode=.plan,
+  permission_mode=.Plan,
   timeout=1m,
   tools=[ run_check, refuse, ask, fn.partial(comment, card=card) ],
 )
@@ -367,7 +367,7 @@ fn script(decls: &str, body: &str) -> String {
 /// with `settings` among its own.
 fn service(name: &str, settings: &str, body: &str) -> String {
     format!(
-        "{name} :: service(interval) {{\n  every     100ms\n  work_dir  \"@WORK@\"\n  keep_runs always\n{settings}\n  on_run proc(run: afkd.Run) {{\n    match sh(\"test ! -f {name}.{DONE}\") {{\n      .Ok(_) => {{\n{}        $ touch {name}.{DONE}\n      }}\n      .Err(_) => {{ }}\n    }}\n  }}\n}}\n",
+        "{name} :: service(interval) {{\n  every     100ms\n  work_dir  \"@WORK@\"\n  keep_runs Always\n{settings}\n  on_run proc(run: afkd.Run) {{\n    match sh(\"test ! -f {name}.{DONE}\") {{\n      .Ok(_) => {{\n{}        $ touch {name}.{DONE}\n      }}\n      .Err(_) => {{ }}\n    }}\n  }}\n}}\n",
         indented(body, 3)
     )
 }

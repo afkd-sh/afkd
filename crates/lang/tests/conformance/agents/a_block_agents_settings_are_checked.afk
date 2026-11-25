@@ -11,7 +11,7 @@ import "std:int"
 import "@test/kanban"
 import "@test/scribe"
 
-CODEX_EFFORT :: codex.Effort.minimal
+CODEX_EFFORT :: codex.Effort.Minimal
 READS :: [ "Read", "Grep — 日本" ]
 
 /// Runs one make target.
@@ -47,8 +47,8 @@ stdlib :: agent(claude) {
   tools int.to_str // error: tools takes procs, and int.to_str is a std function // hint: name a proc, as in tools run_check, or fn.partial(…) one
 }
 bypass :: agent(claude) {
-  permission_mode bypass_permissions
-  allow           "Bash(make *)" // error: under .bypass_permissions the rule "Bash(make *)" refuses nothing // hint: drop permission_mode bypass_permissions, write "Bash" alone, or put what is refused in deny
+  permission_mode Bypass_Permissions
+  allow           "Bash(make *)" // error: under .Bypass_Permissions the rule "Bash(make *)" refuses nothing // hint: drop permission_mode Bypass_Permissions, write "Bash" alone, or put what is refused in deny
 }
 crossed :: agent(claude) {
   effort CODEX_EFFORT // error: expected claude.Effort, found codex.Effort // note: setting "effort" takes a claude.Effort

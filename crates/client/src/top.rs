@@ -1865,7 +1865,7 @@ mod tests {
         // **level** is stale for the same reason — a priority-only edit moves nothing else,
         // so the row's parenthetical is the whole visible change.
         web.queue = "old.lane".into();
-        web.queue_priority = "low".into();
+        web.queue_priority = "Low".into();
         let mut model = model_with(vec![
             web,
             card("web2", Badge::Busy),
@@ -1888,7 +1888,7 @@ mod tests {
                     group: "fresh.conf".into(),
                     description: "fresh — 新しい".into(),
                     queue: "fresh.lane".into(),
-                    queue_priority: "normal".into(),
+                    queue_priority: "Normal".into(),
                     ..seed_service()
                 }],
                 changed: vec![ServiceState {
@@ -1899,7 +1899,7 @@ mod tests {
                     group: "new".into(),
                     description: "web — 改名".into(),
                     queue: "ops.heavy".into(),
-                    queue_priority: "high".into(),
+                    queue_priority: "High".into(),
                     ..seed_service()
                 }],
                 orphaned: vec!["gone".into()],
@@ -1946,7 +1946,7 @@ mod tests {
                 "fresh.conf",
                 "fresh — 新しい",
                 "fresh.lane",
-                "normal",
+                "Normal",
             ),
         );
         // The changed service's card metadata was overwritten in place: the regroup moved
@@ -1970,7 +1970,7 @@ mod tests {
                 "new",
                 "web — 改名",
                 "ops.heavy",
-                "high",
+                "High",
             ),
         );
         assert!(card_of(&model, "gone").orphan, "the orphan is flagged");
@@ -3110,7 +3110,7 @@ mod tests {
                 state: "busy".into(),
                 busy_ms: 4_000,
                 queue: "重い.heavy".into(),
-                queue_priority: "normal".into(),
+                queue_priority: "Normal".into(),
                 queue_capacity: Some(1),
                 ..seed_service()
             },
@@ -3185,7 +3185,7 @@ mod tests {
                 state: "stopped".into(),
                 confined: true,
                 queue: "ops.heavy".into(),
-                queue_priority: "high".into(),
+                queue_priority: "High".into(),
                 tokens: 20_000,
                 cost: 0.05,
                 turns: 3,
@@ -3275,7 +3275,7 @@ mod tests {
                 true,
                 "web.conf",
                 "ops.heavy",
-                "high",
+                "High",
                 Badge::Stopped,
                 None,
                 true,
@@ -3547,7 +3547,7 @@ mod tests {
                 name: "reindexer".into(),
                 state: "queued".into(),
                 queue: "ops.heavy".into(),
-                queue_priority: "low".into(),
+                queue_priority: "Low".into(),
                 state_ms: Some(120_000),
                 ..seed_service()
             },
@@ -3633,7 +3633,7 @@ mod tests {
                 reindexer.queue_priority.as_str(),
                 reindexer.in_flight_since,
             ),
-            (Badge::Queued, "ops.heavy", "low", None)
+            (Badge::Queued, "ops.heavy", "Low", None)
         );
         assert_eq!(
             (card("checker").badge, card("checker").in_flight_since),
@@ -4831,7 +4831,7 @@ mod tests {
         );
         for c in model.cards.iter_mut().filter(|c| c.name != "solo") {
             c.queue = "ops.媒体-gpu".to_owned();
-            c.queue_priority = "normal".to_owned();
+            c.queue_priority = "Normal".to_owned();
             c.queue_capacity = capacity;
         }
         let lanes: Vec<LaneState> = capacity

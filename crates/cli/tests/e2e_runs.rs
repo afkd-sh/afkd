@@ -144,7 +144,7 @@ fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
                 r#"import "afkd"; import "svc:interval"
 develop :: service(interval) {{
   every     1h
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     $ {RUN_CMD}
@@ -157,7 +157,7 @@ develop :: service(interval) {{
 }
 
 /// The failing fixture: [`one_run_daemon`]'s endpoint and hour-long interval, but every run
-/// fails, and its runs are kept only then (`keep_runs on_fail`, the default, written out): a
+/// fails, and its runs are kept only then (`keep_runs On_Fail`, the default, written out): a
 /// run's live dir is minted under the ephemeral root and a failed one moved onto the run
 /// corpus at run end.
 fn failing_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
@@ -172,7 +172,7 @@ fn failing_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
                 r#"import "afkd"; import "svc:interval"
 develop :: service(interval) {{
   every     1h
-  keep_runs on_fail
+  keep_runs On_Fail
 
   on_run proc(run: afkd.Run) {{
     $ {FAIL_CMD}
@@ -649,7 +649,7 @@ fn named_runs_daemon() -> (tempfile::TempDir, Daemon) {
             r##"{name} :: service(interval) {{
   every     1h
   instances n(1)
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     line := "#{{run.machine}} #{{run.service}} #{{run.instance}} #{{run.id}}\n"

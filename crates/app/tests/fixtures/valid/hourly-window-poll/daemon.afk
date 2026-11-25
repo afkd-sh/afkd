@@ -10,7 +10,7 @@ import "svc:hourly"
 window_poll :: service(hourly) {
   at       ":15", ":45"
   between  "08:00", "20:00"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Asia/Singapore"
 
   work_dir "/home/user/Projects/acme"

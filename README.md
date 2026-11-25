@@ -51,7 +51,7 @@ module doc records why the choice belongs to the wiring crate (ADR-0011).
 Every run writes a `run.log` — the same narration the console prints — and a
 `trace.jsonl` that `afkd trace` replays into the run tree afterwards, both kept under
 `~/.local/state/afkd/runs/<service>/<run>/` when the run fails, or always with
-`keep_runs always`. While a daemon is up, `afkd top` attaches a dashboard to it over a
+`keep_runs Always`. While a daemon is up, `afkd top` attaches a dashboard to it over a
 socket, locally or across the network.
 [`examples/gallery/`](examples/gallery/) holds **26 focused, single-feature
 configs** (`02`–`30`), one lesson per trigger and construct, each a directory
@@ -69,7 +69,7 @@ import "ai:claude"
 import "std:git"
 import "svc:daily"
 
-upgrader :: agent(claude) { permission_mode auto }
+upgrader :: agent(claude) { permission_mode Auto }
 
 bump :: proc() {
   with git.worktree("origin/main") {
@@ -97,7 +97,7 @@ bump :: proc() {
 weekly_bump :: service(daily) {
   work_dir "/path/to/repo"
   at       "06:00"
-  day      mon
+  day      Mon
 
   on_run proc(run) {
     match git.fetch("origin", "main") {

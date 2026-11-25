@@ -560,8 +560,8 @@ const fn loads(f: StdFn) -> StdFn {
     StdFn { at_load: true, ..f }
 }
 
-/// A place's level on a lane, `.normal` unless it says otherwise (§9.2).
-const PRIORITY: StdParam = named_default("priority", StdTy::Priority, ".normal");
+/// A place's level on a lane, `.Normal` unless it says otherwise (§9.2).
+const PRIORITY: StdParam = named_default("priority", StdTy::Priority, ".Normal");
 
 /// A place's share of a lane within its level, 1 unless it says otherwise (§9.2).
 const WEIGHT: StdParam = named_default("weight", StdTy::Int, "1");
@@ -1249,7 +1249,7 @@ static FUNCTIONS: &[StdFn] = &[
         "weekday",
         &[pos("t", StdTy::Time)],
         Some(StdTy::Weekday),
-        "`t`'s day of the week in the daemon's zone, `mon` to `sun`",
+        "`t`'s day of the week in the daemon's zone, `Mon` to `Sun`",
     )),
     loads(fun(
         Some("time"),

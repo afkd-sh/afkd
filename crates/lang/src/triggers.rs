@@ -18,19 +18,19 @@ pub const INTERVAL_DURATION_KEYS: &[&str] = &["every"];
 pub const FSWATCH_DURATION_KEYS: &[&str] = &["debounce"];
 
 /// The `events` flag-list tokens.
-pub(crate) const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
+pub(crate) const EVENT_TOKENS: &[&str] = &["Create", "Modify", "Delete"];
 
 /// The members of `time.Weekday`, Monday first, which `daily`'s and `hourly`'s `day` takes
 /// and `time.weekday` returns (§14.8): the index is the weekday's Monday-first ordinal.
-pub const WEEKDAY_TOKENS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+pub const WEEKDAY_TOKENS: &[&str] = &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /// The class words a `monthly` ordinal's second half accepts beside a named weekday.
-/// Not in [`WEEKDAY_TOKENS`], so `daily { day weekday }` stays a fault.
-pub(crate) const DAY_CLASS_TOKENS: &[&str] = &["weekday"];
+/// Not in [`WEEKDAY_TOKENS`], so `daily { day Weekday }` stays a fault.
+pub(crate) const DAY_CLASS_TOKENS: &[&str] = &["Weekday"];
 
-/// The ordinal half of a `monthly` `<ordinal>-<weekday>` token, in [`OrdinalToken`]'s
+/// The ordinal half of a `monthly` `<ordinal>_<weekday>` token, in [`OrdinalToken`]'s
 /// order.
-pub(crate) const ORDINAL_TOKENS: &[&str] = &["first", "second", "third", "fourth", "fifth", "last"];
+pub(crate) const ORDINAL_TOKENS: &[&str] = &["First", "Second", "Third", "Fourth", "Fifth", "Last"];
 
 /// A validated `daily` trigger: times of day in minutes since midnight, on Monday-first
 /// weekday ordinals (empty is every day), in an opaque zone (empty is system-local).
@@ -82,7 +82,7 @@ impl OrdinalToken {
     }
 }
 
-/// The second half of an `<ordinal>-<half>` token: one named weekday or the Mon–Fri
+/// The second half of an `<ordinal>_<half>` token: one named weekday or the Mon–Fri
 /// class. Its declaration order keeps a named-only list sorting as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DayTargetToken {
@@ -102,7 +102,7 @@ impl DayTargetToken {
     }
 }
 
-/// A `monthly` `day` list's ordinal weekday token, `first-mon` or `last-weekday`, which
+/// A `monthly` `day` list's ordinal weekday token, `First_Mon` or `Last_Weekday`, which
 /// the engine lowers to its own calendar type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OrdinalDayToken {
@@ -113,24 +113,24 @@ pub struct OrdinalDayToken {
 }
 
 impl OrdinalDayToken {
-    /// The canonical `first-mon` spelling, the one place it is rendered.
+    /// The canonical `First_Mon` spelling, the one place it is rendered.
     #[must_use]
     pub fn token(self) -> String {
-        format!("{}-{}", self.ordinal.token(), self.target.token())
+        format!("{}_{}", self.ordinal.token(), self.target.token())
     }
 }
 
-/// A validated `monthly` trigger: times of day, on the union of numeric days, `last` and
+/// A validated `monthly` trigger: times of day, on the union of numeric days, `Last` and
 /// ordinal weekdays, in a zone.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MonthlyConfig {
     /// Target times of day, minutes since midnight. Always non-empty after validation.
     pub at: Vec<u32>,
-    /// Numeric days-of-month (`1..=31`), sorted and de-duplicated (empty ⇒ `last`-only).
+    /// Numeric days-of-month (`1..=31`), sorted and de-duplicated (empty ⇒ `Last`-only).
     pub days: Vec<u8>,
-    /// Whether the `last` keyword was present (⇒ run on each month's real last day).
+    /// Whether the `Last` keyword was present (⇒ run on each month's real last day).
     pub last: bool,
-    /// Ordinal-weekday tokens (`first-mon`, `last-fri`), sorted and de-duplicated.
+    /// Ordinal-weekday tokens (`First_Mon`, `Last_Fri`), sorted and de-duplicated.
     pub ordinals: Vec<OrdinalDayToken>,
     /// IANA zone name (empty ⇒ system-local). Opaque to config.
     pub timezone: String,
@@ -296,9 +296,9 @@ fn parse_events(settings: &SettingsTree) -> Vec<EventKindToken> {
     for tok in settings.list("events") {
         // `schema::trigger` admits only an `EVENT_TOKENS` word, so none is skipped.
         let kind = match tok.as_str() {
-            "create" => EventKindToken::Create,
-            "modify" => EventKindToken::Modify,
-            "delete" => EventKindToken::Delete,
+            "Create" => EventKindToken::Create,
+            "Modify" => EventKindToken::Modify,
+            "Delete" => EventKindToken::Delete,
             _ => continue,
         };
         if !kinds.contains(&kind) {
@@ -366,7 +366,7 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
             "day",
             0,
             "setting `day` is required and must list at least one day-of-month \
-             (1..=31, `last`, or an ordinal weekday like `first-mon`/`first-weekday`)"
+             (1..=31, `Last`, or an ordinal weekday like `First_Mon`/`First_Weekday`)"
                 .to_owned(),
         ));
     }
@@ -386,13 +386,13 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
 struct DayTokens {
     /// Numeric days-of-month, sorted and de-duplicated.
     days: Vec<u8>,
-    /// Whether the bare `last` keyword was present.
+    /// Whether the bare `Last` keyword was present.
     last: bool,
     /// Ordinal-weekday tokens, sorted and de-duplicated.
     ordinals: Vec<OrdinalDayToken>,
 }
 
-/// Parses the `day` flag-list into its numeric, `last` and ordinal parts, de-duplicated
+/// Parses the `day` flag-list into its numeric, `Last` and ordinal parts, de-duplicated
 /// and sorted.
 fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
     let tokens = settings.list("day");
@@ -400,7 +400,7 @@ fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
     let mut ordinals: Vec<OrdinalDayToken> = Vec::new();
     let mut last = false;
     for tok in tokens {
-        if tok == "last" {
+        if tok == "Last" {
             last = true;
             continue;
         }
@@ -410,7 +410,7 @@ fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
             }
             continue;
         }
-        // `schema::trigger` admits only `1..=31`, `last` or an ordinal weekday word.
+        // `schema::trigger` admits only `1..=31`, `Last` or an ordinal weekday word.
         if let Some(ordinal) = parse_ordinal_day(&tok) {
             if !ordinals.contains(&ordinal) {
                 ordinals.push(ordinal);
@@ -426,11 +426,11 @@ fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
     }
 }
 
-/// Parses one canonical `<ordinal>-<half>` token, the only accepted spelling. The weekday
+/// Parses one canonical `<ordinal>_<half>` token, the only accepted spelling. The weekday
 /// half shares [`WEEKDAY_TOKENS`] with `daily`; the class word is deliberately not
 /// shared.
 fn parse_ordinal_day(tok: &str) -> Option<OrdinalDayToken> {
-    let (ord, half) = tok.split_once('-')?;
+    let (ord, half) = tok.split_once('_')?;
     let ordinal = match ORDINAL_TOKENS.iter().position(|o| *o == ord)? {
         0 => OrdinalToken::First,
         1 => OrdinalToken::Second,
@@ -695,7 +695,7 @@ mod tests {
     fn daily_reads_at_day_and_timezone() {
         let cfg = daily_config(&tree(vec![
             list("at", &["09:00", "13:30", "17:00"]),
-            list("day", &["mon", "tue", "wed", "thu", "fri"]),
+            list("day", &["Mon", "Tue", "Wed", "Thu", "Fri"]),
             scalar("timezone", "Asia/Tokyo"),
         ]))
         .expect("valid daily");
@@ -731,7 +731,7 @@ mod tests {
     fn daily_dedupes_repeated_days() {
         let cfg = daily_config(&tree(vec![
             scalar("at", "09:00"),
-            list("day", &["mon", "mon", "tue"]),
+            list("day", &["Mon", "Mon", "Tue"]),
         ]))
         .expect("valid");
         assert_eq!(cfg.days, vec![0, 1]);
@@ -742,7 +742,7 @@ mod tests {
     #[test]
     fn monthly_reads_day_at_and_timezone() {
         let cfg = monthly_config(&tree(vec![
-            list("day", &["1", "15", "last"]),
+            list("day", &["1", "15", "Last"]),
             list("at", &["09:00", "17:00"]),
             scalar("timezone", "Asia/Kolkata"),
         ]))
@@ -789,16 +789,16 @@ mod tests {
 
     #[test]
     fn monthly_last_alone_parses() {
-        // `day last` with no numerics: the combined set is non-empty.
-        let cfg = monthly_config(&tree(vec![scalar("day", "last"), scalar("at", "09:00")]))
-            .expect("day last parses");
+        // `day Last` with no numerics: the combined set is non-empty.
+        let cfg = monthly_config(&tree(vec![scalar("day", "Last"), scalar("at", "09:00")]))
+            .expect("day Last parses");
         assert_eq!(cfg.days, Vec::<u8>::new());
         assert!(cfg.last);
     }
 
     // --- monthly ordinal weekdays (ADR-0054) -------------------------------
 
-    /// Shorthand for the token an `<ordinal>-<weekday>` word parses to.
+    /// Shorthand for the token an `<ordinal>_<weekday>` word parses to.
     fn ord(ordinal: OrdinalToken, weekday: u8) -> OrdinalDayToken {
         OrdinalDayToken {
             ordinal,
@@ -806,7 +806,7 @@ mod tests {
         }
     }
 
-    /// Shorthand for the token an `<ordinal>-weekday` **class** word parses to.
+    /// Shorthand for the token an `<ordinal>_Weekday` **class** word parses to.
     fn ord_class(ordinal: OrdinalToken) -> OrdinalDayToken {
         OrdinalDayToken {
             ordinal,
@@ -822,12 +822,12 @@ mod tests {
             list(
                 "day",
                 &[
-                    "first-mon",
-                    "second-tue",
-                    "third-wed",
-                    "fourth-thu",
-                    "fifth-fri",
-                    "last-sat",
+                    "First_Mon",
+                    "Second_Tue",
+                    "Third_Wed",
+                    "Fourth_Thu",
+                    "Fifth_Fri",
+                    "Last_Sat",
                 ],
             ),
             scalar("at", "09:00"),
@@ -853,17 +853,17 @@ mod tests {
         assert_eq!(
             spelled,
             vec![
-                "first-mon",
-                "second-tue",
-                "third-wed",
-                "fourth-thu",
-                "fifth-fri",
-                "last-sat",
+                "First_Mon",
+                "Second_Tue",
+                "Third_Wed",
+                "Fourth_Thu",
+                "Fifth_Fri",
+                "Last_Sat",
             ]
         );
-        // `sun` is the one weekday the round-trip above misses (six ordinals, seven days).
+        // `Sun` is the one weekday the round-trip above misses (six ordinals, seven days).
         let sunday = monthly_config(&tree(vec![
-            scalar("day", "first-sun"),
+            scalar("day", "First_Sun"),
             scalar("at", "09:00"),
         ]))
         .expect("valid");
@@ -871,11 +871,11 @@ mod tests {
     }
 
     /// A list mixing all three token kinds puts each in its own
-    /// field — `last` and `last-fri` are different tokens that do not interact.
+    /// field — `Last` and `Last_Fri` are different tokens that do not interact.
     #[test]
     fn monthly_mixes_numerics_last_and_ordinals() {
         let cfg = monthly_config(&tree(vec![
-            list("day", &["1", "last", "first-mon", "last-fri"]),
+            list("day", &["1", "Last", "First_Mon", "Last_Fri"]),
             scalar("at", "09:00"),
         ]))
         .expect("valid monthly");
@@ -892,7 +892,7 @@ mod tests {
     #[test]
     fn monthly_dedupes_and_sorts_ordinals() {
         let cfg = monthly_config(&tree(vec![
-            list("day", &["last-fri", "first-mon", "last-fri"]),
+            list("day", &["Last_Fri", "First_Mon", "Last_Fri"]),
             scalar("at", "09:00"),
         ]))
         .expect("valid");
@@ -902,40 +902,40 @@ mod tests {
         );
     }
 
-    /// An ordinal alone satisfies the required-non-empty day set (no numerics, no `last`).
+    /// An ordinal alone satisfies the required-non-empty day set (no numerics, no `Last`).
     #[test]
     fn monthly_an_ordinal_alone_satisfies_the_required_day_set() {
         let cfg = monthly_config(&tree(vec![
-            scalar("day", "last-fri"),
+            scalar("day", "Last_Fri"),
             scalar("at", "09:00"),
         ]))
-        .expect("day last-fri parses");
+        .expect("day Last_Fri parses");
         assert_eq!(cfg.days, Vec::<u8>::new());
         assert!(!cfg.last);
         assert_eq!(cfg.ordinals, vec![ord(OrdinalToken::Last, 4)]);
     }
 
-    /// A numeric-only config carries no ordinals: `day 1 15 last` is a plain day list.
+    /// A numeric-only config carries no ordinals: `day 1 15 Last` is a plain day list.
     #[test]
     fn monthly_numeric_only_config_has_no_ordinals() {
         let cfg = monthly_config(&tree(vec![
-            list("day", &["1", "15", "last"]),
+            list("day", &["1", "15", "Last"]),
             scalar("at", "09:00"),
         ]))
         .expect("valid");
         assert_eq!(cfg.ordinals, Vec::<OrdinalDayToken>::new());
     }
 
-    /// The required-`day` message names the ordinal form alongside the numerics/`last`.
+    /// The required-`day` message names the ordinal form alongside the numerics/`Last`.
     #[test]
     fn monthly_required_day_message_names_the_ordinal_form() {
         let err = monthly_config(&tree(vec![scalar("at", "09:00")])).unwrap_err();
-        assert!(err.problem.contains("first-mon"), "{}", err.problem);
+        assert!(err.problem.contains("First_Mon"), "{}", err.problem);
     }
 
     // --- monthly weekday class (ADR-0078) ----------------------------------
 
-    /// Every ordinal word × the `weekday` class parses, and each round-trips back
+    /// Every ordinal word × the `Weekday` class parses, and each round-trips back
     /// out through the canonical `token()` spelling — the one seam the overshoot warning
     /// renders through.
     #[test]
@@ -944,12 +944,12 @@ mod tests {
             list(
                 "day",
                 &[
-                    "first-weekday",
-                    "second-weekday",
-                    "third-weekday",
-                    "fourth-weekday",
-                    "fifth-weekday",
-                    "last-weekday",
+                    "First_Weekday",
+                    "Second_Weekday",
+                    "Third_Weekday",
+                    "Fourth_Weekday",
+                    "Fifth_Weekday",
+                    "Last_Weekday",
                 ],
             ),
             scalar("at", "09:00"),
@@ -975,32 +975,32 @@ mod tests {
         assert_eq!(
             spelled,
             vec![
-                "first-weekday",
-                "second-weekday",
-                "third-weekday",
-                "fourth-weekday",
-                "fifth-weekday",
-                "last-weekday",
+                "First_Weekday",
+                "Second_Weekday",
+                "Third_Weekday",
+                "Fourth_Weekday",
+                "Fifth_Weekday",
+                "Last_Weekday",
             ]
         );
     }
 
     /// The load half: the class mixes freely with the other three token kinds in one
-    /// list, each landing in its own field, sorted and de-duplicated. `last`, `last-fri`
-    /// and `last-weekday` are three **different** tokens (ADR-0078 §6) and all survive.
+    /// list, each landing in its own field, sorted and de-duplicated. `Last`, `Last_Fri`
+    /// and `Last_Weekday` are three **different** tokens (ADR-0078 §6) and all survive.
     #[test]
     fn monthly_mixes_the_class_with_numerics_last_and_named_ordinals() {
         let cfg = monthly_config(&tree(vec![
             list(
                 "day",
                 &[
-                    "last-weekday",
+                    "Last_Weekday",
                     "1",
-                    "first-weekday",
-                    "last",
-                    "first-mon",
-                    "last-fri",
-                    "first-weekday",
+                    "First_Weekday",
+                    "Last",
+                    "First_Mon",
+                    "Last_Fri",
+                    "First_Weekday",
                 ],
             ),
             scalar("at", "09:00"),
@@ -1009,7 +1009,7 @@ mod tests {
         assert_eq!(cfg.days, vec![1]);
         assert!(cfg.last);
         // Named halves sort before the class at the same ordinal (`DayTargetToken`'s
-        // declaration order), and the repeated `first-weekday` appears once.
+        // declaration order), and the repeated `First_Weekday` appears once.
         assert_eq!(
             cfg.ordinals,
             vec![
@@ -1026,7 +1026,7 @@ mod tests {
     #[test]
     fn monthly_required_day_message_names_the_class() {
         let err = monthly_config(&tree(vec![scalar("at", "09:00")])).unwrap_err();
-        assert!(err.problem.contains("first-weekday"), "{}", err.problem);
+        assert!(err.problem.contains("First_Weekday"), "{}", err.problem);
     }
 
     // --- hourly ------------------------------------------------------------
@@ -1036,7 +1036,7 @@ mod tests {
         let cfg = hourly_config(&tree(vec![
             list("at", &[":15", ":45"]),
             list("between", &["08:00", "20:00"]),
-            list("day", &["sat", "sun"]),
+            list("day", &["Sat", "Sun"]),
             scalar("timezone", "UTC"),
         ]))
         .expect("valid hourly");
@@ -1117,9 +1117,9 @@ mod tests {
         opening.line = 12;
         let mut closing = scalar("at", ":45");
         closing.line = 13;
-        let mut weekdays = scalar("day", "mon");
+        let mut weekdays = scalar("day", "Mon");
         weekdays.line = 14;
-        let mut weekend = list("day", &["sat", "sun"]);
+        let mut weekend = list("day", &["Sat", "Sun"]);
         weekend.line = 15;
         let cfg = hourly_config(&tree(vec![opening, closing, weekdays, weekend])).unwrap();
         assert_eq!(cfg.at, vec![0, 15, 45]);
@@ -1132,7 +1132,7 @@ mod tests {
     fn watch_reads_paths_events_glob_ignore_and_debounce() {
         let cfg = fswatch_config(&tree(vec![
             list("paths", &["content", "assets", "config.toml"]),
-            list("events", &["create", "modify", "delete"]),
+            list("events", &["Create", "Modify", "Delete"]),
             list("glob", &["**/*.md", "**/*.scss"]),
             list("ignore", &[".git", "node_modules", "*.tmp"]),
             scalar("debounce", "500ms"),
@@ -1175,7 +1175,7 @@ mod tests {
     fn watch_dedupes_repeated_events() {
         let cfg = fswatch_config(&tree(vec![
             scalar("paths", "content"),
-            list("events", &["modify", "modify", "create"]),
+            list("events", &["Modify", "Modify", "Create"]),
         ]))
         .expect("valid");
         assert_eq!(
@@ -1239,7 +1239,7 @@ mod tests {
             list("paths", &["/srv/données/content", "/srv/데이터"]),
             list("glob", &["**/*.md"]),
             scalar("paths", "/var/lib/acme/a very long asset root/assets"),
-            list("events", &["create", "modify"]),
+            list("events", &["Create", "Modify"]),
             list("glob", &["**/*.scss", "**/*.träge"]),
             scalar("debounce", "200ms"),
         ]))

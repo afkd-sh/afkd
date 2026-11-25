@@ -20,7 +20,7 @@ docs :: service(fswatch) {
 
            "*.tmp",
            "日本/**"
-  events   create, modify; debounce 2s
+  events   Create, Modify; debounce 2s
   work_dir REPO
   env {
     LOG_LEVEL: env.get("LOG_LEVEL") ?? "info",

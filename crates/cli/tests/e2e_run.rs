@@ -93,8 +93,8 @@ nightly :: service(daily) {
 
 /// `day` gates `daily` and `hourly` alike, through the whole binary. The fake now is
 /// `2026-06-24T12:59:59Z`, a Wednesday one second before both the `13:00` and the `:00`
-/// boundary, so all four services reach a target on the same tick: the two on `day wed` run,
-/// and the two on `day thu` wait for Thursday. The sentinel writer sleeps a second first, so
+/// boundary, so all four services reach a target on the same tick: the two on `day Wed` run,
+/// and the two on `day Thu` wait for Thursday. The sentinel writer sleeps a second first, so
 /// a Thursday service that wrongly fired on that tick has had time to leave its file.
 #[test]
 fn daily_and_hourly_run_only_on_their_day() {
@@ -103,7 +103,7 @@ fn daily_and_hourly_run_only_on_their_day() {
 
 daily_wed :: service(daily) {
   at       "13:00"
-  day      wed
+  day      Wed
   timezone "UTC"
 
   on_run proc(run: afkd.Run) {
@@ -120,7 +120,7 @@ daily_wed :: service(daily) {
 
 hourly_wed :: service(hourly) {
   at       ":00"
-  day      wed
+  day      Wed
   timezone "UTC"
 
   on_run proc(run: afkd.Run) {
@@ -130,7 +130,7 @@ hourly_wed :: service(hourly) {
 
 daily_thu :: service(daily) {
   at       "13:00"
-  day      thu
+  day      Thu
   timezone "UTC"
 
   on_run proc(run: afkd.Run) {
@@ -140,7 +140,7 @@ daily_thu :: service(daily) {
 
 hourly_thu :: service(hourly) {
   at       ":00"
-  day      thu
+  day      Thu
   timezone "UTC"
 
   on_run proc(run: afkd.Run) {
@@ -158,7 +158,7 @@ hourly_thu :: service(hourly) {
     for name in ["daily-thu.txt", "hourly-thu.txt"] {
         assert!(
             !dir.path().join(name).exists(),
-            "a `day thu` service ran on a Wednesday: {name}"
+            "a `day Thu` service ran on a Wednesday: {name}"
         );
     }
 }
@@ -167,7 +167,7 @@ hourly_thu :: service(hourly) {
 /// binary. The daemon's zone is UTC and the fake now `2026-06-24T12:59:59Z`, a Wednesday one
 /// second before the `13:00` and `:00` boundaries. The `daily` service's `day` is the constant
 /// `MIDWEEK`, so it runs, and its code compares the day `time.weekday` reads with that same
-/// constant, a member and a member in full. The `hourly` one is set to `time.Weekday.thu` and
+/// constant, a member and a member in full. The `hourly` one is set to `time.Weekday.Thu` and
 /// waits for Thursday; the sentinel writer sleeps a second first, so had it fired on that
 /// tick, its file would be there.
 #[test]
@@ -175,7 +175,7 @@ fn a_weekday_read_in_code_is_the_day_its_setting_names() {
     let dir = dir_with_config(
         r#"import "afkd"; import "std:time"; import "svc:daily"; import "svc:hourly"
 
-MIDWEEK :: time.Weekday.wed
+MIDWEEK :: time.Weekday.Wed
 
 payroll :: service(daily) {
   at       "13:00"
@@ -186,7 +186,7 @@ payroll :: service(daily) {
     match sh("test ! -f done.marker") {
       .Ok(_) => {
         today := time.weekday(time.now())
-        $ echo #{today} #{today == MIDWEEK} #{today == .wed} #{today != time.Weekday.thu} 水曜 ✓ > result.txt
+        $ echo #{today} #{today == MIDWEEK} #{today == .Wed} #{today != time.Weekday.Thu} 水曜 ✓ > result.txt
         $ sleep 1
         $ touch done.marker
       }
@@ -197,7 +197,7 @@ payroll :: service(daily) {
 
 timesheets :: service(hourly) {
   at       ":00"
-  day      time.Weekday.thu
+  day      time.Weekday.Thu
   timezone "UTC"
 
   on_run proc(run: afkd.Run) {
@@ -216,11 +216,11 @@ timesheets :: service(hourly) {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert_eq!(
         read_trimmed(dir.path(), "result.txt"),
-        "wed true true true 水曜 ✓"
+        "Wed true true true 水曜 ✓"
     );
     assert!(
         !dir.path().join("thu.txt").exists(),
-        "a service set to time.Weekday.thu ran on a Wednesday"
+        "a service set to time.Weekday.Thu ran on a Wednesday"
     );
 }
 

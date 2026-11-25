@@ -45,7 +45,7 @@ fn watch_trigger_runs_when_a_watched_path_changes() {
 
 worker :: service(fswatch) {
   paths    [ "watched" ]
-  events   [ create, modify ]
+  events   [ Create, Modify ]
   debounce 50ms
 
   on_run proc(run: afkd.Run, changes: list[str]) {
@@ -93,7 +93,7 @@ fn an_untyped_watch_slot_reads_the_changes_its_kind_passes() {
 
 worker :: service(fswatch) {
   paths    [ "watched" ]
-  events   [ create, modify ]
+  events   [ Create, Modify ]
   debounce 50ms
 
   on_run proc(run, changes) {

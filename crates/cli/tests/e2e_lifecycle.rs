@@ -30,7 +30,7 @@ fn one_interrupt_runs_every_services_on_stop_once() {
 
 alpha :: service(interval) {
   every     100ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f alpha.done") {
@@ -424,12 +424,12 @@ driver :: service(interval) {
 }
 
 /// Driven through the real binary: a service with no `keep_runs` keeps only the runs
-/// that failed (`on_fail`, the default). `probe` is bounced start → run → stop with every
+/// that failed (`On_Fail`, the default). `probe` is bounced start → run → stop with every
 /// body clean, so after the graceful drain it has **no entry at all** under
 /// `<state dir>/runs/`, since the default governs every body, not trigger runs only.
 /// `flaky` fails its first run, then runs clean, and only then does `probe` drop the
 /// sentinel: the failed run alone is moved onto disk, transcript and all. Nothing is left
-/// in the pinned temp tree their live scratch was minted in, and the `keep_runs always`
+/// in the pinned temp tree their live scratch was minted in, and the `keep_runs Always`
 /// control beside them keeps its clean runs, so this pins the default and the opt-in in
 /// one supervised run.
 #[test]
@@ -478,7 +478,7 @@ flaky :: service(interval) {
 
 keeper :: service(interval) {
   every     100ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     $ echo "kept ✓"
@@ -524,7 +524,7 @@ keeper :: service(interval) {
     assert!(
         kept.iter()
             .any(|log| std::fs::read_to_string(log).is_ok_and(|body| body.contains("kept ✓"))),
-        "a keep_runs always service still keeps its clean runs: {kept:?}",
+        "a keep_runs Always service still keeps its clean runs: {kept:?}",
     );
 }
 
@@ -580,7 +580,7 @@ fn snapshot_history(home: &std::path::Path, service: &str) -> (u64, u64, u64, u6
 /// Driven through the real binary across a restart: a service with no `keep_runs` keeps only
 /// its failed runs, so its run dirs are not its history, and a restarted daemon does not read
 /// them as one. `flaky` fails its first manual run and runs clean three times; `keeper` does the
-/// same under `keep_runs always`. Both read 4 runs and 1 failure live. After a graceful drain
+/// same under `keep_runs Always`. Both read 4 runs and 1 failure live. After a graceful drain
 /// `flaky` has its one failed dir on disk, and the restarted daemon's attach snapshot counts it
 /// as no run at all, where folding it would read 1 run and 1 failure: every run a fault.
 /// `keeper`'s kept dirs are all its runs, so it boots with the same 4 and 1 it had.
@@ -604,7 +604,7 @@ flaky :: service(manual) {
 }
 
 keeper :: service(manual) {
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f keeper.failed") {
@@ -702,7 +702,7 @@ keeper :: service(manual) {
     assert_eq!(
         (runs, failures),
         (4, 1),
-        "a keep_runs always service boots with the counts folded from all its runs"
+        "a keep_runs Always service boots with the counts folded from all its runs"
     );
     assert!(
         ok_run_time <= run_time && last_activity.is_some(),

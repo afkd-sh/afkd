@@ -22,7 +22,7 @@ far :: service(hourly) {
 }
 
 unicode :: service(monthly) {
-  day      last
+  day      Last
   at       "18:00"
   timezone "Asia/東京" // error: unknown timezone "Asia/東京" // hint: write an IANA zone name
   on_run proc(run: afkd.Run) {

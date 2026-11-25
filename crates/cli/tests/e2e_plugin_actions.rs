@@ -903,7 +903,7 @@ import "@test/vault"
 
 safe :: service(interval) {{
   every     200ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
@@ -1117,7 +1117,7 @@ import "@test/desk"
 
 triage :: service(interval) {{
   every     200ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
@@ -1282,7 +1282,7 @@ import "@test/meter"
 
 audit :: service(interval) {{
   every     200ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}

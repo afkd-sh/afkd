@@ -864,7 +864,7 @@ Bad_File :: struct { path: str, reason: str }
 
 critic :: agent(claude)->list[Bad_File] {
   model "opus"
-  effort high
+  effort High
   timeout 30m
   allow "Read", "Grep — 日本"
 }
@@ -882,7 +882,7 @@ Bad_File :: struct { path: str, reason: str }
 
 critic :: agent(claude) -> list[Bad_File] {
   model   "opus"
-  effort  high
+  effort  High
   timeout 30m
   allow   "Read", "Grep — 日本"
 }
@@ -907,11 +907,11 @@ fn an_agents_call_prints_as_any_call_does() {
 quick :: claude.agent(
   model="haiku",
 )
-reviewer :: claude.agent(model="opus — 日本", timeout=20m, effort=.high, permission_mode=.dont_ask, allow=[ "Read", "Grep", "Bash(cargo test:*)" ])
+reviewer :: claude.agent(model="opus — 日本", timeout=20m, effort=.High, permission_mode=.Dont_Ask, allow=[ "Read", "Grep", "Bash(cargo test:*)" ])
 critic :: claude.agent(
   model="opus",
   // reads the diff, never writes it
-  allow=[ "Read" ], effort=.max,
+  allow=[ "Read" ], effort=.Max,
 )
 "#,
         r#"import "ai:claude"
@@ -920,15 +920,15 @@ quick :: claude.agent(model="haiku")
 reviewer :: claude.agent(
   model="opus — 日本",
   timeout=20m,
-  effort=.high,
-  permission_mode=.dont_ask,
+  effort=.High,
+  permission_mode=.Dont_Ask,
   allow=[ "Read", "Grep", "Bash(cargo test:*)" ],
 )
 critic :: claude.agent(
   model="opus",
   // reads the diff, never writes it
   allow=[ "Read" ],
-  effort=.max,
+  effort=.Max,
 )
 "#,
     );
@@ -1180,7 +1180,7 @@ review :: proc(diff: str) -> bool {
   // the critic, local to review
   critic :: claude.agent(
     model="opus", // the strongest
-    effort=.high,
+    effort=.High,
     // more settings to come
   )
   MAX_TRIES :: 3
@@ -1203,7 +1203,7 @@ review :: proc(diff: str) -> bool {
   // the critic, local to review
   critic :: claude.agent(
     model="opus", // the strongest
-    effort=.high,
+    effort=.High,
     // more settings to come
   )
   MAX_TRIES       :: 3
@@ -1250,7 +1250,7 @@ fn a_queue_place_is_one_value_aligned_with_its_siblings() {
     // spacing a call's do, and the column the run's keys align to counts the key alone.
     let before = r#"builder :: service(fswatch) {
   paths "src — 日本"
-  queue   heavy( priority = .high,weight=99 )
+  queue   heavy( priority = .High,weight=99 )
   autostart false
 
   on_run proc(run: afkd.Run, changes: list[str]) {
@@ -1262,7 +1262,7 @@ fn a_queue_place_is_one_value_aligned_with_its_siblings() {
 "#;
     let after = r#"builder :: service(fswatch) {
   paths     "src — 日本"
-  queue     heavy(priority=.high, weight=99)
+  queue     heavy(priority=.High, weight=99)
   autostart false
 
   on_run proc(run: afkd.Run, changes: list[str]) {
@@ -1286,7 +1286,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   timeout 30m // d
   tags "nightly" // e
   on_run proc(run: afkd.Run) { task(run) } // f
-  keep_runs on_fail // g
+  keep_runs On_Fail // g
   description "the nightly build" // h
   env {
     LANG: "ja_JP.UTF-8", // i
@@ -1305,7 +1305,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
 
   on_run proc(run: afkd.Run) { task(run) } // f
 
-  keep_runs   on_fail             // g
+  keep_runs   On_Fail             // g
   description "the nightly build" // h
   env {
     LANG: "ja_JP.UTF-8", // i
@@ -2070,14 +2070,14 @@ fn a_multiline_one_statement_block_stays_multiline() {
 #[test]
 fn two_statements_on_one_line_split() {
     let before = r#"f :: proc() { fetch(); build() }
-b :: claude.agent(model="opus", effort=.high)
+b :: claude.agent(model="opus", effort=.High)
 "#;
     let after = r#"f :: proc() {
   fetch()
   build()
 }
 
-b :: claude.agent(model="opus", effort=.high)
+b :: claude.agent(model="opus", effort=.High)
 "#;
     assert_format_keeps_values(before, after);
 }
@@ -3878,8 +3878,8 @@ staging :: Target {
 
 docs :: service(fswatch) {
   paths     "docs — 日本"
-  keep_runs always
-  events    [ create, modify ]
+  keep_runs Always
+  events    [ Create, Modify ]
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
@@ -3903,8 +3903,8 @@ staging :: Target {
 
 docs :: service(fswatch) {
   paths     "docs — 日本"
-  keep_runs always
-  events    create, modify
+  keep_runs Always
+  events    Create, Modify
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs

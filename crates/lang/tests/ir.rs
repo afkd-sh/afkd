@@ -256,7 +256,7 @@ b :: agent(claude) {
 
 #[test]
 fn enum_words_stay_words_and_strings_stay_strings() {
-    // A queue named `high` does not turn `effort high` into a reference to it, and a
+    // A queue named `high` does not turn `effort High` into a reference to it, and a
     // constant is read where it is named.
     let program = ir_of(
         r#"import "ai:claude"
@@ -265,8 +265,8 @@ high :: queue
 WORD :: "not the word"
 
 b :: agent(claude) {
-  effort          high
-  permission_mode accept_edits
+  effort          High
+  permission_mode Accept_Edits
   model           WORD
 }
 "#,
@@ -275,11 +275,11 @@ b :: agent(claude) {
     let agent = &program.agents[0].settings;
     assert_eq!(
         agent.get("effort"),
-        Some(&SettingValue::Word("high".into()))
+        Some(&SettingValue::Word("High".into()))
     );
     assert_eq!(
         agent.get("permission_mode"),
-        Some(&SettingValue::Word("accept_edits".into()))
+        Some(&SettingValue::Word("Accept_Edits".into()))
     );
     assert_eq!(
         agent.get("model"),
@@ -290,7 +290,7 @@ b :: agent(claude) {
         r#"import "afkd"; import "svc:monthly"
 
 m :: service(monthly) {
-  day [ 1, first_mon, last ]
+  day [ 1, First_Mon, Last ]
   at  [ "09:00" ]
   on_run proc(run: afkd.Run) {
     $ true
@@ -303,8 +303,8 @@ m :: service(monthly) {
         service(&program, "m").get("day"),
         Some(&SettingValue::List(vec![
             SettingValue::Value(Value::Int(1)),
-            SettingValue::Word("first_mon".into()),
-            SettingValue::Word("last".into()),
+            SettingValue::Word("First_Mon".into()),
+            SettingValue::Word("Last".into()),
         ]))
     );
 }
@@ -524,7 +524,7 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         panic!("read_write is a list: {jail:?}");
     };
     assert_eq!(binds[3], text("/home/user/.cargo/"));
-    // `session per_item` is the enum word.
+    // `session Per_Item` is the enum word.
     let discusser = program
         .agents
         .iter()
@@ -532,7 +532,7 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         .expect("the discusser agent");
     assert_eq!(
         discusser.settings.get("session"),
-        Some(&SettingValue::Word("per_item".into()))
+        Some(&SettingValue::Word("Per_Item".into()))
     );
     // Each slot names everything its kind passes: the run, except to `on_claim`, which
     // runs before it.
@@ -645,12 +645,12 @@ import "ops"
 HEAVY :: 99
 
 builder :: service(manual) {
-  queue ops.heavy(priority=.high, weight=HEAVY)
+  queue ops.heavy(priority=.High, weight=HEAVY)
   on_run proc(run: afkd.Run) { }
 }
 
 tidy :: service(manual) {
-  queue ops.heavy(weight=2, priority=afkd.Priority.low)
+  queue ops.heavy(weight=2, priority=afkd.Priority.Low)
   on_run proc(run: afkd.Run) { }
 }
 
@@ -675,7 +675,7 @@ docs :: service(manual) {
     assert_eq!(
         service(&program, "builder").get("queue"),
         Some(&place(&[
-            ("priority", Value::Str("high".into())),
+            ("priority", Value::Str("High".into())),
             ("weight", Value::Int(99)),
         ]))
     );
@@ -683,7 +683,7 @@ docs :: service(manual) {
         service(&program, "tidy").get("queue"),
         Some(&place(&[
             ("weight", Value::Int(2)),
-            ("priority", Value::Str("low".into())),
+            ("priority", Value::Str("Low".into())),
         ]))
     );
     assert_eq!(
@@ -2353,8 +2353,8 @@ fn bare_and_bracketed_settings_lists_build_the_same() {
     assert_eq!(
         get("events"),
         Some(&SettingValue::List(vec![
-            SettingValue::Word("create".into()),
-            SettingValue::Word("modify".into()),
+            SettingValue::Word("Create".into()),
+            SettingValue::Word("Modify".into()),
         ]))
     );
     assert_eq!(get("match"), Some(&strings(&["**/*.md"])));
@@ -2378,7 +2378,7 @@ work_jail :: jail {
 
 docs :: service(fswatch) {
   paths  DOC_PATHS
-  events modify
+  events Modify
   match  "**/*.md"
   jail work_jail
   on_run proc(run: afkd.Run, changes: list[str]) {
@@ -2395,7 +2395,7 @@ mid :: service(monthly) {
 }
 
 end :: service(monthly) {
-  day last, 1
+  day Last, 1
   at  "23:30", "06:00"
   on_run proc(run: afkd.Run) {
     $ make
@@ -2416,7 +2416,7 @@ end :: service(monthly) {
     assert_eq!(
         docs.get("events"),
         Some(&SettingValue::List(vec![SettingValue::Word(
-            "modify".into()
+            "Modify".into()
         )]))
     );
     assert_eq!(
@@ -2439,7 +2439,7 @@ end :: service(monthly) {
     assert_eq!(
         end.get("day"),
         Some(&SettingValue::List(vec![
-            SettingValue::Word("last".into()),
+            SettingValue::Word("Last".into()),
             SettingValue::Value(Value::Int(1)),
         ]))
     );
@@ -2674,7 +2674,7 @@ fn a_plugin_kinds_setting_builds_each_bare_word_as_a_word() {
 
 /// What every row of `a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling`
 /// declares above the definition it sets: a constant, a proc and a struct for each value code
-/// writes in place of a setting's own spelling, and a queue named `mon`, which a bare `day mon`
+/// writes in place of a setting's own spelling, and a queue named `mon`, which a bare `day Mon`
 /// is never.
 const SPELLED_HEADER: &str = r#"import "afkd"; import "std:env"; import "std:time"
 import "svc:manual"; import "svc:fswatch"; import "svc:daily"; import "svc:hourly"; import "svc:monthly"
@@ -2691,8 +2691,8 @@ EVERY  :: 5m
 OFF    :: false
 NOBODY :: env.get("AFKD_NO_SUCH_VAR")
 OPS    :: env.get("AFKD_OPS")
-FRI    :: time.Weekday.fri
-DAYS   :: [ time.Weekday.mon, FRI ]
+FRI    :: time.Weekday.Fri
+DAYS   :: [ time.Weekday.Mon, FRI ]
 
 top_priority :: proc() -> tracker.Priority {
   .urgent
@@ -2741,18 +2741,18 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
         (
             "a list of afkd's words",
             fswatch,
-            "events create, modify",
-            &["events [ create, modify ]"],
+            "events Create, Modify",
+            &["events [ Create, Modify ]"],
         ),
-        ("a lone word of a list", daily, "day mon", &["day [ mon ]"]),
+        ("a lone word of a list", daily, "day Mon", &["day [ Mon ]"]),
         (
             "a list of time.Weekday",
             daily,
-            "day mon, fri",
+            "day Mon, Fri",
             &[
-                "day [ mon, fri ]",
-                "day time.Weekday.mon, FRI",
-                "day [ mon, time.Weekday.fri ]",
+                "day [ Mon, Fri ]",
+                "day time.Weekday.Mon, FRI",
+                "day [ Mon, time.Weekday.Fri ]",
                 "day DAYS",
                 "day work_days()",
             ],
@@ -2760,20 +2760,20 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
         (
             "a lone time.Weekday",
             daily,
-            "day fri",
-            &["day FRI", "day time.Weekday.fri", "day [ FRI ]"],
+            "day Fri",
+            &["day FRI", "day time.Weekday.Fri", "day [ FRI ]"],
         ),
         (
             "an hourly list of time.Weekday",
             hourly,
-            "day mon, fri",
-            &["day DAYS", "day [ mon, FRI ]"],
+            "day Mon, Fri",
+            &["day DAYS", "day [ Mon, FRI ]"],
         ),
         (
             "words beside values",
             monthly,
-            "day 1, first_mon, last",
-            &["day [ 1, first_mon, last ]"],
+            "day 1, First_Mon, Last",
+            &["day [ 1, First_Mon, Last ]"],
         ),
         (
             "a plugin enum's member",
@@ -2894,27 +2894,27 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
         ),
         (
             daily,
-            "day time.Weekday.mon, FRI",
+            "day time.Weekday.Mon, FRI",
             "day",
-            SettingValue::List(vec![word("mon"), word("fri")]),
+            SettingValue::List(vec![word("Mon"), word("Fri")]),
         ),
         (
             daily,
             "day DAYS",
             "day",
-            SettingValue::List(vec![word("mon"), word("fri")]),
+            SettingValue::List(vec![word("Mon"), word("Fri")]),
         ),
         (
             hourly,
             "day DAYS",
             "day",
-            SettingValue::List(vec![word("mon"), word("fri")]),
+            SettingValue::List(vec![word("Mon"), word("Fri")]),
         ),
         (
             daily,
             "day FRI",
             "day",
-            SettingValue::List(vec![word("fri")]),
+            SettingValue::List(vec![word("Fri")]),
         ),
     ] {
         assert_eq!(build(body, line).0.get(key), Some(&value), "{line}");
@@ -2990,7 +2990,7 @@ run_check :: proc(name: str) -> bool {{
   name == "lint"
 }}
 
-EFFORT :: claude.Effort.high
+EFFORT :: claude.Effort.High
 
 site :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -3009,14 +3009,14 @@ site :: service(manual) {{
         r#"    critic :: agent(claude) -> Verdict {
       model           "opus — 日本"
       effort          EFFORT
-      permission_mode dont_ask
+      permission_mode Dont_Ask
       allow           "Read", "Grep", "Bash(make *)"
-      session         shared
+      session         Shared
       tools           run_check
     }
     helper :: agent(claude) {
       timeout 30m
-      effort  high
+      effort  High
       skills  "review"
     }"#,
     );

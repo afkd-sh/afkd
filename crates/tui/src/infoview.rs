@@ -528,7 +528,7 @@ mod tests {
         // carries the conditional orphan `Config` and poisoned `Recovery` rows. Every label
         // and header is Title case.
         let rich = || {
-            let mut m = model_on_lane_sized("インフラ.重いキュー", "high", Some(2));
+            let mut m = model_on_lane_sized("インフラ.重いキュー", "High", Some(2));
             m.started_tod = 14 * 3600 + 40 * 60;
             let at = drive_runs(&mut m, &MIXED_RUNS);
             for (tokens, cost) in [(1_200, 0.05), (300, 0.02)] {
@@ -569,7 +569,7 @@ mod tests {
             let mut m = five();
             m.started_tod = 9 * 3600 + 15 * 60 + 3;
             m.cards[0].trigger_detail =
-                "fswatch · paths docs/ · events modify · match **/*.md".to_owned();
+                "fswatch · paths docs/ · events Modify · match **/*.md".to_owned();
             open_info(&mut m);
             let at = m.started + Duration::from_mins(38);
             (m, at)
@@ -601,7 +601,7 @@ About: mails the 每日 listing summary ✓ to the ops list
 Overview
   State = Idle for 1s
   Group = ops
-  Queue = インフラ.重いキュー (high) · capacity 2
+  Queue = インフラ.重いキュー (High) · capacity 2
   Next run = 14:57 (in 12m)
 Trigger
   Kind = kanban
@@ -635,7 +635,7 @@ Overview
   Group = top-level
   Next run = none
 Trigger
-  Kind = fswatch · paths docs/ · events modify · match **/*.md
+  Kind = fswatch · paths docs/ · events Modify · match **/*.md
 Activity
   Started = 09:15:03 (38m ago)
   Last run = none
@@ -1289,27 +1289,27 @@ i/Esc back  ? help  q quit",
         let cases = [
             (
                 lane,
-                "high",
+                "High",
                 Some(2),
-                Some("ops.媒体-gpu (high) · capacity 2"),
+                Some("ops.媒体-gpu (High) · capacity 2"),
             ),
             (lane, "", Some(4), Some("ops.媒体-gpu · capacity 4")),
             (
                 lane,
-                "normal",
+                "Normal",
                 Some(0),
-                Some("ops.媒体-gpu (normal) · capacity 0"),
+                Some("ops.媒体-gpu (Normal) · capacity 0"),
             ),
-            (lane, "normal", None, Some("ops.媒体-gpu (normal)")),
+            (lane, "Normal", None, Some("ops.媒体-gpu (Normal)")),
             (lane, "", None, Some(lane)),
             (
                 "release.a-very-long-serialising-lane-name-for-one-runner",
-                "normal",
+                "Normal",
                 None,
-                Some("release.a-very-long-serialising-lane-name-for-one-runner (normal)"),
+                Some("release.a-very-long-serialising-lane-name-for-one-runner (Normal)"),
             ),
             // The lane cleared across a reload: neither a level nor a capacity keeps the row.
-            ("", "normal", Some(8), None),
+            ("", "Normal", Some(8), None),
         ];
         for (lane, level, capacity, want) in cases {
             let m = model_on_lane_sized(lane, level, capacity);

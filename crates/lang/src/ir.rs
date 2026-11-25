@@ -304,16 +304,16 @@ pub struct Setting {
 pub enum SettingValue {
     /// A value known at load. Never an enum word.
     Value(Value),
-    /// A bare enum word the key takes (§5.2): `effort high`, `keep_runs on_fail`.
+    /// A bare enum word the key takes (§5.2): `effort High`, `keep_runs On_Fail`.
     Word(String),
     /// A list whose items take enum words, each item a word or a value:
-    /// `day 1, first_mon`.
+    /// `day 1, First_Mon`.
     List(Vec<Self>),
     /// A jittered duration, `lo~hi` (§2.6).
     Jitter(Value, Value),
     /// A sandbox or queue, by identity.
     Ref(DefRef),
-    /// A queue and the place taken on it, `queue heavy(priority=.high)` (§9.2): the lane by
+    /// A queue and the place taken on it, `queue heavy(priority=.High)` (§9.2): the lane by
     /// identity, then each named argument's value at load, a level as its word.
     Place(DefRef, Vec<(String, Value)>),
     /// A service's `instances` form, its counts folded at load (§12.5): `n(2)`.

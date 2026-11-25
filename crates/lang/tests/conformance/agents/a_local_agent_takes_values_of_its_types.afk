@@ -17,8 +17,8 @@ count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
 }
 
 pick :: proc(model: str, t: duration, plan: Plan) -> str {
-  effort := claude.Effort.high
-  e2: claude.Effort = .low
+  effort := claude.Effort.High
+  e2: claude.Effort = .Low
   writer := claude.agent(model=model, effort=effort)
   finder := claude.agent[list[Bad_File]](model=model, effort=e2, timeout=t)
   planned := claude.agent(effort=plan.effort)
@@ -38,6 +38,6 @@ pick :: proc(model: str, t: duration, plan: Plan) -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    $ echo "#{pick("claude-sonnet-5 — 日本", 5m, Plan{ effort: .low })}"
+    $ echo "#{pick("claude-sonnet-5 — 日本", 5m, Plan{ effort: .Low })}"
   }
 }

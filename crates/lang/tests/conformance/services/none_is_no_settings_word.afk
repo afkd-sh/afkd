@@ -1,7 +1,7 @@
 // case: fail
 // spec: 7.2, 7.5, 8.1
 // No setting takes none: a jail's no network is an empty list, an agent's cold start is
-// fresh, .fresh at a call, and the hint names that list or member.
+// Fresh, .Fresh at a call, and the hint names that list or member.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 work_jail :: jail {
@@ -11,13 +11,13 @@ work_jail :: jail {
 
 cold :: agent(claude) {
   model   "opus"
-  session none // error: session has no value "none" // hint: write session fresh // note: session takes fresh, per_item or shared
+  session none // error: session has no value "none" // hint: write session Fresh // note: session takes Fresh, Per_Item or Shared
 }
 
 develop :: service(manual) {
   on_run proc(run: afkd.Run) {
     dotted := codex.agent(
-      session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .fresh, .per_item or .shared // error: a local agent cannot keep a conversation // hint: declare it with ::, as in dotted :: agent(codex) { session none }
+      session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .Fresh, .Per_Item or .Shared // error: a local agent cannot keep a conversation // hint: declare it with ::, as in dotted :: agent(codex) { session none }
     )
     with jail(work_jail) {
       $ make

@@ -9,7 +9,7 @@ import "svc:daily"
 
 backup_verify :: service(daily) {
   at       "06:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "America/Vancouver"
 
   work_dir "/home/user/Projects/acme"

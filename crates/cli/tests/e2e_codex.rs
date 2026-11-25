@@ -74,14 +74,14 @@ fn dir_for_pipeline() -> tempfile::TempDir {
 codexer :: agent(codex) {{
   timeout 5m
   model   "gpt-5.1-codex"
-  effort  high
+  effort  High
   skills  "@afkd/telegram/telegram"
 }}
 
 worker :: service(interval) {{
   every     100ms
   work_dir  "{root}"
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{

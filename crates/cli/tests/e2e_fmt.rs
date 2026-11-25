@@ -26,7 +26,7 @@ RETRIES :: 3    // tries before giving up
 
 nightly :: agent(claude) {
   timeout 30m
-  model "sonnet"; permission_mode accept_edits
+  model "sonnet"; permission_mode Accept_Edits
 }
 
 build :: service(interval) {
@@ -331,8 +331,8 @@ fn fmt_prints_a_block_agent_as_a_block() {
     // line lined up as any body's, and a bare list kept bare; `--check` takes its own output.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let messy = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude)->Verdict {\n  model \"opus — 日本\"\n  effort high\n  timeout 30m\n  allow \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
-    let canonical = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude) -> Verdict {\n  model   \"opus — 日本\"\n  effort  high\n  timeout 30m\n  allow   \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
+    let messy = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude)->Verdict {\n  model \"opus — 日本\"\n  effort High\n  timeout 30m\n  allow \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
+    let canonical = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude) -> Verdict {\n  model   \"opus — 日本\"\n  effort  High\n  timeout 30m\n  allow   \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
     write(root, "d/agents.afk", messy);
     let (code, out, err) = afkd(root, &["fmt", "d/agents.afk"]);
     assert_eq!(

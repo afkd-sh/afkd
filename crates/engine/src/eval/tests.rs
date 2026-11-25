@@ -77,7 +77,7 @@ mod parity;
 mod recursion;
 
 /// The plugins installed. `@test/kanban`, whose main trigger kind `card` claims
-/// work, so an agent of a service of it may keep a `per_item` session, and has a
+/// work, so an agent of a service of it may keep a `Per_Item` session, and has a
 /// pre-run hook `on_claim`, passed the card alone, and post-run hooks `on_done`, `on_fail`
 /// and `on_park`, each passed the run, the card and the outcome. Its worker kind `scorer` replies
 /// four fields beyond the core ones, one of them a `turns` of its own. It declares the
@@ -5354,7 +5354,7 @@ const REVIEW: &str = r#"
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: agent(claude) {
     model  "opus"
-    effort high
+    effort High
   }
   MAX_TRIES :: 3
 
@@ -5775,8 +5775,8 @@ fn a_failed_send_never_fails_the_run() {
 
 /// §9.4's three modes, as the key each agent's worker keeps its conversation under and
 /// the `(service, agent, claim)` triple the claude and codex workers fold it with
-/// (`plan_session`, whose own tests pin the folding per mode): `fresh` has no key, a cold
-/// start every send; `per_item` is the claim's thread; `shared` is one constant key.
+/// (`plan_session`, whose own tests pin the folding per mode): `Fresh` has no key, a cold
+/// start every send; `Per_Item` is the claim's thread; `Shared` is one constant key.
 #[test]
 fn session_fresh_per_item_and_shared_key_by_service_and_agent() {
     let src = service(
@@ -5794,7 +5794,7 @@ fn session_fresh_per_item_and_shared_key_by_service_and_agent() {
         "on_run proc(run: afkd.Run, card: kanban.Card)",
         1,
     )
-        + "\ncold :: agent(claude) {\n  session fresh\n}\n\ngroomer :: agent(claude) {\n  session per_item\n}\n\nkeeper :: agent(codex) {\n  session shared\n}\n";
+        + "\ncold :: agent(claude) {\n  session Fresh\n}\n\ngroomer :: agent(claude) {\n  session Per_Item\n}\n\nkeeper :: agent(codex) {\n  session Shared\n}\n";
     let h = Harness::files(&[("daemon.afk", &src)]);
     let session = |name: &str| {
         let agent = h.config.agents.iter().find(|a| a.name == name).unwrap();
@@ -6089,7 +6089,7 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
     // agent the load declared, as a `::` one is.
     let h = Harness::new(
         "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\nplain(\"hi\")",
-        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.high\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  ask(writer)\n  chat := claude.session(writer)\n  chat(\"again\")\n  return writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\")\n}\n",
+        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.High\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  ask(writer)\n  chat := claude.session(writer)\n  chat(\"again\")\n  return writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\")\n}\n",
     );
     for _ in 0..7 {
         h.worker.push(RunOutcome::finished());
@@ -6169,14 +6169,14 @@ fn a_local_agent_whose_allow_rule_refuses_nothing_fails_the_run_when_it_is_made(
     // The rule is known only when the run makes the agent, so the checker cannot see it;
     // the made agent fails with the words the checker would have used.
     let h = Harness::new(
-        "rules := [ \"Read\", \"Bash(make — 日本 *)\" ]\nwriter := claude.agent(permission_mode=.bypass_permissions, allow=rules)\nwriter(\"never sent\")",
+        "rules := [ \"Read\", \"Bash(make — 日本 *)\" ]\nwriter := claude.agent(permission_mode=.Bypass_Permissions, allow=rules)\nwriter(\"never sent\")",
         "",
     );
     assert_eq!(
         h.run(),
         h.fault(
             "writer := claude.agent",
-            "under .bypass_permissions the rule \"Bash(make — 日本 *)\" refuses nothing"
+            "under .Bypass_Permissions the rule \"Bash(make — 日本 *)\" refuses nothing"
         )
     );
     assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
@@ -6184,7 +6184,7 @@ fn a_local_agent_whose_allow_rule_refuses_nothing_fails_the_run_when_it_is_made(
 
 /// The claude agent `coder` and the codex agent `reviewer` with a model and an effort each,
 /// and `ask`, which calls an agent it is passed with settings of its own, then without.
-const TUNED: &str = "\ncoder :: agent(claude) { model \"sonnet\"; effort medium; timeout 20m }\n\nreviewer :: agent(codex) { model \"gpt-5.1-codex\"; effort low }\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=.max)\n  a(\"again\")\n}\n";
+const TUNED: &str = "\ncoder :: agent(claude) { model \"sonnet\"; effort Medium; timeout 20m }\n\nreviewer :: agent(codex) { model \"gpt-5.1-codex\"; effort Low }\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=.Max)\n  a(\"again\")\n}\n";
 
 #[test]
 fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
@@ -6192,7 +6192,7 @@ fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
     // next call without them runs it as declared, or as a local's call made it. On a
     // session, the conversation is the same either way.
     let h = Harness::new(
-        "coder(\"one\", model=\"opus\", effort=.high)\ncoder(\"two\")\nreviewer(\"three\", model=\"gpt-5.1-codex-mini\", effort=.xhigh)\nreviewer(\"four\")\nask(coder)\nchat := claude.session(coder, key=\"notes — メモ\")\nchat(\"five\", effort=.low)\nchat(\"six\")\ne := claude.Effort.low\nlocal := claude.agent(model=\"haiku\", effort=e)\nlocal(\"seven\", effort=.high)\nlocal(\"eight\")",
+        "coder(\"one\", model=\"opus\", effort=.High)\ncoder(\"two\")\nreviewer(\"three\", model=\"gpt-5.1-codex-mini\", effort=.Xhigh)\nreviewer(\"four\")\nask(coder)\nchat := claude.session(coder, key=\"notes — メモ\")\nchat(\"five\", effort=.Low)\nchat(\"six\")\ne := claude.Effort.Low\nlocal := claude.agent(model=\"haiku\", effort=e)\nlocal(\"seven\", effort=.High)\nlocal(\"eight\")",
         TUNED,
     );
     for _ in 0..10 {
@@ -8891,7 +8891,7 @@ $ echo #{d} #{time.to_unix(d)} #{time.format(d, "%F")}"#,
         h.commands.seen(),
         [
             "echo '@5' '5' '%A %-d — 日本 ✓@5' '@5'",
-            "echo 'thu' 'wed' 'fri'",
+            "echo 'Thu' 'Wed' 'Fri'",
             "echo '@1791504000' '1791504000' '%F@1791504000'",
         ]
     );
@@ -8909,7 +8909,7 @@ fn time_weekday_gives_the_members_of_time_weekday() {
   $ echo #{time.weekday(time.from_unix(k * 86400))}
 }
 now := time.weekday(time.now())
-$ echo #{now == .fri} #{now == time.Weekday.thu} #{now != .sat} #{now}",
+$ echo #{now == .Fri} #{now == time.Weekday.Thu} #{now != .Sat} #{now}",
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -8917,14 +8917,14 @@ $ echo #{now == .fri} #{now == time.Weekday.thu} #{now != .sat} #{now}",
     assert_eq!(
         seen,
         [
-            "echo 'thu'",
-            "echo 'fri'",
-            "echo 'sat'",
-            "echo 'sun'",
-            "echo 'mon'",
-            "echo 'tue'",
-            "echo 'wed'",
-            "echo 'true' 'false' 'true' 'fri'",
+            "echo 'Thu'",
+            "echo 'Fri'",
+            "echo 'Sat'",
+            "echo 'Sun'",
+            "echo 'Mon'",
+            "echo 'Tue'",
+            "echo 'Wed'",
+            "echo 'true' 'false' 'true' 'Fri'",
         ]
     );
     let mut week: Vec<&str> = seen[..7]
@@ -11616,7 +11616,7 @@ fn blocks_take_the_lane_by_priority_then_arrival_beside_service_runs() {
     let lanes = QueueRegistry::new();
     let normal = lane_run(&body("normal", ""), 1).on_lanes(&lanes);
     lanes.apply_capacity(&normal.config.queues);
-    let high = lane_run(&body("high", ", priority=.high"), 1).on_lanes(&lanes);
+    let high = lane_run(&body("high", ", priority=.High"), 1).on_lanes(&lanes);
     let lane = lanes.slot("heavy");
     let log = Arc::default();
     let (normal_probe, high_probe) = (

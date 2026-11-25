@@ -1199,11 +1199,11 @@ mod tests {
     fn weekday_and_format_read_the_zone() {
         assert_eq!(
             time_call("weekday", vec![(None, at(0))]),
-            Some(Ok(text("thu")))
+            Some(Ok(text("Thu")))
         );
         assert_eq!(
             time_call("weekday", vec![(None, at(-1))]),
-            Some(Ok(text("wed")))
+            Some(Ok(text("Wed")))
         );
         assert_eq!(
             time_call(

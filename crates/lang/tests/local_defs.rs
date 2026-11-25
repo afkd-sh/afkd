@@ -73,7 +73,7 @@ fn the_local_definitions_example_hoists() {
     );
     assert_eq!(
         critic.settings.get("effort"),
-        Some(&SettingValue::Word("high".into()))
+        Some(&SettingValue::Word("High".into()))
     );
 
     let [review] = program.procs.as_slice() else {

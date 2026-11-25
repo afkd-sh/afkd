@@ -613,7 +613,7 @@ fn a_wide_program_lowers() {
     assert_eq!(after.services[1].description, "");
 
     // The service settings onto the model's fields.
-    assert!(!nightly.persist_runs, "keep_runs on_fail");
+    assert!(!nightly.persist_runs, "keep_runs On_Fail");
     assert!(nightly.stop_on_error, "stop_on_fail true");
     assert!(!nightly.autostart);
     assert_eq!(nightly.sandbox.as_deref(), Some("work_jail"));
@@ -622,7 +622,7 @@ fn a_wide_program_lowers() {
         (lane.name.as_str(), lane.priority, lane.weight.get()),
         ("heavy", QueuePriority::High, 99)
     );
-    // A bare lane is a place at `.normal` and weight 1, each copy's alike.
+    // A bare lane is a place at `.Normal` and weight 1, each copy's alike.
     let lane = after.services[1].queue.as_ref().expect("a lane");
     assert_eq!(
         (lane.name.as_str(), lane.priority, lane.weight.get()),
@@ -691,8 +691,8 @@ fn a_wide_program_lowers() {
         after.services[0].trigger.settings.entries()[0].value,
         Some(SettingsValue::List(vec![
             "1".into(),
-            "first-mon".into(),
-            "last".into()
+            "First_Mon".into(),
+            "Last".into()
         ]))
     );
     let names: Vec<&str> = after.services.iter().map(|s| s.name.as_str()).collect();
@@ -795,7 +795,7 @@ fn local_definitions_lower_under_their_hidden_identities() {
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: agent(claude) {
     model  "opus"
-    effort high
+    effort High
   }
   work_jail :: jail {
     network []
@@ -1003,9 +1003,9 @@ GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
 counter :: agent(claude) -> int {
   model           "opus — 日本"
   timeout         20m
-  effort          high
-  permission_mode bypass_permissions
-  session         shared
+  effort          High
+  permission_mode Bypass_Permissions
+  session         Shared
   allow           "Read", "Grep"
   deny            GIT_WRITES
   skills          "review"
@@ -1099,12 +1099,12 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
     };
     assert!(!persists(""), "no keep_runs keeps only failed runs");
     assert!(
-        persists("  keep_runs always\n"),
-        "keep_runs always keeps every run"
+        persists("  keep_runs Always\n"),
+        "keep_runs Always keeps every run"
     );
     assert!(
-        !persists("  keep_runs on_fail\n"),
-        "keep_runs on_fail keeps only failed runs"
+        !persists("  keep_runs On_Fail\n"),
+        "keep_runs On_Fail keeps only failed runs"
     );
 
     let reserved = afkd_lang::schema::service_reserved();
@@ -1115,8 +1115,8 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
         panic!("keep_runs declares a word as its default");
     };
     assert_eq!(
-        declared, "on_fail",
-        "the schema declares on_fail as the default"
+        declared, "On_Fail",
+        "the schema declares On_Fail as the default"
     );
     assert_eq!(
         persists(&format!("  keep_runs {declared}\n")),

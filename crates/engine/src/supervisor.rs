@@ -52,7 +52,7 @@ pub struct SupervisedService {
     /// Whether the first faulted run stops the service, by the same route `afkd_stop self`
     /// takes. Rides the retained runner, so a re-armed service keeps the policy.
     pub stop_on_error: bool,
-    /// Whether the service keeps every run's record (`keep_runs always`); a graceful quit
+    /// Whether the service keeps every run's record (`keep_runs Always`); a graceful quit
     /// reads it to choose where the service's typical run time comes from.
     pub keeps_runs: bool,
     /// The trigger owning when this service runs; shared so a re-arm reuses it.

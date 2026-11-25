@@ -1660,7 +1660,7 @@ mod tests {
             panic!("afkd.Priority is an enum: {priority:?}");
         };
         let words: Vec<&str> = QueuePriority::ALL.iter().map(|l| l.word()).collect();
-        assert_eq!(e.members, ["low", "normal", "high"]);
+        assert_eq!(e.members, ["Low", "Normal", "High"]);
         assert_eq!(
             e.members, words,
             "its members are the lane's levels, lowest first"

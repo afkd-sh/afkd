@@ -10,7 +10,7 @@ light :: queue                      // capacity 1
 
 builder :: service(fswatch) {
   paths "src"
-  queue heavy(priority=.high, weight=99)
+  queue heavy(priority=.High, weight=99)
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./build.sh
@@ -25,7 +25,7 @@ tidy :: service(manual) {
 }
 
 lint :: service(manual) {
-  queue heavy(priority=.low)
+  queue heavy(priority=.Low)
   on_run proc(run: afkd.Run) {
     $ ./lint.sh
   }
@@ -40,7 +40,7 @@ docs :: service(manual) {
 
 // Runs the checker on one place of the heavy lane, behind every normal waiter.
 check_docs :: proc() {
-  with queue(heavy, priority=.low, weight=2) {
+  with queue(heavy, priority=.Low, weight=2) {
     $ ./check-docs.sh "ドキュメント"
   }
 }

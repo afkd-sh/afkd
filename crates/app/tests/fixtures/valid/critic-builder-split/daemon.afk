@@ -14,14 +14,14 @@ import "svc:interval"
 builder :: agent(claude) {
   timeout         30m
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Read", "Edit", "Grep", "Glob", "Bash(git:*)", "Bash(cargo:*)"
 }
 
 critic :: agent(claude) {
   timeout 20m
   model   "opus"
-  effort  high
+  effort  High
   deny    "Write", "Edit", "Bash(git commit *)"
 }
 

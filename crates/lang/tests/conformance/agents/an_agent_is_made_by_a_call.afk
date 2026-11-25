@@ -2,7 +2,7 @@
 // spec: 7.1, 7.2, 7.3, 5.2, 5.6
 // A call makes an agent: `claude.agent(…)` and `codex.agent(…)`, its settings named
 // arguments and its reply type in brackets. The call is code: an enum setting takes
-// `.high` or a `claude.Effort` a constant or a parameter holds, and an agent block
+// `.High` or a `claude.Effort` a constant or a parameter holds, and an agent block
 // takes the bare word. A list setting takes a list. `::` makes no constant by the call:
 // the call is the value of a `:=` local, which is passed, called and given to
 // `claude.session` as any agent is.
@@ -13,25 +13,25 @@ Bad_File :: struct { path: str, reason: str, level: Level }
 Report :: struct { files: list[Bad_File], note: str? }
 
 GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
-THOROUGH :: claude.Effort.high
+THOROUGH :: claude.Effort.High
 
 plain :: agent(claude)
 finder :: agent(claude) -> list[Bad_File] {
   model           "sonnet"
   timeout         20m
   effort          THOROUGH
-  session         shared
-  permission_mode bypass_permissions
+  session         Shared
+  permission_mode Bypass_Permissions
   allow           "Bash", "Read"
   deny            GIT_WRITES
   skills          [ ]
 }
 text :: agent(claude) -> str { model "opus — 日本" }
-maybe :: agent(claude) -> Report? { effort xhigh }
-deep :: agent(codex) -> map[str, list[Bad_File?]] { model "gpt-5.1-codex"; effort minimal }
+maybe :: agent(claude) -> Report? { effort Xhigh }
+deep :: agent(codex) -> map[str, list[Bad_File?]] { model "gpt-5.1-codex"; effort Minimal }
 counter :: agent(codex) -> int { timeout 90s }
 
-count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .high) -> int {
+count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .High) -> int {
   len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
@@ -41,7 +41,7 @@ audit :: proc(card: str) -> claude.Session[list[Bad_File]] {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    critic := claude.agent[Level](effort=.low, model="haiku")
+    critic := claude.agent[Level](effort=.Low, model="haiku")
     level: Level = critic("how bad is it?") ?? .low
     said: str = plain("hi ✓") ?? ""
     same: str = text("hi") ?? ""

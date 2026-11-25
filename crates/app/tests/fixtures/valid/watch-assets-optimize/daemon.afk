@@ -10,7 +10,7 @@ import "svc:fswatch"
 optimize_assets :: service(fswatch) {
   paths    "assets/images"
   match    "**/*.{png,jpg}"
-  events   create, modify
+  events   Create, Modify
   ignore   "**/*.opt.*"
   debounce 750ms
 

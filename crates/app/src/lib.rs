@@ -586,8 +586,8 @@ fn collect_claim_refs(
                 key: entry.key.clone(),
                 line: entry.line,
                 problem: format!(
-                    "a `per_item` session keys the conversation by the claimed unit, \
-                     but the `{kind}` trigger claims none — drop `session=.per_item`, or \
+                    "a `Per_Item` session keys the conversation by the claimed unit, \
+                     but the `{kind}` trigger claims none — drop `session=.Per_Item`, or \
                      use the agent only under a claiming trigger"
                 ),
             });
@@ -1480,7 +1480,7 @@ fn build_service(
         autostart: service.autostart,
         // Unlike `autostart`, it outlives boot.
         stop_on_error: service.stop_on_error,
-        // `on_fail` keeps only failures, so a graceful quit reads this service's last run
+        // `On_Fail` keeps only failures, so a graceful quit reads this service's last run
         // from memory instead.
         keeps_runs: service.persist_runs,
         trigger: built.trigger,
@@ -2383,10 +2383,10 @@ mod tests {
             );
         }
 
-        // A `keep_runs on_fail` service's **live** scratch anchors on the OS temp dir with the
+        // A `keep_runs On_Fail` service's **live** scratch anchors on the OS temp dir with the
         // same segment encoding, `runs_dir`-blind; the fault-relocation destination is still
         // the `runs_dir` base.
-        let ephemeral = deploy_tree("keep_runs on_fail");
+        let ephemeral = deploy_tree("keep_runs On_Fail");
         let svc = &ephemeral.services[0];
         assert!(!svc.persist_runs, "the service opted out");
         assert_eq!(
@@ -3144,7 +3144,7 @@ mod tests {
             ("a claude agent", agent("claude", ""), &["claude"], &[], &[]),
             (
                 "a codex agent",
-                agent("codex", " { model \"gpt-5.1-codex\"; effort high }"),
+                agent("codex", " { model \"gpt-5.1-codex\"; effort High }"),
                 &["codex"],
                 &["claude"],
                 &[],
@@ -3940,7 +3940,7 @@ mod tests {
                     b :: service(interval) {{
                       every    1s
                       work_dir "/repo"
-                      queue    ops.heavy(priority=.low, weight=3)
+                      queue    ops.heavy(priority=.Low, weight=3)
                       on_run proc(run: afkd.Run) {{
                         $ true
                       }}
@@ -3967,7 +3967,7 @@ mod tests {
                     a :: service(interval) {{
                       every    1s
                       work_dir "/repo"
-                      queue    heavy(priority=.high)
+                      queue    heavy(priority=.High)
                       on_run proc(run: afkd.Run) {{
                         $ true
                       }}
@@ -3986,8 +3986,8 @@ mod tests {
         // the exclusion (the trap the `in_sandbox` registry falls into is resolving at load
         // and looking the *written* name up at run time). The place, level and weight, survives
         // load → build and lands on the `Lane` the engine gates on, *without* splitting the
-        // lane. The registry is keyed on the resolved name alone, so `high`, `low` and a
-        // level-less `normal` are three places in one line — which is the only arrangement in
+        // lane. The registry is keyed on the resolved name alone, so `High`, `Low` and a
+        // level-less `Normal` are three places in one line — which is the only arrangement in
         // which a priority means anything at all.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
         let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
@@ -4385,7 +4385,7 @@ role = "worker"
     }
 
     /// The keyless-gate refusal speaks v2: the only source of a `@{run:thread}` in a
-    /// setting is `session=.per_item`, so the message names that session, never the
+    /// setting is `session=.Per_Item`, so the message names that session, never the
     /// internal session-key template it lowers to.
     #[test]
     fn a_per_item_session_under_a_keyless_trigger_names_the_v2_session() {
@@ -4421,20 +4421,20 @@ role = "worker"
             "{error:?}"
         );
         let text = error.to_string();
-        assert!(text.contains("a `per_item` session"), "{text}");
+        assert!(text.contains("a `Per_Item` session"), "{text}");
         assert!(text.contains("the `daily` trigger claims none"), "{text}");
-        assert!(text.contains("drop `session=.per_item`"), "{text}");
+        assert!(text.contains("drop `session=.Per_Item`"), "{text}");
         assert!(!text.contains("run:thread"), "{text}");
     }
 
     /// §7.5: a send to a session continues that session, so a claim-less service that only
-    /// opens sessions with a `per_item` agent, bare and parenthesised, keyed and not,
+    /// opens sessions with a `Per_Item` agent, bare and parenthesised, keyed and not,
     /// builds: the keyless gate counts no `@{run:thread}` it never resolves.
     #[test]
     fn a_claimless_service_that_only_opens_a_per_item_agents_session_validates() {
         let src = format!(
             "{}; import \"ai:claude\"\n\n\
-             groomer :: agent(claude) {{ session per_item }}\n\n\
+             groomer :: agent(claude) {{ session Per_Item }}\n\n\
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
              on_run proc(run: afkd.Run) {{\n    \
              chat := claude.session(groomer)\n    \

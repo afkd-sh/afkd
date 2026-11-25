@@ -8,7 +8,7 @@
 //   deny    what it may never do, names and rules, whatever allow gives
 //   MCP tools stay loaded whatever allow names; deny "mcp__*" takes them away
 // With no `allow` the agent has every tool. Unattended, nobody answers a prompt, so a
-// call no item allows is refused in every permission mode but bypass_permissions,
+// call no item allows is refused in every permission mode but Bypass_Permissions,
 // which takes no rule in `allow`. `deny` holds in every mode.
 // These are SCOPING, not confinement: the OS jail stays the security boundary.
 //
@@ -23,8 +23,8 @@ import "svc:interval"
 coder :: agent(claude) {
   timeout         30m
   model           "sonnet"
-  effort          medium
-  permission_mode accept_edits
+  effort          Medium
+  permission_mode Accept_Edits
   allow           "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)"
   deny            "Bash(git push *)" // a part of what Bash(git *) gives
 }

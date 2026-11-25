@@ -72,8 +72,8 @@ with a prompt, `critic(prompt)`.
 builder :: agent(claude) {
   timeout         4h
   model           "opus"
-  effort          high
-  permission_mode bypass_permissions
+  effort          High
+  permission_mode Bypass_Permissions
   skills          "code/review"
   allow           "Bash", "Edit", "Read", "Write"
 }
@@ -81,7 +81,7 @@ builder :: agent(claude) {
 reviewer :: agent(codex) {
   timeout 20m
   model   "gpt-5.1-codex"
-  effort  high
+  effort  High
 }
 ```
 
@@ -91,16 +91,16 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 |-------------------|----------------|-------------------------------------------------------|-------------------------|
 | `timeout`         | all            | `duration`                                            | `1h`                    |
 | `skills`          | all            | `list[str]`, resolved as [Skills](#skills) says       | `[ ]`                   |
-| `session`         | all            | `.fresh`, `.per_item` or `.shared` ([Sessions](#sessions)) | `.fresh`           |
+| `session`         | all            | `.Fresh`, `.Per_Item` or `.Shared` ([Sessions](#sessions)) | `.Fresh`           |
 | `model`           | claude, codex  | `str`, forwarded verbatim                             | the vendor's            |
-| `effort`          | claude         | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh`, `.max` | the vendor's    |
-| `effort`          | codex          | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high`, `.xhigh` | the vendor's |
-| `permission_mode` | claude         | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual`, `.plan` | none emitted |
+| `effort`          | claude         | `claude.Effort`: `.Low`, `.Medium`, `.High`, `.Xhigh`, `.Max` | the vendor's    |
+| `effort`          | codex          | `codex.Effort`: `.Minimal`, `.Low`, `.Medium`, `.High`, `.Xhigh` | the vendor's |
+| `permission_mode` | claude         | `.Accept_Edits`, `.Auto`, `.Bypass_Permissions`, `.Dont_Ask`, `.Manual`, `.Plan` | none emitted |
 | `allow`           | claude         | `list[str]`: built-in tools and rules it has and may use | every tool           |
 | `deny`            | claude         | `list[str]`: tool names and rules it may never use    | none emitted            |
 | `tools`           | claude, codex  | any expression of a list of procs: the agent's tools  | none                    |
 
-Every setting is passed by name. A word is written as an enum's member, `effort=.high`, and
+Every setting is passed by name. A word is written as an enum's member, `effort=.High`, and
 a list as a list. `tools` hands the agent procs it may call, each a described proc of JSON
 data whose `///` lines say what it does and what its parameters are (see [procs as
 tools](language/reference.md#76-procs-as-tools)). An argument not valid for the agent's kind
@@ -112,8 +112,8 @@ declares beside afkd's three.
 
 ### `claude.agent(…)`
 
-`claude` runs the Claude Code CLI. `permission_mode` is written in snake case, and afkd
-passes claude its own spelling. `model` is free text — an unrecognized model is an
+`claude` runs the Claude Code CLI. `permission_mode` is written in Ada_Case, and afkd
+passes claude its own spelling, `bypassPermissions` for `Bypass_Permissions`. `model` is free text — an unrecognized model is an
 `afkd lint` finding and is forwarded verbatim, so a brand-new model works before afkd learns
 its name.
 
@@ -125,18 +125,18 @@ a built-in tool no item names is never loaded, and the item as written goes to
 `--allowed-tools`, so `[ "Read", "Bash(make *)" ]` gives a Bash that runs make and nothing
 else. `--tools` bounds claude's built-in tools alone: an MCP tool, one a `.mcp.json` in the
 work dir configures, stays loaded whatever `allow` names. Under a mode that refuses, a call
-to one no `allow` item gives is refused like any other; under `.bypass_permissions` the
+to one no `allow` item gives is refused like any other; under `.Bypass_Permissions` the
 agent may call it. `deny` goes to `--disallowed-tools` as written, and wins over `allow` in
-every mode, `.bypass_permissions` included: `allow=[ "Bash" ], deny=[ "Bash(glab *)" ]`
+every mode, `.Bypass_Permissions` included: `allow=[ "Bash" ], deny=[ "Bash(glab *)" ]`
 runs every command but glab, and `deny=[ "mcp__*" ]` takes every MCP tool away. With no
 `allow` the agent has every tool; `allow=[ ]` gives it no built-in tool.
 
 An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in
-every mode but `.bypass_permissions`, which runs anything. A rule in `allow` beside
-`.bypass_permissions` would bound nothing, so the pair is a load error; so is a bare name in
+every mode but `.Bypass_Permissions`, which runs anything. A rule in `allow` beside
+`.Bypass_Permissions` would bound nothing, so the pair is a load error; so is a bare name in
 `deny` whose tool `allow` gives. They **scope** what a tool may do; they are **not** the
 security boundary. OS confinement ([Jails](#jails)) is the boundary, and
-`.bypass_permissions` widens nothing about a jail: permissions shape what the agent
+`.Bypass_Permissions` widens nothing about a jail: permissions shape what the agent
 intends, the jail bounds what it can reach.
 
 **Unset means afkd emits nothing, and that is deliberate.** With neither list and
@@ -160,8 +160,8 @@ GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
 
 critic :: agent(claude) {
   model           "opus"
-  effort          high
-  permission_mode dont_ask
+  effort          High
+  permission_mode Dont_Ask
   allow           "Read", "Grep", "Bash"
   deny            GIT_WRITES
 }
@@ -170,7 +170,7 @@ critic :: agent(claude) {
 ### `codex.agent(…)`
 
 `codex` runs OpenAI's `codex` CLI non-interactively (`codex exec`). Its `effort` levels are
-codex's own, `codex.Effort` — `.minimal` is legal, `.max` is not — and it has no
+codex's own, `codex.Effort` — `.Minimal` is legal, `.Max` is not — and it has no
 tool-permission settings at all: codex has no per-tool rule grammar, so `allow`, `deny` and
 `permission_mode` are unknown arguments on it. Codex's own sandbox and approval switches are not exposed either:
 afkd fixes them open and lets OS confinement be the single boundary.
@@ -269,10 +269,10 @@ audit :: proc() -> int {
 
 ### Sessions
 
-`session=.fresh`, the default, makes every call a cold start. `session=.per_item` gives each
+`session=.Fresh`, the default, makes every call a cold start. `session=.Per_Item` gives each
 claimed card, issue or merge request its own conversation, resumed whenever that item comes
 back — valid only under a claim-bearing trigger, so an agent with it used by a service
-whose trigger claims nothing is an error. `session=.shared` keeps one conversation for this
+whose trigger claims nothing is an error. `session=.Shared` keeps one conversation for this
 agent in this service. Conversations are always scoped by service and agent. A claude
 conversation follows its item across working directories: claude keeps it under the
 directory it ran in, and afkd moves it to the call's directory before resuming, so a
@@ -314,7 +314,7 @@ review :: proc(chat: claude.Session) {
 
 `claude.session(agent, key=key)` resumes the conversation kept under `key` for this
 service and agent, or starts it: the same key space as the setting, so a key of `shared`
-is the conversation `session=.shared` keeps, and an empty key fails the run. Its signature is
+is the conversation `session=.Shared` keeps, and an empty key fails the run. Its signature is
 `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, the key
 named-only: without a key, or with `nil`, the conversation is the run's own. A call on a session, `chat(prompt)`, is a call to its agent — same
 result type, timeout and failure rules — that continues the conversation, whatever the
@@ -526,13 +526,13 @@ By default every service on a lane is equal and the lane is granted in plain arr
 A service says otherwise with the place it takes on the lane, two named arguments of the
 queue:
 
-- `priority=` — `.high`, `.normal` or `.low`, default `.normal` — says which kind of job
-  matters more: `queue heavy(priority=.high)`.
+- `priority=` — `.High`, `.Normal` or `.Low`, default `.Normal` — says which kind of job
+  matters more: `queue heavy(priority=.High)`.
 - `weight=` — an integer from 1 to 1000, default 1 — says how much of the lane a service
   gets beside the others at its level: `queue heavy(weight=3)`.
 
-`queue heavy(priority=.high, weight=99)` writes both, and a bare `queue heavy` is
-`.normal` at weight 1. Written as a service setting of its own, the level is an error whose
+`queue heavy(priority=.High, weight=99)` writes both, and a bare `queue heavy` is
+`.Normal` at weight 1. Written as a service setting of its own, the level is an error whose
 hint writes the queue call; a weight below 1 or above 1000 is an error too.
 
 ```conf
@@ -545,7 +545,7 @@ reindexer :: service(interval) {
   every 30m
 
   work_dir "/srv/search"
-  queue    heavy(priority=.low)
+  queue    heavy(priority=.Low)
 
   on_run proc(run) {
     $ ./reindex.sh
@@ -554,7 +554,7 @@ reindexer :: service(interval) {
 
 hotfix :: service(manual) {
   work_dir "/srv/app"
-  queue    heavy(priority=.high)
+  queue    heavy(priority=.High)
 
   on_run proc(run) {
     $ ./ship-hotfix.sh
@@ -569,19 +569,19 @@ to the one that has had least of the lane for its weight, ties broken by **arriv
 lane `heavy` is held by `builder`; three runs arrive while it is held
 
   arrival   service      queue
-  1         reindexer    heavy(priority=.low)
-  2         hotfix       heavy(priority=.high)
-  3         docs         heavy(priority=.low)
+  1         reindexer    heavy(priority=.Low)
+  2         hotfix       heavy(priority=.High)
+  3         docs         heavy(priority=.Low)
 
   builder finishes    ->  hotfix     (highest level, however late it arrived)
-  hotfix finishes     ->  reindexer  (both .low and new to the lane; the earlier arrival wins)
+  hotfix finishes     ->  reindexer  (both .Low and new to the lane; the earlier arrival wins)
   reindexer finishes  ->  docs
 ```
 
 - **Nothing is preempted.** Priority decides who goes *next*, never who is interrupted.
 - **A free lane is taken by whoever asks**, at any level.
-- **Only lane-mates are compared**: a `high` on one lane means nothing on another.
-- **Priority is strict, so a `.low` service can wait indefinitely** behind a lane-mate that
+- **Only lane-mates are compared**: a `High` on one lane means nothing on another.
+- **Priority is strict, so a `.Low` service can wait indefinitely** behind a lane-mate that
   is always ready at a higher level — a busy board poller re-joins the line after every
   beat. There is no ageing rule that eventually lets a long wait win, and no weight lifts a
   waiter over a higher level.
@@ -598,8 +598,8 @@ turns to one.
 - **Only work spends a turn.** A block on a lane its run already holds takes no turn, and a
   claim-bearing beat that wins the lane but claims nothing gives its turn back, so a tracker
   service that polls often spends its weight on work, not on empty checks.
-- **A block takes its own place.** `with queue(heavy, priority=.high, weight=4) { … }` waits
-  at the place its call writes, `.normal` at weight 1 unless it says otherwise, whatever its
+- **A block takes its own place.** `with queue(heavy, priority=.High, weight=4) { … }` waits
+  at the place its call writes, `.Normal` at weight 1 unless it says otherwise, whatever its
   service's runs take, and its turns count against its service's pass.
 
 The place belongs to the member and the capacity to the lane, so no member can talk the
@@ -623,8 +623,8 @@ lane moves to `◎ Checking <elapsed>` (`checking` in `afkd status`) while it as
 for work, then to `▶ Busy` if it claimed something or back to `● Idle` if it did not. A
 `Queued` service can be stopped (`x`), which abandons the wait; it cannot be run now (`t`),
 since its turn is already pending. The info view (`i`) names the lane on a `Queue` row under
-`Group`, reading `shared.heavy (high) · capacity 2` — the resolved name, the level
-(always shown, `.normal` included) and the lane's **live** capacity, read off the
+`Group`, reading `shared.heavy (High) · capacity 2` — the resolved name, the level
+(always shown, `.Normal` included) and the lane's **live** capacity, read off the
 running daemon.
 
 ### Widening a lane from the dashboard
@@ -714,14 +714,14 @@ ship :: proc(target: Target) {
 
 nightly :: service(daily) {
   at       "02:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
 
   work_dir    REPO
   jail        repo_jail
   queue       heavy
   autostart   false
-  keep_runs   always
+  keep_runs   Always
   description "Ships the widgets to production every weekday night"
   env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
@@ -746,7 +746,7 @@ plugin's, may declare one:
 | `queue`        | a lane, or `heavy(priority=…, weight=…)` | no lane                  | [Queues](#queues) |
 | `env`          | `map[str, str]`                          | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
 | `autostart`    | `bool`                                   | `true`                   | `false` keeps the service stopped at boot |
-| `keep_runs`    | `always` or `on_fail`                    | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
+| `keep_runs`    | `Always` or `On_Fail`                    | `On_Fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                   | `false`                  | stop the service after its first faulted run |
 | `instances`    | `n(N)`, `each(LIST)` or `on({"<pattern>": n(N) or each(LIST), …})`, N and the list's length 1 to 10 | `n(1)` | a pool of up to N copies, or one copy per string of a list, in the configuration or on each machine a pattern matches ([below](#instances)) |
 | `description`  | `str`                                    | none                     | 1 to 200 characters, no control characters |
@@ -830,9 +830,9 @@ jailed detached child dies with its own step's jail.
 
 A run's directory — its `run.log`, `trace.jsonl` and scratch — lives under
 `runs/<identity>/<run id>/`. By default only the runs worth reading are kept there, and
-`keep_runs always` keeps every run:
+`keep_runs Always` keeps every run:
 
-|                  | `always`                       | `on_fail` (the default)                      |
+|                  | `Always`                       | `On_Fail` (the default)                      |
 |------------------|--------------------------------|----------------------------------------------|
 | live scratch     | `runs/<identity>/<run id>/`    | `$TMPDIR/afkd/runs/<identity>/<run id>/`     |
 | after a success  | kept                           | deleted                                      |
@@ -850,8 +850,8 @@ in flight from `$TMPDIR/afkd/runs/` as well as the kept runs. A remote `afkd run
 daemon's.
 
 A restarted daemon seeds a service's `Runs`, `Failures`, `Avg run time` and `Last activity`
-on `afkd top`'s info page from its kept runs only under `always`, where they are every run
-it made. An `on_fail` service's kept runs are only its failures, so it starts those counts
+on `afkd top`'s info page from its kept runs only under `Always`, where they are every run
+it made. An `On_Fail` service's kept runs are only its failures, so it starts those counts
 afresh at each daemon start. Under either, a run still in `$TMPDIR/afkd/runs/` dates the
 service's `Last activity`.
 
@@ -1159,7 +1159,7 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 |------------|--------------------------------------------------|--------------|
 | `at`       | `list[str]` of `":MM"`                           | required     |
 | `between`  | `list[str]` of exactly two `"HH:MM"`, half-open  | all day      |
-| `day`      | `list[time.Weekday]`: `mon` … `sun`              | every day    |
+| `day`      | `list[time.Weekday]`: `Mon` … `Sun`              | every day    |
 | `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
@@ -1168,7 +1168,7 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 sweep :: service(hourly) {
   at       ":15", ":45"
   between  "09:00", "17:00"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Lisbon"
 
   on_run proc(run) {
@@ -1184,7 +1184,7 @@ Runs at wall-clock times, on chosen weekdays.
 | Key        | Type                                             | Default      |
 |------------|--------------------------------------------------|--------------|
 | `at`       | `list[str]` of `"HH:MM"`, 24-hour                | required     |
-| `day`      | `list[time.Weekday]`: `mon` … `sun`              | every day    |
+| `day`      | `list[time.Weekday]`: `Mon` … `Sun`              | every day    |
 | `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
@@ -1197,7 +1197,7 @@ hand leaves the civil target untouched.
 ```conf
 reports :: service(daily) {
   at       "09:00", "17:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "America/Chicago"
 
   work_dir "/srv/reports"
@@ -1219,30 +1219,30 @@ Runs at wall-clock times on chosen days of the month.
 | `timezone` | `str`, an IANA zone name              | system local |
 | `catch_up` | `bool`                                | `false`      |
 
-A day token is an int `1` to `31`, `last` — the month's real last day — or
-`<ordinal>_<weekday>`: the ordinal one of `first`, `second`, `third`, `fourth`, `fifth` or
-`last`, the weekday one of `mon` … `sun` or the class word `weekday`, meaning any of Mon–Fri.
-So `first_mon` is the first Monday of each month, `last_fri` the last Friday, and
-`first_weekday` the month's first business day — the 3rd in a month that opens on a
-Saturday. `weekday` belongs to `monthly`'s `day` only; `daily` and `hourly` want
-`day mon, tue, wed, thu, fri`.
+A day token is an int `1` to `31`, `Last` — the month's real last day — or
+`<Ordinal>_<Weekday>`: the ordinal one of `First`, `Second`, `Third`, `Fourth`, `Fifth` or
+`Last`, the weekday one of `Mon` … `Sun` or the class word `Weekday`, meaning any of Mon–Fri.
+So `First_Mon` is the first Monday of each month, `Last_Fri` the last Friday, and
+`First_Weekday` the month's first business day — the 3rd in a month that opens on a
+Saturday. `Weekday` belongs to `monthly`'s `day` only; `daily` and `hourly` want
+`day Mon, Tue, Wed, Thu, Fri`.
 
 `day` is a **set**: the month's days are the union of every token, de-duplicated, so
-`[ 1, first_mon, first_weekday ]` in a month whose 1st is a Monday runs once. `last`,
-`last_fri` and `last_weekday` are three different tokens: May 2026 ends on a Sunday, so
-`last` is the 31st and `last_weekday` the 29th; June 2026 ends on a Tuesday, so `last` and
-`last_weekday` are both the 30th while `last_fri` is the 26th.
+`[ 1, First_Mon, First_Weekday ]` in a month whose 1st is a Monday runs once. `Last`,
+`Last_Fri` and `Last_Weekday` are three different tokens: May 2026 ends on a Sunday, so
+`Last` is the 31st and `Last_Weekday` the 29th; June 2026 ends on a Tuesday, so `Last` and
+`Last_Weekday` are both the 30th while `Last_Fri` is the 26th.
 
 A numeric day above 28 runs only in the months that have it — no clamp, no shift — and
-`afkd lint` reports it, as it does a `fifth_<weekday>` over a named day; use `last` for "the
-last day of every month". The first to fourth of a weekday always occur, `last_<weekday>` always
-exists, and every class ordinal up to `fifth_weekday` occurs in every month (the shortest
+`afkd lint` reports it, as it does a `Fifth_<Weekday>` over a named day; use `Last` for "the
+last day of every month". The first to fourth of a weekday always occur, `Last_<Weekday>` always
+exists, and every class ordinal up to `Fifth_Weekday` occurs in every month (the shortest
 month holds exactly 20 business days), so `afkd lint` reports none of those.
 
 <!-- validate: decl -->
 ```conf
 reconcile :: service(monthly) {
-  day      1, 15, last, first_mon, last_weekday
+  day      1, 15, Last, First_Mon, Last_Weekday
   at       "18:00"
   timezone "Asia/Kolkata"
 
@@ -1259,7 +1259,7 @@ Runs when files change under one or more paths.
 | Key        | Type                                       | Default                 |
 |------------|--------------------------------------------|-------------------------|
 | `paths`    | `list[str]`                                | required                |
-| `events`   | `list` of `create`, `modify`, `delete`     | all three               |
+| `events`   | `list` of `Create`, `Modify`, `Delete`     | all three               |
 | `match`    | `list[str]` of globs                       | everything, any depth   |
 | `ignore`   | `list[str]` of globs                       | nothing                 |
 | `debounce` | `duration` (no jitter)                     | `500ms`                 |
@@ -1285,7 +1285,7 @@ absolute, each once, sorted. A run asked for by hand gets an empty list.
 ```conf
 rebuild_docs :: service(fswatch) {
   paths    "docs", "README.md"
-  events   create, modify
+  events   Create, Modify
   match    "**/*.md"
   ignore   "**/node_modules/**", "*.tmp"
   debounce 500ms
@@ -1479,7 +1479,7 @@ TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 coder :: agent(claude) {
   timeout 2h
   model   "opus"
-  session per_item
+  session Per_Item
 }
 
 task :: proc(run: afkd.Run, card: trello.Card) {
@@ -1821,7 +1821,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority=` written as a service setting, a queue weight outside 1 to 1000, `instances` out of range, `description` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
-| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
+| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.Per_Item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return`, `break` or `continue` in a branch, every slot of a service wrapped in the same jail or `env.vars` |

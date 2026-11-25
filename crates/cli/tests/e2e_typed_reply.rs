@@ -75,7 +75,7 @@ finder :: agent({kind}) -> list[Bad_File] {{ timeout 5m }}
 worker :: service(interval) {{
   every     100ms
   work_dir  "{root}"
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
@@ -301,7 +301,7 @@ relay :: proc(a: claude.Agent[list[Bad_File]], ask: str) -> result[list[Bad_File
 worker :: service(interval) {{
   every     100ms
   work_dir  "{root}"
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{

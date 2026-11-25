@@ -6,13 +6,13 @@ import "ai:claude"
 planner :: agent(claude) {
   timeout         15m
   model           "opus"
-  effort          high
-  permission_mode plan
+  effort          High
+  permission_mode Plan
 }
 
 builder :: agent(claude) {
   timeout         30m
   model           "sonnet"
-  effort          medium
-  permission_mode accept_edits
+  effort          Medium
+  permission_mode Accept_Edits
 }

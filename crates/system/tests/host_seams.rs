@@ -115,7 +115,7 @@ fn system_fswatch_observes_each_real_change_as_its_kind() {
 
 /// ADR-0016 §9 through the **real** OS: an editor's atomic save — write a temp
 /// beside the target, then `rename` it over the target — must surface as a
-/// `Modify` of the target, so a `watch … events modify` service still runs. The
+/// `Modify` of the target, so a `watch … events Modify` service still runs. The
 /// normalization is unit-tested against synthetic `notify` events; this is the only
 /// place it is driven against what inotify actually reports (a `Both` event, or a
 /// separate `From`/`To` pair, depending on how the kernel coalesces the move).

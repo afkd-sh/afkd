@@ -14,13 +14,13 @@ repo_only :: jail {
 builder :: agent(claude) {
   timeout 45m
   model   "opus"
-  effort  high
+  effort  High
 }
 
 critic :: agent(claude) {
   timeout 20m
   model   "opus"
-  effort  max
+  effort  Max
   deny    "Edit", "Write", "Bash(git push *)"
 }
 

@@ -19,6 +19,6 @@ v :: service(fswatch) {
 u :: service(fswatch) {
   paths "docs", // error: the list after `paths` ends in `,`, but no item follows
   env { FOO: "ß 日本" }
-  events create, modify
+  events Create, Modify
   on_run proc(run: afkd.Run, changes: list[str]) { }
 }

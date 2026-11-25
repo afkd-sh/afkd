@@ -13,6 +13,6 @@ ask :: proc() {
   unquoted := claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
   lone := claude.agent(skills="review") // error: expected list[str], found str // note: parameter skills of claude.agent takes a list[str] // hint: write [ "review" ] // warning: skill "review" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
   instant := claude.agent(timeout=0s) // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
-  none := claude.agent(session=.none) // error: enum { fresh, per_item, shared } has no member "none" // hint: its members are .fresh, .per_item and .shared // error: a local agent cannot keep a conversation // hint: declare it with ::, as in none :: agent(claude) { session none }
-  mixed := claude.agent(effort=codex.Effort.high) // error: expected claude.Effort, found codex.Effort // note: parameter effort of claude.agent takes a claude.Effort
+  none := claude.agent(session=.none) // error: enum { Fresh, Per_Item, Shared } has no member "none" // hint: its members are .Fresh, .Per_Item and .Shared // error: a local agent cannot keep a conversation // hint: declare it with ::, as in none :: agent(claude) { session none }
+  mixed := claude.agent(effort=codex.Effort.High) // error: expected claude.Effort, found codex.Effort // note: parameter effort of claude.agent takes a claude.Effort
 }

@@ -659,7 +659,7 @@ pub struct ServiceState {
     /// The resolved canonical `queue` lane, or `""`.
     #[serde(default)]
     pub queue: String,
-    /// The level the service waits at on its lane (`"high"`), or `""` when the daemon sent
+    /// The level the service waits at on its lane (`"High"`), or `""` when the daemon sent
     /// none (a husk entry has no config to read it from).
     #[serde(default)]
     pub queue_priority: String,
@@ -1634,7 +1634,7 @@ mod tests {
             group: String::new(),
             description: String::new(),
             queue: queue.into(),
-            queue_priority: "high".into(),
+            queue_priority: "High".into(),
             queue_capacity: capacity,
             waiting_on: None,
             orphan: false,

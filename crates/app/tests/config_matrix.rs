@@ -70,7 +70,7 @@ ticker :: service(interval) {
 
 by_daily :: service(daily) {
   at  [ "09:00" ]
-  day [ sat, sun ]
+  day [ Sat, Sun ]
   work_dir "/b"
   on_run proc(run: afkd.Run) {
     $ true
@@ -86,7 +86,7 @@ by_hourly :: service(hourly) {
 }
 
 watcher :: service(fswatch) {
-  paths [ "src" ]; events [ create, modify, delete ]
+  paths [ "src" ]; events [ Create, Modify, Delete ]
   work_dir "/repo"
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ true

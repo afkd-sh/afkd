@@ -544,7 +544,7 @@ fn split_root(id: u64, status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
     ]
 }
 
-/// The **shared** run corpus split across a daemon's two bases, as a `keep_runs on_fail`
+/// The **shared** run corpus split across a daemon's two bases, as a `keep_runs On_Fail`
 /// service leaves it: under the kept base a failed run and a failed run copied there whole,
 /// and under the live base that copy's source, not yet deleted, a run in flight waiting in a
 /// `with queue` block (the adversarial [`rebased_parity_events`] with still-open nodes and a

@@ -16,7 +16,7 @@ ticker :: service(interval) { // error: missing required setting "every" for ser
 
 ranked :: service(manual) {
   queue     heavy
-  keep_runs 3 // error: keep_runs takes a bare word // hint: write one of always or on_fail
+  keep_runs 3 // error: keep_runs takes a bare word // hint: write one of Always or On_Fail
   on_run proc(run: afkd.Run) {
     $ echo "順位"
   }
@@ -24,7 +24,7 @@ ranked :: service(manual) {
 
 worded :: service(manual) {
   queue     heavy
-  keep_runs always
+  keep_runs Always
   on_run proc(run: afkd.Run) {
     $ echo "#{run.id}"
   }

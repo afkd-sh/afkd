@@ -32,7 +32,7 @@ pub(crate) struct NextRun {
 /// the same-day wrap, so a config allowing no day degrades to a bounded re-poll.
 const SEARCH_DAYS: u32 = 8;
 
-/// The months the `monthly` search walks from `now`'s own month. A `fifth-<weekday>` may
+/// The months the `monthly` search walks from `now`'s own month. A `Fifth_<Weekday>` may
 /// next occur at offset 4, one past this horizon: then `next_in` is `None` until `now`
 /// rolls into the next month, so only the uncapped countdown is briefly absent and the
 /// run still happens on time.
@@ -234,9 +234,9 @@ pub enum Nth {
 /// Mon–Fri business days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DayTarget {
-    /// One weekday: `first-mon` counts Mondays.
+    /// One weekday: `First_Mon` counts Mondays.
     Named(Weekday),
-    /// The Mon–Fri class: `first-weekday` counts business days.
+    /// The Mon–Fri class: `First_Weekday` counts business days.
     Business,
 }
 
@@ -250,7 +250,7 @@ pub struct OrdinalDay {
     pub target: DayTarget,
 }
 
-/// A validated `monthly` schedule: times of day on days-of-month, `last`, and ordinal
+/// A validated `monthly` schedule: times of day on days-of-month, `Last`, and ordinal
 /// weekdays, whose union is each month's run set, in a zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonthlySchedule {
@@ -259,7 +259,7 @@ pub struct MonthlySchedule {
     /// Numeric target days-of-month, sorted and de-duplicated; empty with only
     /// `last`/`ordinals`.
     days: Vec<u8>,
-    /// Whether to also run on each month's real last day (`day last`).
+    /// Whether to also run on each month's real last day (`day Last`).
     last: bool,
     /// Ordinal-weekday targets, sorted/de-duplicated. Resolved per month.
     ordinals: Vec<OrdinalDay>,
@@ -624,7 +624,7 @@ mod tests {
         }
     }
 
-    /// Shorthand for an ordinal target over the Mon–Fri class (`first-weekday`).
+    /// Shorthand for an ordinal target over the Mon–Fri class (`First_Weekday`).
     fn od_class(nth: Nth) -> OrdinalDay {
         OrdinalDay {
             nth,
@@ -924,14 +924,14 @@ mod tests {
                 Some(30),
             ),
             (
-                "the union: day 1 and first-mon",
+                "the union: day 1 and First_Mon",
                 union(),
                 civ_on(2026, 6, 1, 8, 59, 30),
                 reaching(30),
                 Some(30),
             ),
             (
-                "the union: last-fri",
+                "the union: Last_Fri",
                 union(),
                 civ_on(2026, 6, 26, 8, 59, 30),
                 reaching(30),
@@ -953,50 +953,50 @@ mod tests {
             ),
             // April 2026 begins on a Wednesday: its Mondays are 6/13/20/27.
             (
-                "fourth-mon",
+                "Fourth_Mon",
                 monthly(&[540], &[], false, &[od(Fourth, Mon)]),
                 civ_on(2026, 4, 27, 8, 59, 30),
                 reaching(30),
                 Some(30),
             ),
             (
-                "last-mon",
+                "Last_Mon",
                 monthly(&[540], &[], false, &[od(Last, Mon)]),
                 civ_on(2026, 4, 27, 8, 59, 30),
                 reaching(30),
                 Some(30),
             ),
             (
-                "no fifth-mon in April",
+                "no Fifth_Mon in April",
                 monthly(&[540], &[], false, &[od(Fifth, Mon)]),
                 civ_on(2026, 4, 27, 8, 59, 30),
                 capped(),
                 Some(63 * DAY + 30),
             ),
-            // A non-leap February starting on a Monday: `last-mon == fourth-mon`.
+            // A non-leap February starting on a Monday: `Last_Mon == Fourth_Mon`.
             (
-                "last-mon is fourth-mon",
+                "Last_Mon is Fourth_Mon",
                 monthly(&[540], &[], false, &[od(Last, Mon)]),
                 civ_on(2027, 2, 22, 8, 59, 30),
                 reaching(30),
                 Some(30),
             ),
             (
-                "no fifth-mon in February",
+                "no Fifth_Mon in February",
                 monthly(&[540], &[], false, &[od(Fifth, Mon)]),
                 civ_on(2027, 2, 22, 8, 59, 30),
                 capped(),
                 Some(35 * DAY + 30),
             ),
             (
-                "fifth-thu in a leap February",
+                "Fifth_Thu in a leap February",
                 monthly(&[540], &[], false, &[od(Fifth, Thu)]),
                 civ_on(2024, 2, 29, 8, 59, 30),
                 reaching(30),
                 Some(30),
             ),
             (
-                "fifth-sun in a 31-day May",
+                "Fifth_Sun in a 31-day May",
                 monthly(&[540], &[], false, &[od(Fifth, Sun)]),
                 civ_on(2026, 5, 31, 8, 59, 30),
                 reaching(30),
@@ -1007,21 +1007,21 @@ mod tests {
             // rest of January has no countdown. The run is not lost: from February the
             // target sits at offset 3.
             (
-                "fifth-fri, just past the run",
+                "Fifth_Fri, just past the run",
                 monthly(&[540], &[], false, &[od(Fifth, Fri)]),
                 civ_on(2026, 1, 30, 9, 0, 30),
                 capped(),
                 None,
             ),
             (
-                "fifth-fri, late in the run month",
+                "Fifth_Fri, late in the run month",
                 monthly(&[540], &[], false, &[od(Fifth, Fri)]),
                 civ_on(2026, 1, 31, 23, 59, 0),
                 capped(),
                 None,
             ),
             (
-                "fifth-fri, back in range",
+                "Fifth_Fri, back in range",
                 monthly(&[540], &[], false, &[od(Fifth, Fri)]),
                 civ_on(2026, 2, 1, 0, 0, 0),
                 capped(),
@@ -1042,16 +1042,16 @@ mod tests {
                 reaching(30),
                 Some(30),
             ),
-            // Aug 2026 opens on a Saturday: `first-weekday` is the 3rd, not the 1st.
+            // Aug 2026 opens on a Saturday: `First_Weekday` is the 3rd, not the 1st.
             (
-                "first-weekday",
+                "First_Weekday",
                 monthly(&[540], &[], false, &[od_class(First)]),
                 civ_on(2026, 8, 3, 8, 59, 30),
                 reaching(30),
                 Some(30),
             ),
             (
-                "first-weekday skips a Saturday 1st",
+                "First_Weekday skips a Saturday 1st",
                 monthly(&[540], &[], false, &[od_class(First)]),
                 civ_on(2026, 8, 1, 8, 59, 30),
                 capped(),
@@ -1059,21 +1059,21 @@ mod tests {
             ),
             // May 2026 ends on a Sunday, June 2026 on a Tuesday.
             (
-                "last-weekday, May",
+                "Last_Weekday, May",
                 monthly(&[540], &[], false, &[od_class(Last)]),
                 civ_on(2026, 5, 29, 8, 59, 30),
                 reaching(30),
                 Some(30),
             ),
             (
-                "last-weekday, June",
+                "Last_Weekday, June",
                 monthly(&[540], &[], false, &[od_class(Last)]),
                 civ_on(2026, 6, 30, 8, 59, 30),
                 reaching(30),
                 Some(30),
             ),
             (
-                "last-weekday skips a Sunday 31st",
+                "Last_Weekday skips a Sunday 31st",
                 monthly(&[540], &[], false, &[od_class(Last)]),
                 civ_on(2026, 5, 31, 8, 59, 30),
                 capped(),

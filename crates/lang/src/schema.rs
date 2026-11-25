@@ -151,7 +151,7 @@ pub enum ValueType {
     /// wire.
     Time,
     /// One of these words of afkd's or a plugin's, which no type names (§5.2): bare in a
-    /// setting, `keep_runs always`; `.always` is no setting value (§5.3).
+    /// setting, `keep_runs Always`; `.Always` is no setting value (§5.3).
     Enum(Vec<String>),
     /// A value of the type, or one of these words, bare: a monthly day token.
     Or(Box<Self>, Vec<String>),
@@ -439,7 +439,7 @@ pub struct KindSchema {
     /// What a trigger's `on_run` is passed; empty for a worker.
     pub on_run: Vec<SlotParam>,
     /// A trigger that takes one card, issue or merge request per run, so afkd's claim
-    /// keys and `session per_item` apply.
+    /// keys and `session Per_Item` apply.
     pub claims: bool,
     /// A worker's reply fields beyond the core ones, by name: a manifest's.
     pub reply: BTreeMap<String, ValueType>,
@@ -858,9 +858,9 @@ pub fn worker_common() -> Schema {
         Key::new("skills", ValueType::list(ValueType::string())).default(Value::List(Vec::new())),
         Key::new(
             "session",
-            ValueType::words(&["fresh", "per_item", "shared"]),
+            ValueType::words(&["Fresh", "Per_Item", "Shared"]),
         )
-        .default(str_value("fresh")),
+        .default(str_value("Fresh")),
     ])
 }
 
@@ -978,8 +978,8 @@ pub fn service_reserved() -> Schema {
         )
         .default(Value::Map(Entries::new())),
         Key::new("autostart", ValueType::Bool).default(Value::Bool(true)),
-        Key::new("keep_runs", ValueType::words(&["always", "on_fail"]))
-            .default(str_value("on_fail")),
+        Key::new("keep_runs", ValueType::words(&["Always", "On_Fail"]))
+            .default(str_value("On_Fail")),
         Key::new("stop_on_fail", ValueType::Bool).default(Value::Bool(false)),
         Key::new("instances", ValueType::Instances),
         Key::new("description", ValueType::string()),
@@ -1006,11 +1006,11 @@ pub const TRIGGER_KINDS: [&str; 7] = [
     "interval", "daily", "hourly", "monthly", "fswatch", "webhook", "manual",
 ];
 
-/// The day tokens of a `monthly` trigger besides ints (§13.4): `last`, and every
+/// The day tokens of a `monthly` trigger besides ints (§13.4): `Last`, and every
 /// `<ordinal>_<weekday>`.
 #[must_use]
 pub fn monthly_day_words() -> Vec<String> {
-    let mut words = vec!["last".to_owned()];
+    let mut words = vec!["Last".to_owned()];
     for ordinal in ORDINAL_TOKENS {
         for day in WEEKDAY_TOKENS.iter().chain(DAY_CLASS_TOKENS) {
             words.push(format!("{ordinal}_{day}"));
@@ -1377,7 +1377,7 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             }
             jitter(cx, key, lo, hi, *span);
         }
-        // A lane and the place taken on it, `queue heavy(priority=.high)` (§9.2).
+        // A lane and the place taken on it, `queue heavy(priority=.High)` (§9.2).
         (
             ValueType::Queue,
             SettingValue::Expr(Expr {
@@ -1819,7 +1819,7 @@ fn typed_scalar<'a, C: SettingsCx<'a>>(
 const NIL_NOTE: &str = "only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint";
 /// The word each key takes for "nothing", where a written `none` is pointed: an absent
 /// value is spelled `nil` (§5.7), so no setting takes `none`.
-const NONE_WORDS: [(&str, &str); 1] = [("session", "fresh")];
+const NONE_WORDS: [(&str, &str); 1] = [("session", "Fresh")];
 
 /// The words `network` took before it took a list (§10.1), each with how its sandbox writes
 /// it now. A bare word there is one of these far more often than a constant's misspelling.
@@ -3100,9 +3100,9 @@ mod tests {
     fn monthly_day_words_are_the_ordinal_weekday_product_and_last() {
         let words = monthly_day_words();
         assert_eq!(words.len(), 49);
-        assert!(words.iter().any(|w| w == "last_weekday"));
-        assert!(words.iter().any(|w| w == "fifth_sun"));
-        assert_eq!(words[0], "last");
+        assert!(words.iter().any(|w| w == "Last_Weekday"));
+        assert!(words.iter().any(|w| w == "Fifth_Sun"));
+        assert_eq!(words[0], "Last");
     }
 
     #[test]
@@ -3130,11 +3130,11 @@ mod tests {
         let effort = |kind: &str| agent(kind).unwrap().key("effort").unwrap().ty.clone();
         assert_eq!(
             effort("claude"),
-            ValueType::words(&["low", "medium", "high", "xhigh", "max"])
+            ValueType::words(&["Low", "Medium", "High", "Xhigh", "Max"])
         );
         assert_eq!(
             effort("codex"),
-            ValueType::words(&["minimal", "low", "medium", "high", "xhigh"])
+            ValueType::words(&["Minimal", "Low", "Medium", "High", "Xhigh"])
         );
         assert!(agent("codex").unwrap().key("allow").is_none());
         assert!(agent("claude").unwrap().key("tools").is_none());
@@ -3144,7 +3144,7 @@ mod tests {
         assert_eq!(&claude.names()[..3], ["timeout", "skills", "session"]);
         assert_eq!(
             claude.key("session").unwrap().ty,
-            ValueType::words(&["fresh", "per_item", "shared"])
+            ValueType::words(&["Fresh", "Per_Item", "Shared"])
         );
     }
 
@@ -3153,7 +3153,7 @@ mod tests {
         let default = |schema: Schema, key: &str| schema.key(key).unwrap().default.clone();
         assert_eq!(
             default(worker_common(), "session"),
-            Some(str_value("fresh"))
+            Some(str_value("Fresh"))
         );
         assert_eq!(default(sandbox(), "network"), Some(Value::List(Vec::new())));
         let hint = |key: &str, word: &str, words: &[&str]| {
@@ -3162,8 +3162,8 @@ mod tests {
             diag.labels[0].message.clone()
         };
         assert_eq!(
-            hint("session", "none", &["fresh", "per_item", "shared"]),
-            "write session fresh"
+            hint("session", "none", &["Fresh", "Per_Item", "Shared"]),
+            "write session Fresh"
         );
         // A key of the same name whose words hold no such word gets the generic hint.
         assert_eq!(
@@ -3171,8 +3171,8 @@ mod tests {
             "write one of its words, such as session wired"
         );
         assert_eq!(
-            hint("session", "nope", &["fresh", "per_item", "shared"]),
-            "write one of its words, such as session fresh"
+            hint("session", "nope", &["Fresh", "Per_Item", "Shared"]),
+            "write one of its words, such as session Fresh"
         );
     }
 

@@ -482,7 +482,7 @@ release :: service(manual) {
 }
 ```
 
-afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.high`, and in a setting as the bare word only, `keep_runs on_fail`: `keep_runs .on_fail` is an error.
+afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.High`, and in a setting as the bare word only, `keep_runs On_Fail`: `keep_runs .On_Fail` is an error.
 
 A member may carry values, each member its own: `failed(str, int)` declares their types in order, `.failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
 
@@ -1406,7 +1406,7 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you call w
 
 ### Making an agent
 
-`name :: agent(claude) { ... }` declares one, at the top level and in a proc's block alike, its settings the block's lines; a local, `name := claude.agent(...)`, is made by a call. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "ai:claude"` gives `agent(claude)` and `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a line of the block, or a named argument of the call: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A call writes a word as an enum's member, `effort=.high`, and a list as a list, `allow=[ "Bash", "Read" ]`; a block writes `effort high` and `allow "Bash", "Read"`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
+`name :: agent(claude) { ... }` declares one, at the top level and in a proc's block alike, its settings the block's lines; a local, `name := claude.agent(...)`, is made by a call. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "ai:claude"` gives `agent(claude)` and `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a line of the block, or a named argument of the call: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A call writes a word as an enum's member, `effort=.High`, and a list as a list, `allow=[ "Bash", "Read" ]`; a block writes `effort High` and `allow "Bash", "Read"`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
 
 ```afk
 import "ai:claude"
@@ -1416,8 +1416,8 @@ import "svc:manual"
 builder :: agent(claude) {
   timeout         4h
   model           "opus"
-  effort          high
-  permission_mode bypass_permissions
+  effort          High
+  permission_mode Bypass_Permissions
   allow           "Bash", "Edit", "Read", "Write"
   deny            "Bash(git push *)"
 }
@@ -1425,7 +1425,7 @@ builder :: agent(claude) {
 reviewer :: agent(codex) {
   timeout 20m
   model   "gpt-5.1-codex"
-  effort  high
+  effort  High
 }
 
 develop :: service(manual) {
@@ -1444,7 +1444,7 @@ develop :: service(manual) {
 }
 ```
 
-Declared with `:=` instead, an agent is a local, made each time its code runs with the values it is given, so its model can be one the code picked. A local keeps no conversation of its own: its `session` stays `.fresh`, and a session made on it takes no key.
+Declared with `:=` instead, an agent is a local, made each time its code runs with the values it is given, so its model can be one the code picked. A local keeps no conversation of its own: its `session` stays `.Fresh`, and a session made on it takes no key.
 
 ```afk
 import "ai:claude"
@@ -1460,7 +1460,7 @@ Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings]
 
 ### Calling an agent
 
-`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `.Err`, so read it with `match coder(prompt) { .Ok(said) => …; .Err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
+`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `.Err`, so read it with `match coder(prompt) { .Ok(said) => …; .Err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.High)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
 ```afk
 import "ai:claude"
@@ -1587,7 +1587,7 @@ Full rules: [results and spend](reference.md#74-results-and-spend).
 
 ### Sessions
 
-`session=.fresh`, the default, starts every call cold. `session=.shared` keeps one conversation for the agent in each service that uses it. `session=.per_item` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work.
+`session=.Fresh`, the default, starts every call cold. `session=.Shared` keeps one conversation for the agent in each service that uses it. `session=.Per_Item` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work.
 
 ```afk
 import "ai:claude"
@@ -1596,12 +1596,12 @@ import "@acme/kanban"
 
 worker :: agent(claude) {
   timeout 2h
-  session per_item
+  session Per_Item
 }
 
 pairing :: agent(claude) {
   timeout 30m
-  session shared
+  session Shared
 }
 
 develop :: service(kanban) {
@@ -2138,14 +2138,14 @@ Full rules: [`interval`](reference.md#112-interval).
 
 ### `daily`
 
-`at` lists wall-clock times, `day` limits them to days of the week, `time.Weekday`'s `mon` to `sun`, the enum `time.weekday` reads in code, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
+`at` lists wall-clock times, `day` limits them to days of the week, `time.Weekday`'s `Mon` to `Sun`, the enum `time.weekday` reads in code, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
 
 ```afk
 import "svc:daily"
 
 standup :: service(daily) {
   at       "09:00", "16:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
 
   work_dir "/srv/app"
@@ -2169,7 +2169,7 @@ import "svc:hourly"
 sweep :: service(hourly) {
   at      ":15", ":45"
   between "08:00", "18:00"
-  day     mon, tue, wed, thu, fri
+  day     Mon, Tue, Wed, Thu, Fri
 
   work_dir "/srv/uploads"
 
@@ -2185,13 +2185,13 @@ Full rules: [`hourly`](reference.md#114-hourly).
 
 ### `monthly`
 
-`day` lists day tokens: an int from 1 to 31, `last` for the month's last day, or an ordinal and a weekday such as `first_mon`, `last_fri` or `last_weekday`, the last business day. `at` and `timezone` work as in `daily`. A numeric day above 28 runs only in the months that have it, and `afkd lint` reports it.
+`day` lists day tokens: an int from 1 to 31, `Last` for the month's last day, or an ordinal and a weekday such as `First_Mon`, `Last_Fri` or `Last_Weekday`, the last business day. `at` and `timezone` work as in `daily`. A numeric day above 28 runs only in the months that have it, and `afkd lint` reports it.
 
 ```afk
 import "svc:monthly"
 
 invoices :: service(monthly) {
-  day      1, 15, last_weekday
+  day      1, 15, Last_Weekday
   at       "06:00"
   timezone "UTC"
   catch_up true
@@ -2215,7 +2215,7 @@ import "svc:fswatch"
 
 render :: service(fswatch) {
   paths    "src", "docs"
-  events   create, modify
+  events   Create, Modify
   match    "**/*.rs", "**/*.md"
   ignore   "**/target/**"
   debounce 2s
@@ -2337,7 +2337,7 @@ import "@acme/kanban"
 
 coder :: agent(claude) {
   timeout 2h
-  session per_item
+  session Per_Item
 }
 
 work :: proc(run: afkd.Run, card: kanban.Card) {
@@ -2524,7 +2524,7 @@ Full rules: [declaring a queue](reference.md#91-declaring-a-queue), [joining a q
 
 ### Priority and weight
 
-A service's `queue` may call the lane with the place it takes on it, `queue deploys(priority=.high, weight=3)`. `priority=` is `.low`, `.normal` or `.high`, `.normal` by default: when a run leaves the lane, the waiting run with the highest level goes next. Nothing is preempted, so a `.low` service can wait as long as higher ones keep coming. `weight=` is 1 to 1000, 1 by default, and shares the lane within a level: two services that both keep waiting, one at weight 3 and one at 1, get it three turns to one, ties by arrival. A service back after time away banks no turns, and a tracker's poll that claims nothing gives its turn back. A bare `queue deploys` is `.normal` at weight 1, and `with queue(deploys, priority=.high) { … }` takes a place the same way for one block.
+A service's `queue` may call the lane with the place it takes on it, `queue deploys(priority=.High, weight=3)`. `priority=` is `.Low`, `.Normal` or `.High`, `.Normal` by default: when a run leaves the lane, the waiting run with the highest level goes next. Nothing is preempted, so a `.Low` service can wait as long as higher ones keep coming. `weight=` is 1 to 1000, 1 by default, and shares the lane within a level: two services that both keep waiting, one at weight 3 and one at 1, get it three turns to one, ties by arrival. A service back after time away banks no turns, and a tracker's poll that claims nothing gives its turn back. A bare `queue deploys` is `.Normal` at weight 1, and `with queue(deploys, priority=.High) { … }` takes a place the same way for one block.
 
 ```afk
 import "svc:daily"
@@ -2534,7 +2534,7 @@ deploys :: queue
 
 release :: service(manual) {
   work_dir "/srv/app"
-  queue    deploys(priority=.high)
+  queue    deploys(priority=.High)
 
   on_run proc(run) {
     $ ./deploy production
@@ -2545,7 +2545,7 @@ nightly :: service(daily) {
   at "01:00"
 
   work_dir "/srv/app"
-  queue    deploys(priority=.low)
+  queue    deploys(priority=.Low)
 
   on_run proc(run) {
     $ ./deploy staging --rebuild-all
@@ -2654,7 +2654,7 @@ builds :: service(interval) {
 
 business_hours :: service(daily) {
   at  "08:00"
-  day mon, tue, wed, thu, fri
+  day Mon, Tue, Wed, Thu, Fri
 
   on_run proc(run) {
     _ = afkd.set_capacity("heavy", 1)
@@ -2663,7 +2663,7 @@ business_hours :: service(daily) {
 
 after_hours :: service(daily) {
   at  "18:00"
-  day mon, tue, wed, thu, fri
+  day Mon, Tue, Wed, Thu, Fri
 
   on_run proc(run) {
     _ = afkd.set_capacity("heavy", 4)

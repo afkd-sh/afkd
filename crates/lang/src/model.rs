@@ -217,7 +217,7 @@ pub struct Service {
     /// `init`. Consulted once: a manual `Start` always arms.
     pub autostart: bool,
     /// Whether a successful keyless run keeps its run dir; a faulted one is always kept.
-    /// `true` is `keep_runs always`; `false`, the default, is `keep_runs on_fail`.
+    /// `true` is `keep_runs Always`; `false`, the default, is `keep_runs On_Fail`.
     /// Read on every run, so a reload that flips it marks the running service stale.
     pub persist_runs: bool,
     /// Whether the first faulted run stops the service, parking it `Stopped` as
@@ -597,9 +597,9 @@ impl QueuePriority {
     #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
         match word {
-            "low" => Some(Self::Low),
-            "normal" => Some(Self::Normal),
-            "high" => Some(Self::High),
+            "Low" => Some(Self::Low),
+            "Normal" => Some(Self::Normal),
+            "High" => Some(Self::High),
             _ => None,
         }
     }
@@ -608,9 +608,9 @@ impl QueuePriority {
     #[must_use]
     pub fn word(self) -> &'static str {
         match self {
-            Self::Low => "low",
-            Self::Normal => "normal",
-            Self::High => "high",
+            Self::Low => "Low",
+            Self::Normal => "Normal",
+            Self::High => "High",
         }
     }
 }
@@ -789,13 +789,14 @@ nightly :: service(interval) {
         // The words are exactly three, matched whole and case-sensitively like every
         // other closed vocabulary in the language.
         for (word, level) in [
-            ("low", Some(QueuePriority::Low)),
-            ("normal", Some(QueuePriority::Normal)),
-            ("high", Some(QueuePriority::High)),
-            ("medium", None),
+            ("Low", Some(QueuePriority::Low)),
+            ("Normal", Some(QueuePriority::Normal)),
+            ("High", Some(QueuePriority::High)),
+            ("Medium", None),
             ("HIGH", None),
+            ("high", None),
             ("", None),
-            (" low", None),
+            (" Low", None),
             ("50", None),
         ] {
             assert_eq!(QueuePriority::from_word(word), level, "`{word}`");
@@ -805,9 +806,9 @@ nightly :: service(interval) {
         // three spellings are pinned as literals so a re-spelling is a deliberate edit
         // rather than a silent one that still round-trips.
         for (level, word) in [
-            (QueuePriority::Low, "low"),
-            (QueuePriority::Normal, "normal"),
-            (QueuePriority::High, "high"),
+            (QueuePriority::Low, "Low"),
+            (QueuePriority::Normal, "Normal"),
+            (QueuePriority::High, "High"),
         ] {
             assert_eq!(level.word(), word, "{level:?}");
             assert_eq!(QueuePriority::from_word(level.word()), Some(level));

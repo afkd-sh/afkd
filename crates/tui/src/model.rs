@@ -5368,7 +5368,7 @@ mod tests {
                         spec: ServiceSpec {
                             trigger_label: "manual".into(),
                             queue: queue.into(),
-                            queue_priority: "normal".into(),
+                            queue_priority: "Normal".into(),
                             queue_capacity: capacity,
                             ..ServiceSpec::default()
                         },

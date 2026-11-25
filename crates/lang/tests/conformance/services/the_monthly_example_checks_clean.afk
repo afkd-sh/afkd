@@ -4,7 +4,7 @@
 import "afkd"; import "svc:monthly"
 
 reconcile :: service(monthly) {
-  day      1, 15, last, last_weekday
+  day      1, 15, Last, Last_Weekday
   at       "18:00"
   timezone "UTC"
 
@@ -14,7 +14,7 @@ reconcile :: service(monthly) {
 }
 
 review :: service(monthly) {
-  day      first_mon, third_fri, second_weekday
+  day      First_Mon, Third_Fri, Second_Weekday
   at       "09:00", "16:00"
   catch_up true
 

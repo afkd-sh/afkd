@@ -17,7 +17,7 @@ none :: service(manual) {
 }
 
 negative :: service(manual) {
-  queue heavy(priority=.high, weight=-3) // error: weight must be 1 to 1000, not -3
+  queue heavy(priority=.High, weight=-3) // error: weight must be 1 to 1000, not -3
   on_run proc(run: afkd.Run) {
     $ ./build.sh
   }

@@ -5,7 +5,7 @@
 // declares `allow`, since `tools` takes procs (§9.8); `allowed_tools` and `disallowed_tools`
 // given a list of strings are refused with the list written in their place, and given
 // anything else are a parameter the call has not; in a block each is the unknown setting,
-// its hint the list written in its place. An allow rule under `.bypass_permissions` refuses
+// its hint the list written in its place. An allow rule under `.Bypass_Permissions` refuses
 // nothing, a bare name in `deny` takes away a tool `allow` gives, and a kind whose own tools
 // take no rules refuses one in either list.
 import "afkd"; import "svc:manual"; import "ai:claude"
@@ -27,11 +27,11 @@ wrapped :: agent(claude) {
 }
 
 bypassed :: agent(claude) {
-  permission_mode bypass_permissions
+  permission_mode Bypass_Permissions
   allow [
     "Read",
-    "Bash(make *)", // error: under .bypass_permissions the rule "Bash(make *)" refuses nothing // hint: drop permission_mode bypass_permissions, write "Bash" alone, or put what is refused in deny
-    "Edit(src/**)", // error: under .bypass_permissions the rule "Edit(src/**)" refuses nothing // hint: drop permission_mode bypass_permissions, write "Edit" alone, or put what is refused in deny
+    "Bash(make *)", // error: under .Bypass_Permissions the rule "Bash(make *)" refuses nothing // hint: drop permission_mode Bypass_Permissions, write "Bash" alone, or put what is refused in deny
+    "Edit(src/**)", // error: under .Bypass_Permissions the rule "Edit(src/**)" refuses nothing // hint: drop permission_mode Bypass_Permissions, write "Edit" alone, or put what is refused in deny
   ]
 }
 
@@ -56,7 +56,7 @@ deep_deny :: agent(scribe.deep) { deny "Bash(rm *)" } // error: agent(scribe.dee
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     writer := claude.agent(tools=[ "Edit" ]) // error: an agent's own tools go in allow // hint: write allow=[ "Edit" ]
-    reader := claude.agent(permission_mode=.bypass_permissions, allow=[ "Read(docs/**)" ]) // error: under .bypass_permissions the rule "Read(docs/**)" refuses nothing // hint: drop permission_mode=.bypass_permissions, write "Read" alone, or put what is refused in deny
+    reader := claude.agent(permission_mode=.Bypass_Permissions, allow=[ "Read(docs/**)" ]) // error: under .Bypass_Permissions the rule "Read(docs/**)" refuses nothing // hint: drop permission_mode=.Bypass_Permissions, write "Read" alone, or put what is refused in deny
     _ = writer("write it")
     _ = reader("read it")
   }

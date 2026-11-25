@@ -4154,7 +4154,7 @@ impl<'s> Parser<'s> {
             } => &member.name,
             _ => return false,
         };
-        if qname_len(expr).is_none() || !type_like(last) {
+        if qname_len(expr).is_none() || !type_like(last) || enum_member_name(expr) {
             return false;
         }
         let close = self.closers[self.pos - 1];
@@ -4169,9 +4169,10 @@ impl<'s> Parser<'s> {
     /// Whether the `{` here, after `expr`, opens a struct literal (see the module docs):
     /// as [`struct_lit_at`](Self::struct_lit_at) reads it, or any name after the `{` when
     /// `expr`'s last segment is type-like, since a type's name is never a value whose block
-    /// could follow.
+    /// could follow. A member of an enum, `time.Weekday.Mon`, is no struct's name: its `{`
+    /// opens a block.
     fn at_struct_lit(&self, expr: &Expr) -> bool {
-        if qname_len(expr).is_none() {
+        if qname_len(expr).is_none() || enum_member_name(expr) {
             return false;
         }
         let last = match &expr.kind {
@@ -5192,6 +5193,23 @@ fn qname_len(expr: &Expr) -> Option<usize> {
             }
             _ => return None,
         }
+    }
+}
+
+/// Whether `expr` is a qualified name whose segment before the last is type-like too,
+/// `time.Weekday.Mon` or `Weekday.Mon`: a member of an enum, whose type's name is the
+/// segment before it, never a struct's type, so a `{` after it opens a block (§5.2).
+fn enum_member_name(expr: &Expr) -> bool {
+    let ExprKind::Field { base, .. } = &expr.kind else {
+        return false;
+    };
+    match &base.kind {
+        ExprKind::Name(name) => type_like(name),
+        ExprKind::Field {
+            member: Member::Name(member),
+            ..
+        } => type_like(&member.name),
+        _ => false,
     }
 }
 

@@ -18,7 +18,7 @@ import "svc:interval"
 fixer :: agent(claude) {
   timeout         30m
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
 }
 
 fix_flaky :: service(interval) {

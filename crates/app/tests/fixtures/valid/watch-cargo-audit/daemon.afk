@@ -9,7 +9,7 @@ import "svc:fswatch"
 
 audit_deps :: service(fswatch) {
   paths    "Cargo.lock", "Cargo.toml"
-  events   modify
+  events   Modify
   debounce 1s
 
   work_dir "/home/user/Projects/acme"

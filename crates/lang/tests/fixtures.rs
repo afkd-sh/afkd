@@ -444,7 +444,7 @@ fn the_before_and_after_example_type_checks_clean() {
 fn the_complete_example_checks_clean_against_the_kanban_double() {
     // §24 as a tree, the tracker renamed `kanban`: every agent, jail, lane and
     // service setting, the plugin's main kind and hooks with their parameters, procs
-    // taking the run as `afkd.Run`, `session per_item` on an agent only claiming
+    // taking the run as `afkd.Run`, `session Per_Item` on an agent only claiming
     // services use, and the outcome in post-run hooks.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];

@@ -1800,7 +1800,7 @@ const WEDGE_STEPS: &str = "$ echo PRE''MARK\n$ cat wedge.fifo";
 /// `busy` in package `grp`: the `wedge()` call's `workflow` node becomes their **ancestor**, so
 /// the tree has real nesting to render — what the TCP test below needs to observe served leaves
 /// hanging off a backfilled parent rather than re-rooting as orphans. A released wedge ends on
-/// `$ false`, so the run fails and the default `keep_runs`, `on_fail`, keeps it for the
+/// `$ false`, so the run fails and the default `keep_runs`, `On_Fail`, keeps it for the
 /// reconnect to reseed.
 const WEDGE_NESTED: &str = "wedge()";
 const WEDGE_WORKFLOW: &str =
@@ -3074,13 +3074,13 @@ svc :: service(interval) {
 }
 
 /// The shared-lane fixture of the `ops.heavy` test below, package main's half: `b` joins
-/// the lane qualified at a level of its own, `queue ops.heavy(priority=.high)`, and `loner`
+/// the lane qualified at a level of its own, `queue ops.heavy(priority=.High)`, and `loner`
 /// joins no lane.
 const QUEUE_MAIN: &str = r#"import "afkd"; import "svc:interval"
 b :: service(interval) {
   every 1h
 
-  queue ops.heavy(priority=.high)
+  queue ops.heavy(priority=.High)
 
   on_run proc(run: afkd.Run) {
     $ true
@@ -3241,7 +3241,7 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › b")
-            && s.contains("ops.heavy (high) · capacity 1")),
+            && s.contains("ops.heavy (High) · capacity 1")),
         "the info view never named the lane's capacity beside its level; last screen:\n{}",
         tui.screen()
     );
@@ -3278,7 +3278,7 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › ops.a")
-            && s.contains("ops.heavy (normal) · capacity 3")),
+            && s.contains("ops.heavy (Normal) · capacity 3")),
         "the second member's info page never showed the shared lane's capacity; last screen:\n{}",
         tui.screen()
     );
@@ -3338,7 +3338,7 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › b")
-            && s.contains("ops.heavy (high) · capacity 0")),
+            && s.contains("ops.heavy (High) · capacity 0")),
         "the gated keys moved the lane after all; last screen:\n{}",
         tui.screen()
     );

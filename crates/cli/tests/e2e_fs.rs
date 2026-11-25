@@ -63,7 +63,7 @@ fn a_service_lists_copies_moves_links_and_locks_with_fs() {
 
 keeper :: service(interval) {
   every     100ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     if !fs.exists("done.marker") {

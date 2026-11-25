@@ -2659,14 +2659,14 @@ daemon.afk:5:3: error: an agent's own tools go in allow
   hint: write allow "Read", "Grep — 日本"
 == check/top_level_agent_call ==
 daemon.afk:5:11: error: an agent declared with :: is a block: agent(claude) { … }
-critic :: claude.agent[Verdict](model="opus", effort=.high, allow=[ "Read", "Grep — 日本" ])
+critic :: claude.agent[Verdict](model="opus", effort=.High, allow=[ "Read", "Grep — 日本" ])
           ^^^^^^^^^^^^^^^^^^^^^
-  hint: write critic :: agent(claude) -> Verdict { model "opus"; effort high; allow "Read", "Grep — 日本" }
+  hint: write critic :: agent(claude) -> Verdict { model "opus"; effort High; allow "Read", "Grep — 日本" }
 == check/local_agent_block ==
 daemon.afk:6:13: error: a local agent is made by a call: claude.agent(…)
   finder := agent(claude) -> list[Bad_File] {
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.high, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+  hint: write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.High, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
 == check/agent_call_outside_a_local ==
 daemon.afk:8:16: error: claude.agent(…) makes an agent only as the value of a := local
   return count(claude.agent(model=model))
@@ -2678,10 +2678,10 @@ daemon.afk:5:35: error: a local agent cannot keep a conversation
                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: declare it with ::, as in writer :: agent(claude) { model model }
 == check/local_enum_member_names_its_enum ==
-daemon.afk:4:13: error: cannot tell which enum .high belongs to
-  effort := .high
+daemon.afk:4:13: error: cannot tell which enum .High belongs to
+  effort := .High
             ^^^^^
-  hint: write effort: claude.Effort = .high
+  hint: write effort: claude.Effort = .High
 == check/plugin_agent_declares_a_reply_type ==
 daemon.afk:3:28: error: only a claude or codex agent declares its reply type
 writer :: agent(scribe) -> list[str] { model "scribe-2" }
@@ -2871,10 +2871,10 @@ daemon.afk:5:5: error: claude.agent has no parameter "disallowed_tools"
     ^^^^^^^^^^^^^^^^
   hint: write deny=[ "Bash(git push *)", "WebFetch" ]
 == settings/allow_rule_under_bypass ==
-daemon.afk:5:27: error: under .bypass_permissions the rule "Bash(make — 日本 *)" refuses nothing
+daemon.afk:5:27: error: under .Bypass_Permissions the rule "Bash(make — 日本 *)" refuses nothing
   allow           "Read", "Bash(make — 日本 *)"
                           ^^^^^^^^^^^^^^^^^^^^^
-  hint: drop permission_mode bypass_permissions, write "Bash" alone, or put what is refused in deny
+  hint: drop permission_mode Bypass_Permissions, write "Bash" alone, or put what is refused in deny
 == settings/deny_takes_away_an_allowed_tool ==
 daemon.afk:5:9: error: deny takes away Bash, which allow gives
   deny  "Bash"
@@ -2936,23 +2936,23 @@ daemon.afk:3:9: error: a jitter range runs from low to high
 daemon.afk:3:13: error: keep_runs has no value "urgent"
   keep_runs urgent
             ^^^^^^
-  hint: write one of its words, such as keep_runs always
-  note: keep_runs takes always or on_fail
+  hint: write one of its words, such as keep_runs Always
+  note: keep_runs takes Always or On_Fail
 == settings/a_dotted_member_is_no_setting_value ==
-daemon.afk:3:13: error: .always is no setting value
-  keep_runs .always
+daemon.afk:3:13: error: .Always is no setting value
+  keep_runs .Always
             ^^^^^^^
-  hint: write always
+  hint: write Always
 == settings/quoted_enum_word ==
-daemon.afk:3:13: error: always is a bare word here
-  keep_runs "always"
+daemon.afk:3:13: error: Always is a bare word here
+  keep_runs "Always"
             ^^^^^^^^
-  hint: write always, without quotes
+  hint: write Always, without quotes
 == settings/quoted_word_of_a_value ==
-daemon.afk:3:7: error: last is a bare word here
-  day "last"
+daemon.afk:3:7: error: Last is a bare word here
+  day "Last"
       ^^^^^^
-  hint: write last, without quotes
+  hint: write Last, without quotes
 == settings/instances_count_out_of_range ==
 daemon.afk:3:15: error: n takes 1 to 10 copies, not 0
   instances n(0)
@@ -3077,7 +3077,7 @@ daemon.afk:3:9: error: a path in paths cannot start with ~
 daemon.afk:3:13: error: keep_runs takes a bare word
   keep_runs 3
             ^
-  hint: write one of always or on_fail
+  hint: write one of Always or On_Fail
 == settings/unknown_bare_word ==
 daemon.afk:5:9: error: unknown name "hevy"
   queue hevy
@@ -3129,12 +3129,12 @@ daemon.afk:3:6: error: Invalid daily setting `at`: `25:00` is not a `HH:MM` time
      ^^^^^^^
 == settings/priority_is_an_argument_of_the_queue ==
 daemon.afk:6:3: error: priority is an argument of the queue, not a service setting
-  priority high
+  priority High
   ^^^^^^^^
-  hint: write queue heavy(weight=2, priority=.high)
+  hint: write queue heavy(weight=2, priority=.High)
 == settings/queue_weight_out_of_range ==
 daemon.afk:5:38: error: weight must be 1 to 1000, not 0
-  queue heavy(priority=.high, weight=0)
+  queue heavy(priority=.High, weight=0)
                                      ^
 == settings/description_empty ==
 daemon.afk:3:15: error: description is empty
@@ -3230,17 +3230,17 @@ daemon.afk:8:17: error: on_claim under service(kanban) takes no run: it runs bef
                 ^^^^^^^^^^^^^
   hint: write on_claim proc(card)
 == settings/session_per_item ==
-daemon.afk:3:11: error: session=.per_item needs a trigger that claims work
-  session per_item
+daemon.afk:3:11: error: session=.Per_Item needs a trigger that claims work
+  session Per_Item
           ^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afk:6), and service(daily) claims nothing
-  hint: drop session=.per_item, or use the agent only under a claiming trigger
+  hint: drop session=.Per_Item, or use the agent only under a claiming trigger
 == settings/session_per_item_in_a_script ==
-daemon.afk:3:11: error: session=.per_item needs a trigger that claims work
-  session per_item
+daemon.afk:3:11: error: session=.Per_Item needs a trigger that claims work
+  session Per_Item
           ^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afk:6), and a script claims nothing
-  hint: write session=.shared, or make a session with claude.session(…)
+  hint: write session=.Shared, or make a session with claude.session(…)
 == settings/plugin_setting_without_a_file ==
 daemon.afk:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
 LABEL :: "日本"
@@ -3320,7 +3320,7 @@ daemon.afk:3:7: warning: day 31 never runs in a month shorter than 31 days
   day 31
       ^^
   note: such a month is skipped, not shifted to its last day
-  hint: use last or a last_<weekday> token for the end of every month
+  hint: use Last or a Last_<Weekday> token for the end of every month
 == warn/work_dir_not_bound ==
 daemon.afk:7:12: warning: work_dir "/srv/api" is not under a path the jail binds
   work_dir "/srv/api"

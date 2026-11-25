@@ -1,14 +1,14 @@
 // case: fail
 // spec: 12.5, 7.2
 // An agent's enum setting takes its member with a dot, which no std package of that name
-// shadows: `permission_mode=.manual` beside `import "svc:manual"` is the member. A bare
+// shadows: `permission_mode=.Manual` beside `import "svc:manual"` is the member. A bare
 // `manual` is the std package, which is no value, wherever it stands.
 import "afkd"
 import "svc:manual"
 import "ai:claude"
 
 careful :: agent(claude) {
-  permission_mode manual
+  permission_mode Manual
 }
 
 confused :: agent(claude) {

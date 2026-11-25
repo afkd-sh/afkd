@@ -58,7 +58,7 @@ roomy :: service(kanban) {
 }
 
 month_end :: service(monthly) {
-  day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ] // warning: day 29 never runs in a month shorter than 29 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month // warning: fifth_mon never runs in a month with only four Mondays // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month
+  day [ 1, 28, 29, 31, Fifth_Mon, Fifth_Weekday, Last, Last_Fri ] // warning: day 29 never runs in a month shorter than 29 days // note: such a month is skipped, not shifted to its last day // hint: use Last or a Last_<Weekday> token for the end of every month // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use Last or a Last_<Weekday> token for the end of every month // warning: Fifth_Mon never runs in a month with only four Mondays // note: such a month is skipped, not shifted to its last day // hint: use Last or a Last_<Weekday> token for the end of every month
   at  [ "18:00" ]
   on_run proc(run: afkd.Run) {
     $ make

@@ -16,8 +16,8 @@ Repo :: struct { path: str }
 FIRST :: Repo{ path: KEYS["myKey"] ?? "." }
 
 b :: agent(claude) {
-  effort          high
-  permission_mode accept_edits
+  effort          High
+  permission_mode Accept_Edits
 }
 
 cards :: service(kanban) {

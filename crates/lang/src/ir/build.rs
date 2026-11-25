@@ -3402,7 +3402,7 @@ site :: service(manual) {
     c := crew.critic("from a field")
     chat := claude.session(coder)
     said := ask(coder, chat)
-    deep := coder("go deep — 日本", model="claude-opus-5", effort=.high)
+    deep := coder("go deep — 日本", model="claude-opus-5", effort=.High)
     show := label
     $ echo "#{show(n)} #{l ?? ""} #{h ?? ""} #{c ?? ""} #{said} #{deep ?? ""}"
   }
@@ -3419,7 +3419,7 @@ site :: service(manual) {
             lowered.contains(
                 "settings: [MadeArg { key: \"model\", line: 35, \
                  value: Value(Str(\"claude-opus-5\")), word: false }, \
-                 MadeArg { key: \"effort\", line: 35, value: Value(Str(\"high\")), word: true }]"
+                 MadeArg { key: \"effort\", line: 35, value: Value(Str(\"High\")), word: true }]"
             ),
             "{lowered}"
         );

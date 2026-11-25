@@ -1,7 +1,7 @@
 //! End-to-end test for an agent's own tools (reference §7.2), through the real binary.
 //!
 //! A service calls five claude agents: one allowed tool names, one a rule, one two rules on
-//! one tool, one denied rules beside allowed names under `.bypass_permissions`, and one with
+//! one tool, one denied rules beside allowed names under `.Bypass_Permissions`, and one with
 //! no `~allow`. A fake `claude` leads the child's `PATH` and records each launch's argv as one
 //! line of `[word]` cells, since a rule holds spaces; the test reads back the tool flags each
 //! launch carried, and the ones it did not.
@@ -27,7 +27,7 @@ named :: agent(claude) {{ allow "Read", "Grep", "Edit"; timeout 5m }}
 ruled :: agent(claude) {{ allow "Read", "Bash(make — 日本 *)"; timeout 5m }}
 two_rules :: agent(claude) {{ allow "Bash(git diff *)", "Read", "Bash(git log *)"; timeout 5m }}
 denied :: agent(claude) {{
-  permission_mode bypass_permissions
+  permission_mode Bypass_Permissions
   allow           "Read", "Bash"
   deny            "Bash(glab *)", "WebFetch"
   timeout         5m
@@ -37,7 +37,7 @@ unbounded :: agent(claude) {{ timeout 5m }}
 worker :: service(interval) {{
   every     100ms
   work_dir  "{work}"
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{
@@ -142,7 +142,7 @@ fn an_agent_launches_with_the_tools_allow_gives_and_deny_takes_away() {
             "two rules",
             "[--tools][Bash][Read][--allowed-tools][Bash(git diff *)][Read][Bash(git log *)]",
         ),
-        // `~deny` beside `~allow`, under `.bypass_permissions`.
+        // `~deny` beside `~allow`, under `.Bypass_Permissions`.
         (
             "denied",
             "[--tools][Read][Bash][--allowed-tools][Read][Bash][--disallowed-tools][Bash(glab *)][WebFetch]",

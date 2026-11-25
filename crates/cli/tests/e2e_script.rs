@@ -786,8 +786,8 @@ main :: proc() {
     assert_eq!(
         stdout,
         "05:30 IST 05:30 IST\n\
-         thu thu\n\
-         1970-01-01T05:30:00+05:30 thu 1970-01-01T05:30:00+05:30 thu\n\
+         Thu Thu\n\
+         1970-01-01T05:30:00+05:30 Thu 1970-01-01T05:30:00+05:30 Thu\n\
          0 0\n"
     );
     assert_eq!(stderr, "");
@@ -798,9 +798,9 @@ main :: proc() {
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines[0], "00:00 UTC 00:00 UTC", "stdout=\n{stdout}");
-    assert_eq!(lines[1], "wed wed", "stdout=\n{stdout}");
+    assert_eq!(lines[1], "Wed Wed", "stdout=\n{stdout}");
     assert_eq!(
-        lines[2], "1970-01-01T00:00:00+00:00 thu 1970-01-01T00:00:00+00:00 thu",
+        lines[2], "1970-01-01T00:00:00+00:00 Thu 1970-01-01T00:00:00+00:00 Thu",
         "stdout=\n{stdout}"
     );
     // 05:30 read in UTC is 19800 seconds past the epoch, so the parse reads no other zone.
@@ -4079,7 +4079,7 @@ main :: proc(args: list[str]) {
         format!(
             "{} {midnight} {}",
             date_at(CET, midnight, "%Y-%m-%dT%H:%M:%S%:z"),
-            date_at(CET, midnight, "%a").to_lowercase()
+            date_at(CET, midnight, "%a")
         ),
         date_at(CET, midnight + 24 * 3600, "%F %T %Z"),
         format!("{} true {now}", date_at(CET, now, "%Y-%m-%dT%H:%M:%S%:z")),
@@ -4093,7 +4093,7 @@ main :: proc(args: list[str]) {
         expected[..4],
         [
             "2026-10-25 02:30:00 CEST — 日本 ✓",
-            "2026-10-25T00:00:00+02:00 1792879200 sun",
+            "2026-10-25T00:00:00+02:00 1792879200 Sun",
             "2026-10-25 23:00:00 CET",
             "2026-10-25T02:30:00+02:00 true 1792888200",
         ],
@@ -4179,7 +4179,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
     let speaker = format!(
-        "import \"afkd\"; import \"std:io\"; import \"svc:manual\"\n\nspeaker :: service(manual) {{\n  keep_runs always\n  on_run proc(run: afkd.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
+        "import \"afkd\"; import \"std:io\"; import \"svc:manual\"\n\nspeaker :: service(manual) {{\n  keep_runs Always\n  on_run proc(run: afkd.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
         after = home.join("after").display(),
     );
     write_tree(home, "", &[("lunchbox", &speaker)]);
@@ -4321,12 +4321,12 @@ fn a_scripts_service_error_is_reported_by_hand() {
 
 #[test]
 fn a_scripts_per_item_agent_is_refused_before_it_runs() {
-    // A script claims nothing, so a `session per_item` agent its main sends to has no
+    // A script claims nothing, so a `session Per_Item` agent its main sends to has no
     // conversation to keep: the load refuses it, and no agent is called.
     let place = Place::new();
     let file = place.write(
         "kiwi.afk",
-        "import \"ai:claude\"\nimport \"std:io\"\n\ncoder :: agent(claude) {\n  model   \"haiku\"\n  session per_item\n}\n\nmain :: proc(args: list[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
+        "import \"ai:claude\"\nimport \"std:io\"\n\ncoder :: agent(claude) {\n  model   \"haiku\"\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path], vec!["validate", path]] {
@@ -4334,10 +4334,10 @@ fn a_scripts_per_item_agent_is_refused_before_it_runs() {
         let report = text(&out.stdout) + &text(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{argv:?}: {report}");
         for want in [
-            "session=.per_item needs a trigger that claims work",
+            "session=.Per_Item needs a trigger that claims work",
             "agent \"coder\" is used by the script's main (",
             "kiwi.afk:9), and a script claims nothing",
-            "write session=.shared, or make a session with claude.session(…)",
+            "write session=.Shared, or make a session with claude.session(…)",
         ] {
             assert!(report.contains(want), "{argv:?}: {want}: {report}");
         }

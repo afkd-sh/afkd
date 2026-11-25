@@ -370,28 +370,28 @@ queues, services, triggers, plugins, the daemon and validation, each with comple
 An **agent** is a named, pre-tuned worker with a deadline, declared as a block that names
 its kind — `claude` and `codex` are compiled in, each imported from its agent package,
 `import "ai:claude"`, and a plugin can add more (§9) — whose lines are its settings:
-`reviewer :: agent(claude) { model "opus"; effort high }`, at the top level and in a proc's
-block alike. A local is made by a call, `writer := claude.agent(model="opus", effort=.high)`,
-where a word is written as an enum's member, `.high`, and a list as a list,
+`reviewer :: agent(claude) { model "opus"; effort High }`, at the top level and in a proc's
+block alike. A local is made by a call, `writer := claude.agent(model="opus", effort=.High)`,
+where a word is written as an enum's member, `.High`, and a list as a list,
 `allow=[ "Bash", "Read" ]`.
 
 | Argument          | Kinds         | Value                                     | Default      |
 |-------------------|---------------|-------------------------------------------|--------------|
 | `timeout`         | all           | `duration`                                | `1h`         |
 | `skills`          | all           | `list[str]` (Skills, below)               | `[ ]`        |
-| `session`         | all           | `.fresh`, `.per_item`, `.shared`          | `.fresh`     |
+| `session`         | all           | `.Fresh`, `.Per_Item`, `.Shared`          | `.Fresh`     |
 | `model`           | claude, codex | `str`, forwarded verbatim                 | the vendor's |
-| `effort`          | claude        | `.low` to `.max` (a `claude.Effort`)      | the vendor's |
-| `effort`          | codex         | `.minimal` to `.xhigh` (a `codex.Effort`) | the vendor's |
+| `effort`          | claude        | `.Low` to `.Max` (a `claude.Effort`)      | the vendor's |
+| `effort`          | codex         | `.Minimal` to `.Xhigh` (a `codex.Effort`) | the vendor's |
 | `permission_mode` | claude        | one of six modes (below)                  | none         |
 | `allow`           | claude        | `list[str]`: built-ins it has and may use | every tool   |
 | `deny`            | claude        | `list[str]`: tools it may never use; wins | none         |
 | `tools`           | claude, codex | any expression of a list of procs         | none         |
 
-`claude.Effort` is `.low`, `.medium`, `.high`, `.xhigh` or `.max`, and `codex.Effort`
-`.minimal`, `.low`, `.medium`, `.high` or `.xhigh`: enums a local, a field or a parameter can
-hold, `effort: claude.Effort = .high`. `permission_mode` is `.accept_edits`, `.auto`,
-`.bypass_permissions`, `.dont_ask`, `.manual` or `.plan`, written in snake case; afkd passes
+`claude.Effort` is `.Low`, `.Medium`, `.High`, `.Xhigh` or `.Max`, and `codex.Effort`
+`.Minimal`, `.Low`, `.Medium`, `.High` or `.Xhigh`: enums a local, a field or a parameter can
+hold, `effort: claude.Effort = .High`. `permission_mode` is `.Accept_Edits`, `.Auto`,
+`.Bypass_Permissions`, `.Dont_Ask`, `.Manual` or `.Plan`, written in Ada_Case; afkd passes
 claude its own spelling.
 
 `tools=[ run_check, fn.partial(comment, card=card) ]` hands the agent procs it may call, and so
@@ -411,7 +411,7 @@ learns its name, and codex models are never reported.
 
 A local, `writer := claude.agent(model=model)`, makes the agent each time its code runs, so
 a setting can be a value the code picked, and one afkd refuses, such as a `timeout` of `0s`,
-fails the run there. A local agent keeps no conversation: a `session` other than `.fresh`,
+fails the run there. A local agent keeps no conversation: a `session` other than `.Fresh`,
 or a session key on it, is a load error whose hint writes the block that declares it with
 `::`, as in `writer :: agent(claude) { model model }`.
 
@@ -452,10 +452,10 @@ is missing, not a string`. A proc takes or returns a typed agent as messages pri
 one fits its own `[T]` or `[T?]`, never a plain `claude.Agent`, which replies with text.
 `claude.Agent[T]?` is an optional one.
 
-**Sessions.** `session=.fresh`, the default, makes every call a cold start. `.per_item`
+**Sessions.** `session=.Fresh`, the default, makes every call a cold start. `.Per_Item`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
 that item comes back — valid only under a claim-bearing trigger, so an agent with it used
-by a service whose trigger claims nothing is an error. `.shared` keeps one conversation
+by a service whose trigger claims nothing is an error. `.Shared` keeps one conversation
 for this agent in this service. Conversations are always scoped by service and agent. A
 claude conversation follows its item across working directories: afkd moves it to the
 call's directory before resuming, so a service calling from a fresh `git.worktree` every
@@ -483,9 +483,9 @@ has sessions yet, so `acme.session(…)` is a load error.
 `deny` (`--disallowed-tools`) wins in every mode. `--tools` bounds claude's built-in tools
 alone: an MCP tool stays loaded whatever `allow` names, is refused unasked only under a mode
 that refuses, and `deny=[ "mcp__*" ]` takes them all away. A rule in `allow` beside
-`.bypass_permissions` is a load error, since that mode runs anything. They shape what the
+`.Bypass_Permissions` is a load error, since that mode runs anything. They shape what the
 agent *intends*; the jail (§5) bounds what it can *reach*, and
-`permission_mode=.bypass_permissions` widens nothing about a jail. Unset, afkd emits no
+`permission_mode=.Bypass_Permissions` widens nothing about a jail. Unset, afkd emits no
 permission flag at all and the vendor CLI's own default stands — afkd sets no floor of
 its own. A codex agent has no permission keys (codex has no per-tool rule grammar), and
 its own sandbox and approval switches are fixed open so that OS confinement is the one
@@ -509,8 +509,8 @@ import "svc:daily"
 reviewer :: agent(claude) {
   timeout         15m
   model           "opus"
-  effort          high
-  permission_mode dont_ask
+  effort          High
+  permission_mode Dont_Ask
   skills          "code/review"
   allow           "Read", "Bash(git diff *)"
   deny            "Bash(git push *)", "Bash(git commit *)"
@@ -519,8 +519,8 @@ reviewer :: agent(claude) {
 nightly_codex :: agent(codex) {
   timeout 20m
   model   "gpt-5.1-codex"
-  effort  high
-  session shared
+  effort  High
+  session Shared
 }
 
 nightly_review :: service(daily) {
@@ -655,7 +655,7 @@ offline :: jail {
 
 fixer :: agent(claude) {
   model  "opus"
-  effort high
+  effort High
 }
 
 fix_flaky :: service(interval) {
@@ -691,18 +691,18 @@ an error with a did-you-mean), and every one of its runs counts against the lane
 capacity while it runs — `on_start` and `on_stop` never do. A run that comes due on a full
 lane **waits**; nothing is dropped.
 
-- `queue heavy(priority=.high)` — `.low`, `.normal` (the default) or `.high` — gives the
+- `queue heavy(priority=.High)` — `.Low`, `.Normal` (the default) or `.High` — gives the
   service a level on its lane. When a run leaves the lane, the waiting run with the highest
   level goes next. **Nothing is preempted**, a free lane is taken by whoever asks, only
-  lane-mates are compared, and the level is strict, so a `.low` service can wait
-  indefinitely behind an always-ready `.high` one.
+  lane-mates are compared, and the level is strict, so a `.Low` service can wait
+  indefinitely behind an always-ready `.High` one.
 - `queue heavy(weight=3)` — 1 to 1000, default 1 — shares the lane within a level. Each
   service keeps a pass, a turn adds one stride divided by its weight, and of the waiters at
   one level the lowest pass goes next, ties by arrival: two services that both keep
   waiting, at weights 99 and 1, get the lane 99 times out of 100. A service that joins the
   line again is lifted to the pass its level last granted at, so time away banks no turns,
   and a claim-bearing beat that claims nothing gives its turn back. No weight lifts a
-  waiter over a higher level. `queue heavy(priority=.high, weight=99)` writes both.
+  waiter over a higher level. `queue heavy(priority=.High, weight=99)` writes both.
 - A service has at most one pending run, so a paused lane banks one run per member, not
   one per missed beat.
 - `capacity 0` **pauses** the lane: every member's run waits (`▷ Queued` in `afkd top`,
@@ -748,11 +748,11 @@ While a run waits, its row reads `▷ Queued <elapsed>` with a blank `Next Run`,
 `afkd status` prints `queued [queue heavy]`; a claim-bearing service that wins the lane
 shows `◎ Checking <elapsed>` (`checking`) while it asks its board, then `▶ Busy` or back
 to `● Idle`. None of that is billed as run time. The info view (`i`) names the lane on a
-`Queue` row, `shared.heavy (normal) · capacity 2`.
+`Queue` row, `shared.heavy (Normal) · capacity 2`.
 
 A run that needs the lane for one step takes it for one block: `with queue(heavy) { … }`
 waits for a place in the same line, at its own call's place —
-`with queue(heavy, priority=.high)` — `.normal` and weight 1 unless it says otherwise, holds
+`with queue(heavy, priority=.High)` — `.Normal` and weight 1 unless it says otherwise, holds
 it while the block runs, and gives it back however the block ends; the steps around it stay
 off the lane. A block on a lane the run already holds — its service's own, or an enclosing
 block's — goes straight through, so a lane of one never waits on itself. Wrapping a whole
@@ -787,7 +787,7 @@ reindexer :: service(interval) {
   every 30m
 
   work_dir "/srv/search"
-  queue    heavy(priority=.low)
+  queue    heavy(priority=.Low)
 
   on_run proc(run) {
     $ ./reindex.sh
@@ -796,7 +796,7 @@ reindexer :: service(interval) {
 
 hotfix :: service(manual) {
   work_dir "/srv/app"
-  queue    heavy(priority=.high)
+  queue    heavy(priority=.High)
 
   on_run proc(run) {
     // Hold the lane down for the swap.
@@ -838,7 +838,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `queue`        | a lane, or `heavy(priority=…, weight=…)` | no lane                  |
 | `env`          | `map[str, str]`                          | empty                    |
 | `autostart`    | `bool`                                   | `true`                   |
-| `keep_runs`    | `always` or `on_fail`                    | `on_fail`                |
+| `keep_runs`    | `Always` or `On_Fail`                    | `On_Fail`                |
 | `stop_on_fail` | `bool`                                   | `false`                  |
 | `instances`    | `n(N)`, `each(LIST)` or `on({…})`        | `n(1)`                   |
 | `description`  | `str`, 1 to 200 characters               | none                     |
@@ -868,18 +868,18 @@ in `on_start proc()` with `$(detached=true) …`, which returns once it is spawn
 in `on_stop proc()` (§12).
 
 **`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch.
-By default (`on_fail`) it runs under `$TMPDIR/afkd/runs/<identity>/<run id>/`, is deleted
+By default (`On_Fail`) it runs under `$TMPDIR/afkd/runs/<identity>/<run id>/`, is deleted
 after a success, and is moved onto `runs/<identity>/<run id>/` after a fault or a park,
 transcripts included, so a clean run leaves nothing on disk while a failure still lands
-where you look. `keep_runs always` runs every run under `runs/<identity>/<run id>/` and
+where you look. `keep_runs Always` runs every run under `runs/<identity>/<run id>/` and
 keeps it. `afkd runs`, `afkd trace` and the tree `afkd top` fills in on attach read a run
 in flight from `$TMPDIR/afkd/runs/` as well as the kept runs; a remote `afkd runs` or
 `afkd top` reads the daemon's `$TMPDIR`, a local one its own. A restarted daemon seeds
-`afkd top`'s run counts and last activity from the kept runs only under `always`; an
-`on_fail` service starts them afresh, and a run of any service still in
+`afkd top`'s run counts and last activity from the kept runs only under `Always`; an
+`On_Fail` service starts them afresh, and a run of any service still in
 `$TMPDIR/afkd/runs/` dates its last activity. On a tracker each attempt is its own run.
 
-|                 | `always`                    | `on_fail` (default)                      |
+|                 | `Always`                    | `On_Fail` (default)                      |
 |-----------------|-----------------------------|------------------------------------------|
 | live scratch    | `runs/<identity>/<run id>/` | `$TMPDIR/afkd/runs/<identity>/<run id>/` |
 | after a success | kept                        | deleted                                  |
@@ -1025,13 +1025,13 @@ ship :: proc(run: afkd.Run, target: Target) {
 
 nightly :: service(daily) {
   at       "02:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
 
   work_dir     REPO
   jail         repo_jail
-  queue        heavy(priority=.high)
-  keep_runs    always
+  queue        heavy(priority=.High)
+  keep_runs    Always
   stop_on_fail true
   instances    n(1)
   description  "Ships the widgets to production every weekday night"
@@ -1066,11 +1066,11 @@ overlap.
 | `interval` | `catch_up` | `bool`                                     | `false`            |
 | `hourly`   | `at`       | `list[str]` of `":MM"`                     | **required**       |
 | `hourly`   | `between`  | `list[str]` of two `"HH:MM"`, half-open    | all day            |
-| `hourly`   | `day`      | `list[time.Weekday]`: `mon` … `sun`        | every day          |
+| `hourly`   | `day`      | `list[time.Weekday]`: `Mon` … `Sun`        | every day          |
 | `hourly`   | `timezone` | `str`, an IANA zone                        | system local       |
 | `hourly`   | `catch_up` | `bool`                                     | `false`            |
 | `daily`    | `at`       | `list[str]` of `"HH:MM"`                   | **required**       |
-| `daily`    | `day`      | `list[time.Weekday]`: `mon` … `sun`        | every day          |
+| `daily`    | `day`      | `list[time.Weekday]`: `Mon` … `Sun`        | every day          |
 | `daily`    | `timezone` | `str`, an IANA zone                        | system local       |
 | `daily`    | `catch_up` | `bool`                                     | `false`            |
 | `monthly`  | `day`      | `list` of day tokens                       | **required**       |
@@ -1078,7 +1078,7 @@ overlap.
 | `monthly`  | `timezone` | `str`, an IANA zone                        | system local       |
 | `monthly`  | `catch_up` | `bool`                                     | `false`            |
 | `fswatch`  | `paths`    | `list[str]`                                | **required**       |
-| `fswatch`  | `events`   | `list` of `create`, `modify`, `delete`     | all three          |
+| `fswatch`  | `events`   | `list` of `Create`, `Modify`, `Delete`     | all three          |
 | `fswatch`  | `match`    | `list[str]` of globs                       | everything         |
 | `fswatch`  | `ignore`   | `list[str]` of globs                       | nothing            |
 | `fswatch`  | `debounce` | `duration`, no jitter                      | `500ms`            |
@@ -1099,14 +1099,14 @@ into its cadence.
 
 **`daily`, `hourly`, `monthly`** are wall-clock scheduled and **edge-triggered**: a
 target that passed unrun is skipped, not replayed, unless `catch_up` is set. A `monthly`
-day token is an int `1`–`31`, `last` (the month's real last day), or
-`<ordinal>_<weekday>`, the ordinal one of `first` `second` `third` `fourth` `fifth`
-`last` and the weekday `mon` … `sun` or the class word `weekday` (any of Mon–Fri): so
-`first_mon`, `last_fri`, `first_weekday` (the month's first business day). `day` is a set,
-de-duplicated. A number above 28, or a `fifth_mon`-style token, is an `afkd lint` finding
-and runs only in the months that have it — use `last` for "the last day of every month".
-`weekday` belongs to `monthly`'s `day` only; `daily`'s and `hourly`'s `day` wants
-`[ mon, tue, wed, thu, fri ]`.
+day token is an int `1`–`31`, `Last` (the month's real last day), or
+`<Ordinal>_<Weekday>`, the ordinal one of `First` `Second` `Third` `Fourth` `Fifth`
+`Last` and the weekday `Mon` … `Sun` or the class word `Weekday` (any of Mon–Fri): so
+`First_Mon`, `Last_Fri`, `First_Weekday` (the month's first business day). `day` is a set,
+de-duplicated. A number above 28, or a `Fifth_Mon`-style token, is an `afkd lint` finding
+and runs only in the months that have it — use `Last` for "the last day of every month".
+`Weekday` belongs to `monthly`'s `day` only; `daily`'s and `hourly`'s `day` wants
+`[ Mon, Tue, Wed, Thu, Fri ]`.
 
 **`catch_up`** (the four clock kinds): off unless written. On, afkd remembers when the
 service is next due, across restarts and the host's sleep: **one** missed run is made up
@@ -1168,7 +1168,7 @@ heartbeat :: service(interval) {
 sweep :: service(hourly) {
   at       ":15", ":45"
   between  "09:00", "17:00"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Lisbon"
 
   on_run proc(run) {
@@ -1178,7 +1178,7 @@ sweep :: service(hourly) {
 
 reports :: service(daily) {
   at       "09:00", "17:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Africa/Nairobi"
   catch_up true
 
@@ -1190,7 +1190,7 @@ reports :: service(daily) {
 }
 
 reconcile :: service(monthly) {
-  day      1, 15, last, first_mon, last_weekday
+  day      1, 15, Last, First_Mon, Last_Weekday
   at       "18:00"
   timezone "UTC"
 
@@ -1201,7 +1201,7 @@ reconcile :: service(monthly) {
 
 rebuild_docs :: service(fswatch) {
   paths    "docs", "README.md"
-  events   create, modify
+  events   Create, Modify
   match    "**/*.md"
   ignore   "**/target/**", "*.tmp"
   debounce 500ms
@@ -1284,7 +1284,7 @@ TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 coder :: agent(claude) {
   timeout 2h
   model   "opus"
-  session per_item
+  session Per_Item
 }
 
 task :: proc(run: afkd.Run, card: trello.Card) {
@@ -1507,7 +1507,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
   to 1000, a slot without `proc` or short of its typed signature or with too many
   parameters, `self` outside a service's slots.
 - **agents, scopes, daemon and plugins**: the old `agent(kind) { … }` form, an argument
-  invalid for the kind, `session=.per_item` under a trigger that claims nothing, a
+  invalid for the kind, `session=.Per_Item` under a trigger that claims nothing, a
   non-scope after `with`, every slot wrapped in one jail, a `daemon` block outside
   `main`, `listen` without `password`,
   `password none`, an empty password, a password that is `nil` at load or falls back to
@@ -1521,7 +1521,7 @@ at once on a run's path, and the next one fails the run, naming the proc and the
 prints one, and `afkd validate` passes a config that has them. `afkd lint` exits 1 on any:
 a paused lane, a short webhook `secret`, an `instances` pool above one copy
 behind a non-claiming trigger or a lane of capacity 1, a `monthly` day above 28 or a
-`fifth_mon` token, an
+`Fifth_Mon` token, an
 unresolved skill, an unknown claude model, `password nil`, a jailed service whose `work_dir`
 is not bound, a jail listing the scratch dir, a companion file for a plugin not installed,
 an `sh` command a std function covers, code after `return`, `break`, `continue` or a call typed
@@ -1653,16 +1653,16 @@ repo_only :: jail {
 builder :: agent(claude) {
   timeout         45m
   model           "opus"
-  effort          high
-  permission_mode bypass_permissions
+  effort          High
+  permission_mode Bypass_Permissions
   skills          "@afkd/telegram/telegram"
 }
 
 critic :: agent(claude) {
   timeout         20m
   model           "opus"
-  effort          max
-  permission_mode bypass_permissions
+  effort          Max
+  permission_mode Bypass_Permissions
   deny            CRITIC_DENY
 }
 ```
@@ -1730,8 +1730,8 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a jail it must also be bound, or the commands start
    somewhere that does not exist in the box (an `afkd lint` finding).
-4. **`session=.per_item` under a trigger that claims nothing.** It needs a tracker; on a
-   clock, watch or webhook service it is an error. Use `session=.shared` for one
+4. **`session=.Per_Item` under a trigger that claims nothing.** It needs a tracker; on a
+   clock, watch or webhook service it is an error. Use `session=.Shared` for one
    conversation per service.
 5. **Blocking in `on_run`.** A foreground command that never returns holds its run, and
    the graceful drain, until its 10m timeout. Long-running processes start in

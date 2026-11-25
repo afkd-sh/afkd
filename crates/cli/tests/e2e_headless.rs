@@ -372,7 +372,7 @@ fixer :: agent(claude)
 
 demo :: service(interval) {
   every     150ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     fixer("fix the bug")

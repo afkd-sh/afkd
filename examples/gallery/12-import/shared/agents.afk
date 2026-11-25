@@ -9,5 +9,5 @@ import "ai:claude"
 reviewer :: agent(claude) {
   timeout 20m
   model   "opus"
-  effort  high
+  effort  High
 }

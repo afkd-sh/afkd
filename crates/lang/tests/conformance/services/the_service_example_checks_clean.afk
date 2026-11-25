@@ -1,7 +1,7 @@
 // case: check
 // spec: 10.1, 10.2, 10.5
 // §12's nightly service: trigger settings, then every service setting, then its three
-// code slots; `keep_runs on_fail`, `stop_on_fail` and a description beside them.
+// code slots; `keep_runs On_Fail`, `stop_on_fail` and a description beside them.
 import "afkd"; import "svc:daily"; import "std:fs"
 
 REPO :: "/home/user/Projects/webshop"
@@ -15,15 +15,15 @@ heavy :: queue { capacity 2 }
 
 nightly :: service(daily) {
   at       "02:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
   catch_up true
 
   work_dir     REPO
   jail         repo_jail
-  queue        heavy(priority=.high)
+  queue        heavy(priority=.High)
   autostart    false
-  keep_runs    on_fail
+  keep_runs    On_Fail
   stop_on_fail true
   instances    n(1)
   description  "the nightly ship — 夜間 ✓"

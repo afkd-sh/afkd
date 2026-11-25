@@ -31,22 +31,22 @@ GIT_WRITES :: [
   "Bash(git reset *)",
 ]
 
-// Plans, implements, commits. Unattended, so bypass_permissions.
+// Plans, implements, commits. Unattended, so Bypass_Permissions.
 builder :: agent(claude) {
   timeout         4h
   model           "opus"
-  effort          high
-  permission_mode bypass_permissions
+  effort          High
+  permission_mode Bypass_Permissions
   skills          "@test/kanban/kanban"
   allow           "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"
 }
 
-// Gates each phase, review-only. Commits stay denied even under bypass_permissions.
+// Gates each phase, review-only. Commits stay denied even under Bypass_Permissions.
 critic :: agent(claude) {
   timeout         1h
   model           "opus"
-  effort          high
-  permission_mode bypass_permissions
+  effort          High
+  permission_mode Bypass_Permissions
   skills          "@test/kanban/kanban"
   allow           "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"
   deny            GIT_WRITES
@@ -239,12 +239,12 @@ You are refining a card on the Kanban board with the person who asked for it.
 discusser :: agent(claude) {
   timeout         1h
   model           "opus"
-  effort          high
-  permission_mode bypass_permissions
+  effort          High
+  permission_mode Bypass_Permissions
   skills          "@test/kanban/kanban"
   allow           "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch"
   deny            GIT_WRITES
-  session         per_item
+  session         Per_Item
 }
 
 // Fetches refs in the shared checkout, read inside a throwaway worktree.

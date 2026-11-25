@@ -278,7 +278,7 @@ pub fn run_headless(
     // kept one. A `runs_dir` relocation degrades all of them alike, as the local client's own
     // backfill does.
     let run_bases = RunBases::from_env();
-    // Seed history only from the dirs that are a service's whole history: `on_fail` keeps
+    // Seed history only from the dirs that are a service's whole history: `On_Fail` keeps
     // failures.
     let runs = RunCorpus {
         bases: run_bases.clone(),
@@ -2568,9 +2568,9 @@ mod tests {
             ),
             (
                 "daily",
-                r#"at [ "09:00" ]; day [ mon, tue ]; timezone "Asia/Tokyo""#,
+                r#"at [ "09:00" ]; day [ Mon, Tue ]; timezone "Asia/Tokyo""#,
                 "Daily at 09:00",
-                "daily · at 09:00 · day mon tue · timezone Asia/Tokyo",
+                "daily · at 09:00 · day Mon Tue · timezone Asia/Tokyo",
             ),
             (
                 "daily",
@@ -2598,10 +2598,10 @@ mod tests {
             ),
             (
                 "daily",
-                r#"at [ "02:00", "17:30" ]; day [ mon, tue, wed, thu, fri ]
+                r#"at [ "02:00", "17:30" ]; day [ Mon, Tue, Wed, Thu, Fri ]
                    timezone "Africa/Nairobi"; catch_up true"#,
                 "Daily ×2",
-                "daily · at 02:00 17:30 · day mon tue wed thu fri · timezone Africa/Nairobi \
+                "daily · at 02:00 17:30 · day Mon Tue Wed Thu Fri · timezone Africa/Nairobi \
                  · catch_up true",
             ),
             (
@@ -2612,9 +2612,9 @@ mod tests {
             ),
             (
                 "hourly",
-                r#"at [ ":15" ]; between [ "08:00", "20:00" ]; day [ sat, sun ]"#,
+                r#"at [ ":15" ]; between [ "08:00", "20:00" ]; day [ Sat, Sun ]"#,
                 "Hourly at :15",
-                "hourly · at :15 · between 08:00 20:00 · day sat sun",
+                "hourly · at :15 · between 08:00 20:00 · day Sat Sun",
             ),
             (
                 "hourly",
@@ -2630,9 +2630,9 @@ mod tests {
             ),
             (
                 "monthly",
-                r#"day [ 1, 15, last ]; at [ "09:00" ]; timezone "Asia/Kolkata""#,
+                r#"day [ 1, 15, Last ]; at [ "09:00" ]; timezone "Asia/Kolkata""#,
                 "Monthly at 09:00",
-                "monthly · day 1 15 last · at 09:00 · timezone Asia/Kolkata",
+                "monthly · day 1 15 Last · at 09:00 · timezone Asia/Kolkata",
             ),
             (
                 "monthly",
@@ -2642,31 +2642,31 @@ mod tests {
             ),
             (
                 "monthly",
-                r#"day [ first_mon ]; at [ "09:15" ]"#,
+                r#"day [ First_Mon ]; at [ "09:15" ]"#,
                 "Monthly at 09:15",
-                "monthly · day first-mon · at 09:15",
+                "monthly · day First_Mon · at 09:15",
             ),
             (
                 "monthly",
-                r#"day [ first_mon ]; at [ "17:15" ]"#,
+                r#"day [ First_Mon ]; at [ "17:15" ]"#,
                 "Monthly at 17:15",
-                "monthly · day first-mon · at 17:15",
+                "monthly · day First_Mon · at 17:15",
             ),
             (
                 "monthly",
-                r#"day [ first_mon ]; at [ "09:15", "13:15", "17:15" ]"#,
+                r#"day [ First_Mon ]; at [ "09:15", "13:15", "17:15" ]"#,
                 "Monthly ×3",
-                "monthly · day first-mon · at 09:15 13:15 17:15",
+                "monthly · day First_Mon · at 09:15 13:15 17:15",
             ),
             // A list item with a space in it and wide glyphs, so a list item and the list's
             // own separator read alike, and a glob full of the separator's neighbours —
             // `match`, spelled as the config wrote it, not as it lowered (`glob`).
             (
                 "fswatch",
-                r#"paths [ "src/", "docs/設計 ノート/" ]; events [ create, modify ]
+                r#"paths [ "src/", "docs/設計 ノート/" ]; events [ Create, Modify ]
                    match [ "**/*.{md,rs}" ]; debounce 2s"#,
                 "Filesystem",
-                "fswatch · paths src/ docs/設計 ノート/ · events create modify · \
+                "fswatch · paths src/ docs/設計 ノート/ · events Create Modify · \
                  match **/*.{md,rs} · debounce 2s",
             ),
             // No settings: the bare kind, the language's own word, and the `t` key's noun.
@@ -2802,8 +2802,8 @@ mod tests {
             label_of("daily", r#"at [ "09:00", "17:00" ]"#),
             label_of("hourly", r#"at [ ":15" ]"#),
             label_of("hourly", r#"at [ ":00", ":30" ]"#),
-            label_of("monthly", r#"day [ first_mon ]; at [ "09:15" ]"#),
-            label_of("monthly", r#"day [ first_mon ]; at [ "09:15", "17:15" ]"#),
+            label_of("monthly", r#"day [ First_Mon ]; at [ "09:15" ]"#),
+            label_of("monthly", r#"day [ First_Mon ]; at [ "09:15", "17:15" ]"#),
         ];
         for label in &faceted {
             widest = widest.max(UnicodeWidthStr::width(label.as_str()));
@@ -2898,7 +2898,7 @@ mod tests {
             group: "ops".into(),
             description: String::new(),
             queue: "ops.heavy".into(),
-            queue_priority: "normal".into(),
+            queue_priority: "Normal".into(),
             queue_capacity: None,
             waiting_on: None,
             orphan: false,
@@ -2942,7 +2942,7 @@ mod tests {
             (
                 "a level change on an unmoved lane",
                 ServiceState {
-                    queue_priority: "high".into(),
+                    queue_priority: "High".into(),
                     ..base.clone()
                 },
             ),
@@ -3108,7 +3108,7 @@ mod tests {
             "import \"afkd\"; import \"svc:interval\"\n\n{declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
-             \x20 queue    heavy(priority=.high)\n\
+             \x20 queue    heavy(priority=.High)\n\
              \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
@@ -3192,7 +3192,7 @@ mod tests {
                 urgent :: service(interval) {
                   every    1s
                   work_dir "/repo"
-                  queue    heavy(priority=.high)
+                  queue    heavy(priority=.High)
                   on_run proc(run: afkd.Run) {
                     $ true
                   }
@@ -3225,15 +3225,15 @@ mod tests {
 
         // The lane's other half seeds beside it, spelled with the config word: a place on a
         // lane is the pair, and the info view's `Queue` row renders both. A **bare**
-        // `queue heavy` seeds `normal` — the level it actually carries — not `""`, so the row
+        // `queue heavy` seeds `Normal` — the level it actually carries — not `""`, so the row
         // can never leave the operator guessing whether the daemon knows the level.
         let level_of = |name: &str| state_of(name).queue_priority;
         assert_eq!(
             level_of("ops.a"),
-            "normal",
+            "Normal",
             "a bare `queue NAME` seeds its default level, not an empty one"
         );
-        assert_eq!(level_of("ops.urgent"), "high", "a declared level seeds it");
+        assert_eq!(level_of("ops.urgent"), "High", "a declared level seeds it");
         assert_eq!(
             level_of("unqueued"),
             "",
@@ -4304,7 +4304,7 @@ mod tests {
              {declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
-             \x20 queue    heavy(priority=.high)\n\
+             \x20 queue    heavy(priority=.High)\n\
              \x20 jail     work_jail\n\
              \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\

@@ -48,7 +48,7 @@ impl std::error::Error for LowerError {}
 /// The opening of a run reference, which lowered text must not hold literally.
 const RUN_REF: &str = "@{run:";
 
-/// The key a `per_item` session is kept under: the claimed item's thread (§9.4).
+/// The key a `Per_Item` session is kept under: the claimed item's thread (§9.4).
 const ITEM_SESSION: &str = "@{run:thread}";
 
 /// Trigger keys v1 spells differently, by kind (§20.2).
@@ -612,7 +612,7 @@ impl Lowering {
         }
     }
 
-    /// A service's `queue`: a bare lane, `.normal` at weight 1, or a lane and the place
+    /// A service's `queue`: a bare lane, `.Normal` at weight 1, or a lane and the place
     /// written on it (§9.2).
     fn queue_ref(&mut self, at: At<'_>, value: &ir::SettingValue) -> Option<QueueRef> {
         let ir::SettingValue::Place(def, args) = value else {
@@ -914,7 +914,7 @@ impl Lowering {
                     lowered.stop_on_error = self.bool(at, key, value).unwrap_or(false);
                 }
                 "keep_runs" => {
-                    lowered.persist_runs = self.word(at, key, value) == Some("always");
+                    lowered.persist_runs = self.word(at, key, value) == Some("Always");
                 }
                 "instances" => match value {
                     ir::SettingValue::Instances(form) => sizing = form.clone(),
@@ -930,15 +930,8 @@ impl Lowering {
         }
         let trigger = ir::Settings { entries: trigger };
         let rename = |key: &str| v1_trigger_key(&kind, key).to_owned();
-        // v1's monthly day tokens are hyphenated: `first-mon`, `last-weekday` (§13.4).
-        let word = |word: &str| {
-            if kind == "monthly" {
-                word.replace('_', "-")
-            } else {
-                word.to_owned()
-            }
-        };
-        lowered.trigger.settings = self.tree(&origin.file, &trigger, &rename, &word);
+        lowered.trigger.settings =
+            self.tree(&origin.file, &trigger, &rename, &|word| word.to_owned());
         (self.errors.len() == errors).then_some((lowered, sizing))
     }
 
@@ -1032,8 +1025,8 @@ fn bind_scratch(policy: &SettingsTree, line: usize) -> SettingsTree {
 }
 
 /// An agent's settings with `session`'s word as the key the worker keeps its
-/// conversation under (§9.4): no key for `fresh`, the claim's thread for `per_item`,
-/// and `shared` as it is.
+/// conversation under (§9.4): no key for `Fresh`, the claim's thread for `Per_Item`,
+/// and `Shared` as the key `shared`, so a conversation id is the one it always was.
 fn session_key(settings: &SettingsTree) -> SettingsTree {
     let entries = settings
         .entries()
@@ -1044,8 +1037,9 @@ fn session_key(settings: &SettingsTree) -> SettingsTree {
                 _ => return Some(entry.clone()),
             };
             let key = match word {
-                "fresh" => return None,
-                "per_item" => ITEM_SESSION,
+                "Fresh" => return None,
+                "Per_Item" => ITEM_SESSION,
+                "Shared" => "shared",
                 other => other,
             };
             Some(SettingsEntry {
@@ -1137,14 +1131,14 @@ mod tests {
     #[test]
     fn an_agent_made_at_run_time_lowers_as_one_written_at_load() {
         // `writer := claude.agent(model=m, effort=e, allow=a, timeout=5m,
-        // permission_mode=.dont_ask)` with `m`, `e` and `a` known when it runs,
+        // permission_mode=.Dont_Ask)` with `m`, `e` and `a` known when it runs,
         // and a plugin kind's alike: each lowers to the agent written with those values.
         use ir::SettingValue::{Value as Val, Word};
         let text = |t: &str| Value::Str(t.into());
         let claude = declared("claude");
         let known = vec![
             set("timeout", Val(Value::Duration(300_000))),
-            set("permission_mode", Word("dont_ask".into())),
+            set("permission_mode", Word("Dont_Ask".into())),
         ];
         let made = ir::MadeAgent {
             base: agent_of(&claude, known.clone()),
@@ -1158,14 +1152,14 @@ mod tests {
         let allowed = Value::List(vec![text("Bash(git status:*)")]);
         let values = vec![
             text("claude-sonnet-5 — 日本 ✓"),
-            text("high"),
+            text("High"),
             allowed.clone(),
         ];
         let lowered = lower_agent(&made.with_values(values)).expect("the made agent lowers");
         let mut written = known;
         written.extend([
             set("model", Val(text("claude-sonnet-5 — 日本 ✓"))),
-            set("effort", Word("high".into())),
+            set("effort", Word("High".into())),
             set("allow", Val(allowed)),
         ]);
         assert_eq!(
@@ -1240,35 +1234,35 @@ mod tests {
         for (kind, mode, allow, deny, refused) in [
             (
                 &claude,
-                "bypass_permissions",
+                "Bypass_Permissions",
                 &["Read", "Bash(make *)"][..],
                 &[][..],
-                Some("under .bypass_permissions the rule \"Bash(make *)\" refuses nothing"),
+                Some("under .Bypass_Permissions the rule \"Bash(make *)\" refuses nothing"),
             ),
             (
                 &claude,
-                "dont_ask",
+                "Dont_Ask",
                 &["Read", "Bash(make *)", "Bash(git diff *)"],
                 &["Bash"],
                 Some("deny takes away Bash, which allow gives"),
             ),
             (
                 &scribe,
-                "dont_ask",
+                "Dont_Ask",
                 &["Read"],
                 &["Bash(rm *)"],
                 Some("@test/scribe.deep takes no rules in deny"),
             ),
             (
                 &claude,
-                "bypass_permissions",
+                "Bypass_Permissions",
                 &["Read", "Bash"],
                 &["Bash(glab *)", "WebFetch"],
                 None,
             ),
             (
                 &claude,
-                "dont_ask",
+                "Dont_Ask",
                 &["Bash(make *)"],
                 &["Bash(rm *)"],
                 None,
@@ -1306,7 +1300,7 @@ mod tests {
                 set("model", Val(text("sonnet"))),
                 set("effort", Word(effort.into())),
                 set("timeout", Val(Value::Duration(1_200_000))),
-                set("session", Word("shared".into())),
+                set("session", Word("Shared".into())),
             ];
             entries.extend(mode.map(|mode| set("permission_mode", Word(mode.into()))));
             let agent = agent_of(&declared(kind), entries);
@@ -1320,19 +1314,19 @@ mod tests {
         let values = || {
             vec![
                 text("claude-opus-5 — 日本 ✓"),
-                text("high"),
+                text("High"),
                 Value::Duration(50),
             ]
         };
         for (kind, mode, spelled) in [
             (
                 "claude",
-                Some("bypass_permissions"),
+                Some("Bypass_Permissions"),
                 Some("bypassPermissions"),
             ),
             ("codex", None, None),
         ] {
-            let agent = written(kind, "medium", mode);
+            let agent = written(kind, "Medium", mode);
             let called = agent_for_call(&agent, &args, values()).expect("the call lowers");
             let read = |key: &str| called.settings.opt_scalar(key);
             assert_eq!(read("model"), Some("claude-opus-5 — 日本 ✓"), "{kind}");
@@ -1347,7 +1341,7 @@ mod tests {
             );
             assert_eq!((&called.name, &called.skills), (&agent.name, &agent.skills));
             // The agent itself is unchanged, for the next call.
-            assert_eq!(agent, written(kind, "medium", mode), "{kind}");
+            assert_eq!(agent, written(kind, "Medium", mode), "{kind}");
         }
 
         // A lone `timeout` leaves the settings as they were, a plugin kind's sent ones too.
@@ -1485,11 +1479,22 @@ mod tests {
                 .opt_scalar("session")
                 .map(str::to_owned)
         };
-        assert_eq!(session("fresh"), None);
-        assert_eq!(session("per_item").as_deref(), Some(ITEM_SESSION));
-        assert_eq!(session("shared").as_deref(), Some("shared"));
-        let kept = session_key(&tree_of(&[("model", &["opus"]), ("session", &["fresh"])]));
+        assert_eq!(session("Fresh"), None);
+        assert_eq!(session("Per_Item").as_deref(), Some(ITEM_SESSION));
+        assert_eq!(session("Shared").as_deref(), Some("shared"));
+        let kept = session_key(&tree_of(&[("model", &["opus"]), ("session", &["Fresh"])]));
         assert_eq!(kept, tree_of(&[("model", &["opus"])]));
+    }
+
+    #[test]
+    fn a_shared_session_keeps_its_lowercase_key() {
+        // `session Shared` is written in Ada_Case but keys the conversation `shared`, so a
+        // conversation id is the one it was before the word was recased.
+        let lowered = session_key(&tree_of(&[("model", &["opus"]), ("session", &["Shared"])]));
+        assert_eq!(
+            lowered,
+            tree_of(&[("model", &["opus"]), ("session", &["shared"])])
+        );
     }
 
     #[test]
@@ -1509,14 +1514,14 @@ mod tests {
             unreachable!("a declared kind");
         };
         assert_eq!(
-            lowered_word(Some(claude), "bypass_permissions"),
+            lowered_word(Some(claude), "Bypass_Permissions"),
             "bypassPermissions"
         );
-        assert_eq!(lowered_word(Some(claude), "dont_ask"), "dontAsk");
-        assert_eq!(lowered_word(Some(claude), "high"), "high");
+        assert_eq!(lowered_word(Some(claude), "Dont_Ask"), "dontAsk");
+        assert_eq!(lowered_word(Some(claude), "High"), "high");
         assert_eq!(
-            lowered_word(None, "dont_ask"),
-            "dont_ask",
+            lowered_word(None, "Dont_Ask"),
+            "Dont_Ask",
             "a plugin's word is its own"
         );
     }

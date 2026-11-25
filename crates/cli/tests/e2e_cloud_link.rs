@@ -60,7 +60,7 @@ import "jobs"
 cloud_ticker :: service(interval) {
   every     300ms
   work_dir  "@HOME@"
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     $ sh -c "echo 監視 >> cloud-ticks"
@@ -1309,7 +1309,7 @@ heavy :: queue { capacity 1 }
 builder :: service(interval) {
   every     200ms
   queue     heavy
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     $ sh -c "echo @NAME@/builder >> @HOME@/started; pwd >> @HOME@/@NAME@-pwd; while [ ! -f @HOME@/gate ]; do sleep 0.1; done"

@@ -15,15 +15,15 @@ import "ai:codex"
 planner :: agent(claude) {
   timeout         15m    // wall-clock cap (default: 1h)
   model           "opus" // which model the agent uses (default: the vendor's)
-  effort          high   // how thorough it is (default: the vendor's)
-  permission_mode plan   // how much it may do unattended (default: none)
+  effort          High   // how thorough it is (default: the vendor's)
+  permission_mode Plan   // how much it may do unattended (default: none)
 }
 
 coder :: agent(claude) {
   timeout         30m
   model           "sonnet"
-  effort          medium
-  permission_mode accept_edits
+  effort          Medium
+  permission_mode Accept_Edits
   skills          "@afkd/telegram/telegram" // skill names, here an installed plugin's (default: none)
   // Tool permissions: two optional lists that scope what THIS agent may do. They are
   // SCOPING, not confinement: the jail stays the security boundary. `allow` is what
@@ -36,22 +36,22 @@ coder :: agent(claude) {
 }
 
 // The same worker for a strict read-only review. A call sets its own timeout, model
-// and effort, as in `coder(prompt, effort=.high)`; a different permission set is a
+// and effort, as in `coder(prompt, effort=.High)`; a different permission set is a
 // second agent.
 reviewer :: agent(claude) {
   timeout 20m
   model   "opus"
-  effort  high // more thorough than the coder's `medium`
+  effort  High // more thorough than the coder's `Medium`
   deny    "Write", "Edit", "Bash(git commit *)"
 }
 
 // The second worker kind. codex takes `model` (forwarded verbatim), its OWN `effort`
-// scale, `codex.Effort` (`minimal` is legal, `max` is not), and afkd's `timeout`,
+// scale, `codex.Effort` (`Minimal` is legal, `Max` is not), and afkd's `timeout`,
 // `skills` and `session`. It has no tool-permission settings; passing one is a load
 // error.
 codexer :: agent(codex) {
   timeout 20m
   model   "gpt-5.1-codex"
-  effort  high   // minimal, low, medium, high or xhigh
-  session shared // one durable conversation for this agent (default: fresh)
+  effort  High   // Minimal, Low, Medium, High or Xhigh
+  session Shared // one durable conversation for this agent (default: Fresh)
 }

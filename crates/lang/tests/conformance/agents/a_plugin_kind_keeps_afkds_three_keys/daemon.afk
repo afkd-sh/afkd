@@ -8,5 +8,5 @@ import "@acme/shadow"
 scout :: agent(shadow) {
   timeout 5m
   skills  "@test/kanban/kanban"
-  session shared
+  session Shared
 }

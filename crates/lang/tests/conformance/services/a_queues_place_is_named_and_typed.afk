@@ -8,12 +8,12 @@ heavy :: queue { capacity 2 }
 work_jail :: jail { network "localhost:*" }
 
 positional :: service(manual) {
-  queue heavy(.high) // error: priority is named-only // hint: pass it by name: priority=.high
+  queue heavy(.High) // error: priority is named-only // hint: pass it by name: priority=.High
   on_run proc(run: afkd.Run) { }
 }
 
 urgent :: service(manual) {
-  queue heavy(priority=.urgent) // error: afkd.Priority has no member "urgent" // hint: its members are .low, .normal and .high
+  queue heavy(priority=.Urgent) // error: afkd.Priority has no member "Urgent" // hint: its members are .Low, .Normal and .High
   on_run proc(run: afkd.Run) { }
 }
 

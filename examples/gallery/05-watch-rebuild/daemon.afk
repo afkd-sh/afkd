@@ -17,7 +17,7 @@ rebuild_docs :: service(fswatch) {
   // matched by `match` on its own name, and afkd watches its containing folder so
   // an editor's save-and-rename does not kill the watch.
   paths    "docs", "README.md" // relative to work_dir; may be absolute
-  events   create, modify      // new or changed files, not deletes
+  events   Create, Modify      // new or changed files, not deletes
   match    "**/*.md"           // only markdown, at any depth
   ignore   "**/node_modules/**", "*.tmp"
   debounce 500ms               // run once the tree is quiet for 500ms

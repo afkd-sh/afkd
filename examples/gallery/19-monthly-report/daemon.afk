@@ -2,12 +2,12 @@
 //
 // `monthly` runs at one or more times of day on given days of the month, in a named
 // IANA timezone. Reach for it when a cadence keys off the calendar day (a report on
-// the 1st, a reconcile at month-end) rather than a weekday (`daily`'s `day mon`) or a
+// the 1st, a reconcile at month-end) rather than a weekday (`daily`'s `day Mon`) or a
 // raw interval.
 //
-// `day` is a list of `1` to `31`, `last` (each month's real last day, 28/29/30/31 as
-// appropriate), and `<ordinal>_<weekday>` tokens, over a named day (`first_mon`,
-// `last_fri`) or over the `weekday` class, meaning any of Mon–Fri (`first_weekday` is
+// `day` is a list of `1` to `31`, `Last` (each month's real last day, 28/29/30/31 as
+// appropriate), and `<Ordinal>_<Weekday>` tokens, over a named day (`First_Mon`,
+// `Last_Fri`) or over the `Weekday` class, meaning any of Mon–Fri (`First_Weekday` is
 // the month's first business day). `at` mirrors `daily`; `timezone` defaults to the
 // system zone.
 
@@ -17,12 +17,12 @@ import "svc:monthly"
 // The agent the services below call. Minimal, so this file validates on its own.
 reporter :: agent(claude) {
   model  "opus"
-  effort high
+  effort High
 }
 
 // A monthly report on the first of the month.
 monthly_report :: service(monthly) {
-  day      1            // one or more days of the month (1 to 31, or `last`)
+  day      1            // one or more days of the month (1 to 31, or `Last`)
   at       "09:00"      // one or more wall-clock times (24h)
   timezone "Asia/Tokyo" // default: system local
 
@@ -36,10 +36,10 @@ monthly_report :: service(monthly) {
   }
 }
 
-// A month-end reconcile on the actual last day (`last` runs every month and never
+// A month-end reconcile on the actual last day (`Last` runs every month and never
 // overshoots). A numeric `31` would instead skip the short months.
 month_end_reconcile :: service(monthly) {
-  day last // the real last day of each month
+  day Last // the real last day of each month
   at  "18:00"
 
   work_dir "/path/to/repo"
@@ -52,12 +52,12 @@ month_end_reconcile :: service(monthly) {
   }
 }
 
-// A kickoff on the month's first *business* day. `first_weekday` counts Mon–Fri days,
+// A kickoff on the month's first *business* day. `First_Weekday` counts Mon–Fri days,
 // so it lands on the 3rd in a month opening on a Saturday (August 2026), where `1`
 // would run on the weekend, and on the 1st in one opening on a Tuesday (September
-// 2026), where `first_mon` would wait until the 7th. No other token tracks both.
+// 2026), where `First_Mon` would wait until the 7th. No other token tracks both.
 business_day_kickoff :: service(monthly) {
-  day first_weekday // the first Mon-Fri day of each month
+  day First_Weekday // the first Mon-Fri day of each month
   at  "08:30"
 
   work_dir "/path/to/repo"

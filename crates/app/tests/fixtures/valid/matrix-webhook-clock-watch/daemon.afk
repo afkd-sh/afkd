@@ -54,7 +54,7 @@ nightly_scan :: service(hourly) {
 on_change :: service(fswatch) {
   paths    "src"
   match    "**/*.rs"
-  events   modify
+  events   Modify
   debounce 2s
 
   work_dir "/home/user/Projects/acme"

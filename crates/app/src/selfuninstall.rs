@@ -142,7 +142,7 @@ impl Layout {
     }
 
     /// Every base a run's `trace.jsonl` may sit under, the temp trees included: a
-    /// `keep_runs on_fail` run killed with its daemon is never relocated.
+    /// `keep_runs On_Fail` run killed with its daemon is never relocated.
     fn run_bases(&self) -> Vec<PathBuf> {
         let mut bases = vec![self.state_dir.join(paths::RUNS_LEAF)];
         bases.extend(self.runs_dir_trees.iter().cloned());
@@ -980,7 +980,7 @@ fn runtime_item(layout: &Layout) -> Option<Item> {
         }
         if std::fs::read_dir(tree).is_ok_and(|mut entries| entries.next().is_some()) {
             notes.push(format!(
-                "{} is shared by name with any other afkd home that runs a keep_runs on_fail \
+                "{} is shared by name with any other afkd home that runs a keep_runs On_Fail \
                  service called {name}",
                 tree.display()
             ));
@@ -1748,7 +1748,7 @@ mod tests {
         let mut layout = layout(root.path());
         let alpha = layout.temp_runs.join("alpha");
         layout.temp_trees = vec![("alpha".to_owned(), alpha.clone())];
-        // A `keep_runs on_fail` run killed with its daemon: its record is in temp alone.
+        // A `keep_runs On_Fail` run killed with its daemon: its record is in temp alone.
         run_trace(&alpha, "r1", &copy);
         let other = layout.temp_runs.join("other").join("keep");
         write(&other, "another home's scratch\n");
@@ -1764,7 +1764,7 @@ mod tests {
         assert_eq!(runtime.details, [alpha.display().to_string()]);
         assert!(
             runtime.notes.iter().any(|note| note.ends_with(
-                "is shared by name with any other afkd home that runs a keep_runs on_fail service called alpha"
+                "is shared by name with any other afkd home that runs a keep_runs On_Fail service called alpha"
             )),
             "{:?}",
             runtime.notes

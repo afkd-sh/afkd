@@ -55,7 +55,7 @@ pub(crate) const BRACKETED_LISTS: &str = r#"import "afkd"; import "svc:fswatch"
 
 rebuild_docs :: service(fswatch) {
   paths    [ "docs", "README.md" ]
-  events   [ create, modify ]
+  events   [ Create, Modify ]
   match    [ "**/*.md" ]
   ignore   [ "**/node_modules/**", "*.tmp" ]
   debounce 500ms
@@ -70,7 +70,7 @@ pub(crate) const BARE_LISTS: &str = r#"import "afkd"; import "svc:fswatch"
 
 rebuild_docs :: service(fswatch) {
   paths    "docs", "README.md"
-  events   create, modify
+  events   Create, Modify
   match    "**/*.md"
   ignore   "**/node_modules/**",
            "*.tmp"
@@ -87,7 +87,7 @@ import "svc:fswatch"
 
 rebuild_docs :: service(fswatch) {
   paths    "docs", "README.md"
-  events   create, modify
+  events   Create, Modify
   match    "**/*.md"
   ignore   "**/node_modules/**", "*.tmp"
   debounce 500ms

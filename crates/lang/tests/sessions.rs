@@ -5,7 +5,7 @@
 //! compares with `==`, and does not interpolate. No plugin worker kind has sessions. What
 //! loads and what each mistake reports are the cases in `conformance/agents/`; these tests
 //! pin the IR a call of a session and `claude.session` lower to, and what a file run by
-//! hand reports for a `session per_item` agent, which a script, claiming nothing, cannot
+//! hand reports for a `session Per_Item` agent, which a script, claiming nothing, cannot
 //! use.
 
 use afkd_lang::ast::DefKind;
@@ -127,11 +127,11 @@ fn a_script_run_by_hand_takes_a_per_item_agent_only_its_services_use() {
 import "@test/kanban"
 
 coder :: agent(claude) {
-  session per_item
+  session Per_Item
 }
 
 notes :: agent(claude) {
-  session shared
+  session Shared
 }
 
 main :: proc(args: list[str]) {
@@ -161,7 +161,7 @@ fn a_per_item_agent_main_and_a_claimless_service_reach_is_reported_once_for_main
         r#"import "afkd"; import "svc:daily"; import "ai:claude"
 
 coder :: agent(claude) {
-  session per_item
+  session Per_Item
 }
 
 ask :: proc(what: str) {
@@ -182,11 +182,11 @@ nightly :: service(daily) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afk:4:11: error: session=.per_item needs a trigger that claims work
-  session per_item
+        r#"daemon.afk:4:11: error: session=.Per_Item needs a trigger that claims work
+  session Per_Item
           ^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afk:11), and a script claims nothing
-  hint: write session=.shared, or make a session with claude.session(…)
+  hint: write session=.Shared, or make a session with claude.session(…)
 daemon.afk:15:1: warning: nightly is a service and is skipped when the file runs as a script
 nightly :: service(daily) {
 ^^^^^^^
@@ -200,7 +200,7 @@ fn a_plugin_kinds_per_item_agent_in_a_script_is_told_to_share_its_session() {
         r#"import "@test/scribe"
 
 writer :: agent(scribe) {
-  session per_item
+  session Per_Item
 }
 
 main :: proc(args: list[str]) {
@@ -210,11 +210,11 @@ main :: proc(args: list[str]) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afk:4:11: error: session=.per_item needs a trigger that claims work
-  session per_item
+        r#"daemon.afk:4:11: error: session=.Per_Item needs a trigger that claims work
+  session Per_Item
           ^^^^^^^^
   note: agent "writer" is used by the script's main (daemon.afk:7), and a script claims nothing
-  hint: write session=.shared
+  hint: write session=.Shared
 "#,
     );
 }

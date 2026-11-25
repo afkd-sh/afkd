@@ -1,7 +1,7 @@
 //! The checker's half of the settings checks (reference §7-§11, §13.3, §13.9, §15.1,
 //! §16.3, §16.4): which schema each body is checked against, and the rules that need more
 //! than one body: a plugin's kinds through the file's imports, a service's lane and
-//! sandbox, which service or script reaches which agent for `session per_item`, and the
+//! sandbox, which service or script reaches which agent for `session Per_Item`, and the
 //! plugins' config files. Value checks judge only values known at load and skip the rest.
 
 use std::collections::{HashMap, HashSet};
@@ -69,7 +69,7 @@ struct Service<'a> {
     claims: bool,
 }
 
-/// Code that runs with no claimed item, where a `session per_item` agent has no
+/// Code that runs with no claimed item, where a `session Per_Item` agent has no
 /// conversation to key (§7.5).
 #[derive(Clone, Copy)]
 enum Claimless<'s> {
@@ -1018,7 +1018,7 @@ impl<'a> Checker<'a> {
             };
             let value = &arg.value;
             self.agent_arg_rules(sc, &found, &param.name, value);
-            if param.name == "session" && is_member(value, "per_item") {
+            if param.name == "session" && is_member(value, "Per_Item") {
                 self.record_per_item(sc.file, decl, kind, &found, value.span);
             }
         }
@@ -1068,7 +1068,7 @@ impl<'a> Checker<'a> {
             |name| expr_of(&set, name),
             KindForm::Definition,
         );
-        if let Some(session) = expr_of(&set, "session").filter(|e| is_word(e, "per_item")) {
+        if let Some(session) = expr_of(&set, "session").filter(|e| is_word(e, "Per_Item")) {
             self.record_per_item(sc.file, decl, kind, &found, session.span);
         }
     }
@@ -1255,7 +1255,7 @@ impl<'a> Checker<'a> {
     /// The call `call` that makes local agent `name`, `writer := claude.agent(…)` (§9.1):
     /// its arguments bound against its kind's parameters as code's are, so any value of a
     /// parameter's type is taken, then the rules of each value known at load. A local
-    /// keeps no conversation, so a `session` other than `.fresh` is refused. Its type is
+    /// keeps no conversation, so a `session` other than `.Fresh` is refused. Its type is
     /// the agent's; `Unknown` when its kind is not known, which is reported.
     pub(super) fn agent_local(
         &mut self,
@@ -1285,7 +1285,7 @@ impl<'a> Checker<'a> {
                 continue;
             };
             self.agent_arg_rules(sc, &found, &param.name, &arg.value);
-            if param.name == "session" && !is_member(&arg.value, "fresh") {
+            if param.name == "session" && !is_member(&arg.value, "Fresh") {
                 self.keeps_no_conversation(sc.file, arg.value.span, &block);
             }
         }
@@ -1318,7 +1318,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Reports the conversation a local agent is asked to keep at `at` in `file`: a `session`
-    /// other than `.fresh`, or a session key (§9.5). A conversation is kept under a declared
+    /// other than `.Fresh`, or a session key (§9.5). A conversation is kept under a declared
     /// agent's name, so the hint writes `block`, the block that declares the local's settings.
     pub(super) fn keeps_no_conversation(&mut self, file: FileId, at: Span, block: &str) {
         self.push(
@@ -1960,7 +1960,7 @@ impl<'a> Checker<'a> {
         let message = match schema::written_word(day) {
             Some(word) => {
                 let Some((_, days)) = word
-                    .strip_prefix("fifth_")
+                    .strip_prefix("Fifth_")
                     .and_then(|d| WEEKDAY_TOKENS.iter().zip(PLURALS).find(|(w, _)| **w == d))
                 else {
                     return;
@@ -1978,7 +1978,7 @@ impl<'a> Checker<'a> {
             sc.file,
             Diagnostic::warning(Lint::MonthlyDay, day.span, message)
                 .note("such a month is skipped, not shifted to its last day")
-                .hint("use last or a last_<weekday> token for the end of every month"),
+                .hint("use Last or a Last_<Weekday> token for the end of every month"),
         );
     }
 
@@ -2444,7 +2444,7 @@ impl<'a> Checker<'a> {
             .map(|(name, _)| name.as_str())
     }
 
-    /// §9.4, §13.8, §18.1: an agent whose `session` is `per_item`, used by code a
+    /// §9.4, §13.8, §18.1: an agent whose `session` is `Per_Item`, used by code a
     /// script's `main` or a slot of a service whose trigger claims nothing reaches,
     /// directly or through other procs. A name passed as a compiled-in kind's
     /// `session` agent is no use (§7.5). Each is reported once, noting the script's
@@ -2505,9 +2505,9 @@ impl<'a> Checker<'a> {
                         ),
                         match &per_item.session {
                             Some(session) => {
-                                format!("write session=.shared, or make a session with {session}(…)")
+                                format!("write session=.Shared, or make a session with {session}(…)")
                             }
-                            None => "write session=.shared".to_owned(),
+                            None => "write session=.Shared".to_owned(),
                         },
                     ),
                     Claimless::Slot(slot) => (
@@ -2517,13 +2517,13 @@ impl<'a> Checker<'a> {
                             self.at(slot.file, slot.service.name.span),
                             slot.kind
                         ),
-                        "drop session=.per_item, or use the agent only under a claiming trigger"
+                        "drop session=.Per_Item, or use the agent only under a claiming trigger"
                             .to_owned(),
                     ),
                 };
                 let diag = Diagnostic::error(
                     per_item.span,
-                    "session=.per_item needs a trigger that claims work",
+                    "session=.Per_Item needs a trigger that claims work",
                 )
                 .note(note)
                 .hint(hint);
@@ -2816,7 +2816,7 @@ mod tests {
                 ("skills", strings.clone(), true, Default),
                 (
                     "session",
-                    "enum { fresh, per_item, shared }".to_owned(),
+                    "enum { Fresh, Per_Item, Shared }".to_owned(),
                     true,
                     Default
                 ),
@@ -2824,7 +2824,7 @@ mod tests {
                 ("effort", "claude.Effort".to_owned(), true, Optional),
                 (
                     "permission_mode",
-                    "enum { accept_edits, auto, bypass_permissions, dont_ask, manual, plan }"
+                    "enum { Accept_Edits, Auto, Bypass_Permissions, Dont_Ask, Manual, Plan }"
                         .to_owned(),
                     true,
                     Optional

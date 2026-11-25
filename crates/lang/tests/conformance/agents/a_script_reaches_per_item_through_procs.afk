@@ -1,23 +1,23 @@
 // case: fail
 // spec: 18.1, 7.5
 // A script claims nothing, so an agent its main reaches, through a proc or a local proc,
-// takes no per_item. An agent nothing calls, or a shared one, stays clean.
+// takes no Per_Item. An agent nothing calls, or a shared one, stays clean.
 import "ai:claude"; import "ai:codex"
 
 reviewer :: agent(claude) {
-  session per_item // error: session=.per_item needs a trigger that claims work // note: agent "reviewer" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)
+  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "reviewer" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=.Shared, or make a session with claude.session(…)
 }
 
 checker :: agent(codex) {
-  session per_item // error: session=.per_item needs a trigger that claims work // note: agent "checker" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=.shared, or make a session with codex.session(…)
+  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "checker" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=.Shared, or make a session with codex.session(…)
 }
 
 notes :: agent(claude) {
-  session shared
+  session Shared
 }
 
 idle :: agent(claude) {
-  session per_item
+  session Per_Item
 }
 
 ask :: proc(diff: str) {

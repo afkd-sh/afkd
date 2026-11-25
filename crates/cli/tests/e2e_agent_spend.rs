@@ -34,7 +34,7 @@ double :: proc(x: int) -> int {{
 worker :: service(interval) {{
   every     100ms
   work_dir  "{work}"
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{

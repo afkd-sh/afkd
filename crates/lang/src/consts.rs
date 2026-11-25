@@ -2081,7 +2081,7 @@ impl<'p> Resolver<'p, '_> {
                             )
                             .is_some() =>
                     {
-                        // A member of an enum the package declares, `claude.Effort.high`, whose
+                        // A member of an enum the package declares, `claude.Effort.High`, whose
                         // value is its name (§5.2); one it has not is the checker's.
                         let agents = self.program.agents;
                         (std_enum_member(ns, member, members[1].0, agents)?, 2)
@@ -2622,7 +2622,7 @@ fn nests_deeper(value: &Value, levels: usize) -> bool {
 }
 
 /// The value of `member` of the enum `ty` that the std package bound as `ns` declares,
-/// `claude.Effort.high`, `agents` declaring the agent packages: its name; `None` when there
+/// `claude.Effort.High`, `agents` declaring the agent packages: its name; `None` when there
 /// is no such enum or member, which the checker reports.
 pub(crate) fn std_enum_member(
     ns: &str,

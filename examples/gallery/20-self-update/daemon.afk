@@ -53,7 +53,7 @@ afkd_selfupdate :: service(interval) {
 afkd_selfrestart :: service(fswatch) {
   paths    "#{HOME}/.local/bin" // the install dir
   match    "afkd"               // narrowed to the binary the installer swaps in
-  events   create, modify       // the atomic rename-in arrives as either
+  events   Create, Modify       // the atomic rename-in arrives as either
   debounce 2s                   // collapse the install's write burst into one run
 
   // Daemon-wide quit: drains every service on the same path `q` uses, then exits 0. The

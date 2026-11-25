@@ -70,7 +70,7 @@ ping :: proc() -> str {{
 
 caller :: service(interval) {{
   every     100ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     match sh("test -f done.marker") {{

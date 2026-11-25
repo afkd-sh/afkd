@@ -1,13 +1,13 @@
 // case: check
 // spec: 12.5, 7.2
-// `permission_mode manual` beside `import "svc:manual"` is the setting's word, and
+// `permission_mode Manual` beside `import "svc:manual"` is the setting's word, and
 // the program lowers.
 import "afkd"
 import "svc:manual"
 import "ai:claude"
 
 careful :: agent(claude) {
-  permission_mode manual
+  permission_mode Manual
 }
 
 deploy :: service(manual) {

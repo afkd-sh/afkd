@@ -1,6 +1,6 @@
 // case: check
 // spec: 5.6, 7.1
-// A local `session=.per_item` agent under a claiming trigger is clean.
+// A local `session=.Per_Item` agent under a claiming trigger is clean.
 import "afkd"; import "ai:claude"
 import "@test/kanban"
 
@@ -8,7 +8,7 @@ cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
     groomer :: agent(claude) {
-      session per_item
+      session Per_Item
     }
     _ = groomer("groom #{run.id}")
   }

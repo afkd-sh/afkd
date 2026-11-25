@@ -63,7 +63,7 @@ pub(super) enum Withable {
     },
 }
 
-/// The place `with queue(q, ~priority, ~weight)` takes on `lane` (§9.2): `.normal` at weight 1
+/// The place `with queue(q, ~priority, ~weight)` takes on `lane` (§9.2): `.Normal` at weight 1
 /// unless the call says otherwise. A weight outside 1 to [`MAX_QUEUE_WEIGHT`], which only a
 /// value known at run time reaches past the checker, fails at the `with`.
 fn place(

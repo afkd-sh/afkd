@@ -2,7 +2,7 @@
 // spec: 7.2
 // An agent's own tools are what `allow` gives and `deny` takes away: each list holds tool
 // names, rules in Claude's grammar, or both. A rule in `deny` takes a part of a tool `allow`
-// gives, in every mode, `.bypass_permissions` included; a rule in `allow` bounds its tool
+// gives, in every mode, `.Bypass_Permissions` included; a rule in `allow` bounds its tool
 // under a mode that refuses a call no rule allows.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
@@ -14,7 +14,7 @@ both :: agent(claude) { allow "Read", "Edit(src/**)", "Bash(make *)", "mcp__line
 denied :: agent(claude) { deny "WebFetch", "WebSearch" }
 denied_rules :: agent(claude) { deny GIT_WRITES }
 bypassed :: agent(claude) {
-  permission_mode bypass_permissions
+  permission_mode Bypass_Permissions
   allow           "Read", "Edit", "Bash"
   deny            "Bash(glab *)", "Bash(git push *)", "WebFetch"
 }
@@ -23,7 +23,7 @@ bounded :: agent(claude) {
   deny  "Bash(git push *)", "WebSearch"
 }
 asking :: agent(claude) {
-  permission_mode dont_ask
+  permission_mode Dont_Ask
   allow           "Read", "Bash(make *)"
   deny            "Bash(make deploy *)"
 }

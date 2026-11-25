@@ -233,7 +233,7 @@ To write a digest of yesterday's changes every weekday morning, use `daily`:
 ```afk
 digest :: service(daily) {
   at       "08:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
 
   work_dir "/home/you/notes"
@@ -244,7 +244,7 @@ digest :: service(daily) {
 }
 ```
 
-`at` takes 24-hour times, and several are written with commas between them, `at "08:30", "17:00"`. `day` limits the days, the members `mon` to `sun` of `time.Weekday`, which `time.weekday` reads in code, and `timezone` names the zone the times are read in, the system's own if you leave it out. A time that passes while afkd is down is skipped, unless the service sets `catch_up true`.
+`at` takes 24-hour times, and several are written with commas between them, `at "08:30", "17:00"`. `day` limits the days, the members `Mon` to `Sun` of `time.Weekday`, which `time.weekday` reads in code, and `timezone` names the zone the times are read in, the system's own if you leave it out. A time that passes while afkd is down is skipped, unless the service sets `catch_up true`.
 
 Full rules: [`daily`](reference.md#113-daily).
 
@@ -256,7 +256,7 @@ To render each note to HTML as soon as you save it, use `fswatch`:
 ```afk
 render :: service(fswatch) {
   paths    "."
-  events   create, modify
+  events   Create, Modify
   match    "**/*.md"
   ignore   "site/**"
   debounce 2s
@@ -361,7 +361,7 @@ backup :: service(interval) {
 
 digest :: service(daily) {
   at       "08:30"
-  day      mon, tue, wed, thu, fri
+  day      Mon, Tue, Wed, Thu, Fri
   timezone "Europe/Oslo"
 
   work_dir NOTES
@@ -373,7 +373,7 @@ digest :: service(daily) {
 
 render :: service(fswatch) {
   paths    "."
-  events   create, modify
+  events   Create, Modify
   match    "**/*.md"
   ignore   "site/**"
   debounce 2s
@@ -578,12 +578,12 @@ An agent is a coding agent you call with a prompt, such as Claude Code, declared
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 ```
 
-`name :: agent(claude) { … }` declares one, as a service is declared, and the kind comes from an import, `import "ai:claude"`. `codex` works the same way, `agent(codex)` from `ai:codex`. With `::` an agent is always this block, at the top level and in a proc's block alike; the call that makes one, `claude.agent(…)`, is for a local. Every setting is a line of the block, or a named argument of the call: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A block writes a word bare, `accept_edits`, and a list as its items, as any setting does; a call writes `.accept_edits` and `[ … ]`. A setting the kind does not take is a load error.
+`name :: agent(claude) { … }` declares one, as a service is declared, and the kind comes from an import, `import "ai:claude"`. `codex` works the same way, `agent(codex)` from `ai:codex`. With `::` an agent is always this block, at the top level and in a proc's block alike; the call that makes one, `claude.agent(…)`, is for a local. Every setting is a line of the block, or a named argument of the call: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A block writes a word bare, `Accept_Edits`, and a list as its items, as any setting does; a call writes `.Accept_Edits` and `[ … ]`. Claude is still given its own spelling, `acceptEdits`. A setting the kind does not take is a load error.
 
 Made with `:=` inside code instead, an agent is a local, made each time that code runs, so its settings can be values the run picked:
 
@@ -720,7 +720,7 @@ REPO :: "/home/you/src/app"
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 
@@ -1202,7 +1202,7 @@ REPO :: "/home/you/src/app"
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 
@@ -1440,7 +1440,7 @@ CHECKS :: [
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 
@@ -1673,7 +1673,7 @@ build_jail :: jail {
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 
@@ -1867,7 +1867,7 @@ build_jail :: jail {
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 
@@ -2109,7 +2109,7 @@ build_jail :: jail {
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 
@@ -2430,7 +2430,7 @@ build_jail :: jail {
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 
@@ -2702,7 +2702,7 @@ import "shared"
 fixer :: agent(claude) {
   timeout         1h
   model           "sonnet"
-  permission_mode accept_edits
+  permission_mode Accept_Edits
   allow           "Bash", "Edit", "Read"
 }
 
@@ -2905,14 +2905,14 @@ Each card gets a builder and a critic. The builder implements the card, the crit
 builder :: agent(claude) {
   timeout         45m
   model           "opus"
-  permission_mode bypass_permissions
-  session         per_item
+  permission_mode Bypass_Permissions
+  session         Per_Item
 }
 
 critic :: agent(claude) {
   timeout         20m
   model           "opus"
-  permission_mode bypass_permissions
+  permission_mode Bypass_Permissions
   deny            "Edit", "Write", "Bash(git commit *)", "Bash(git push *)"
 }
 
@@ -2944,7 +2944,7 @@ build_and_review :: proc(run: afkd.Run) {
 }
 ```
 
-- `session=.per_item` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
+- `session=.Per_Item` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
 - The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
 - `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
 - `afkd.is_stopping()` is checked before each round, so a stop waits for the round in flight, not for every round left, and the run fails with the reason.
@@ -2999,14 +2999,14 @@ agent_jail :: jail {
 builder :: agent(claude) {
   timeout         45m
   model           "opus"
-  permission_mode bypass_permissions
-  session         per_item
+  permission_mode Bypass_Permissions
+  session         Per_Item
 }
 
 critic :: agent(claude) {
   timeout         20m
   model           "opus"
-  permission_mode bypass_permissions
+  permission_mode Bypass_Permissions
   deny            CRITIC_DENY
 }
 ```
@@ -3151,7 +3151,7 @@ fetch_card :: proc(target: Deploy_Target) -> str {
 
 - A name splits into words at each `_` and where its case changes, so `fetchCard` is `fetch` and `Card`, and its hint is `fetch_card`.
 - Map keys are data, and are not checked: `{ "web-ui": 8788 }` is a fine map.
-- Words that afkd or a plugin defines are not checked either: a setting's words such as `bypass_permissions`, and a plugin's actions and fields.
+- Words that afkd or a plugin defines are not checked either: a setting's words such as `Bypass_Permissions`, and a plugin's actions and fields.
 - The keywords and the definition kinds, such as `proc` and `service`, cannot be declared as names. A prelude function's name, such as `len`, may name a local or a parameter, which then means the local, but nothing at the top level; a field may carry any word that is not a keyword: `r.len` is fine.
 
 Full rules: [naming conventions](reference.md#15-naming-conventions), [reserved words](reference.md#16-reserved-words).
@@ -3649,7 +3649,7 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It can look at the machine it runs on through the `os` package, `import "std:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
 - It can tell whether something changed by its checksum, with `std:str` and `std:fs`: `str.sha256(text)` and `fs.sha256(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `fs.sha256` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := fs.sha256("dist/site.tar") ?? ""`.
-- It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `day := time.weekday(time.now())` is today's `time.Weekday`, `.mon` to `.sun`, the enum a `daily` service's `day` takes, so `day == .sat || day == .sun` is the weekend, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { .Ok(t) => …; .Err(err) => … }`.
+- It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `day := time.weekday(time.now())` is today's `time.Weekday`, `.Mon` to `.Sun`, the enum a `daily` service's `day` takes, so `day == .Sat || day == .Sun` is the weekend, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { .Ok(t) => …; .Err(err) => … }`.
 
 - It matches text without `grep` or `sed` through the `re` package, `import "std:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := re.find_all("PROJ-(\\d+)", log) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 

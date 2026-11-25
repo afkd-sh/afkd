@@ -7,7 +7,7 @@ import "svc:daily"
 
 standup :: service(daily) {
   at  "09:00"
-  day mnday // error: day has no value "mnday" // hint: write one of its words, such as day mon // note: day takes mon, tue, wed, thu, fri, sat or sun
+  day mnday // error: day has no value "mnday" // hint: write one of its words, such as day Mon // note: day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun
 
   on_run proc(run: afkd.Run) {
     $ echo standup
@@ -16,7 +16,7 @@ standup :: service(daily) {
 
 review :: service(daily) {
   at  "17:00"
-  day "tue" // error: tue is a bare word here // hint: write tue, without quotes
+  day "Tue" // error: Tue is a bare word here // hint: write Tue, without quotes
 
   on_run proc(run: afkd.Run) {
     $ echo review

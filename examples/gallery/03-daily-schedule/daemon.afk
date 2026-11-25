@@ -19,12 +19,12 @@ import "svc:daily"
 // The agent the service below calls. Minimal, so this file validates on its own.
 reviewer :: agent(claude) {
   model  "opus"
-  effort high
+  effort High
 }
 
 standup_digest :: service(daily) {
   at       "09:00"                 // one or more wall-clock times (24h)
-  day      mon, tue, wed, thu, fri // default: every day
+  day      Mon, Tue, Wed, Thu, Fri // default: every day
   timezone "America/Chicago"       // default: system local
   catch_up true                    // default: false - make up one missed 09:00
 
@@ -33,7 +33,7 @@ standup_digest :: service(daily) {
   on_run proc(run) {
     mut since := "yesterday"
     // Reach back over the weekend on a Monday.
-    if time.weekday(time.now()) == .mon {
+    if time.weekday(time.now()) == .Mon {
       since = "Friday"
     }
     // A call returns a result; `match` reads it here, so a failed one fails the run.

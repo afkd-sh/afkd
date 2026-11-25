@@ -17,9 +17,9 @@ nightly :: service(manual) { // error: every run of service "nightly" runs insid
   }
 }
 
-placed :: service(manual) { // error: every run of service "placed" runs inside queue(heavy, priority=.high, weight=5) // hint: write queue heavy(priority=.high, weight=5) on the service, which puts every run on the lane
+placed :: service(manual) { // error: every run of service "placed" runs inside queue(heavy, priority=.High, weight=5) // hint: write queue heavy(priority=.High, weight=5) on the service, which puts every run on the lane
   on_run proc(run: afkd.Run) {
-    with queue(heavy, priority=.high, weight=5) {
+    with queue(heavy, priority=.High, weight=5) {
       $ ./build.sh "急ぎ"
     }
   }

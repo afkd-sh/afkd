@@ -349,10 +349,10 @@ fn a_settings_list_ending_in_a_comma_keeps_its_item_and_the_settings_after_it() 
         "w :: service(fswatch)\n  paths [\"docs\"]\n  debounce 500ms\n  match [\"**/*.md\"]\n  on_run(run: afkd.Run, changes: list[str])\n    $ make docs\n"
     );
     // A next setting whose value is braced would read as a struct literal item.
-    let src = "w :: service(fswatch) {\n  paths \"docs\",\n  env { FOO: \"ß 日本\" }\n  events create, modify\n}\n";
+    let src = "w :: service(fswatch) {\n  paths \"docs\",\n  env { FOO: \"ß 日本\" }\n  events Create, Modify\n}\n";
     assert_eq!(
         support::tree(src),
-        "w :: service(fswatch)\n  paths [\"docs\"]\n  env {FOO: \"ß 日本\"}\n  events [create, modify]\n"
+        "w :: service(fswatch)\n  paths [\"docs\"]\n  env {FOO: \"ß 日本\"}\n  events [Create, Modify]\n"
     );
 }
 

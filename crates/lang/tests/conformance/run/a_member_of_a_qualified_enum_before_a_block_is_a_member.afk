@@ -1,0 +1,23 @@
+// case: run
+// spec: 5.2, 14.8
+// A member of a qualified enum, `time.Weekday.Mon`, ends in a type-like word, as a struct's name
+// does, yet the type's name is the word before it, so the `{` after it opens the `if`'s block and
+// not a struct literal. The matching branch runs and the non-matching `time.Weekday.Fri` one does
+// not.
+import "afkd"; import "svc:manual"
+import "std:time"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    day := time.Weekday.Mon
+    if day == time.Weekday.Mon {
+      $ echo "月曜 ✓ #{day}"
+    }
+    if day == time.Weekday.Fri {
+      $ echo "金曜 ✗ #{day}"
+    }
+    if day != time.Weekday.Fri {
+      $ echo "not Fri: #{day}"
+    }
+  }
+}

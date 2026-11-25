@@ -1,17 +1,17 @@
 // case: fail
 // spec: 10.5
-// `keep_runs` takes `always` or `on_fail`, bare.
+// `keep_runs` takes `Always` or `On_Fail`, bare.
 import "afkd"; import "svc:manual"
 
 tidy :: service(manual) {
-  keep_runs never // error: keep_runs has no value "never" // hint: write one of its words, such as keep_runs always // note: keep_runs takes always or on_fail
+  keep_runs never // error: keep_runs has no value "never" // hint: write one of its words, such as keep_runs Always // note: keep_runs takes Always or On_Fail
   on_run proc(run: afkd.Run) {
     $ echo "整頓 ✓"
   }
 }
 
 ship :: service(manual) {
-  keep_runs "on_fail" // error: on_fail is a bare word here // hint: write on_fail, without quotes
+  keep_runs "On_Fail" // error: On_Fail is a bare word here // hint: write On_Fail, without quotes
   on_run proc(run: afkd.Run) {
     $ ./ship.sh
   }

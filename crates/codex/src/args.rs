@@ -237,4 +237,74 @@ mod tests {
             ]
         );
     }
+
+    /// The agent kinds this crate declares, read from its own manifest: the only kind a
+    /// load in these tests knows.
+    static KINDS: std::sync::LazyLock<Vec<afkd_lang::agent::AgentDecl>> =
+        std::sync::LazyLock::new(|| {
+            vec![afkd_lang::manifest::read_agent(crate::MANIFEST)
+                .expect("the crate's agent manifest reads")]
+        });
+
+    /// A host that declares codex, installs no plugin, and resolves every skill.
+    struct OwnKinds;
+
+    impl afkd_lang::Schemas for OwnKinds {
+        fn plugin(&self, _: &str) -> Option<&afkd_lang::PluginSchema> {
+            None
+        }
+
+        fn has_skill(&self, _: &str) -> bool {
+            true
+        }
+
+        fn agents(&self) -> &'static [afkd_lang::agent::AgentDecl] {
+            &KINDS
+        }
+    }
+
+    /// Members are written in `Ada_Case`, the CLI keeps its own spelling: a config that makes
+    /// `codex.agent(effort=.High)` is loaded against this crate's manifest, validated, and
+    /// launched with `-c model_reasoning_effort=high`.
+    #[test]
+    fn an_ada_case_member_launches_with_the_clis_own_spelling() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let entry = dir.path().join("daemon.afk");
+        std::fs::write(
+            &entry,
+            "import \"afkd\"; import \"svc:manual\"; import \"ai:codex\"\n\n\
+             go :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
+             writer := codex.agent(effort=.High)\n    \
+             _ = writer(\"ship it\")\n  }\n}\n",
+        )
+        .expect("write the config");
+        let env = |_: &str| None;
+        let outcome = afkd_lang::load_v2(
+            &entry,
+            &afkd_lang::V2Options {
+                installed: &[],
+                schemas: &OwnKinds,
+                env: &env,
+                hostname: &|| "build-01".to_owned(),
+                zone: None,
+                by_hand: false,
+                tests: afkd_lang::Tests::Skip,
+            },
+        );
+        assert!(outcome.errors.is_empty(), "{:#?}", outcome.errors);
+        let config = outcome.config.expect("a clean load lowers");
+        let agent = config
+            .agents
+            .iter()
+            .find(|agent| agent.name == "go::writer")
+            .unwrap_or_else(|| panic!("the local agent is lowered at load: {:?}", config.agents));
+
+        let cfg = crate::settings::validate(agent).expect("the lowered agent validates");
+        let args = build_args(&cfg, "ship it", None, None, None);
+        let at = args
+            .iter()
+            .position(|arg| arg == "model_reasoning_effort=high")
+            .unwrap_or_else(|| panic!("no reasoning effort override: {args:?}"));
+        assert_eq!(args[at - 1], "-c", "{args:?}");
+    }
 }

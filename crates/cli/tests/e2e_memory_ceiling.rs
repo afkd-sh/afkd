@@ -37,7 +37,7 @@ const UNIT_SWAP: u64 = 512 << 20;
 /// run beside it, and two that wait, one under the jail and one under no jail at all.
 /// `tail` holds a newline-free stream whole, so the hog needs nothing beyond coreutils.
 ///
-/// Every service keeps its runs (`keep_runs always`): under the default, `on_fail`, a clean
+/// Every service keeps its runs (`keep_runs Always`): under the default, `On_Fail`, a clean
 /// run's dir would live under the host temp dir, shared by name with any other daemon's
 /// `runs/<service>`, and be deleted when the run ends, so calm's `run.log` would never reach
 /// `$AFKD_HOME/runs/` for the test to read.
@@ -56,7 +56,7 @@ tight :: jail {{
 
 hog :: service(manual) {{
   work_dir "{work}"
-  keep_runs always
+  keep_runs Always
   jail     tight
   on_run proc(run: afkd.Run) {{
     $ echo "膨張 — swelling"; head -c 300M /dev/zero | tail > /dev/null
@@ -65,7 +65,7 @@ hog :: service(manual) {{
 
 calm :: service(manual) {{
   work_dir "{work}"
-  keep_runs always
+  keep_runs Always
   jail     tight
   on_run proc(run: afkd.Run) {{
     $ sleep 2; echo "穏やか — done"
@@ -74,7 +74,7 @@ calm :: service(manual) {{
 
 held :: service(manual) {{
   work_dir "{work}"
-  keep_runs always
+  keep_runs Always
   jail     tight
   on_run proc(run: afkd.Run) {{
     $ sleep 30
@@ -83,7 +83,7 @@ held :: service(manual) {{
 
 free :: service(manual) {{
   work_dir "{work}"
-  keep_runs always
+  keep_runs Always
   on_run proc(run: afkd.Run) {{
     $ sleep 30
   }}

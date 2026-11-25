@@ -584,7 +584,7 @@ reached: the same liveness gate, aimed at another host.
 
 ### `afkd runs [SERVICE]` — what has this daemon run?
 
-A kept run — a failed one, or every run of a `keep_runs always` service — keeps its
+A kept run — a failed one, or every run of a `keep_runs Always` service — keeps its
 `trace.jsonl` and `run.log` under `~/.local/state/afkd/runs/<service>/<run>/`. The
 `run.log` is written as the run goes: the tree of the run's steps, one line as each
 starts, indented under the proc it ran in, an agent's end line, with its time, turns and
@@ -616,7 +616,7 @@ lunchbox.develop  260905-071002-card-Ef1Xj2xH-1  6h22m ago  -       unfinished
 A run that has not ended reads `unfinished`, or `waiting on <lane>` while one of its
 `with queue(…)` blocks waits for a place on that lane.
 
-A run still in flight of a service under the default `keep_runs on_fail` is not under the
+A run still in flight of a service under the default `keep_runs On_Fail` is not under the
 runs tree yet: it runs in `$TMPDIR/afkd/runs/<service>/<run>/`, and `afkd runs` lists it
 from there. Once it ends it is deleted, or moved onto the runs tree if it failed, so it
 lists once. Run a local `afkd runs` with the daemon's `$TMPDIR` to see these runs; a
@@ -1429,7 +1429,7 @@ stay unless your configuration goes.
 [`packaging/afkd.service`](../packaging/afkd.service), say — is listed as kept: it is the
 operator's to remove.
 
-**Temp scratch.** A `keep_runs on_fail` service runs out of `<temp>/afkd/runs/<service>`,
+**Temp scratch.** A `keep_runs On_Fail` service runs out of `<temp>/afkd/runs/<service>`,
 and that path names no home. Item 5 takes the trees of the services in this home's
 config, and leaves any other. Two homes that both run such a service under the same name
 share its tree, so the item notes that whenever the tree holds anything.
@@ -1513,9 +1513,9 @@ tool-proxy`, ends with its agent and is left alone.
 
 ### `afkd trace [PATH]` — re-render a run
 
-A kept run — a failed one, or every run of a `keep_runs always` service — has a
+A kept run — a failed one, or every run of a `keep_runs Always` service — has a
 `trace.jsonl` beside its `run.log`, and a run still in flight under `keep_runs
-on_fail`, the default, has one in `$TMPDIR/afkd/runs/<service>/<run>/`. This reads
+On_Fail`, the default, has one in `$TMPDIR/afkd/runs/<service>/<run>/`. This reads
 either back and prints the run tree, with no daemon and no socket involved, for a run
 that finished days ago or one still running.
 

@@ -54,7 +54,7 @@ missing :: Job {
 }
 
 reviewer :: agent(claude) {
-  effort .high // error: .high is no setting value // hint: write high
+  effort .High // error: .High is no setting value // hint: write High
 }
 
 triage :: service(tracker) {
@@ -64,7 +64,7 @@ triage :: service(tracker) {
 }
 
 nightly :: service(manual) {
-  keep_runs .on_fail // error: .on_fail is no setting value // hint: write on_fail
+  keep_runs .On_Fail // error: .On_Fail is no setting value // hint: write On_Fail
   on_run proc(run: afkd.Run) {
     $ echo "夜 #{reviewer("review") ?? ""}"
   }
@@ -82,12 +82,12 @@ by_machine :: service(manual) {
 
 weekly :: service(daily) {
   at  "09:00"
-  day .fri // error: .fri is no setting value // hint: write fri
+  day .Fri // error: .Fri is no setting value // hint: write Fri
   on_run proc(run: afkd.Run) { }
 }
 
 monthly_report :: service(monthly) {
   at  "09:00"
-  day [ 1, .fifth_mon ] // error: .fifth_mon is no setting value // hint: write fifth_mon
+  day [ 1, .Fifth_Mon ] // error: .Fifth_Mon is no setting value // hint: write Fifth_Mon
   on_run proc(run: afkd.Run) { }
 }

@@ -23,7 +23,7 @@ pick :: proc() -> duration {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    writer := claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // note: an enum value is written with a leading dot // hint: write one of .low, .medium, .high, .xhigh or .max
+    writer := claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // note: an enum value is written with a leading dot // hint: write one of .Low, .Medium, .High, .Xhigh or .Max
     cfg := Config{ pause: 2m, tries: 3 }
     pause := 90s
     a := deploy("café — カフェ", ~pause) // error: a named argument takes no ~ // hint: write pause=pause

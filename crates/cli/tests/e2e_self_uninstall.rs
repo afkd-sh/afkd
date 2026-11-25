@@ -1,6 +1,6 @@
 //! End-to-end `afkd self-uninstall` through the real binary: a sandbox home with a seeded
 //! config, two killed runs that left their worktrees and `afkd/run/` branches in a scratch
-//! repo (one of them a `keep_runs on_fail` run whose record lives in temp), each service
+//! repo (one of them a `keep_runs On_Fail` run whose record lives in temp), each service
 //! working in a plain directory so only its trace names the repo, an installed
 //! conf pack the config imports, its settings file, a user unit with its `wants` link, and
 //! a live daemon.
@@ -252,7 +252,7 @@ fn services(repo: &Path, work: &Path, markers: &Path, every: &str) -> String {
     format!(
         "import \"afkd\"; import \"std:git\"; import \"svc:interval\"\nimport \"@local/notes\"\n\n{}\n{}",
         service("alpha", ""),
-        service("beta", "\n  keep_runs on_fail")
+        service("beta", "\n  keep_runs On_Fail")
     )
 }
 
@@ -373,7 +373,7 @@ fn seeded() -> Option<(Sandbox, Daemon)> {
     drop(first);
     assert!(
         home.join("tmp/afkd/runs/beta").is_dir(),
-        "the keep_runs on_fail run's scratch is in temp: {:?}",
+        "the keep_runs On_Fail run's scratch is in temp: {:?}",
         listing(home)
     );
     assert_eq!(

@@ -1,13 +1,13 @@
 // case: check
 // spec: 18.1, 7.5
 // A call on a session continues the session it was opened as, which the agent's session
-// setting does not govern, so a script that only opens a session with a per_item agent
+// setting does not govern, so a script that only opens a session with a Per_Item agent
 // does not use it.
 import "ai:claude"
 import "std:io"
 
 coder :: agent(claude) {
-  session per_item
+  session Per_Item
 }
 
 main :: proc(args: list[str]) {

@@ -1,12 +1,12 @@
 // case: check
 // spec: 18.1, 7.5
-// A main beside a service is a proc nobody calls in a daemon config, so a per_item agent
+// A main beside a service is a proc nobody calls in a daemon config, so a Per_Item agent
 // it calls is judged by the services alone, here one that claims work.
 import "afkd"; import "ai:claude"
 import "@test/kanban"
 
 coder :: agent(claude) {
-  session per_item
+  session Per_Item
 }
 
 main :: proc(args: list[str]) {

@@ -2297,7 +2297,7 @@ mod tests {
     }
 
     /// The run corpus over `bases` in which each of `names` keeps every run, as `keep_runs
-    /// always` does: the boot seeds read all of their dirs.
+    /// Always` does: the boot seeds read all of their dirs.
     fn keeping_every_run(bases: RunBases, names: &[&str]) -> RunCorpus {
         RunCorpus {
             bases,
@@ -3226,7 +3226,7 @@ mod tests {
             // …and a stale boot-seed **level** on it: a priority-only edit moves nothing but
             // this word, so a merge that dropped it would leave a late attach reading the
             // level the service booted at while the daemon has already re-ranked the lane.
-            web.queue_priority = "low".into();
+            web.queue_priority = "Low".into();
             // And the boot-seed description. A re-wording is the only thing a cosmetic-only
             // reload changes, so a merge that dropped this field would leave a late attach
             // reading the old sentence forever.
@@ -3245,7 +3245,7 @@ mod tests {
             group: "new".into(),
             description: "a new sentence".into(),
             queue: "ops.heavy".into(),
-            queue_priority: "high".into(),
+            queue_priority: "High".into(),
             queue_capacity: None,
             waiting_on: None,
             orphan: false,
@@ -3317,7 +3317,7 @@ mod tests {
              the reload moved the service to, not the boot seed"
         );
         assert_eq!(
-            web.queue_priority, "high",
+            web.queue_priority, "High",
             "the new level merged onto the durable entry too — a client attaching *after* a \
              priority-only reload reads the level the edit set, not the boot seed's"
         );
@@ -4717,9 +4717,9 @@ mod tests {
 
     #[test]
     fn the_boot_seed_skips_a_service_that_keeps_only_its_failures() {
-        // A `keep_runs on_fail` service's newest kept dir is its newest failure, not its
+        // A `keep_runs On_Fail` service's newest kept dir is its newest failure, not its
         // newest run: a clean run since leaves no dir. So it gets no key, and the cell stays
-        // blank until this daemon sees it run. `web`, under `keep_runs always`, holds the same
+        // blank until this daemon sees it run. `web`, under `keep_runs Always`, holds the same
         // aged run and reads it.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
@@ -4741,7 +4741,7 @@ mod tests {
         );
         assert!(
             !seed.contains_key("lunchbox.flaky"),
-            "an on_fail service's newest failure is not its last activity: {seed:?}"
+            "an On_Fail service's newest failure is not its last activity: {seed:?}"
         );
     }
 
@@ -4749,8 +4749,8 @@ mod tests {
     fn the_boot_seed_reads_a_live_run_of_a_service_that_keeps_only_its_failures() {
         // A run in flight under the live base is activity for any service, while a kept dir
         // dates only a service that keeps every run. `lunchbox.flaky`, under `keep_runs
-        // on_fail`, has a newer kept failure and an older run still in flight: the run counts,
-        // the failure does not. `web`, under `keep_runs always`, reads both bases and takes
+        // On_Fail`, has a newer kept failure and an older run still in flight: the run counts,
+        // the failure does not. `web`, under `keep_runs Always`, reads both bases and takes
         // the newer, its live run.
         let state = tempfile::tempdir().unwrap();
         let temp = tempfile::tempdir().unwrap();

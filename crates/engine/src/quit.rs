@@ -73,7 +73,7 @@ pub(crate) fn band(time: Option<Duration>) -> usize {
     }
 }
 
-/// `service`'s typical run time: with `keep_runs always`, the median of its newest
+/// `service`'s typical run time: with `keep_runs Always`, the median of its newest
 /// [`TYPICAL_RUNS`] finished runs, so one outlier does not drag it, else its last run in
 /// memory. A failures-only record would give a median of failures, so it uses the last
 /// run alone.
@@ -248,7 +248,7 @@ mod tests {
     /// A service's typical time, one row per source. Records win when the service keeps
     /// every run: the median of the newest ten (robust to a three-hour outlier and a
     /// three-second crash, which a mean is not; an even count takes the mean of the two
-    /// middle runs). With no records, or under `keep_runs on_fail` (whose records are only
+    /// middle runs). With no records, or under `keep_runs On_Fail` (whose records are only
     /// failures), the last run in memory stands in. With neither there is no time.
     #[test]
     fn a_services_typical_time() {

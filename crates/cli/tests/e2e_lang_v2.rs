@@ -159,7 +159,7 @@ fn a_package_imported_under_as_runs_under_its_identity() {
                 1,
             );
         format!(
-            "{s}\nrelay :: service(interval) {{\n  every     100ms\n  keep_runs always\n\n  on_run proc(run: afkd.Run) {{\n    kit.say(\"main 日本 — relay ✓\")\n    seen := $ test -f {DONE}\n    match seen {{\n      .Ok(_) => $ touch relay.marker\n      .Err(_) => {{ }}\n    }}\n  }}\n}}\n"
+            "{s}\nrelay :: service(interval) {{\n  every     100ms\n  keep_runs Always\n\n  on_run proc(run: afkd.Run) {{\n    kit.say(\"main 日本 — relay ✓\")\n    seen := $ test -f {DONE}\n    match seen {{\n      .Ok(_) => $ touch relay.marker\n      .Err(_) => {{ }}\n    }}\n  }}\n}}\n"
         )
     });
     let validate = run_subcommand(home.path(), "validate");
@@ -376,7 +376,7 @@ fn a_dollar_line_passes_a_hostile_value_inside_quotes_as_data() {
     let dir = dir_with_tree(
         r#"hostile :: service(interval) {
   every     100ms
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {
     msg := "it's $(touch pwned) `echo INJECTED` \"q\" \\ 日本"

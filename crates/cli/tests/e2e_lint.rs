@@ -667,24 +667,24 @@ fn monthly_day_31_is_a_finding_and_stays_valid() {
         block,
         "daemon.afk:4:9: warning: monthly-day: day 31 never runs in a month shorter than 31 \
          days\n  day [ 31 ]\n        ^^\n  note: such a month is skipped, not shifted to its \
-         last day\n  hint: use last or a last_<weekday> token for the end of every month\n"
+         last day\n  hint: use Last or a Last_<Weekday> token for the end of every month\n"
     );
 }
 
 #[test]
 fn monthly_fifth_ordinal_is_a_finding_and_stays_valid() {
-    // ADR-0054, the load half: a `fifth_mon` overshoot names the token and the weekday some
+    // ADR-0054, the load half: a `Fifth_Mon` overshoot names the token and the weekday some
     // months have only four of, with the same hint as `day 31`.
-    let block = lone_finding(&monthly("sweep", "fifth_mon"));
+    let block = lone_finding(&monthly("sweep", "Fifth_Mon"));
     assert!(
         block.starts_with(
-            "daemon.afk:4:9: warning: monthly-day: fifth_mon never runs in a month with only \
+            "daemon.afk:4:9: warning: monthly-day: Fifth_Mon never runs in a month with only \
              four Mondays\n"
         ),
         "{block}"
     );
     assert!(
-        block.contains("hint: use last or a last_<weekday> token for the end of every month"),
+        block.contains("hint: use Last or a Last_<Weekday> token for the end of every month"),
         "{block}"
     );
 }

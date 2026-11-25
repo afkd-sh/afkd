@@ -147,7 +147,7 @@ import "ai:claude"
 reviewer :: agent(claude) {
   timeout 15m
   model   "opus"
-  effort  high
+  effort  High
 }
 ```
 
@@ -222,7 +222,7 @@ import "ai:claude"
 import "std:git"
 import "svc:daily"
 
-upgrader :: agent(claude) { permission_mode auto }
+upgrader :: agent(claude) { permission_mode Auto }
 
 bump :: proc() {
   with git.worktree("origin/main") {
@@ -250,7 +250,7 @@ bump :: proc() {
 weekly_bump :: service(daily) {
   work_dir "/path/to/repo"
   at       "06:00"
-  day      mon
+  day      Mon
 
   on_run proc(run) {
     match git.fetch("origin", "main") {

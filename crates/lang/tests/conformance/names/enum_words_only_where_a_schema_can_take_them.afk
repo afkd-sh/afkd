@@ -10,12 +10,12 @@ gate :: proc(level: str) { }
 
 nightly :: service(daily) {
   at  [ "02:00" ]
-  day [ mon, tue, wed ]
+  day [ Mon, Tue, Wed ]
   env { MODE: hihg } // error: unknown name "hihg" // hint: a string is quoted: "hihg"
   on_run proc(run: afkd.Run) { }
   on_stop proc() {
     builder := claude.agent(
-      effort=.hihg, // error: claude.Effort has no member "hihg" // hint: did you mean .high?
+      effort=.Hihg, // error: claude.Effort has no member "Hihg" // hint: did you mean .High?
     )
     gate(hihg) // error: unknown name "hihg"
     level := hihg // error: unknown name "hihg"

@@ -109,14 +109,14 @@ pub(crate) fn runs_root(home: &Path) -> PathBuf {
 }
 
 /// The ephemeral run root under a temp `$HOME` — `<home>/tmp/afkd/runs`, where a
-/// `keep_runs on_fail` service (the default) mints its live scratch under the `TMPDIR`
+/// `keep_runs On_Fail` service (the default) mints its live scratch under the `TMPDIR`
 /// [`home_env`] pins.
 pub(crate) fn temp_runs_root(home: &Path) -> PathBuf {
     home.join("tmp").join("afkd").join("runs")
 }
 
 /// The `HOME` and `TMPDIR` a spawned `afkd` runs under: `TMPDIR` is `<home>/tmp`, made
-/// here, so a `keep_runs on_fail` service's live scratch is minted in the test's own tree
+/// here, so a `keep_runs On_Fail` service's live scratch is minted in the test's own tree
 /// and never in the host temp a parallel test's same-named service shares.
 pub(crate) fn home_env(home: &Path) -> [(&'static str, PathBuf); 2] {
     let tmp = home.join("tmp");

@@ -14,15 +14,24 @@ session = true
 reply = true
 spend = ["cost", "turns", "duration"]
 rules = true
-bypass = { setting = "permission_mode", word = "bypass_permissions" }
+bypass = { setting = "permission_mode", word = "Bypass_Permissions" }
 tools = true
 
-# Claude's `permission_mode` spellings for v2's words; `auto`, `manual` and `plan` are the
-# same in both. No other claude key takes these words.
+# The claude CLI's spelling of each word of `effort` and `permission_mode`, which v2 writes
+# in Ada_Case: the CLI takes `high` and `bypassPermissions`. No other claude key takes these
+# words.
 [agent.words]
-accept_edits = "acceptEdits"
-bypass_permissions = "bypassPermissions"
-dont_ask = "dontAsk"
+Low = "low"
+Medium = "medium"
+High = "high"
+Xhigh = "xhigh"
+Max = "max"
+Accept_Edits = "acceptEdits"
+Auto = "auto"
+Bypass_Permissions = "bypassPermissions"
+Dont_Ask = "dontAsk"
+Manual = "manual"
+Plan = "plan"
 
 [[agent.setting]]
 name = "model"
@@ -31,12 +40,12 @@ type = "str"
 [[agent.setting]]
 name = "effort"
 type = "enum"
-values = ["low", "medium", "high", "xhigh", "max"]
+values = ["Low", "Medium", "High", "Xhigh", "Max"]
 
 [[agent.setting]]
 name = "permission_mode"
 type = "enum"
-values = ["accept_edits", "auto", "bypass_permissions", "dont_ask", "manual", "plan"]
+values = ["Accept_Edits", "Auto", "Bypass_Permissions", "Dont_Ask", "Manual", "Plan"]
 
 [[agent.setting]]
 name = "allow"

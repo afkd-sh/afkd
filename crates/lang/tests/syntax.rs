@@ -211,7 +211,7 @@ work_jail :: jail {
   network []
 }
 open   :: jail
-coder :: agent(claude) { model "opus"; effort high }
+coder :: agent(claude) { model "opus"; effort High }
 board  :: service(kanban.pr) {
   on_run proc(run: afkd.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
@@ -247,7 +247,7 @@ work_jail :: jail
 open :: jail
 coder :: agent(claude)
   model "opus"
-  effort high
+  effort High
 board :: service(kanban.pr)
   on_run(run: afkd.Run, pr: kanban.Pull_Request)
     task(run, pr)
@@ -274,7 +274,7 @@ daemon
 fn settings_values_jitter_maps_code_and_nested_bodies() {
     let src = r##"s :: service(interval) {
   every 1m~3m
-  effort high
+  effort High
   deny  [ "Edit", "Bash(git push *)" ]
   read_write [
     REPO,
@@ -304,7 +304,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
         src,
         r##"s :: service(interval)
   every 1m~3m
-  effort high
+  effort High
   deny ["Edit", "Bash(git push *)"]
   read_write [REPO, "#{HOME}/.cargo/"]
   env {GH_TOKEN: GH_TOKEN, "web-ui": "1"}
@@ -1290,15 +1290,15 @@ fn a_settings_list_reads_bare_as_it_reads_bracketed() {
     // a one-line body alike, whatever its items are.
     let bare = r##"docs :: service(fswatch) {
   paths  "docs", "日本/設計 ノート", "#{ROOT}/README.md"
-  events create, modify
-  day    1, last, -1, DAYS
+  events Create, Modify
+  day    1, Last, -1, DAYS
   keys   { global { quit "q", "ctrl-c" } }
 }
 "##;
     let bracketed = r##"docs :: service(fswatch) {
   paths  [ "docs", "日本/設計 ノート", "#{ROOT}/README.md" ]
-  events [ create, modify ]
-  day    [ 1, last, -1, DAYS ]
+  events [ Create, Modify ]
+  day    [ 1, Last, -1, DAYS ]
   keys   { global { quit [ "q", "ctrl-c" ] } }
 }
 "##;
@@ -1306,8 +1306,8 @@ fn a_settings_list_reads_bare_as_it_reads_bracketed() {
         bare,
         r##"docs :: service(fswatch)
   paths ["docs", "日本/設計 ノート", "#{ROOT}/README.md"]
-  events [create, modify]
-  day [1, last, (-1), DAYS]
+  events [Create, Modify]
+  day [1, Last, (-1), DAYS]
   keys {body}
     global {body}
       quit ["q", "ctrl-c"]
@@ -1554,6 +1554,22 @@ fn a_map_type_reads_its_key_then_its_value() {
         afkd_lang::type_words(),
         ["int", "float", "bool", "str", "duration", "list", "map", "result"]
     );
+}
+
+#[test]
+fn a_member_of_a_qualified_enum_before_a_block_is_a_member() {
+    // `time.Weekday.Mon` ends in a type-like segment, yet the segment before it is the
+    // enum's name, so the `{` after it opens the `if`'s block, not a struct literal.
+    assert_body(
+        "if day == time.Weekday.Mon { notify() }",
+        "if (day == time.Weekday.Mon)\n  notify()",
+    );
+    assert_body(
+        "if day == Weekday.Mon { notify() }",
+        "if (day == Weekday.Mon)\n  notify()",
+    );
+    // A struct's own literal, one qualified by its package only, is still one.
+    assert_expr(r#"shared.Repo{ path: "." }"#, r#"shared.Repo{path: "."}"#);
 }
 
 #[test]

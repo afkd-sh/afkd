@@ -1,6 +1,6 @@
 // case: check
 // spec: 2.4, 5.3, 5.5, 13.3
-// A setting of an enum takes its member as the bare word, `keep_runs on_fail`, wherever the
+// A setting of an enum takes its member as the bare word, `keep_runs On_Fail`, wherever the
 // enum comes from: afkd's words in a service and an agent block, a plugin's enum, and a
 // config's own enum in a schema instance. It takes any other value of the enum as code types
 // it too: the member in full, `Stage.canary`, a constant that holds one, or a list constant of
@@ -18,16 +18,16 @@ Target :: schema {
   by:    map[str, Stage],
 }
 
-THOROUGH :: claude.Effort.high
+THOROUGH :: claude.Effort.High
 URGENT   :: tracker.Priority.urgent
 LIVE     :: Stage.canary
 LANES    :: [ Stage.stable, LIVE ]
 BY       :: { web: Stage.canary, "docs — 日本": Stage.stable }
 
 reviewer :: agent(claude) {
-  effort          high
-  permission_mode plan
-  session         fresh
+  effort          High
+  permission_mode Plan
+  session         Fresh
 }
 
 careful :: agent(claude) {
@@ -35,7 +35,7 @@ careful :: agent(claude) {
 }
 
 nightly :: service(manual) {
-  keep_runs on_fail
+  keep_runs On_Fail
   on_run proc(run: afkd.Run) {
     $ echo "#{reviewer("review") ?? ""} #{careful("review") ?? ""}"
   }
@@ -43,7 +43,7 @@ nightly :: service(manual) {
 
 watcher :: service(fswatch) {
   paths  "src"
-  events create, modify
+  events Create, Modify
   on_run proc(run: afkd.Run, changes: list[str]) { }
 }
 

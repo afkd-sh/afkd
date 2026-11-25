@@ -80,15 +80,15 @@ welcome :: service(interval) {
 // planner :: agent(claude) {
 //   timeout         15m    // wall-clock cap                  (default: 1h)
 //   model           "opus" // which model the agent uses      (default: the vendor's)
-//   effort          high   // low, medium, high, xhigh or max (default: the vendor's)
-//   permission_mode plan   // how much it may do unattended   (default: none)
+//   effort          High   // Low, Medium, High, Xhigh or Max (default: the vendor's)
+//   permission_mode Plan   // how much it may do unattended   (default: none)
 // }
 //
 // coder :: agent(claude) {
 //   timeout         30m
 //   model           "sonnet"
-//   effort          medium
-//   permission_mode accept_edits
+//   effort          Medium
+//   permission_mode Accept_Edits
 //   skills          "code/review" // skill names              (default: none)
 //
 //   // Where skills live, first hit wins: the project's .afkd/skills, then
@@ -101,7 +101,7 @@ welcome :: service(interval) {
 //   // `allow` is what the agent has and may use: a tool's name gives all of it, and
 //   // a rule such as "Bash(git *)" gives the tool for what the rule matches alone.
 //   // Unattended, nobody answers a prompt, so a call no item allows is refused, in
-//   // every mode but bypass_permissions, which takes no rule in `allow`. With no `allow` the
+//   // every mode but Bypass_Permissions, which takes no rule in `allow`. With no `allow` the
 //   // agent has every tool. `deny` is what it may never do, in every mode.
 //   // MCP tools stay loaded whatever `allow` names; `deny` "mcp__*" takes them away.
 //   allow           "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)"
@@ -110,7 +110,7 @@ welcome :: service(interval) {
 //
 // reviewer :: agent(codex) {
 //   model  "gpt-5.1-codex"
-//   effort high
+//   effort High
 // }
 
 // ===========================================================================
@@ -194,7 +194,7 @@ welcome :: service(interval) {
 // ---- daily: a wall-clock daily schedule -------------------------------------
 // standup_prep :: service(daily) {
 //   at       "09:00", "13:30", "17:00"        // one or more times of day (24h)
-//   day      mon, tue, wed, thu, fri          // default: every day
+//   day      Mon, Tue, Wed, Thu, Fri          // default: every day
 //   timezone "America/New_York"               // default: system local
 //
 //   work_dir "/REPLACE_ME/project"
@@ -208,7 +208,7 @@ welcome :: service(interval) {
 // poll_inbox :: service(hourly) {
 //   at      ":15", ":45"                 // one or more minutes past the hour
 //   between "08:00", "20:00"             // an active window            (default: all day)
-//   day     mon, tue, wed, thu, fri
+//   day     Mon, Tue, Wed, Thu, Fri
 //
 //   work_dir "/REPLACE_ME/project"
 //
@@ -219,7 +219,7 @@ welcome :: service(interval) {
 
 // ---- monthly: days of the month -------------------------------------------------
 // reconcile :: service(monthly) {
-//   day      1, 15, last, last_weekday       // a date, `last`, or `<ordinal>_<weekday>`
+//   day      1, 15, Last, Last_Weekday       // a date, `Last`, or `<Ordinal>_<Weekday>`
 //   at       "18:00"
 //   timezone "UTC"
 //
@@ -236,7 +236,7 @@ welcome :: service(interval) {
 // saves into one run once the tree is quiet.
 // rebuild_docs :: service(fswatch) {
 //   paths    "docs", "README.md"
-//   events   create, modify                       // default: create, modify and delete
+//   events   Create, Modify                       // default: Create, Modify and Delete
 //   match    "**/*.md"                            // default: everything
 //   ignore   "**/node_modules/**", "*.tmp"
 //   debounce 500ms

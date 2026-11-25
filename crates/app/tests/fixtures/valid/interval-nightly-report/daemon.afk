@@ -12,7 +12,7 @@ import "svc:interval"
 reporter :: agent(claude) {
   timeout 20m
   model   "sonnet"
-  effort  medium
+  effort  Medium
 }
 
 nightly_report :: service(interval) {

@@ -340,7 +340,7 @@ fn a_conversation_follows_its_item_into_another_directory() {
     // (label, the key resumed across directories, another with no conversation).
     let rows: [(&str, Key<'_>, Key<'_>); 3] = [
         (
-            "a per_item setting",
+            "a Per_Item setting",
             (Some("@{run:thread}"), Some("card-42"), None, "card-42"),
             (Some("@{run:thread}"), Some("card-7"), None, "card-7"),
         ),

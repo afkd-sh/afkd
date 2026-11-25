@@ -160,7 +160,7 @@ fn package(port: u16) -> String {
 {BODY}
 {CHECK}
 narrated :: service(manual) {{
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
     io.println("#{{add(1, 10)}}")
@@ -168,7 +168,7 @@ narrated :: service(manual) {{
 }}
 
 failing :: service(manual) {{
-  keep_runs always
+  keep_runs Always
 
   on_run proc(run: afkd.Run) {{
 {steps}  }}

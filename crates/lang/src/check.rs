@@ -336,7 +336,7 @@ struct Slot<'a> {
     claims: bool,
 }
 
-/// An agent's `session per_item` (§7.5, §9.4): the file and span of the word, and the
+/// An agent's `session Per_Item` (§7.5, §9.4): the file and span of the word, and the
 /// `<package>.session` a hint can name, which only a kind declared with sessions has.
 struct PerItem {
     file: FileId,
@@ -432,7 +432,7 @@ struct Checker<'a> {
     defaulted_reads: HashMap<(FileId, Span), (String, String)>,
     /// Each agent a slot or proc names, and where the name is read.
     agent_refs: Vec<(Owner, DeclKey, Span)>,
-    /// Each agent whose `session` is `per_item`: where that word is, and the
+    /// Each agent whose `session` is `Per_Item`: where that word is, and the
     /// `session` call its kind's package has.
     agent_per_item: HashMap<DeclKey, PerItem>,
     /// The constants, locals and parameters already reported as the wrong type for a
@@ -6198,7 +6198,7 @@ impl<'a> Checker<'a> {
             }
             Target::Std(ns) => {
                 let key = member_key(member);
-                // A member of an enum the package declares, `claude.Effort.high` (§5.2).
+                // A member of an enum the package declares, `claude.Effort.High` (§5.2).
                 if let (Some(ty), Some(&(next, _))) = (
                     collection::std_enum(ns, &key, self.program.agents),
                     members.get(1),

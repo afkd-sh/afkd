@@ -1,4 +1,4 @@
-//! End-to-end `session per_item` across runs (ADR-0067), through the real binary: a
+//! End-to-end `session Per_Item` across runs (ADR-0067), through the real binary: a
 //! service that cuts a fresh `git.worktree` every run calls its claude agent from another
 //! directory each time, and an item that comes back still resumes its conversation.
 //!
@@ -91,7 +91,7 @@ done
 }
 
 /// The v2 config: `develop`, a service of the plugin's kind over `repo`, calls a `session
-/// per_item` claude agent from a fresh worktree on every run.
+/// Per_Item` claude agent from a fresh worktree on every run.
 fn config(repo: &Path) -> String {
     format!(
         r#"import "afkd"; import "std:git"; import "ai:claude"
@@ -100,7 +100,7 @@ import "@test/kanban"
 
 coder :: agent(claude) {{
   model   "sonnet"
-  session per_item
+  session Per_Item
   timeout 5m
 }}
 

@@ -144,7 +144,7 @@ nightly_docs :: service(interval) {
 // (default every day), in a named IANA zone (default system local).
 standup_prep :: service(daily) {
   at       "09:00", "13:30", "17:00" // one or more wall-clock times (24h)
-  day      mon, tue, wed, thu, fri   // default: every day
+  day      Mon, Tue, Wed, Thu, Fri   // default: every day
   timezone "America/New_York"        // default: system local
 
   work_dir REPO
@@ -163,7 +163,7 @@ standup_prep :: service(daily) {
 poll_inbox :: service(hourly) {
   at       ":15", ":45"            // one or more minutes past the hour
   between  "08:00", "20:00"        // optional active window; default: all day
-  day      mon, tue, wed, thu, fri // default: every day
+  day      Mon, Tue, Wed, Thu, Fri // default: every day
   timezone "Pacific/Auckland"      // default: system local
 
   work_dir REPO
@@ -180,7 +180,7 @@ poll_inbox :: service(hourly) {
 // `ignore` excludes paths, and `debounce` collapses a burst of saves into one run.
 rebuild_docs :: service(fswatch) {
   paths    "docs", "README.md" // a directory and a file
-  events   create, modify      // new or changed files, not deletes
+  events   Create, Modify      // new or changed files, not deletes
   match    "**/*.md"           // only markdown, at any depth
   ignore   "**/node_modules/**", "*.tmp"
   debounce 500ms               // run once the tree is quiet for 500ms

@@ -3,7 +3,7 @@
 import "afkd"; import "svc:fswatch"; import "svc:monthly"; import "ai:claude"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
-EVENTS    :: [ "create" ]
+EVENTS    :: [ "Create" ]
 
 work_jail :: jail {
   read_write "/srv/api"
@@ -21,7 +21,7 @@ coder :: agent(claude) {
 
 docs :: service(fswatch) {
   paths  DOC_PATHS
-  events modify
+  events Modify
   match  "**/*.md"
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
@@ -30,7 +30,7 @@ docs :: service(fswatch) {
 
 home :: service(fswatch) {
   paths  "~/src/日本" // error: a path in paths cannot start with ~ // hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
-  events "modify" // error: modify is a bare word here // hint: write modify, without quotes
+  events "Modify" // error: Modify is a bare word here // hint: write Modify, without quotes
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make
   }
@@ -38,7 +38,7 @@ home :: service(fswatch) {
 
 typo :: service(fswatch) {
   paths  "src"
-  events modfy // error: events has no value "modfy" // hint: did you mean "modify"? // note: events takes create, modify or delete
+  events Modfy // error: events has no value "Modfy" // hint: did you mean "Modify"? // note: events takes Create, Modify or Delete
   ignore EVENTS
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make
@@ -47,14 +47,14 @@ typo :: service(fswatch) {
 
 words :: service(fswatch) {
   paths  "src"
-  events EVENTS // error: events takes a bare word // hint: write one of create, modify or delete
+  events EVENTS // error: events takes a bare word // hint: write one of Create, Modify or Delete
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make
   }
 }
 
 month_end :: service(monthly) {
-  day      31 // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month
+  day      31 // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use Last or a Last_<Weekday> token for the end of every month
   at       "02:00"
   work_dir "/srv/api/sub"
   jail     work_jail
@@ -64,7 +64,7 @@ month_end :: service(monthly) {
 }
 
 late :: service(monthly) {
-  day 32 // error: day must be 1 to 31 or last, first_mon, first_tue, first_wed, first_thu, first_fri, first_sat, first_sun, first_weekday, second_mon, second_tue, second_wed, …, not 32
+  day 32 // error: day must be 1 to 31 or Last, First_Mon, First_Tue, First_Wed, First_Thu, First_Fri, First_Sat, First_Sun, First_Weekday, Second_Mon, Second_Tue, Second_Wed, …, not 32
   at  5 // error: expected list[str], found int // note: setting "at" takes a list[str]
   on_run proc(run: afkd.Run) {
     $ make
@@ -72,7 +72,7 @@ late :: service(monthly) {
 }
 
 last :: service(monthly) {
-  day last
+  day Last
   at  "03:00"
   on_run proc(run: afkd.Run) {
     $ make

@@ -899,12 +899,12 @@ fn arm_and_drop(home: &Path) -> (Daemon, bool) {
 /// the send so exactly one run reaches the plugin.
 ///
 /// Only the lines a **test** has to own are rewritten — the cadence, so the suite does not
-/// wait an hour, `keep_runs always`, so the clean run's record is there to read, and the
+/// wait an hour, `keep_runs Always`, so the clean run's record is there to read, and the
 /// guard, so the run count is stable. The agent, the worker kind and its settings are the
 /// page's own, and the rewrite is asserted to have landed.
 fn one_run_worker_config() -> String {
     let config = example("worker-config")
-        .replace("every    1h", "every    200ms\n  keep_runs always")
+        .replace("every    1h", "every    200ms\n  keep_runs Always")
         .replace(
             "import \"std:env\"\n",
             "import \"std:env\"\nimport \"std:fs\"\n",
@@ -917,7 +917,7 @@ fn one_run_worker_config() -> String {
         );
     assert!(
         config.contains("every    200ms")
-            && config.contains("keep_runs always")
+            && config.contains("keep_runs Always")
             && config.contains("ran.marker")
             && config.contains("import \"std:fs\""),
         "the worker config's shape moved and this rewrite no longer applies:\n{config}"
@@ -1426,7 +1426,7 @@ fn the_documented_run_reaches_the_plugin_as_the_run_it_is_made_in() {
     let config = one_run_rewritten_config(
         "run-config",
         home.path(),
-        &[("every 200ms\n", "every 200ms\n  keep_runs always\n")],
+        &[("every 200ms\n", "every 200ms\n  keep_runs Always\n")],
     );
     std::fs::write(daemon_afk(home.path()), config).expect("write the config");
     let (sent, documented, console) = drive_documented(

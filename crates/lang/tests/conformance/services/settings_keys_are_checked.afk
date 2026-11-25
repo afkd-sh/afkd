@@ -18,10 +18,10 @@ open :: jail { } // error: jail "open" sets none of network, read_only and read_
 
 nightly :: service(daily) {
   at       "09:00"
-  day      [ mon, "tue", fri ] // error: tue is a bare word here // hint: write tue, without quotes
-  days     [ sat ] // error: unknown setting "days" for service(daily) // hint: did you mean "day"?
-  day      [ sat ] // error: setting "day" is set twice // note: the first is here (daemon.afk:21) // hint: remove one of them
-  keep_runs urgent // error: keep_runs has no value "urgent" // hint: write one of its words, such as keep_runs always // note: keep_runs takes always or on_fail
+  day      [ Mon, "Tue", Fri ] // error: Tue is a bare word here // hint: write Tue, without quotes
+  days     [ Sat ] // error: unknown setting "days" for service(daily) // hint: did you mean "day"?
+  day      [ Sat ] // error: setting "day" is set twice // note: the first is here (daemon.afk:21) // hint: remove one of them
+  keep_runs urgent // error: keep_runs has no value "urgent" // hint: write one of its words, such as keep_runs Always // note: keep_runs takes Always or On_Fail
   queue    lnae // error: unknown name "lnae" // hint: did you mean "lane" (daemon.afk:15)?
   work_dir "." // error: work_dir takes an absolute path, not "." // hint: start it with /; a relative path, "." included, is an error here
   description "the nightly build ✓ 日本"
@@ -32,7 +32,7 @@ nightly :: service(daily) {
 
 hourly_job :: service(hourly) { // error: missing required setting "at" for service(hourly) // hint: add at "…"
   between [ "08:00", "18:00" ]
-  days    [ mon ] // error: unknown setting "days" for service(hourly) // hint: did you mean "day"?
+  days    [ Mon ] // error: unknown setting "days" for service(hourly) // hint: did you mean "day"?
   on_run proc(run: afkd.Run) {
     $ make
   }
@@ -41,7 +41,7 @@ hourly_job :: service(hourly) { // error: missing required setting "at" for serv
 watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ] // error: a path in paths cannot start with ~ // hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
   debounce 1s~2s // error: debounce takes no jitter range // hint: write one duration
-  events   [ create, modfy ] // error: events has no value "modfy" // hint: did you mean "modify"? // note: events takes create, modify or delete
+  events   [ Create, Modfy ] // error: events has no value "Modfy" // hint: did you mean "Modify"? // note: events takes Create, Modify or Delete
   on_run proc(run: afkd.Run, changes: list[str]) {
     $ make
   }
@@ -64,7 +64,7 @@ poller :: service(interval) {
 tuned :: agent(claude) {
   model  opus // error: unknown name "opus" // hint: a string is quoted: "opus"
   allow  Bash, "Read" // error: unknown name "Bash" // hint: a string is quoted: "Bash"
-  effort "high" // error: high is a bare word here // hint: write high, without quotes
+  effort "High" // error: High is a bare word here // hint: write High, without quotes
 }
 
 envs :: service(manual) {

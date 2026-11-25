@@ -7,7 +7,7 @@ import "std:time"
 main :: proc(args: list[str]) {
   now := time.now()
   day := time.weekday(now)
-  if day == .sat || day == .sun {
+  if day == .Sat || day == .Sun {
     $ echo no releases at the weekend — 週末 ✓
     return
   }

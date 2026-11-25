@@ -2905,12 +2905,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/top_level_agent_call",
             "an agent declared with :: is a block: agent(claude) { … }",
-            "import \"ai:claude\"\n\nVerdict :: struct { pass: bool, notes: str }\n\ncritic :: claude.agent[Verdict](model=\"opus\", effort=.high, allow=[ \"Read\", \"Grep — 日本\" ])\n",
+            "import \"ai:claude\"\n\nVerdict :: struct { pass: bool, notes: str }\n\ncritic :: claude.agent[Verdict](model=\"opus\", effort=.High, allow=[ \"Read\", \"Grep — 日本\" ])\n",
         ),
         main_case(
             "check/local_agent_block",
             "a local agent is made by a call: claude.agent(…)",
-            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) -> list[Bad_File] {\n    model \"sonnet\"\n    effort high\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = finder(\"find every invalid file\") ?? [ ]\n  return len(files)\n}\n",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) -> list[Bad_File] {\n    model \"sonnet\"\n    effort High\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = finder(\"find every invalid file\") ?? [ ]\n  return len(files)\n}\n",
         ),
         main_case(
             "check/agent_call_outside_a_local",
@@ -2924,8 +2924,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/local_enum_member_names_its_enum",
-            "cannot tell which enum .high belongs to",
-            "import \"ai:claude\"\n\ngo :: proc() -> claude.Effort {\n  effort := .high\n  return effort\n}\n",
+            "cannot tell which enum .High belongs to",
+            "import \"ai:claude\"\n\ngo :: proc() -> claude.Effort {\n  effort := .High\n  return effort\n}\n",
         ),
         main_case(
             "check/plugin_agent_declares_a_reply_type",
@@ -3120,7 +3120,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/allow_rule_under_bypass",
             "refuses nothing",
-            "import \"ai:claude\"\n\nbuilder :: agent(claude) {\n  permission_mode bypass_permissions\n  allow           \"Read\", \"Bash(make — 日本 *)\"\n}\n",
+            "import \"ai:claude\"\n\nbuilder :: agent(claude) {\n  permission_mode Bypass_Permissions\n  allow           \"Read\", \"Bash(make — 日本 *)\"\n}\n",
         ),
         main_case(
             "settings/deny_takes_away_an_allowed_tool",
@@ -3185,18 +3185,18 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "settings/a_dotted_member_is_no_setting_value",
-            ".always is no setting value",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs .always\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            ".Always is no setting value",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs .Always\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_enum_word",
-            "always is a bare word here",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs \"always\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "Always is a bare word here",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs \"Always\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_word_of_a_value",
-            "last is a bare word here",
-            "import \"afkd\"; import \"svc:monthly\"\nreport :: service(monthly) {\n  day \"last\"\n  at  \"09:00\"\n  on_run proc(run: afkd.Run) {\n    $ make report\n  }\n}\n",
+            "Last is a bare word here",
+            "import \"afkd\"; import \"svc:monthly\"\nreport :: service(monthly) {\n  day \"Last\"\n  at  \"09:00\"\n  on_run proc(run: afkd.Run) {\n    $ make report\n  }\n}\n",
         ),
         main_case(
             "settings/instances_count_out_of_range",
@@ -3397,12 +3397,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/priority_is_an_argument_of_the_queue",
             "priority is an argument of the queue, not a service setting",
-            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy(weight=2)\n  priority high\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy(weight=2)\n  priority High\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/queue_weight_out_of_range",
             "weight must be 1 to 1000, not 0",
-            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue heavy(priority=.high, weight=0)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue heavy(priority=.High, weight=0)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names the range the weight must be in"),
         main_case(
@@ -3507,13 +3507,13 @@ fn cases() -> Vec<Case> {
         .installed(&[("@test/kanban", Provider)]),
         main_case(
             "settings/session_per_item",
-            "session=.per_item needs a trigger that claims work",
-            "import \"afkd\"; import \"svc:daily\"; import \"ai:claude\"\ngroomer :: agent(claude) {\n  session per_item\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
+            "session=.Per_Item needs a trigger that claims work",
+            "import \"afkd\"; import \"svc:daily\"; import \"ai:claude\"\ngroomer :: agent(claude) {\n  session Per_Item\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
         ),
         main_case(
             "settings/session_per_item_in_a_script",
-            "session=.per_item needs a trigger that claims work",
-            "import \"ai:claude\"\ncoder :: agent(claude) {\n  session per_item\n}\n\nmain :: proc(args: list[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
+            "session=.Per_Item needs a trigger that claims work",
+            "import \"ai:claude\"\ncoder :: agent(claude) {\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
         ),
         main_case(
             "settings/plugin_setting_without_a_file",

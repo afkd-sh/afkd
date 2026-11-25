@@ -23,41 +23,41 @@ work_jail :: jail {
 planner :: agent(claude) {
   timeout         2h
   model           "opus"
-  effort          xhigh
-  permission_mode accept_edits
+  effort          Xhigh
+  permission_mode Accept_Edits
   allow           "Read", "Bash", "Edit", "Grep"
   skills          "code/review", "git/commit"
 }
 
 auditor :: agent(claude) {
   model           "claude-sonnet-5"
-  permission_mode bypass_permissions
+  permission_mode Bypass_Permissions
   deny            "Edit", "Write", "Bash(git push *)"
 }
 
-asker :: agent(claude) { permission_mode dont_ask }
+asker :: agent(claude) { permission_mode Dont_Ask }
 
-free :: agent(claude) { permission_mode auto }
+free :: agent(claude) { permission_mode Auto }
 
-careful :: agent(claude) { permission_mode manual }
+careful :: agent(claude) { permission_mode Manual }
 
-thinker :: agent(claude) { permission_mode plan }
+thinker :: agent(claude) { permission_mode Plan }
 
 coder :: agent(codex) {
   timeout 30m
   model   "gpt-5-codex"
-  effort  minimal
+  effort  Minimal
 }
 
 nightly :: service(monthly) {
-  day      1, first_mon, last
+  day      1, First_Mon, Last
   at       "09:00", "21:30"
   timezone "Europe/Berlin"
 
   work_dir     "/srv/runs/nightly"
-  queue        heavy(priority=.high, weight=99)
+  queue        heavy(priority=.High, weight=99)
   jail         work_jail
-  keep_runs    on_fail
+  keep_runs    On_Fail
   stop_on_fail true
   autostart    false
   description  "Nightly rebuild · 夜間ビルド — ünïcödé"
@@ -70,7 +70,7 @@ nightly :: service(monthly) {
 
 watch :: service(fswatch) {
   paths    "src", "docs"
-  events   create, modify
+  events   Create, Modify
   match    "*.rs"
   ignore   "target/**"
   debounce 2s

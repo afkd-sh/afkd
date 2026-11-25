@@ -5,14 +5,14 @@ import "afkd"; import "svc:monthly"; import "ai:claude"
 REPOS :: [ "blog", "api" ]
 
 reviewer :: agent(claude) {
-  effort high
+  effort High
   skills [ ]
   allow  "Bash", "Read"
   deny   REPOS
 }
 
 nightly :: service(monthly) {
-  day      [ 1, 15, last ]; at [ "02:30" ]
+  day      [ 1, 15, Last ]; at [ "02:30" ]
   work_dir "/srv/#{REPOS}" // error: cannot interpolate a list[str] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
   env { }
   on_run proc(run: afkd.Run) {

@@ -521,7 +521,7 @@ why :: proc(err: {ns}.Error?) -> str {{
 }}
 
 weekend :: proc(day: {ns}.Weekday) -> bool {{
-  return day == .sat || day == .sun
+  return day == .Sat || day == .Sun
 }}
 
 stopwatch :: service(manual) {{
@@ -536,7 +536,7 @@ stopwatch :: service(manual) {{
     stamp := {ns}.format(then, "%y%m%d_%H%M — 日本 ✓")
     read := {ns}.parse(stamp, "%y%m%d_%H%M — 日本 ✓")
     match read {{
-      .Ok(t) => $ echo "開始 —#{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}} #{{weekday == {ns}.Weekday.sat}} #{{weekend(weekday)}}"
+      .Ok(t) => $ echo "開始 —#{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}} #{{weekday == {ns}.Weekday.Sat}} #{{weekend(weekday)}}"
       .Err(err) => $ echo "#{{why(err)}}"
     }}
   }}

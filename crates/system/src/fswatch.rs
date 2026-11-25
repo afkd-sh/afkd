@@ -369,7 +369,7 @@ mod tests {
                 vec![PathEvent::new("/w/a", EventKind::Modify)],
             ),
             // The atomic-save normalization: a rename's destination is a `modify` of the
-            // target, so an `events modify` filter still fires, and its source a delete.
+            // target, so an `events Modify` filter still fires, and its source a delete.
             (
                 rename(RenameMode::To),
                 vec!["/w/save.txt"],

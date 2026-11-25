@@ -22,7 +22,7 @@ payroll :: service(daily) {
 
 timesheets :: service(hourly) {
   at  ":00"
-  day [ mon, LIMIT ] // error: expected time.Weekday, found int // note: setting "day" takes a list[time.Weekday] // note: "LIMIT" is an int, declared here (daemon.afk:13) // hint: write one of mon, tue, wed, thu, fri, sat or sun
+  day [ Mon, LIMIT ] // error: expected time.Weekday, found int // note: setting "day" takes a list[time.Weekday] // note: "LIMIT" is an int, declared here (daemon.afk:13) // hint: write one of Mon, Tue, Wed, Thu, Fri, Sat or Sun
   on_run proc(run: afkd.Run) {
     $ ./sync-timesheets.sh
   }
@@ -30,7 +30,7 @@ timesheets :: service(hourly) {
 
 standup :: service(daily) {
   at  "09:15"
-  day .mnday // error: day has no value "mnday" // hint: write one of its words, such as day mon // note: day takes mon, tue, wed, thu, fri, sat or sun
+  day .mnday // error: day has no value "mnday" // hint: write one of its words, such as day Mon // note: day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun
   on_run proc(run: afkd.Run) {
     $ echo "standup — 朝会"
   }
@@ -38,7 +38,7 @@ standup :: service(daily) {
 
 review :: service(daily) {
   at  "14:00"
-  day [ time.Weekday.mnday ] // error: time.Weekday has no member "mnday" // hint: its members are time.Weekday.mon, time.Weekday.tue, time.Weekday.wed, time.Weekday.thu, time.Weekday.fri, time.Weekday.sat and time.Weekday.sun
+  day [ time.Weekday.mnday ] // error: time.Weekday has no member "mnday" // hint: its members are time.Weekday.Mon, time.Weekday.Tue, time.Weekday.Wed, time.Weekday.Thu, time.Weekday.Fri, time.Weekday.Sat and time.Weekday.Sun
   on_run proc(run: afkd.Run) {
     $ echo "review — レビュー"
   }

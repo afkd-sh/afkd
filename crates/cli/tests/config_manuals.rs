@@ -519,7 +519,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
 }
 
 /// The words a manual may name without an allowlist entry, and need not: every bare enum
-/// word the live schemas accept as a value (`effort high`, `network []`, a monthly `day`
+/// word the live schemas accept as a value (`effort High`, `network []`, a monthly `day`
 /// token — sixty-odd of those in prose would be noise, not a reference), the forms
 /// `instances` takes (`n`, `on`), the
 /// fields every handle carries, the parameters the compiled-in kinds pass their slots (`run`,
@@ -601,10 +601,13 @@ const NON_KEY_TOKENS: &[&str] = &[
     // The `fswatch` key that does not exist — depth is the glob's job.
     "recursive",
     // A tracker plugin's hooks, declared by its manifest rather than by afkd's schemas.
-    // `on_fail` needs no row: it is also a `keep_runs` value.
     "on_claim",
     "on_done",
     "on_park",
+    "on_fail",
+    // The key `session Shared` keeps its conversation under, a word of no schema since the
+    // setting's own words are written in Ada_Case (reference §7.5).
+    "shared",
     // `main`, the entry file's package (reference §12.2), and `as`, the contextual word of an
     // import's rename (§12.4, §13.2), which the lexer does not reserve.
     "main",
@@ -615,14 +618,6 @@ const NON_KEY_TOKENS: &[&str] = &[
     // `password`'s refused bare word (reference §15.1), which the manuals name where they
     // list the password errors; no schema takes it as a word.
     "none",
-    // The ordinal half of a `monthly` day token and its class word (reference §11.5); the
-    // composed tokens (`first_mon`, `last_weekday`) are schema words, and so is `last`.
-    "first",
-    "second",
-    "third",
-    "fourth",
-    "fifth",
-    "weekday",
     // Stock chord letters that are also duration units.
     "s",
     "h",
