@@ -1334,14 +1334,14 @@ static FUNCTIONS: &[StdFn] = &[
     // §14.10
     StdFn {
         error: Some(StdError::Of("json")),
-        ..fun(
+        ..loads(fun(
             Some("json"),
             "decode",
             &[pos("text", StdTy::Str)],
             Some(StdTy::Decoded),
             "the whole of `text` as a value of type `T`; or the error of where it falls short \
              of `T`",
-        )
+        ))
     },
     loads(fun(
         Some("json"),
@@ -3385,6 +3385,7 @@ mod tests {
                 "bool.from_str",
                 "bool.to_str",
                 "bool.parse_str",
+                "json.decode",
                 "json.encode",
                 "os.platform",
                 "os.hostname",

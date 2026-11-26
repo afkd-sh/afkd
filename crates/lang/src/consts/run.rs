@@ -20,7 +20,7 @@ use crate::check::strip_parens;
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::package::{FileId, Tests};
-use crate::parser::{result_member, MAX_DEPTH, OK_MEMBER};
+use crate::parser::{self, result_member, MAX_DEPTH, OK_MEMBER};
 use crate::resolve::{
     flatten, identity, member_key, member_span, Resolver, Snapshot, Target, TestRan, TestStop,
 };
@@ -169,6 +169,16 @@ enum Stop {
     Nested,
     /// `math.sum` of an empty list whose item type no written type gives.
     NoItemType,
+    /// A `json.decode` that reads a type parameter of the proc it is in, whose type a call at
+    /// load does not know (§8.7).
+    TypeParameter {
+        /// The callee as the proc writes it: `json.decode`.
+        decode: String,
+        /// The type parameter the decode's type names.
+        param: String,
+        /// The proc, by identity.
+        proc: String,
+    },
     /// What the checker or the resolver reports: the proc gives no value, silently.
     Stuck,
 }
@@ -193,6 +203,11 @@ impl Stop {
             Self::TooLarge(over) => value_too_large(at, *over, Bound::Value).message,
             Self::TooDeep => value_too_deep(at).message,
             Self::NoItemType => NO_ITEM_TYPE.to_owned(),
+            Self::TypeParameter {
+                decode,
+                param,
+                proc,
+            } => type_parameter_reason(decode, param, proc),
             Self::Return(_) | Self::Break | Self::Continue | Self::Stuck => return None,
         })
     }
@@ -208,6 +223,12 @@ struct Frame<'p> {
     /// It evaluates a parameter's default, where nothing is called but procs and the std
     /// functions that run at load, `fn.partial` among them (§6.2).
     default: bool,
+    /// The top-level proc it runs, whose type parameters a `json.decode` may not read at load;
+    /// `None` for a test's body.
+    decl: Option<&'p ast::Decl>,
+    /// The declared type of the local each call that takes a type it is not given in brackets
+    /// goes to, by the callee's span (§14.10): what such a call reads its text as.
+    reads_into: HashMap<Span, &'p ast::Type>,
 }
 
 /// A local's value, and its size, measured when it was bound or last assigned.
@@ -230,13 +251,15 @@ enum Step {
     Index(i64),
 }
 
-impl Frame<'_> {
-    /// A frame in `file` with one empty scope.
-    fn new(file: FileId, default: bool) -> Self {
+impl<'p> Frame<'p> {
+    /// A frame in `file`, of the proc `decl`, with one empty scope.
+    fn new(file: FileId, default: bool, decl: Option<&'p ast::Decl>) -> Self {
         Self {
             file,
             scopes: vec![HashMap::new()],
             default,
+            decl,
+            reads_into: HashMap::new(),
         }
     }
 
@@ -604,9 +627,15 @@ impl<'p> Resolver<'p, '_> {
     ) -> Option<Value> {
         // What `int` before a `.` names here is recorded for the checker, which types the
         // call by it (§3.4): no code walk reaches a constant's own value.
-        let (root, members) = flatten(callee);
+        let brackets = self.type_brackets(cx.file, &|_| false, callee);
+        let (root, members) = flatten(brackets.map_or(callee, |(base, _)| base));
         if let (ExprKind::Name(name), false) = (&root.kind, members.is_empty()) {
             self.lookup_root_at(cx.file, name, root.span);
+        }
+        // The type a top-level constant's `json.decode[T]` writes is recorded for the checker,
+        // which no code walk gives it, even when the load only checks (§3.7).
+        if let (Some((base, index)), false) = (brackets, cx.local) {
+            self.std_type_argument(cx.file, base, index);
         }
         let found = self.callee(cx.file, &|_| false, callee);
         match found {
@@ -659,6 +688,19 @@ impl<'p> Resolver<'p, '_> {
             Callee::Proc(proc) => proc,
             Callee::Std(f) => {
                 let mut passed = passed(args, values.into_iter().collect::<Option<Vec<_>>>()?);
+                if f.takes_a_type() {
+                    // A bare `json.decode(text)` has no typed local to read its type from here,
+                    // which the checker reports.
+                    let ty = brackets.and_then(|(_, index)| parser::expr_type(index))?;
+                    return match self.decode_at_load(cx.file, callee.span, &ty, passed) {
+                        Some(Ok(value)) => Some(value),
+                        Some(Err(reason)) => {
+                            self.push(cx.file, failed_at_load(span, call, &reason));
+                            None
+                        }
+                        None => None,
+                    };
+                }
                 if f.ns == Some("math") && f.name == "sum" {
                     match self.sum_args(cx.file, None, args, &mut passed) {
                         Ok(()) => {}
@@ -789,6 +831,11 @@ impl<'p> Resolver<'p, '_> {
             Stop::TooLarge(over) => value_too_large(span, over, Bound::Value),
             Stop::TooDeep => value_too_deep(span),
             Stop::NoItemType => no_item_type_at_load(span, call),
+            Stop::TypeParameter {
+                decode,
+                param,
+                proc,
+            } => decode_type_parameter_at_load(span, call, &decode, &param, &proc),
             Stop::Stuck | Stop::Return(_) | Stop::Break | Stop::Continue => return,
         };
         self.push(file, diagnostic);
@@ -828,9 +875,15 @@ impl<'p> Resolver<'p, '_> {
         callee: &'p Expr,
     ) -> Callee<'p> {
         // A proc's call writes its types in brackets (§8.7), which change nothing it
-        // computes.
+        // computes, and so does a std function's that takes a type (§3.7), `json.decode[T]`,
+        // which [`type_brackets`](Self::type_brackets) reads.
         let callee = match &callee.kind {
-            ExprKind::Index { base, .. } if self.names_a_proc(file, is_local, base) => base,
+            ExprKind::Index { base, .. }
+                if self.names_a_proc(file, is_local, base)
+                    || self.std_takes_a_type(file, is_local, base) =>
+            {
+                base
+            }
             _ => callee,
         };
         let (root, members) = flatten(callee);
@@ -937,6 +990,44 @@ impl<'p> Resolver<'p, '_> {
             _ => return false,
         };
         matches!(decl.value, DeclValue::Proc(_))
+    }
+
+    /// Whether `expr`, written in `file`, names a std function that takes a type in brackets
+    /// (§3.7), `json.decode`, a name `is_local` holds being a local's.
+    fn std_takes_a_type(&self, file: FileId, is_local: &dyn Fn(&str) -> bool, expr: &Expr) -> bool {
+        let ExprKind::Field {
+            base,
+            member: Member::Name(member),
+        } = &expr.kind
+        else {
+            return false;
+        };
+        let ExprKind::Name(name) = &base.kind else {
+            return false;
+        };
+        if is_local(name) {
+            return false;
+        }
+        let Some(Target::Std(ns)) = self.lookup_root(file, name) else {
+            return false;
+        };
+        stdlib::find(Some(ns), &member.name, self.program.agents).is_some_and(|f| f.takes_a_type())
+    }
+
+    /// The callee and the brackets of `callee`, written in `file`, when it is a std function
+    /// that takes a type with its type in brackets: `json.decode` and `list[Row]` of
+    /// `json.decode[list[Row]]`.
+    fn type_brackets(
+        &self,
+        file: FileId,
+        is_local: &dyn Fn(&str) -> bool,
+        callee: &'p Expr,
+    ) -> Option<(&'p Expr, &'p Expr)> {
+        let ExprKind::Index { base, index } = &callee.kind else {
+            return None;
+        };
+        self.std_takes_a_type(file, is_local, base)
+            .then_some((&**base, &**index))
     }
 
     /// The name of the local proc `callee`, written in `file`, calls by its name, which no
@@ -1331,7 +1422,7 @@ impl<'p> Resolver<'p, '_> {
         let snapshots = self.snapshots.len();
         self.reached.clear();
         let out = self.at_top(|this| {
-            let mut frame = Frame::new(file, false);
+            let mut frame = Frame::new(file, false, None);
             this.run_block(&mut frame, &test.body, false)
         });
         let memo = &mut self.memo;
@@ -1397,7 +1488,7 @@ impl<'p> Resolver<'p, '_> {
             }
         }
         let mut positional = positional.into_iter();
-        let mut frame = Frame::new(proc.file, false);
+        let mut frame = Frame::new(proc.file, false, Some(proc.decl));
         // Each `mut` parameter that took an argument, with the argument's place in `args`.
         let mut taken: Vec<(&str, usize)> = Vec::new();
         for param in &proc.proc.params {
@@ -1412,7 +1503,8 @@ impl<'p> Resolver<'p, '_> {
             let value = match (passed.map(|(_, value)| value), &param.default) {
                 (Some(value), _) => value,
                 (None, Some(default)) => {
-                    self.run_expr(&mut Frame::new(proc.file, true), default)?
+                    let mut frame = Frame::new(proc.file, true, Some(proc.decl));
+                    self.run_expr(&mut frame, default)?
                 }
                 (None, None) => return Err(Stop::Stuck),
             };
@@ -1523,6 +1615,11 @@ impl<'p> Resolver<'p, '_> {
                     Some(ty) => self.list_zero(frame.file, ty),
                     None => self.sum_zero(frame.file, Some(frame), value, 0),
                 };
+                // A `json.decode` in the value reads its text as the type the local is
+                // declared with (§14.10).
+                if let Some(ty) = ty {
+                    self.note_reads_into(frame, value, ty, true);
+                }
                 let value = self.run_expr(frame, value)?;
                 self.bind(frame, &name.name, value, zero)
             }
@@ -2179,6 +2276,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 self.std_call(Some("fn"), "partial", passed)?
             }
+            Callee::Std(f) if f.takes_a_type() => self.run_decode(frame, callee, args)?,
             Callee::Std(f) => {
                 let mut passed = Vec::with_capacity(args.len());
                 for arg in args {
@@ -2232,6 +2330,100 @@ impl<'p> Resolver<'p, '_> {
             }
         };
         Ok(vec![value])
+    }
+
+    /// The result of the `json.decode` `callee(args)` calls in `frame` (§14.10), reading its
+    /// text as the type in the callee's brackets or, with none, as the declared type of the
+    /// local it goes to. A type that names a type parameter of the proc running is not known at
+    /// load ([`Stop::TypeParameter`]), and a decode with no type is the checker's.
+    fn run_decode(
+        &mut self,
+        frame: &mut Frame<'p>,
+        callee: &'p Expr,
+        args: &'p [Arg],
+    ) -> Flow<Value> {
+        let is_local = |name: &str| frame.get(name).is_some();
+        let brackets = self.type_brackets(frame.file, &is_local, callee);
+        let owned;
+        let ty: &ast::Type = match brackets {
+            Some((_, index)) => {
+                owned = parser::expr_type(index).ok_or(Stop::Stuck)?;
+                &owned
+            }
+            None => frame
+                .reads_into
+                .get(&callee.span)
+                .copied()
+                .ok_or(Stop::Stuck)?,
+        };
+        if let Some(decl) = frame.decl {
+            let named = decl
+                .type_params()
+                .iter()
+                .find(|param| names_type_parameter(ty, &param.name));
+            if let Some(param) = named {
+                let base = brackets.map_or(callee, |(base, _)| base);
+                let proc = self
+                    .main_identity(decl)
+                    .unwrap_or_else(|| identity(self.file_pkg[&frame.file], &decl.name.name));
+                return Err(Stop::TypeParameter {
+                    decode: self.text(frame.file, base.span).to_owned(),
+                    param: param.name.clone(),
+                    proc,
+                });
+            }
+        }
+        let mut passed = Vec::with_capacity(args.len());
+        for arg in args {
+            let name = arg.name.as_ref().map(|name| name.name.as_str());
+            let value = self.run_expr(frame, &arg.value)?;
+            self.measured(&value)?;
+            passed.push((name, value));
+        }
+        let value = match self.decode_at_load(frame.file, callee.span, ty, passed) {
+            Some(Ok(value)) => value,
+            Some(Err(reason)) => return Err(Stop::Fail(reason)),
+            None => return Err(Stop::Stuck),
+        };
+        self.measured(&value)?;
+        Ok(value)
+    }
+
+    /// Records `declared`, the type of the local `value` is written for, as the type of each
+    /// call in `value` that takes a type it is not given in brackets, by its callee's span, as
+    /// the checker does (§14.10): such a call is an operand of the `??` chain `value` is, the
+    /// last aside, parentheses stripped, however the chain nests. `last` is whether `value`
+    /// ends the chain.
+    fn note_reads_into(
+        &self,
+        frame: &mut Frame<'p>,
+        value: &'p Expr,
+        declared: &'p ast::Type,
+        last: bool,
+    ) {
+        let value = strip_parens(value);
+        match &value.kind {
+            ExprKind::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.note_reads_into(frame, lhs, declared, false);
+                self.note_reads_into(frame, rhs, declared, last);
+            }
+            ExprKind::Call { callee, .. }
+                if !last
+                    && !matches!(callee.kind, ExprKind::Index { .. })
+                    && matches!(
+                        self.callee(frame.file, &|name| frame.get(name).is_some(), callee),
+                        Callee::Std(f) if f.takes_a_type()
+                    ) =>
+            {
+                frame.reads_into.insert(callee.span, declared);
+            }
+            _ => {}
+        }
     }
 
     /// `inspect(x, want=…)`, the call at `at` (§3.8): writes `x` as source, on one line, and
@@ -2433,13 +2625,17 @@ impl<'p> Resolver<'p, '_> {
     /// there: the type at the end of the aliases it leads through (§5.12), with or without
     /// types in brackets, a type parameter read as the type written for it, or `ty` itself.
     /// A chain is followed at most [`ALIAS_DEPTH`] steps, so a cycle, which the resolver
-    /// reports, ends.
-    fn unalias(
+    /// reports, ends. `ty` may be of any lifetime the program outlives: a type the parser
+    /// reads from a call's brackets at load.
+    pub(super) fn unalias<'t>(
         &self,
         mut file: FileId,
-        mut ty: &'p ast::Type,
-        mut given: Given<'p>,
-    ) -> (FileId, &'p ast::Type, Given<'p>) {
+        mut ty: &'t ast::Type,
+        mut given: Given<'t>,
+    ) -> (FileId, &'t ast::Type, Given<'t>)
+    where
+        'p: 't,
+    {
         for _ in 0..ALIAS_DEPTH {
             if let Some((at, written, outer)) = given.get(ty) {
                 (file, ty, given) = (at, written, outer);
@@ -2646,6 +2842,48 @@ fn no_item_type_at_load(span: Span, call: &str) -> Diagnostic {
         "write the list's type where it is bound, as in xs: list[float] = [ ], or call it in a \
          slot",
     )
+}
+
+/// "`call`() cannot run at load: `decode` in `proc` reads its type parameter …" at `span`, a
+/// call whose proc, or one it calls, decodes a type that names the type parameter `param` of
+/// `proc` (§8.7, §14.10).
+fn decode_type_parameter_at_load(
+    span: Span,
+    call: &str,
+    decode: &str,
+    param: &str,
+    proc: &str,
+) -> Diagnostic {
+    let reason = type_parameter_reason(decode, param, proc);
+    Diagnostic::error(span, format!("{call}() cannot run at load: {reason}")).hint(format!(
+        "a call at load decodes a type written out in full; decode it in a slot, or write its \
+         type without {param}"
+    ))
+}
+
+/// Why a `json.decode` that reads type parameter `param` of `proc` stops a proc at load.
+fn type_parameter_reason(decode: &str, param: &str, proc: &str) -> String {
+    format!("{decode} in {proc} reads its type parameter {param}, whose type is not known at load")
+}
+
+/// Whether type `ty`, as it is written, names `param` anywhere in it: a bare name that is
+/// `param`, in a list, optional, map, result, an applied name's types or a proc type.
+fn names_type_parameter(ty: &ast::Type, param: &str) -> bool {
+    match &ty.kind {
+        TypeKind::Named(name) => matches!(name.segments.as_slice(), [only] if only.name == param),
+        TypeKind::List(item) | TypeKind::Optional(item) => names_type_parameter(item, param),
+        TypeKind::Map(one, other) | TypeKind::Result(one, other) => {
+            names_type_parameter(one, param) || names_type_parameter(other, param)
+        }
+        TypeKind::Applied { args, .. } => args.iter().any(|arg| names_type_parameter(arg, param)),
+        TypeKind::Proc(sig) => {
+            let params = sig.params.iter().filter_map(|p| p.ty.as_ref());
+            params
+                .chain(&sig.rets)
+                .any(|ty| names_type_parameter(ty, param))
+        }
+        _ => false,
+    }
 }
 
 /// Why `math.sum` of an empty list stops a proc at load.

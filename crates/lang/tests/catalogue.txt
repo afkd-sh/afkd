@@ -1476,6 +1476,11 @@ daemon.afk:10:6: error: opening() cannot run at load: math.sum of an empty list 
 N :: opening([ [ ] ])
      ^^^^^^^^^^^^^^^^
   hint: write the list's type where it is bound, as in xs: list[float] = [ ], or call it in a slot
+== consts/decode_type_parameter_at_load ==
+daemon.afk:9:9: error: rows_of[Row]() cannot run at load: json.decode in rows_of reads its type parameter T, whose type is not known at load
+ROWS :: rows_of[Row]("[ ]")
+        ^^^^^^^^^^^^^^^^^^^
+  hint: a call at load decodes a type written out in full; decode it in a slot, or write its type without T
 == consts/load_steps ==
 daemon.afk:9:6: error: spin() ran past the load's 1000000 steps
 N :: spin()

@@ -1,0 +1,11 @@
+load rows: 2 Kia — 日本 High -1 Zoë 🦀 Low 4
+run  rows: 2 Kia — 日本 High -1 Zoë 🦀 Low 4
+load called: 2 Zoë 🦀 0
+load nobody: true
+load levels: 2
+load ok: ok 2
+load err: path=[0].seats [0].seats is 1.5, not an int
+run  err: path=[0].seats [0].seats is 1.5, not an int
+load err: path= invalid JSON: EOF while parsing a list at line 1 column 5
+run  err: path= invalid JSON: EOF while parsing a list at line 1 column 5
+same: true true true true true

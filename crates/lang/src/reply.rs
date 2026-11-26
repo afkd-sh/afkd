@@ -450,6 +450,40 @@ pub(crate) fn member_lines<'m>(
     (!lines.is_empty()).then_some(lines)
 }
 
+/// The `$defs` word of a struct written `name`: its name, and a struct that takes type
+/// parameters with each `[`, `, `, `]` and `?` of its types as `_`, `Box_list_int` for
+/// `Box[list[int]]`, since the agent CLIs read a `$defs` key as a plain word (§5.8).
+pub(crate) fn def_word(name: &str) -> String {
+    let word: String = name
+        .replace(", ", "_")
+        .chars()
+        .map(|c| {
+            if matches!(c, '[' | ']' | ' ' | '?') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut word = word.trim_end_matches('_').to_owned();
+    while word.contains("__") {
+        word = word.replace("__", "_");
+    }
+    word
+}
+
+/// The `$defs` key of the next type whose word is `word`: the word, with `_2`, `_3`…
+/// after it while `taken` says a struct or enum already has that key.
+pub(crate) fn free_def(word: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut key = word.to_owned();
+    let mut n = 1;
+    while taken(&key) {
+        n += 1;
+        key = format!("{word}_{n}");
+    }
+    key
+}
+
 /// Gives `schema` the description `text`, ahead of the one it has, an enum's or an
 /// alias's, with a blank line between them.
 fn describe(schema: &mut Json, text: &str) {

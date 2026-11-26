@@ -467,6 +467,42 @@ fn resolve_with<'p>(
     resolver.finish()
 }
 
+/// [`resolve_with`]'s steps through the evaluation of the constants, and what each
+/// `json.decode` call that ran at load read its text as, by file and the span of its whole
+/// callee: the shape the checker keeps for the same call, which a test holds it equal to.
+#[cfg(test)]
+pub(crate) fn decode_shapes_at_load(
+    program: &Program,
+    opts: &ResolveOptions<'_>,
+) -> HashMap<(FileId, Span), crate::reply::ReplyShape> {
+    evaluated(program, opts).memo.decode_shapes()
+}
+
+/// [`decode_shapes_at_load`] for the qualified identity (§3.6) of each struct of each shape,
+/// by index.
+#[cfg(test)]
+pub(crate) fn decode_identities_at_load(
+    program: &Program,
+    opts: &ResolveOptions<'_>,
+) -> HashMap<(FileId, Span), Vec<String>> {
+    evaluated(program, opts).memo.decode_identities()
+}
+
+/// A resolver of `program` that has evaluated its constants.
+#[cfg(test)]
+fn evaluated<'p, 'o>(program: &'p Program, opts: &'o ResolveOptions<'o>) -> Resolver<'p, 'o> {
+    let mut resolver = Resolver::new(program, opts);
+    for package in program.packages.values() {
+        for file in &package.files {
+            resolver.bind_imports(file);
+        }
+    }
+    resolver.build_tables();
+    resolver.index_aliases();
+    resolver.evaluate_all();
+    resolver
+}
+
 /// One top-level name of a package.
 pub(crate) struct Top<'p> {
     /// The file of its first declaration.
@@ -2283,7 +2319,11 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// The declaration `Name` or `pkg.Name` names in `file`, an alias as it is.
-    fn decl_written(&self, file: FileId, name: &QName) -> Option<(&'p str, &'p ast::Decl)> {
+    pub(crate) fn decl_written(
+        &self,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'p str, &'p ast::Decl)> {
         match name.segments.as_slice() {
             [ty] => match self.lookup(file, &ty.name)? {
                 Target::Decl { pkg, decl } => Some((pkg, decl)),
@@ -3745,21 +3785,31 @@ impl<'p> Resolver<'p, '_> {
             }
             return;
         }
+        self.record_type_argument(w.file, base, index, proc.is_some());
+    }
+
+    /// [`type_argument`](Self::type_argument) for a std function that takes a type, written
+    /// outside the code walk, in the value of a constant at load: the brackets `index` after
+    /// `base`, in `file`, resolved and recorded for the checker.
+    pub(crate) fn std_type_argument(&mut self, file: FileId, base: &Expr, index: &Expr) {
+        self.record_type_argument(file, base, index, false);
+    }
+
+    /// Reads `index`, the brackets after `base` in `file`, as one type, `proc` when the
+    /// callee is a proc, walks and records it.
+    fn record_type_argument(&mut self, file: FileId, base: &Expr, index: &Expr, proc: bool) {
         let Some(ty) = parser::expr_type(index) else {
             // Brackets the parser could not read, `first[](xs)`, are its error.
-            if proc.is_some() && index.kind == ExprKind::Error {
+            if proc && index.kind == ExprKind::Error {
                 return;
             }
-            let shown = self.text(w.file, base.span).to_owned();
-            self.push(
-                w.file,
-                type_bracket_not_a_type(index.span, &shown, proc.is_some()),
-            );
+            let shown = self.text(file, base.span).to_owned();
+            self.push(file, type_bracket_not_a_type(index.span, &shown, proc));
             return;
         };
-        self.retired_types(w.file, index);
-        self.walk_type(w.file, &ty, TypeUse::Argument);
-        self.type_args.insert((w.file, index.span), ty);
+        self.retired_types(file, index);
+        self.walk_type(file, &ty, TypeUse::Argument);
+        self.type_args.insert((file, index.span), ty);
     }
 
     /// Reports each recognised type word in `expr`, an expression read as a type, which

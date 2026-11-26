@@ -12,7 +12,8 @@ use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
 use crate::parser::reply_not_a_type;
 use crate::reply::{
-    member_lines, ReplyEnum, ReplyShape, ReplyStruct, Shape, ShapeField, ShapeMember,
+    def_word, free_def, member_lines, ReplyEnum, ReplyShape, ReplyStruct, Shape, ShapeField,
+    ShapeMember,
 };
 use crate::types::{article, show_types, with_article as a, AgentKind, EnumType, ProcSig, Type};
 
@@ -41,17 +42,10 @@ impl Defs {
     /// The `$defs` key of the next type whose word is `word`: the word, with `_2`, `_3`…
     /// after it while a struct or enum already has that key.
     fn def(&self, word: &str) -> String {
-        let taken = |key: &str| {
+        free_def(word, |key| {
             self.structs.iter().any(|(_, s)| s.def == key)
                 || self.enums.iter().any(|(_, e)| e.def == key)
-        };
-        let mut key = word.to_owned();
-        let mut n = 1;
-        while taken(&key) {
-            n += 1;
-            key = format!("{word}_{n}");
-        }
-        key
+        })
     }
 
     /// The shape of reply type `ty`, whose value is `root`, naming these.
@@ -711,28 +705,6 @@ impl<'a> Checker<'a> {
         defs.enums[i].1.members = shaped;
         Ok(Shape::Tagged(i))
     }
-}
-
-/// The `$defs` word of a struct written `name`: its name, and a struct that takes type
-/// parameters with each `[`, `, `, `]` and `?` of its types as `_`, `Box_list_int` for
-/// `Box[list[int]]`, since the agent CLIs read a `$defs` key as a plain word (§5.8).
-fn def_word(name: &str) -> String {
-    let word: String = name
-        .replace(", ", "_")
-        .chars()
-        .map(|c| {
-            if matches!(c, '[' | ']' | ' ' | '?') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let mut word = word.trim_end_matches('_').to_owned();
-    while word.contains("__") {
-        word = word.replace("__", "_");
-    }
-    word
 }
 
 /// What JSON data is, as an error's hint says it.

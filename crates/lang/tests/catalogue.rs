@@ -1754,6 +1754,11 @@ fn cases() -> Vec<Case> {
             "import \"std:math\"\n\nopening :: proc(groups: list[list[int]]) -> int {\n  for g in groups {\n    return math.sum(g)\n  }\n  0\n}\n\nN :: opening([ [ ] ])\n",
         ),
         main_case(
+            "consts/decode_type_parameter_at_load",
+            "cannot run at load: json.decode in rows_of reads its type parameter T",
+            "import \"std:json\"\n\nRow :: struct { name: str }\n\nrows_of[T] :: proc(text: str) -> list[T] {\n  json.decode[list[T]](text) ?? [ ]\n}\n\nROWS :: rows_of[Row](\"[ ]\")\n",
+        ),
+        main_case(
             "consts/load_steps",
             "ran past the load's 1000000 steps",
             "spin :: proc() -> int {\n  mut n := 0\n  for _ in 0..<2000000 {\n    n = n + 1\n  }\n  n\n}\n\nN :: spin()\n",
@@ -4066,7 +4071,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 508;
+const SITES: usize = 509;
 
 #[test]
 fn the_catalogue_covers_every_site() {

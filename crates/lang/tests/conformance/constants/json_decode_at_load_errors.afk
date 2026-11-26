@@ -1,0 +1,44 @@
+// case: fail
+// spec: 5.2, 14.10
+// A json.decode at load reads a type written out in full. A top-level proc with type parameters
+// that decodes a type naming one of them, whether it is written in the brackets, `T`, inside
+// another type, `list[T]`, a struct's types, `Box[T]`, an alias's, `Many[T]`, or read from the
+// typed local the decode goes to, is not known at load: the call from a constant is an error
+// naming the proc and the parameter. A text that is no `Row` fails the load at the `fail(…)`
+// that follows `??`, with the reason it is written with.
+import "std:json"
+
+Row :: struct { name: str }
+Box[T] :: struct { item: T }
+Many[T] :: list[T]
+
+read_plain[T] :: proc(text: str) -> result[T, json.Error] {
+  json.decode[T](text)
+}
+
+read_listed[T] :: proc(text: str) -> result[list[T], json.Error] {
+  json.decode[list[T]](text)
+}
+
+read_boxed[T] :: proc(text: str) -> result[Box[T], json.Error] {
+  json.decode[Box[T]](text)
+}
+
+read_many[T] :: proc(text: str) -> result[Many[T], json.Error] {
+  json.decode[Many[T]](text)
+}
+
+read_typed[T] :: proc(text: str) -> list[T] {
+  rows: list[T] = json.decode(text) ?? [ ]
+  rows
+}
+
+BAD :: "[1, 2"
+
+PLAIN :: read_plain[Row]("{}") // error: read_plain[Row]() cannot run at load: json.decode in read_plain reads its type parameter T, whose type is not known at load // hint: a call at load decodes a type written out in full; decode it in a slot, or write its type without T
+LISTED :: read_listed[Row]("[]") // error: read_listed[Row]() cannot run at load: json.decode in read_listed reads its type parameter T, whose type is not known at load // hint: a call at load decodes a type written out in full; decode it in a slot, or write its type without T
+BOXED :: read_boxed[Row]("{}") // error: read_boxed[Row]() cannot run at load: json.decode in read_boxed reads its type parameter T, whose type is not known at load // hint: a call at load decodes a type written out in full; decode it in a slot, or write its type without T
+ALIASED :: read_many[Row]("[]") // error: read_many[Row]() cannot run at load: json.decode in read_many reads its type parameter T, whose type is not known at load // hint: a call at load decodes a type written out in full; decode it in a slot, or write its type without T
+TYPED :: read_typed[Row]("[]") // error: read_typed[Row]() cannot run at load: json.decode in read_typed reads its type parameter T, whose type is not known at load // hint: a call at load decodes a type written out in full; decode it in a slot, or write its type without T
+
+NO_ROW :: json.decode[Row](BAD) ?? fail("BAD is no Row: 日本 ✓") // error: failed at load: BAD is no Row: 日本 ✓

@@ -35,10 +35,12 @@ use crate::types::Type;
 
 pub use entries::Entries;
 pub use library::{
-    call_at_load, call_with_procs_at_load, json_encode_at_load, CallProc, LoadHost, Zone,
+    call_at_load, call_with_procs_at_load, json_decode_at_load, json_encode_at_load, CallProc,
+    LoadHost, Zone,
 };
 pub(crate) use run::LoadSite;
 
+mod decode;
 mod entries;
 mod library;
 mod run;
@@ -608,9 +610,34 @@ pub(crate) struct Memo<'p> {
     /// What the scan of each top-level proc a constant calls, or a proc it calls, found,
     /// by the proc's file and where its name starts.
     procs: HashMap<(FileId, usize), run::Scanned<'p>>,
+    /// What each `json.decode` call at load reads its text as, by the file and the span of
+    /// its whole callee, brackets and all: built once, so a call in a loop does not build
+    /// its shape again. `None` for a type that has no shape.
+    decodes: HashMap<(FileId, Span), Option<Rc<decode::Decoding>>>,
 }
 
 impl<'p> Memo<'p> {
+    /// The shape each call of `json.decode` that ran at load read its text as, by the file and
+    /// the span of its whole callee.
+    #[cfg(test)]
+    pub(crate) fn decode_shapes(&self) -> HashMap<(FileId, Span), crate::reply::ReplyShape> {
+        self.decodes
+            .iter()
+            .filter_map(|(key, decoding)| Some((*key, decoding.as_ref()?.shape.clone())))
+            .collect()
+    }
+
+    /// The qualified identity of each struct of each shape [`decode_shapes`] gives, by index.
+    ///
+    /// [`decode_shapes`]: Self::decode_shapes
+    #[cfg(test)]
+    pub(crate) fn decode_identities(&self) -> HashMap<(FileId, Span), Vec<String>> {
+        self.decodes
+            .iter()
+            .filter_map(|(key, decoding)| Some((*key, decoding.as_ref()?.identities.clone())))
+            .collect()
+    }
+
     /// The value of constant `name` of `pkg` and its size, if it evaluated, moved out of
     /// the memo.
     pub(crate) fn take_const(&mut self, pkg: &'p str, name: &'p str) -> Option<(Value, Size)> {

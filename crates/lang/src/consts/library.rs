@@ -15,6 +15,7 @@ use crate::csv;
 use crate::float::Float;
 use crate::json;
 use crate::parser::{ERR_MEMBER, OK_MEMBER};
+use crate::reply::ReplyShape;
 use crate::stdcore::{self, num, path};
 use crate::stdlib::{self, os_platform};
 use crate::triggers::WEEKDAY_TOKENS;
@@ -91,8 +92,9 @@ pub fn call_at_load(ns: Option<&str>, name: &str, args: Args<'_>, host: &LoadHos
 
 /// What [`call_at_load`] gives, an `fn` function running the procs of the program it is
 /// passed through `call` (§14.21), and a std value or an `fn.compose` of them itself.
-/// `json.encode`, which reads a struct's declared fields, is [`json_encode_at_load`]'s, so
-/// this gives `None` for it.
+/// `json.encode`, which reads a struct's declared fields, is [`json_encode_at_load`]'s, and
+/// `json.decode`, which reads a shape, [`json_decode_at_load`]'s, so this gives `None` for
+/// them.
 pub fn call_with_procs_at_load(
     ns: Option<&str>,
     name: &str,
@@ -150,6 +152,25 @@ pub fn json_encode_at_load(args: Args<'_>, fields: &dyn Fn(&str) -> Option<Vec<S
         Some(_) => return None,
     };
     Some(Ok(Value::Str(json::encode_value(&value, indent, fields)?)))
+}
+
+/// What `json.decode[T](text)` gives for `args` (§14.10): `Ok` of the text read as `shape`, the
+/// shape of `T`, or `Err` of a `json.Error` holding the `message` and the `path` of where it
+/// falls short, as a run's call gives them. `identities` names each of `shape.structs`, by
+/// index, so a struct is a named [`Value::Struct`]. `None` for arguments the checker rules out.
+#[must_use]
+pub fn json_decode_at_load(args: Args<'_>, shape: &ReplyShape, identities: &[String]) -> Given {
+    let [Some(Value::Str(text))] = bind(args, ["text"])? else {
+        return None;
+    };
+    Some(Ok(outcome(
+        json::decode(&text, shape, Some(identities)).map_err(|misfit| {
+            Entries::from([
+                ("message".to_owned(), Value::Str(misfit.message)),
+                ("path".to_owned(), Value::Str(misfit.path)),
+            ])
+        }),
+    )))
 }
 
 /// `args` bound to the parameters `names` as the engine binds them: a positional argument to
@@ -1326,6 +1347,62 @@ mod tests {
             given(vec![(None, Value::Duration(1000))]),
             None,
             "a duration"
+        );
+    }
+
+    #[test]
+    fn json_decode_reads_text_as_ok_or_err() {
+        use crate::reply::{ReplyStruct, Shape, ShapeField};
+        let field = |name: &str, shape| ShapeField {
+            name: name.to_owned(),
+            shape,
+            description: None,
+        };
+        let shape = ReplyShape {
+            shown: "list[Row]".to_owned(),
+            root: Shape::List(Box::new(Shape::Struct(0))),
+            structs: vec![ReplyStruct {
+                name: "Row".to_owned(),
+                def: "Row".to_owned(),
+                fields: vec![
+                    field("name", Shape::String),
+                    field("seats", Shape::Optional(Box::new(Shape::Int))),
+                ],
+                description: None,
+            }],
+            enums: Vec::new(),
+        };
+        let identities = ["Row".to_owned()];
+        let given = |args: Args<'_>| json_decode_at_load(args, &shape, &identities);
+        let text = |text: &str| (None, Value::Str(text.to_owned()));
+        let row = Value::Struct {
+            name: "Row".to_owned(),
+            fields: [
+                ("name".to_owned(), Value::Str("Kia — 日本".to_owned())),
+                ("seats".to_owned(), Value::Nil),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        assert_eq!(
+            given(vec![text(r#"[{"name": "Kia — 日本"}]"#)]),
+            Some(Ok(outcome(Ok(Value::List(vec![row])))))
+        );
+        assert_eq!(
+            given(vec![text(r#"[{"name": "Kia", "seats": 1.5}]"#)]),
+            Some(Ok(outcome(Err(Entries::from([
+                (
+                    "message".to_owned(),
+                    Value::Str("[0].seats is 1.5, not an int".to_owned())
+                ),
+                ("path".to_owned(), Value::Str("[0].seats".to_owned())),
+            ])))))
+        );
+        assert_eq!(given(vec![(None, Value::Int(1))]), None, "a non-string");
+        assert_eq!(
+            given(vec![(Some("json"), Value::Str(String::new()))]),
+            None,
+            "a wrongly named argument"
         );
     }
 }
