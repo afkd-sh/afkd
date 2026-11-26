@@ -1,403 +1,48 @@
-//! `std:json`'s reading and writing (reference §14.10). [`decode`] reads the whole of a text as
-//! a type, as `json.decode[T](text)` does; [`reply`] reads a typed agent's reply (§7.4) the
-//! same way, the value under [`REPLY_KEY`] of the object the reply is; and [`arguments`] reads
-//! a tool call's arguments (§7.6) as the parameters of its tool. [`encode`] writes the text
-//! `json.encode` makes, in the same shape, so `decode` reads it back as the value it was.
+//! `std:json`'s writing over a run's [`Val`] (reference §14.10): [`encode`] writes the text
+//! `json.encode` makes from a value and its type, in the shape [`decode`] reads it back as
+//! the value it was.
 //!
-//! - **The text** is RFC 8259 JSON, refused past [`MAX_TEXT`] bytes before it is read,
-//!   and past [`MAX_DEPTH`] levels of nesting by an iterative scan before `serde_json`,
-//!   which recurses, reads it. A duplicated object key keeps its last value.
-//! - **A value that does not fit** is an error naming where it stands and both what it is
-//!   and what its type needs: `items[0].id is a number, not a string`.
-//! - **A key a struct has no field for** is skipped by `decode`, at every depth, and a
-//!   misfit in a typed reply and in a tool call's arguments, whose schema names every key.
+//! The reading is `afkd_lang::json`'s, the code a load-time `json.decode` runs too, which
+//! builds an `afkd_lang::Value`. [`decode`], [`reply`] and [`arguments`] here are that
+//! reading with the value turned into a [`Val`], and [`Misfit`] and [`quoted`] are
+//! re-exported from it. The limits on the text, the messages of a misfit and the refusal of
+//! an extra key are documented there.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
-use afkd_lang::{Float, ReplyEnum, ReplyShape, Shape, ShapeField, ShapeMember, REPLY_KEY};
+use afkd_lang::json::needs;
+use afkd_lang::{ReplyShape, Shape, ShapeField, ShapeMember};
 use serde::ser::{Error as _, SerializeMap as _};
-use serde::{Deserialize, Serialize, Serializer};
-use serde_json::{error::Category, Map, Number, Value};
+use serde::{Serialize, Serializer};
 
-use super::value::{MemberVal, Val};
-use super::MAX_TEXT;
+use super::value::Val;
 
-/// The deepest nesting a text may hold: arrays and objects open at once.
-const MAX_DEPTH: usize = 128;
-
-/// One step of the place a misfit names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Step {
-    /// An object's key, written as it is, after a `.` unless it comes first, or as `["key"]`
-    /// when it is empty or holds `.`, `[`, `]`, `"` or `\`.
-    Key(String),
-    /// An array's item, from 0, written `[n]`.
-    Index(usize),
-    /// A map's key, always written `["key"]`: `["日本"]`.
-    Entry(String),
-}
-
-/// A JSON number written as an integer that fits in 64 bits. `serde_json` keeps every other
-/// number as a double, `-0` too, which cannot be told from `-0.0` and reads as `0`.
-fn int(n: &Number) -> Option<i64> {
-    let negative_zero = n.as_f64().is_some_and(|x| x == 0.0 && x.is_sign_negative());
-    n.as_i64().or_else(|| negative_zero.then_some(0))
-}
-
-/// A JSON number as the nearest float. `serde_json` refuses a number too large for a
-/// double, so every one it read has one.
-fn float(n: &Number) -> Option<Float> {
-    n.as_f64().and_then(Float::new)
-}
-
-/// The JSON type of `value` as a message names it.
-fn kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "a bool",
-        Value::Number(_) => "a number",
-        Value::String(_) => "a string",
-        Value::Array(_) => "an array",
-        Value::Object(_) => "an object",
-    }
-}
-
-/// `<where> is <is>, not <needs>`, where `at` says where.
-fn is_not(at: &[Step], is: &str, needs: &str) -> String {
-    format!("{} is {is}, not {needs}", shown(at))
-}
-
-/// The place `at` reaches: `items[0].id`, `["a.b"]`, or `the document` for none.
-fn shown(at: &[Step]) -> String {
-    if at.is_empty() {
-        return "the document".to_owned();
-    }
-    let mut out = String::new();
-    for step in at {
-        match step {
-            Step::Key(key) | Step::Entry(key)
-                if matches!(step, Step::Entry(_))
-                    || key.is_empty()
-                    || key.contains(['.', '[', ']', '"', '\\']) =>
-            {
-                let escaped = key.replace('\\', "\\\\").replace('"', "\\\"");
-                let _ = write!(out, "[\"{escaped}\"]");
-            }
-            Step::Key(key) | Step::Entry(key) => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                out.push_str(key);
-            }
-            Step::Index(index) => {
-                let _ = write!(out, "[{index}]");
-            }
-        }
-    }
-    out
-}
-
-/// A typed agent's reply `text` (§9.3) read as `shape`: the value under [`REPLY_KEY`]
-/// of the object the reply is, or the message of where it falls short. All or nothing:
-/// the first misfit is the error, and no part of the value is kept. An extra key on a
-/// struct is still a misfit, as the schema sent to the model names every key; a missing or
-/// `null` optional is `nil`, a struct is a map that holds each of its fields, and an enum's
-/// member that carries values is an object of its one key.
-pub(super) fn reply(text: &str, shape: &ReplyShape) -> Result<Val, String> {
-    if text.len() > MAX_TEXT {
-        return Err(format!(
-            "the reply is {} bytes, over the 16 MiB limit",
-            text.len()
-        ));
-    }
-    let document = document(text).map_err(|e| format!("the reply is {e}"))?;
-    let misfit = |why: String| format!("the reply does not fit {}: {why}", shape.shown);
-    let Value::Object(members) = &document else {
-        return Err(misfit(is_not(&[], kind(&document), "an object")));
-    };
-    let mut at = vec![Step::Key(REPLY_KEY.to_owned())];
-    Typed {
-        shape,
-        unknown: UnknownKey::Refuse,
-    }
-    .decode(members.get(REPLY_KEY), &shape.root, &mut at)
-    .map_err(misfit)
-}
-
-/// Where and why a text does not decode into a type (§14.10).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Misfit {
-    /// Where the value falls short, as [`shown`] writes a place: `[1].reason`, or `""` for
-    /// the root and for the text itself.
-    pub(super) path: String,
-    /// Why: `[1].reason is missing, not a string`.
-    pub(super) message: String,
-}
+pub(super) use afkd_lang::json::{quoted, Misfit};
 
 /// `json.decode[T](text)` (§14.10): the whole of `text` read as `shape`, as a typed reply's
-/// value is, with no object around it: all or nothing, an extra key on a struct skipped at
-/// every depth, and a missing or `null` optional `nil`, at the root too. Within [`MAX_TEXT`]
-/// and [`MAX_DEPTH`].
+/// value is, with no object around it, a struct a map holding each of its fields.
 pub(super) fn decode(text: &str, shape: &ReplyShape) -> Result<Val, Misfit> {
-    let document = document(text).map_err(|message| Misfit {
-        path: String::new(),
-        message,
-    })?;
-    let mut at = Vec::new();
-    Typed {
-        shape,
-        unknown: UnknownKey::Skip,
-    }
-    .decode(Some(&document), &shape.root, &mut at)
-    .map_err(|message| Misfit {
-        path: if at.is_empty() {
-            String::new()
-        } else {
-            shown(&at)
-        },
-        message,
-    })
+    afkd_lang::json::decode(text, shape, None).map(|value| Val::from_value(&value))
 }
 
-/// A tool call's `arguments` (§9.8), the object an agent sent, read as the parameters of
-/// `input`, the struct of those the tool takes: each key a parameter, its value read as the
-/// parameter's type as `json.decode` reads a struct's field, all or nothing; an extra key, at
-/// any depth, is a misfit, as in a typed reply. A parameter `required` marks must be there,
-/// unless it is a `T?`; one it does not is left out, for the call to give its default. No
-/// arguments at all, or `null`, are an empty object.
+/// A typed agent's reply `text` (§9.3) read as `shape`: the value under the reply key of the
+/// object the reply is, or the message of where it falls short.
+pub(super) fn reply(text: &str, shape: &ReplyShape) -> Result<Val, String> {
+    afkd_lang::json::reply(text, shape).map(|value| Val::from_value(&value))
+}
+
+/// A tool call's `arguments` (§9.8) read as the parameters of `input`, each a [`Val`].
 pub(super) fn arguments(
-    arguments: &Value,
+    arguments: &serde_json::Value,
     input: &ReplyShape,
     required: &[bool],
 ) -> Result<BTreeMap<String, Val>, String> {
-    let Shape::Struct(root) = input.root else {
-        return Err(format!("{} takes no arguments", input.shown));
-    };
-    let declared = &input.structs[root];
-    let empty = Map::new();
-    let members = match arguments {
-        Value::Object(members) => members,
-        Value::Null => &empty,
-        other => return Err(format!("the arguments are {}, not an object", kind(other))),
-    };
-    let mut at = Vec::new();
-    if let Some(extra) = members
-        .keys()
-        .find(|key| !declared.fields.iter().any(|field| field.name == **key))
-    {
-        at.push(Step::Key(extra.clone()));
-        return Err(format!(
-            "{} is not a parameter of {}",
-            shown(&at),
-            declared.name
-        ));
-    }
-    let typed = Typed {
-        shape: input,
-        unknown: UnknownKey::Refuse,
-    };
-    let mut values = BTreeMap::new();
-    for (field, required) in declared.fields.iter().zip(required) {
-        let value = members.get(&field.name);
-        if value.is_none() && !required {
-            continue;
-        }
-        at.push(Step::Key(field.name.clone()));
-        values.insert(
-            field.name.clone(),
-            typed.decode(value, &field.shape, &mut at)?,
-        );
-        at.pop();
-    }
-    Ok(values)
-}
-
-/// What a walk does with a key an object holds that its struct has no field for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnknownKey {
-    /// It is a misfit: a typed reply and a tool call's arguments are read against a schema
-    /// that names every key, so an extra one means the model got it wrong.
-    Refuse,
-    /// It is left unread, at every depth: `json.decode` takes the fields a struct names.
-    Skip,
-}
-
-/// A walk of a reply's value against its shape.
-struct Typed<'s> {
-    shape: &'s ReplyShape,
-    /// What a key a struct has no field for is.
-    unknown: UnknownKey,
-}
-
-impl Typed<'_> {
-    /// `value`, found at `at`, as a value of `shape`; `None` for a member that is missing.
-    /// The recursion follows the document, which [`document`] bounds. On a misfit `at` is
-    /// left at the step where the value falls short.
-    fn decode(
-        &self,
-        value: Option<&Value>,
-        shape: &Shape,
-        at: &mut Vec<Step>,
-    ) -> Result<Val, String> {
-        // A position written as a described alias decodes as the type it names.
-        let shape = shape.plain();
-        let needs_here = |shape| needs(shape, self.shape);
-        let value = match (value, shape) {
-            (None | Some(Value::Null), Shape::Optional(_)) => return Ok(Val::Nil),
-            (Some(value), Shape::Optional(inner)) => return self.decode(Some(value), inner, at),
-            (None, _) => return Err(is_not(at, "missing", &needs_here(shape))),
-            (Some(value), _) => value,
-        };
-        let wrong = |at: &[Step]| is_not(at, kind(value), &needs_here(shape));
-        Ok(match (shape, value) {
-            (Shape::String, Value::String(text)) => Val::Str(text.clone()),
-            (Shape::Bool, Value::Bool(b)) => Val::Bool(*b),
-            (Shape::Int, Value::Number(n)) => match int(n) {
-                Some(n) => Val::Int(n),
-                None => return Err(is_not(at, &n.to_string(), "an int")),
-            },
-            (Shape::Float, Value::Number(n)) => match float(n) {
-                Some(x) => Val::Float(x),
-                None => return Err(is_not(at, &n.to_string(), "a float")),
-            },
-            (Shape::Enum { members, .. }, Value::String(word)) => {
-                if !members.contains(word) {
-                    return Err(is_not(at, &quoted(word), &needs_here(shape)));
-                }
-                Val::Str(word.clone())
-            }
-            (Shape::List(item), Value::Array(items)) => {
-                let mut list = Vec::with_capacity(items.len());
-                for (index, value) in items.iter().enumerate() {
-                    at.push(Step::Index(index));
-                    list.push(self.decode(Some(value), item, at)?);
-                    at.pop();
-                }
-                Val::List(list)
-            }
-            (Shape::Map(keyed, item), Value::Object(members)) => {
-                let mut map = BTreeMap::new();
-                for (key, value) in members {
-                    at.push(Step::Entry(key.clone()));
-                    // A key of an enum is one of its members, as that enum's value is.
-                    if **keyed != Shape::String {
-                        self.decode(Some(&Value::String(key.clone())), keyed, at)?;
-                    }
-                    map.insert(key.clone(), self.decode(Some(value), item, at)?);
-                    at.pop();
-                }
-                Val::Map(map)
-            }
-            (Shape::Struct(i), Value::Object(members)) => self.fields(*i, members, at)?,
-            (Shape::Tagged(i), Value::String(word)) => {
-                let declared = &self.shape.enums[*i];
-                let plain = declared
-                    .members
-                    .iter()
-                    .any(|member| member.name == *word && member.values.is_empty());
-                if !plain {
-                    return Err(is_not(at, &quoted(word), &needs_here(shape)));
-                }
-                Val::Str(word.clone())
-            }
-            (Shape::Tagged(i), Value::Object(members)) => self.member(*i, members, at)?,
-            _ => return Err(wrong(at)),
-        })
-    }
-
-    /// The object `members`, found at `at`, as a member of enum `i` of the shape that
-    /// carries values: its one key names the member, and holds its one value, or an object
-    /// of its values keyed by position.
-    fn member(
-        &self,
-        i: usize,
-        members: &Map<String, Value>,
-        at: &mut Vec<Step>,
-    ) -> Result<Val, String> {
-        let declared = &self.shape.enums[i];
-        let mut keys = members.iter();
-        let (Some((name, held)), None) = (keys.next(), keys.next()) else {
-            return Err(format!(
-                "{} holds {} keys, not one member of {}",
-                shown(at),
-                members.len(),
-                declared.name
-            ));
-        };
-        at.push(Step::Key(name.clone()));
-        let Some(member) = declared.carrying(name) else {
-            let names: Vec<String> = carrying(declared).map(quoted).collect();
-            let those = match names.as_slice() {
-                [one] => format!("that is {one}"),
-                names => format!("those are {}", joined(names, "and")),
-            };
-            return Err(format!(
-                "{} is not a member of {} that carries values; {those}",
-                shown(at),
-                declared.name
-            ));
-        };
-        let values = match member.values.as_slice() {
-            [one] => vec![self.decode(Some(held), one, at)?],
-            shapes => {
-                let Value::Object(places) = held else {
-                    return Err(is_not(at, kind(held), "an object"));
-                };
-                let keys: Vec<String> = (0..shapes.len()).map(ShapeMember::key).collect();
-                if let Some(extra) = places.keys().find(|key| !keys.contains(key)) {
-                    at.push(Step::Key(extra.clone()));
-                    return Err(format!(
-                        "{} is not a value of {}.{}",
-                        shown(at),
-                        declared.name,
-                        member.name
-                    ));
-                }
-                let mut values = Vec::with_capacity(shapes.len());
-                for (key, shape) in keys.into_iter().zip(shapes) {
-                    let value = places.get(&key);
-                    at.push(Step::Key(key));
-                    values.push(self.decode(value, shape, at)?);
-                    at.pop();
-                }
-                values
-            }
-        };
-        at.pop();
-        Ok(Val::Member(Box::new(MemberVal {
-            name: member.name.clone(),
-            values,
-        })))
-    }
-
-    /// The object `members`, found at `at`, as struct `i` of the shape: each field, and
-    /// under `Refuse` no other key.
-    fn fields(
-        &self,
-        i: usize,
-        members: &Map<String, Value>,
-        at: &mut Vec<Step>,
-    ) -> Result<Val, String> {
-        let declared = &self.shape.structs[i];
-        if self.unknown == UnknownKey::Refuse {
-            if let Some(extra) = members
-                .keys()
-                .find(|key| !declared.fields.iter().any(|field| field.name == **key))
-            {
-                at.push(Step::Key(extra.clone()));
-                return Err(format!("{} is not a field of {}", shown(at), declared.name));
-            }
-        }
-        let mut fields = BTreeMap::new();
-        for field in &declared.fields {
-            at.push(Step::Key(field.name.clone()));
-            let value = self.decode(members.get(&field.name), &field.shape, at)?;
-            fields.insert(field.name.clone(), value);
-            at.pop();
-        }
-        Ok(Val::Map(fields))
-    }
+    afkd_lang::json::arguments(arguments, input, required).map(|values| {
+        values
+            .into_iter()
+            .map(|(name, value)| (name, Val::from_value(&value)))
+            .collect()
+    })
 }
 
 /// `json.encode(value, ~indent)` (§14.10): `value` written as JSON text in `shape`, its
@@ -539,136 +184,15 @@ impl Serialize for Encoded<'_> {
     }
 }
 
-/// What a value of `shape`, a part of `reply`'s, must be, as a message names it: `a
-/// string`, `an array`, `one of "Low", "High"`, or `"Approve", or an object keyed by
-/// "Change" or "Reject"`.
-fn needs(shape: &Shape, reply: &ReplyShape) -> String {
-    match shape {
-        Shape::String => "a string".to_owned(),
-        Shape::Int => "an int".to_owned(),
-        Shape::Float => "a float".to_owned(),
-        Shape::Bool => "a bool".to_owned(),
-        Shape::Enum { members, .. } => {
-            let words: Vec<String> = members.iter().map(|m| quoted(m)).collect();
-            format!("one of {}", words.join(", "))
-        }
-        Shape::List(_) => "an array".to_owned(),
-        Shape::Map(..) | Shape::Struct(_) => "an object".to_owned(),
-        Shape::Optional(inner) | Shape::Described { shape: inner, .. } => needs(inner, reply),
-        Shape::Tagged(i) => {
-            let declared = &reply.enums[*i];
-            let plain: Vec<String> = declared
-                .members
-                .iter()
-                .filter(|member| member.values.is_empty())
-                .map(|member| quoted(&member.name))
-                .collect();
-            let keys: Vec<String> = carrying(declared).map(quoted).collect();
-            let keyed = format!("an object keyed by {}", joined(&keys, "or"));
-            match plain.as_slice() {
-                [] => keyed,
-                [one] => format!("{one}, or {keyed}"),
-                words => format!("one of {}, or {keyed}", words.join(", ")),
-            }
-        }
-    }
-}
-
-/// The names of the members of `declared` that carry values, in declaration order.
-fn carrying(declared: &ReplyEnum) -> impl Iterator<Item = &str> {
-    declared
-        .members
-        .iter()
-        .filter(|member| !member.values.is_empty())
-        .map(|member| member.name.as_str())
-}
-
-/// `words` as a list in prose, its last two joined by `last`: `"a", "b" or "c"`.
-fn joined(words: &[String], last: &str) -> String {
-    match words {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., end] => format!("{} {last} {end}", rest.join(", ")),
-    }
-}
-
-/// `text` in double quotes, as JSON writes a string.
-pub(super) fn quoted(text: &str) -> String {
-    Value::String(text.to_owned()).to_string()
-}
-
-/// `text` parsed as one JSON document, or the message of why it is not one within the
-/// limits: its size, then its nesting, then `serde_json`'s reading of it, which names the
-/// line and column.
-fn document(text: &str) -> Result<Value, String> {
-    if text.len() > MAX_TEXT {
-        return Err(format!(
-            "the text is {} bytes, over the 16 MiB limit",
-            text.len()
-        ));
-    }
-    let Some(opener) = too_deep(text) else {
-        return parse(text).map_err(|e| format!("invalid JSON: {e}"));
-    };
-    // The text up to the opener too many is within the limit. Where serde_json finds a
-    // fault in it other than its end, that fault comes first.
-    match parse(&text[..opener]) {
-        Err(e) if e.classify() != Category::Eof => Err(format!("invalid JSON: {e}")),
-        _ => {
-            let line_start = text[..opener].rfind('\n').map_or(0, |at| at + 1);
-            let line = text[..opener].matches('\n').count() + 1;
-            let column = opener - line_start + 1;
-            Err(format!(
-                "invalid JSON: nested deeper than {MAX_DEPTH} levels at line {line} column \
-                 {column}"
-            ))
-        }
-    }
-}
-
-/// `text` as one JSON value and nothing after it but whitespace. The caller has bounded
-/// its nesting, so `serde_json`'s own limit is lifted.
-fn parse(text: &str) -> Result<Value, serde_json::Error> {
-    let mut de = serde_json::Deserializer::from_str(text);
-    de.disable_recursion_limit();
-    let value = Value::deserialize(&mut de)?;
-    de.end()?;
-    Ok(value)
-}
-
-/// The byte offset of the first `[` or `{` that opens a level past [`MAX_DEPTH`],
-/// outside strings: one pass, no recursion. Up to the first byte `serde_json` refuses it
-/// reads the text as `serde_json` does, so `serde_json` never nests deeper than it counted.
-fn too_deep(text: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (at, byte) in text.bytes().enumerate() {
-        if in_string {
-            match byte {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'[' | b'{' if depth == MAX_DEPTH => return Some(at),
-            b'[' | b'{' => depth += 1,
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use afkd_lang::ReplyStruct;
+    use afkd_lang::json::document;
+    use afkd_lang::{Float, ReplyEnum, ReplyStruct};
+    use serde_json::Value;
 
+    use super::super::value::MemberVal;
     use super::*;
+    use crate::eval::MAX_TEXT;
 
     fn f(x: f64) -> Val {
         Val::Float(Float::new(x).unwrap())

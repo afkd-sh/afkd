@@ -27,7 +27,10 @@ afkd-lang-derive.workspace = true
 regex = "1"
 regex-syntax = "0.8"
 serde = { workspace = true, features = ["derive", "rc"] }
-serde_json.workspace = true
+# `std:json`'s parser (reference §14.10). `unbounded_depth` lifts serde_json's own limit,
+# which refuses the 128th level the language allows; `json::document` bounds the depth first.
+# `float_roundtrip` parses a float back to the double `json.encode` wrote.
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
 # `str.sha256` (reference §14.13), which a call at load runs as a run does.
 sha2.workspace = true
 thiserror.workspace = true
