@@ -1,6 +1,6 @@
 //! Tests of the jail channel: the messages round-trip, a scripted jail's every message reaches
 //! the handle it is for and gets its reply, and a scope fails when the jail does not keep to
-//! the message set.
+//! the message set. [`child`] pairs the jail's own end with a real server.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -25,6 +25,7 @@ use crate::action::{
 };
 use crate::context::{RunContext, RunToken};
 use crate::control::{control_channel, ControlHandle, ControlRequest, LifecycleOutcome, Roster};
+use crate::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
 use crate::eval::{Ctl, Frame, SelfAction, Spending, Usage, Val};
 use crate::log::{CapturedOutput, LogSink, LogStream};
 use crate::logclock::EpochLogClock;
@@ -39,6 +40,8 @@ use crate::testutil::{agent, send_stmt, shell_stmt, FakeClock, Recorded, Recordi
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{BackingStore, Worktree};
+
+mod child;
 
 /// The plugin install whose trigger the context serves.
 const SERVED: &str = "@acme/kanban";
@@ -126,6 +129,16 @@ impl Reporter for RecordingReporter {
     fn read_line(&self, service: &str, prompt: &str, _stop: &StopToken) -> Option<String> {
         self.push(format!("read:{service}:{prompt}"));
         lock(&self.typed).pop_front()
+    }
+    fn daemon_call(
+        &self,
+        service: &str,
+        _target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        _stop: &StopToken,
+    ) -> DaemonReply {
+        self.push(format!("daemon:{service}:{}", request.call_name()));
+        Ok(Some(3))
     }
     fn machine(&self, _service: &str) -> Option<String> {
         Some("orion".to_owned())
@@ -850,6 +863,12 @@ fn every_ask(ctx: &RunContext) -> Vec<Ask> {
         },
         Ask::PluginExit { scope: 2 },
         Ask::Worker(Box::new(wire_task(Some(8), true, false))),
+        Ask::DaemonCall(DaemonRequest::Lifecycle {
+            action: LifecycleAction::Stop,
+            service: "db".to_owned(),
+            wait: true,
+            timeout: Duration::from_secs(30),
+        }),
     ]
 }
 
@@ -881,6 +900,8 @@ fn every_reply() -> Vec<Reply> {
         Reply::Ran(Ok(RunOutcome::finished())),
         Reply::Ran(Err(WorkerError::Unavailable("kein Anbieter".to_owned()))),
         Reply::Ran(Err(WorkerError::MockExhausted)),
+        Reply::Daemon(Ok(Some(3))),
+        Reply::Daemon(Err("afkd.stop: this run reaches no daemon".to_owned())),
         Reply::Lifecycle(None),
     ];
     replies.extend(

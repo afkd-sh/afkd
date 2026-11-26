@@ -15,6 +15,7 @@ use super::wire::{
 use crate::action::{PluginCalls, PluginScope};
 use crate::clock::Clock;
 use crate::context::{RunContext, RunToken};
+use crate::daemoncall::DaemonTarget;
 use crate::eval::send_deferred;
 use crate::queue::{HeldPlace, LaneHost, Place};
 use crate::signal::Signal;
@@ -524,6 +525,12 @@ impl Serving<'_> {
                     Reply::Ran(self.server.worker.run(&task))
                 });
             }
+            Ask::DaemonCall(request) => self.reply(scope, id, move || {
+                Reply::Daemon(
+                    ctx.report
+                        .daemon_call(DaemonTarget::Local, &request, &self.stop),
+                )
+            }),
         }
         Ok(())
     }

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::action::{ActionEnd, PostRun};
 use crate::context::RunContext;
 use crate::control::LifecycleOutcome;
+use crate::daemoncall::{DaemonReply, DaemonRequest};
 use crate::eval::{Ctl, Fault, Frame, SelfAction, Spending, Usage, Val};
 use crate::log::LogStream;
 use crate::payload::Payload;
@@ -351,6 +352,9 @@ pub(crate) enum Ask {
     },
     /// An agent's task to run in the daemon: answered by [`Reply::Ran`].
     Worker(Box<WireTask>),
+    /// A call of the local daemon, which a script's run dials through its reporter: answered by
+    /// [`Reply::Daemon`].
+    DaemonCall(DaemonRequest),
 }
 
 /// A [`WorkerTask`] as it crosses the channel: every field but the three that are handles of the
@@ -505,6 +509,8 @@ pub(crate) enum Reply {
     Exited(Result<(), String>),
     /// How an agent's task ended.
     Ran(Result<RunOutcome, WorkerError>),
+    /// What a call of the local daemon came to.
+    Daemon(DaemonReply),
 }
 
 /// How a run ended, with what it spent: the last frame the jail sends.
