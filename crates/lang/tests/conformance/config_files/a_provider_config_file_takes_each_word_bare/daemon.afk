@@ -1,0 +1,13 @@
+// case: check
+// spec: 13.9, 2.4, 5.3
+// A provider's settings file takes each of its words bare, `High`, wherever the file takes the
+// word: an optional key of the plugin's enum or of an `enum` of words, an optional list of the
+// enum, and a map's entries. Code writes `High` the same way, as the call below does.
+import "afkd"; import "svc:manual"
+import "@local/opt"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    _ = opt.rank(High)
+  }
+}

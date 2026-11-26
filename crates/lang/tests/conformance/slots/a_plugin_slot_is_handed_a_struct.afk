@@ -8,7 +8,7 @@
 import "afkd"; import "std:env"
 import "@test/tracker"
 
-WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "", watch: [ .Urgent ] }
+WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "", watch: [ Urgent ] }
 
 triage :: service(tracker) {
   team         "ENG — エンジニア"
@@ -26,7 +26,7 @@ triage :: service(tracker) {
 
   on_done proc(run, workspace, issue, outcome) {
     if outcome.error != nil && contains(workspace.watch, issue.priority) {
-      _ = tracker.create(workspace, "failed: #{issue.title}", priority=.Urgent)
+      _ = tracker.create(workspace, "failed: #{issue.title}", priority=Urgent)
     }
   }
 }

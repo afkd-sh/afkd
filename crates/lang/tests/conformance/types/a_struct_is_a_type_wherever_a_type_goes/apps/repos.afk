@@ -26,15 +26,15 @@ PROD_FLEET :: Fleet{
   mirrors: [ AFKD_REPO, Repo{ path: "/srv/mirror", branch: "main", checks: [ ] } ],
   by_host: { "ci.example": AFKD_REPO },
   remote:  shared.Remote{ name: "origin", url: "https://git.example/afkd.git" },
-  stage:   .Canary,
+  stage:   Canary,
 }
 
 nightly :: proc(repo: Repo, ~dry: bool = false) -> Repo {
   for check in repo.checks {
     if !dry {
       match sh(check) {
-        .Ok(_) => { }
-        .Err(r) => fail("#{check}: #{r.message}")
+        Ok(_) => { }
+        Err(r) => fail("#{check}: #{r.message}")
       }
     }
   }

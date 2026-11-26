@@ -17,7 +17,7 @@
 //!
 //! A second plugin, `@test/chat`, has an action that returns what it made: `send` answers
 //! with the `Message` it sent, which the config edits and deletes. Over a per-call child the
-//! reply's fields are read back into the next call, and a refusal is the result's `.Err`;
+//! reply's fields are read back into the next call, and a refusal is the result's `Err`;
 //! over the trigger child the message it sent and the one it was handed are deleted alike.
 //!
 //! A third, `@test/tracker`, lists its issues: `issues` answers with a list of `Issue`
@@ -39,7 +39,7 @@
 //! A sixth, `@test/meter`, has actions that return values of types its manifest writes: a
 //! `list[str]` of urls, an `int?` it answers `null`, a `time` in unix milliseconds, and an
 //! `int` it answers with a string, which the config reads as the list, `nil`, a time and the
-//! call's `.Err`.
+//! call's `Err`.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
@@ -530,15 +530,15 @@ notify :: service(interval) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
     match chat.send("-100", "klart") {{
-      .Ok(msg) => {{
+      Ok(msg) => {{
         chat.edit(msg, "#{{msg.body}} nu")
       }}
-      .Err(e) => fail(e.message)
+      Err(e) => fail(e.message)
     }}
     lost := chat.send("nowhere", "lost")
     match lost {{
-      .Ok(msg) => fail("sent to nowhere: #{{msg.key}}")
-      .Err(e) => {{
+      Ok(msg) => fail("sent to nowhere: #{{msg.key}}")
+      Err(e) => {{
         $ printf '%s' #{{e.message}} > '{refused}'
       }}
     }}
@@ -604,7 +604,7 @@ fn a_returning_action_hands_back_the_message_it_sent() {
     let logged = recorded(dir);
 
     // Over a per-call child: the message `send` answered with is the one `edit` acts on,
-    // its body read off the reply, and a refused send is the result's `.Err`.
+    // its body read off the reply, and a refused send is the result's `Err`.
     let edits = action_calls("edit");
     assert_eq!(edits.len(), 1, "one edit; stderr=\n{said}\n{logged:#?}");
     assert_eq!(edits[0]["request"]["proto"], 2, "{}", edits[0]);
@@ -914,8 +914,8 @@ safe :: service(interval) {{
     copy.token = env.get("VAULT_OTHER") ?? fail("VAULT_OTHER is unset")
     $ echo now #{{copy.token}}
     match vault.open(copy) {{
-      .Ok(_) => {{ }}
-      .Err(e) => fail("vault.open: #{{e.message}}")
+      Ok(_) => {{ }}
+      Err(e) => fail("vault.open: #{{e.message}}")
     }}
   }}
 }}
@@ -1273,7 +1273,7 @@ done
 
 /// The config over `@test/meter`: `audit`, an interval service that keeps its runs and,
 /// once, behind a sentinel, prints each link, the estimate after a `nil` check, the time it
-/// was opened, and the size or the `.Err` its call gave, then touches `audit.done`.
+/// was opened, and the size or the `Err` its call gave, then touches `audit.done`.
 fn meter_config(home: &Path) -> String {
     format!(
         r##"import "afkd"; import "std:fs"; import "svc:interval"
@@ -1301,8 +1301,8 @@ audit :: service(interval) {{
     opened := meter.opened("T-1") ?? fail("not opened")
     $ echo opened #{{opened}}
     size := match meter.size("T-1") {{
-      .Ok(n) => "#{{n}}"
-      .Err(e) => "refused: #{{e.message}}"
+      Ok(n) => "#{{n}}"
+      Err(e) => "refused: #{{e.message}}"
     }}
     $ echo size #{{size}}
     $ touch '{done}'
@@ -1319,7 +1319,7 @@ fn an_action_returns_a_list_a_nil_a_time_and_a_malformed_value() {
     // An action may return any type a manifest writes: a `list[str]` reads as the list the
     // plugin sent, in its order, an `int?` answered `null` reads `nil`, a `time` crosses as
     // unix milliseconds read to the whole second, and an `int` answered with a string is a
-    // malformed reply, the call's `.Err`.
+    // malformed reply, the call's `Err`.
     let home = tempfile::TempDir::new().expect("tempdir");
     let dir = home.path();
     std::fs::create_dir_all(config_dir(dir)).expect("mk the config dir");

@@ -24,11 +24,11 @@ ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     wait := 10s
-    level: Level = .Low
+    level: Level = Low
     r := ship("web — 本番") ?? fail("no ship")
     match level {
-      .Low => $(timeout=wait) echo #{r.duration} low
-      .High => $ echo high
+      Low => $(timeout=wait) echo #{r.duration} low
+      High => $ echo high
     }
     $ (cd web && make)
   }

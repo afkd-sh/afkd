@@ -220,7 +220,7 @@ main = true
 A config that imports this plugin declares `reviewer :: agent(echoer)` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
 a parameter that takes such an agent, and `echoer.Reply`, the reply a call to one returns
-in its `.Ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the
+in its `Ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the
 `[[kind.reply]]` table above adds to `value`. A kind that declares no reply fields has no
 reply type: a call to it returns `result[str, echoer.Error]`. Each worker kind has its own
 types: a second, non-main kind `deep` would be made by `echoer.deep_agent(…)`, with
@@ -402,7 +402,7 @@ import "@acme/kanban"
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
 fast    :: agent(kanban.fast) { … }      a worker kind, declared as a block
-kanban.move_to(card, "Review", at=.Top)   an action, returning a result
+kanban.move_to(card, "Review", at=Top)   an action, returning a result
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
 ```
@@ -434,12 +434,12 @@ A `type` is one of:
 | `int`, `float`, `bool`, `str` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
 | `time` | a `time.Time`, `time.now()`: a parameter's, a field's or a reply field's, never a setting's; it crosses the wire as an integer of unix milliseconds, read to the whole second, and has no `default` |
-| `enum` | one of `values`, written bare in a setting, `discuss_with Anyone`, and `.Anyone` as an action's argument |
+| `enum` | one of `values`, written bare in a setting, `discuss_with Anyone`, and `Anyone` as an action's argument |
 | `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, or one of your enums or structs |
 | `map[str, T]` | `{ key: v }` of `T`, a scalar or one of your enums, keyed by `str` |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 | `afkd.Run`, `afkd.Run?` | the run its slot was passed, `run`: an action's or a withable's parameter's only, never a setting's, a field's or a `returns`, and with no `default` ([The run a call is made in](#the-run-a-call-is-made-in)) |
-| an enum's name, `Priority` | one of its members: a bare word in a setting, `priority Urgent`, and `.Urgent` in code; a `default` is the member's name, `"Normal"` |
+| an enum's name, `Priority` | one of its members: a bare word in a setting, `priority Urgent`, and `Urgent` in code; a `default` is the member's name, `"Normal"` |
 | a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
 | `T?`, `int?`, `Card?` | a value of `T` or `nil`, which crosses the wire as `null`; a `default` is a value of `T`, and a settings file that writes `nil` for a `[config]` setting sends `null` in its place |
 
@@ -485,7 +485,7 @@ and one with another key with
 ``… with type `map[int, str]`; a plugin's map is keyed by str: write `map[str, str]` ``.
 
 **Parameters** follow a proc's ([reference §6.2](language/reference.md#62-parameters)).
-`named_only = true` is the declaration's `~`: the caller writes `at=.Top`. A positional
+`named_only = true` is the declaration's `~`: the caller writes `at=Top`. A positional
 parameter is `required` or has a `default`, the required ones come first, and every
 named-only one comes after them; a named-only one may be required, defaulted, or neither.
 
@@ -508,7 +508,7 @@ plugin's own id for the item, and `key`, afkd's claim key for it, both strings; 
 `[[handle.field]]` declares one more, which your plugin sends in the unit's
 [`fields`](#the-unit-you-hand-over). An action or withable takes each handle it acts on as
 an argument, in any parameter, positional or named-only, of any handle type the manifest
-declares, with no `default` or `values`: `kanban.move_to(card, "Review", at=.Top)` acts on
+declares, with no `default` or `values`: `kanban.move_to(card, "Review", at=Top)` acts on
 the card passed, never on an implied current one, and passing another handle type is a load
 error. A parameter typed `Card?` takes a card or `nil`: `kanban.link(card, ~parent: Card?)`
 clears a card's parent when called `parent=nil` and keeps it when `parent` is left out. An
@@ -892,8 +892,8 @@ intake :: service(inbox) {
 
   on_done proc(run, item, outcome) {
     match inbox.archive(item) {
-      .Ok(_) => { }
-      .Err(archived) => fail("inbox.archive: #{archived.message}")
+      Ok(_) => { }
+      Err(archived) => fail("inbox.archive: #{archived.message}")
     }
     _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
   }
@@ -1022,7 +1022,7 @@ The reply is one envelope. `outcome` is `finished`, `unfinished`, `no_reply` or
 present only when you actually measured them — a reported `0` shows up as a measured zero.
 A `finished` envelope also carries the reply the config reads:
 
-- `text` is the reply's `value`, your agent's final message, and the whole `.Ok` when the
+- `text` is the reply's `value`, your agent's final message, and the whole `Ok` when the
   kind declares no reply fields; left out, it is `""`. An
   agent of a plugin's kind replies with text, so it declares no type of its own with
   `-> T` ([reference §7.4](language/reference.md#74-results-and-spend)).
@@ -1032,7 +1032,7 @@ A `finished` envelope also carries the reply the config reads:
   `time`; a `T?` field sent as `null` reads `nil`; one of the wrong type, `null` for a `T`
   included, is a malformed envelope; a member you did not declare is ignored.
 
-Both are read only beside `"outcome":"finished"`. Every other outcome is the call's `.Err`,
+Both are read only beside `"outcome":"finished"`. Every other outcome is the call's `Err`,
 an `echoer.Error` whose `message` is afkd's own words for why the run did not finish — so
 a reason of yours belongs on stderr, where the service log keeps it. The agent's
 `duration` is afkd's too: the spans afkd measured, summed over the run's calls.
@@ -1087,8 +1087,8 @@ nightly :: service(interval) {
 
   on_run proc(run) {
     match reviewer("review the デプロイ notes") {
-      .Ok(review) => $ echo #{review.words} words: #{review.value}
-      .Err(e) => fail("the review did not finish: #{e.message}")
+      Ok(review) => $ echo #{review.words} words: #{review.value}
+      Err(e) => fail("the review did not finish: #{e.message}")
     }
   }
 }
@@ -1104,7 +1104,7 @@ give the parameter a `default` or offer an action that takes no argument.
 
 An action returns a result of your plugin's error type, `result[nil, <leaf>.Error]`
 (`result[nil, inbox.Error]`), whose error afkd provides without your manifest declaring it:
-`.Ok(nil)` when the action was done, else `.Err` of an error whose `message` is your reason.
+`Ok(nil)` when the action was done, else `Err` of an error whose `message` is your reason.
 An action that names a handle type as its `returns` gives back what it made instead, as a
 `result[<leaf>.<Handle>, <leaf>.Error]`
 ([An action that returns a handle](#an-action-that-returns-a-handle)), and one that names a
@@ -1146,9 +1146,9 @@ What a failure does is the language's rule for any call that can fail
 ([reference §4.13](language/reference.md#413-failure-rules),
 [§13.5](language/reference.md#135-actions)), not one actions invent:
 
-- **A refused action is `.Err` of an `inbox.Error`**, not a fault, its `message` your
+- **A refused action is `Err` of an `inbox.Error`**, not a fault, its `message` your
   `error`. No call fails its slot by itself: the slot carries on unless it matches the result
-  and calls `fail`, as in `.Err(e) => fail(e.message)`, and a call left alone as a statement
+  and calls `fail`, as in `Err(e) => fail(e.message)`, and a call left alone as a statement
   is a load warning.
 - **A failing `on_claim`** releases the claim and fails the run: `on_run` never starts.
 - **A failing post-run hook** is logged, and never changes the run's outcome.
@@ -1178,7 +1178,7 @@ answers it.
   plugin as.
 - **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
   positionals in declaration order, named ones by name, an absent parameter its default or
-  left out. A string or an enum value (`at=.Top`) is a JSON string, the member's name, an
+  left out. A string or an enum value (`at=Top`) is a JSON string, the member's name, an
   `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `time` an integer of
   unix milliseconds, a `list` an array, a `map` an object, `nil` `null`, and one of your
   structs an object holding every field, a field the config left out its `default` — so
@@ -1196,10 +1196,10 @@ answers it.
   `{"machine":…,"service":…,"instance":…,"id":…}`, `instance` a string; its `scratch_dir`,
   a path on afkd's machine, is not sent. `nil` is `null`, and a named-only one left out is not
   in `args` ([The run a call is made in](#the-run-a-call-is-made-in)).
-- **Your reply is the call's result**: `.Ok(nil)` when `ok`, else `.Err` of an error whose
+- **Your reply is the call's result**: `Ok(nil)` when `ok`, else `Err` of an error whose
   `message` is your `error`, or `the plugin refused the action` when you send none. A
   returning action's ok reply also carries the `handle` it made, the `handles`, or the
-  `value` it answers, and is the call's `.Ok`
+  `value` it answers, and is the call's `Ok`
   ([An action that returns a handle](#an-action-that-returns-a-handle),
   [A value an action returns](#a-value-an-action-returns)).
 
@@ -1255,8 +1255,8 @@ digest :: service(interval) {
 
   on_run proc(run) {
     match inbox.note("digest ran in #{run.id}", labels=[ "digest" ]) {
-      .Ok(_) => { }
-      .Err(err) => fail("inbox.note: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("inbox.note: #{err.message}")
     }
   }
 }
@@ -1338,8 +1338,8 @@ name = "delete"
 
 `telegram.send(chat, body)` then returns a `result[telegram.Message, telegram.Error]`, as
 every call that gives a value or an error does
-([reference §2.9](language/reference.md#29-error-types)): `.Ok` of the message your plugin
-sent, `.Err` of your refusal. `edit` and `delete` name no `returns`, so each returns a
+([reference §2.9](language/reference.md#29-error-types)): `Ok` of the message your plugin
+sent, `Err` of your refusal. `edit` and `delete` name no `returns`, so each returns a
 `result[nil, telegram.Error]`.
 
 Your reply to a returning action carries the handle beside `ok`. Here a config sends a
@@ -1365,8 +1365,8 @@ message, then edits it:
   with a field its type does not declare, a value of another type, `null` for a field
   not typed `T?`, or an empty `id` ([failure and version skew](#failure-and-version-skew)).
   An action whose `returns` is `Message?` may answer ok with no `handle`, or `null`, which is
-  its `.Ok(nil)`.
-- **A refusal makes nothing.** `{"ok":false,"error":…}` is the call's `.Err`, and a `handle`
+  its `Ok(nil)`.
+- **A refusal makes nothing.** `{"ok":false,"error":…}` is the call's `Err`, and a `handle`
   beside it is ignored, as one is from an action that names no `returns`.
 - **The handle is the type your triggers hand over.** A `telegram.Message` the plugin sent
   and one a `service(telegram)` was passed are one type, so `telegram.edit` takes either,
@@ -1388,14 +1388,14 @@ nightly :: service(interval) {
 
   on_run proc(run) {
     match telegram.send("-100", "nightly build — ビルド started") {
-      .Ok(msg) => {
+      Ok(msg) => {
         $ make nightly
         match telegram.edit(msg, "#{msg.body}, done ✓") {
-          .Ok(_) => { }
-          .Err(edited) => fail("telegram.edit: #{edited.message}")
+          Ok(_) => { }
+          Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
-      .Err(e) => fail("telegram.send: #{e.message}")
+      Err(e) => fail("telegram.send: #{e.message}")
     }
   }
 }
@@ -1422,21 +1422,21 @@ deploys :: service(telegram) {
 
   on_claim proc(message) {
     match telegram.react(message, "👀") {
-      .Ok(_) => { }
-      .Err(seen) => fail("telegram.react: #{seen.message}")
+      Ok(_) => { }
+      Err(seen) => fail("telegram.react: #{seen.message}")
     }
   }
 
   on_run proc(run, message) {
     match telegram.reply(message, "deploying for #{message.sender_name} …") {
-      .Ok(sent) => {
+      Ok(sent) => {
         $ make deploy
         match telegram.edit(sent, "deployed ✓") {
-          .Ok(_) => { }
-          .Err(edited) => fail("telegram.edit: #{edited.message}")
+          Ok(_) => { }
+          Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
-      .Err(e) => fail("telegram.reply: #{e.message}")
+      Err(e) => fail("telegram.reply: #{e.message}")
     }
   }
 }
@@ -1498,7 +1498,7 @@ name = "comment"
 ```
 
 `tracker.issues(team, state)` then returns a `result[list[tracker.Issue], tracker.Error]`:
-`.Ok` of the issues your plugin read, in your order, `.Err` of your refusal. The plugin
+`Ok` of the issues your plugin read, in your order, `Err` of your refusal. The plugin
 declares no trigger kind, so every call is [a child for one call](#a-child-for-one-call).
 
 Your ok reply carries the list as `handles`, an array of handles each written as a
@@ -1524,7 +1524,7 @@ issues in Todo and comments on each:
   with no `handles`, or one whose element has a field its type does not declare, a value of
   another type, or an empty `id`. The fault names the element by its place,
   ``it answered `issues` with `handles[1]` whose field `title` is 42, and its manifest declares it str``.
-- **A refusal reads nothing.** `{"ok":false,"error":…}` is the call's `.Err`, and a
+- **A refusal reads nothing.** `{"ok":false,"error":…}` is the call's `Err`, and a
   `handles` beside it is ignored.
 - **A reply may run to 8 MiB**, so a page of a few hundred issues with their fields fits in
   one call. Page a longer listing with a parameter of your own.
@@ -1543,15 +1543,15 @@ triage :: service(interval) {
 
   on_run proc(run) {
     match tracker.issues(TEAM, "Todo") {
-      .Ok(issues) => {
+      Ok(issues) => {
         for issue in issues {
           match tracker.comment(TEAM, issue, "#{issue.title}: queued for triage") {
-            .Ok(_) => { }
-            .Err(commented) => fail("tracker.comment: #{commented.message}")
+            Ok(_) => { }
+            Err(commented) => fail("tracker.comment: #{commented.message}")
           }
         }
       }
-      .Err(e) => fail("tracker.issues: #{e.message}")
+      Err(e) => fail("tracker.issues: #{e.message}")
     }
   }
 }
@@ -1703,25 +1703,25 @@ order :: service(interval) {
 
   on_run proc(run) {
     match tracker.issues(TEAM, "Todo") {
-      .Ok(issues) => {
+      Ok(issues) => {
         if len(issues) < 2 { return }
         lead := issues[0]
         match tracker.move_to(TEAM, lead, "Next") {
-          .Ok(_) => { }
-          .Err(moved) => fail("tracker.move_to: #{moved.message}")
+          Ok(_) => { }
+          Err(moved) => fail("tracker.move_to: #{moved.message}")
         }
         for issue in slice(issues, 1) {
-          match tracker.relate(TEAM, issue, .Blocked_By, lead) {
-            .Ok(_) => { }
-            .Err(related) => fail("tracker.relate: #{related.message}")
+          match tracker.relate(TEAM, issue, Blocked_By, lead) {
+            Ok(_) => { }
+            Err(related) => fail("tracker.relate: #{related.message}")
           }
           match tracker.move_to(TEAM, issue, "Next", after=lead) {
-            .Ok(_) => { }
-            .Err(moved) => fail("tracker.move_to: #{moved.message}")
+            Ok(_) => { }
+            Err(moved) => fail("tracker.move_to: #{moved.message}")
           }
         }
       }
-      .Err(e) => fail("tracker.issues: #{e.message}")
+      Err(e) => fail("tracker.issues: #{e.message}")
     }
   }
 }
@@ -1812,8 +1812,8 @@ A member crosses the wire as its name, a JSON string, both ways:
 ← {"ok":true}
 ```
 
-A config writes a member `.High` where its type is known, as an argument here, and reads the
-ticket's `priority` as one, so it compares with `.Urgent`:
+A config writes a member `High` where its type is known, as an argument here, and reads the
+ticket's `priority` as one, so it compares with `Urgent`:
 
 <!-- example: enum-config -->
 ```conf
@@ -1824,16 +1824,16 @@ watch :: service(interval) {
   every 1h
 
   on_run proc(run) {
-    match desk.open("checkout returns 502 — 決済", priority=.High) {
-      .Ok(ticket) => {
-        if ticket.priority != .Urgent {
-          match desk.escalate(ticket, .Urgent) {
-            .Ok(_) => { }
-            .Err(e) => fail("desk.escalate: #{e.message}")
+    match desk.open("checkout returns 502 — 決済", priority=High) {
+      Ok(ticket) => {
+        if ticket.priority != Urgent {
+          match desk.escalate(ticket, Urgent) {
+            Ok(_) => { }
+            Err(e) => fail("desk.escalate: #{e.message}")
           }
         }
       }
-      .Err(e) => fail("desk.open: #{e.message}")
+      Err(e) => fail("desk.open: #{e.message}")
     }
   }
 }
@@ -1842,7 +1842,7 @@ watch :: service(interval) {
 Where no type says which enum a member is of, a config writes it in full,
 `desk.Priority.Urgent`, in a constant too. A setting of your enum takes the bare word, as an
 `enum` setting's does, `priority Urgent`, or the member in full, `desk.Priority.Urgent`, or
-a constant; `priority .Urgent` is an error. A string your plugin sends that is no member of
+a constant; `priority Urgent` is an error. A string your plugin sends that is no member of
 its enum is a malformed reply, as a value of another type is.
 
 #### A struct
@@ -1920,12 +1920,12 @@ oncall :: service(interval) {
   on_run proc(run) {
     account := helpdesk.Account{ token: env.get("DESK_TOKEN") ?? fail("DESK_TOKEN is unset") }
     match helpdesk.open(account, "checkout returns 502 — 決済") {
-      .Ok(ticket) => {
-        if ticket.priority == .Urgent {
+      Ok(ticket) => {
+        if ticket.priority == Urgent {
           $ notify-oncall #{ticket.title}
         }
       }
-      .Err(e) => fail("helpdesk.open: #{e.message}")
+      Err(e) => fail("helpdesk.open: #{e.message}")
     }
   }
 }
@@ -1977,7 +1977,7 @@ with a JSON array of strings, and its call gives a `result[list[str], helpdesk.E
 ```
 
 An ok reply with no `value`, or one that is not of the type, is malformed, and the call is
-its `.Err`: ``it answered `files` with a `value` of [3], and its manifest says it returns a list[str]``.
+its `Err`: ``it answered `files` with a `value` of [3], and its manifest says it returns a list[str]``.
 A `returns` of `T?`, `"Account?"` or `"int?"`, reads an ok reply whose `value` is `null` or
 left out as `nil`. A `time` crosses as an integer of unix milliseconds, read to the whole
 second.
@@ -2035,8 +2035,8 @@ deploy :: service(interval) {
 
   on_run proc(run) {
     match audit.record("deployed build 412 — デプロイ", run=run) {
-      .Ok(_) => { }
-      .Err(e) => fail("audit.record: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("audit.record: #{e.message}")
     }
   }
 }

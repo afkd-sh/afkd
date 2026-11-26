@@ -17,7 +17,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     add_one: proc(y: int, ~prompt: str = _, ~effort: Effort = _) -> str = fn.partial(add, x=1)
     $ echo "#{add_one(10)}"
-    $ echo "#{add_one(10, effort=.Low)}"
-    $ echo "#{add_one(-3, prompt="Summe — 合計", effort=.High)}"
+    $ echo "#{add_one(10, effort=Low)}"
+    $ echo "#{add_one(-3, prompt="Summe — 合計", effort=High)}"
   }
 }

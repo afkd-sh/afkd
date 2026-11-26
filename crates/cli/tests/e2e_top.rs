@@ -3074,13 +3074,13 @@ svc :: service(interval) {
 }
 
 /// The shared-lane fixture of the `ops.heavy` test below, package main's half: `b` joins
-/// the lane qualified at a level of its own, `queue ops.heavy(priority=.High)`, and `loner`
+/// the lane qualified at a level of its own, `queue ops.heavy(priority=High)`, and `loner`
 /// joins no lane.
 const QUEUE_MAIN: &str = r#"import "afkd"; import "svc:interval"
 b :: service(interval) {
   every 1h
 
-  queue ops.heavy(priority=.High)
+  queue ops.heavy(priority=High)
 
   on_run proc(run: afkd.Run) {
     $ true

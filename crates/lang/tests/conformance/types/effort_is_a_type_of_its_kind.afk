@@ -1,13 +1,13 @@
 // case: fail
 // spec: 2.4, 14.23
-// `claude.Effort` is the enum of claude's `effort` words: `.High` alone names no enum, so a
-// local of it is written with its type, and a member it has not is an error. A plugin's worker
-// kind has no `Effort`.
+// `claude.Effort` is the enum of claude's `effort` words: `High` alone, where no enum is
+// expected, is an unknown name hinted with the enum in full, and a member it has not is an
+// error. A plugin's worker kind has no `Effort`.
 import "ai:claude"
 import "@test/scribe"
 
 pick :: proc() -> claude.Effort {
-  effort := .High // error: cannot tell which enum .High belongs to // hint: write effort: claude.Effort = .High
+  effort := High // error: unknown name "High" // hint: did you mean claude.Effort.High?
   effort
 }
 

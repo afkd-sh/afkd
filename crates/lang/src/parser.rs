@@ -70,17 +70,8 @@ pub const RETIRED_RESULT: &str = "Result";
 /// still keys a setting and names a member after a dot.
 pub const MATCH: &str = "match";
 
-/// The word the parser recognises before a `(` as meaning a result that worked: `Ok(…)`, as
-/// a value or a pattern, is read as `.Ok(…)` and reported with a hint that writes it (§5.4).
-pub const OK: &str = "Ok";
-
-/// The word the parser recognises before a `(` as meaning a result that did not work:
-/// `Err(…)`, as a value or a pattern, is read as `.Err(…)` and reported with a hint that
-/// writes it (§5.4).
-pub const ERR: &str = "Err";
-
 /// What a match arm starts with (§7.12), as an error that finds something else names it.
-const PATTERN: &str = "a pattern: .member, .member(…) or _";
+const PATTERN: &str = "a pattern: Member, Member(…) or _";
 
 /// What a `mut` where none belongs is reported as (§2.5).
 const MISPLACED_MUT: &str = "`mut` marks only a local, an arm's binding or a parameter";
@@ -102,35 +93,12 @@ const MUT_ON_FIELD: &str =
 const MUT_ON_DISCARD: &str = "drop the mut: _ binds nothing";
 const MUT_ON_ASSIGNMENT: &str = "write mut before a name := declares: mut <name> := …";
 
-/// The word, [`OK`] or [`ERR`], that `expr` is written as in the source when it is a member
-/// the parser read from one, `text` being the source at its span: such a member keeps the
-/// word's span, so no dot precedes it, as one does a written `.Ok` or `.Err`.
-pub(crate) fn written_result_word(expr: &Expr, text: &str) -> Option<&'static str> {
-    let ExprKind::EnumValue(member) = &expr.kind else {
-        return None;
-    };
-    if member.span != expr.span {
-        return None;
-    }
-    [(OK, OK_MEMBER), (ERR, ERR_MEMBER)]
-        .into_iter()
-        .find(|(word, name)| text == *word && member.name == *name)
-        .map(|(word, _)| word)
-}
-
-/// The hint for [`OK`] or [`ERR`], `written`, before `rest`, the call or pattern read from
-/// it: the same text with the member it means, `write .Ok(3)`.
-pub(crate) fn result_word_hint(written: &str, rest: &str) -> String {
-    let member = if written == OK { OK_MEMBER } else { ERR_MEMBER };
-    format!("write {}", snippet(&format!(".{member}{rest}")))
-}
-
-/// The member of a result that worked (§5.4): `.Ok(value)` builds one, and `.Ok(v)`
-/// matches one.
+/// The member of a result that worked (§5.4): `Ok(value)` builds one, and `Ok(v)` matches
+/// one.
 pub const OK_MEMBER: &str = "Ok";
 
-/// The member of a result that did not work (§5.4): `.Err(error)` builds one, and
-/// `.Err(e)` matches one.
+/// The member of a result that did not work (§5.4): `Err(error)` builds one, and `Err(e)`
+/// matches one.
 pub const ERR_MEMBER: &str = "Err";
 
 /// Which of a result's members `name` is: `Some(true)` for `Ok`, `Some(false)` for `Err`,
@@ -514,7 +482,7 @@ enum Noun {
     Members,
     /// The types of the values an enum's member carries.
     Values,
-    /// The places of a member's pattern, `.Failed(why, _)`.
+    /// The places of a member's pattern, `Failed(why, _)`.
     Places,
 }
 
@@ -677,6 +645,10 @@ struct Parser<'s> {
     too_deep: bool,
     /// Inside a map literal's braces, where line breaks are insignificant (§2.3).
     map_depth: usize,
+    /// Parsing the head of an `if`, `match`, `for … in` or `with`, outside any bracket: a
+    /// `{` after a bare type-like name there opens the head's block unless it reads as a
+    /// struct literal by what follows it (see `at_struct_lit`).
+    in_head: bool,
     /// Parsing one `#{…}`, whose end reads as its `}`.
     in_interp: bool,
     /// The agent kinds the load knows, whose types a hint names.
@@ -708,6 +680,7 @@ impl<'s> Parser<'s> {
             depth,
             too_deep: false,
             map_depth: 0,
+            in_head: false,
             in_interp,
             agents,
         }
@@ -2203,7 +2176,7 @@ impl<'s> Parser<'s> {
                     format!("a member named {} cannot carry values", name.name),
                 )
                 .hint(format!(
-                    ".{}(…) builds a result; pick another name for the member",
+                    "{}(…) builds a result; pick another name for the member",
                     name.name
                 )),
             );
@@ -2520,9 +2493,9 @@ impl<'s> Parser<'s> {
         if self.eat(&TokenKind::Kw(Keyword::In)).is_none() {
             return Err(self.expected("`in`"));
         }
-        let lo = self.expr()?;
+        let lo = self.with_head(true, Self::expr)?;
         let iter = if self.eat(&TokenKind::DotDotLt).is_some() {
-            let hi = self.expr()?;
+            let hi = self.with_head(true, Self::expr)?;
             ForIter::Range { lo, hi }
         } else {
             ForIter::Expr(lo)
@@ -2557,7 +2530,7 @@ impl<'s> Parser<'s> {
                     self.unclosed(open, "{", "}");
                     return (out, false);
                 }
-                _ => match line(self) {
+                _ => match self.with_head(false, &mut line) {
                     Ok(value) => {
                         out.push(value);
                         self.term(what);
@@ -3421,7 +3394,7 @@ impl<'s> Parser<'s> {
     /// `if cond { } [else if … | else { }]`.
     fn if_stmt(&mut self) -> PResult<IfStmt> {
         let start = self.bump().start;
-        let cond = self.expr()?;
+        let cond = self.with_head(true, Self::expr)?;
         let then = self.block()?;
         let follows = self.at_else();
         if matches!(follows, Follows::Else) {
@@ -3450,7 +3423,7 @@ impl<'s> Parser<'s> {
     /// `with scope { }`.
     fn with(&mut self) -> PResult<WithExpr> {
         self.bump();
-        let scope = self.expr()?;
+        let scope = self.with_head(true, Self::expr)?;
         let body = self.block()?;
         Ok(WithExpr { scope, body })
     }
@@ -3509,7 +3482,7 @@ impl<'s> Parser<'s> {
     /// `;`.
     fn match_stmt(&mut self) -> PResult<MatchStmt> {
         let start = self.bump().start;
-        let value = self.expr()?;
+        let value = self.with_head(true, Self::expr)?;
         if !self.at(&TokenKind::LBrace) {
             return Err(self.expected("`{` and the match's arms"));
         }
@@ -3586,9 +3559,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// A match arm's pattern: `.member`, `.member(name, …)` with `_` for any place, or
-    /// `_`. `Ok(name)` and `Err(name)` are read as `.Ok(name)` and
-    /// `.Err(name)`, and reported.
+    /// A match arm's pattern: `Member`, `Member(name, …)` with `_` for any place, or `_`.
     fn pattern(&mut self) -> PResult<Pattern> {
         let start = self.peek().span.start;
         let kind = match self.peek_kind() {
@@ -3596,28 +3567,7 @@ impl<'s> Parser<'s> {
                 self.bump();
                 PatternKind::Any
             }
-            TokenKind::Ident(word)
-                if matches!(word.as_str(), OK | ERR) && self.nth(1) == &TokenKind::LParen =>
-            {
-                let member = if word == OK { OK_MEMBER } else { ERR_MEMBER };
-                let found = self.describe(self.peek());
-                let name = Ident {
-                    name: member.to_owned(),
-                    span: self.bump(),
-                };
-                let open = self.bump();
-                let places = self.pattern_places(open);
-                self.report_result_word_pattern(name.span, &found);
-                match places {
-                    Some(places) => PatternKind::Member {
-                        name,
-                        places: Some(places),
-                    },
-                    None => PatternKind::Error,
-                }
-            }
-            TokenKind::Dot if matches!(self.nth(1), TokenKind::Ident(_)) => {
-                self.bump();
+            TokenKind::Ident(_) => {
                 let name = self.ident("a member name")?;
                 match self.eat(&TokenKind::LParen) {
                     None => PatternKind::Member { name, places: None },
@@ -3656,37 +3606,6 @@ impl<'s> Parser<'s> {
             })
         });
         whole.then_some(places)
-    }
-
-    /// Reads a callee `expr` that is [`OK`] or [`ERR`] as the member `.Ok` or `.Err` it
-    /// means, so nothing cascades. The member keeps the word's span, where the source still
-    /// says `Ok` ([`written_result_word`]): the resolver reports it there, since only it
-    /// knows whether the package declares the word, and the printer writes it as written.
-    fn retired_result_word(expr: &mut Expr) {
-        let ExprKind::Name(word) = &expr.kind else {
-            return;
-        };
-        let member = match word.as_str() {
-            OK => OK_MEMBER,
-            ERR => ERR_MEMBER,
-            _ => return,
-        };
-        expr.kind = ExprKind::EnumValue(Ident {
-            name: member.to_owned(),
-            span: expr.span,
-        });
-    }
-
-    /// Reports `Ok` or `Err` at `word`, read as a pattern, which `found` describes: the error
-    /// any other word before a `(` there is, whose hint writes the pattern read from it up to
-    /// here with `.Ok` or `.Err`.
-    fn report_result_word_pattern(&mut self, word: Span, found: &str) {
-        let written = &self.src[word.start..word.end];
-        let rest = self.since(word.end);
-        let rest = &self.src[rest.start..rest.end];
-        let diag = Diagnostic::error(word, format!("expected {PATTERN}, found {found}"))
-            .hint(result_word_hint(written, rest));
-        self.diags.push(diag);
     }
 
     /// What follows an `if`'s block. An `else` on the next line is reported, and the
@@ -4024,10 +3943,8 @@ impl<'s> Parser<'s> {
             pipe: Some(op_span),
         };
         let kind = if name_path(&rhs) {
-            let mut callee = rhs;
-            Self::retired_result_word(&mut callee);
             ExprKind::Call {
-                callee: Box::new(callee),
+                callee: Box::new(rhs),
                 args: vec![piped],
             }
         } else {
@@ -4164,7 +4081,6 @@ impl<'s> Parser<'s> {
                     }
                 }
                 _ => {
-                    Self::retired_result_word(&mut expr);
                     let args = self.comma_list(token.span, Noun::Args, Self::arg);
                     ExprKind::Call {
                         callee: Box::new(expr),
@@ -4225,6 +4141,21 @@ impl<'s> Parser<'s> {
         if self.src[expr.span.end..brace.start].contains('\n') {
             return false;
         }
+        if self.in_head {
+            // A head's `{` opens its block, which may start with a name: only `IDENT :`, a
+            // touching `{}` or several fields written alone, `{ a, b }`, make a literal, as
+            // `if p == Point{ x: 1 } {` does.
+            let i = self.inside_brace(at);
+            return match (
+                &self.tokens[i].kind,
+                self.tokens.get(i + 1).map(|t| &t.kind),
+            ) {
+                (TokenKind::Ident(_), Some(TokenKind::Colon)) => !self.typed_local_at(i),
+                (TokenKind::Ident(_), Some(TokenKind::Comma)) => self.fields_alone_at(i),
+                (TokenKind::RBrace, _) => brace.start == expr.span.end,
+                _ => false,
+            };
+        }
         self.struct_lit_at(at, expr.span.end, last)
             || type_like(last)
                 && matches!(self.tokens[self.inside_brace(at)].kind, TokenKind::Ident(_))
@@ -4245,6 +4176,42 @@ impl<'s> Parser<'s> {
             (TokenKind::RBrace, _) => self.tokens[brace].span.start == name_end,
             _ => false,
         }
+    }
+
+    /// Whether the tokens from `at`, the first inside a `{`, are two or more names apart by
+    /// `,`, each of which may be written with a `name:` value after the first, and then the
+    /// `}`: the fields of a literal, some written alone, where a block of statements has no
+    /// such line.
+    fn fields_alone_at(&self, at: usize) -> bool {
+        let mut i = at;
+        let mut names = 0;
+        loop {
+            while self.tokens[i].kind == TokenKind::Newline {
+                i += 1;
+            }
+            match (
+                &self.tokens[i].kind,
+                self.tokens.get(i + 1).map(|t| &t.kind),
+            ) {
+                (TokenKind::Ident(_), Some(TokenKind::Comma)) => {
+                    names += 1;
+                    i += 2;
+                }
+                (TokenKind::Ident(_), Some(TokenKind::RBrace | TokenKind::Colon)) => {
+                    return names > 0
+                }
+                (TokenKind::RBrace, _) => return names > 1,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Runs `read` with [`in_head`](Parser::in_head) set to `on`, and puts it back.
+    fn with_head<T>(&mut self, on: bool, read: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_head, on);
+        let out = read(self);
+        self.in_head = saved;
+        out
     }
 
     /// The index of the first token after the `{` at token `brace`, past line breaks.
@@ -4347,18 +4314,6 @@ impl<'s> Parser<'s> {
                 return Ok(Expr::new(ExprKind::Match(Box::new(stmt)), span));
             }
             TokenKind::Ident(name) => ExprKind::Name(name.clone()),
-            // `.member`, the name touching the dot; `. 5` is no operand.
-            TokenKind::Dot if self.tokens[self.index(1)].span.start == span.end => {
-                let dot = self.bump();
-                let TokenKind::Ident(name) = self.peek_kind() else {
-                    return Err(self.expected("a member name after `.`"));
-                };
-                let ident = Ident {
-                    name: name.clone(),
-                    span: self.bump(),
-                };
-                return Ok(Expr::new(ExprKind::EnumValue(ident), self.since(dot.start)));
-            }
             TokenKind::Invalid => ExprKind::Error,
             TokenKind::Str(_) | TokenKind::Fenced(_) => {
                 return Ok(Expr::new(ExprKind::Str(self.str_lit()), span));
@@ -4500,7 +4455,7 @@ impl<'s> Parser<'s> {
     /// and its closer. On an error it skips to the closer and stands in an `Error`.
     fn bracketed(&mut self, open: Span, close: &TokenKind, opener: &str, closer: &str) -> Expr {
         let start = self.peek().span.start;
-        let expr = self.expr();
+        let expr = self.with_head(false, Self::expr);
         self.close_bracket(open, start, expr, close, opener, closer)
     }
 
@@ -4584,7 +4539,7 @@ impl<'s> Parser<'s> {
                 _ => {}
             }
             let start = self.peek().span.start;
-            if let Ok(value) = item(self) {
+            if let Ok(value) = self.with_head(false, &mut item) {
                 // Room for one first, which most literals hold.
                 if items.capacity() == 0 {
                     items.reserve_exact(1);

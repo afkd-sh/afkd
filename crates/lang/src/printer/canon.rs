@@ -427,7 +427,6 @@ impl Canon<'_> {
             | ExprKind::Nil
             | ExprKind::SelfRef
             | ExprKind::Name(_)
-            | ExprKind::EnumValue(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)
             | ExprKind::Error => {}

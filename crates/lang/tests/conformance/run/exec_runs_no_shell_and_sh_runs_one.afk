@@ -9,11 +9,11 @@ site :: service(manual) {
     one := exec([ "echo", "a; echo b" ])
     two := sh("echo a; echo b")
     worked := match one {
-      .Ok(_) => match two {
-        .Ok(_) => true
-        .Err(_) => false
+      Ok(_) => match two {
+        Ok(_) => true
+        Err(_) => false
       }
-      .Err(_) => false
+      Err(_) => false
     }
     $ echo #{worked}
   }

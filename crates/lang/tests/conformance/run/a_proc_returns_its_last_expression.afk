@@ -20,15 +20,15 @@ sign :: proc(n: int) -> str {
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .Ok(7)
+    return Ok(7)
   }
-  .Err("no lane named #{name}")
+  Err("no lane named #{name}")
 }
 
 lane :: proc(name: str) -> int {
   match lane_of(name) {
-    .Ok(v) => v * 2
-    .Err(e) => {
+    Ok(v) => v * 2
+    Err(e) => {
       $ echo skipped: #{e}
       0
     }

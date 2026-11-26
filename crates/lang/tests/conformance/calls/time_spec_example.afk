@@ -15,10 +15,10 @@ catalogue :: service(manual) {
     for _ in 0..<50 {
       if afkd.is_stopping() || time.since(start) > 30m { break }
       match researcher(NEXT_ROW_PROMPT) {
-        .Ok(said) => {
+        Ok(said) => {
           if said == "done" { break }
         }
-        .Err(e) => fail("researcher: #{e.message}")
+        Err(e) => fail("researcher: #{e.message}")
       }
     }
   }

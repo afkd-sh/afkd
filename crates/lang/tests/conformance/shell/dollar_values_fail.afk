@@ -14,7 +14,7 @@ site :: service(manual) {
     mut s := "日本"
     // error-next: expected str, found result[afkd.Process_Result, afkd.Process_Error] // note: s is declared here (daemon.afk:14)
     s = $ ls
-    // error-next: $ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values // hint: give it one name and match that: r := $ ls, then match r { .Ok(a) => …; .Err(b) => … }
+    // error-next: $ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values // hint: give it one name and match that: r := $ ls, then match r { Ok(a) => …; Err(b) => … }
     a, b := $ ls
     repo := Repo{ path: "/srv/ünï" }
     // error-next: cannot interpolate a Repo // hint: interpolate one of its fields: #{repo.<field>}

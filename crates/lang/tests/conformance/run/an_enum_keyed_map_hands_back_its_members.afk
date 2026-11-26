@@ -15,23 +15,23 @@ deploy :: proc(t: Target) {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut counts: map[Target, int] = { Production: 2 }
-    counts[.Staging] = 1
+    counts[Staging] = 1
     for t in keys(counts) {
       match t {
-        .Staging => $ echo #{t}: 試験 #{counts[t] ?? 0}
-        .Production => $ echo #{t}: 本番 #{counts[t] ?? 0}
+        Staging => $ echo #{t}: 試験 #{counts[t] ?? 0}
+        Production => $ echo #{t}: 本番 #{counts[t] ?? 0}
       }
       deploy(t)
     }
-    delete_key(counts, .Production)
-    $ echo left #{len(counts)} #{has_key(counts, .Staging)} #{has_key(counts, .Production)}
+    delete_key(counts, Production)
+    $ echo left #{len(counts)} #{has_key(counts, Staging)} #{has_key(counts, Production)}
     match json.decode[map[Target, int]]("{\"Staging\": 2, \"Production\": 0}") {
-      .Ok(read) => $ echo decoded #{len(read)}, staging #{read[.Staging] ?? -1}
-      .Err(e) => $ echo #{e.path}: #{e.message}
+      Ok(read) => $ echo decoded #{len(read)}, staging #{read[Staging] ?? -1}
+      Err(e) => $ echo #{e.path}: #{e.message}
     }
     match json.decode[map[Target, int]]("{\"Staging\": 1, \"nope 🦀\": 1}") {
-      .Ok(read) => $ echo decoded #{len(read)}
-      .Err(e) => $ echo #{e.path}: #{e.message}
+      Ok(read) => $ echo decoded #{len(read)}
+      Err(e) => $ echo #{e.path}: #{e.message}
     }
   }
 }

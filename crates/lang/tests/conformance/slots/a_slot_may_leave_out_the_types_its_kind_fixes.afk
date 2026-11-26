@@ -57,7 +57,7 @@ hook :: service(webhook) {
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_claim proc(card) {
-    _ = kanban.move_to(card, "進行中 🚧", at=.Top)
+    _ = kanban.move_to(card, "進行中 🚧", at=Top)
   }
   on_run proc(run, card: kanban.Card) {
     $ echo #{run.id} #{card.title}

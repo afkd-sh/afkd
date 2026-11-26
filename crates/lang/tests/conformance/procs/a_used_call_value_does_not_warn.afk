@@ -9,8 +9,8 @@ critic :: agent(claude) { model "opus" }
 
 report :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) {
   match r {
-    .Ok(done) => $ echo #{done.stdout}
-    .Err(e) => $ echo #{e.code}
+    Ok(done) => $ echo #{done.stdout}
+    Err(e) => $ echo #{e.code}
   }
 }
 
@@ -26,22 +26,22 @@ uses :: proc(p: str, card: kanban.Card) -> result[afkd.Process_Result, afkd.Proc
     `
   )
   match sh("make check") {
-    .Ok(_) => {
+    Ok(_) => {
       made := match err {
-        .Ok(_) => "made"
-        .Err(e) => e.message
+        Ok(_) => "made"
+        Err(e) => e.message
       }
       tested := match r {
-        .Ok(_) => "passed"
-        .Err(e) => e.message
+        Ok(_) => "passed"
+        Err(e) => e.message
       }
       $ echo #{tested} #{made} #{reply ?? ""}
     }
-    .Err(_) => { }
+    Err(_) => { }
   }
   match fs.make_dir(p) {
-    .Ok(_) => { }
-    .Err(_) => report(sh("make clean"))
+    Ok(_) => { }
+    Err(_) => report(sh("make clean"))
   }
   rs := [ sh("a"), sh("b") ]
   $ echo #{len(rs)}

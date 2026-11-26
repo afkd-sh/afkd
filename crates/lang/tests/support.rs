@@ -514,7 +514,7 @@ fn dump_match(stmt: &MatchStmt, depth: usize, out: &mut String) {
 fn pattern(pattern: &Pattern) -> String {
     let bound = |name: &Option<Ident>| name.as_ref().map_or("_", |n| n.name.as_str()).to_owned();
     match &pattern.kind {
-        PatternKind::Member { name, places: None } => format!(".{}", name.name),
+        PatternKind::Member { name, places: None } => name.name.clone(),
         PatternKind::Member {
             name,
             places: Some(places),
@@ -523,7 +523,7 @@ fn pattern(pattern: &Pattern) -> String {
                 .iter()
                 .map(|p| format!("{}{}", mut_word(p.mutable), bound(&p.name)))
                 .collect();
-            format!(".{}({})", name.name, places.join(", "))
+            format!("{}({})", name.name, places.join(", "))
         }
         PatternKind::Any => "_".to_owned(),
         PatternKind::Error => "<error>".to_owned(),
@@ -646,7 +646,6 @@ fn expr(e: &Expr) -> String {
         ExprKind::Nil => "nil".into(),
         ExprKind::SelfRef => "self".into(),
         ExprKind::Name(name) => name.clone(),
-        ExprKind::EnumValue(member) => format!(".{}", member.name),
         ExprKind::List(items) => {
             let items: Vec<String> = items.iter().map(expr).collect();
             format!("[{}]", items.join(", "))
@@ -1199,7 +1198,6 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         | ExprKind::Nil
         | ExprKind::SelfRef
         | ExprKind::Name(_)
-        | ExprKind::EnumValue(_)
         | ExprKind::Type(_)
         | ExprKind::Types(_)
         | ExprKind::Error => {}

@@ -15,8 +15,8 @@ import "svc:interval"
 // Runs `cmd` bounded by `limit`, and fails when it does not succeed.
 check :: proc(cmd: str, limit: duration) {
   match sh(cmd, timeout=limit) {
-    .Ok(_) => { }
-    .Err(r) => fail("#{cmd}: #{r.message}")
+    Ok(_) => { }
+    Err(r) => fail("#{cmd}: #{r.message}")
   }
 }
 

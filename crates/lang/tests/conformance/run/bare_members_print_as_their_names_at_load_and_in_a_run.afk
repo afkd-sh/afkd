@@ -1,0 +1,71 @@
+// case: run
+// spec: 2.4, 5.4, 14.10
+// A bare member is its name, whether a proc worked it out at load or the run did: a plain member
+// interpolates as its name, a member that carries values and a result built at load or in the
+// run encode as JSON, and each compares equal to the one the other side built.
+import "afkd"; import "svc:manual"; import "std:json"
+
+Build :: enum { Queued, Running(int), Failed(str, int) }
+
+Level :: enum { Low, High }
+
+/// The state a build with `n` steps left is in.
+///
+/// Parameters:
+///   n : The steps left, below 0 when it failed.
+///
+/// Returns its state.
+state_of :: proc(n: int) -> Build {
+  if n == 0 {
+    return Queued
+  }
+  if n < 0 {
+    return Failed("negative", n)
+  }
+  Running(n)
+}
+
+/// The state of `n`, or why it has none.
+///
+/// Parameters:
+///   n : The steps left.
+///
+/// Returns its state, or why there is none.
+check :: proc(n: int) -> result[Build, str] {
+  if n > 9 {
+    return Err("too many steps")
+  }
+  Ok(state_of(n))
+}
+
+/// The levels a proc works out at load.
+///
+/// Returns them in order.
+both_levels :: proc() -> list[Level] {
+  [ Low, High ]
+}
+
+AT_LOAD :: state_of(2)
+CHECKED :: check(3)
+LEVELS  :: both_levels()
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    level: Level = High
+    now := state_of(2)
+    $ echo #{level} #{LEVELS[0]} #{LEVELS[1]} #{now == AT_LOAD} #{level == LEVELS[1]} #{level != Low}
+    $ echo #{json.encode(now)} #{json.encode(AT_LOAD)} #{json.encode(state_of(0))}
+    match check(3) {
+      Ok(built) => $ echo built #{json.encode(built)} #{built == AT_LOAD}
+      Err(why) => $ echo #{why}
+    }
+    match CHECKED {
+      Ok(loaded) => $ echo loaded #{json.encode(loaded)}
+      Err(why) => $ echo #{why}
+    }
+    match check(12) {
+      Ok(_) => $ echo none
+      Err(why) => $ echo failed #{why}
+    }
+  }
+}

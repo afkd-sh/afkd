@@ -1,5 +1,5 @@
 //! `std:fs`'s listing, copying and linking calls (reference §14.3), over the file seam. The
-//! reads, `list_dir`, `glob` and `stat`, return a result, `.Ok` of their value or `.Err` of an
+//! reads, `list_dir`, `glob` and `stat`, return a result, `Ok` of their value or `Err` of an
 //! `fs.Error`, and open no node. The writes, `copy`, `move`, `append_file` and `symlink`,
 //! each open one `Fs` node labelled `fs.<verb>(args)`, as the call is written, and hand
 //! back `nil` or an `fs.Error`. An `fs.Error`'s `message` is the bare reason, and its `path`
@@ -26,8 +26,8 @@ const EMPTY_PATTERN: &str = "the pattern is empty";
 const GLOBSTAR_ALONE: &str = "** must be a whole name between separators, as in \"docs/**/*.md\"";
 
 impl Evaluator<'_, '_> {
-    /// `fs.list_dir(path)`'s result (§14.2): `.Ok` of every name in the directory but `.` and
-    /// `..`, sorted byte-wise; or `.Err` of the `fs.Error` of why it could not be read. A name
+    /// `fs.list_dir(path)`'s result (§14.2): `Ok` of every name in the directory but `.` and
+    /// `..`, sorted byte-wise; or `Err` of the `fs.Error` of why it could not be read. A name
     /// that is not UTF-8 is an error, since the list promises every name. A fault is an
     /// argument the checker rules out.
     pub(super) fn fs_list_dir(
@@ -55,8 +55,8 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `fs.glob(pattern)`'s result (§14.2): `.Ok` of the paths the pattern matches, sorted
-    /// byte-wise without repeats, `[]` when none does; or `.Err` of the `fs.Error` of why the
+    /// `fs.glob(pattern)`'s result (§14.2): `Ok` of the paths the pattern matches, sorted
+    /// byte-wise without repeats, `[]` when none does; or `Err` of the `fs.Error` of why the
     /// pattern is wrong, whose `path` is the pattern. A fault is an argument the checker rules
     /// out.
     pub(super) fn fs_glob(
@@ -76,8 +76,8 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `fs.stat(path)`'s result (§14.2): `.Ok` of the `fs.Stat` of the entry itself, a link not
-    /// followed; or `.Err` of the `fs.Error` of why it could not be read. A fault is an argument
+    /// `fs.stat(path)`'s result (§14.2): `Ok` of the `fs.Stat` of the entry itself, a link not
+    /// followed; or `Err` of the `fs.Error` of why it could not be read. A fault is an argument
     /// the checker rules out.
     pub(super) fn fs_stat(
         &self,
@@ -114,7 +114,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `fs.copy(from, to)` or `fs.move(from, to)` (§14.2), `verb` naming which, as its own
-    /// node: `.Ok(nil)`, or `.Err` of the `fs.Error` of the side that failed.
+    /// node: `Ok(nil)`, or `Err` of the `fs.Error` of the side that failed.
     pub(super) fn fs_transfer(
         &self,
         frame: &mut Frame,
@@ -155,7 +155,7 @@ impl Evaluator<'_, '_> {
         })))
     }
 
-    /// `fs.append_file(path, text)` (§14.2) as its own node: `.Ok(nil)`, or `.Err` of the
+    /// `fs.append_file(path, text)` (§14.2) as its own node: `Ok(nil)`, or `Err` of the
     /// `fs.Error` of why `text` could not be added.
     pub(super) fn fs_append_file(
         &self,
@@ -179,7 +179,7 @@ impl Evaluator<'_, '_> {
         ))
     }
 
-    /// `fs.symlink(target, link)` (§14.2) as its own node: `.Ok(nil)`, or `.Err` of the
+    /// `fs.symlink(target, link)` (§14.2) as its own node: `Ok(nil)`, or `Err` of the
     /// `fs.Error` of why the link could not be made, whose `path` is the link. The target is
     /// written as given.
     pub(super) fn fs_symlink(

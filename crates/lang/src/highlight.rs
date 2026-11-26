@@ -20,7 +20,7 @@ pub enum Role {
     Identity,
     /// A string or a backtick string, and its escapes: text written as is.
     String,
-    /// A number, a duration, `true`/`false`/`nil`, an enum value, a shell flag.
+    /// A number, a duration, `true`/`false`/`nil`, a shell flag.
     Literal,
     /// Worked out when it is evaluated, at load in a constant, a setting or a default and in a
     /// run in code, or handed on: an interpolation, a `$` line's text and its `$VAR`s.
@@ -103,11 +103,6 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
             Paint::Ink => {}
         }
     }
-    // An enum value's match starts at its `.`, before the word's, so the grammar paints it
-    // over the word; the patterns below start earlier still and paint over it in turn.
-    for index in 0..tokens.len() {
-        paint.enum_value(tokens, index);
-    }
     // The grammar's patterns that read more than one token, which it tries before the
     // single words above wherever both could match.
     for (index, token) in tokens.iter().enumerate() {
@@ -185,8 +180,7 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
         | TokenKind::FatArrow
         | TokenKind::DotDotLt => Paint::Role(Role::Structure),
         TokenKind::ColonEq => Paint::Role(Role::Operator),
-        // The plain operators and the punctuation are the ink by design; a `.` that opens
-        // an enum value is painted over by the enum pass.
+        // The plain operators and the punctuation, `.` included, are the ink by design.
         TokenKind::OpEq(_)
         | TokenKind::Bang
         | TokenKind::AndAnd
@@ -686,25 +680,6 @@ impl<'a> Painter<'a> {
     /// Whether `start..end` holds at least one space or tab and nothing else: `\s+`.
     fn spaced(&self, start: usize, end: usize) -> bool {
         start < end && self.blank(start, end)
-    }
-
-    /// The grammar's `enum-value`: a `.` touching the name after it, where the byte before
-    /// the `.` is not a word's, a closing bracket's, a quote's or another `.`, paints the
-    /// two as one literal.
-    fn enum_value(&mut self, tokens: &[Token], index: usize) {
-        let (Some(dot), Some(name)) = (tokens.get(index), tokens.get(index + 1)) else {
-            return;
-        };
-        let operand = self.src.as_bytes()[..dot.span.start]
-            .last()
-            .is_none_or(|b| !(b.is_ascii_alphanumeric() || b"_)]}\".".contains(b)));
-        if dot.kind == TokenKind::Dot
-            && matches!(name.kind, TokenKind::Ident(_) | TokenKind::Kw(_))
-            && dot.span.end == name.span.start
-            && operand
-        {
-            self.span(Span::new(dot.span.start, name.span.end), Role::Literal);
-        }
     }
 
     /// The grammar's `import`: `import "@scope/name"` paints its path as a name, and an

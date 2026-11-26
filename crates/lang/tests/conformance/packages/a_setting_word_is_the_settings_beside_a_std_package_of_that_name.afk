@@ -1,7 +1,7 @@
 // case: fail
 // spec: 12.5, 7.2
-// An agent's enum setting takes its member with a dot, which no std package of that name
-// shadows: `permission_mode=.Manual` beside `import "svc:manual"` is the member. A bare
+// An agent's enum setting takes its member bare, which no std package of that name
+// shadows: `permission_mode=Manual` beside `import "svc:manual"` is the member. A bare
 // `manual` is the std package, which is no value, wherever it stands.
 import "afkd"
 import "svc:manual"

@@ -7,8 +7,8 @@
 import "std:io"
 
 main :: proc(args: list[str]) {
-  critic := claude.agent(model=opus) // error: agent kind claude is not imported in this file // hint: add import "ai:claude" at the top of the file // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
-  other := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
-  quick := codex.agent(effort=High) // error: agent kind codex is not imported in this file // hint: add import "ai:codex" at the top of the file // error: unknown name "High" // note: an enum value is written with a leading dot // hint: write .High
-  checker := codex.agent[list[str]](effort=High) // error: unknown name "High" // note: an enum value is written with a leading dot // hint: write .High
+  critic := claude.agent(model=opus) // error: agent kind claude is not imported in this file // hint: add import "ai:claude" at the top of the file // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  other := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  quick := codex.agent(effort=Hihg) // error: agent kind codex is not imported in this file // hint: add import "ai:codex" at the top of the file // error: unknown name "Hihg" // hint: did you mean High?
+  checker := codex.agent[list[str]](effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
 }

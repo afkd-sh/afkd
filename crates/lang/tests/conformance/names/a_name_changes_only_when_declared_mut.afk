@@ -50,7 +50,7 @@ swap :: proc(a: int, b: int) {
 
 arm :: proc(r: result[int, str]) {
   match r {
-    .Ok(v) => v = v + 1 // error: `v` is not mut // hint: write mut before it where the arm binds it: mut v
-    .Err(_) => { }
+    Ok(v) => v = v + 1 // error: `v` is not mut // hint: write mut before it where the arm binds it: mut v
+    Err(_) => { }
   }
 }

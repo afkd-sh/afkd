@@ -1,7 +1,7 @@
 tidy :: proc() {
   $ echo lib
   match sh("exit 2 # make lint") {
-    .Ok(_) => { }
-    .Err(r) => $ echo lint #{r.code}
+    Ok(_) => { }
+    Err(r) => $ echo lint #{r.code}
   }
 }

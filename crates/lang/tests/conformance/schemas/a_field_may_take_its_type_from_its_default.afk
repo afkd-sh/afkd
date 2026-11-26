@@ -42,7 +42,7 @@ TRIES :: 4
 deploy :: proc(t: Target) -> int {
   first: str = t.tags[0]
   wait: duration = t.pause + 1s
-  if t.stage == .Stable && t.home != nil {
+  if t.stage == Stable && t.home != nil {
     return t.retries + t.tries
   }
   t.retries + 1

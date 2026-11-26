@@ -3156,7 +3156,7 @@ mod tests {
             "import \"afkd\"; import \"svc:interval\"\n\n{declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
-             \x20 queue    heavy(priority=.High)\n\
+             \x20 queue    heavy(priority=High)\n\
              \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
@@ -3240,7 +3240,7 @@ mod tests {
                 urgent :: service(interval) {
                   every    1s
                   work_dir "/repo"
-                  queue    heavy(priority=.High)
+                  queue    heavy(priority=High)
                   on_run proc(run: afkd.Run) {
                     $ true
                   }
@@ -4352,7 +4352,7 @@ mod tests {
              {declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
-             \x20 queue    heavy(priority=.High)\n\
+             \x20 queue    heavy(priority=High)\n\
              \x20 jail     work_jail\n\
              \x20 on_run proc(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\

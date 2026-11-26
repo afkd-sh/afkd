@@ -11,11 +11,11 @@ Row :: struct { title: str, id: int, level: Level, note: str?, seats: map[str, i
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    leaf := Row { title: "VW \"ID.3\"\tback\\slash", id: -9_223_372_036_854_775_807, level: .Low, note: "a/b", seats: { }, price: 0.1, kids: [ ] }
+    leaf := Row { title: "VW \"ID.3\"\tback\\slash", id: -9_223_372_036_854_775_807, level: Low, note: "a/b", seats: { }, price: 0.1, kids: [ ] }
     row := Row {
       title: "Kia — 日本 ✓ 🚗",
       id: 690,
-      level: .High,
+      level: High,
       note: nil,
       seats: { "b": 1, "B": 2, "日本": 3, "": 4, "a.b": 5 },
       price: 690.0,

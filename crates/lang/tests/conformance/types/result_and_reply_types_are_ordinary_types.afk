@@ -13,8 +13,8 @@ Ran :: struct {
 
 check :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   match r {
-    .Ok(_) => true
-    .Err(e) => {
+    Ok(_) => true
+    Err(e) => {
       $ notify "tests failed: #{e.message}"
       false
     }
@@ -34,9 +34,9 @@ draft :: proc(task: str) -> result[str, claude.Error] {
 }
 
 settle :: proc(r: result[nil, fs.Error]? = nil) -> str {
-  match r ?? .Ok(nil) {
-    .Ok(_) => "nothing failed"
-    .Err(e) => e.message
+  match r ?? Ok(nil) {
+    Ok(_) => "nothing failed"
+    Err(e) => e.message
   }
 }
 

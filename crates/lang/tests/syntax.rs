@@ -227,7 +227,7 @@ Verdict :: enum {
   // a critic said no
   No,
 }
-gate   :: proc(target: Target) -> Verdict { return .Ok }
+gate   :: proc(target: Target) -> Verdict { return Ok }
 task   :: proc(run: afkd.Run, pr: kanban.Pull_Request) { }
 daemon {
   runs_dir "/srv/afkd/runs"
@@ -261,7 +261,7 @@ pick :: proc(a: claude.Agent, b: claude.Agent, m: map[str, list[int]]) -> claude
 Target :: enum { Staging, Production }
 Verdict :: enum { Ok, No }
 gate :: proc(target: Target) -> Verdict
-  return .Ok
+  return Ok
 task :: proc(run: afkd.Run, pr: kanban.Pull_Request)
 daemon
   runs_dir "/srv/afkd/runs"
@@ -393,7 +393,7 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
     // is still a value.
     let src = r##"s :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "進行中 🚧", at=.Top)
+    kanban.move_to(card, "進行中 🚧", at=Top)
   }
   on_done proc(_, card, outcome: afkd.Outcome) { kanban.comment(card, "#{outcome.duration}") }
   on_run proc() { }
@@ -413,7 +413,7 @@ t :: proc(run: afkd.Run, request: webhook.Request) -> list[kanban.Card] { fail()
         src,
         r##"s :: service(kanban)
   on_claim(card: kanban.Card)
-    kanban.move_to(card, "進行中 🚧", at=.Top)
+    kanban.move_to(card, "進行中 🚧", at=Top)
   on_done(_, card, outcome: afkd.Outcome)
     kanban.comment(card, "#{outcome.duration}")
   on_run()
@@ -440,7 +440,7 @@ t :: proc(run: afkd.Run, request: webhook.Request) -> list[kanban.Card]
     assert_eq!(text(slot.params_span), "(card: kanban.Card)");
     assert_eq!(text(slot.params[0].span), "card: kanban.Card");
     assert!(text(slot.span).starts_with("proc(card: kanban.Card) {\n"));
-    assert!(text(slot.span).ends_with("🚧\", at=.Top)\n  }"));
+    assert!(text(slot.span).ends_with("🚧\", at=Top)\n  }"));
 }
 
 #[test]
@@ -701,8 +701,8 @@ fn mut_marks_a_local_a_destructured_name_a_parameter_and_an_arm_place() {
   a, mut b := split(plain)
   mut c, d := split(plain)
   match lookup(plain) {
-    .Ok(mut v) => v = v + 1
-    .Err(e) => fail(e)
+    Ok(mut v) => v = v + 1
+    Err(e) => fail(e)
   }
 }
 s :: service(interval) {
@@ -717,9 +717,9 @@ s :: service(interval) {
   a, mut b := split(plain)
   mut c, d := split(plain)
   match lookup(plain)
-    .Ok(mut v) =>
+    Ok(mut v) =>
       v = (v + 1)
-    .Err(e) =>
+    Err(e) =>
       fail(e)
 s :: service(interval)
   on_run(run: afkd.Run, card)
@@ -1005,8 +1005,8 @@ fn a_pipe_parses_to_the_call_written_out() {
         ("x |> f(a, b=c)", "f(x, a, b=c)"),
         ("p |> critic", "critic(p)"),
         (
-            "match lines[1] |> str.trim |> int.from_str {\n  .Ok(kib) => kib\n  .Err(_) => fail(\"df printed no figure: #{out}\")\n}",
-            "match int.from_str(str.trim(lines[1])) {\n  .Ok(kib) => kib\n  .Err(_) => fail(\"df printed no figure: #{out}\")\n}",
+            "match lines[1] |> str.trim |> int.from_str {\n  Ok(kib) => kib\n  Err(_) => fail(\"df printed no figure: #{out}\")\n}",
+            "match int.from_str(str.trim(lines[1])) {\n  Ok(kib) => kib\n  Err(_) => fail(\"df printed no figure: #{out}\")\n}",
         ),
         (
             "n := lines[1]\n  |> str.trim\n  // then parse — 解析\n\n  |> int.from_str(base=10)\nm := n",
@@ -1666,6 +1666,57 @@ fn struct_literals_and_the_blocks_beside_them_parse_as_before() {
         "X :: [\n  1,\n  2 ]\nY :: [ 1, ]\nZ :: f(`\n  a\n  `)\n",
         "X :: [1, 2]\nY :: [1]\nZ :: f(<error>)\n",
         "kanban/kanban.afk:3:4: error: missing trailing `,` in a multi-line list\n  2 ]\n   ^\n  hint: a list spanning lines ends every item with `,`, the last one included\nkanban/kanban.afk:4:9: error: trailing `,` in a one-line list\nY :: [ 1, ]\n        ^\n  hint: drop it; only a list spanning lines ends in `,`\nkanban/kanban.afk:5:7: error: unclosed `(`\nZ :: f(`\n      ^\n  hint: close it with `)`\nkanban/kanban.afk:5:8: error: unterminated backtick string\nZ :: f(`\n       ^\n  hint: close it with a line holding exactly 1 backtick\n",
+    );
+}
+
+#[test]
+fn a_bare_member_before_a_heads_block_opens_it_and_a_literal_there_stays_one() {
+    // A member is written bare, a type-like name, and its `{` in the head of an `if`, a `match`,
+    // a `for … in` or a `with` opens the head's block, whatever the block starts with: only
+    // `name:`, a touching `{}` or fields written alone make a literal there. Inside brackets
+    // the head's rule is off.
+    assert_body(
+        "if level == High { stop() }",
+        "if (level == High)\n  stop()",
+    );
+    assert_body(
+        "if p == Point{ x: 1 } { stop() }",
+        "if (p == Point{x: 1})\n  stop()",
+    );
+    assert_body("if p == Point{} { stop() }", "if (p == Point{})\n  stop()");
+    for src in [
+        "p :: proc() {\n  if a { stop() } else if level == High {\n    io.println(\"x\")\n  }\n}\n",
+        "p :: proc() {\n  match level {\n    High => stop()\n    _ => stop()\n  }\n}\n",
+        "p :: proc() {\n  match High {\n    High => stop()\n    _ => stop()\n  }\n}\n",
+        "p :: proc() {\n  for lvl in High {\n    io.println(lvl)\n  }\n}\n",
+        "p :: proc() {\n  with High {\n    io.println(\"w\")\n  }\n}\n",
+        "p :: proc() {\n  if f(Point{ x }) == High {\n    io.println(\"x\")\n  }\n}\n",
+        "p :: proc() {\n  if c == Check{ name, ok, log } {\n    io.println(\"x\")\n  }\n}\n",
+    ] {
+        assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
+    }
+}
+
+#[test]
+fn a_bare_member_is_a_pattern_and_the_dotted_form_is_no_expression() {
+    // A bare name or a name with places is a member's pattern, `_` is any; the dotted forms
+    // of a member are gone, so `.High` is the plain error of a token that starts no
+    // expression, with no hint.
+    assert_body(
+        "match r {\n  Ok(v) => stop()\n  Queued => stop()\n  Failed(why, _) => stop()\n  _ => stop()\n}",
+        "match r\n  Ok(v) =>\n    stop()\n  Queued =>\n    stop()\n  Failed(why, _) =>\n    stop()\n  _ =>\n    stop()",
+    );
+    let diagnostics = support::parse_diagnostics("X :: .High\n");
+    assert!(
+        diagnostics.contains("expected an expression, found `.`"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("hint:"), "{diagnostics}");
+    let diagnostics =
+        support::parse_diagnostics("p :: proc() {\n  match r {\n    .Ok(v) => stop()\n  }\n}\n");
+    assert!(
+        diagnostics.contains("expected a pattern: Member, Member(…) or _, found `.`"),
+        "{diagnostics}"
     );
 }
 

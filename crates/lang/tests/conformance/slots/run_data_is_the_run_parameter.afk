@@ -9,8 +9,8 @@ note :: proc(run: afkd.Run, text: str) {
   copy: str = run.instance
   line := "#{text} — #{run.machine} #{run.service}/#{run.id} copy #{copy}"
   match fs.write_file("#{run.scratch_dir}/note-#{run.id}.md", line) {
-    .Ok(_) => { }
-    .Err(err) => fail(err.message)
+    Ok(_) => { }
+    Err(err) => fail(err.message)
   }
 }
 

@@ -7,8 +7,8 @@ import "afkd"; import "svc:manual"; import "std:fs"
 fingerprint :: service(manual) {
   on_run proc(run: afkd.Run) {
     match fs.sha256("dist/site — 日本.tar") {
-      .Ok(digest) => $ echo #{digest}
-      .Err(err) => {
+      Ok(digest) => $ echo #{digest}
+      Err(err) => {
         e: fs.Error = err
         $ echo "#{e.message} — #{err.path} ✓"
         // error-next: fs.Error has no field "code" // hint: its fields are message and path

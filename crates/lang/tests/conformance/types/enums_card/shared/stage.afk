@@ -4,5 +4,5 @@
 Stage :: enum { Canary, Stable }
 
 roll :: proc(stage: Stage) -> bool {
-  stage == .Stable
+  stage == Stable
 }

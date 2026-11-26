@@ -90,19 +90,19 @@ pub(crate) enum Val {
     List(Vec<Self>),
     /// In byte-wise key order.
     Map(BTreeMap<String, Self>),
-    /// A member of an enum that carries values (§5.2), `.Failed("red", 101)`: a member
+    /// A member of an enum that carries values (§5.2), `Failed("red", 101)`: a member
     /// that carries none is its name, a [`Str`](Self::Str).
     Member(Box<MemberVal>),
-    /// What a program that exited 0 gave, the `.Ok` of `sh(...)`, `exec(...)`, a `$` value or
+    /// What a program that exited 0 gave, the `Ok` of `sh(...)`, `exec(...)`, a `$` value or
     /// `git.fetch`: an `afkd.Process_Result` (§5.4), whose `stdout`, `stderr` and `duration`
     /// are read off it.
     Result(Box<CallResult>),
-    /// A package's error (§5.4): what the `.Err` of a fallible call holds, and an
+    /// A package's error (§5.4): what the `Err` of a fallible call holds, and an
     /// outcome's `error` when the run failed.
     Error(Box<CallError>),
-    /// `.Ok(value)`: a `result[T, E]` that worked (§5.4).
+    /// `Ok(value)`: a `result[T, E]` that worked (§5.4).
     Ok(Box<Self>),
-    /// `.Err(error)`: a `result[T, E]` that did not (§5.4).
+    /// `Err(error)`: a `result[T, E]` that did not (§5.4).
     Err(Box<Self>),
     /// A tracker's claimed item (§13.8).
     Handle(Box<Handle>),
@@ -185,8 +185,8 @@ pub(crate) struct CallResult {
 }
 
 /// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `int.Error`,
-/// `json.Error`, a `net.Http_Error`, a plugin's `<leaf>.Error`, an agent call's `.Err`, or what
-/// a failed process's `.Err` or an outcome carries, which the checker tells apart.
+/// `json.Error`, a `net.Http_Error`, a plugin's `<leaf>.Error`, an agent call's `Err`, or what
+/// a failed process's `Err` or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for an
@@ -222,7 +222,7 @@ impl CallError {
     }
 }
 
-/// A std call's `result[T, E]` (§5.4): `.Ok` of the value it gave, or `.Err` of its package's
+/// A std call's `result[T, E]` (§5.4): `Ok` of the value it gave, or `Err` of its package's
 /// error of why it failed.
 pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     match result {
@@ -231,14 +231,14 @@ pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     }
 }
 
-/// A std call's `result[nil, E]` (§5.4), when it gives nothing: `.Ok(nil)` when it worked, or
-/// `.Err` of `error`, its package's error of why it did not.
+/// A std call's `result[nil, E]` (§5.4), when it gives nothing: `Ok(nil)` when it worked, or
+/// `Err` of `error`, its package's error of why it did not.
 pub(super) fn done(error: Option<CallError>) -> Val {
     outcome(error.map_or(Ok(Val::Nil), Err))
 }
 
-/// A call's `result[afkd.Process_Result, afkd.Process_Error]` (§5.4): `.Ok` of the result when
-/// the program exited 0, or `.Err` of an error of why it did not, which carries its exit status
+/// A call's `result[afkd.Process_Result, afkd.Process_Error]` (§5.4): `Ok` of the result when
+/// the program exited 0, or `Err` of an error of why it did not, which carries its exit status
 /// and its output too.
 pub(super) fn process(result: CallResult) -> Val {
     let Some(message) = result.error.clone() else {
@@ -558,10 +558,10 @@ impl Val {
             }
             Self::Member(member) => {
                 let values: Vec<_> = member.values.iter().map(|v| v.written(mask)).collect();
-                format!(".{}({})", member.name, values.join(", "))
+                format!("{}({})", member.name, values.join(", "))
             }
-            Self::Ok(value) => format!(".{OK_MEMBER}({})", value.written(mask)),
-            Self::Err(value) => format!(".{ERR_MEMBER}({})", value.written(mask)),
+            Self::Ok(value) => format!("{OK_MEMBER}({})", value.written(mask)),
+            Self::Err(value) => format!("{ERR_MEMBER}({})", value.written(mask)),
             Self::Def(def) => written_name(&def.identity).to_owned(),
             Self::Instance(instance) => written_name(&instance.identity).to_owned(),
             Self::Proc(identity) => proc_written(identity),
@@ -596,8 +596,8 @@ impl Val {
             // Not a type: every package's error is one value here.
             Self::Result(_) => "a call's result",
             Self::Error(_) => "an error",
-            Self::Ok(_) => "an .Ok result",
-            Self::Err(_) => "an .Err result",
+            Self::Ok(_) => "an Ok result",
+            Self::Err(_) => "an Err result",
             Self::Handle(_) => "a handle",
             Self::Def(_) => "a definition",
             Self::Made(_) => "an agent",
@@ -1242,11 +1242,11 @@ mod tests {
             name: "Failed".to_owned(),
             values: vec![Val::Str("red".to_owned()), Val::Int(101)],
         }));
-        assert_eq!(written(&member), ".Failed(\"red\", 101)");
-        assert_eq!(written(&Val::Ok(Box::new(Val::Int(1)))), ".Ok(1)");
+        assert_eq!(written(&member), "Failed(\"red\", 101)");
+        assert_eq!(written(&Val::Ok(Box::new(Val::Int(1)))), "Ok(1)");
         assert_eq!(
             written(&Val::Err(Box::new(Val::Str("no".to_owned())))),
-            ".Err(\"no\")"
+            "Err(\"no\")"
         );
         assert_eq!(written(&Val::Proc("add::ag#2".to_owned())), "ag");
         assert_eq!(written(&Val::Proc("shared.tidy".to_owned())), "shared.tidy");

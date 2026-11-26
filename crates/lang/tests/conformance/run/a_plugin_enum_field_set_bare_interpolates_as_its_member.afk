@@ -29,7 +29,7 @@ site :: service(manual) {
     for rank in pinned.ranks {
       $ echo rank #{rank}
     }
-    $ echo docs #{DOCS ?? .Low}
-    $ echo maybe #{pinned.maybe ?? .Low}
+    $ echo docs #{DOCS ?? Low}
+    $ echo maybe #{pinned.maybe ?? Low}
   }
 }

@@ -1,5 +1,5 @@
 //! What `inspect` writes of a value (§3.8): [`Value`]'s v2 source form on one line, with two
-//! changes. A member that carries no values is written `.name`, and a struct the
+//! changes. A member that carries no values is written `Name`, and a struct the
 //! configuration declares lists its fields in declaration order, under the name the test's
 //! package writes it: bare in its own package, `pkg.Name` in any other.
 //!
@@ -38,9 +38,7 @@ impl Resolver<'_, '_> {
             _ => (look, node),
         };
         match (value, node) {
-            (Value::Str(name), Some(Node::Member)) => {
-                let _ = write!(out, ".{name}");
-            }
+            (Value::Str(name), Some(Node::Member)) => out.push_str(name),
             (Value::List(items), _) if items.is_empty() => out.push_str("[ ]"),
             (Value::List(items), _) => {
                 let item = match (look, node) {
@@ -96,7 +94,7 @@ impl Resolver<'_, '_> {
                 }
             }
             (Value::Member { name, values }, node) => {
-                let _ = write!(out, ".{name}");
+                out.push_str(name);
                 if values.is_empty() {
                     return;
                 }

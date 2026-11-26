@@ -522,7 +522,7 @@ const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil");
 const REPO: StdParam = named_default("repo", StdTy::OptStr, "nil");
 
 /// A std function that acts and gives nothing back, which can fail: its call is a
-/// `result[nil, E]`, `.Ok(nil)` when it worked and `.Err` of `error` when it did not (§5.4).
+/// `result[nil, E]`, `Ok(nil)` when it worked and `Err` of `error` when it did not (§5.4).
 const fn effect(
     ns: Option<&'static str>,
     name: &'static str,
@@ -561,8 +561,8 @@ const fn loads(f: StdFn) -> StdFn {
     StdFn { at_load: true, ..f }
 }
 
-/// A place's level on a lane, `.Normal` unless it says otherwise (§9.2).
-const PRIORITY: StdParam = named_default("priority", StdTy::Priority, ".Normal");
+/// A place's level on a lane, `Normal` unless it says otherwise (§9.2).
+const PRIORITY: StdParam = named_default("priority", StdTy::Priority, "Normal");
 
 /// A place's share of a lane within its level, 1 unless it says otherwise (§9.2).
 const WEIGHT: StdParam = named_default("weight", StdTy::Int, "1");
@@ -3319,8 +3319,8 @@ mod tests {
         }
     }
 
-    /// §5.7: `T?` is absence only. A std call reports a failure as the `.Err` of a result, so
-    /// an optional non-error value it returns, in a result's `.Ok` or on its own, means "not
+    /// §5.7: `T?` is absence only. A std call reports a failure as the `Err` of a result, so
+    /// an optional non-error value it returns, in a result's `Ok` or on its own, means "not
     /// there": `bool.parse_str`'s `nil` is a text that holds no flag.
     #[test]
     fn no_std_call_reports_a_failure_as_nil() {

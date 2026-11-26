@@ -24,11 +24,11 @@ main :: proc(args: list[str]) {
   by_key: result[map[str, list[Row]], json.Error] = json.decode[map[str, list[Row]]](t)
   per_key: result[map[str, int], json.Error] = json.decode[map[str, int]](t)
   match json.decode[Row](t) {
-    .Ok(row) => {
+    Ok(row) => {
       name := row.name
       seats := row.seats ?? 0
     }
-    .Err(e) => fail("#{e.path}: #{e.message}")
+    Err(e) => fail("#{e.path}: #{e.message}")
   }
   tree := json.decode[(Tree)](t) ?? fail("no tree")
   kids := len(tree.kids)

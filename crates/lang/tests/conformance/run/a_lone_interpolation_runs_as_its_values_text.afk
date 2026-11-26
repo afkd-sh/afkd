@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    label("it's ünï 日本 — $(id) ✓", .Production, 90s)
+    label("it's ünï 日本 — $(id) ✓", Production, 90s)
   }
 }
 

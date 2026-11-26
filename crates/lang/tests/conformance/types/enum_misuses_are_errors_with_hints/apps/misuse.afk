@@ -33,27 +33,27 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_claim proc(card: kanban.Card) {
-    ship("Staging") // error: expected Target, found str // note: parameter target of ship is declared here (apps/misuse.afk:12) // hint: write .Staging
-    ship(.Stagng) // error: Target has no member "Stagng" // hint: did you mean .Staging?
+    ship("Staging") // error: expected Target, found str // note: parameter target of ship is declared here (apps/misuse.afk:12) // hint: write Staging
+    ship(Stagng) // error: unknown name "Stagng" // hint: did you mean Target.Staging?
     mut m := Http.Get
-    m = .POST // error: Http has no member "POST" // hint: did you mean .Post?
-    x := .Staging // error: cannot tell which enum .Staging belongs to // hint: write x: Target = .Staging
-    y := .Get // error: cannot tell which enum .Get belongs to // hint: write it with its enum, as in y: Http = .Get or y: Method = .Get
+    m = POST // error: Http has no member "POST" // hint: did you mean Post?
+    x := Staging // error: unknown name "Staging" // hint: did you mean Target.Staging?
+    y := Get // error: unknown name "Get" // hint: did you mean Http.Get or Method.Get?
     t := Target.Production
-    if t == "Production" { // error: cannot compare Target with str // hint: write .Production
+    if t == "Production" { // error: cannot compare Target with str // hint: write Production
       $ echo prod
     }
-    late := t < .Staging // error: cannot order Target // hint: enum values are not ordered: compare them with == or !=
+    late := t < Staging // error: cannot order Target // hint: enum values are not ordered: compare them with == or !=
     mixed := t == Http.Post // error: cannot compare Target with Http // hint: compare values of one type
     label(t) // error: expected str, found Target // note: parameter text of label is declared here (apps/misuse.afk:16) // note: "t" is a Target, declared here (apps/misuse.afk:42) // hint: interpolate it: "#{t}"
     v := Target // error: enum "Target" is a type, not a value // hint: write one of its members: Target.Staging
-    built := Target{} // error: a Target cannot be built from a literal // hint: an enum value is Name.member, or .member where its type is known
+    built := Target{} // error: a Target cannot be built from a literal // hint: an enum value is Name.Member, or Member where its type is known
     gone := Target.Canary // error: Target has no member "Canary" // hint: its members are Target.Staging and Target.Production
     near := Target.Stagin // error: Target has no member "Stagin" // hint: did you mean Target.Staging?
-    bare: Target = .Qqq // error: Target has no member "Qqq" // hint: its members are .Staging and .Production
+    bare: Target = Qqq // error: unknown name "Qqq"
     far := shared.Stage.Canry // error: Stage has no member "Canry" // hint: did you mean shared.Stage.Canary?
-    kanban.move_to(card, "Review — 査読", at=Top) // error: unknown name "Top" // note: an enum value is written with a leading dot // hint: write .Top // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
-    kanban.move_to(card, "Review — 査読", at=.Middle) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: enum { Top, Bottom } has no member "Middle" // hint: its members are .Top and .Bottom
+    kanban.move_to(card, "Review — 査読", at=Top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
+    kanban.move_to(card, "Review — 査読", at=Middle) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: unknown name "Middle" // hint: write one of Top or Bottom
     Target = t // error: cannot assign to enum "Target" // hint: an enum is a type
   }
 

@@ -15,8 +15,8 @@ scanner :: service(manual) {
     f := re.split(",", "a,b") ?? fail() // error: std namespace re has no member "split" // hint: its members are match, find_all and replace
     g := re.match // error: re.match is a function // hint: call it: re.match(…)
     match re.find_all("\\d+", "1 2") {
-      .Ok(found) => $ echo #{len(found)}
-      .Err(err) => $ echo #{err.pattern} // error: re.Error has no field "pattern" // hint: its fields are message
+      Ok(found) => $ echo #{len(found)}
+      Err(err) => $ echo #{err.pattern} // error: re.Error has no field "pattern" // hint: its fields are message
     }
     $ echo #{a} #{b} #{len(c)} #{d} #{e} #{len(f)} 日本
   }

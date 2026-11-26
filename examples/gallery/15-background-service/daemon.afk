@@ -33,8 +33,8 @@ dev_server :: service(interval) {
 
   on_start proc() {
     match sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true) {
-      .Ok(_) => { }
-      .Err(server) => fail("server did not launch: #{server.message}")
+      Ok(_) => { }
+      Err(server) => fail("server did not launch: #{server.message}")
     }
     time.sleep(2s)
   }

@@ -7,7 +7,7 @@ import "std:time"
 main :: proc(args: list[str]) {
   now := time.now()
   day := time.weekday(now)
-  if day == .Sat || day == .Sun {
+  if day == Sat || day == Sun {
     $ echo no releases at the weekend — 週末 ✓
     return
   }
@@ -15,16 +15,16 @@ main :: proc(args: list[str]) {
   $ mkdir -p builds/#{stamp}
   last := $ git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%S%z
   date := match last {
-    .Ok(out) => out.stdout
-    .Err(e) => fail("git log: #{e.message}")
+    Ok(out) => out.stdout
+    Err(e) => fail("git log: #{e.message}")
   }
   match time.parse(date, "%Y-%m-%dT%H:%M:%S%z") {
-    .Ok(committed) => {
+    Ok(committed) => {
       if time.since(committed) > 168h {
         $ echo the last commit is from #{time.format(committed, "%A %-d %B")}
       }
     }
-    .Err(err) => fail(err.message)
+    Err(err) => fail(err.message)
   }
   epoch := int.from_str(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
   $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}

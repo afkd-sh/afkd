@@ -213,7 +213,7 @@ fn written(f: &StdFn) -> String {
 /// caller passes its variable to, no type for one that takes several kinds of value but a
 /// `list` or `fn` function's list, item and procs, written in their letters, and a default
 /// written `name := value`, as `afkd fmt` prints one whose type is the default's, else
-/// `name: T = value`, as for `nil`, `{ }` or `.Normal`.
+/// `name: T = value`, as for `nil`, `{ }` or `Normal`.
 fn written_param(f: &StdFn, p: &StdParam) -> String {
     let mark = match (p.named_only, p.mutable) {
         (true, _) => "~",
@@ -435,7 +435,7 @@ mod tests {
         );
         assert_eq!(
             written_as(None, "queue"),
-            "queue(q: afkd.Queue, ~priority: afkd.Priority = .Normal, ~weight := 1) -> afkd.Scope"
+            "queue(q: afkd.Queue, ~priority: afkd.Priority = Normal, ~weight := 1) -> afkd.Scope"
         );
         assert_eq!(
             written_as(None, "unqueue"),

@@ -1,31 +1,31 @@
 // case: fail
 // spec: 2.13, 4.14
-// `.Ok` and `.Err` each carry one value, unnamed: built with none, two, a name or no
+// `Ok` and `Err` each carry one value, unnamed: built with none, two, a name or no
 // parentheses, built where no result is expected or with nothing to say its other type,
 // and matched with no place or two, each is the one error. A result is no constant.
 import "std:io"
 
-X :: .Ok(3) // error: a constant must be known at load: a call is not
+X :: Ok(3) // error: a constant must be known at load: a call is not
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .Ok(1)
+    return Ok(1)
   }
-  .Err("no lane named #{name}")
+  Err("no lane named #{name}")
 }
 
 main :: proc() {
-  z: result[int, str] = .Ok() // error: .Ok takes 1 value, found 0 // hint: write .Ok(value)
-  w: result[int, str] = .Err("a", 2) // error: .Err takes 1 value, found 2 // hint: write .Err(error)
-  v: result[int, str] = .Ok(value=3) // error: the values a member carries have no names // hint: drop the names: .Ok(3)
-  u: result[int, str] = .Ok // error: result[int, str].Ok takes 1 value // hint: write .Ok(…) with a value for each of Ok(int)
-  n: int = .Ok(3) // error: expected int, found .Ok(…) // hint: .Ok(…) and .Err(…) build a result, which only a result[T, E] place holds
-  x := .Ok(3) // error: .Ok(3) does not say its error type // hint: type the local: x: result[int, E] = .Ok(3), with E its error's type
-  y := .Err("不良 — bad") // error: .Err("不良 — bad") does not say its value type // hint: type the local: y: result[T, str] = .Err("不良 — bad"), with T its value's type
-  m: result[int, str] = .Err(1) // error: expected str, found int
+  z: result[int, str] = Ok() // error: Ok takes 1 value, found 0 // hint: write Ok(value)
+  w: result[int, str] = Err("a", 2) // error: Err takes 1 value, found 2 // hint: write Err(error)
+  v: result[int, str] = Ok(value=3) // error: the values a member carries have no names // hint: drop the names: Ok(3)
+  u: result[int, str] = Ok // error: result[int, str].Ok takes 1 value // hint: write Ok(…) with a value for each of Ok(int)
+  n: int = Ok(3) // error: unknown name "Ok" // note: an int is expected here // hint: a result is built where one is expected: a return, a typed local or an argument
+  x := Ok(3) // error: unknown name "Ok" // hint: type the local: x: result[int, …] = Ok(3)
+  y := Err("不良 — bad") // error: unknown name "Err" // hint: type the local: y: result[…, str] = Err("不良 — bad")
+  m: result[int, str] = Err(1) // error: expected str, found int
   match lane_of("web") {
-    .Ok => io.println("ok") // error: .Ok carries 1 value // hint: write .Ok(_)
-    .Err(a, b) => io.println("err") // error: .Err carries 1 value, found 2 // hint: write .Err(_)
+    Ok => io.println("ok") // error: Ok carries 1 value // hint: write Ok(_)
+    Err(a, b) => io.println("err") // error: Err carries 1 value, found 2 // hint: write Err(_)
   }
   _ = [ z, w, v, u, m ]
   _ = n

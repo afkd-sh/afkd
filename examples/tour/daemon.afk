@@ -55,8 +55,8 @@ ship_task :: proc() {
     implementation plan to plan.md. Do not write code yet.
     `
   ) {
-    .Ok(_) => { }
-    .Err(e) => fail("planner: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("planner: #{e.message}")
   }
 
   // 2) Implement inside a throwaway worktree cut from origin/main, up to 3 tries.
@@ -64,14 +64,14 @@ ship_task :: proc() {
   with git.worktree("origin/main") {
     for _ in 0..<3 {
       match agents.coder("Implement the plan in plan.md. Keep changes minimal and tested.") {
-        .Ok(_) => { }
-        .Err(e) => fail("coder: #{e.message}")
+        Ok(_) => { }
+        Err(e) => fail("coder: #{e.message}")
       }
       // `sh` returns a result and never fails the run by itself. Stop once the tests
       // pass. Like a `$` line it stops at 10m, unless it writes a longer timeout.
       match sh("cargo test", timeout=30m) {
-        .Ok(_) => break
-        .Err(_) => { }
+        Ok(_) => break
+        Err(_) => { }
       }
     }
 
@@ -79,8 +79,8 @@ ship_task :: proc() {
     match agents.reviewer(
       "Review the diff for correctness and clarity. Be strict: do not modify anything.",
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail("reviewer: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }
@@ -114,8 +114,8 @@ nightly_docs :: service(interval) {
   // the runs assume is done (make a directory, load secrets, warm a tool).
   on_start proc() {
     match fs.make_dir("cache", parents=true) {
-      .Ok(_) => { }
-      .Err(err) => fail("cannot make cache: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("cannot make cache: #{err.message}")
     }
     if fs.is_file(".env") {
       $ ./scripts/load-secrets.sh
@@ -124,8 +124,8 @@ nightly_docs :: service(interval) {
 
   on_run proc(run) {
     match agents.codexer("Scan the docs/ folder for anything stale and list the fixes.") {
-      .Ok(_) => { }
-      .Err(e) => fail("codexer: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("codexer: #{e.message}")
     }
   }
 
@@ -151,8 +151,8 @@ standup_prep :: service(daily) {
 
   on_run proc(run) {
     match agents.reviewer("Summarize what changed since the last run and flag anything urgent.") {
-      .Ok(_) => { }
-      .Err(e) => fail("reviewer: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }
@@ -190,8 +190,8 @@ rebuild_docs :: service(fswatch) {
   // `changes` is the list of paths that started this run.
   on_run proc(run, changes) {
     match sh("make docs", timeout=30m) {
-      .Ok(_) => { }
-      .Err(docs) => fail("make docs: #{docs.message}")
+      Ok(_) => { }
+      Err(docs) => fail("make docs: #{docs.message}")
     }
   }
 }

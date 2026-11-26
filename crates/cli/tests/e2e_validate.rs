@@ -15,17 +15,19 @@
 //! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
 //! `work_dir` it gives is judged against the jail's binds by `afkd lint` alone. A chain of
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
-//! A setting takes a word bare, `keep_runs Always`, and refuses `.Always`, and a schema's enum
-//! field takes a member in full or a constant of it, while code keeps its dot. A provider's
-//! settings file takes the bare word only, and takes `nil` for an optional key, and refuses it,
-//! with the nil hint, for any other. A `fail(…)` on the right of `??` in a constant, a setting
-//! or a plugin's settings file fails the load at the `fail` only when its variable is unset. A
-//! setting's `int.from_str(…) ?? fallback` is range-checked as the `.Ok` value it loads to, and
-//! as its fallback on `.Err`. The webhook lesson fails its load naming `DEPLOY_HOOK_SECRET`
-//! while that variable is unset. A load that a missing variable fails, through a proc a setting
-//! calls or a computed password that is `nil`, hints at setting the variable first, in the text
-//! and both JSON forms. A hook a plugin's trigger kind declares and afkd runs at no moment is
-//! one error citing the reference.
+//! A setting takes a word bare, `keep_runs Always`, and a schema's enum field takes a member in
+//! full, bare or a constant of it, while code writes `effort=High` the same way and the dotted
+//! form is gone. A member is written bare wherever its enum is expected and is an unknown name
+//! where none is, with the hint that writes its enum in full or types a result's local. A
+//! provider's settings file takes the bare word only, and takes `nil` for an optional key, and
+//! refuses it, with the nil hint, for any other. A `fail(…)` on the right of `??` in a constant,
+//! a setting or a plugin's settings file fails the load at the `fail` only when its variable is
+//! unset. A setting's `int.from_str(…) ?? fallback` is range-checked as the `Ok` value it
+//! loads to, and as its fallback on `Err`. The webhook lesson fails its load naming
+//! `DEPLOY_HOOK_SECRET` while that variable is unset. A load that a missing variable fails,
+//! through a proc a setting calls or a computed password that is `nil`, hints at setting the
+//! variable first, in the text and both JSON forms. A hook a plugin's trigger kind declares and
+//! afkd runs at no moment is one error citing the reference.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -279,6 +281,59 @@ fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
 /// A `daemon.afk` holding `rest`, with the std imports `rest` uses on its first line.
 fn main(rest: &str) -> String {
     format!("{}\n\n{rest}", std_imports(rest))
+}
+
+#[test]
+fn a_bare_member_validates_and_one_where_no_enum_is_expected_is_an_unknown_name() {
+    // reference §5.2: a member is written bare wherever its enum is expected, a config's own
+    // enum's, a std enum's and a result's in a return, an argument, a setting and a match arm,
+    // and where no enum is expected it is an unknown name, whose hint writes the member in full
+    // or, for a result, types the local.
+    let config = |body: &str| {
+        let ship = "ship :: proc(t: Target = Staging) -> result[Target, str] {\n  \
+                    if t == Production {\n    return Err(\"本番は不可 — no production\")\n  }\n  \
+                    Ok(Staging)\n}\n";
+        let notes = service("notes", "manual", "  queue heavy(priority=High)\n", body);
+        main(&format!(
+            "heavy :: queue {{ capacity 2 }}\n\nTarget :: enum {{ Staging, Production }}\n\n{ship}\n{notes}"
+        ))
+    };
+
+    let dir = dir_with_config(&config(
+        "    day: time.Weekday = Fri\n    match ship(Production) {\n      Ok(_) => $ echo ok #{day}\n      \
+         Err(why) => $ echo #{why}\n    }\n",
+    ));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("error: "), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+
+    let dir = dir_with_config(&config(
+        "    e := \"no lane — 日本\"\n    x := Err(e)\n    $ echo #{x}\n",
+    ));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(stderr.contains("error: unknown name \"Err\""), "{stderr}");
+    assert!(
+        stderr.contains("hint: type the local: x: result[…, str] = Err(e)"),
+        "{stderr}"
+    );
+
+    let (stdout, stderr, code) = validate_json(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let records = json_records(&stderr);
+    let unknown: Vec<_> = records
+        .iter()
+        .filter(|record| record["message"] == "unknown name \"Err\"")
+        .collect();
+    let [record] = &unknown[..] else {
+        panic!("one unknown name \"Err\": {stderr}");
+    };
+    assert_eq!(record["severity"], "error", "{record}");
+    assert_eq!(
+        record["hints"][0], "type the local: x: result[…, str] = Err(e)",
+        "{record}"
+    );
 }
 
 #[test]
@@ -1130,11 +1185,11 @@ fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
 }
 
 #[test]
-fn a_setting_takes_the_bare_word_and_code_keeps_its_dot() {
+fn a_setting_and_code_write_a_member_bare_and_no_dotted_form_is_left() {
     // A setting takes a word bare, `Always`, and an enum field of a schema takes a member in
-    // full or a constant of it (reference §2.4, §5.3); `.Always` is no setting value, hinted
-    // with the bare word. Code keeps its dot, so a bare word for `effort` in the call that
-    // makes an agent is still an unknown name hinted with its dot.
+    // full, bare or a constant of it (reference §2.4, §5.3); code writes `effort=High` the same
+    // way, a word that is no member of the enum is an unknown name hinted with the nearest
+    // member, and the dotted form is no expression at all.
     let lane = "heavy :: queue { capacity 2 }\n";
     let ship = service(
         "ship",
@@ -1168,25 +1223,31 @@ fn a_setting_takes_the_bare_word_and_code_keeps_its_dot() {
     let dir = dir_with_config(&main(&format!("{lane}\n{dotted}")));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for line in ["error: .Always is no setting value", "hint: write Always"] {
-        assert!(stderr.contains(line), "{line}:\n{stderr}");
-    }
-    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("error: expected an expression, found `.`"),
+        "{stderr}"
+    );
 
-    let dir = dir_with_config(&main(&service(
-        "review",
-        "manual",
-        "",
-        "    critic := claude.agent(model=\"sonnet\", effort=High)\n    \
-         _ = critic(\"レビュー — review ✓\")\n",
-    )));
+    let review = |effort: &str| {
+        main(&service(
+            "review",
+            "manual",
+            "",
+            &format!(
+                "    critic := claude.agent(model=\"sonnet\", effort={effort})\n    \
+                 _ = critic(\"レビュー — review ✓\")\n"
+            ),
+        ))
+    };
+    let dir = dir_with_config(&review("High"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("error: "), "{stderr}");
+
+    let dir = dir_with_config(&review("Hihg"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stdout}{stderr}");
-    for line in [
-        "error: unknown name \"High\"",
-        "note: an enum value is written with a leading dot",
-        "hint: write .High",
-    ] {
+    for line in ["error: unknown name \"Hihg\"", "hint: did you mean High?"] {
         assert!(stderr.contains(line), "{line}:\n{stderr}");
     }
     assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
@@ -1196,15 +1257,15 @@ fn a_setting_takes_the_bare_word_and_code_keeps_its_dot() {
 fn a_provider_settings_file_takes_each_word_bare_and_no_dot() {
     // A provider's settings file takes the bare word, and loads it (reference §2.4, §13.9): an
     // optional key of the plugin's enum or of an `enum` of words, an optional list of the enum,
-    // lone, bare or in brackets, and a map's entries. `.word` is no setting value there.
+    // lone, bare or in brackets, and a map's entries.
     const OPT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../lang/tests/conformance/config_files/",
-        "a_provider_config_file_takes_no_dotted_word/plugins/@local/opt/afkd-plugin.toml"
+        "a_provider_config_file_takes_each_word_bare/plugins/@local/opt/afkd-plugin.toml"
     ));
     let config = main(&format!(
         "import \"@local/opt\"\n\n{}",
-        service("site", "manual", "", "    _ = opt.rank(.High)\n")
+        service("site", "manual", "", "    _ = opt.rank(High)\n")
     ));
     for line in [
         "floor High",
@@ -1222,24 +1283,21 @@ fn a_provider_settings_file_takes_each_word_bare_and_no_dot() {
         assert!(!stderr.contains("error: "), "{line}:\n{stderr}");
         assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
     }
-    for (line, word) in [
-        ("floor .High", "High"),
-        ("mode .Fast", "Fast"),
-        ("level .High, Low", "High"),
-        ("weights { web: .Urgent }", "Urgent"),
+    for line in [
+        "floor .High",
+        "mode .Fast",
+        "level .High, Low",
+        "weights { web: .Urgent }",
     ] {
         let dir = dir_with_config(&config);
         write_sibling(dir.path(), "plugins/@local/opt/afkd-plugin.toml", OPT);
         write_sibling(dir.path(), "plugins/@local/opt.afk", &format!("{line}\n"));
         let (stdout, stderr, code) = validate(dir.path());
         assert_eq!(code, Some(1), "{line}:\n{stdout}{stderr}");
-        for text in [
-            format!("error: .{word} is no setting value"),
-            format!("hint: write {word}"),
-        ] {
-            assert!(stderr.contains(&text), "{line}: {text}:\n{stderr}");
-        }
-        assert_eq!(stderr.matches("error: ").count(), 1, "{line}:\n{stderr}");
+        assert!(
+            stderr.contains("error: expected an expression, found `.`"),
+            "{line}:\n{stderr}"
+        );
     }
 }
 
@@ -1256,7 +1314,7 @@ fn a_provider_settings_file_takes_nil_for_an_optional_key() {
     ));
     let config = main(&format!(
         "import \"@local/opt\"\n\n{}",
-        service("site", "manual", "", "    _ = opt.rank(.High)\n")
+        service("site", "manual", "", "    _ = opt.rank(High)\n")
     ));
     let validate_file = |file: &str| {
         let dir = dir_with_config(&config);
@@ -1301,7 +1359,7 @@ fn a_plugin_kinds_setting_takes_each_word_bare() {
     // A plugin trigger kind's setting takes each of its words bare, and builds it (reference
     // §2.4, §11.9): in an optional key of the plugin's enum or of an `enum` of words, in an
     // optional list of the enum (lone, as a comma list or in brackets) and in a map's
-    // entries. `.word` is no setting value there (§5.3).
+    // entries.
     const PROBE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../lang/tests/conformance/services/",
@@ -1417,7 +1475,7 @@ fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
     assert!(!stderr.contains("error: "), "{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
 
-    let hint = "hint: the fail(…) after ?? runs when the left side is nil or an .Err at load; \
+    let hint = "hint: the fail(…) after ?? runs when the left side is nil or an Err at load; \
                 set what the left side reads, or give ?? a value to fall back on";
     for (unset, failed) in [
         (
@@ -1451,8 +1509,8 @@ fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
 fn a_settings_range_check_reads_a_results_ok_value() {
     // A setting whose value is a result's `?? fallback` is checked as the value it loads to,
     // as a run's `??` gives it (reference §3.5, §9.1): an unset variable's `"99"` parses to an
-    // `.Ok(99)`, out of a lane's range, and is one error at the value; a variable in range, and
-    // one that is no number, whose `.Err` takes the fallback, are valid.
+    // `Ok(99)`, out of a lane's range, and is one error at the value; a variable in range, and
+    // one that is no number, whose `Err` takes the fallback, are valid.
     let config = "import \"std:env\"; import \"std:int\"\n\n\
                   // 夜間 — the hand lanes, off the environment\n\
                   wide :: queue { capacity \

@@ -3,8 +3,8 @@ import "std:time"
 retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd) {
-      .Ok(_) => return true
-      .Err(_) => { }
+      Ok(_) => return true
+      Err(_) => { }
     }
     time.sleep(pause)
   }

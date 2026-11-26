@@ -691,10 +691,10 @@ mod tests {
         // an `enum?`, an optional list and a map's entries, is sent as the member's name, and
         // a lone item of the list as a list of one.
         const DAEMON: &str = include_str!(
-            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_no_dotted_word/daemon.afk"
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_each_word_bare/daemon.afk"
         );
         const MANIFEST: &str = include_str!(
-            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_no_dotted_word/plugins/@local/opt/afkd-plugin.toml"
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_each_word_bare/plugins/@local/opt/afkd-plugin.toml"
         );
         let sent = |file: &str| sent_settings(DAEMON, MANIFEST, file);
         let both = json!({

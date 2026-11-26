@@ -1,7 +1,7 @@
 // case: check
 // spec: 2.4, 3.6, 2.3
 // A map keyed by an enum keeps its key type through every use: a literal written with the
-// members' names, bare or quoted, an index, has_key and delete_key with a `.Member`, a `for`'s
+// members' names, bare or quoted, an index, has_key and delete_key with a `Member`, a `for`'s
 // key, keys, which gives the members back, values, len, and an empty literal and a literal
 // beside `==`, which take their key type from where they stand.
 import "afkd"; import "svc:manual"
@@ -35,17 +35,17 @@ site :: service(manual) {
       ship(t)
       $ echo #{t} #{n} 日本
     }
-    if has_key(counts, .Staging) {
-      counts[.Staging] = 3
+    if has_key(counts, Staging) {
+      counts[Staging] = 3
     }
-    delete_key(counts, .Production)
+    delete_key(counts, Production)
     if counts == { Staging: 3 } && { "Staging": 3 } != fresh_of() {
       $ echo same — 同じ
     }
-    n := counts[.Staging] ?? 0
+    n := counts[Staging] ?? 0
     total: list[int] = values(counts)
     mut fresh: map[Target, int] = { }
-    fresh[.Production] = len(counts) + n + len(total) + len(targets)
-    $ echo #{len(tally(fresh))} #{fresh[.Production] ?? 0}
+    fresh[Production] = len(counts) + n + len(total) + len(targets)
+    $ echo #{len(tally(fresh))} #{fresh[Production] ?? 0}
   }
 }

@@ -10,8 +10,8 @@ site :: service(manual) {
       deep = "[" + deep + "]"
     }
     match json.decode[list[int]](deep) {
-      .Ok(_) => $ echo never
-      .Err(err) => fail(err.message)
+      Ok(_) => $ echo never
+      Err(err) => fail(err.message)
     }
   }
 }

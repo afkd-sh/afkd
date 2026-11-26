@@ -970,9 +970,9 @@ builder :: agent(claude) -> Build { model \"sonnet\" }
 review :: proc(diff: str) -> int {
   verdict := reviewer(\"Review this diff:\\n#{diff}\") ?? fail(\"no verdict\")
   match verdict {
-    .Approve => 0
-    .Change(items) => len(items)
-    .Reject(why) => fail(\"rejected: #{why}\")
+    Approve => 0
+    Change(items) => len(items)
+    Reject(why) => fail(\"rejected: #{why}\")
   }
 }
 ";

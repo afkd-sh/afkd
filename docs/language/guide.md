@@ -474,18 +474,18 @@ Full rules: [shell lines](reference.md#410-shell-lines), [strings](reference.md#
 
 ### 3.3 Keeping the result
 
-A `$` command can be the right side of `:=`. Then it no longer fails the run: its value is the command's result, which `match` reads, `.Ok` when the command exited 0 and `.Err` when it did not, and checking it is up to you:
+A `$` command can be the right side of `:=`. Then it no longer fails the run: its value is the command's result, which `match` reads, `Ok` when the command exited 0 and `Err` when it did not, and checking it is up to you:
 
 <!-- validate: steps -->
 ```afk
 status := $ git status --porcelain
 match status {
-  .Ok(s) => {
+  Ok(s) => {
     if s.stdout != "" {
       fail("the build dirtied the tree:\n#{s.stdout}")
     }
   }
-  .Err(e) => fail("git status: #{e.message}")
+  Err(e) => fail("git status: #{e.message}")
 }
 ```
 
@@ -514,14 +514,14 @@ Full rules: [shell lines](reference.md#410-shell-lines), [prelude](reference.md#
 
 ### 3.5 Reading a result
 
-A command's result holds one of two things. `.Ok` holds an `afkd.Process_Result` when the program exited 0, and `.Err` an `afkd.Process_Error` when it did not, and a `match` runs the arm of the one it holds:
+A command's result holds one of two things. `Ok` holds an `afkd.Process_Result` when the program exited 0, and `Err` an `afkd.Process_Error` when it did not, and a `match` runs the arm of the one it holds:
 
 <!-- validate: steps -->
 ```afk
 tests := $(timeout=30m) cargo test --workspace
 match tests {
-  .Ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
-  .Err(e) => fail("cargo test exited #{e.code}: #{e.message}\n#{e.stderr}")
+  Ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
+  Err(e) => fail("cargo test exited #{e.code}: #{e.message}\n#{e.stderr}")
 }
 ```
 
@@ -546,17 +546,17 @@ nightly :: service(daily) {
     $ cargo build --release --locked
     status := $ git status --porcelain
     match status {
-      .Ok(s) => {
+      Ok(s) => {
         if s.stdout != "" {
           fail("the build dirtied the tree:\n#{s.stdout}")
         }
       }
-      .Err(e) => fail("git status: #{e.message}")
+      Err(e) => fail("git status: #{e.message}")
     }
     tests := $(timeout=30m) cargo test --workspace
     match tests {
-      .Ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
-      .Err(e) => fail("cargo test exited #{e.code}: #{e.message}\n#{e.stderr}")
+      Ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
+      Err(e) => fail("cargo test exited #{e.code}: #{e.message}\n#{e.stderr}")
     }
     $ cd web && \
       pnpm install --frozen-lockfile && \
@@ -583,7 +583,7 @@ fixer :: agent(claude) {
 }
 ```
 
-`name :: agent(claude) { … }` declares one, as a service is declared, and the kind comes from an import, `import "ai:claude"`. `codex` works the same way, `agent(codex)` from `ai:codex`. With `::` an agent is always this block, at the top level and in a proc's block alike; the call that makes one, `claude.agent(…)`, is for a local. Every setting is a line of the block, or a named argument of the call: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A block writes a word bare, `Accept_Edits`, and a list as its items, as any setting does; a call writes `.Accept_Edits` and `[ … ]`. Claude is still given its own spelling, `acceptEdits`. A setting the kind does not take is a load error.
+`name :: agent(claude) { … }` declares one, as a service is declared, and the kind comes from an import, `import "ai:claude"`. `codex` works the same way, `agent(codex)` from `ai:codex`. With `::` an agent is always this block, at the top level and in a proc's block alike; the call that makes one, `claude.agent(…)`, is for a local. Every setting is a line of the block, or a named argument of the call: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A block writes a word bare, `Accept_Edits`, and a list as its items, as any setting does; a call writes `Accept_Edits` and `[ … ]`. Claude is still given its own spelling, `acceptEdits`. A setting the kind does not take is a load error.
 
 Made with `:=` inside code instead, an agent is a local, made each time that code runs, so its settings can be values the run picked:
 
@@ -612,17 +612,17 @@ Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings]
 
 ### 4.2 Calling an agent
 
-`fixer(prompt)` calls the agent with a prompt, runs it once, and returns a result, `.Ok` of its reply or `.Err` of why it failed:
+`fixer(prompt)` calls the agent with a prompt, runs it once, and returns a result, `Ok` of its reply or `Err` of why it failed:
 
 <!-- validate: steps -->
 ```afk
 match fixer("Make cargo test pass, then stop — テストを直して") {
-  .Ok(_) => { }
-  .Err(e) => fail("fixer: #{e.message}")
+  Ok(_) => { }
+  Err(e) => fail("fixer: #{e.message}")
 }
 ```
 
-- **A call never fails the run by itself.** A failed or timed-out call is an `.Err`: `match` it, as above, or drop it on purpose with `_ =`.
+- **A call never fails the run by itself.** A failed or timed-out call is an `Err`: `match` it, as above, or drop it on purpose with `_ =`.
 - **The agent works where the run is.** It starts in the current directory, the service's `work_dir`, with the same environment as the run's commands.
 - **The prompt is the first argument**, a `str`. A call may pass `timeout`, `model` and `effort` for itself: `fixer(prompt, model="opus")`. The next call uses the agent's own again.
 
@@ -632,8 +632,8 @@ A longer prompt is a backtick string inside the parentheses. It spans lines, its
 ```afk
 tests := $(timeout=30m) cargo test --workspace
 output := match tests {
-  .Ok(_) => return
-  .Err(e) => e.stdout
+  Ok(_) => return
+  Err(e) => e.stdout
 }
 match fixer(`
   The workspace tests fail. Their output:
@@ -643,8 +643,8 @@ match fixer(`
   Fix the code, not the tests, and run them again before you stop.
   `
 ) {
-  .Ok(_) => { }
-  .Err(e) => fail("fixer: #{e.message}")
+  Ok(_) => { }
+  Err(e) => fail("fixer: #{e.message}")
 }
 ```
 
@@ -652,20 +652,20 @@ Full rules: [calling an agent](reference.md#73-calling-an-agent), [strings](refe
 
 ### 4.3 Reading the reply
 
-`.Ok` binds the agent's final message, a `str`. `.Err` binds a `claude.Error`, whose `message` says why the agent did not finish. What the agent has spent this run is read off it, `cost`, `turns` and `duration`:
+`Ok` binds the agent's final message, a `str`. `Err` binds a `claude.Error`, whose `message` says why the agent did not finish. What the agent has spent this run is read off it, `cost`, `turns` and `duration`:
 
 <!-- validate: steps -->
 ```afk
 match fixer("Summarise the last commit in one line.") {
-  .Ok(summary) => $ echo #{summary} >> #{run.scratch_dir}/summary.txt
-  .Err(e) => fail("fixer: #{e.message} after #{fixer.duration}")
+  Ok(summary) => $ echo #{summary} >> #{run.scratch_dir}/summary.txt
+  Err(e) => fail("fixer: #{e.message} after #{fixer.duration}")
 }
 $ echo #{fixer.turns} turns, #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
 ```
 
 `fixer("…") ?? ""` takes the message with a fallback instead. The agent's fields sum every call to it in the run. Reading one the kind does not have, such as `cost` on a codex agent, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
 
-An agent can say what type its answer has, in brackets after the call's name, as a list says its item's. afkd hands the agent's CLI a JSON schema of the type, and the `.Ok` holds that type:
+An agent can say what type its answer has, in brackets after the call's name, as a list says its item's. afkd hands the agent's CLI a JSON schema of the type, and the `Ok` holds that type:
 
 <!-- validate: decl -->
 ```afk
@@ -675,17 +675,17 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc(run: afkd.Run) {
   match finder("Find every invalid file in the dir — 無効なファイル.") {
-    .Ok(files) => {
+    Ok(files) => {
       for bad in files {
         $ echo #{bad.path}: #{bad.reason} >> #{run.scratch_dir}/bad-files.txt
       }
     }
-    .Err(e) => fail("finder: #{e.message}")
+    Err(e) => fail("finder: #{e.message}")
   }
 }
 ```
 
-A reply that is not JSON, or does not fit the type, is a failed call: an `.Err` whose `message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
+A reply that is not JSON, or does not fit the type, is a failed call: an `Err` whose `message` says where it falls short, such as `the reply does not fit list[Bad_File]: value[1].reason is missing, not a string`.
 
 A proc that takes such an agent writes its type the way messages print it, the reply's type in brackets: `claude.Agent[list[Bad_File]]`, as a list writes its item's. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session is written the same way, `claude.Session[list[Bad_File]]`, and a call's result `result[list[Bad_File], claude.Error]`:
 
@@ -732,8 +732,8 @@ nightly :: service(daily) {
   on_run proc(run) {
     tests := $(timeout=30m) cargo test --workspace
     output := match tests {
-      .Ok(_) => return
-      .Err(e) => e.stdout
+      Ok(_) => return
+      Err(e) => e.stdout
     }
     match fixer(`
       The workspace tests fail. Their output:
@@ -743,8 +743,8 @@ nightly :: service(daily) {
       Fix the code, not the tests, and run them again before you stop.
       `
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail("fixer: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("fixer: #{e.message}")
     }
     $ echo fixer took #{fixer.turns} turns and cost #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
     $(timeout=30m) cargo test --workspace
@@ -763,8 +763,8 @@ Chapter 4's nightly run does one thing twice: it runs the tests, then decides wh
 run_tests :: proc(dir: str) -> bool {
   tests := $(cwd=dir, timeout=30m) cargo test --workspace
   match tests {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
@@ -791,7 +791,7 @@ nightly :: service(daily) {
 - A call is the name and its arguments. A call that returns a value goes wherever the value does, here a condition, and one that returns nothing is a statement of its own.
 - A proc may call itself, directly or through other procs, up to 256 calls deep: a call past that fails the run.
 
-A proc that declares `-> T` ends every path on its value, a `return` or a `fail(…)`. Say its `match` were `.Ok(_) => return true` and `.Err(_) => { }`, with nothing after it. The load refuses it:
+A proc that declares `-> T` ends every path on its value, a `return` or a `fail(…)`. Say its `match` were `Ok(_) => return true` and `Err(_) => { }`, with nothing after it. The load refuses it:
 
 ```text
 daemon.afk:9:1: error: proc "run_tests" can reach its end without returning bool
@@ -817,8 +817,8 @@ retry :: proc(cmd: str, tries := 3, ~pause := 30s) -> bool {
     }
     r := sh(cmd, timeout=30m)
     match r {
-      .Ok(_) => return true
-      .Err(_) => { }
+      Ok(_) => return true
+      Err(_) => { }
     }
     time.sleep(pause)
   }
@@ -864,12 +864,12 @@ for _ in 0..<50 {
   match researcher(
     "Research the next row of the catalogue — カタログ, or answer done when every row is done.",
   ) {
-    .Ok(said) => {
+    Ok(said) => {
       if said == "klart" {
         break
       }
     }
-    .Err(e) => fail("researcher: #{e.message}")
+    Err(e) => fail("researcher: #{e.message}")
   }
 }
 $ echo stopped after #{time.since(start)}, started #{start}
@@ -905,8 +905,8 @@ count_failures :: proc(cmds: list[str]) -> (int, str) {
   mut first := ""
   for cmd in cmds {
     match sh(cmd, timeout=30m) {
-      .Ok(_) => { }
-      .Err(r) => {
+      Ok(_) => { }
+      Err(r) => {
         failed = failed + 1
         if first == "" {
           first = cmd
@@ -931,12 +931,12 @@ nightly :: service(daily) {
 }
 ```
 
-- A name is immutable unless it is declared `mut`, so `mut failed := 0` can take the `failed = failed + 1` below, and a name that is not `mut` holds its value to the end of its block. `mut` covers the whole value: through a `mut` name its fields and items change too. A name changed without it is `` `failed` is not mut ``, hinted `declare it mut failed := …`, and a `mut` that nothing changes is a warning, `` `failed` is mut but never changed ``, from `afkd lint`. In a destructuring it stands before each name it marks, `a, mut b := f()`, and in a `match` arm before the name it binds, `.Ok(mut v) => …`.
+- A name is immutable unless it is declared `mut`, so `mut failed := 0` can take the `failed = failed + 1` below, and a name that is not `mut` holds its value to the end of its block. `mut` covers the whole value: through a `mut` name its fields and items change too. A name changed without it is `` `failed` is not mut ``, hinted `declare it mut failed := …`, and a `mut` that nothing changes is a warning, `` `failed` is mut but never changed ``, from `afkd lint`. In a destructuring it stands before each name it marks, `a, mut b := f()`, and in a `match` arm before the name it binds, `Ok(mut v) => …`.
 - `-> (int, str)` declares two return values, and `return failed, first` gives both, in order. A proc that returns several values ends on `return`, its last line too.
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
 
-**A value or an error.** A proc whose work can fail returns a result, written `result[T, E]`: `.Ok(value)` when it worked, `.Err(error)` when it did not. The caller reads it with `match`, one arm for each case, or with `??`, which gives the value or a fallback:
+**A value or an error.** A proc whose work can fail returns a result, written `result[T, E]`: `Ok(value)` when it worked, `Err(error)` when it did not. The caller reads it with `match`, one arm for each case, or with `??`, which gives the value or a fallback:
 
 <!-- validate: decl -->
 ```afk
@@ -945,16 +945,16 @@ LANES :: { ops: 1, web: 2 }
 lane_of :: proc(name: str) -> result[int, str] {
   lane := LANES[name] ?? 0
   if lane == 0 {
-    return .Err("no lane named #{name}")
+    return Err("no lane named #{name}")
   }
-  .Ok(lane)
+  Ok(lane)
 }
 
 route :: service(manual) {
   on_run proc(run) {
     match lane_of("web") {
-      .Ok(lane) => $ echo routing to lane #{lane}
-      .Err(e) => fail("routing: #{e}")
+      Ok(lane) => $ echo routing to lane #{lane}
+      Err(e) => fail("routing: #{e}")
     }
     fallback := lane_of("ドキュメント") ?? 0
     $ echo docs go to lane #{fallback}
@@ -962,11 +962,11 @@ route :: service(manual) {
 }
 ```
 
-- `.Ok` and `.Err` take the result's other type from where they stand: `.Ok(lane)` here is a `result[int, str]` because the proc returns one.
+- `Ok` and `Err` take the result's other type from where they stand: `Ok(lane)` here is a `result[int, str]` because the proc returns one.
 - `match` runs the arm of the case the result holds, with its value, or its error, under the arm's name. Each case needs an arm, or a last `_ =>` arm takes the rest; a case left out is a load error.
-- `match` takes an enum value too, one arm per member, as `.Low => …`. A member that carries values, declared `Failed(str, int)` and built `.Failed("red", 101)`, is matched with a place for each value: `.Failed(why, _) => fail(why)`.
-- A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { .Ok(n) => n; .Err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
-- `??` gives the `.Ok` value, or the fallback on `.Err`.
+- `match` takes an enum value too, one arm per member, as `Low => …`. A member that carries values, declared `Failed(str, int)` and built `Failed("red", 101)`, is matched with a place for each value: `Failed(why, _) => fail(why)`.
+- A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
+- `??` gives the `Ok` value, or the fallback on `Err`.
 
 Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), [results](reference.md#213-results), [`match`](reference.md#414-match).
 
@@ -979,10 +979,10 @@ REPO :: "/home/you/src/app"
 run_tests :: proc(run: afkd.Run) -> bool {
   tests := $(timeout=30m) cargo test --workspace
   match tests {
-    .Ok(_) => true
-    .Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", e.stdout + e.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the test output: #{err.message}")
+    Ok(_) => true
+    Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", e.stdout + e.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the test output: #{err.message}")
     }
   }
 }
@@ -1004,7 +1004,7 @@ nightly :: service(daily) {
 - **A proc has no run of its own.** One that needs the run's data takes it as a parameter, `run: afkd.Run`, and the slot passes its own.
 - **A proc's failure is its caller's.** A proc whose body fails, as at its `fail(…)`, fails its caller, which cannot catch it, and so the run. Chapter 10 covers what fails a run.
 
-`fs.write_file(path, text)` writes a file, here the test output into the run's directory, from `import "std:fs"`. It returns a result, `.Ok(nil)` or `.Err` of an error that says why it could not write, which chapter 10 covers too.
+`fs.write_file(path, text)` writes a file, here the test output into the run's directory, from `import "std:fs"`. It returns a result, `Ok(nil)` or `Err` of an error that says why it could not write, which chapter 10 covers too.
 
 A slot can name a proc of its type in place of `proc(…) { … }`. With `check :: proc(run: afkd.Run) { … }` holding `nightly`'s steps, `on_run check` runs them as `nightly`'s own code, in its `work_dir`, and a second service can name the same proc.
 
@@ -1022,10 +1022,10 @@ REPO :: "/home/you/src/app"
 
 check :: proc(run: afkd.Run, name: str, args: list[str]) -> bool {
   match exec(list.concat([ "cargo" ], args), timeout=30m) {
-    .Ok(_) => true
-    .Err(r) => match fs.write_file("#{run.scratch_dir}/#{name}.log", r.stdout + r.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the #{name} output: #{err.message}")
+    Ok(_) => true
+    Err(r) => match fs.write_file("#{run.scratch_dir}/#{name}.log", r.stdout + r.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the #{name} output: #{err.message}")
     }
   }
 }
@@ -1086,8 +1086,8 @@ Check :: struct { name: str, ok: bool, log: str }
 /// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
   match exec([ "cargo", name ], timeout=30m) {
-    .Ok(r) => Check{ name, ok: true, log: r.stdout + r.stderr }
-    .Err(e) => Check{ name, ok: false, log: e.stdout + e.stderr }
+    Ok(r) => Check{ name, ok: true, log: r.stdout + r.stderr }
+    Err(e) => Check{ name, ok: false, log: e.stdout + e.stderr }
   }
 }
 
@@ -1103,8 +1103,8 @@ repair :: service(manual) {
 
   on_run proc(run) {
     match fixer("Make cargo test and cargo clippy pass. Run each check with run_check.") {
-      .Ok(_) => { }
-      .Err(e) => fail("fixer: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("fixer: #{e.message}")
     }
   }
 }
@@ -1138,8 +1138,8 @@ DEMO :: Project{ name: "demo — デモ", tools: [ build ] }
 
 implement :: proc(chat: claude.Session, p: str, project: Project) {
   match chat(p, tools=project.tools) {
-    .Ok(_) => { }
-    .Err(e) => fail("no change: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("no change: #{e.message}")
   }
 }
 ```
@@ -1209,10 +1209,10 @@ fixer :: agent(claude) {
 run_tests :: proc(run: afkd.Run) -> bool {
   tests := $(timeout=30m) cargo test --workspace
   match tests {
-    .Ok(_) => true
-    .Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", e.stdout + e.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the test output: #{err.message}")
+    Ok(_) => true
+    Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", e.stdout + e.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the test output: #{err.message}")
     }
   }
 }
@@ -1224,8 +1224,8 @@ ask_fixer :: proc(run: afkd.Run) {
     Fix the code, not the tests, and run them again before you stop.
     `
   ) {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
 }
 
@@ -1290,8 +1290,8 @@ TESTS :: Check{ name: "tests", cmd: "cargo test --workspace", timeout: 30m }
 run_check :: proc(check: Check) -> bool {
   r := sh(check.cmd, timeout=check.timeout)
   match r {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
@@ -1392,8 +1392,8 @@ count_failures :: proc() -> int {
   mut failed := 0
   for check in CHECKS {
     match sh(check.cmd, timeout=check.timeout) {
-      .Ok(_) => { }
-      .Err(r) => failed = failed + 1
+      Ok(_) => { }
+      Err(r) => failed = failed + 1
     }
   }
   failed
@@ -1446,10 +1446,10 @@ fixer :: agent(claude) {
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
-    .Ok(_) => true
-    .Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
+    Ok(_) => true
+    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
 }
@@ -1461,8 +1461,8 @@ fix :: proc(check: Check, run: afkd.Run) {
     #{check.hint ?? ""}
     `
   ) {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
 }
 
@@ -1535,12 +1535,12 @@ jailed build_jail {
   listed := $ ls /home/you/.ssh
   page := $ curl -sS https://example.com
   match listed {
-    .Ok(_) => fail("the keys were readable")
-    .Err(e) => $ echo ls exit #{e.code}
+    Ok(_) => fail("the keys were readable")
+    Err(e) => $ echo ls exit #{e.code}
   }
   match page {
-    .Ok(_) => fail("the page was reachable")
-    .Err(e) => $ echo curl exit #{e.code}
+    Ok(_) => fail("the page was reachable")
+    Err(e) => $ echo curl exit #{e.code}
   }
 }
 $ ls /home/you/.ssh
@@ -1614,14 +1614,14 @@ $ git pull --ff-only
 jailed build_jail {
   r := $(timeout=30m) cargo test --workspace
   match r {
-    .Ok(_) => { }
-    .Err(failed) => $ touch #{run.scratch_dir}/tests.failed
+    Ok(_) => { }
+    Err(failed) => $ touch #{run.scratch_dir}/tests.failed
   }
 }
 if fs.is_file("#{run.scratch_dir}/tests.failed") {
   match fixer("The workspace tests fail. Fix the code, not the tests.") {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
 }
 ```
@@ -1682,10 +1682,10 @@ fixer :: agent(claude) {
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
-    .Ok(_) => true
-    .Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
+    Ok(_) => true
+    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
 }
@@ -1697,8 +1697,8 @@ fix :: proc(check: Check, run: afkd.Run) {
     #{check.hint ?? ""}
     `
   ) {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
 }
 
@@ -1751,8 +1751,8 @@ verify :: service(manual) {
 ```afk
 with git.worktree("HEAD") {
   match fixer("The workspace tests fail. Fix the code, not the tests, and commit your fix.") {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
   ref := "HEAD:refs/heads/fix/#{run.id}"
   $ git push origin #{ref}
@@ -1808,8 +1808,8 @@ Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#
 ```afk
 with git.worktree("HEAD") {
   match fixer("The workspace tests fail. Fix the code, not the tests, and commit your fix.") {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
   with env.vars({ CARGO_TARGET_DIR: "/home/you/src/app/target" }) {
     jailed build_jail {
@@ -1876,10 +1876,10 @@ fixer :: agent(claude) {
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
-    .Ok(_) => true
-    .Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
+    Ok(_) => true
+    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
 }
@@ -1892,8 +1892,8 @@ fix :: proc(check: Check, run: afkd.Run) {
     Commit your fix.
     `
   ) {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
 }
 
@@ -1988,8 +1988,8 @@ CHECKS :: [
 count_failures :: proc(run: afkd.Run) -> int {
   parallel for check in CHECKS {
     match sh(check.cmd, timeout=check.timeout) {
-      .Ok(_) => { }
-      .Err(r) => $ touch #{run.scratch_dir}/#{check.name}.failed
+      Ok(_) => { }
+      Err(r) => $ touch #{run.scratch_dir}/#{check.name}.failed
     }
   }
   mut failed := 0
@@ -2026,8 +2026,8 @@ parts := [ "api", "web", "docs — ドキュメント" ]
 parallel(max=2) for part in parts {
   with git.worktree("HEAD") {
     match exec([ "make", "-C", part, "test" ], timeout=20m) {
-      .Ok(_) => { }
-      .Err(r) => fail("#{part}: #{r.message}")
+      Ok(_) => { }
+      Err(r) => fail("#{part}: #{r.message}")
     }
   }
 }
@@ -2118,10 +2118,10 @@ fixer :: agent(claude) {
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
-    .Ok(_) => true
-    .Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
+    Ok(_) => true
+    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
 }
@@ -2134,8 +2134,8 @@ fix :: proc(check: Check, run: afkd.Run) {
     Commit your fix.
     `
   ) {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
 }
 
@@ -2222,12 +2222,12 @@ nightly :: service(daily) {
     build()
     status := $ git status --porcelain
     match status {
-      .Ok(s) => {
+      Ok(s) => {
         if s.stdout != "" {
           fail("the build dirtied the tree:\n#{s.stdout}")
         }
       }
-      .Err(e) => fail("git status: #{e.message}")
+      Err(e) => fail("git status: #{e.message}")
     }
   }
 }
@@ -2241,23 +2241,23 @@ Full rules: [failure rules](reference.md#413-failure-rules), [`fail`](reference.
 
 ### 10.2 Inspecting a result instead
 
-Any other call hands its failure back as a value, and the run goes on. `sh`, `git.fetch` and a `$` command after `:=` give a result, `.Ok` of an `afkd.Process_Result` or `.Err` of an `afkd.Process_Error`, as an agent call does (§10.3):
+Any other call hands its failure back as a value, and the run goes on. `sh`, `git.fetch` and a `$` command after `:=` give a result, `Ok` of an `afkd.Process_Result` or `Err` of an `afkd.Process_Error`, as an agent call does (§10.3):
 
 <!-- validate: steps -->
 ```afk
 match git.fetch("origin", "master") {
-  .Ok(_) => { }
-  .Err(fetched) => fail("git fetch: #{fetched.message}")
+  Ok(_) => { }
+  Err(fetched) => fail("git fetch: #{fetched.message}")
 }
 tests := $ cargo test --workspace
 match tests {
-  .Ok(_) => { }
-  .Err(e) => $ echo exit #{e.code}: #{e.message} >> #{run.scratch_dir}/flaky.txt
+  Ok(_) => { }
+  Err(e) => $ echo exit #{e.code}: #{e.message} >> #{run.scratch_dir}/flaky.txt
 }
 _ = $ cargo clean --doc
 ```
 
-- On a line of its own, the tests' `$` line would fail the run. With `tests :=` in front, the run goes on, and its `.Err` arm reads the exit `code` and the `message`.
+- On a line of its own, the tests' `$` line would fail the run. With `tests :=` in front, the run goes on, and its `Err` arm reads the exit `code` and the `message`.
 - `_ =` drops a result on purpose: the docs are cleaned if they can be, and the run does not mind if not.
 - A proc that returns a result is a call like any other: the failure is the caller's to read.
 
@@ -2268,7 +2268,7 @@ A call left on a line of its own drops its result too, but that is usually a mis
 daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: match it, as in match sh(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = sh(…)
+  hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)
 ✗ /home/you/.config/afkd/daemon.afk: 1 finding — 26 rules over 1 file
 ```
 
@@ -2276,38 +2276,38 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return a result
 
-Every call that can fail returns a `result`, as section 5 showed for a proc. One that gives nothing back, such as the `fs` writes `fs.make_dir` and `fs.write_file`, the `git` writes such as `git.push`, and the `afkd` calls, returns a `result[nil, E]`: `.Ok(nil)` when the call worked, and `.Err` of an error with a `message` when it did not. So does a call that gives a value: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders, the `net` calls and a call to an agent. Its `.Ok` holds the value, and its `.Err` the error.
+Every call that can fail returns a `result`, as section 5 showed for a proc. One that gives nothing back, such as the `fs` writes `fs.make_dir` and `fs.write_file`, the `git` writes such as `git.push`, and the `afkd` calls, returns a `result[nil, E]`: `Ok(nil)` when the call worked, and `Err` of an error with a `message` when it did not. So does a call that gives a value: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders, the `net` calls and a call to an agent. Its `Ok` holds the value, and its `Err` the error.
 
 
 <!-- validate: steps -->
 ```afk
 dir := "#{run.scratch_dir}/レポート"
 match fs.make_dir(dir, parents=true) {
-  .Ok(_) => { }
-  .Err(made) => fail("cannot make #{made.path}: #{made.message}")
+  Ok(_) => { }
+  Err(made) => fail("cannot make #{made.path}: #{made.message}")
 }
 mut notes := "(no notes)"
 match fs.read_file("NOTES — メモ.md") {
-  .Ok(text) => notes = text
-  .Err(err) => notes = "(no notes: #{err.message})"
+  Ok(text) => notes = text
+  Err(err) => notes = "(no notes: #{err.message})"
 }
 match fs.write_file("#{dir}/夜間.md", notes) {
-  .Ok(_) => { }
-  .Err(written) => fail(written.message)
+  Ok(_) => { }
+  Err(written) => fail(written.message)
 }
 match git.is_merged("HEAD", into="origin/master") {
-  .Ok(merged) => {
+  Ok(merged) => {
     if !merged {
       $ echo HEAD is not on origin/master yet
     }
   }
-  .Err(git_err) => fail("cannot tell: #{git_err.message}")
+  Err(git_err) => fail("cannot tell: #{git_err.message}")
 }
 ```
 
-- `fs.make_dir` and `fs.write_file` give nothing back, so they return a `result[nil, fs.Error]`. A `match` runs `.Ok(_)` when the call worked and `.Err(err)` when it did not, where `err` names the error with its `message` and `path`.
-- `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.Ok(text)` names the text, `.Err(err)` the error. `int.from_str` and `bool.from_str` work the same way.
-- To go on after an error, assign a fallback in the `.Err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
+- `fs.make_dir` and `fs.write_file` give nothing back, so they return a `result[nil, fs.Error]`. A `match` runs `Ok(_)` when the call worked and `Err(err)` when it did not, where `err` names the error with its `message` and `path`.
+- `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `Ok(text)` names the text, `Err(err)` the error. `int.from_str` and `bool.from_str` work the same way.
+- To go on after an error, assign a fallback in the `Err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
 **A chain of calls.** A call whose argument is another call reads inside out: `int.from_str(str.trim(line))` trims first and parses second, but is written the other way round. `|>` hands the value on its left to the call on its right as that call's first argument, and the std calls take the value they work on first, so a chain reads in the order it runs. Here the free space `df` prints is read off its second line:
 
@@ -2315,13 +2315,13 @@ match git.is_merged("HEAD", into="origin/master") {
 ```afk
 df_ran := $ df --output=avail -k .
 out := match df_ran {
-  .Ok(p) => p.stdout
-  .Err(e) => fail("df: #{e.message}")
+  Ok(p) => p.stdout
+  Err(e) => fail("df: #{e.message}")
 }
 lines := str.lines(out)
 match lines[1] |> str.trim |> int.from_str {
-  .Ok(kib) => $ echo #{kib} KiB free
-  .Err(_) => fail("df printed no figure: #{out}")
+  Ok(kib) => $ echo #{kib} KiB free
+  Err(_) => fail("df printed no figure: #{out}")
 }
 ```
 
@@ -2337,28 +2337,28 @@ Page :: struct { items: list[Row], total: int }
 
 page_ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true&limit=50'
 page := match page_ran {
-  .Ok(p) => p
-  .Err(e) => fail("catalog: #{e.message}")
+  Ok(p) => p
+  Err(e) => fail("catalog: #{e.message}")
 }
 mut rows: list[Row] = [ ]
 match json.decode[Page](page.stdout) {
-  .Ok(found) => rows = found.items
-  .Err(err) => fail("catalog: #{err.message}")
+  Ok(found) => rows = found.items
+  Err(err) => fail("catalog: #{err.message}")
 }
 for row in rows {
   if afkd.is_stopping() {
     break
   }
   match researcher("Fill catalog row #{row.id} — 日本語の行も.") {
-    .Ok(_) => { }
-    .Err(e) => fail("researcher: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("researcher: #{e.message}")
   }
 }
 ```
 
 - `json.decode[Page]` reads the whole answer as a `Page`. Each object is read as its struct by the struct's own fields, a key it holds that the struct does not declare being skipped, and `items` as a list of `Row`s in order. An answer with no rows gives an empty `items`, so nothing is sent.
 - `afkd.is_stopping()` ends the loop when a stop drains the run (section 5.2). The rows left are still missing at the API, so the next run's request finds them.
-- The `.Err` arm runs when the answer cannot be read as a `Page`: text that is not JSON, a row whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. A key the struct does not declare is skipped, not an error. A field typed `str?` is `nil` where the answer leaves it out or writes `null`.
+- The `Err` arm runs when the answer cannot be read as a `Page`: text that is not JSON, a row whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. A key the struct does not declare is skipped, not an error. A field typed `str?` is `nil` where the answer leaves it out or writes `null`.
 - The type goes in brackets after `json.decode`, or comes from a typed local when the decode is the left side of its `??`: an answer that is a bare array of rows reads as `rows: list[Row] = json.decode(page.stdout) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `items[1].id`.
 
 Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [pipes](reference.md#38-pipes), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
@@ -2379,13 +2379,13 @@ with env.vars({ GH_TOKEN: token }) {
 
 - `??` gives a fallback for `nil`, so `team` is `everyone` when `owners` has no `docs`.
 - `fail(…)` stands wherever a value does, so `?? fail(…)` turns a missing value into a failure where it is one: without `GH_TOKEN`, the run fails there.
-- On a call that returns a result, `??` gives the `.Ok` value, or the fallback on an `.Err`: `fs.read_file("NOTES.md") ?? ""`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
+- On a call that returns a result, `??` gives the `Ok` value, or the fallback on an `Err`: `fs.read_file("NOTES.md") ?? ""`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
 
 ```text
 daemon.afk:9:17: error: fs.read_file("NOTES.md") gives one result[str, fs.Error], not 2 values
     notes, err := fs.read_file("NOTES.md")
                   ^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: match it: match fs.read_file("NOTES.md") { .Ok(notes) => …; .Err(err) => … }
+  hint: match it: match fs.read_file("NOTES.md") { Ok(notes) => …; Err(err) => … }
 ```
 
 Full rules: [optional types and nil](reference.md#26-optional-types-and-nil), [fallback](reference.md#35-fallback), [`fail`](reference.md#49-fail).
@@ -2439,10 +2439,10 @@ fixer :: agent(claude) {
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
-    .Ok(_) => true
-    .Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
+    Ok(_) => true
+    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
 }
@@ -2462,8 +2462,8 @@ fix :: proc(check: Check, run: afkd.Run) {
     Commit your fix.
     `
   ) {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
 }
 
@@ -2681,10 +2681,10 @@ build_jail :: jail {
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
-    .Ok(_) => true
-    .Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
-      .Ok(_) => false
-      .Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
+    Ok(_) => true
+    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+      Ok(_) => false
+      Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
   }
 }
@@ -2724,8 +2724,8 @@ fix :: proc(check: Check, run: afkd.Run) {
     Commit your fix.
     `
   ) {
-    .Ok(_) => { }
-    .Err(e) => fail("fixer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("fixer: #{e.message}")
   }
 }
 
@@ -2868,9 +2868,9 @@ develop :: service(trello) {
   pick_from "Up for Grabs"
 
   on_claim proc(card) {
-    match trello.move_to(card, "In Progress", at=.Top) {
-      .Ok(_) => { }
-      .Err(moved) => fail("trello.move_to: #{moved.message}")
+    match trello.move_to(card, "In Progress", at=Top) {
+      Ok(_) => { }
+      Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
 
@@ -2879,14 +2879,14 @@ develop :: service(trello) {
   }
 
   on_done proc(run, card, outcome) {
-    _ = trello.move_to(card, "Review", at=.Top)
+    _ = trello.move_to(card, "Review", at=Top)
   }
 
   on_fail proc(run, card, outcome) {
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      .Ok(_) => { }
-      .Err(err) => fail("trello.comment: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("trello.comment: #{err.message}")
     }
   }
 }
@@ -2895,7 +2895,7 @@ develop :: service(trello) {
 - `on_claim` runs once the card is claimed, before the run starts, so it is passed the card and no run. If it fails, the claim is given back and `on_run` never starts.
 - `on_done`, `on_fail` and `on_park` run after the run: when it ended well, when it failed, and when it parked, waiting for a person's reply. A run that parked counts as parked, not failed, even when it ended with `fail`. Each is passed the run, the card and the run's `outcome`, whose `duration` and `error` say how it went: its `error` is `nil` unless the run failed. A failing one is logged, and never changes the outcome.
 - An action, such as `trello.move_to(…)` or `trello.comment(…)`, returns a `result[nil, trello.Error]`. Match it as section 10.3 matches an `fs` call, or drop it with `_ =` when it does not matter. An action never fails the run by itself, and afkd never retries one.
-- `at=.Top` is one of the action's own words, written with a leading dot.
+- `at=Top` is one of the action's own words, written bare.
 
 Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds), [actions](reference.md#135-actions).
 
@@ -2928,14 +2928,14 @@ build_and_review :: proc(run: afkd.Run) {
     match builder(
       "Implement the card in $AFKD_SCRATCH_DIR/task/README.md, and address review.md there if it exists.",
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail("builder, round #{round + 1}: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("builder, round #{round + 1}: #{e.message}")
     }
     match critic(
       "Review the work. Create $AFKD_SCRATCH_DIR/review.ok if it is sound, or write review.md there.",
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail("critic, round #{round + 1}: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("critic, round #{round + 1}: #{e.message}")
     }
     if fs.is_file(verdict) {
       break
@@ -2947,7 +2947,7 @@ build_and_review :: proc(run: afkd.Run) {
 }
 ```
 
-- `session=.Per_Item` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
+- `session=Per_Item` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
 - The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
 - `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
 - `afkd.is_stopping()` is checked before each round, so a stop waits for the round in flight, not for every round left, and the run fails with the reason.
@@ -3037,8 +3037,8 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       Build and test as you go, and leave the tree green.
       `
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail("builder, round #{round + 1}: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("builder, round #{round + 1}: #{e.message}")
     }
     match critic(`
       Review the working tree against the card in $AFKD_SCRATCH_DIR/task/README.md.
@@ -3046,8 +3046,8 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       If not, write what to fix to $AFKD_SCRATCH_DIR/review.md.
       `
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail("critic, round #{round + 1}: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("critic, round #{round + 1}: #{e.message}")
     }
     if fs.is_file(verdict) {
       break
@@ -3071,9 +3071,9 @@ develop :: service(trello) {
   jail     agent_jail
 
   on_claim proc(card) {
-    match trello.move_to(card, "In Progress", at=.Top) {
-      .Ok(_) => { }
-      .Err(moved) => fail("trello.move_to: #{moved.message}")
+    match trello.move_to(card, "In Progress", at=Top) {
+      Ok(_) => { }
+      Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
 
@@ -3082,7 +3082,7 @@ develop :: service(trello) {
   }
 
   on_done proc(run, card, outcome) {
-    _ = trello.move_to(card, "Review", at=.Top)
+    _ = trello.move_to(card, "Review", at=Top)
     _ = trello.comment(card, "Built and reviewed in #{outcome.duration} — レビュー待ち")
   }
 
@@ -3091,11 +3091,11 @@ develop :: service(trello) {
   }
 
   on_fail proc(run, card, outcome) {
-    _ = trello.move_to(card, "Backlog", at=.Bottom)
+    _ = trello.move_to(card, "Backlog", at=Bottom)
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      .Ok(_) => { }
-      .Err(err) => fail("trello.comment: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("trello.comment: #{err.message}")
     }
   }
 }
@@ -3187,8 +3187,8 @@ Report :: struct {
 
 run_check :: proc(check: Check) -> bool {
   match sh(check.cmd, timeout=20m) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
@@ -3295,8 +3295,8 @@ production :: Target {
 
 deploy_target :: proc(t: Target) {
   match exec([ "./deploy.sh", t.host, "#{t.retries}" ], timeout=30m) {
-    .Ok(_) => { }
-    .Err(r) => fail("#{t.host}: #{r.message}")
+    Ok(_) => { }
+    Err(r) => fail("#{t.host}: #{r.message}")
   }
   t.on_done()
 }
@@ -3325,10 +3325,10 @@ publish :: service(manual) {
   work_dir "/home/you/src/app"
   on_run proc(run) {
     status := sh("git status --porcelain")
-    match status { .Ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }; .Err(e) => fail(e.message) }
+    match status { Ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }; Err(e) => fail(e.message) }
     match reviewer("Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.") {
-      .Ok(_) => { }
-      .Err(e) => fail(e.message)
+      Ok(_) => { }
+      Err(e) => fail(e.message)
     }
   }
 }
@@ -3355,16 +3355,16 @@ publish :: service(manual) {
   on_run proc(run) {
     status := $ git status --porcelain
     match status {
-      .Ok(s) => {
+      Ok(s) => {
         if s.stdout != "" { fail("the tree is dirty") }
       }
-      .Err(e) => fail(e.message)
+      Err(e) => fail(e.message)
     }
     match reviewer(
       "Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.",
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail(e.message)
+      Ok(_) => { }
+      Err(e) => fail(e.message)
     }
   }
 }
@@ -3426,10 +3426,10 @@ Site :: struct {
 }
 
 SITES :: [
-  Site{ name: "api", url: "https://api.example.com/health", tier: .Critical },
-  Site{ name: "shop", url: "https://shop.example.com/", tier: .Critical },
-  Site{ name: "blog", url: "https://blog.example.com/", tier: .Best_Effort },
-  Site{ name: "docs", url: "https://docs.example.com/ドキュメント/", tier: .Best_Effort },
+  Site{ name: "api", url: "https://api.example.com/health", tier: Critical },
+  Site{ name: "shop", url: "https://shop.example.com/", tier: Critical },
+  Site{ name: "blog", url: "https://blog.example.com/", tier: Best_Effort },
+  Site{ name: "docs", url: "https://docs.example.com/ドキュメント/", tier: Best_Effort },
 ]
 
 TEAMS :: { api: "backend", shop: "payments — 決済" }
@@ -3438,8 +3438,8 @@ MUTED :: [ "docs" ]
 check_site :: proc(site: Site) -> bool {
   r := exec([ "curl", "-fsS", "--max-time", "10", "-o", "/dev/null", site.url ], timeout=30s)
   match r {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
@@ -3449,7 +3449,7 @@ find_down_sites :: proc() -> map[str, str] {
     if contains(MUTED, site.name) {
       $ echo #{site.name} is muted
     } else if !check_site(site) {
-      if site.tier == .Critical {
+      if site.tier == Critical {
         down[site.name] = TEAMS[site.name] ?? "on-call"
       } else {
         $ echo #{site.name} is down, best effort only
@@ -3476,8 +3476,8 @@ write_report :: proc(down: map[str, str], run: afkd.Run) -> str {
   }
   path := "#{run.scratch_dir}/down.md"
   match fs.write_file(path, report) {
-    .Ok(_) => { }
-    .Err(err) => fail("cannot write #{err.path}: #{err.message}")
+    Ok(_) => { }
+    Err(err) => fail("cannot write #{err.path}: #{err.message}")
   }
   path
 }
@@ -3545,8 +3545,8 @@ main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
-      .Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
-      .Err(e) => fail("reviewer: #{e.message}")
+      Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+      Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }
@@ -3585,10 +3585,10 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - A script is loaded alone. Other `.afk` files beside it are never read, so scripts kept in one folder never collide.
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
 - It declares constants, structs, enums, schemas, type aliases, procs, agents and jails. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
-- `afkd.reload()` asks your running daemon to reload its config, and gives an `.Err` when none is running.
+- `afkd.reload()` asks your running daemon to reload its config, and gives an `Err` when none is running.
 - `afkd.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
 - `afkd.stop("lunchbox.develop", wait=true)`, `afkd.set_capacity("ops.heavy", 1)` and the other calls that take a service or a lane name it by a string, as `afkd stop` and `afkd queue` do, and your daemon judges the name: one it has no service by gives an error naming it.
-- Each of these calls takes a daemon last, as `daemon`, to act on another machine's daemon the way `afkd @orion stop` does. `afkd.connect("orion")` names it, and the password is the one you write as `afkd.connect("orion", password=…)`. A gated daemon's call with none gives an `.Err` that says to write one, and never prompts.
+- Each of these calls takes a daemon last, as `daemon`, to act on another machine's daemon the way `afkd @orion stop` does. `afkd.connect("orion")` names it, and the password is the one you write as `afkd.connect("orion", password=…)`. A gated daemon's call with none gives an `Err` that says to write one, and never prompts.
 
 This script stops a service on two machines, logging in with the password in `AFKD_PASSWORD`, then reloads the daemon on this one:
 
@@ -3602,14 +3602,14 @@ main :: proc(args: list[str]) {
   for host in args {
     target := afkd.connect(host, password=password)
     match afkd.stop("lunchbox.develop", wait=true, daemon=target, timeout=30m) {
-      .Ok(_) => { }
-      .Err(stopped) => fail("#{host}: #{stopped.message}")
+      Ok(_) => { }
+      Err(stopped) => fail("#{host}: #{stopped.message}")
     }
     io.println("stopped on #{host}")
   }
   match afkd.reload() {
-    .Ok(_) => { }
-    .Err(reloaded) => io.eprintln("reload here: #{reloaded.message}")
+    Ok(_) => { }
+    Err(reloaded) => io.eprintln("reload here: #{reloaded.message}")
   }
 }
 ```
@@ -3652,21 +3652,21 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It can look at the machine it runs on through the `os` package, `import "std:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
 - It can tell whether something changed by its checksum, with `std:str` and `std:fs`: `str.sha256(text)` and `fs.sha256(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `fs.sha256` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := fs.sha256("dist/site.tar") ?? ""`.
-- It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `day := time.weekday(time.now())` is today's `time.Weekday`, `.Mon` to `.Sun`, the enum a `daily` service's `day` takes, so `day == .Sat || day == .Sun` is the weekend, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { .Ok(t) => …; .Err(err) => … }`.
+- It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `day := time.weekday(time.now())` is today's `time.Weekday`, `Mon` to `Sun`, the enum a `daily` service's `day` takes, so `day == Sat || day == Sun` is the weekend, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { Ok(t) => …; Err(err) => … }`.
 
 - It matches text without `grep` or `sed` through the `re` package, `import "std:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := re.find_all("PROJ-(\\d+)", log) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 
 - It adds up and rounds numbers through the `math` package, `import "std:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
 
-- It reads and writes comma-separated values through the `csv` package, `import "std:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `.Err` whose error's `line` and `column` say where, and its `message` says so too, so `.Err(err) => fail(err.message)` is enough.
+- It reads and writes comma-separated values through the `csv` package, `import "std:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `Err` whose error's `line` and `column` say where, and its `message` says so too, so `Err(err) => fail(err.message)` is enough.
 
-- It calls an API without `curl` through the `net` package, `import "std:net"`: `net.http_get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.decode[Repo](resp.body)` reads it as a struct `Repo` that names each of its keys. `net.http_post(url, body)` sends a body, as JSON when it is JSON, and `net.http_request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside a `jailed` block whose network list does not name the host and port, nothing is sent and the error says which jail stopped it.
+- It calls an API without `curl` through the `net` package, `import "std:net"`: `net.http_get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.decode[Repo](resp.body)` reads it as a struct `Repo` that names each of its keys. `net.http_post(url, body)` sends a body, as JSON when it is JSON, and `net.http_request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `Err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside a `jailed` block whose network list does not name the host and port, nothing is sent and the error says which jail stopped it.
 
 - It builds paths through the `path` package, `import "std:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `std:path` cannot have a local called `path`; write `import "std:path" as paths` to keep the name.
 
 - It works on text without `sed`, `cut`, `tr` or `grep` through the `str` package, `import "std:str"`: `str.lines(out)` gives a command's output as its lines, without the `\n` or `\r\n` that ends each one, `str.trim(line)` drops the spaces around one, `str.split(line, ",")` cuts it at every comma and `str.join(fields, " ")` puts the pieces back together. `str.replace(s, "*", "")` replaces every match, `str.contains`, `str.starts_with` and `str.ends_with` look for text, and `str.lower` and `str.upper` change case for any language, `straße` too. None returns an error. A file that imports `std:str` cannot have a local called `str`; write `import "std:str" as text` to keep the name.
 
-- It reads a flag through the `bool` package, `import "std:bool"`: `bool.parse_str(env.get("VERBOSE") ?? "") ?? false` takes `yes`, `On`, `1` or `off` as people write them, with the spaces and newline around them trimmed, and is `nil` for anything else, so the `?? false` picks the default. `bool.from_str` is the strict one: it reads only `true` and `false`, the text `#{b}` writes, and gives a result whose `.Err` says `not a bool`. `bool.to_str(b)` writes a `bool` back as text. A file that imports `std:bool` cannot have a local called `bool`; write `import "std:bool" as flag` to keep the name.
+- It reads a flag through the `bool` package, `import "std:bool"`: `bool.parse_str(env.get("VERBOSE") ?? "") ?? false` takes `yes`, `On`, `1` or `off` as people write them, with the spaces and newline around them trimmed, and is `nil` for anything else, so the `?? false` picks the default. `bool.from_str` is the strict one: it reads only `true` and `false`, the text `#{b}` writes, and gives a result whose `Err` says `not a bool`. `bool.to_str(b)` writes a `bool` back as text. A file that imports `std:bool` cannot have a local called `bool`; write `import "std:bool" as flag` to keep the name.
 
 - It draws random values through the `rnd` package, `import "std:rnd"`: `rnd.uuid_v4()` names a scratch file or a request nobody can guess, `rnd.int(5, 30)` picks a wait from 5 up to but not including 30 seconds, and `rnd.float() < 0.1` samples a tenth of the runs. They draw from the operating system's secure source with no seed, so no two runs draw alike, and none runs in a constant, where a random value is not yet known.
 

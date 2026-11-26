@@ -182,11 +182,11 @@ nightly :: service(daily) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afk:4:11: error: session=.Per_Item needs a trigger that claims work
+        r#"daemon.afk:4:11: error: session=Per_Item needs a trigger that claims work
   session Per_Item
           ^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afk:11), and a script claims nothing
-  hint: write session=.Shared, or make a session with claude.session(…)
+  hint: write session=Shared, or make a session with claude.session(…)
 daemon.afk:15:1: warning: nightly is a service and is skipped when the file runs as a script
 nightly :: service(daily) {
 ^^^^^^^
@@ -210,11 +210,11 @@ main :: proc(args: list[str]) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afk:4:11: error: session=.Per_Item needs a trigger that claims work
+        r#"daemon.afk:4:11: error: session=Per_Item needs a trigger that claims work
   session Per_Item
           ^^^^^^^^
   note: agent "writer" is used by the script's main (daemon.afk:7), and a script claims nothing
-  hint: write session=.Shared
+  hint: write session=Shared
 "#,
     );
 }

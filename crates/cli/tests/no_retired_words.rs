@@ -50,9 +50,9 @@
 //! whose marker, or the `error-next:` marker above it, expects the error
 //! ([`compound_assignments`]).
 //!
-//! So are the retired result words: no manual page and no `.afk` file writes `Ok(` or
-//! `Err(`, which a result's members `.Ok(…)` and `.Err(…)` replaced (§2.13), but for the
-//! lines of the one case that pins their errors ([`RESULT_WORD_CASE`]).
+//! So is the dotted result member: no manual page and no `.afk` file writes `.Ok(` or `.Err(`
+//! where a `.` starts an operand, which a result's members written bare, `Ok(…)` and `Err(…)`,
+//! replaced (§2.13), the dotted form being removed with nothing left to remember it.
 //!
 //! So is the retired std package: no manual page and no `.afk` file writes `strconv`,
 //! whose parses are `int.from_str` and `float.from_str` (§14.9), but for the cases that pin
@@ -83,7 +83,7 @@
 //! ([`ONE_TYPE_MAP_ALLOWED`]).
 //!
 //! So are the old reads of a failure: no manual page and no `.afk` file reads a call's
-//! failure off `nil` or `.error`, which its result's `.Err`, read with `match` or `??`,
+//! failure off `nil` or `.error`, which its result's `Err`, read with `match` or `??`,
 //! replaced (§2.13). That is an `.error` read off anything but a base named for an outcome,
 //! which keeps its `error`, and a nil comparison of a call that gives a result now
 //! ([`RESULT_CALLS`] and a plugin's actions) or of a local bound from one, but for a case's
@@ -208,43 +208,10 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
 const ARROW_CASE: &str =
     "crates/lang/tests/conformance/agents/an_agent_is_not_sent_to_with_an_arrow.afk";
 
-/// The capitalised result words, each matched case and all where a word starts: a result is
-/// built and matched with its members, `.Ok(…)` and `.Err(…)` (§5.4).
-const RESULT_WORDS: &[&str] = &["Ok(", "Err("];
-
-/// The one `.afk` file that writes a [`RESULT_WORDS`] word: the case that pins their errors.
-/// In it a line may write one only where its marker expects that word's error, the one whose
-/// hint writes the member.
-const RESULT_WORD_CASE: &str = "crates/lang/tests/conformance/types/\
-     ok_and_err_before_a_paren_get_a_hint_that_writes_the_member.afk";
-
-/// The lines that write a result's member as its declared form, `Ok(int)` and `Err(E)`, which
-/// an enum may not declare and the checker's hint writes, as `(path, fragment)`: the case that
-/// pins the enum's error, the hint that names the type a member carries, and the reference's
-/// quotes of both. Each is allowed in its own file only, and must still be there.
-const RESULT_WORD_ALLOWED: &[(&str, &str)] = &[
-    (
-        "crates/lang/tests/conformance/types/an_enum_member_named_ok_carries_no_values.afk",
-        "Verdict :: enum { Ok(int), Err(str), No }",
-    ),
-    (
-        "crates/lang/tests/conformance/types/a_result_member_carries_one_value.afk",
-        "with a value for each of Ok(int)",
-    ),
-    (
-        "docs/lang-v2.md",
-        "`Ok(int)` is a load error, `a member named Ok cannot carry values`",
-    ),
-    ("docs/language/reference.md", "for `Ok(int)`. Hint:"),
-    (
-        "docs/language/reference.md",
-        "two members that carry values, `Ok(T)` and `Err(E)`,",
-    ),
-    (
-        "docs/language/reference.md",
-        "with a value for each of Ok(int)",
-    ),
-];
+/// The dotted result words, each matched where a `.` starts an operand: a result is built and
+/// matched with its members written bare, `Ok(…)` and `Err(…)` (§5.4), the leading dot being
+/// gone with nothing left to remember it.
+const RESULT_WORDS: &[&str] = &[".Ok(", ".Err("];
 
 /// The std package path that names no package, matched whole: the parses are
 /// `int.from_str` and `float.from_str` (§14.9).
@@ -1241,25 +1208,32 @@ fn a_compound_assignment_is_found_in_code_and_exempt_only_where_its_error_is_mar
     );
 }
 
+/// Whether the `.` at byte `at` of `line` starts an operand: nothing before it is a word's, a
+/// closing bracket's, a quote's or another `.`, so a field or a call's result, `x.Ok(`, is no
+/// leading dot.
+fn starts_operand(line: &str, at: usize) -> bool {
+    !at.checked_sub(1).is_some_and(|i| {
+        let before = line.as_bytes()[i];
+        is_word_byte(before) || b")]}\"'.".contains(&before)
+    })
+}
+
 /// The [`RESULT_WORDS`] `line` writes, each once, in their order.
 fn result_words(line: &str) -> Vec<&'static str> {
     RESULT_WORDS
         .iter()
         .filter(|word| {
-            // A word after a dot is a member as written, `.Ok(…)`, which the checker refuses
-            // as it does any other member.
             line.match_indices(**word)
-                .any(|(at, _)| starts_word(line, at) && !line[..at].ends_with('.'))
+                .any(|(at, _)| starts_operand(line, at))
         })
         .copied()
         .collect()
 }
 
 /// The lines of the file at `path`, a manual page or an `.afk` file as `surface` says, that
-/// write a capitalised result word, as `(line, text)`, and how many of [`RESULT_WORD_CASE`]'s
-/// lines write them where their markers expect it. A page is read as [`page_lines`] reads it;
-/// an `.afk` file whole, its comments and strings included.
-fn result_word_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, String)>, usize) {
+/// write a dotted result word, as `(line, text)`. A page is read as [`page_lines`] reads it; an
+/// `.afk` file whole, its comments and strings included.
+fn result_word_lines(path: &str, surface: Surface, text: &str) -> Vec<(usize, String)> {
     let lines = match surface {
         Surface::Page => page_lines(path, text),
         Surface::Afk | Surface::Rust => text
@@ -1268,35 +1242,14 @@ fn result_word_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, S
             .map(|(index, line)| (index + 1, line.to_owned()))
             .collect(),
     };
-    let (mut found, mut pinned) = (Vec::new(), 0);
-    for (number, line) in lines {
-        // The case's marker quotes the error, so only the code before it is read there.
-        let (code, marker) = match line.find("// error") {
-            Some(at) if path == RESULT_WORD_CASE => line.split_at(at),
-            _ => (line.as_str(), ""),
-        };
-        let words = result_words(code);
-        let quoted = RESULT_WORD_ALLOWED
-            .iter()
-            .any(|(allowed, fragment)| *allowed == path && line.contains(fragment));
-        if words.is_empty() || quoted {
-            continue;
-        }
-        let expected = words.iter().all(|word| {
-            let word = word.trim_end_matches('(');
-            marker.contains(&format!("hint: write .{word}("))
-        });
-        if path == RESULT_WORD_CASE && expected {
-            pinned += 1;
-        } else {
-            found.push((number, line.clone()));
-        }
-    }
-    (found, pinned)
+    lines
+        .into_iter()
+        .filter(|(_, line)| !result_words(line).is_empty())
+        .collect()
 }
 
 #[test]
-fn no_manual_page_or_afk_file_writes_ok_or_err() {
+fn no_manual_page_or_afk_file_writes_a_dotted_ok_or_err() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -1310,7 +1263,7 @@ fn no_manual_page_or_afk_file_writes_ok_or_err() {
         root.display()
     );
     let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
-    let (mut pages, mut configs, mut pinned, mut found) = (Vec::new(), 0, None, Vec::new());
+    let (mut pages, mut configs, mut found) = (Vec::new(), 0, Vec::new());
     for path in listing.split('\0').filter(|p| !p.is_empty()) {
         let surface = match surface(path) {
             Some(surface @ (Surface::Page | Surface::Afk)) => surface,
@@ -1326,12 +1279,8 @@ fn no_manual_page_or_afk_file_writes_ok_or_err() {
             Surface::Page => pages.push(path),
             Surface::Afk | Surface::Rust => configs += 1,
         }
-        let (lines, words) = result_word_lines(path, surface, &text);
-        if path == RESULT_WORD_CASE {
-            pinned = Some(words);
-        }
         found.extend(
-            lines
+            result_word_lines(path, surface, &text)
                 .into_iter()
                 .map(|(line, text)| format!("{path}:{line}: {text}")),
         );
@@ -1346,61 +1295,47 @@ fn no_manual_page_or_afk_file_writes_ok_or_err() {
         configs > 1000,
         "only {configs} .afk files read — the walk is not reaching the tree"
     );
-    // Two returns, three typed locals and five arms.
-    assert!(
-        pinned.is_some_and(|n| n >= 10),
-        "{RESULT_WORD_CASE} was not read with its ten marked lines: {pinned:?}"
-    );
-    for (path, fragment) in RESULT_WORD_ALLOWED {
-        let text = std::fs::read_to_string(root.join(path))
-            .unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
-        assert!(
-            text.contains(fragment),
-            "allowed line {path} {fragment:?} matches no line"
-        );
-    }
     assert!(
         found.is_empty(),
-        "a result is built and matched with its members, .Ok(…) and .Err(…), not Ok and Err \
-         (§5.4):\n{}",
+        "a result is built and matched with its members written bare, Ok(…) and Err(…), not \
+         with a leading dot (§5.4):\n{}",
         found.join("\n")
     );
 }
 
 #[test]
-fn ok_and_err_are_found_whole_before_a_paren() {
-    for hit in ["return Ok(3)", "f(Err(e))", "x := Ok(1)", "  Err(_) => { }"] {
+fn a_dotted_ok_or_err_is_found_where_an_operand_starts() {
+    for hit in [".Ok(3)", "f(.Err(e))", "  .Err(_) => { }"] {
         assert!(!result_words(hit).is_empty(), "{hit:?} is not found");
     }
     for miss in [
-        ".ok(3)",
-        ".Ok(3)",
-        "x := .Err(e)",
+        "Ok(3)",
+        "x := Err(e)",
+        "r.Okay(1)",
         "isOk(3)",
-        "MyErr(e)",
+        "x.Ok(3)",
+        "f().Err(e)",
+        "\"a\".Ok(1)",
+        "..Ok(1)",
         "`Ok` and `Err`",
-        "Ok alone",
-        "ok(3)",
+        ".ok(3)",
     ] {
         assert!(result_words(miss).is_empty(), "{miss:?} is found");
     }
-    let page = "# Results\n\nBuild one with `Ok(3)`.\n\n```afk\nr := .Err(\"x\")\n```\n";
+    let page =
+        "# Results\n\nBuild one with `.Ok(3)`.\n\nOr `Ok(3)`.\n\n```afk\nr := .Err(\"x\")\n```\n";
     assert_eq!(
-        result_word_lines("docs/concepts.md", Surface::Page, page).0,
-        [(3, "Build one with `Ok(3)`.".to_owned())]
+        result_word_lines("docs/concepts.md", Surface::Page, page),
+        [
+            (3, "Build one with `.Ok(3)`.".to_owned()),
+            (8, "r := .Err(\"x\")".to_owned())
+        ]
     );
-    let case = "// `Ok` and `Err` before a `(` are read as members.\n\
-                a: result[int, str] = Ok(3) // error: unknown name \"Ok\" // hint: write .Ok(3)\n\
-                b: result[int, str] = Err(1) // error: unknown name \"Err\" // hint: write .Ok(1)\n\
-                c := Ok(2)\n";
-    let (found, pinned) = result_word_lines(RESULT_WORD_CASE, Surface::Afk, case);
-    assert_eq!(pinned, 1);
+    let case = "// `Ok(…)` builds one.\nx: result[int, str] = Ok(3)\nr := .Err(1)\n";
     assert_eq!(
-        found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
-        [3, 4]
+        result_word_lines("x/y.afk", Surface::Afk, case),
+        [(3, "r := .Err(1)".to_owned())]
     );
-    // The same lines in any other file are found, markers and all.
-    assert_eq!(result_word_lines("x/y.afk", Surface::Afk, case).0.len(), 3);
 }
 
 /// The lines of the file at `path`, a manual page or an `.afk` file as `surface` says, that
@@ -2864,7 +2799,7 @@ const FAILURE_READ_LINES: &[(&str, &str)] = &[
     ),
 ];
 
-/// An old read of a failure (§5.4), which a call's `.Err` and a `match` replaced.
+/// An old read of a failure (§5.4), which a call's `Err` and a `match` replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailureRead {
     /// `<x>.error`, read off anything but a base named for an outcome, `outcome…`, the name the
@@ -3188,7 +3123,7 @@ fn no_manual_page_or_afk_file_reads_a_failure_off_nil_or_error() {
     );
     assert!(
         found.is_empty(),
-        "a call's failure is its result's .Err, read with match or ??, not off nil or .error \
+        "a call's failure is its result's Err, read with match or ??, not off nil or .error \
          (§5.4):\n{}",
         found.join("\n")
     );

@@ -2,7 +2,7 @@
 // spec: 7.2
 // An agent's own tools are what `allow` gives and `deny` takes away: each list holds tool
 // names, rules in Claude's grammar, or both. A rule in `deny` takes a part of a tool `allow`
-// gives, in every mode, `.Bypass_Permissions` included; a rule in `allow` bounds its tool
+// gives, in every mode, `Bypass_Permissions` included; a rule in `allow` bounds its tool
 // under a mode that refuses a call no rule allows.
 import "afkd"; import "svc:manual"; import "ai:claude"
 

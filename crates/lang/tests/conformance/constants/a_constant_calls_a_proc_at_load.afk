@@ -31,7 +31,7 @@ repo_dirs :: proc() -> list[str] {
 ///
 /// Returns its tier.
 size_of :: proc(dir: str, cutoff := 9) -> Tier {
-  if len(dir) > cutoff { .Large } else { .Small }
+  if len(dir) > cutoff { Large } else { Small }
 }
 
 /// Each dir with its tier's word, in order.
@@ -44,8 +44,8 @@ labelled :: proc(dirs: list[str]) -> list[str] {
   mut out: list[str] = [ ]
   for i, dir in dirs {
     word := match size_of(dir) {
-      .Small => "small"
-      .Large => "large"
+      Small => "small"
+      Large => "large"
     }
     out = list.concat(out, [ "#{i}:#{dir}:#{word}" ])
   }
@@ -60,9 +60,9 @@ labelled :: proc(dirs: list[str]) -> list[str] {
 /// Returns the port, or why there is none.
 parse_port :: proc(text: str) -> result[int, str] {
   if text == "" {
-    return .Err("no port")
+    return Err("no port")
   }
-  .Ok(len(text) * 1000 + 80)
+  Ok(len(text) * 1000 + 80)
 }
 
 /// What the operators, `len`, `contains`, `has_key` and a result give.
@@ -92,8 +92,8 @@ site :: service(manual) {
       $ echo #{label}
     }
     match PORT {
-      .Ok(n) => $ echo port #{n}
-      .Err(why) => $ echo #{why}
+      Ok(n) => $ echo port #{n}
+      Err(why) => $ echo #{why}
     }
     $ echo #{SUMMARY}
     $ echo #{worked_out()}

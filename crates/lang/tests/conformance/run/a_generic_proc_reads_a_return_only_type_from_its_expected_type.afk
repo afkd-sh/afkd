@@ -18,7 +18,7 @@ none[T] :: proc() -> T? {
 }
 
 parse[T] :: proc(text: str) -> result[T, Fault] {
-  .Err(Fault{ message: "bad #{text} — 失敗" })
+  Err(Fault{ message: "bad #{text} — 失敗" })
 }
 
 returned :: proc(early: bool) -> list[str] {
@@ -41,8 +41,8 @@ site :: service(manual) {
     rows: list[str] = empty()
     r: result[int, Fault] = parse("1")
     message := match r {
-      .Ok(n) => "ok #{n}"
-      .Err(e) => e.message
+      Ok(n) => "ok #{n}"
+      Err(e) => e.message
     }
     mut seen: list[int] = [ 7 ]
     seen = empty()

@@ -19,17 +19,17 @@ same :: proc(a: fs.Error?, b: fs.Error?, moved: kanban.Error?) -> bool {
 develop :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
-    if fs.make_dir("cache ünï").ok { // error: result[nil, fs.Error] has no field "ok" // hint: read the error with match: match fs.make_dir("cache ünï") { .Ok(_) => { }; .Err(e) => … }
+    if fs.make_dir("cache ünï").ok { // error: result[nil, fs.Error] has no field "ok" // hint: read the error with match: match fs.make_dir("cache ünï") { Ok(_) => { }; Err(e) => … }
       $ echo made
     }
     err := fs.remove_dir("old/日本", recursive=true)
     if err != nil { // error: result[nil, fs.Error] values cannot be compared // hint: read a result with match or ??
-      // error-next: result[nil, fs.Error] has no field "message" // hint: read the error with match: match err { .Ok(_) => { }; .Err(e) => … }
+      // error-next: result[nil, fs.Error] has no field "message" // hint: read the error with match: match err { Ok(_) => { }; Err(e) => … }
       $ echo #{err.message}
     }
     match fs.remove_file("old/notes — 古い.txt") {
-      .Ok(_) => { }
-      .Err(gone) => {
+      Ok(_) => { }
+      Err(gone) => {
         // error-next: fs.Error has no field "error" // hint: it is the error itself: read gone.message
         $ echo #{gone.error}
         // error-next: cannot interpolate an fs.Error // hint: interpolate one of its fields: #{gone.<field>}
@@ -40,7 +40,7 @@ develop :: service(kanban) {
       }
     }
     moved := kanban.move_to(card, "Done ✓")
-    if moved { // error: a condition is a bool, found result[nil, kanban.Error] // hint: match it: match moved { .Ok(_) => …; .Err(e) => … }
+    if moved { // error: a condition is a bool, found result[nil, kanban.Error] // hint: match it: match moved { Ok(_) => …; Err(e) => … }
       $ echo moved
     }
   }

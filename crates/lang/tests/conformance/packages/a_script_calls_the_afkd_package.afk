@@ -15,8 +15,8 @@ halt :: proc(s: afkd.Service, lane: str, q: afkd.Queue, ~r: afkd.Run, ~o: afkd.O
   _ = afkd.set_capacity(lane, 2)
   _ = afkd.reset_capacity("ops.重い")
   match afkd.get_capacity(lane) {
-    .Ok(n) => io.println("容量 #{n}")
-    .Err(err) => show(err)
+    Ok(n) => io.println("容量 #{n}")
+    Err(err) => show(err)
   }
   io.println("#{r.id} #{o.duration} #{pr.stdout} — #{pe.message} #{pe.code} / #{e.message}")
 }
@@ -27,8 +27,8 @@ show :: proc(err: afkd.Daemon_Error) {
 
 main :: proc(args: list[str]) {
   match afkd.reload() {
-    .Ok(_) => { }
-    .Err(reloaded) => show(reloaded)
+    Ok(_) => { }
+    Err(reloaded) => show(reloaded)
   }
   _ = afkd.quit()
 }

@@ -2,20 +2,20 @@
 // spec: 7.1, 7.2, 13.4
 // A word the call that makes a local agent passes whole, with nothing of that name in scope, is
 // reported once, by the setting it goes to: a string setting's word as a string missing its
-// quotes, an enum setting's as a member missing its dot. The call reports it the same whether it
-// writes the reply type in brackets or not, for claude and codex and for a plugin's kinds, whose
-// brackets are an error of their own.
+// quotes, an enum setting's as a word that is no member of the enum. The call reports it the same
+// whether it writes the reply type in brackets or not, for claude and codex and for a plugin's
+// kinds, whose brackets are an error of their own.
 import "ai:claude"
 import "ai:codex"
 import "@test/scribe"
 
 main :: proc(args: list[str]) {
-  critic := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
-  plain := claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
-  checker := codex.agent[list[str]](effort=High) // error: unknown name "High" // note: an enum value is written with a leading dot // hint: write .High
-  quick := codex.agent(effort=High) // error: unknown name "High" // note: an enum value is written with a leading dot // hint: write .High
-  writer := scribe.agent[int](model=draft) // error: only a claude or codex agent declares its reply type // error: unknown name "draft" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "draft"
-  scribbler := scribe.agent(model=draft) // error: unknown name "draft" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "draft"
-  thinker := scribe.deep_agent[int](tier=Large) // error: only a claude or codex agent declares its reply type // error: unknown name "Large" // note: an enum value is written with a leading dot // hint: write .Large
-  deep := scribe.deep_agent(tier=Large) // error: unknown name "Large" // note: an enum value is written with a leading dot // hint: write .Large
+  critic := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  plain := claude.agent(model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "opus"
+  checker := codex.agent[list[str]](effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
+  quick := codex.agent(effort=Hihg) // error: unknown name "Hihg" // hint: did you mean High?
+  writer := scribe.agent[int](model=draft) // error: only a claude or codex agent declares its reply type // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
+  scribbler := scribe.agent(model=draft) // error: unknown name "draft" // note: only an agent's enum setting takes a bare word // hint: a string is quoted: "draft"
+  thinker := scribe.deep_agent[int](tier=Larg) // error: only a claude or codex agent declares its reply type // error: unknown name "Larg" // hint: did you mean Large?
+  deep := scribe.deep_agent(tier=Larg) // error: unknown name "Larg" // hint: did you mean Large?
 }

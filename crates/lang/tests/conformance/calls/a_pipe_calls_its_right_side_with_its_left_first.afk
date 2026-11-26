@@ -44,8 +44,8 @@ site :: service(manual) {
     out := (sh("df -k .") ?? fail("no df")).stdout
     lines := str.lines(out)
     match lines[1] |> str.trim |> int.from_str {
-      .Ok(kib) => $ echo free #{kib} KiB
-      .Err(_) => fail("df printed no figure: #{out}")
+      Ok(kib) => $ echo free #{kib} KiB
+      Err(_) => fail("df printed no figure: #{out}")
     }
     $ echo #{named} #{plain} #{loud} #{trimmed} #{whole} #{stepped} #{reply} #{chained} #{len(joined)} #{both} #{n} #{empty} #{missing}
   }

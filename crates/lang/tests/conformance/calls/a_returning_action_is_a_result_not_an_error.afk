@@ -15,12 +15,12 @@ nightly :: service(interval) {
     if chat.send(c, t) != nil { fail("not sent") } // error: result[chat.Message, chat.Error] values cannot be compared // hint: read a result with match or ??
     r := chat.send(c, t)
     if r == nil { fail("not sent") } // error: result[chat.Message, chat.Error] values cannot be compared // hint: read a result with match or ??
-    chat.send(c, t) // warning: the result[chat.Message, chat.Error] that chat.send returns is never used // hint: match it, as in match chat.send(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = chat.send(…)
+    chat.send(c, t) // warning: the result[chat.Message, chat.Error] that chat.send returns is never used // hint: match it, as in match chat.send(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = chat.send(…)
     _ = chat.edit(chat.send(c, t), "x") // error: expected chat.Message, found result[chat.Message, chat.Error] // note: parameter message of chat.edit takes a chat.Message
     m := chat.send(c, t) ?? fail("not sent")
     match chat.edit(m, "x") {
-      .Ok(_) => { }
-      .Err(_) => fail("not edited")
+      Ok(_) => { }
+      Err(_) => fail("not edited")
     }
   }
 }

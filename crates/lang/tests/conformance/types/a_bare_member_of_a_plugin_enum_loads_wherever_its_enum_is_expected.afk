@@ -1,0 +1,71 @@
+// case: check
+// spec: 13.3, 2.4, 5.3
+// A member of a plugin's enum is written bare wherever its enum is expected, as a config's own
+// is: `@test/tracker`'s `Priority` and `@test/kanban`'s `at` each take theirs in a return, an
+// argument by position and by name, a parameter's and a field's default, a typed local, a
+// comparison with a value of the enum, a struct field, a list item, a map's key and value, a
+// setting and a match arm's pattern.
+import "afkd"; import "svc:interval"
+import "@test/tracker"; import "@test/kanban"
+
+WS :: tracker.Workspace{ api_key: "lin_api_0123456789", watch: [ Urgent, High ] }
+
+Alert :: struct { level: tracker.Priority, history: list[tracker.Priority] }
+
+Policy :: schema {
+  level:   tracker.Priority = Normal,
+  levels:  list[tracker.Priority] = [ Urgent, High ],
+  by_name: map[str, tracker.Priority] = { web: High },
+}
+
+strict :: Policy { level Urgent; levels [ Low ] }
+
+rank :: proc(p: tracker.Priority = Normal, ~floor: tracker.Priority = Low) -> tracker.Priority {
+  if p == floor {
+    return Urgent
+  }
+  if High != p {
+    return Low
+  }
+  Normal
+}
+
+describe :: proc(p: tracker.Priority) -> str {
+  match p {
+    Urgent => "urgent"
+    High => "high"
+    _ => "normal"
+  }
+}
+
+weights :: proc() -> map[tracker.Priority, tracker.Priority] {
+  swapped: map[tracker.Priority, tracker.Priority] = { Urgent: Low, Low: Urgent }
+  swapped
+}
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    p: tracker.Priority = Urgent
+    levels: list[tracker.Priority] = [ Low, Urgent ]
+    alert := Alert{ level: High, history: [ Low, Normal ] }
+    _ = tracker.filter(WS, [ Urgent, High ])
+    match tracker.create(WS, "ship it — 日本", priority=Urgent) {
+      Ok(issue) => $ echo #{issue.title} #{issue.priority == Urgent}
+      Err(e) => fail(e.message)
+    }
+    $ echo #{rank(Low)} #{rank(p, floor=Normal)} #{describe(High)} #{weights()[Urgent] ?? Low} #{alert.level} #{len(levels)}
+  }
+}
+
+cards :: service(kanban) {
+  board        "https://kanban.example/b/1"
+  api_key      "k"
+  token        "t"
+  pick_from    "Up for Grabs"
+  discuss_with Anyone
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    _ = kanban.move_to(card, "Review — 査読", at=Top)
+    _ = kanban.move_to(card, "Done", at=Bottom)
+  }
+}

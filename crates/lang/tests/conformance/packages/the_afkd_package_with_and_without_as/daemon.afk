@@ -42,14 +42,14 @@ upkeep :: service(manual) {
     _ = afkd.run("web", wait=false)
     _ = afkd.stop(self)
     match afkd.get_capacity("heavy") {
-      .Ok(n) => $ echo "容量 #{n}"
-      .Err(err) => show(err)
+      Ok(n) => $ echo "容量 #{n}"
+      Err(err) => show(err)
     }
     _ = afkd.set_capacity("heavy", 1)
     _ = afkd.reset_capacity("heavy")
     match afkd.reload() {
-      .Ok(_) => { }
-      .Err(reloaded) => show(reloaded)
+      Ok(_) => { }
+      Err(reloaded) => show(reloaded)
     }
     _ = afkd.quit()
     ops.restart_all(web, "heavy")

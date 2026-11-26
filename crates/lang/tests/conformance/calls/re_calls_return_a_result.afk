@@ -10,14 +10,14 @@ OPEN :: "("
 tidy :: proc(text: str, tag: str) -> (bool, list[str], str) {
   mut matched := false
   match re.match("^(?:feat|fix)\\(", text) {
-    .Ok(m) => matched = m
-    .Err(err) => fail(err.message)
+    Ok(m) => matched = m
+    Err(err) => fail(err.message)
   }
   found: result[list[str], re.Error] = re.find_all(("(?i)proj-(\\d+)"), text)
   replaced := re.replace("(?m)^\\s+|\\s+$", text, "") ?? ""
   match re.match(OPEN + "#{tag}", text) {
-    .Ok(_) => $ echo matched
-    .Err(late) => return false, [ ], late.message
+    Ok(_) => $ echo matched
+    Err(late) => return false, [ ], late.message
   }
   pattern := "(日本"
   _ = re.find_all(pattern, "日本 ✓")

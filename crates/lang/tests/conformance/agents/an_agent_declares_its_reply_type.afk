@@ -34,27 +34,27 @@ site :: service(manual) {
     n: int = count("how many?") ?? 0
     x: float = ratio("what share?") ?? 0.5
     ok: bool = yes("safe to ship?") ?? false
-    l: Level = grader("how bad?") ?? .Low
+    l: Level = grader("how bad?") ?? Low
     found := finder("find all invalid files in the dir — 日本")
     files: list[Bad_File] = found ?? []
     m: map[str, int] = counts("count them") ?? {}
     d := deep("group them") ?? {}
     $ echo "#{label} #{same} #{n} #{x} #{ok} #{l} #{len(files)} #{len(m)} #{len(d)}"
     match one("the worst one") {
-      .Ok(worst) => $ echo "#{worst.path} #{worst.level}"
-      .Err(e) => fail(e.message)
+      Ok(worst) => $ echo "#{worst.path} #{worst.level}"
+      Err(e) => fail(e.message)
     }
     match mapper("the tree") {
-      .Ok(tree) => $ echo "#{tree.name} #{len(tree.kids)}"
-      .Err(e) => fail(e.message)
+      Ok(tree) => $ echo "#{tree.name} #{len(tree.kids)}"
+      Err(e) => fail(e.message)
     }
     match reporter("report") {
-      .Ok(rep) => {
+      Ok(rep) => {
         if rep != nil {
           $ echo "#{rep.note ?? ""} #{len(rep.files)}"
         }
       }
-      .Err(e) => fail(e.message)
+      Err(e) => fail(e.message)
     }
     a := finder
     for each in [ finder, a ] {

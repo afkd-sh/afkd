@@ -2,7 +2,7 @@
 // spec: 2.4
 // A member that carries values is built with one value for each, in order, unnamed and
 // each of its place's type; one that carries none is built without parentheses. Built
-// where no enum is expected, it names none: a local or a default writes its type.
+// where no enum is expected, it is an unknown name, hinted with each enum that has it, in full.
 import "std:io"
 
 Build :: enum { Queued, Running(int), Failed(str, int) }
@@ -12,19 +12,19 @@ Other :: enum { Idle, Failed(str) }
 ship :: proc(b: Build) {
 }
 
-pick :: proc(lane := .Running(1)) { // error: cannot tell which enum .Running belongs to // hint: write `lane: T = default`
+pick :: proc(lane := Running(1)) { // error: unknown name "Running" // hint: did you mean Build.Running(…)?
 }
 
 go :: proc() {
-  ship(.Failed("clippy は赤")) // error: Build.Failed takes 2 values, found 1 // hint: write a value for each of Failed(str, int)
+  ship(Failed("clippy は赤")) // error: Build.Failed takes 2 values, found 1 // hint: write a value for each of Failed(str, int)
   ship(Build.Failed("clippy は赤", 101, 3)) // error: Build.Failed takes 2 values, found 3 // hint: write a value for each of Failed(str, int)
-  ship(.Failed) // error: Build.Failed takes 2 values // hint: write .Failed(…, …) with a value for each of Failed(str, int)
+  ship(Failed) // error: Build.Failed takes 2 values // hint: write Failed(…, …) with a value for each of Failed(str, int)
   ship(Build.Failed) // error: Build.Failed takes 2 values // hint: write Build.Failed(…, …) with a value for each of Failed(str, int)
-  ship(.Queued(1)) // error: Build.Queued takes no values // hint: write .Queued
-  ship(.Failed(why="red", code=101)) // error: the values a member carries have no names // hint: drop the names: .Failed("red", 101)
-  ship(.Running("two")) // error: expected int, found str
-  ship(.Stopped(1)) // error: Build has no member "Stopped" // hint: its members are .Queued, .Running and .Failed
-  lane := .Running(2) // error: cannot tell which enum .Running belongs to // hint: write lane: Build = .Running(…)
-  why := .Failed("red") // error: cannot tell which enum .Failed belongs to // hint: write it with its enum, as in why: Build = .Failed(…, …) or why: Other = .Failed(…)
-  io.println(.Running(2)) // error: cannot tell which enum .Running belongs to // note: a str is expected here // hint: write it in full: Build.Running(…)
+  ship(Queued(1)) // error: Build.Queued takes no values // hint: write Queued
+  ship(Failed(why="red", code=101)) // error: the values a member carries have no names // hint: drop the names: Failed("red", 101)
+  ship(Running("two")) // error: expected int, found str
+  ship(Stopped(1)) // error: unknown name "Stopped"
+  lane := Running(2) // error: unknown name "Running" // hint: did you mean Build.Running(…)?
+  why := Failed("red") // error: unknown name "Failed" // hint: did you mean Build.Failed(…, …) or Other.Failed(…)?
+  io.println(Running(2)) // error: unknown name "Running" // note: a str is expected here // hint: did you mean Build.Running(…)?
 }

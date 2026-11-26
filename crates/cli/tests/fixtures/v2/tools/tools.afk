@@ -20,11 +20,11 @@ beat :: service(interval) {
     $ touch #{run.scratch_dir}/scratch.flag
     probe := $ test -f v2.flag
     match probe {
-      .Ok(_) => {
+      Ok(_) => {
         $ echo branch: seen
         $ touch done.marker
       }
-      .Err(_) => {
+      Err(_) => {
         $ echo branch: unset
         $ touch v2.flag
       }

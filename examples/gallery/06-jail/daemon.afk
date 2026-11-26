@@ -37,14 +37,14 @@ build_release :: service(interval) {
     jailed repo_only {
       built := sh("cargo build --release", timeout=30m)
       match built {
-        .Ok(_) => { }
-        .Err(e) => fail("cargo build: #{e.message}")
+        Ok(_) => { }
+        Err(e) => fail("cargo build: #{e.message}")
       }
     }
     uploaded := sh("./scripts/upload-release.sh", timeout=30m)
     match uploaded {
-      .Ok(_) => { }
-      .Err(e) => fail("upload: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("upload: #{e.message}")
     }
   }
 }

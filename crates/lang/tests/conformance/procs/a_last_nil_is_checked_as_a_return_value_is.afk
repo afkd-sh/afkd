@@ -26,13 +26,13 @@ by_if :: proc(x: int) -> Missng? { // error: unknown type "Missng"
 }
 
 lane_of :: proc(x: int) -> result[int, str] {
-  .Ok(x)
+  Ok(x)
 }
 
 by_match :: proc(x: int) -> Missng? { // error: unknown type "Missng"
   match lane_of(x) {
-    .Ok(_) => nil
-    .Err(_) => {
+    Ok(_) => nil
+    Err(_) => {
       nil
     }
   }

@@ -20,7 +20,7 @@ count :: proc(names: List[str]) -> int { // error: unknown type "List" // hint: 
 }
 
 lane_of :: proc(name: str) -> Result[int, str] { // error: unknown type "Result" // hint: write result
-  .Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 first :: proc(names: List) -> str { // error: unknown type "List" // hint: write list // error: expected `[` and the item type, as in `list[str]`
@@ -36,8 +36,8 @@ site :: service(manual) {
     map := { "夜間": count(list) }
     result := lane_of(all[0])
     match result {
-      .Ok(n) => $ echo "#{n} #{len(keys(map))}"
-      .Err(e) => $ echo "#{e}"
+      Ok(n) => $ echo "#{n} #{len(keys(map))}"
+      Err(e) => $ echo "#{e}"
     }
   }
 }

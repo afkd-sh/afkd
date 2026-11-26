@@ -30,8 +30,8 @@ monthly_report :: service(monthly) {
 
   on_run proc(run) {
     match reporter("Summarize last month's activity into a report.") {
-      .Ok(_) => { }
-      .Err(e) => fail("reporter: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("reporter: #{e.message}")
     }
   }
 }
@@ -46,8 +46,8 @@ month_end_reconcile :: service(monthly) {
 
   on_run proc(run) {
     match reporter("Reconcile the month's ledger and flag anything unbalanced.") {
-      .Ok(_) => { }
-      .Err(e) => fail("reporter: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("reporter: #{e.message}")
     }
   }
 }
@@ -64,8 +64,8 @@ business_day_kickoff :: service(monthly) {
 
   on_run proc(run) {
     match reporter("Draft the month's plan from last month's open items.") {
-      .Ok(_) => { }
-      .Err(e) => fail("reporter: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("reporter: #{e.message}")
     }
   }
 }

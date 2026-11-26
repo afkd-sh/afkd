@@ -447,8 +447,8 @@ site :: service(manual) {
 fn settings_and_defaults_bind_what_std_calls_give_at_load() {
     // reference §5.3, §6.2: a setting and a parameter's default call the std functions that
     // compute as a constant does, at each load. Two loads under two environments bind two
-    // answers: the sandbox's dirs and the queue's capacity, a result's `.Ok` value or, for
-    // its `.Err`, the right of its `??`. The work_dir and the default are the same in both.
+    // answers: the sandbox's dirs and the queue's capacity, a result's `Ok` value or, for
+    // its `Err`, the right of its `??`. The work_dir and the default are the same in both.
     let src = r#"import "afkd"; import "svc:manual"
 import "std:env"
 import "std:int"
@@ -622,7 +622,7 @@ fn a_wide_program_lowers() {
         (lane.name.as_str(), lane.priority, lane.weight.get()),
         ("heavy", QueuePriority::High, 99)
     );
-    // A bare lane is a place at `.Normal` and weight 1, each copy's alike.
+    // A bare lane is a place at `Normal` and weight 1, each copy's alike.
     let lane = after.services[1].queue.as_ref().expect("a lane");
     assert_eq!(
         (lane.name.as_str(), lane.priority, lane.weight.get()),
@@ -912,7 +912,7 @@ fn a_plugin_struct_setting_lowers_to_a_block_of_every_field_and_a_list_of_them_t
 
 import "@test/tracker"
 
-WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "", watch: [ .Urgent, .High ] }
+WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "", watch: [ Urgent, High ] }
 
 triage :: service(tracker) {
   team         "ENG — エンジニア"
@@ -1225,7 +1225,7 @@ groom :: service(kanban) {
   }
   board     "https://kanban.example/b/42/看板"
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress — 進行中", at=.Top)
+    kanban.move_to(card, "In Progress — 進行中", at=Top)
     $ echo "claimed #{card.key}"
   }
   pick_from "Discussion"

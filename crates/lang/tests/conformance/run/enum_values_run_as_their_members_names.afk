@@ -1,12 +1,12 @@
 // case: run
 // spec: 2.4
-// A `.member` argument and return, a typed local compared with `==` and `!=`, interpolated, a map
+// A member argument and return, a typed local compared with `==` and `!=`, interpolated, a map
 // key read, tested with `has_key` and deleted. Each is its member's name at run time.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    ship(.Staging)
+    ship(Staging)
     t := pick(true)
     ship(t)
     $ echo shipped to #{t} — 出荷
@@ -15,7 +15,7 @@ site :: service(manual) {
       $ echo count #{counts[t] ?? 0}
     }
     delete_key(counts, t)
-    if !has_key(counts, t) && t != .Staging {
+    if !has_key(counts, t) && t != Staging {
       $ echo gone
     }
   }
@@ -24,7 +24,7 @@ site :: service(manual) {
 Target :: enum { Staging, Production }
 
 ship :: proc(target: Target) {
-  if target == .Production {
+  if target == Production {
     $ echo deploy --prod
   }
   $ echo deploy --target #{target}
@@ -32,7 +32,7 @@ ship :: proc(target: Target) {
 
 pick :: proc(urgent: bool) -> Target {
   if urgent {
-    return .Production
+    return Production
   }
   Target.Staging
 }

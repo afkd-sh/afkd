@@ -5,11 +5,11 @@
 import "afkd"; import "svc:daily"; import "ai:claude"
 
 groomer :: agent(claude) {
-  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afk:17), and service(daily) claims nothing // hint: drop session=.Per_Item, or use the agent only under a claiming trigger
+  session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afk:17), and service(daily) claims nothing // hint: drop session=Per_Item, or use the agent only under a claiming trigger
 }
 
 groom :: proc() {
-  groomer("groom the board — 日本") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
+  groomer("groom the board — 日本") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = groomer(…)
 }
 
 HOOKS :: [ groom ]

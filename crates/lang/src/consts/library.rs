@@ -409,7 +409,7 @@ fn number(ns: &str, name: &str, args: Args<'_>) -> Given {
     Some(Ok(value))
 }
 
-/// An `re` call's result (§14.14): `.Ok` of its value, or `.Err` of an `re.Error` whose
+/// An `re` call's result (§14.14): `Ok` of its value, or `Err` of an `re.Error` whose
 /// `message` says why the pattern is invalid.
 #[cfg(not(target_family = "wasm"))]
 fn re(name: &str, args: Args<'_>) -> Given {
@@ -708,7 +708,7 @@ fn str(name: &str, args: Args<'_>) -> Given {
     Some(Ok(value))
 }
 
-/// A std call's `result[T, E]` (§5.4): `.Ok` of the value it gave, or `.Err` of its package's
+/// A std call's `result[T, E]` (§5.4): `Ok` of the value it gave, or `Err` of its package's
 /// error, of these fields, of why it failed.
 fn outcome(result: Result<Value, Entries>) -> Value {
     let (name, value) = match result {
@@ -721,7 +721,7 @@ fn outcome(result: Result<Value, Entries>) -> Value {
     }
 }
 
-/// A parse's result (§14.9): `.Ok` of the value, or `.Err` of an `int.Error`, a `float.Error`
+/// A parse's result (§14.9): `Ok` of the value, or `Err` of an `int.Error`, a `float.Error`
 /// or a `bool.Error` whose `message` is the bare reason.
 fn parsed(value: Result<Value, &'static str>) -> Value {
     outcome(value.map_err(|reason| message(reason.to_owned())))

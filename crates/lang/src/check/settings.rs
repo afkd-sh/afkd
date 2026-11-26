@@ -157,7 +157,9 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         // A declared enum's value of another type is pointed at its members, as a setting
         // writes them, where the two types call for no hint of their own.
         let shown = self.checker.text(self.sc.file, expr.span);
-        let hint = match schema::carrying_hint(expr, want, found) {
+        let checker = &*self.checker;
+        let places = |e: &EnumType, member: &str| checker.member_values(e, member).len();
+        let hint = match schema::carrying_hint(expr, want, found, &places) {
             Some(hint) => Some(hint),
             None => match mismatch_hint(shown, expr, want, found, false) {
                 Some(_) => None,
@@ -363,17 +365,14 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
 impl<'a> CheckerCx<'_, 'a> {
     /// The error for `priority` written as a setting of `service`: a level is an argument of
     /// the queue it takes (§9.2). The hint writes the service's own `queue` call with the
-    /// level added, `<lane>` for a service on none, and the level as `.word`, or `…` for a
+    /// level added, `<lane>` for a service on none, and the level written bare, or `…` for a
     /// value that is no level.
     fn retired_priority(&self, service: Service<'a>, setting: &'a Setting) -> Diagnostic {
         let level = match &setting.value {
             // A level is a retired setting's word, however it was written.
-            SettingValue::Expr(value) => match &value.kind {
-                ExprKind::EnumValue(member) => Some(member.name.as_str()),
-                _ => schema::written_word(value),
-            }
-            .and_then(QueuePriority::from_word)
-            .map(|level| format!(".{}", level.word())),
+            SettingValue::Expr(value) => schema::written_word(value)
+                .and_then(QueuePriority::from_word)
+                .map(|level| level.word().to_owned()),
             _ => None,
         };
         let mut args = Vec::new();
@@ -618,7 +617,8 @@ fn unread(field: &ast::SchemaField) -> bool {
 /// What a schema field of type `ty` takes in an instance's body: a list's items as
 /// their type takes them, an enum's members as bare words when none carries values, the
 /// enum keeping its type so the member in full or a constant of it is typed as code types
-/// it, and a carrying enum is set in full (§4.3, §5.2, §5.3), a map keyed by such an enum its
+/// it, and a carrying enum is typed as code types it too, so `stage Running(2)` and
+/// `state Queued` are written bare (§4.3, §5.2, §5.3), a map keyed by such an enum its
 /// members as keys, a `list[T]?`, `map[K, T]?` or enum `E?` as nil or what the non-optional
 /// type takes (§5.11), anything else as a value of the type.
 fn field_value_type(ty: &Type) -> ValueType {
@@ -670,9 +670,9 @@ fn is_word(expr: &Expr, word: &str) -> bool {
     schema::written_word(expr) == Some(word)
 }
 
-/// Whether `expr` is the enum member `.member` (§5.2), parentheses stripped.
+/// Whether `expr` is the enum member `member` written bare (§5.2), parentheses stripped.
 fn is_member(expr: &Expr, member: &str) -> bool {
-    matches!(&expr.unparen().kind, ExprKind::EnumValue(m) if m.name == member)
+    matches!(&expr.unparen().kind, ExprKind::Name(m) if m == member)
 }
 
 /// Two list arguments written `a` and `b` as one, their items in order, or `…` when either
@@ -993,7 +993,7 @@ impl<'a> Checker<'a> {
         }
         let Some(found) = self.kind_schema(sc.file, DefKind::Agent, KindForm::Call, kind) else {
             // Typed for their own consistency only: no setting's type is known, which is
-            // reported, so a `.member` is not reported again.
+            // reported, so a member word is not reported again.
             for arg in def.args() {
                 self.in_code(sc, Site::Setting, Code::None, |this, sc| {
                     this.expr(sc, &arg.value, Some(&Type::Unknown), VALUE)
@@ -1003,7 +1003,7 @@ impl<'a> Checker<'a> {
         };
         // A kind its file does not import is that error alone, as one not found is.
         if !self.agent_kind_unimported(sc.file, kind) {
-            self.constant_agent_call(sc.file, decl, def, kind, &found);
+            self.constant_agent_call(sc.file, decl, def, kind);
         }
         let shown = self.text(sc.file, kind.span);
         let sig = agent_params(&found, self.program.agents);
@@ -1255,7 +1255,7 @@ impl<'a> Checker<'a> {
     /// The call `call` that makes local agent `name`, `writer := claude.agent(…)` (§9.1):
     /// its arguments bound against its kind's parameters as code's are, so any value of a
     /// parameter's type is taken, then the rules of each value known at load. A local
-    /// keeps no conversation, so a `session` other than `.Fresh` is refused. Its type is
+    /// keeps no conversation, so a `session` other than `Fresh` is refused. Its type is
     /// the agent's; `Unknown` when its kind is not known, which is reported.
     pub(super) fn agent_local(
         &mut self,
@@ -1272,7 +1272,7 @@ impl<'a> Checker<'a> {
             }
             return Type::Unknown;
         };
-        let block = self.agent_as_block(sc.file, &name.name, &kind, &made, &found);
+        let block = self.agent_as_block(sc.file, &name.name, &kind, &made);
         let kind = self.found_agent_kind(found.kind.clone());
         let reply = self.made_reply(sc.file, name.span, &made, kind.as_ref());
         let shown = self.text(sc.file, made.callee);
@@ -1318,7 +1318,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Reports the conversation a local agent is asked to keep at `at` in `file`: a `session`
-    /// other than `.Fresh`, or a session key (§9.5). A conversation is kept under a declared
+    /// other than `Fresh`, or a session key (§9.5). A conversation is kept under a declared
     /// agent's name, so the hint writes `block`, the block that declares the local's settings.
     pub(super) fn keeps_no_conversation(&mut self, file: FileId, at: Span, block: &str) {
         self.push(
@@ -1419,7 +1419,7 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// Refuses agent `decl` declared with `::` and made by its call, of `found` named `kind`,
+    /// Refuses agent `decl` declared with `::` and made by its call, of a kind named `kind`,
     /// at the top level or in a block, with the block that declares it in its place (§9.1).
     /// The error sits on the callee and its brackets, the call's first line.
     fn constant_agent_call(
@@ -1428,7 +1428,6 @@ impl<'a> Checker<'a> {
         decl: &'a ast::Decl,
         def: &'a Definition,
         kind: &QName,
-        found: &FoundKind,
     ) {
         let Some(callee) = def.call.as_deref().and_then(ast::agent_callee) else {
             return;
@@ -1440,7 +1439,7 @@ impl<'a> Checker<'a> {
                 .map_or(reply.span.end, |at| reply.span.end + at + 1)
         });
         let block = format!("{}({})", DefKind::Agent.as_str(), kind_text(kind));
-        let written = self.agent_as_block(file, &decl.name.name, kind, &callee, found);
+        let written = self.agent_as_block(file, &decl.name.name, kind, &callee);
         self.push(
             file,
             Diagnostic::error(
@@ -1461,7 +1460,6 @@ impl<'a> Checker<'a> {
         name: &str,
         kind: &QName,
         callee: &AgentCallee<'_>,
-        found: &FoundKind,
     ) -> String {
         let block = format!("{}({})", DefKind::Agent.as_str(), kind_text(kind));
         let reply = callee
@@ -1472,11 +1470,10 @@ impl<'a> Checker<'a> {
             .iter()
             .filter_map(|arg| {
                 let key = arg.name.as_ref()?;
-                let ty = found.schema.settings.key(&key.name).map(|key| &key.ty);
                 Some(format!(
                     "{} {}",
                     key.name,
-                    self.arg_as_setting(file, &arg.value, ty)
+                    self.arg_as_setting(file, &arg.value)
                 ))
             })
             .collect();
@@ -1489,39 +1486,32 @@ impl<'a> Checker<'a> {
     }
 
     /// The setting an agent call's argument `value` is written as, for a key of type `ty`
-    /// (§9.2), the reverse of [`Self::setting_as_arg`]: an enum's `.word` as the bare word,
-    /// a list literal as its items apart by `,` and an empty one as `[ ]`, anything over more
-    /// than one line as `…`, and the rest as written.
-    fn arg_as_setting(&self, file: FileId, value: &Expr, ty: Option<&ValueType>) -> String {
-        let item = |expr: &Expr, ty: Option<&ValueType>| -> String {
+    /// (§9.2), the reverse of [`Self::setting_as_arg`]: a list literal as its items apart by
+    /// `,` and an empty one as `[ ]`, anything over more than one line as `…`, and the rest as
+    /// written, an enum's member bare as the setting writes it too.
+    fn arg_as_setting(&self, file: FileId, value: &Expr) -> String {
+        let item = |expr: &Expr| -> String {
             let text = self.text(file, expr.span);
-            match (ty, &expr.kind) {
-                _ if text.contains('\n') => "…".to_owned(),
-                (
-                    Some(ValueType::Enum(_) | ValueType::DeclaredEnum(_)),
-                    ExprKind::EnumValue(word),
-                ) => word.name.clone(),
-                _ => text.to_owned(),
+            if text.contains('\n') {
+                "…".to_owned()
+            } else {
+                text.to_owned()
             }
         };
-        match (ty, &value.kind) {
-            (_, ExprKind::List(items)) if items.is_empty() => "[ ]".to_owned(),
-            (Some(ValueType::List(of)), ExprKind::List(items)) => {
-                let items: Vec<String> = items.iter().map(|i| item(i, Some(of))).collect();
+        match &value.kind {
+            ExprKind::List(items) if items.is_empty() => "[ ]".to_owned(),
+            ExprKind::List(items) => {
+                let items: Vec<String> = items.iter().map(item).collect();
                 items.join(", ")
             }
-            (_, ExprKind::List(items)) => {
-                let items: Vec<String> = items.iter().map(|i| item(i, None)).collect();
-                items.join(", ")
-            }
-            _ => item(value, ty),
+            _ => item(value),
         }
     }
 
     /// The argument an agent block's setting `value` is written as, for a key of type
-    /// `ty` (§9.2): a bare enum word as `.word`, a bare comma list or a lone item of a list
-    /// as a list literal, anything over more than one line or not a value as `…`, and the
-    /// rest as written.
+    /// `ty` (§9.2): a bare comma list or a lone item of a list as a list literal, anything
+    /// over more than one line or not a value as `…`, and the rest as written, an enum's
+    /// member bare as the call writes it too.
     fn setting_as_arg(&self, file: FileId, value: &SettingValue, ty: Option<&ValueType>) -> String {
         let SettingValue::Expr(expr) = value else {
             return "…".to_owned();
@@ -1530,17 +1520,10 @@ impl<'a> Checker<'a> {
         if text.contains('\n') {
             return "…".to_owned();
         }
-        let item = |expr: &Expr, ty: Option<&ValueType>| -> String {
-            match (ty, &expr.kind) {
-                (Some(ValueType::Enum(_) | ValueType::DeclaredEnum(_)), ExprKind::Name(word)) => {
-                    format!(".{word}")
-                }
-                _ => self.text(file, expr.span).to_owned(),
-            }
-        };
+        let item = |expr: &Expr| -> String { self.text(file, expr.span).to_owned() };
         match (ty, &expr.kind) {
-            (Some(ValueType::List(of)), ExprKind::List(items)) if !text.starts_with('[') => {
-                let items: Vec<String> = items.iter().map(|i| item(i, Some(of))).collect();
+            (Some(ValueType::List(_)), ExprKind::List(items)) if !text.starts_with('[') => {
+                let items: Vec<String> = items.iter().map(item).collect();
                 format!("[ {} ]", items.join(", "))
             }
             // A constant that holds the list is the list.
@@ -1549,10 +1532,10 @@ impl<'a> Checker<'a> {
             {
                 text.to_owned()
             }
-            (Some(ValueType::List(of)), kind) if !matches!(kind, ExprKind::List(_)) => {
-                format!("[ {} ]", item(expr, Some(of)))
+            (Some(ValueType::List(_)), kind) if !matches!(kind, ExprKind::List(_)) => {
+                format!("[ {} ]", item(expr))
             }
-            _ => item(expr, ty),
+            _ => item(expr),
         }
     }
 
@@ -2505,9 +2488,9 @@ impl<'a> Checker<'a> {
                         ),
                         match &per_item.session {
                             Some(session) => {
-                                format!("write session=.Shared, or make a session with {session}(…)")
+                                format!("write session=Shared, or make a session with {session}(…)")
                             }
-                            None => "write session=.Shared".to_owned(),
+                            None => "write session=Shared".to_owned(),
                         },
                     ),
                     Claimless::Slot(slot) => (
@@ -2517,13 +2500,13 @@ impl<'a> Checker<'a> {
                             self.at(slot.file, slot.service.name.span),
                             slot.kind
                         ),
-                        "drop session=.Per_Item, or use the agent only under a claiming trigger"
+                        "drop session=Per_Item, or use the agent only under a claiming trigger"
                             .to_owned(),
                     ),
                 };
                 let diag = Diagnostic::error(
                     per_item.span,
-                    "session=.Per_Item needs a trigger that claims work",
+                    "session=Per_Item needs a trigger that claims work",
                 )
                 .note(note)
                 .hint(hint);

@@ -2585,9 +2585,9 @@ develop :: service(kanban) {
 {settings}
 
   on_claim proc(card: kanban.Card) {
-    match kanban.move_to(card, "In Progress — 進行中", at=.Top) {
-      .Ok(_) => { }
-      .Err(err) => fail(err.message)
+    match kanban.move_to(card, "In Progress — 進行中", at=Top) {
+      Ok(_) => { }
+      Err(err) => fail(err.message)
     }
   }
 
@@ -6372,10 +6372,10 @@ worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f started.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         $ touch started.marker; sleep 30
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }

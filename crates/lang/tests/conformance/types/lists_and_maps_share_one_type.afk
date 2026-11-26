@@ -9,10 +9,10 @@ GROWN  :: [ [ ], [ 1 ] ]
 
 Site :: enum { Blog, Api }
 
-pick :: proc() -> Site { .Api }
+pick :: proc() -> Site { Api }
 
 join :: proc() {
-  names := [ pick(), .Blog ]
+  names := [ pick(), Blog ]
   for name in names {
     $ echo #{name}
   }

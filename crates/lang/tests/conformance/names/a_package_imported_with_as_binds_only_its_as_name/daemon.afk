@@ -16,7 +16,7 @@ charge :: proc(tier: acme_client.Tier) -> acme_client.Invoice {
 }
 
 bill :: proc() -> acme_client.Invoice {
-  tier := .Gold // error: cannot tell which enum .Gold belongs to // hint: write tier: acme_client.Tier = .Gold
+  tier := Gold // error: unknown name "Gold" // hint: did you mean acme_client.Tier.Gold?
   // error-next: unknown name "acme" // hint: this file imports "clients/acme" as acme_client: write acme_client.QUOTA
   $ echo #{acme.QUOTA}
   charge(tier)

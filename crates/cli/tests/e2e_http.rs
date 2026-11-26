@@ -63,8 +63,8 @@ local :: jail {{
 
 ping :: proc() -> str {{
   match net.http_get(URL, headers={{ accept: "application/json" }}) {{
-    .Ok(resp) => return "#{{resp.status}}|#{{resp.body}}"
-    .Err(err) => return "Err|#{{err.message}}"
+    Ok(resp) => return "#{{resp.status}}|#{{resp.body}}"
+    Err(err) => return "Err|#{{err.message}}"
   }}
 }}
 
@@ -74,8 +74,8 @@ caller :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test -f done.marker") {{
-      .Ok(_) => {{ }}
-      .Err(_) => {{
+      Ok(_) => {{ }}
+      Err(_) => {{
         refused := jailed off_box {{
           ping()
         }}

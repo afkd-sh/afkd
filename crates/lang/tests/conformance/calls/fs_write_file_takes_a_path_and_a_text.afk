@@ -6,8 +6,8 @@ import "std:fs"
 W :: fs.write_file("ノート/計画 ✓.md", "日本\n") // error: fs.write_file() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call fs.write_file in a slot
 
 save :: proc(p: str) {
-  fs.write_file(p, 3) // error: expected str, found int // note: parameter text of fs.write_file takes a str // hint: write "3" // warning: the result[nil, fs.Error] that fs.write_file returns is never used // hint: match it, as in match fs.write_file(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = fs.write_file(…)
-  fs.write_file(p) // warning: the result[nil, fs.Error] that fs.write_file returns is never used // hint: match it, as in match fs.write_file(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = fs.write_file(…) // error: missing argument text of fs.write_file
+  fs.write_file(p, 3) // error: expected str, found int // note: parameter text of fs.write_file takes a str // hint: write "3" // warning: the result[nil, fs.Error] that fs.write_file returns is never used // hint: match it, as in match fs.write_file(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = fs.write_file(…)
+  fs.write_file(p) // warning: the result[nil, fs.Error] that fs.write_file returns is never used // hint: match it, as in match fs.write_file(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = fs.write_file(…) // error: missing argument text of fs.write_file
 }
 
 count :: proc(p: str) -> int {

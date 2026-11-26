@@ -15,7 +15,7 @@ Hook :: schema {
 
 Target :: schema {
   host:    str,
-  stage:   Stage = .Canary,
+  stage:   Stage = Canary,
   regions: list[str] = [ "eu" ],
   stages:  list[Stage],
   backup:  Hook?,

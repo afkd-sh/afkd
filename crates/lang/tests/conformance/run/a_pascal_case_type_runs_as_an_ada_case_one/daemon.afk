@@ -18,7 +18,7 @@ site :: service(manual) {
     for target in targets {
       note := StepNote{ text: shared.describe(target, phase) }
       $ echo #{note.text}
-      phase = .Draft
+      phase = Draft
     }
   }
 }

@@ -2,7 +2,7 @@
 // spec: 7.1, 7.2, 7.3, 5.2, 5.6
 // A call makes an agent: `claude.agent(…)` and `codex.agent(…)`, its settings named
 // arguments and its reply type in brackets. The call is code: an enum setting takes
-// `.High` or a `claude.Effort` a constant or a parameter holds, and an agent block
+// `High` or a `claude.Effort` a constant or a parameter holds, and an agent block
 // takes the bare word. A list setting takes a list. `::` makes no constant by the call:
 // the call is the value of a `:=` local, which is passed, called and given to
 // `claude.session` as any agent is.
@@ -31,7 +31,7 @@ maybe :: agent(claude) -> Report? { effort Xhigh }
 deep :: agent(codex) -> map[str, list[Bad_File?]] { model "gpt-5.1-codex"; effort Minimal }
 counter :: agent(codex) -> int { timeout 90s }
 
-count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .High) -> int {
+count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = High) -> int {
   len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
@@ -41,8 +41,8 @@ audit :: proc(card: str) -> claude.Session[list[Bad_File]] {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    critic := claude.agent[Level](effort=.Low, model="haiku")
-    level: Level = critic("how bad is it?") ?? .Low
+    critic := claude.agent[Level](effort=Low, model="haiku")
+    level: Level = critic("how bad is it?") ?? Low
     said: str = plain("hi ✓") ?? ""
     same: str = text("hi") ?? ""
     report := maybe("report") ?? nil

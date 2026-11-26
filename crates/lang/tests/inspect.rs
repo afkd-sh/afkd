@@ -65,15 +65,15 @@ test "a struct of another package lists its fields in declaration order" {
 }
 
 test "a member that carries values and one that carries none" {
-  inspect(Build.Running(2), want=".Running(2)")
-  inspect(Build.Queued, want=".Queued")
+  inspect(Build.Running(2), want="Running(2)")
+  inspect(Build.Queued, want="Queued")
 }
 
 test "members nested in a list, a map and a struct" {
-  inspect([ Build.Queued, Build.Running(1) ], want="[ .Queued, .Running(1) ]")
-  inspect({ a: Build.Queued }, want="{ a: .Queued }")
-  inspect(Job{ name: "x", state: Build.Queued }, want="Job{ name: \"x\", state: .Queued }")
-  inspect(Job{ name: "Queued", state: Build.Queued }, want="Job{ name: \"Queued\", state: .Queued }")
+  inspect([ Build.Queued, Build.Running(1) ], want="[ Queued, Running(1) ]")
+  inspect({ a: Build.Queued }, want="{ a: Queued }")
+  inspect(Job{ name: "x", state: Build.Queued }, want="Job{ name: \"x\", state: Queued }")
+  inspect(Job{ name: "Queued", state: Build.Queued }, want="Job{ name: \"Queued\", state: Queued }")
   inspect("Queued", want="\"Queued\"")
 }
 

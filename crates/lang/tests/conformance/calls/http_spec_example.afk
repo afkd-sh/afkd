@@ -16,24 +16,24 @@ main :: proc(args: list[str]) {
   auth := { authorization: "Bearer #{token}", accept: "application/json" }
   mut tickets: list[Ticket] = [ ]
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
-    .Ok(found) => {
+    Ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
       page := json.decode[Ticket_Page](found.body) ?? fail("acme sent no tickets")
       tickets = page.items
     }
-    .Err(err) => fail("acme: #{err.message}")
+    Err(err) => fail("acme: #{err.message}")
   }
   for ticket in tickets { io.print("· #{ticket.title}") }
   note := "{\"body\": \"#{len(tickets)} öppna ärenden — 日本 ✓\"}"
   match net.http_post("#{API}/v1/tickets/1/comments", note, headers=auth) {
-    .Ok(posted) => {
+    Ok(posted) => {
       if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
     }
-    .Err(perr) => fail("acme: #{perr.message}")
+    Err(perr) => fail("acme: #{perr.message}")
   }
   comment := "#{API}/v1/comments/7"
   match net.http_request("delete", comment, headers=auth, timeout=10s) {
-    .Ok(_) => io.print("deleted #{comment}")
-    .Err(gone) => io.print("not deleted: #{gone.message}")
+    Ok(_) => io.print("deleted #{comment}")
+    Err(gone) => io.print("not deleted: #{gone.message}")
   }
 }

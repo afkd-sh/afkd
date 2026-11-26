@@ -19,14 +19,14 @@ Ran :: struct { result: result[afkd.Process_Result, afkd.Process_Error] }
 
 code :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> int {
   match r {
-    .Ok(_) => 0
-    .Err(e) => e.code
+    Ok(_) => 0
+    Err(e) => e.code
   }
 }
 
 worked :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   match r {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }

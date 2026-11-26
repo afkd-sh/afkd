@@ -24,8 +24,8 @@ ingest :: service(interval) {
   // already exists, so a restart runs `on_start` again safely.
   on_start proc() {
     match fs.make_dir("var/cache", parents=true) {
-      .Ok(_) => { }
-      .Err(err) => fail("cannot make var/cache: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("cannot make var/cache: #{err.message}")
     }
   }
 

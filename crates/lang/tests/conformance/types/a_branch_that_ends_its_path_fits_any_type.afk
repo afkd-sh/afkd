@@ -1,22 +1,22 @@
 // case: check
 // spec: 4.1, 4.5, 4.14
 // A branch that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value,
-// so it fits beside a branch of any type: `.Err(e) => fail(…)` beside `.Ok(v) => v`, a
+// so it fits beside a branch of any type: `Err(e) => fail(…)` beside `Ok(v) => v`, a
 // `return` that leaves the proc from inside a value, a `break` that leaves the loop and a
 // `continue` that goes on with its next iteration.
 import "std:int"; import "std:io"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .Ok(1)
+    return Ok(1)
   }
-  .Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 lane :: proc(name: str) -> int {
   n := match lane_of(name) {
-    .Ok(v) => v
-    .Err(e) => fail("lane_of: #{e}")
+    Ok(v) => v
+    Err(e) => fail("lane_of: #{e}")
   }
   n
 }
@@ -34,8 +34,8 @@ tally :: proc(counts: list[str]) -> int {
   mut total := 0
   for text in counts {
     n := match int.from_str(text) {
-      .Ok(v) => v
-      .Err(_) => continue
+      Ok(v) => v
+      Err(_) => continue
     }
     total = total + n
   }

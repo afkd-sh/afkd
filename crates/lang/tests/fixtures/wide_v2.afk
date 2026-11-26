@@ -55,7 +55,7 @@ nightly :: service(monthly) {
   timezone "Europe/Berlin"
 
   work_dir     "/srv/runs/nightly"
-  queue        heavy(priority=.High, weight=99)
+  queue        heavy(priority=High, weight=99)
   jail         work_jail
   keep_runs    On_Fail
   stop_on_fail true

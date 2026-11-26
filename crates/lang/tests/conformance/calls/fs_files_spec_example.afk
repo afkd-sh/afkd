@@ -9,26 +9,26 @@ main :: proc(args: list[str]) {
   with fs.lock("#{site}.lock") {
     mut pages: list[str] = [ ]
     match fs.glob("#{site}/docs/**/*.md") {
-      .Ok(found) => pages = found
-      .Err(bad) => fail("#{bad.path}: #{bad.message}")
+      Ok(found) => pages = found
+      Err(bad) => fail("#{bad.path}: #{bad.message}")
     }
     with fs.temp_dir() {
       for page in pages {
         match fs.copy(page, path.base(page)) {
-          .Ok(_) => { }
-          .Err(copied) => fail("cannot copy #{copied.path}: #{copied.message}")
+          Ok(_) => { }
+          Err(copied) => fail("cannot copy #{copied.path}: #{copied.message}")
         }
       }
       $ tar -czf pages.tgz *.md
       _ = fs.make_dir("#{site}/releases", parents=true)
       match fs.move("pages.tgz", "#{site}/releases/pages.tgz") {
-        .Ok(_) => { }
-        .Err(moved) => fail("cannot keep the build: #{moved.message}")
+        Ok(_) => { }
+        Err(moved) => fail("cannot keep the build: #{moved.message}")
       }
     }
     match fs.stat("#{site}/releases/pages.tgz") {
-      .Ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
-      .Err(err) => fail(err.message)
+      Ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
+      Err(err) => fail(err.message)
     }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
     names := fs.list_dir("#{site}/releases") ?? [ ]

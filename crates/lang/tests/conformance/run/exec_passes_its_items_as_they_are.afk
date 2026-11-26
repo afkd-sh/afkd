@@ -10,8 +10,8 @@ site :: service(manual) {
     r := exec([ "printf", "<%s>\n", "stop", name ])
     _ = exec([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", "" ])
     match r {
-      .Ok(_) => $ echo true
-      .Err(e) => $ echo #{e.message}
+      Ok(_) => $ echo true
+      Err(e) => $ echo #{e.message}
     }
   }
 }

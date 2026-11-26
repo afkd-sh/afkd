@@ -108,7 +108,7 @@ impl Evaluator<'_, '_> {
                 Val::Nil => self.eval(frame, rhs, ctx)?,
                 value => value,
             },
-            // A result gives its `.Ok` value, or the fallback on `.Err` (§5.4).
+            // A result gives its `Ok` value, or the fallback on `Err` (§5.4).
             Expr::UnwrapOr { result, fallback } => match self.eval(frame, result, ctx)? {
                 Val::Ok(value) => *value,
                 Val::Err(_) => self.eval(frame, fallback, ctx)?,
@@ -314,8 +314,8 @@ impl Evaluator<'_, '_> {
     /// `install.action(args)` (§16.3), sent over the context's trigger child when it
     /// serves `install`, and to a child of its own through the per-call seam otherwise:
     /// each argument evaluated to data, an enum value as its member's name. The plugin's
-    /// answer is a result: `.Ok` of the handle, the list of handles or the value it made, or
-    /// of `nil` for an action that makes none, and otherwise `.Err` of its `<leaf>.Error`,
+    /// answer is a result: `Ok` of the handle, the list of handles or the value it made, or
+    /// of `nil` for an action that makes none, and otherwise `Err` of its `<leaf>.Error`,
     /// whose `message` is the plugin's error. Each secret the call's arguments and its reply
     /// held is masked from then on.
     fn plugin_action(

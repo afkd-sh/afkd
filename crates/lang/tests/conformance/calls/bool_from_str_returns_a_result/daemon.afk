@@ -7,15 +7,15 @@ import "std:bool"
 dry_run :: proc(text: str, e: bool.Error?) -> bool {
   mut sure := false
   match bool.from_str(text) {
-    .Ok(v) => sure = v
-    .Err(err) => fail("DRY_RUN=#{text}: #{err.message}")
+    Ok(v) => sure = v
+    Err(err) => fail("DRY_RUN=#{text}: #{err.message}")
   }
   quick := bool.from_str(" false\n") ?? true
   parsed: result[bool, bool.Error] = bool.from_str(text)
   _ = bool.from_str(text)
   match parsed {
-    .Ok(_) => $ echo parsed
-    .Err(bad) => {
+    Ok(_) => $ echo parsed
+    Err(bad) => {
       last: bool.Error = bad
       fail(last.message)
     }

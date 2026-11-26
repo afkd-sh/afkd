@@ -37,15 +37,15 @@ pub struct ActionEnd {
 pub enum Made {
     /// The action names no `returns`: the call gives `nil`, or its `<leaf>.Error`.
     Nothing,
-    /// The action returns a handle: the call gives `.Ok` of the handle the plugin made, or
-    /// `.Err` of its `<leaf>.Error`. `Some` only when the call was ok.
+    /// The action returns a handle: the call gives `Ok` of the handle the plugin made, or
+    /// `Err` of its `<leaf>.Error`. `Some` only when the call was ok.
     Handle(Option<Item>),
-    /// The action returns a list of handles: the call gives `.Ok` of the handles the plugin
-    /// made, in its order, or `.Err` of its `<leaf>.Error`. `Some` only when the call was ok.
+    /// The action returns a list of handles: the call gives `Ok` of the handles the plugin
+    /// made, in its order, or `Err` of its `<leaf>.Error`. `Some` only when the call was ok.
     Handles(Option<Vec<Item>>),
     /// The action returns a value of any type a manifest writes, a `str`, a `list[str]` or one
     /// of the plugin's enums or structs, or a `T?` that came back `nil`, a handle's among them:
-    /// the call gives `.Ok` of the value the plugin answered, or `.Err` of its `<leaf>.Error`.
+    /// the call gives `Ok` of the value the plugin answered, or `Err` of its `<leaf>.Error`.
     /// `Some` only when the call was ok.
     Value(Option<Value>),
 }

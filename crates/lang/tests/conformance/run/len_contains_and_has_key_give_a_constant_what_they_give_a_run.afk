@@ -12,7 +12,7 @@ EMPTY   :: len("")
 ITEMS   :: len([ [ 1 ], [ 2, 3 ] ])
 ENTRIES :: len(SITES)
 ZERO    :: contains([ -0.0 ], 0.0)
-STAGED  :: contains([ Target.Staging ], .Production)
+STAGED  :: contains([ Target.Staging ], Production)
 NESTED  :: contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])
 HAS     :: has_key(SITES, "日本")
 LACKS   :: has_key(SITES, "web")
@@ -21,18 +21,18 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     IN_SLOT_COUNT :: len(SITES)
     IN_SLOT_HAS   :: has_key(SITES, "日本")
-    IN_SLOT_ANY   :: contains([ Target.Staging ], .Staging)
+    IN_SLOT_ANY   :: contains([ Target.Staging ], Staging)
     $ echo #{CHARS} #{len("日本 ✓")}
     $ echo #{EMPTY} #{len("")}
     $ echo #{ITEMS} #{len([ [ 1 ], [ 2, 3 ] ])}
     $ echo #{ENTRIES} #{len(SITES)}
     $ echo #{ZERO} #{contains([ -0.0 ], 0.0)}
-    $ echo #{STAGED} #{contains([ Target.Staging ], .Production)}
+    $ echo #{STAGED} #{contains([ Target.Staging ], Production)}
     $ echo #{NESTED} #{contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])}
     $ echo #{HAS} #{has_key(SITES, "日本")}
     $ echo #{LACKS} #{has_key(SITES, "web")}
     $ echo #{IN_SLOT_COUNT} #{len(SITES)}
     $ echo #{IN_SLOT_HAS} #{has_key(SITES, "日本")}
-    $ echo #{IN_SLOT_ANY} #{contains([ Target.Staging ], .Staging)}
+    $ echo #{IN_SLOT_ANY} #{contains([ Target.Staging ], Staging)}
   }
 }

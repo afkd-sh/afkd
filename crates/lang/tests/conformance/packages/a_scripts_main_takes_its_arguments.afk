@@ -21,6 +21,6 @@ greet :: proc(job: Job) {
 
 main :: proc(words: list[str]) {
   for w in words {
-    greet(Job { name: w, mode: .Quick })
+    greet(Job { name: w, mode: Quick })
   }
 }

@@ -151,7 +151,7 @@ pub enum ValueType {
     /// wire.
     Time,
     /// One of these words of afkd's or a plugin's, which no type names (§5.2): bare in a
-    /// setting, `keep_runs Always`; `.Always` is no setting value (§5.3).
+    /// setting, `keep_runs Always` (§5.3).
     Enum(Vec<String>),
     /// A value of the type, or one of these words, bare: a monthly day token.
     Or(Box<Self>, Vec<String>),
@@ -168,8 +168,7 @@ pub enum ValueType {
     /// A queue's name.
     Queue,
     /// A service's `instances` (§12.5): one of the [`INSTANCES_FORMS`], `n(N)`, `each(LIST)`
-    /// or `on({"<pattern>": n(N) or each(LIST), …})`, each count and list known at load;
-    /// `.n(N)` is no setting value (§5.3).
+    /// or `on({"<pattern>": n(N) or each(LIST), …})`, each count and list known at load.
     Instances,
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
@@ -185,7 +184,7 @@ pub enum ValueType {
     Unread,
     /// A member of an enum a config, a plugin or a std package declares (§5.2, §16.3, §14.8),
     /// such as `time.Weekday`: in a setting the bare word, or the member in full or a
-    /// constant of the enum, `.member` in code, its name as a JSON string on the wire.
+    /// constant of the enum, `Member` bare in code, its name as a JSON string on the wire.
     DeclaredEnum(Arc<EnumType>),
     /// A value of a struct a plugin declares (§16.3): a literal or a constant of it in code
     /// and in a setting, an object holding every field on the wire.
@@ -930,12 +929,12 @@ pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
                 });
             } else if let Some(Bypass { setting, word }) = bypass.filter(|_| list == "allow") {
                 let set = match form {
-                    KindForm::Call => format!("{setting}=.{word}"),
+                    KindForm::Call => format!("{setting}={word}"),
                     KindForm::Definition => format!("{setting} {word}"),
                 };
                 faults.push(ToolFault {
                     at,
-                    message: format!("under .{word} the rule \"{item}\" refuses nothing"),
+                    message: format!("under {word} the rule \"{item}\" refuses nothing"),
                     hint: format!(
                         "drop {set}, write \"{tool}\" alone, or put what is refused in deny"
                     ),
@@ -1384,7 +1383,7 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             }
             jitter(cx, key, lo, hi, *span);
         }
-        // A lane and the place taken on it, `queue heavy(priority=.High)` (§9.2).
+        // A lane and the place taken on it, `queue heavy(priority=High)` (§9.2).
         (
             ValueType::Queue,
             SettingValue::Expr(Expr {
@@ -1404,9 +1403,6 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
 /// A service's `instances` value (§12.5): one of the [`INSTANCES_FORMS`], each count an int
 /// of 1 to [`MAX_INSTANCES`] and each list a `list[str]` of 1 to [`MAX_INSTANCES`] strings.
 fn instances<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
-    if dotted_form(cx, expr) {
-        return;
-    }
     match instances_form(expr) {
         Some(InstancesForm::N(count)) => instances_count(cx, key, count),
         Some(InstancesForm::Each(list)) => instances_list(cx, key, list),
@@ -1423,9 +1419,6 @@ fn instances<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
                         entry.key.span,
                         "a machine pattern is not empty",
                     ));
-                }
-                if dotted_form(cx, &entry.value) {
-                    continue;
                 }
                 match on_entry(&entry.value) {
                     Some(InstancesForm::N(count)) => instances_count(cx, key, count),
@@ -1597,7 +1590,7 @@ fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, lo: &'a Expr, hi: &'a Ex
 }
 
 /// `expr`, a setting's value or an item or entry of one, against `ty`. A word is written
-/// bare, and `.word` is no setting value; any other value of a declared enum, the member in
+/// bare; any other value of a declared enum, the member in
 /// full or a constant, is typed as code types it (§5.2, §5.3). A hint writes `write` ahead
 /// of a word: the key for a whole value or a list item, and the entry's `key:` for a map
 /// entry.
@@ -1714,7 +1707,10 @@ fn list_value<'a, C: SettingsCx<'a>>(
         return;
     }
     if let ExprKind::Name(word) = &expr.kind {
-        if !cx.resolves(word, expr.span) {
+        // A member of the enum the item is, which the checker takes before any other name of
+        // that spelling (§5.2).
+        let member = item.ty().is_some_and(|ty| is_member_of(&ty, word));
+        if !member && !cx.resolves(word, expr.span) {
             if key.name == "network" {
                 network_word(cx, word, expr.span);
             } else {
@@ -1722,12 +1718,9 @@ fn list_value<'a, C: SettingsCx<'a>>(
             }
             return;
         }
-        if cx.std_package(word, expr.span) {
+        if !member && cx.std_package(word, expr.span) {
             return;
         }
-    }
-    if item.ty().is_some_and(|ty| dotted_member(cx, expr, &ty)) {
-        return;
     }
     let list = ValueType::list(item.clone());
     let want = list.ty().unwrap_or(Type::Unknown);
@@ -1748,8 +1741,7 @@ fn list_value<'a, C: SettingsCx<'a>>(
 }
 
 /// The word spellings of a value of setting `key`, which takes a `base` value or one of
-/// `words` bare, before it is typed: whether one settled it, valid or reported, a dotted
-/// word among them.
+/// `words` bare, before it is typed: whether one settled it, valid or reported.
 fn or_word<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     key: &str,
@@ -1800,16 +1792,16 @@ fn typed_scalar<'a, C: SettingsCx<'a>>(
     or_nil: bool,
 ) {
     if let ExprKind::Name(word) = &expr.kind {
-        if !cx.resolves(word, expr.span) {
+        // A member of the enum the key takes, which the checker takes before any other name of
+        // that spelling (§5.2).
+        let member = ty.ty().is_some_and(|ty| is_member_of(&ty, word));
+        if !member && !cx.resolves(word, expr.span) {
             unknown_word(cx, word, expr.span, ty);
             return;
         }
-        if cx.std_package(word, expr.span) {
+        if !member && cx.std_package(word, expr.span) {
             return;
         }
-    }
-    if ty.ty().is_some_and(|ty| dotted_member(cx, expr, &ty)) {
-        return;
     }
     let want = ty.ty().unwrap_or(Type::Unknown);
     let found = cx.ty(expr, Some(&want));
@@ -1821,6 +1813,11 @@ fn typed_scalar<'a, C: SettingsCx<'a>>(
     if let Some(value) = cx.value(expr) {
         value_rules(cx, key, expr.span, &value, ty, words);
     }
+}
+
+/// Whether `word` is a member of `ty`, an enum or its optional (§5.2).
+fn is_member_of(ty: &Type, word: &str) -> bool {
+    matches!(ty.non_nil(), Type::Enum(e) if e.has(word))
 }
 
 const NIL_NOTE: &str = "only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint";
@@ -2066,8 +2063,8 @@ pub(crate) fn listed_scratch(expr: &Expr) -> bool {
 
 /// The hint under a mismatch where a value of `want` goes, when `want` is a declared enum of
 /// plain members and the two types call for no hint of their own: the members, which a
-/// setting writes bare (§5.2). An enum with a member that carries values is set in full,
-/// `Build.Queued`, so it gets none.
+/// setting writes bare (§5.2). An enum with a member that carries values gets
+/// [`carrying_hint`]'s, so it gets none.
 pub(crate) fn members_hint(want: &Type) -> Option<String> {
     match want {
         Type::Enum(e) if !e.carries => Some(format!("write one of {}", or_list(&e.members))),
@@ -2076,23 +2073,32 @@ pub(crate) fn members_hint(want: &Type) -> Option<String> {
 }
 
 /// The hint under a mismatch where a string `expr` stands for a value of `want`, an enum whose
-/// members carry values (or its optional): such an enum is set in full, so the hint writes
-/// the member as `Build.Queued` for a string that names one, and otherwise lists the members
-/// in full. `None` for any other pair of types (§5.3).
-pub(crate) fn carrying_hint(expr: &Expr, want: &Type, found: &Type) -> Option<String> {
+/// members carry values (or its optional): a setting takes such a member bare, as code does,
+/// `Queued` or `Running(2)`, so the hint writes the member for a string that names one, and
+/// otherwise lists the members, each with a `…` for each value it carries, `places` of it.
+/// `None` for any other pair of types (§5.3).
+pub(crate) fn carrying_hint(
+    expr: &Expr,
+    want: &Type,
+    found: &Type,
+    places: &dyn Fn(&EnumType, &str) -> usize,
+) -> Option<String> {
     let Type::Enum(e) = want.non_nil() else {
         return None;
     };
     if !e.carries || !matches!(found.non_nil(), Type::String) {
         return None;
     }
-    let ty = want.non_nil();
+    let written = |member: &str| match places(e, member) {
+        0 => member.to_owned(),
+        n => format!("{member}({})", vec!["…"; n].join(", ")),
+    };
     if let ExprKind::Str(lit) = &strip_parens(expr).kind {
         if let Some(text) = lit.plain().filter(|text| e.has(text)) {
-            return Some(format!("write {ty}.{text}"));
+            return Some(format!("write {}", written(&text)));
         }
     }
-    let all: Vec<String> = e.members.iter().map(|m| format!("{ty}.{m}")).collect();
+    let all: Vec<String> = e.members.iter().map(|m| written(m)).collect();
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
     Some(format!(
         "its members are {}",
@@ -2100,8 +2106,7 @@ pub(crate) fn carrying_hint(expr: &Expr, want: &Type, found: &Type) -> Option<St
     ))
 }
 
-/// The word `expr` spells where a setting takes words (§5.2, §5.3): a bare name. A dotted
-/// member, `.word`, is no word there.
+/// The word `expr` spells where a setting takes words (§5.2, §5.3): a bare name.
 pub(crate) fn written_word(expr: &Expr) -> Option<&str> {
     match &expr.kind {
         ExprKind::Name(word) => Some(word),
@@ -2122,7 +2127,7 @@ pub(crate) enum InstancesForm<'e> {
 
 /// The form `expr`, an `instances` value, is written in: one of the [`INSTANCES_FORMS`],
 /// `n(3)` or `on({…})`, called with one positional argument, an int, a list or a map literal.
-/// Any other value, a dotted form included, is `None`.
+/// Any other value is `None`.
 pub(crate) fn instances_form(expr: &Expr) -> Option<InstancesForm<'_>> {
     let [n, each, on] = INSTANCES_FORMS;
     let ExprKind::Call { callee, args } = &expr.kind else {
@@ -2153,8 +2158,8 @@ pub(crate) fn on_entry(expr: &Expr) -> Option<InstancesForm<'_>> {
 }
 
 /// The word `expr` is, a setting's value or an item of one, where a key or item of type
-/// `ty` takes words (§5.2, §17.1): one of them, bare. Any other value, a dotted word or a
-/// constant's name included, is `None`.
+/// `ty` takes words (§5.2, §17.1): one of them, bare. Any other value, a constant's
+/// name included, is `None`.
 pub(crate) fn setting_word<'e>(ty: &ValueType, expr: &'e Expr) -> Option<&'e str> {
     let words = match ty {
         ValueType::Enum(words) | ValueType::Or(_, words) => words,
@@ -2201,9 +2206,8 @@ pub(crate) fn lone_value(item: &ValueType, value: Value) -> ir::SettingValue {
 }
 
 /// Whether `expr`, a value of setting `key` that takes one of `words`, is written as a
-/// word, which settles it: one of them, bare, is valid; a quoted one is reported; a dotted
-/// one of them is `.word is no setting value`; a `.word` none of them is, and a bare name
-/// that names nothing, are `key`'s word error. Any other value is the caller's. A hint
+/// word, which settles it: one of them, bare, is valid; a quoted one is reported; a bare name
+/// that names nothing is `key`'s word error. Any other value is the caller's. A hint
 /// writes `write` ahead of a word: the key for a whole value or a list item, and the
 /// entry's `key:` for a map entry.
 fn word_spelling<'a, C: SettingsCx<'a>>(
@@ -2218,9 +2222,7 @@ fn word_spelling<'a, C: SettingsCx<'a>>(
 }
 
 /// Whether `expr` is written as a word that settles it: a bare one of `words` is valid, a bare
-/// name that names nothing is reported as `key`'s word error with the note `takes` gives, and
-/// a dotted word, which no setting takes (§5.3), is `.word is no setting value` when it is
-/// one of `words`, hinted with the bare word, and `key`'s word error when it is not.
+/// name that names nothing is reported as `key`'s word error with the note `takes` gives.
 fn known_word<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     key: &str,
@@ -2229,15 +2231,6 @@ fn known_word<'a, C: SettingsCx<'a>>(
     takes: impl FnOnce() -> String,
     write: &str,
 ) -> bool {
-    if let ExprKind::EnumValue(member) = &expr.kind {
-        let member = member.name.as_str();
-        cx.push(if words.iter().any(|w| w == member) {
-            no_setting_value(expr.span, member, member)
-        } else {
-            word_error(expr.span, key, member, words, takes(), write)
-        });
-        return true;
-    }
     let Some(word) = written_word(expr) else {
         return false;
     };
@@ -2248,76 +2241,6 @@ fn known_word<'a, C: SettingsCx<'a>>(
         return false;
     }
     cx.push(word_error(expr.span, key, word, words, takes(), write));
-    true
-}
-
-/// `.member is no setting value` at `span`, hinted with `write`, the spelling a setting takes
-/// instead (§5.3).
-fn no_setting_value(span: Span, member: &str, write: &str) -> Diagnostic {
-    Diagnostic::error(span, format!(".{member} is no setting value")).hint(format!("write {write}"))
-}
-
-/// Whether `expr`, a value of type `want` (or its optional), is a dotted member of an enum
-/// whose members carry values, `.Queued` or `.Running(2)`, which settles it as an error: such
-/// an enum has no bare spelling, so a setting takes it in full, `Build.Queued` (§5.3). A
-/// member of the enum is `.member is no setting value`, hinted with the member in full; any
-/// other is the enum's `has no member` error.
-fn dotted_member<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr, want: &Type) -> bool {
-    let ty = want.non_nil();
-    let Type::Enum(e) = ty else {
-        return false;
-    };
-    if !e.carries {
-        return false;
-    }
-    let member = match &expr.kind {
-        ExprKind::EnumValue(member) => member,
-        ExprKind::Call { callee, .. } => match &callee.kind {
-            ExprKind::EnumValue(member) => member,
-            _ => return false,
-        },
-        _ => return false,
-    };
-    let diag = if e.has(&member.name) {
-        let shown = written_call(cx, expr);
-        no_setting_value(expr.span, &member.name, &format!("{ty}{shown}"))
-    } else {
-        no_member_of(expr.span, ty, e, &member.name, &format!("{ty}."))
-    };
-    cx.push(diag);
-    true
-}
-
-/// `expr` as written, a call's arguments as `…` when it spans lines.
-fn written_call<'a, C: SettingsCx<'a>>(cx: &C, expr: &Expr) -> String {
-    let text = cx.text(expr.span);
-    match &expr.kind {
-        ExprKind::Call { callee, .. } if text.contains('\n') => {
-            format!("{}(…)", cx.text(callee.span))
-        }
-        _ => text,
-    }
-}
-
-/// Whether `expr` is an `instances` form written with a dot, `.n(2)`, `.each(…)` or `.on(…)`,
-/// which no setting takes (§5.3): reported as `.form is no setting value`, hinted with the
-/// form without its dot, its arguments typed for their own consistency only.
-fn dotted_form<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) -> bool {
-    let ExprKind::Call { callee, args } = &expr.kind else {
-        return false;
-    };
-    let ExprKind::EnumValue(form) = &callee.kind else {
-        return false;
-    };
-    if !INSTANCES_FORMS.contains(&form.name.as_str()) {
-        return false;
-    }
-    for arg in args {
-        cx.ty(&arg.value, None);
-    }
-    let shown = written_call(cx, expr);
-    let write = shown.strip_prefix('.').unwrap_or(&shown);
-    cx.push(no_setting_value(expr.span, &form.name, write));
     true
 }
 
@@ -2950,7 +2873,8 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
                 let x = snippet(shown);
                 Some(format!("{x} may be nil: give a fallback with {x} ?? …"))
             }
-            _ => carrying_hint(expr, want, found)
+            // A settings file declares no enum, so no member carries values.
+            _ => carrying_hint(expr, want, found, &|_, _| 0)
                 .or_else(|| mismatch_hint(shown, expr, want, found, false))
                 .or_else(|| members_hint(want)),
         };

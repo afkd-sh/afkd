@@ -8,8 +8,8 @@ import "afkd"; import "svc:manual"
 
 retry :: proc(cmd: str) -> bool {
   match sh(cmd) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 

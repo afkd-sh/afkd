@@ -175,8 +175,8 @@ nightly :: service(daily) {
 /// Returns whether it passed.
 run_check :: proc(name: str, dir := ".") -> bool {
   match exec([ "make", "-C", dir, name ]) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 ```
@@ -216,8 +216,8 @@ docs :: service(fswatch) {
     if len(changes) > 20 { fail("too many changes at once: #{len(changes)}") }
     for check in CHECKS {
       match sh(check, timeout=20m) {
-        .Ok(_) => { }
-        .Err(r) => fail("#{check}: #{r.message}")
+        Ok(_) => { }
+        Err(r) => fail("#{check}: #{r.message}")
       }
     }
   }
@@ -280,7 +280,7 @@ Every declared name is written in the case its kind takes:
 - A name out of case is an error whose hint writes it in case: `myRepo` to `my_repo`, `sites` to `SITES`, a struct `repo_info` to `Repo_Info`, an enum member `in_review` to `In_Review`.
 - A struct, enum, schema or type alias, or an enum's member, may be named in `PascalCase` instead, every word capitalised and the words joined with no `_`: `DeployTarget`, `HttpRequest`, `InReview`. Such a name loads and means the same as any other name of its kind, and a config writes it as declared wherever it uses it. `afkd lint` warns at each such declaration with its `pascal-case` rule, whose hint writes the name in `Ada_Case`, `DeployTarget` to `Deploy_Target`, `InReview` to `In_Review`, since `Ada_Case` is the language's own style (§16.4). A name in capitals, `HTTPRequest`, or with a lower-case first word, `deployTarget`, `in_review`, is in neither case and is an error. A plugin's types, members and words stay `Ada_Case`.
 - An enum's members are checked as a type's name is, wherever the enum is declared: a member named `result`, `list` or `map` is out of case like any other lower-case member, and a member named `Ok` or `Err` is `Ada_Case` and subject to §2.4's rule for them. A member that differs only in case from an earlier one is left to the duplicate check (§2.4), and a reserved word or `_` is not a member name at all (§1.6).
-- Map keys are data and are not checked, and neither are kind names and the names a plugin gives its actions and fields. The members and words that afkd and plugins declare, `.On_Fail`, `.High`, `.Bypass_Permissions`, are `Ada_Case` themselves: a plugin's manifest that declares one in another case, a member of an `[[enum]]`, a `values` word of an `enum` parameter, field or setting, is refused at install (§13.3).
+- Map keys are data and are not checked, and neither are kind names and the names a plugin gives its actions and fields. The members and words that afkd and plugins declare, `On_Fail`, `High`, `Bypass_Permissions`, are `Ada_Case` themselves: a plugin's manifest that declares one in another case, a member of an `[[enum]]`, a `values` word of an `enum` parameter, field or setting, is refused at install (§13.3).
 - The eight global built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters (§2.1). Every declared or package type is `Ada_Case`, or `PascalCase` with a warning, and a declared struct, enum, schema or type alias cannot take a global type's name, nor `List`, `Map` or `Result`, which a written type reads as the global one.
 
 ```afk
@@ -317,7 +317,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | Definition kinds | `agent` `jail` `queue` `service` |
 | Prelude | `sh` `exec` `unqueue` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `inspect` |
 
-`jail` is a definition kind only: a block is confined by the keyword `jailed` (§8.2). `queue` is both a definition kind and a prelude withable, `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `.Ok(…)` and `.Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
+`jail` is a definition kind only: a block is confined by the keyword `jailed` (§8.2). `queue` is both a definition kind and a prelude withable, `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `Ok(…)` and `Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -377,7 +377,7 @@ entry         = ( identifier | string_lit ) ':' expr
 
 **`nil`** is the value of a `T?` that holds nothing (§2.6). It is written only where a `T?` is expected: an argument, a return value, a struct field, an `=` to a `T?` place, an item of a list of `T?`, a parameter's default, and either side of `==` or `!=`.
 
-**Enum values** are a `.` directly followed by a member's name, `.Staging`, where an expression starts. The value belongs to the enum its context expects (§2.4).
+**Enum values** are a `.` directly followed by a member's name, `Staging`, where an expression starts. The value belongs to the enum its context expects (§2.4).
 
 **Lists** are `[ a, b, c ]`, items separated by commas. A list on one line has no trailing comma; a list over several lines ends every item, the last one included, with a comma. `[ ]` is the empty list. A setting writes a list without its brackets, `paths "docs/", "README.md"` (§5.3); code and constants always write them.
 
@@ -516,8 +516,8 @@ The language is statically typed: every expression's type is known at load, befo
 | `duration` | lengths of time | `500ms`, `1h30m`, `7d` | §2.2 |
 | `list[T]` | ordered items of one type | `[ "blog", "docs" ]` | §2.3 |
 | `map[K, V]` | keys of type `K`, a `str` or an enum, to values of type `V` | `{ blog: "/srv/blog" }` | §2.3 |
-| `result[T, E]` | a `T` that worked or an `E` that did not | `.Ok(3)`, `.Err("no lane")` | §2.13 |
-| enum types | a member of a declared set | `Target.Staging`, `.Staging` | §2.4 |
+| `result[T, E]` | a `T` that worked or an `E` that did not | `Ok(3)`, `Err("no lane")` | §2.13 |
+| enum types | a member of a declared set | `Target.Staging`, `Staging` | §2.4 |
 | struct types | declared records | `Repo{ path: "/srv/afkd" }` | §2.5 |
 | `T?` | a `T` or `nil` | `str?`, `nil` | §2.6 |
 | proc types | a proc of the signature | `proc(dir: str) -> bool` | §2.7 |
@@ -594,10 +594,10 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 
 - `list[T]` is an ordered sequence of `T`s, indexed from `0` (§3.6).
 - `map[K, V]` maps keys of type `K` to `V` values. The key type is always written: a `str` or an enum whose members carry no values, as in `map[str, int]` and `map[Target, int]`.
-- An index, a `for`, `has_key` and `delete_key` take a `K`, so a `.Member` key takes the map's enum, `counts[.Staging]`, and `keys` gives a `list[K]` (§2.4, §14.2). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names["#{t}"]` keys a `str` map by a member's name.
-- A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ Staging: 1 }`, as a `.Member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
+- An index, a `for`, `has_key` and `delete_key` take a `K`, so a `Member` key takes the map's enum, `counts[Staging]`, and `keys` gives a `list[K]` (§2.4, §14.2). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names["#{t}"]` keys a `str` map by a member's name.
+- A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ Staging: 1 }`, as a `Member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
 - Reading a key gives a `V?`, since the key may be missing (§2.6).
-- A literal's items, or its values, share one type: the first item's. A `.Member` item takes the enum a typed context gives, or the one the first item names.
+- A literal's items, or its values, share one type: the first item's. A `Member` item takes the enum a typed context gives, or the one the first item names.
 - An empty `[ ]` or `{ }` takes its item type from where it stands: an argument, as in `list.concat(xs, [ ])`, or an assignment to a typed local or field. Where nothing gives it one, such as `x := [ ]`, it is an error.
 - A list or map is copied on assignment and on every call (§2.12), and changed only through the name that holds it (§4.4).
 - Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `contains` and `has_key` look for one (§3.3), and `list.concat` joins two lists (§14.24). `sort`, `reverse`, `slice` and `unique` give a new list from one, and `keys` and `values` list a map's keys and values in key order (§14.2).
@@ -618,7 +618,7 @@ $ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
 
 - `list items share one type: expected <type>, found <type>`, and `map values share one type: …`. The hint writes the item as the first one's type where a literal can be, as in `write "3"`, and otherwise says `every item has the first item's type, <type>`.
 - `cannot infer the item type of an empty list`, and `cannot infer the value type of an empty map`. Hint: `write it where its type is known, such as an argument or an assignment to a typed local`.
-- `expected str, found int`, for a key that is not of the map's key type, here `str`. Hint: `write "1"`. For a `map[Target, int]` keyed by `"Staging"` it is `expected Target, found str`, hint `write .Staging`.
+- `expected str, found int`, for a key that is not of the map's key type, here `str`. Hint: `write "1"`. For a `map[Target, int]` keyed by `"Staging"` it is `expected Target, found str`, hint `write Staging`.
 - `a map's type names its key and its value`, for a map type written with one type, as in `seen: map[int]`. Hint: `write map[str, int]`. The map is read as that, so nothing else is reported of it.
 - `<K> cannot key a map`, for any other key type, as `int cannot key a map` for `map[int, str]`, a type parameter's `T cannot key a map` for `map[T, int]` (§6.7), and an enum whose members carry values. Hint: `a map is keyed by str or by an enum whose members carry no values, as in map[str, str]`, with the map's own value type.
 - `Target has no member "stagng"`, for a literal's key where a `map[Target, V]` is expected. Hint: `did you mean staging?`.
@@ -628,31 +628,31 @@ $ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
 ```text
 enum_decl = identifier '::' 'enum' '{' member { ',' member } [ ',' ] '}'
 member    = identifier [ '(' type { ',' type } [ ',' ] ')' ]
-enum_val  = '.' identifier | qualified_name '.' identifier     (Target.Staging, shared.Target.Staging)
-member_build = enum_val '(' expr { ',' expr } [ ',' ] ')'      (.Failed("red", 101), Build.Failed("red", 101))
+enum_val  = identifier | qualified_name '.' identifier         (Staging, Target.Staging, shared.Target.Staging)
+member_build = enum_val '(' expr { ',' expr } [ ',' ] ')'      (Failed("red", 101), Build.Failed("red", 101))
 ```
 
 An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.6). A member may carry values, each member its own.
 
 - The enum's name and its members are `Ada_Case` (§1.5), `Target` and `In_Review`. It has at least one member, no member twice, and no two members that differ only in case.
-- **`.Member`** is a value wherever the expected enum is known: an argument, a return value, a parameter's default, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, a key of a map keyed by the enum, `counts[.Staging]` and `has_key(counts, .Staging)`, and an item of a list whose item type is known. Elsewhere the value is written in full, `Target.Staging`, or `shared.Target.Staging` for another package's enum.
+- **`Member`**, written bare, is a value wherever the expected enum is known: an argument by position or by name, a return value, a parameter's or a field's default, a typed local, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, a key or a value of a map of it, `counts[Staging]` and `has_key(counts, Staging)`, an item of a list whose item type is known, a setting, and a match arm's pattern (§4.14). There the bare word is that enum's member before any other name of its spelling, a local, a constant or a type's included: with a struct `Staging` beside `Target`, `t: Target = Staging` is the member. Elsewhere the value is written in full, `Target.Staging`, or `shared.Target.Staging` for another package's enum, and a bare member's name where no enum is expected is an unknown name (below).
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.Bottom`, and so does the call that makes an agent, `effort=.High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail`, and only that: `keep_runs .On_Fail` is an error (§5.3). So does a member of a config's own enum in a schema instance's settings (§5.5).
-- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above, its members `Ada_Case` as a config's own are and a manifest that spells one otherwise refused (§13.3): `.Urgent` where its type is known and `desk.Priority.Urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority High`, or the member in full or a constant of it, `min_priority desk.Priority.High`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.Urgent` beside `Prio :: desk.Priority` (§2.14).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=Bottom`, and so does the call that makes an agent, `effort=High` (§7.2). A setting in a body takes the bare word, `keep_runs On_Fail` (§5.3), and a member of a config's own enum in a schema instance's settings is written as code writes it (§5.5).
+- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above, its members `Ada_Case` as a config's own are and a manifest that spells one otherwise refused (§13.3): `Urgent` where its type is known and `desk.Priority.Urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority High`, or the member in full or a constant of it, `min_priority desk.Priority.High`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.Urgent` beside `Prio :: desk.Priority` (§2.14).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
 **Members that carry values.** A member may declare the types of values it carries, in order: `Failed(str, int)`.
 
 - A member is `Name`, or `Name(type, …)` with at least one type, which follow the comma rules of lists (§1.7). Each is any type a struct field may have (§2.5): a primitive, a list, a map, a struct, another enum, a `T?` or a result. The places have no names. One enum may mix members that carry values with members that carry nothing, and an enum none of whose members carries a value is a set of names, with every rule above.
-- **Building.** `.Failed("clippy is red", 101)` builds one, its values in the member's order, wherever `.Member` stands, and `Build.Failed(…)` or `shared.Build.Failed(…)` elsewhere. Each value is checked against its place's type. A constant and a parameter's default may be one, `X :: Build.Running(2)`.
-- **Reading.** Only `match` reads the values, by position: `.Failed(why, code)` binds each as a local of the arm, and `_` in a place binds nothing (§4.14). There is no field or index on such a value.
+- **Building.** `Failed("clippy is red", 101)` builds one, its values in the member's order, wherever `Member` stands, and `Build.Failed(…)` or `shared.Build.Failed(…)` elsewhere. Each value is checked against its place's type. A constant and a parameter's default may be one, `X :: Build.Running(2)`.
+- **Reading.** Only `match` reads the values, by position: `Failed(why, code)` binds each as a local of the arm, and `_` in a place binds nothing (§4.14). There is no field or index on such a value.
 - **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
 - **Text and keys.** An enum with a member that carries values does not interpolate and keys no map; match it first and use what an arm reads. It is still a list item.
 - **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
-- **Settings.** An enum of plain members is set in a schema instance's settings bare, `stage Canary`, or as `stage Stage.Canary` or a constant of it (§5.5); `stage .Canary` is an error. One with a member that carries values has no bare word and is set in full, `Build.Running(2)` or `Build.Queued`, or as a constant of it; its `.Running(2)` or `.Queued` is an error, as every setting's `.Member` is (§5.3).
-- **`Ok` and `Err`.** A member named `Ok` or `Err` carries no values: `.Ok(…)` and `.Err(…)` build a result (§2.13), wherever they stand. A plain `Ok` member, as in `Verdict :: enum { Ok, No }`, is an ordinary member, and `.Ok` where a `Verdict` is expected is that member, not a result.
+- **Settings.** An enum is set in a schema instance's settings bare, `stage Canary`, or as `stage Stage.Canary` or a constant of it (§5.5). One with a member that carries values is set as code writes it, `stage Running(2)` or `state Queued`, in full, `Build.Running(2)`, or as a constant of it.
+- **`Ok` and `Err`.** A member named `Ok` or `Err` carries no values: `Ok(…)` and `Err(…)` build a result (§2.13), wherever they stand. A plain `Ok` member, as in `Verdict :: enum { Ok, No }`, is an ordinary member, and `Ok` where a `Verdict` is expected is that member, not a result.
 
 <!-- validate: decl -->
 ```afk
@@ -670,17 +670,17 @@ Build :: enum {
 
 state_of :: proc(name: str) -> Build {
   if name == "ops" {
-    return .Running(2)
+    return Running(2)
   }
   Build.Failed("clippy is red — 赤", 101)
 }
 
 report :: proc(name: str) {
   match state_of(name) {
-    .Queued => io.println("#{name} waits")
-    .Running(lane) => io.println("#{name} on lane #{lane}")
-    .Failed(why, _) => fail("#{name}: #{why}")
-    .Done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
+    Queued => io.println("#{name} waits")
+    Running(lane) => io.println("#{name} on lane #{lane}")
+    Failed(why, _) => fail("#{name}: #{why}")
+    Done(ran) => $ echo #{name} #{ran.sha} #{ran.took}
   }
 }
 ```
@@ -691,15 +691,15 @@ import "@acme/kanban"
 Target :: enum { Staging, Production }
 
 ship :: proc(target: Target) {
-  if target == .Production {
+  if target == Production {
     $ ./deploy --prod
   }
   $ ./deploy --target #{target}
 }
 
 pick :: proc(urgent: bool) -> Target {
-  if urgent { return .Production }
-  .Staging
+  if urgent { return Production }
+  Staging
 }
 
 release :: service(kanban) {
@@ -711,9 +711,9 @@ release :: service(kanban) {
   on_run proc(run, card) {
     target := pick(contains(card.labels, "urgent"))
     ship(target)
-    shipped := [ Target.Staging, .Production ]
+    shipped := [ Target.Staging, Production ]
     if contains(shipped, target) {
-      _ = kanban.move_to(card, "Shipped — 出荷済み", at=.Bottom)
+      _ = kanban.move_to(card, "Shipped — 出荷済み", at=Bottom)
     }
     $ echo #{card.title} went to #{target}
   }
@@ -725,29 +725,28 @@ release :: service(kanban) {
 - `an enum declares at least one member`. Hint: ``write its members: `Name :: enum { A, B }` ``.
 - `member "<member>" is declared twice`, with a note at the first. Hint: `delete one`.
 - `enum member "<member>" is not Ada_Case`, for a member such as `in_review` or `POST`, the hint `rename it to "In_Review"`, `"Post"`; and `enum member "<member>" is PascalCase, not Ada_Case`, a warning of the `pascal-case` lint rule (§1.5, §16.4), for `InReview`.
-- `cannot tell which enum .<Member> belongs to`. Hint: `write it in full: Target.Staging`, or, when several enums have the member, `write it in full, as in Http.Get or Method.Get`. For a local, `t := .Staging`, the hint writes the local with its type: `write t: Target = .Staging`, or `write it with its enum, as in y: Http = .Get or y: Method = .Get`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := .High` is `write effort: claude.Effort = .High` and `day := .Fri` is `write day: time.Weekday = .Fri`.
-- `<Enum> has no member "<member>"`. Hint: `did you mean Target.Staging?`, or `its members are Target.Staging and Target.Production`, for a member written in full; for a bare `.Member` they are `did you mean .Staging?` and `its members are .Staging and .Production`.
-- `.Queued is no setting value`, for `.Queued` or `.Running(2)` written as the value of a setting of an enum with a member that carries values, which has no bare word. Hint: `write Build.Queued`, or `write Build.Running(2)`, the member in full with its values as written. A dotted word the enum lacks is `Build has no member "Stagng"`, hinted in full, `did you mean Build.Queued?` or `its members are Build.Queued and Build.Running`.
-- `expected Target, found str`, for a string where the enum goes. Hint: `write .Staging`. For a setting of an enum with a member that carries values, the hint writes the member in full: `write Build.Queued` for `"Queued"`, and `its members are Build.Queued and Build.Running` for a string that names none.
+- `unknown name "<Member>"`, for a member's bare name where no enum is expected, `x := Staging`, a parameter's or a field's default that shows no type, or an argument no parameter takes, and for the expected enum's lack of it where another enum has it, `Staging` for a `Http`: it names nothing, so only the enum written in front of it says which. Hint: `did you mean Target.Staging?`, or, when several enums have the member, `did you mean Http.Get or Method.Get?`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := High` is `did you mean claude.Effort.High?` and `day := Fri` is `did you mean time.Weekday.Fri?`.
+- `<Enum> has no member "<member>"`. Hint: `did you mean Target.Staging?`, or `its members are Target.Staging and Target.Production`, for a member written in full; for a bare `Member` an enum is expected of, and another enum has, they are `did you mean Staging?` and `its members are Staging and Production`. A bare word no enum has is the unknown name any word is, hinted with the nearest member in full, `did you mean Target.Staging?`.
+- `expected Target, found str`, for a string where the enum goes. Hint: `write Staging`. For a setting of an enum with a member that carries values, the hint writes the member as a build does, `write Queued` for `"Queued"`, and `its members are Queued and Running(…)` for a string that names none.
 - `expected str, found Target`. Hint: `interpolate it: "#{t}"`.
-- `cannot compare Target with str`. Hint: `write .Production`. Between two enums it is `cannot compare Target with Http`, hint `compare values of one type`.
+- `cannot compare Target with str`. Hint: `write Production`. Between two enums it is `cannot compare Target with Http`, hint `compare values of one type`.
 - `cannot order Target`. Hint: `enum values are not ordered: compare them with == or !=`.
 - `enum "Target" is a type, not a value`. Hint: `write one of its members: Target.Staging`. For a plugin's own enum it is `desk.Priority is an enum of plugin desk, not a value`, hint `use it as a type: desk.Priority, or a member: desk.Priority.Urgent`.
-- `a Target cannot be built from a literal`. Hint: `an enum value is Name.Member, or .Member where its type is known`.
-- `unknown name "<word>"`, for a bare word as a plugin action's enum argument, with the note `an enum value is written with a leading dot`. Hint: `write .Top`, or `did you mean .Top?`.
-- `expected enum { Top, Bottom }, found str`. Hint: `write .Bottom`.
+- `a Target cannot be built from a literal`. Hint: `an enum value is Name.Member, or Member where its type is known`.
+- `unknown name "<word>"`, for a bare word that is no member of a plugin action's enum argument. Hint: `did you mean Top?`, or `write one of Top or Bottom`.
+- `expected enum { Top, Bottom }, found str`. Hint: `write Bottom`.
 - `a type is not a set of strings`. Hint: ``declare an enum and name it here: `Target :: enum { Staging, Production }` ``, named after the parameter, field or proc.
-- `the values a member carries have no names`, for `Failed(why: str)`. Hint: `write Failed(str)`, the member's types as written. A build with a named value, `.Failed(why="red", code=1)`, is the same error, hint `drop the names: .Failed("red", 1)`.
+- `the values a member carries have no names`, for `Failed(why: str)`. Hint: `write Failed(str)`, the member's types as written. A build with a named value, `Failed(why="red", code=1)`, is the same error, hint `drop the names: Failed("red", 1)`.
 - `a member's ( ) hold at least one type`, for `Failed()`. Hint: `write Failed alone, or the types it carries: Failed(str)`.
 - `` trailing `,` in a one-line value type list ``, hint `` drop it; only a value type list spanning lines ends in `,` ``, and `` missing `,` between value types ``, hint `` separate value types with `,` ``, as for lists.
-- `Build.Failed takes 2 values, found 1`, for too few or too many values, the enum written in even for `.Failed(…)`. Hint: `write a value for each of Failed(str, int)`.
-- `Build.Failed takes 2 values`, for `.Failed` or `Build.Failed` without its values. Hint: `write .Failed(…, …) with a value for each of Failed(str, int)`, the member as written.
-- `Build.Queued takes no values`, for `.Queued(1)`. Hint: `write .Queued`, the member as written.
-- `cannot tell which enum .Running belongs to`, for `.Running(2)` where no enum is expected, as for `.Member`, with the hint `write it in full: Build.Running(…)`, one `…` for each value. For a local, `x := .Running(2)`, the hint is `write x: Build = .Running(…)`, and for a parameter's default, `lane := .Running(1)`, it is ``write `lane: T = default` ``.
+- `Build.Failed takes 2 values, found 1`, for too few or too many values, the enum written in even for `Failed(…)`. Hint: `write a value for each of Failed(str, int)`.
+- `Build.Failed takes 2 values`, for `Failed` or `Build.Failed` without its values. Hint: `write Failed(…, …) with a value for each of Failed(str, int)`, the member as written.
+- `Build.Queued takes no values`, for `Queued(1)`. Hint: `write Queued`, the member as written.
+- `unknown name "Running"`, for `Running(2)` where no enum is expected, as for `Member`, with the hint `did you mean Build.Running(…)?`, one `…` for each value, written the same for a local, `x := Running(2)`, and for a parameter's default, `lane := Running(1)`.
 - `cannot interpolate a Build`, for an enum with a member that carries values. Hint: `match it first, then interpolate what an arm reads`.
 - `Build cannot key a map`, for such an enum as a map's key type, `map[Build, int]`. Hint: `a map is keyed by str or by an enum whose members carry no values, as in map[str, int]`. Its value as a key of a `str` map is `expected str, found Build`, hint `match it first, then interpolate what an arm reads`.
 - `Build values cannot be compared`, for an enum with a place whose type does not compare, as a proc or a result. Hint: `match them and compare what the arms read`.
-- `a member named Ok cannot carry values`, and `a member named Err cannot carry values`, for `Ok(int)`. Hint: `.Ok(…) builds a result; pick another name for the member`.
+- `a member named Ok cannot carry values`, and `a member named Err cannot carry values`, for `Ok(int)`. Hint: `Ok(…) builds a result; pick another name for the member`.
 
 ### 2.5 Structs
 
@@ -784,13 +783,13 @@ AFKD_REPO :: Repo{ path: "/srv/afkd", branch: MASTER, checks: [ "cargo test --wo
 
 nightly :: proc(repo: Repo) {
   match git.fetch("origin", repo.branch) {
-    .Ok(_) => { }
-    .Err(fetched) => fail("git fetch: #{fetched.message}")
+    Ok(_) => { }
+    Err(fetched) => fail("git fetch: #{fetched.message}")
   }
   for check in repo.checks {
     match sh(check, timeout=30m) {
-      .Ok(_) => { }
-      .Err(r) => fail("#{check}: #{r.message}")
+      Ok(_) => { }
+      Err(r) => fail("#{check}: #{r.message}")
     }
   }
 }
@@ -841,7 +840,7 @@ local_repo :: proc(path: str) -> Repo {
 - **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`, whatever the map is: a local's, a parameter's, a literal's or a constant's. Copying a constant into a local changes the type of no read. `env.get(name)` is a `str?`: an unset variable is `nil`, and an empty one is `""`.
 - **Keys checked at load.** A path of literal keys off a constant, `SITES["blog"]`, `shared.SITES["web-ui"]` or `REPO.labels["bug"]`, is still a `T?`, but its keys are checked at load, in code and in a setting as in a constant: a key the constant does not have is a load error, `constant map SITES has no key "shop"`, whose hint names the nearest key or lists them. That holds on the left of `??` too, so the fallback after a key the constant has is never taken. Parentheses do not change that. A computed key and a key held in a name are read at run time, `nil` when missing.
 - **Comparing.** A `T?` compares with `nil`, with a `T` and with another `T?`. `x == nil` with a plain `T` is an error, and so is `nil == nil`.
-- **`nil` is absence only.** A `T?` says a value is not there, never that something failed. A failure is an error value (§2.9), or the `.Err` of a result (§2.13).
+- **`nil` is absence only.** A `T?` says a value is not there, never that something failed. A failure is an error value (§2.9), or the `Err` of a result (§2.13).
 
 <!-- validate: decl -->
 ```afk
@@ -916,15 +915,15 @@ CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_test
 
 lint :: proc(dir: str) -> bool {
   match exec([ "make", "-C", dir, "lint" ]) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
 run_tests :: proc(d: str) -> bool {
   match exec([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], timeout=30m) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
@@ -969,7 +968,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | --- | --- | --- |
 | `afkd.Run` | `id`, `scratch_dir`, `machine`, `service`, `instance` | a run's slots (§10.3) |
 | `afkd.Outcome` | `duration`, `error` | a tracker's `on_done`, `on_park` and `on_fail` hooks (§11.9) |
-| `afkd.Process_Result` | `stdout`, `stderr`, `duration` | the `.Ok` of `sh`, `exec`, `git.fetch` and a `$` command used as a value (§4.10) |
+| `afkd.Process_Result` | `stdout`, `stderr`, `duration` | the `Ok` of `sh`, `exec`, `git.fetch` and a `$` command used as a value (§4.10) |
 | `afkd.Service` | `name` | `self` and a reference to a service |
 | `afkd.Jail` | none | a reference to a jail |
 | `afkd.Queue` | none | a reference to a queue |
@@ -977,18 +976,18 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | `afkd.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
-| `time.Weekday` | none | `time.weekday`, the enum of `Mon` to `Sun` a `daily` or `hourly` service's `day` takes (§11.3): `time.Weekday.Fri`, or `.Fri` where the type is known |
+| `time.Weekday` | none | `time.weekday`, the enum of `Mon` to `Sun` a `daily` or `hourly` service's `day` takes (§11.3): `time.Weekday.Fri`, or `Fri` where the type is known |
 | `net.Http_Response` | `status`, `headers`, `body` | `net.http_get`, `net.http_post` and `net.http_request` (§14.17) |
 | `fs.Stat` | `size`, `modified`, `is_file`, `is_dir`, `is_link` | `fs.stat` (§14.3) |
 | `claude.Agent`, `claude.Session` | `cost`, `turns`, `duration` | a reference to a claude agent, and `claude.session` (§7.5) |
 | `codex.Agent`, `codex.Session` | `turns`, `duration` | a reference to a codex agent, and `codex.session` |
-| `claude.Effort`, `codex.Effort` | none | the enum of the kind's `effort` words (§7.2): `claude.Effort.High`, or `.High` where the type is known |
+| `claude.Effort`, `codex.Effort` | none | the enum of the kind's `effort` words (§7.2): `claude.Effort.High`, or `High` where the type is known |
 | `<leaf>.Agent` | `duration` | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` for its other kinds |
-| `<leaf>.Reply` | `value`, and the fields the plugin declares | the `.Ok` of a call to such an agent, when its manifest declares reply fields; `<leaf>.<Kind>_Reply` for its other kinds (§7.4) |
+| `<leaf>.Reply` | `value`, and the fields the plugin declares | the `Ok` of a call to such an agent, when its manifest declares reply fields; `<leaf>.<Kind>_Reply` for its other kinds (§7.4) |
 
 An agent's and a session's fields are what its sends have spent this run, summed (§7.4). A call to an agent or a session returns a `result[T, claude.Error]`, `result[T, codex.Error]` for codex, read with `match` or `??` (§7.3).
 
-A written `claude.Agent` or `claude.Session` replies with text, as `claude.Agent[str]` does. An agent made with a reply type `T`, `claude.agent[T](…)` (§7.1), is a `claude.Agent[T]` and a session made on it a `claude.Session[T]`, and a type writes them as messages print them, for `codex` alike. A `[T]` one fits a written `[T]` and a written `[T?]` of its own kind, as a `list[T]` fits a `list[T?]`, and never a text one, another `[T]` or another kind. A call to one returns its `T` in the `.Ok`. `claude.Agent[T]?` is an optional one.
+A written `claude.Agent` or `claude.Session` replies with text, as `claude.Agent[str]` does. An agent made with a reply type `T`, `claude.agent[T](…)` (§7.1), is a `claude.Agent[T]` and a session made on it a `claude.Session[T]`, and a type writes them as messages print them, for `codex` alike. A `[T]` one fits a written `[T]` and a written `[T?]` of its own kind, as a `list[T]` fits a `list[T?]`, and never a text one, another `[T]` or another kind. A call to one returns its `T` in the `Ok`. `claude.Agent[T]?` is an optional one.
 
 <!-- validate: decl -->
 ```afk
@@ -1005,12 +1004,12 @@ follow_up :: proc() -> claude.Session[list[Bad_File]] {
 }
 ```
 
-A call that runs a program returns a `result[afkd.Process_Result, afkd.Process_Error]`: `.Ok` when the program exited 0, and `.Err` when it did not or could not run (§2.9). Either side tells how it ran:
+A call that runs a program returns a `result[afkd.Process_Result, afkd.Process_Error]`: `Ok` when the program exited 0, and `Err` when it did not or could not run (§2.9). Either side tells how it ran:
 
 - `stdout` and `stderr` are the program's output, empty when the call did not capture it.
 - `duration` is the call's wall time.
 
-The `.Err`'s `afkd.Process_Error` tells why as well:
+The `Err`'s `afkd.Process_Error` tells why as well:
 
 - `message` says why the call failed, such as `exit status 1` or `timed out after 10m`.
 - `code` is the exit status: `127` for a program that does not exist and `126` for a file that is not executable, as the shell reports them, and `-1` when there is none, after a timeout or a signal.
@@ -1022,7 +1021,7 @@ The other rules:
 - An outcome has no `ok`: a failure is its `error`, `nil` when it worked, so `outcome.error != nil` tests a failure and `outcome.error == nil` a success. A process result has no `ok` and no `error`: it is what worked, and its call's result is matched (§4.14).
 - There is no subtyping: a `codex.Agent` does not fit a `claude.Agent`, nor a `codex.Session` a `claude.Session`, nor a `codex.Effort` a `claude.Effort`. There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 - An `afkd.Daemon` is a handle, as a session is (§7.5): copies name one daemon, two are `==` when they were named alike, and it does not interpolate. Its password shows in no message, trace or log.
-- `claude.Effort` and `codex.Effort` are enums (§2.4) whose members are their kind's `effort` words, so a local, a field or a parameter may hold one, `effort: claude.Effort = .High`, and pass it to the call that makes an agent (§7.2). A plugin worker kind has no `Effort`.
+- `claude.Effort` and `codex.Effort` are enums (§2.4) whose members are their kind's `effort` words, so a local, a field or a parameter may hold one, `effort: claude.Effort = High`, and pass it to the call that makes an agent (§7.2). A plugin worker kind has no `Effort`.
 - `time.Weekday` is an enum (§2.4) of `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat` and `Sun`, Monday first, so a local, a field, a parameter or a constant may hold one, `PAYDAY :: time.Weekday.Fri`, set a `day` with it and compare it with `==` against what `time.weekday` reads (§14.8).
 
 <!-- validate: decl -->
@@ -1035,8 +1034,8 @@ Ran :: struct {
 
 check :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   match r {
-    .Ok(_) => true
-    .Err(e) => {
+    Ok(_) => true
+    Err(e) => {
       $ ./notify.sh #{e.message}
       false
     }
@@ -1054,9 +1053,9 @@ spent :: proc(a: claude.Agent) -> float {
 - `an afkd.Run cannot be built from a literal`. Hint: `built-in values come from slot parameters and calls`.
 - `fields of afkd.Process_Result are read-only`. Hint: `copy the field into a local with mut name := …`.
 - `afkd.Outcome has no field "ok"`. Hint, with the value as written: `a failure is its error, nil when it worked: test outcome.error != nil, or outcome.error == nil for a success`.
-- `result[afkd.Process_Result, afkd.Process_Error] has no field "error"`, read off a program's result, and so for `code`. Hint, with the value as written: `the .Err carries the failure: match r { .Ok(p) => …; .Err(e) => … e.message … }`, `e.code` for `code`.
-- `result[afkd.Process_Result, afkd.Process_Error] has no field "stdout"`, and so for `stderr` and `duration`. Hint: `read it off either side: match r { .Ok(p) => … p.stdout …; .Err(e) => … e.stdout … }`.
-- `afkd.Process_Result has no field "code"`, and so for `ok`, `error` and `message`, read off what worked. Hint: `it is what worked: the failure is its call's .Err, as in .Err(e) => … e.code …`, `e.message` for the others.
+- `result[afkd.Process_Result, afkd.Process_Error] has no field "error"`, read off a program's result, and so for `code`. Hint, with the value as written: `the Err carries the failure: match r { Ok(p) => …; Err(e) => … e.message … }`, `e.code` for `code`.
+- `result[afkd.Process_Result, afkd.Process_Error] has no field "stdout"`, and so for `stderr` and `duration`. Hint: `read it off either side: match r { Ok(p) => … p.stdout …; Err(e) => … e.stdout … }`.
+- `afkd.Process_Result has no field "code"`, and so for `ok`, `error` and `message`, read off what worked. Hint: `it is what worked: the failure is its call's Err, as in Err(e) => … e.code …`, `e.message` for the others.
 - `afkd.Process_Result has no field "<field>"`. Hint: `its fields are stdout, stderr and duration`. For an `afkd.Process_Error`: `its fields are message, code, stdout, stderr and duration`.
 - `codex.Agent has no field "cost"`, and `codex.Session has no field "cost"`. Hint: `its fields are turns and duration`; for a plugin's agent, `its only field is duration`; `did you mean "cost"?` for a near name (§7.4).
 - `expected claude.Agent, found codex.Agent`, and `expected claude.Effort, found codex.Effort`.
@@ -1070,53 +1069,53 @@ spent :: proc(a: claude.Agent) -> float {
 
 ### 2.9 Error types
 
-A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13): `.Ok` of what it gives, or `.Err` of its package's error. One that gives nothing returns a `result[nil, E]`, `.Ok(nil)` when it worked. An agent call is one of these, its kind's error in the `.Err` (§7.3), and so is a plugin's action (§13.5). So is a call that runs a program: `.Ok` of an `afkd.Process_Result` when it exited 0, `.Err` of an `afkd.Process_Error` when it did not, both with its output (§2.8). Only a tracker hook's `afkd.Outcome` carries its failure as its `error`, an `afkd.Error?`.
+A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13): `Ok` of what it gives, or `Err` of its package's error. One that gives nothing returns a `result[nil, E]`, `Ok(nil)` when it worked. An agent call is one of these, its kind's error in the `Err` (§7.3), and so is a plugin's action (§13.5). So is a call that runs a program: `Ok` of an `afkd.Process_Result` when it exited 0, `Err` of an `afkd.Process_Error` when it did not, both with its output (§2.8). Only a tracker hook's `afkd.Outcome` carries its failure as its `error`, an `afkd.Error?`.
 
 | Type | Fields | Returned by |
 | --- | --- | --- |
-| `fs.Error` | `message`, `path` | the `.Err` of `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256`, and of the writes, `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` |
-| `git.Error` | `message` | the `.Err` of the `git` reads and writes |
-| `afkd.Daemon_Error` | `message`, `service` | the `.Err` of every `afkd.*` call |
-| `time.Error` | `message` | the `.Err` of `time.parse` |
-| `int.Error` | `message` | the `.Err` of `int.from_str` |
-| `float.Error` | `message` | the `.Err` of `float.from_str` |
-| `bool.Error` | `message` | the `.Err` of `bool.from_str` |
-| `json.Error` | `message`, `path` | the `.Err` of `json.decode` |
-| `re.Error` | `message` | the `.Err` of `re.match`, `re.find_all` and `re.replace` |
-| `csv.Error` | `message`, `line`, `column` | the `.Err` of `csv.decode` and `csv.decode_rows` |
-| `net.Http_Error` | `message` | the `.Err` of `net.http_get`, `net.http_post` and `net.http_request` |
-| `<leaf>.Error` | `message` | the `.Err` of every action of a plugin, such as `kanban.Error`, and of a call to an agent of the plugin's worker kinds |
-| `afkd.Process_Error` | `message`, `code`, `stdout`, `stderr`, `duration` | the `.Err` of `sh`, `exec`, `git.fetch` and a `$` command used as a value |
+| `fs.Error` | `message`, `path` | the `Err` of `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256`, and of the writes, `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` |
+| `git.Error` | `message` | the `Err` of the `git` reads and writes |
+| `afkd.Daemon_Error` | `message`, `service` | the `Err` of every `afkd.*` call |
+| `time.Error` | `message` | the `Err` of `time.parse` |
+| `int.Error` | `message` | the `Err` of `int.from_str` |
+| `float.Error` | `message` | the `Err` of `float.from_str` |
+| `bool.Error` | `message` | the `Err` of `bool.from_str` |
+| `json.Error` | `message`, `path` | the `Err` of `json.decode` |
+| `re.Error` | `message` | the `Err` of `re.match`, `re.find_all` and `re.replace` |
+| `csv.Error` | `message`, `line`, `column` | the `Err` of `csv.decode` and `csv.decode_rows` |
+| `net.Http_Error` | `message` | the `Err` of `net.http_get`, `net.http_post` and `net.http_request` |
+| `<leaf>.Error` | `message` | the `Err` of every action of a plugin, such as `kanban.Error`, and of a call to an agent of the plugin's worker kinds |
+| `afkd.Process_Error` | `message`, `code`, `stdout`, `stderr`, `duration` | the `Err` of `sh`, `exec`, `git.fetch` and a `$` command used as a value |
 | `afkd.Error` | `message` | the `error` of an `afkd.Outcome` |
-| `claude.Error`, `codex.Error` | `message` | the `.Err` of a call to a claude or a codex agent or session |
+| `claude.Error`, `codex.Error` | `message` | the `Err` of a call to a claude or a codex agent or session |
 
 - `message` is why the call failed, in words. `path` is a file's path as the call was given it for `fs`, and for `json` the place where the text falls short of `json.decode`'s type (§14.10). `service` names the service an `afkd` call named, and is `""` for a call that names none. `code` is the program's exit status, an int, and `stdout`, `stderr` and `duration` are what it gave before it failed, as an `afkd.Process_Result`'s are (§2.8). `line` and `column` are ints from 1, where the text a `csv` decoder read stops being CSV (§14.16). Every other field is a `str`.
 - An outcome's `error` is an `afkd.Error?`, tested against `nil`, which narrows it read off a local (§2.6), as an `E?` a config holds of its own is.
-- An `.Err`'s error is read with `match` (§4.14). An error has no `ok`, only an `afkd.Process_Error` has a `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
+- An `Err`'s error is read with `match` (§4.14). An error has no `ok`, only an `afkd.Process_Error` has a `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
 - An error type is an ordinary type, as §2.8's are: a parameter, a return value, a field, a `T?`.
 - When a failure ends the run, and when it does not, is §4.13.
 
 <!-- validate: steps -->
 ```afk
 match fs.make_dir("cache/日本", parents=true) {
-  .Ok(_) => { }
-  .Err(err) => fail("cannot make #{err.path}: #{err.message}")
+  Ok(_) => { }
+  Err(err) => fail("cannot make #{err.path}: #{err.message}")
 }
 text := fs.read_file("notes/今日.md") ?? "0"
 match int.from_str(text) {
-  .Ok(n) => $ echo #{n}
-  .Err(parse_err) => $ echo "not a number: #{parse_err.message}"
+  Ok(n) => $ echo #{n}
+  Err(parse_err) => $ echo "not a number: #{parse_err.message}"
 }
 ```
 
 **Errors**
 
 - `result[nil, fs.Error] values cannot be compared`, for `err != nil` on a call's result, such as `err := fs.make_dir(p)`. Hint: `read a result with match or ??`.
-- `result[nil, fs.Error] has no field "message"`, and so for `path` and `ok`, read off a call's result. Hint: `read the error with match: match err { .Ok(_) => { }; .Err(e) => … }`.
+- `result[nil, fs.Error] has no field "message"`, and so for `path` and `ok`, read off a call's result. Hint: `read the error with match: match err { Ok(_) => { }; Err(e) => … }`.
 - `fs.Error? has no field "ok"`, for an `fs.Error?` a config holds of its own. Hint, for a local `err`: `an optional error is nil or the error itself: test err != nil, and read err.message there`. For a field path it adds the local: `an optional error is nil or the error itself: copy it into a local, err := t.last, then test err != nil, and read err.message there`.
 - `fs.Error has no field "<field>"`. Hint: `its fields are message and path`.
-- `fs.Error? values cannot be compared`. Hint: `an error compares only with nil: err != nil`. For an `fs.Error` that is not optional, as an `.Err` binds it: `fs.Error values cannot be compared`, hint `an error never compares: compare its fields, as in e.message`.
-- `a condition is a bool, found result[nil, kanban.Error]`. Hint: `match it: match moved { .Ok(_) => …; .Err(e) => … }`. For a `kanban.Error?` it is `found kanban.Error?`, hint `compare it with nil: moved != nil`.
+- `fs.Error? values cannot be compared`. Hint: `an error compares only with nil: err != nil`. For an `fs.Error` that is not optional, as an `Err` binds it: `fs.Error values cannot be compared`, hint `an error never compares: compare its fields, as in e.message`.
+- `a condition is a bool, found result[nil, kanban.Error]`. Hint: `match it: match moved { Ok(_) => …; Err(e) => … }`. For a `kanban.Error?` it is `found kanban.Error?`, hint `compare it with nil: moved != nil`.
 - `cannot interpolate an fs.Error`. Hint: `interpolate one of its fields: #{err.<field>}`. Before the check it is `cannot interpolate an fs.Error?`, hint `err may be nil: check it first, then read a field: if err != nil { … #{err.message} … }`.
 - `unknown type "fs.Eror"`. Hint: `did you mean "fs.Error"?`.
 - `unknown type "afkd.Result"`. Hint: `write result[T, E], as in result[str, fs.Error]`.
@@ -1129,7 +1128,7 @@ A handle is an item a plugin hands over, such as a tracker's card. Its type is d
 - A handle carries the values the plugin sent when it handed the item over, fixed for the run. A field its manifest types `T?` reads `nil` when the plugin sent `null`, and narrows as any `T?` does once copied into a local (§7.4); a field typed `time` is a `time.Time`.
 - Handles are passed, returned, stored in locals, struct fields, lists and maps, and compared: `==` is true when two name the same item, one plugin's under one handle type and one `key`. Their other fields, `id` among them, are not compared, so a handle read again after a change equals the one claimed, and `contains` finds it.
 - No literal builds a handle: it arrives as a slot parameter or from an action.
-- A plugin's actions take the handle they act on as an argument: `kanban.move_to(card, "Review", at=.Top)`. A parameter typed `kanban.Card?` takes a card or `nil`.
+- A plugin's actions take the handle they act on as an argument: `kanban.move_to(card, "Review", at=Top)`. A parameter typed `kanban.Card?` takes a card or `nil`.
 - A handle does not interpolate; interpolate a field, `#{card.title}`.
 
 ```afk
@@ -1151,8 +1150,8 @@ triage :: service(kanban) {
 
 note :: proc(card: kanban.Card, text: str) {
   match kanban.comment(card, text) {
-    .Ok(_) => { }
-    .Err(err) => fail(err.message)
+    Ok(_) => { }
+    Err(err) => fail(err.message)
   }
 }
 ```
@@ -1171,7 +1170,7 @@ note :: proc(card: kanban.Card, text: str) {
 
 - A constant takes the type of its value and is never annotated.
 - A local takes the type of its value, `name := value`, or carries an annotation, `name: T = value`, which its value must fit (§4.3). An annotation is how a local holds a type its value does not show: `hint: str? = nil`, `items: list[str] = [ ]`.
-- A parameter has a type, a default, or both: `tries: int`, `tries := 3`, `tries: int = 3`. An enum parameter's default and an optional parameter need the annotation: `target: Target = .Staging`, `hint: str? = nil`.
+- A parameter has a type, a default, or both: `tries: int`, `tries := 3`, `tries: int = 3`. An enum parameter's default and an optional parameter need the annotation: `target: Target = Staging`, `hint: str? = nil`.
 - A proc that returns a value declares `-> T`, or `-> (A, B)` for several (§6.1).
 - An empty list or map literal takes its item type from where it stands (§2.3).
 - `afkd fmt` keeps a local's annotation as written.
@@ -1185,8 +1184,8 @@ seen: map[str, int] = { }
 maybe: str? = nil
 reply: result[str, claude.Error] = reviewer("Review the diff — 差分を確認して")
 match reply {
-  .Ok(_) => { }
-  .Err(e) => fail(e.message)
+  Ok(_) => { }
+  Err(e) => fail(e.message)
 }
 $ echo #{tries} #{ratio} #{len(items)} #{len(seen)} #{maybe ?? "none"}
 ```
@@ -1231,16 +1230,16 @@ The `$` line prints `2 3 1`.
 
 ```text
 result_type = 'result' '[' ( type | 'nil' ) ',' type ']'
-result      = '.' ( 'Ok' | 'Err' ) '(' expr ')'
+result      = ( 'Ok' | 'Err' ) '(' expr ')'
 ```
 
-A `result[T, E]` holds either a `T`, built by `.Ok(value)`, or an `E`, built by `.Err(error)`. `E` may be any type: a `str`, a package's error type such as `fs.Error`, a struct. A result is the built-in enum of two members that carry values, `Ok(T)` and `Err(E)`, written and matched as every member is (§2.4).
+A `result[T, E]` holds either a `T`, built by `Ok(value)`, or an `E`, built by `Err(error)`. `E` may be any type: a `str`, a package's error type such as `fs.Error`, a struct. A result is the built-in enum of two members that carry values, `Ok(T)` and `Err(E)`, written and matched as every member is (§2.4).
 
 - A result is a type as `list[T]` is: a parameter, a return value, a struct field, a local, a list or map item and a `T?` may each be one.
-- `.Ok(…)` and `.Err(…)` take their other type from where they stand: a typed local, a `return`, a parameter, a field, a list item whose type is known. With nothing to say it, `x := .Ok(3)` is an error whose hint types the local.
-- Each carries one value, positional and without a name. `.Ok` written alone, where a result is expected, is an error, as a member that carries values is without them.
-- A result that has no value to give, as a call that acts and gives nothing back (§2.9), is a `result[nil, E]`: `nil` is its value type, whose one value is `nil`. It is built with `.Ok(nil)` and read with `.Ok(_)`. `nil` is a type only there: a parameter, a field, a list item or a result's `E` of type `nil` is an error.
-- A result is read with `match` (§4.14), which runs the arm of the case it holds, or with `??` (§3.5), which gives the `.Ok` value or the fallback on `.Err`.
+- `Ok(…)` and `Err(…)` are written bare where a result is expected, and take their other type from where they stand: a typed local, a `return`, an argument by position or by name, a parameter's or a field's default, a field, a list item or a map's value whose type is known, a match arm's pattern. There they are that result's members before any name of their spelling, a struct `Ok` included. A constant, a default and a setting hold a result through a proc they call at load, `PORT :: parse_port("443")`, since `Ok(…)` is no load-time value. With nothing to say the type, `x := Ok(3)` is an unknown name whose hint types the local.
+- Each carries one value, positional and without a name. `Ok` written alone, where a result is expected, is an error, as a member that carries values is without them.
+- A result that has no value to give, as a call that acts and gives nothing back (§2.9), is a `result[nil, E]`: `nil` is its value type, whose one value is `nil`. It is built with `Ok(nil)` and read with `Ok(_)`. `nil` is a type only there: a parameter, a field, a list item or a result's `E` of type `nil` is an error.
+- A result is read with `match` (§4.14), which runs the arm of the case it holds, or with `??` (§3.5), which gives the `Ok` value or the fallback on `Err`.
 - A result has no fields, never compares, not even with `nil`, does not interpolate, and is not a condition.
 - `result` is a type word, as `list` is, and not reserved, so a local may be named `result`.
 
@@ -1253,37 +1252,36 @@ Lookup :: struct {
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .Ok(1)
+    return Ok(1)
   }
-  .Err("no lane named #{name}")
+  Err("no lane named #{name}")
 }
 
 route :: proc(name: str) {
   match lane_of(name) {
-    .Ok(lane) => io.println("#{name} runs on lane #{lane}")
-    .Err(e) => io.println("✗ #{e} — 日本")
+    Ok(lane) => io.println("#{name} runs on lane #{lane}")
+    Err(e) => io.println("✗ #{e} — 日本")
   }
   fallback := lane_of(name) ?? 0
-  pending := Lookup{ name, lane: .Err("not looked up yet") }
+  pending := Lookup{ name, lane: Err("not looked up yet") }
   io.println("#{fallback} #{pending.name}")
 }
 ```
 
 **Errors**
 
-- `<call> does not say its error type`, as in `.Ok(3) does not say its error type`, and `<call> does not say its value type` for an `.Err(…)`. Hint, at a `:=`: `type the local: x: result[int, E] = .Ok(3), with E its error's type`, or `type the local: x: result[T, str] = .Err("bad"), with T its value's type`; elsewhere: `write it where its result type is known: a return, an argument or a typed local`.
-- `expected <type>, found .Ok(…)`, and `.Err(…)`, where another type is expected. Hint: `.Ok(…) and .Err(…) build a result, which only a result[T, E] place holds`.
-- `.Ok takes 1 value, found 2`, and `.Err takes 1 value, found 0`, for any other count. Hint: `write .Ok(value)`, or `write .Err(error)`.
-- `the values a member carries have no names`, for `.Ok(value=3)`. Hint: `drop the names: .Ok(3)`.
-- `result[int, str].Ok takes 1 value`, for `.Ok` or `.Err` alone where a result is expected. Hint: `write .Ok(…) with a value for each of Ok(int)`, the type the member carries, and for a result of `nil`, `a result that gives nothing carries nil: write .Ok(nil)`.
+- `unknown name "Ok"`, and `unknown name "Err"`, where no result is expected: `x := Ok(3)` or `_ = Err(e)`. Hint, at a `:=`: `type the local: x: result[int, …] = Ok(3)`, or `type the local: x: result[…, str] = Err("bad")`, the argument's type on its own side and `…` on the other; elsewhere: `a result is built where one is expected: a return, a typed local or an argument`. Where another type is expected, `n: int = Ok(3)`, the error carries the note `an int is expected here`.
+- `Ok takes 1 value, found 2`, and `Err takes 1 value, found 0`, for any other count. Hint: `write Ok(value)`, or `write Err(error)`.
+- `the values a member carries have no names`, for `Ok(value=3)`. Hint: `drop the names: Ok(3)`.
+- `result[int, str].Ok takes 1 value`, for `Ok` or `Err` alone where a result is expected. Hint: `write Ok(…) with a value for each of Ok(int)`, the type the member carries, and for a result of `nil`, `a result that gives nothing carries nil: write Ok(nil)`.
 - `` `nil` is a type only as a result's value type ``, for `nil` written as a type anywhere else, as in `last: nil` or `result[str, nil]`. Hint: `a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]`.
-- `unknown name "Ok"`, and `unknown name "Err"`, for `Ok` and `Err` called as a value, or `struct "Ok" is not callable` where the package declares a type of that name; and `` expected a pattern: .Member, .Member(…) or _, found `Ok` `` before `(` in a match arm. Hint: `write .Ok(3)`, what was written with `.Ok` or `.Err`. The file is checked on as if it said so.
-- `<type> has no field "value"`, as in `result[int, str] has no field "value"`. Hint: `read the value with ?? or match: r ?? …, or match r { .Ok(v) => …; .Err(e) => … }`, with the result as written. Any other field: `read the error with match: match r { .Ok(v) => …; .Err(e) => … }`, but `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
+- `Okk is not a pattern of a result[int, str]`, for a member's name that is neither `Ok` nor `Err` as a pattern of a result. Hint: `its patterns are Ok(…), Err(…) and _`.
+- `<type> has no field "value"`, as in `result[int, str] has no field "value"`. Hint: `read the value with ?? or match: r ?? …, or match r { Ok(v) => …; Err(e) => … }`, with the result as written. Any other field: `read the error with match: match r { Ok(v) => …; Err(e) => … }`, but `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
 
 - `<type> values cannot be compared`, for `==`, `!=` and a comparison with `nil`. Hint: `read a result with match or ??`.
 - `cannot interpolate <type>`, as in `cannot interpolate a result[int, str]`. Hint: `match it first, then interpolate the value`.
 - `a condition is a bool, found <type>`. Hint: `read it with match, or give a fallback: r ?? …`.
-- Warning: `the <type> that <callee> returns is never used`, for a call that returns a result on its own. Hint: `match it, as in match lane_of(…) { .Ok(v) => …; .Err(e) => … }, or drop it with _ = lane_of(…)`, the arm's `…` written `fail(e.message)` when `E` is an error type.
+- Warning: `the <type> that <callee> returns is never used`, for a call that returns a result on its own. Hint: `match it, as in match lane_of(…) { Ok(v) => …; Err(e) => … }, or drop it with _ = lane_of(…)`, the arm's `…` written `fail(e.message)` when `E` is an error type.
 
 ### 2.14 Aliases
 
@@ -1303,8 +1301,8 @@ Owners :: map[str, str]?
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
-      .Ok(_) => return true
-      .Err(_) => { }
+      Ok(_) => return true
+      Err(_) => { }
     }
     time.sleep(pause)
   }
@@ -1464,7 +1462,7 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.
 - Some values never compare: proc values, an `afkd.Process_Result`, an `afkd.Run`, errors (only with `nil`), and a struct with such a field.
-- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `.Member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.6), a setting (§5.3) and a parameter's default (§6.2) may call either. A schema field's default (§5.4), a schema instance's field (§5.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
+- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `Member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.6), a setting (§5.3) and a parameter's default (§6.2) may call either. A schema field's default (§5.4), a schema instance's field (§5.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
 
 <!-- validate: steps -->
 ```afk
@@ -1484,7 +1482,7 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 - `cannot compare int with str`. Hint: `compare values of one type`. For an int and a float the hint converts one side: ``write `float(n) < 0.5` ``.
 - `cannot order list[str]`. Hint: `<, <=, > and >= take ints, floats, durations, strings and time.Time values`.
 - `afkd.Process_Result values cannot be compared`, and the same for other values that do not compare. Hint: `compare their fields one by one`.
-- `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, .Staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
+- `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, Staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
 - `cannot compare int with str`, for a `contains` item of another type. Hint: `the second argument of contains is one item of the list`.
 - `expected a list, found str`, for `contains` given a string, with §14.2's hint toward `str.contains`; `expected a map, found list[str]`, for `has_key`.
 - `a constant must be known at load: a call is not`, for a call of any std function but `env.get(…)`, `len` among them, in a schema field's default (§5.4), a schema instance's field (§5.5) or the arguments of an agent declared with `::` (§7.1). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
@@ -1506,18 +1504,18 @@ if name != "" && len(notes) > 0 || fs.exists("RELEASE.md") {
 
 **Errors**
 
-- `a condition is a bool, found <type>`. The hint says how to make one: `compare it: name != ""`, `compare it: len(xs) > 0`, `test its length: len(xs) > 0` for a list, `test whether it failed: outcome.error != nil` for an outcome, `match it: match made { .Ok(_) => …; .Err(e) => … }` for a `result[nil, E]` and `read it with match, or give a fallback: r ?? …` for any other `result[T, E]` (§2.13), `compare it with nil: moved != nil` for an error, and `flag may be nil: give a fallback, flag ?? false` for a `bool?`.
+- `a condition is a bool, found <type>`. The hint says how to make one: `compare it: name != ""`, `compare it: len(xs) > 0`, `test its length: len(xs) > 0` for a list, `test whether it failed: outcome.error != nil` for an outcome, `match it: match made { Ok(_) => …; Err(e) => … }` for a `result[nil, E]` and `read it with match, or give a fallback: r ?? …` for any other `result[T, E]` (§2.13), `compare it with nil: moved != nil` for an error, and `flag may be nil: give a fallback, flag ?? false` for a `bool?`.
 
 ### 3.5 Fallback
 
-`left ?? right` is `left`, or `right` when `left` is `nil`. On a `result[T, E]` (§2.13) it is the `.Ok` value, or `right` on `.Err`.
+`left ?? right` is `left`, or `right` when `left` is `nil`. On a `result[T, E]` (§2.13) it is the `Ok` value, or `right` on `Err`.
 
 - The left side is a `T?` or a result: a `T?` local, parameter, field or call, a map read, or `env.get(name)`. A side that is never `nil`, such as `false` or a `str` constant `REPO`, is an error: `??` is not a falsy check, and an empty string is kept.
 - The right side is a `T`, and so is the result. A right side that is a `T?` makes the result a `T?`, which is how `a ?? b ?? c` chains.
-- `x ?? nil` is an error, since it says nothing. On a result whose `T` is a `T?` itself, such as `git.current_branch()`'s `result[str?, git.Error]`, `?? nil` gives that `str?`, `nil` on `.Err` as on a detached head.
+- `x ?? nil` is an error, since it says nothing. On a result whose `T` is a `T?` itself, such as `git.current_branch()`'s `result[str?, git.Error]`, `?? nil` gives that `str?`, `nil` on `Err` as on a detached head.
 - The right side may be `fail(…)` (§4.9): `branch := state["branch"] ?? fail("no branch")` is a plain `str`, and the `fail` runs only when the left side is `nil`.
 - On a result, the right side is a `T`, or a `fail(…)`: `lane := lane_of(name) ?? 0` is an `int`.
-- A `result[T, E]?` is a `T?` like any other: `??` gives the right side on `nil` alone, and keeps an `.Ok` or an `.Err` whole. So `lane_of(name) ?? .Err("no lane")`, with `lane_of` returning a `result[int, str]?`, is a `result[int, str]`, for a `match` or a second `??` to read, and a map read of a `map[str, result[int, str]]` is the same.
+- A `result[T, E]?` is a `T?` like any other: `??` gives the right side on `nil` alone, and keeps an `Ok` or an `Err` whole. So `lane_of(name) ?? Err("no lane")`, with `lane_of` returning a `result[int, str]?`, is a `result[int, str]`, for a `match` or a second `??` to read, and a map read of a `map[str, result[int, str]]` is the same.
 - On a std call that can fail, such as `int.from_str(s)` or `fs.read_file(p)`, `??` reads its result: `fs.read_file(p) ?? ""` is the text, or `""` when the file cannot be read (§4.13).
 
 <!-- validate: steps -->
@@ -1547,7 +1545,7 @@ index = postfix '[' expr ']'
 ```
 
 - `a.b` reads a field of a struct, a schema instance, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
-- `m[key]` reads a map's key, any key of its key type: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`, and `counts[.Staging]` for a map keyed by an enum. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
+- `m[key]` reads a map's key, any key of its key type: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`, and `counts[Staging]` for a map keyed by an enum. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
 - A key read is a `T?` (§2.6), off a constant too. A path of literal keys off a constant, `SITES["blog"]`, is checked at load besides: a key the constant does not have is a load error, on the left of `??` too. A read past a key, `SITES["blog"]["dir"]`, indexes a `T?`, which is an error: read the key into a local or give it a fallback first.
 - `xs[i]` indexes a list from `0`. A negative or out-of-range index fails the run, and in a constant it is a load error.
 
@@ -1613,8 +1611,8 @@ arg  = [ identifier '=' ] [ 'mut' ] ( expr | type )
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
-      .Ok(_) => return true
-      .Err(_) => { }
+      Ok(_) => return true
+      Err(_) => { }
     }
     time.sleep(pause)
   }
@@ -1655,7 +1653,7 @@ After `push(mut problems, head)`, `problems` holds two items.
 - `mut <name> of <callee> is a <type>, and <argument> is a <type>`, for a place whose declared type is not the parameter's. Hint: `a mut argument has its parameter's type: pass a <type> variable`.
 - `<name> is passed mut twice`, at the second of two places of one call where one holds the other, with a note at the first. Hint: `pass it once`.
 - `` `mut` passes a variable only to a mut parameter ``, for a `mut` before an argument of a call that has no parameter to take it. Hint: `drop the mut`.
-- `<name> is named-only`, for a positional argument past the positional parameters, naming the first `~` parameter that takes its type, or for a `.Member` the first whose enum has it. Hint: `pass it by name: timeout=5m`.
+- `<name> is named-only`, for a positional argument past the positional parameters, naming the first `~` parameter that takes its type, or for a `Member` the first whose enum has it. Hint: `pass it by name: timeout=5m`.
 - `a positional argument cannot follow a named one`. Hint: `pass positional arguments first`.
 - `<callee> takes 1 positional argument`, for one past them that no `~` parameter takes, or past a callee's with none. Hint: `its named-only parameters are via and retries, and none takes a bool`, `its named-only parameter is at, which does not take a str`, or `remove the extra argument`.
 - `expected str, found int`, for an argument of the wrong type, with a note at the parameter.
@@ -1687,8 +1685,8 @@ free_kib :: proc() -> int {
   out := (sh("df --output=avail -k .") ?? fail("df failed")).stdout
   lines := str.lines(out)
   match lines[1] |> str.trim |> int.from_str {
-    .Ok(kib) => kib
-    .Err(_) => fail("df printed no figure: #{out}")
+    Ok(kib) => kib
+    Err(_) => fail("df printed no figure: #{out}")
   }
 }
 ```
@@ -1763,15 +1761,15 @@ Without its `_ =`, the last line is the warning. `afkd validate` passes the conf
 daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that reviewer(…) returns is never used
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: match it, as in match reviewer(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
+  hint: match it, as in match reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
 ✗ /home/you/.config/afkd/daemon.afk: 1 finding — 26 rules over 1 file
 ```
 
 **Errors**
 
 - `an expression statement must be a call`. Hint: `assign it to a local with :=, or remove it`.
-- Warning: `the <type> that <callee> returns is never used`, the callee of an agent call written `critic(…)`. Hint: `match it, as in match sh(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = sh(…)` for a result, `.Ok(_) => { }` for a `result[nil, E]`, `check it, as in err := last_error(…) then if err != nil { fail(err.message) }, or drop it with _ = last_error(…)` for a proc of a config's own that returns an `E?`, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
-- Warning: `the result[bool, git.Error] that git.is_merged returns is never used`, and `the result[str, claude.Error] that critic(…) returns is never used`. Hint: `match it, as in match git.is_merged(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)`.
+- Warning: `the <type> that <callee> returns is never used`, the callee of an agent call written `critic(…)`. Hint: `match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)` for a result, `Ok(_) => { }` for a `result[nil, E]`, `check it, as in err := last_error(…) then if err != nil { fail(err.message) }, or drop it with _ = last_error(…)` for a proc of a config's own that returns an `E?`, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
+- Warning: `the result[bool, git.Error] that git.is_merged returns is never used`, and `the result[str, claude.Error] that critic(…) returns is never used`. Hint: `match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)`.
 - Warning: `the 2 values that split returns are never used`. Hint: `use them: a, b := split(…), or drop them with _ = split(…)`.
 
 ### 4.3 Locals
@@ -1808,7 +1806,7 @@ $ echo #{verdict} #{attempts} #{reply ?? "no answer"} #{len(plan)} #{len(readme)
 - Warning: `` `<name>` is mut but never changed ``, for a name declared `mut` that nothing changes (§18.3's `unused-mut`). Hint: `drop the mut`.
 - `"<name>" is already declared`, for a name a local, parameter, loop variable or local definition around it already holds, with a note saying which. Hint: `a local cannot reuse the name of a local, parameter or local definition around it; pick another name`.
 - `<n> names, but <call> gives <m> values`. Hint: `give one name per value; _ drops one`.
-- `<call> gives one <type>, not <n> values`, for a destructuring of a call that returns a result, as in `fs.read_file(p) gives one result[str, fs.Error], not 2 values`, at the call; `a, b = …` too. Hint: `match it: match fs.read_file(p) { .Ok(text) => …; .Err(err) => … }`, with the destructuring's own names, `_` kept as `_`. An assignment's targets are declared already, so for `text, err = …` the arms bind `v` and `e` and assign them: `.Ok(v) => text = v; .Err(e) => err = e`.
+- `<call> gives one <type>, not <n> values`, for a destructuring of a call that returns a result, as in `fs.read_file(p) gives one result[str, fs.Error], not 2 values`, at the call; `a, b = …` too. Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`, with the destructuring's own names, `_` kept as `_`. An assignment's targets are declared already, so for `text, err = …` the arms bind `v` and `e` and assign them: `Ok(v) => text = v; Err(e) => err = e`.
 - `` `:=` declares a plain name ``, for `m.k := v` or `m.k, b := …`. Hint: ``assign into a field or index with `=` ``.
 - `a destructuring of only _ keeps nothing` (§1.4).
 - `` expected `=` and the local's value, found a line break `` (§2.11).
@@ -1906,9 +1904,9 @@ owner :: proc(name: str, claimed: bool) -> str {
 Verdict :: enum { Approved, Rejected, Blocked }
 
 settle :: proc(verdict: Verdict, hint: str?) {
-  if verdict == .Blocked {
+  if verdict == Blocked {
     fail("card unimplementable as written — see the card's comment")
-  } else if verdict == .Rejected {
+  } else if verdict == Rejected {
     fail("plan not approved within retries")
   } else {
     $ echo approved
@@ -1993,8 +1991,8 @@ The sites print in the order `blog`, `web-ui`, `日本`.
 ```afk
 for attempt in 0..<5 {
   match sh("curl -fsS https://afkd.sh/") {
-    .Ok(_) => break
-    .Err(_) => { }
+    Ok(_) => break
+    Err(_) => { }
   }
   $ echo attempt #{attempt} failed — retrying
   time.sleep(30s)
@@ -2043,9 +2041,9 @@ Decision :: enum { Go, Stop }
 
 decide :: proc(ok: bool) -> Decision {
   if ok {
-    return .Go
+    return Go
   }
-  .Stop
+  Stop
 }
 
 split :: proc(line: str) -> (str, str) {
@@ -2055,8 +2053,8 @@ split :: proc(line: str) -> (str, str) {
 version :: proc() -> str {
   with git.worktree("origin/master") {
     match fs.read_file("VERSION") {
-      .Ok(text) => text
-      .Err(err) => fail("no VERSION: #{err.message}")
+      Ok(text) => text
+      Err(err) => fail("no VERSION: #{err.message}")
     }
   }
 }
@@ -2090,8 +2088,8 @@ version :: proc() -> str {
 ```afk
 prompt :: proc(name: str) -> str {
   match fs.read_file("prompts/#{name}") {
-    .Ok(text) => text
-    .Err(err) => fail("cannot read #{err.path}: #{err.message}")
+    Ok(text) => text
+    Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
 }
 
@@ -2137,12 +2135,12 @@ import "svc:manual"
 ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
   status := $ git status --porcelain
   match status {
-    .Ok(s) => {
+    Ok(s) => {
       if s.stdout != "" {
         fail("dirty tree:\n#{s.stdout}")
       }
     }
-    .Err(e) => fail("git status: #{e.message}")
+    Err(e) => fail("git status: #{e.message}")
   }
   _ = $ docker stop #{name}
   return $ cargo test --workspace
@@ -2156,8 +2154,8 @@ deploy :: service(manual) {
       pnpm install --frozen-lockfile && \
       pnpm build
     match ship("web — ウェブ") {
-      .Ok(_) => { }
-      .Err(e) => fail("tests: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("tests: #{e.message}")
     }
     $(timeout=1h) ./migrate.sh #{path}
   }
@@ -2174,7 +2172,7 @@ deploy :: service(manual) {
 - `` `$()` sets no option ``. Hint: ``write `$ …`, or name an option, as in `$(timeout=1h) make` ``.
 - An option is checked as an `sh` call's named argument is (§3.7): `timeout is named-only` for `$(10m)`, with the hint `pass it by name: timeout=10m`; `$ has no parameter "timout"`, with the hint `did you mean "timeout"?`; and `detached=true cannot take a timeout`.
 - `` expected an expression, found a `$` line ``, in a struct or schema field's default or a call's argument. Hint: ``the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` ``. At the top level of a file it is `` expected a declaration, found a `$` line ``.
-- `$ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values`, for `out, err := $ ls`. Hint: `give it one name and match that: r := $ ls, then match r { .Ok(out) => …; .Err(err) => … }`.
+- `$ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values`, for `out, err := $ ls`. Hint: `give it one name and match that: r := $ ls, then match r { Ok(out) => …; Err(err) => … }`.
 - `expected str, found result[afkd.Process_Result, afkd.Process_Error]`, for a `$` value where another type goes.
 - `` a `$` line cannot tell how to quote #{x} <where> ``, at the `#{…}`, for one where a quoted value could still run. Each `<where>` has its hint, `#{x}` in it being the `#{…}` as written:
   - `` inside `$(…)` `` and `inside backticks`: ``set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "$(basename "$v")"` ``.
@@ -2215,8 +2213,8 @@ parallel {
 sites := [ "blog", "web-ui", "日本語サイト" ]
 parallel(max=2) for site in sites {
   match exec([ "./deploy.sh", site ], timeout=15m) {
-    .Ok(_) => { }
-    .Err(r) => fail("#{site}: #{r.message}")
+    Ok(_) => { }
+    Err(r) => fail("#{site}: #{r.message}")
   }
 }
 ```
@@ -2286,7 +2284,7 @@ deploy :: service(manual) {
 
 | Use | On failure |
 | --- | --- |
-| Read: `match sh("cargo test") { … }`, `match fs.make_dir(p) { … }`, `fs.read_file(p) ?? ""` | the `.Err` arm runs, or the fallback is the value; the run goes on |
+| Read: `match sh("cargo test") { … }`, `match fs.make_dir(p) { … }`, `fs.read_file(p) ?? ""` | the `Err` arm runs, or the fallback is the value; the run goes on |
 | Assigned: `r := sh("cargo test")`, `r := $ cargo test`, `made := fs.make_dir(p)` | read the result later with `match` or `??` |
 | Dropped: `_ = $ make lint`, `_ = afkd.stop("develop", wait=true)` | the value and its failure are dropped |
 | Passed, returned or stored: `report(sh("cargo test"))`, `return $ cargo test`, `[ sh("make") ]` | the receiver decides |
@@ -2301,7 +2299,7 @@ deploy :: service(manual) {
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
-**Calls that return a result.** A call that can fail and gives a value returns a `result[T, E]` (§2.13): `.Ok` of the value, or `.Err` of its package's error.
+**Calls that return a result.** A call that can fail and gives a value returns a `result[T, E]` (§2.13): `Ok` of the value, or `Err` of its package's error.
 
 | Call | Returns |
 | --- | --- |
@@ -2320,34 +2318,34 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | a plugin action whose manifest names any other type as its `returns` (§13.5) | `result[T, <leaf>.Error]` of that type, such as `result[list[str], tracker.Error]` or `result[helpdesk.Account, helpdesk.Error]` |
 
 
-Read one with `match` (§4.14), which runs the `.Ok` or the `.Err` arm, or with `??` (§3.5), which gives the `.Ok` value or the fallback. A result is one value: it does not destructure, and where its `T` is expected it is the ordinary type error. A call that gives nothing, such as `fs.make_dir` or `git.push`, returns a `result[nil, E]`, read the same way.
+Read one with `match` (§4.14), which runs the `Ok` or the `Err` arm, or with `??` (§3.5), which gives the `Ok` value or the fallback. A result is one value: it does not destructure, and where its `T` is expected it is the ordinary type error. A call that gives nothing, such as `fs.make_dir` or `git.push`, returns a `result[nil, E]`, read the same way.
 
 <!-- validate: steps -->
 ```afk
 match sh("make lint", timeout=20m) {
-  .Ok(_) => { }
-  .Err(r) => fail("lint: #{r.message}")
+  Ok(_) => { }
+  Err(r) => fail("lint: #{r.message}")
 }
 match fs.make_dir("cache/日本", parents=true) {
-  .Ok(_) => { }
-  .Err(err) => fail(err.message)
+  Ok(_) => { }
+  Err(err) => fail(err.message)
 }
 match builder("Implement task/README.md — 実装して") {
-  .Ok(_) => { }
-  .Err(e) => fail("builder: #{e.message}")
+  Ok(_) => { }
+  Err(e) => fail("builder: #{e.message}")
 }
 _ = afkd.stop("develop", wait=true, timeout=2h)
 match git.is_merged("HEAD", into="origin/master") {
-  .Ok(merged) => {
+  Ok(merged) => {
     if !merged { fail("the push did not land") }
   }
-  .Err(git_err) => fail("cannot tell: #{git_err.message}")
+  Err(git_err) => fail("cannot tell: #{git_err.message}")
 }
 ```
 
 **Errors**
 
-- `<call> gives one <type>, not <n> values`, for a destructured call that returns a result (§4.3). Hint: `match it: match fs.read_file(p) { .Ok(text) => …; .Err(err) => … }`.
+- `<call> gives one <type>, not <n> values`, for a destructured call that returns a result (§4.3). Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`.
 - `result[bool, git.Error] values cannot be compared`, for `== nil` and `!= nil` on a call that returns a result (§2.13). Hint: `read a result with match or ??`.
 - `expected bool, found result[bool, git.Error]`, for a call that returns a result where its value is expected, and `a condition is a bool, found result[bool, git.Error]` (§2.13).
 - Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `max must be at least 1, not 0`, and `is_even() nests 257 calls deep, past the limit of 256` (§6.3). A function's own faults are listed in its section.
@@ -2357,21 +2355,21 @@ match git.is_merged("HEAD", into="origin/master") {
 ```text
 match_stmt = 'match' expr '{' { arm term } '}'
 arm        = pattern '=>' ( statement | block )
-pattern    = '.' name [ '(' place { ',' place } [ ',' ] ')' ] | '_'
+pattern    = name [ '(' place { ',' place } [ ',' ] ')' ] | '_'
 place      = [ 'mut' ] name | '_'
 ```
 
-`match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { .Ok(_) => io.println("known"); .Err(_) => io.println("unknown") }`.
+`match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { Ok(_) => io.println("known"); Err(_) => io.println("unknown") }`.
 
-- On a result, `.Ok(v)` takes a result that worked, binding `v` to its `T`, and `.Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing.
-- On an enum, a member written `.Low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `.Failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `.Failed(why, _)`. Two places of one pattern bind no name twice.
+- On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing.
+- On an enum, a member written `Low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `Failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `Failed(why, _)`. Two places of one pattern bind no name twice.
 - `_` alone takes every case no arm above it names, and is the last arm.
 - Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of a local, parameter or local definition around it. Two arms may each bind the same name.
-- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `.Ok(mut v) => v = v + 1`, lets the arm change it. `mut` before `_` binds nothing and is an error.
+- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `Ok(mut v) => v = v + 1`, lets the arm change it. `mut` before `_` binds nothing and is an error.
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
-- A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { .Ok(v) => v; .Err(_) => 0 }`. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `.Err(e) => fail(…)` stands next to `.Ok(v) => v`.
+- A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { Ok(v) => v; Err(_) => 0 }`. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `Err(e) => fail(…)` stands next to `Ok(v) => v`.
 - `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.` or an `<op>=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
 - `afkd fmt` puts each arm on a line of its own, and keeps the comments between arms.
 
@@ -2381,30 +2379,30 @@ Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .Ok(1)
+    return Ok(1)
   }
-  .Err("no lane named #{name}")
+  Err("no lane named #{name}")
 }
 
 route :: proc(name: str, level: Level) -> int {
   match level {
-    .Low => $ echo "calm — 平穏"
-    .Medium => io.println("watch #{name}")
+    Low => $ echo "calm — 平穏"
+    Medium => io.println("watch #{name}")
     _ => {
       io.println("page the owner about #{name}")
       $ echo paged
     }
   }
   match lane_of(name) {
-    .Ok(lane) => lane
-    .Err(e) => fail("no lane: #{e}")
+    Ok(lane) => lane
+    Err(e) => fail("no lane: #{e}")
   }
 }
 
 label :: proc(name: str) -> str {
   lane := match lane_of(name) {
-    .Ok(v) => v
-    .Err(e) => fail("lane_of: #{e}")
+    Ok(v) => v
+    Err(e) => fail("lane_of: #{e}")
   }
   "#{name} runs on lane #{lane}"
 }
@@ -2412,18 +2410,18 @@ label :: proc(name: str) -> str {
 
 **Errors**
 
-- `match does not cover <cases>`, at `match`, as in `match does not cover .Err` or `match does not cover .Medium and .High`. Hint: `add an arm for it: .Err(e) => …, or _ => … for the rest`, the arm written for the case, `.Ok(v)` for `.Ok`, or `add an arm for each, or _ => … for the rest`.
+- `match does not cover <cases>`, at `match`, as in `match does not cover Err` or `match does not cover Medium and High`. Hint: `add an arm for it: Err(e) => …, or _ => … for the rest`, the arm written for the case, `Ok(v)` for `Ok`, or `add an arm for each, or _ => … for the rest`.
 - `this arm never runs: _ above takes every case`. Hint: `move _ last, or drop this arm`.
-- `<case> has two arms`, as in `.Ok has two arms` or `.Low has two arms`, with the note `the first is here <place>`. Hint: `merge them into one arm`.
-- `<pattern> is not a pattern of a result[T, E]`, as in `.Low is not a pattern of a result[int, str]`. Hint: `its patterns are .Ok(…), .Err(…) and _`.
-- `<enum> has no member "<name>"`, for a member the enum lacks (§2.4), `.Ok(v)` on an enum without an `Ok` among them.
+- `<case> has two arms`, as in `Ok has two arms` or `Low has two arms`, with the note `the first is here <place>`. Hint: `merge them into one arm`.
+- `<pattern> is not a pattern of a result[T, E]`, as in `Low is not a pattern of a result[int, str]`. Hint: `its patterns are Ok(…), Err(…) and _`.
+- `<enum> has no member "<name>"`, for a member the enum lacks (§2.4), `Ok(v)` on an enum without an `Ok` among them.
 - `cannot match <type>, which may be nil`, as in `cannot match a Level?, which may be nil`. Its hint checks it first or gives a fallback, as §2.6's does.
 - `cannot match <type>`, as in `cannot match a str`. Hint: `match takes a result[T, E] or an enum value`.
-- `` unexpected `|` before a match arm ``. Hint: `write the arm without it: .Ok(v) => v`, the arm as written.
-- `expected a pattern: .Member, .Member(…) or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
-- `expected a name to bind, or _, found <token>`, inside `.Ok(…)`, `.Err(…)` or a member's places.
-- `.Failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `.Failed carries 2 values` for `.Failed` alone. Hint: `write .Failed(_, _)`, a `_` for each value. For a member that carries none, `.Queued(x)`, it is `.Queued carries no values`, hint `write .Queued`. On a result it is `.Ok carries 1 value, found 2`, and `.Ok carries 1 value` for `.Ok` alone, hint `write .Ok(_)`.
-- A missing member that carries values is written with its places in the coverage hint: `match does not cover .Failed`, hint `add an arm for it: .Failed(_, _) => …, or _ => … for the rest`.
+- `` unexpected `|` before a match arm ``. Hint: `write the arm without it: Ok(v) => v`, the arm as written.
+- `expected a pattern: Member, Member(…) or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
+- `expected a name to bind, or _, found <token>`, inside `Ok(…)`, `Err(…)` or a member's places.
+- `Failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `Failed carries 2 values` for `Failed` alone. Hint: `write Failed(_, _)`, a `_` for each value. For a member that carries none, `Queued(x)`, it is `Queued carries no values`, hint `write Queued`. On a result it is `Ok carries 1 value, found 2`, and `Ok carries 1 value` for `Ok` alone, hint `write Ok(_)`.
+- A missing member that carries values is written with its places in the coverage hint: `match does not cover Failed`, hint `add an arm for it: Failed(_, _) => …, or _ => … for the rest`.
 - `"<name>" is already declared`, for an arm that binds a name a local, parameter or local definition around it holds (§4.3).
 - `` `<name>` is not mut ``, for an arm that changes a name it binds without `mut`. Hint: `write mut before it where the arm binds it: mut <name>`.
 - `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before `_`. Hint: `drop the mut: _ binds nothing`.
@@ -2488,14 +2486,14 @@ nightly :: service(daily) {
   work_dir REPO
 
   on_run proc(run) {
-    if review(run) == .Rejected { fail("the nightly diff was rejected — 却下") }
+    if review(run) == Rejected { fail("the nightly diff was rejected — 却下") }
   }
 }
 
 review :: proc(run: afkd.Run) -> Verdict {
   reply := reviewer("Review the diff in #{run.scratch_dir}. Answer approved or rejected.") ?? ""
-  if reply == "approved" { return .Approved }
-  .Rejected
+  if reply == "approved" { return Approved }
+  Rejected
 }
 ```
 
@@ -2520,7 +2518,7 @@ A constant names a value that is known at load.
 
 - **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Four kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); and an `fn.partial` of load-time values (§6.6). An agent is no call: `reviewer :: agent(claude) { … }` is a block whose settings are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
-- **A fallback that fails the load.** A `fail(…)` may stand as the right side of a `??` anywhere in the value: `GH_TOKEN :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")` is a `str`. It runs only when the left side is `nil` or a result's `.Err`, and then fails the load at the `fail` with its message, as a `fail` a proc reaches at load fails it at the call. Its reason is evaluated with the rest of the value, so a name in it is checked whether or not it runs. Both sides of every other `??` in the value are evaluated too, so a fallback inside another `??`'s right side runs whenever its own left side is `nil`: chain the reads instead, `env.get("A") ?? env.get("B") ?? fail("A and B are unset")`. This is how a config requires a variable it has nothing to fall back on, such as a secret. Any other `fail(…)` in a constant is refused, since the value is evaluated whole and it would always fail the load.
+- **A fallback that fails the load.** A `fail(…)` may stand as the right side of a `??` anywhere in the value: `GH_TOKEN :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")` is a `str`. It runs only when the left side is `nil` or a result's `Err`, and then fails the load at the `fail` with its message, as a `fail` a proc reaches at load fails it at the call. Its reason is evaluated with the rest of the value, so a name in it is checked whether or not it runs. Both sides of every other `??` in the value are evaluated too, so a fallback inside another `??`'s right side runs whenever its own left side is `nil`: chain the reads instead, `env.get("A") ?? env.get("B") ?? fail("A and B are unset")`. This is how a config requires a variable it has nothing to fall back on, such as a secret. Any other `fail(…)` in a constant is refused, since the value is evaluated whole and it would always fail the load.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
 - **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS = [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
@@ -2529,10 +2527,10 @@ A constant names a value that is known at load.
 
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
-- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.Ok(…)` and `.Err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
+- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `Ok(…)` and `Err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
 - **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and `delete_key`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, an `fn` function's proc held in a constant, a local or a parameter, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its result, which `??` and `match` read, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: list[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
-- **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.Err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
+- **Code's rules hold inside it.** `??` runs its right side only on `nil` or `Err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
 - **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep, and a proc that calls itself at load, as `fact` does for `FACTORIAL :: fact(5)`, runs under that bound (§6.3).
 - **Where a call runs.** A top-level or local constant, a setting of a queue, a jail, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's setting or argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an instance's field, an agent's setting or argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
@@ -2600,8 +2598,9 @@ repo_jail :: jail {
 
 **Errors**
 
-- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `.Ok(3)`, a local proc, a call through a proc value and a `fail(…)` anywhere but the right side of `??`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. For that `fail(…)` the hint is `in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .Err: env.get("TOKEN") ?? fail("TOKEN is unset")`. In a field default, an instance's field or an agent's setting or argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`, a `fail(…)` fallback's included.
-- `failed at load: GH_TOKEN is unset`, at the `fail(…)` on the right of `??` that ran, in a constant, a setting or a plugin config file (§13.9), with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil or an .Err at load; set what the left side reads, or give ?? a value to fall back on`.
+- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `Ok(3)`, a local proc, a call through a proc value and a `fail(…)` anywhere but the right side of `??`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. For that `fail(…)` the hint is `in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an Err: env.get("TOKEN") ?? fail("TOKEN is unset")`. In a field default, an instance's field or an agent's setting or argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`, a `fail(…)` fallback's included.
+- `"A" could be the constant A or the member Grade.A`, at a word a load reads that names a value, a constant, an instance or a proc, and is also spelled as a member of an enum the file sees (§2.4): a load guesses neither. `A` is both an `UPPER_SNAKE` constant's spelling and an `Ada_Case` member's. Hint: `write Grade.A for the member, or rename the constant`. A word that names nothing, or only a type, is the member's word, and the checker judges its place.
+- `failed at load: GH_TOKEN is unset`, at the `fail(…)` on the right of `??` that ran, in a constant, a setting or a plugin config file (§13.9), with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil or an Err at load; set what the left side reads, or give ?? a value to fall back on`.
 - `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`. A proc a read goes through is named between the constants: `constant cycle: ROOTS -> repo_dirs -> ROOTS`.
 - `repo_dirs() cannot run at load: it reaches sh at daemon.afk:12, through repo_dirs -> probe`, at the call, for what a proc reaches that does not only compute. The chain is left out when the called proc holds it itself. Hint: `a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot`, naming what it reaches, or, for a local definition, `a proc called at load declares no local definitions: move WIDTH to the top level`.
 - `repo_dirs() failed at load: REPO_DIR is unset`, at the call, with the message of the `fail(…)` it reached, `failed` for a bare `fail()`, or the fault's own, such as `index 5 is out of range for a list of 3 items`, or a std function's fault, such as `math.min: the list is empty`. Hint: `a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot`.
@@ -2632,7 +2631,7 @@ The bodies of a queue, a jail, a service, an agent and a schema instance are set
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a jail, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
 - **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member in full, `Stage.Canary`, or as its bare word where the key takes one (below), the name of a definition where the key takes one, such as `jail repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
-- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs On_Fail`, and only so: `keep_runs .On_Fail` is an error. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage Canary`, and any other value of the enum code writes: the member in full, `Stage.Canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day Mon` is `time.Weekday.Mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values has no bare word and is set in full, `state Build.Queued` (§2.4).
+- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs On_Fail`, and only so. A key's type is always known, so one spelling is enough. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member as the bare word, `stage Canary`, and any other value of the enum code writes: the member in full, `Stage.Canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A bare word is always the enum's member, whatever else is in scope by that name: with `mon :: queue { … }` declared, `day Mon` is `time.Weekday.Mon`. A quoted word is an error, and `afkd fmt` keeps a member as it is written. An enum with a member that carries values is set as code writes it, `stage Running(2)` or `state Queued`, the bare member with its values (§2.4).
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day Mon, Wed, Fri`, `events Create, Modify`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
@@ -2695,7 +2694,7 @@ heavy :: queue { capacity 2 }
 docs :: service(fswatch) {
   paths     "docs"
   events    Create, Modify
-  queue     heavy(priority=.High)
+  queue     heavy(priority=High)
   keep_runs Always
 
   on_run proc(run, changes) {
@@ -2738,7 +2737,6 @@ repo_jail :: jail {
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of Canary or Stable`.
 - `<key> has no value "<word>"`, with the note `keep_runs takes Always or On_Fail`. Hint: `did you mean "Always"?`, or `write one of its words, such as keep_runs Always`.
-- `.<word> is no setting value`, for a word a key takes written with its dot, as `keep_runs .On_Fail`, `stage .Canary`, a `monthly` day token `.Fifth_Mon` or an `instances` form `.n(2)`, in a whole value, a list item or a map entry. Hint: `write On_Fail`, `write n(2)`, the word or form without its dot. A dotted word the key lacks is `<key> has no value "<word>"`, as for a bare one. An enum with a member that carries values is set in full (§2.4), and its hint writes the member so: `write Build.Queued`.
 - `<key> takes a bare word`, for a value of a key of afkd's or a plugin's words that is no word: no type names those words, so no constant or call holds one. Hint: `write one of always or on_fail`.
 - `<word> is a bare word here`, for a quoted word. Hint: `write always, without quotes`.
 - `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: work_jail :: jail { … }` where the key takes a definition.
@@ -2768,7 +2766,7 @@ schema_field = identifier ':' type [ '=' expr ]
 A schema is a settings type of the config's own: an agent or a service is a body afkd's schemas check, and an instance is a body a config's schema checks.
 
 - `Name :: schema { field: type, … }`, at the top level only. The schema's name is `Ada_Case`, its fields are `lower_snake` (§1.5), and its fields follow the comma rules of lists (§1.7). A schema declares at least one field.
-- **Defaults.** A field may carry a default, `retries := 3`, whose type is the default's, or `stage: Stage = .Canary`. Either is a load-time value of the field's type, as a constant's value is (§5.2), and an instance sets the field as its type takes it: a bare word of an enum, a lone item of a list (§5.5). As on a parameter (§6.2), a default that does not show its type, an enum member written `.Member`, an empty list or map, or `nil`, is written with it. `afkd fmt` keeps each field in the spelling it is written in.
+- **Defaults.** A field may carry a default, `retries := 3`, whose type is the default's, or `stage: Stage = Canary`. Either is a load-time value of the field's type, as a constant's value is (§5.2), and an instance sets the field as its type takes it: a bare word of an enum, a lone item of a list (§5.5). As on a parameter (§6.2), a default that does not show its type, an enum member written `Member`, an empty list or map, or `nil`, is written with it. `afkd fmt` keeps each field in the spelling it is written in.
 - **Optional fields.** A field typed `T?` may be left out of an instance, and is then `nil` (§2.6).
 - **Slots.** A field whose whole type is a proc type, `on_done: proc()` or `pick: proc(xs: list[str]) -> str`, is a code slot, with each parameter written `name: T`. A slot field has no default, in either spelling, and is never optional.
 - **Proc values.** A value field may hold proc values inside a list or a map, `checks: list[proc(dir: str) -> bool]`, which an instance fills by name (§6.4).
@@ -2782,7 +2780,7 @@ Stage :: enum { Canary, Stable }
 Target :: schema {
   host: str,
   retries := 3,
-  stage: Stage = .Canary,
+  stage: Stage = Canary,
   notify: str?,
   checks: list[proc(dir: str) -> bool],
   on_done: proc(),
@@ -2813,7 +2811,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 **Filling one in.**
 
 - `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
-- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member as the bare word, `stage Stable`, or as `Stage.Stable` or a constant of it, and so does an item of a list of it or an entry of a map of it; `stage .Stable` is an error. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set in full, `Build.Running(2)` or `Build.Queued`.
+- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member as the bare word, `stage Stable`, or as `Stage.Stable` or a constant of it, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) takes its member bare too, `stage Running(2)` or `state Queued`, as code does.
 - A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
 - A slot is written as a service's slot is (§10.3), naming the schema's parameters: `on_done proc() { … }`, `pick proc(hosts) { … }`. Every parameter is named in order, the names are free, and `_` skips one. A parameter's type may be left out, and is then the schema's; one that is written must be the schema's. The return type is the schema's and is not written again.
 - Or a slot names a proc of the slot's whole type, its return type included: `pick first_host`, with `first_host :: proc(hosts: list[str]) -> str`. The parameter names are free, as in §10.3.
@@ -2839,7 +2837,7 @@ Stage :: enum { Canary, Stable }
 Target :: schema {
   host: str,
   retries: int = 3,
-  stage: Stage = .Canary,
+  stage: Stage = Canary,
   notify: str?,
   on_done: proc(),
   pick: proc(hosts: list[str]) -> str,
@@ -2877,8 +2875,8 @@ deploy :: service(manual) {
     for t in TARGETS {
       host := t.pick([ t.host ])
       match exec([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m) {
-        .Ok(_) => { }
-        .Err(r) => fail("#{t.host}: #{r.message}")
+        Ok(_) => { }
+        Err(r) => fail("#{t.host}: #{r.message}")
       }
       t.on_done()
       $ echo #{t.notify ?? "no channel"}
@@ -2929,8 +2927,8 @@ ship :: service(manual) {
   on_run proc(run) {
     diff := $ git diff origin/master
     text := match diff {
-      .Ok(d) => d.stdout
-      .Err(e) => fail("git diff: #{e.message}")
+      Ok(d) => d.stdout
+      Err(e) => fail("git diff: #{e.message}")
     }
     if !review(run, text) { fail("the diff was not approved") }
   }
@@ -2946,12 +2944,12 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 
   ask :: proc(question: str) -> Verdict {
     reply := critic(question) ?? ""
-    if reply == "yes" { return .Yes }
-    .No
+    if reply == "yes" { return Yes }
+    No
   }
 
   for _ in 0..<MAX_TRIES {
-    if ask("Is this diff safe to ship? Answer yes or no.\n#{diff}") == .Yes { return true }
+    if ask("Is this diff safe to ship? Answer yes or no.\n#{diff}") == Yes { return true }
   }
   $ echo "not approved after #{MAX_TRIES} tries — #{run.id}"
   false
@@ -2995,21 +2993,21 @@ Verdict :: enum { Blocked, Approved, Rejected }
 
 prompt :: proc(name: str) -> str {
   match fs.read_file("prompts/#{name}") {
-    .Ok(text) => text
-    .Err(err) => fail("cannot read #{err.path}: #{err.message}")
+    Ok(text) => text
+    Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
 }
 
 gate :: proc(run: afkd.Run, phase: str) -> Verdict {
   for _ in 0..<3 {
     match builder(prompt("#{phase}-build.md")) {
-      .Ok(_) => { }
-      .Err(e) => fail("builder: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("builder: #{e.message}")
     }
-    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .Blocked }
-    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .Approved }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return Blocked }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return Approved }
   }
-  .Rejected
+  Rejected
 }
 
 split :: proc(line: str) -> (str, str) {
@@ -3050,7 +3048,7 @@ die :: proc(msg: str) -> ! {
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, without the `~`, never by position (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
 - **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
 - **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a jail, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
-- **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .Staging`, `hint: str? = nil`.
+- **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = Staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body, and holds a copy of its argument. It is immutable unless it is declared `mut`, which makes it the caller's variable, as the next item says. A proc changes a copy of what it is given in a local of its own, `mut t := tries`, and changes that.
 - **`mut` parameters.** `mut xs: list[str]` is the variable its caller passes with `mut`, `push(mut problems, "x")` (§3.7): an assignment to it, or to one of its fields or items at any depth, is made to that variable, and the caller sees it once the call returns (§2.12). It is positional and has no default, so `mut` stands first and takes no `~`: `mut ~xs: list[str]` and `mut xs: list[str] = [ ]` are errors. The proc's type marks it (§2.7), `fn.partial` cannot set it (§6.6), and neither a slot's parameter (§10.3), a tool's proc (§7.6) nor a script's `main` (§18.2) has one. A `mut` parameter that nothing changes is the `unused-mut` warning (§16.4), though passing it on with `mut` is a change.
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
@@ -3070,25 +3068,25 @@ default_pause :: proc() -> duration {
 retry :: proc(cmd: str, tries := 3, ~pause := default_pause()) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
-      .Ok(_) => return true
-      .Err(_) => { }
+      Ok(_) => return true
+      Err(_) => { }
     }
     time.sleep(pause)
   }
   false
 }
 
-ship :: proc(name: str, target: Target = .Staging, ~into: str, ~notes: list[str] = [ ]) {
+ship :: proc(name: str, target: Target = Staging, ~into: str, ~notes: list[str] = [ ]) {
   match exec(list.concat([ "./ship.sh", name, "#{target}", into ], notes), timeout=30m) {
-    .Ok(_) => { }
-    .Err(r) => fail("ship #{name}: #{r.message}")
+    Ok(_) => { }
+    Err(r) => fail("ship #{name}: #{r.message}")
   }
 }
 
 nightly :: proc() {
   if !retry("cargo test --workspace", 5, pause=1m) { fail("the tests never passed") }
   ship("café — カフェ", into="/srv/releases")
-  ship("web-ui", .Production, into="/srv/releases", notes=[ "--tag", "nightly" ])
+  ship("web-ui", Production, into="/srv/releases", notes=[ "--tag", "nightly" ])
 }
 ```
 
@@ -3133,8 +3131,8 @@ build_all :: proc() -> int {
   mut failed := 0
   for root in ROOTS {
     match build(root) {
-      .Ok(_) => { }
-      .Err(e) => {
+      Ok(_) => { }
+      Err(e) => {
         failed = failed + 1
         $ echo "#{root}: #{e.message}"
       }
@@ -3217,15 +3215,15 @@ CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_test
 
 lint :: proc(dir: str) -> bool {
   match exec([ "make", "-C", dir, "lint" ]) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
 run_tests :: proc(dir: str) -> bool {
   match exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=30m) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
@@ -3253,8 +3251,8 @@ A value is called as the proc it holds is: `f` and `step` below leave out what `
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     match sh(cmd, timeout=20m) {
-      .Ok(_) => return true
-      .Err(_) => { }
+      Ok(_) => return true
+      Err(_) => { }
     }
     time.sleep(pause)
   }
@@ -3336,8 +3334,8 @@ report :: proc(s: afkd.Service, run: afkd.Run, outcome: afkd.Outcome) {
 publish :: proc(dir: str) {
   jailed repo_jail {
     match exec([ "./publish.sh", dir ], timeout=15m) {
-      .Ok(_) => { }
-      .Err(r) => fail("publish #{dir}: #{r.message}")
+      Ok(_) => { }
+      Err(r) => fail("publish #{dir}: #{r.message}")
     }
   }
 }
@@ -3493,10 +3491,10 @@ agent_member = 'agent' | identifier '_agent'
 An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads the result: its reply, or why it failed (§7.3). `::` declares an agent as a block, `name :: agent(claude) -> T { … }`, its kind in parentheses and its settings its lines, at the top level and in any block alike (§5.6); a local is made by the call alone, `name := claude.agent(…)`.
 
 - `name :: agent(claude) { model "opus" }`. The block names the worker kind in parentheses, and its lines are the agent's settings (§5.3). A block with none makes an agent of every default: `reviewer :: agent(claude)`.
-- `name :: agent(claude) -> T { … }` declares the type of the agent's reply, which a call returns in its `.Ok` (§7.4). Without it the agent replies with text, as `-> str` does.
+- `name :: agent(claude) -> T { … }` declares the type of the agent's reply, which a call returns in its `Ok` (§7.4). Without it the agent replies with text, as `-> str` does.
 - `name := claude.agent(model="opus")`. The call names the worker kind, and its named arguments are the local's settings (§7.2). A call with none makes an agent of every default: `reviewer := claude.agent()`. `name := claude.agent[T](…)` declares the type of its reply, as a block's `-> T` does.
 - **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.6). Its settings are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.6, §7.5). It is a block everywhere: `critic :: claude.agent(…)` is an error, at the top level and in a proc's block alike.
-- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `.Fresh`, and a session made on it takes no key (§7.5).
+- **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `Fresh`, and a session made on it takes no key (§7.5).
 - **Only as the value of a `:=` local.** The call makes an agent only as the whole value of a `:=` local, since an agent is known by its name: passed, returned, assigned or listed, it is an error, and so is `name :: claude.agent(…)`, which is a block's to write.
 - **Compiled-in kinds.** `claude.agent(…)` comes from `import "ai:claude"` and `codex.agent(…)` from `import "ai:codex"`. A file writes the call under the name its import binds, so one that imports `"ai:claude" as claude_agent` writes `claude_agent.agent(…)`. Neither name is reserved.
 - **Plugin kinds.** A plugin that provides worker kinds makes agents of them in the files that import it: `echoer.agent(…)` for the kind its manifest marks main, and `echoer.deep_agent(…)` for any other. How a manifest declares a kind is §13.4's.
@@ -3541,12 +3539,12 @@ pick :: proc(model: str) -> str {
 - `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `plugin kanban marks no main agent kind`, for `kanban.agent(…)`. Hint: `name one of its kinds: kanban.fast_agent(…)`.
 - `kanban.pr_agent is a service kind, not an agent kind`. Hint: `declare a service of it: service(kanban.pr)`.
-- `an agent declared with :: is a block: agent(claude) { … }`, for an agent declared with `::` and made by its call, at the top level or in a proc's block, `critic :: claude.agent[Verdict](model="opus", effort=.High)`, on the callee and its brackets. Hint: `write critic :: agent(claude) -> Verdict { model "opus"; effort High }`, the block on one line with each argument a setting: a member as its word, a list as its items, and a value over several lines as `…`. A kind the file does not import, or one not found, is that error alone.
-- `a local agent is made by a call: claude.agent(…)`, for an agent's block written as a local's value, `finder := agent(claude) -> list[Bad_File] { … }`. Hint: `write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.High)`, the call with each setting an argument: a word as its member, a list in brackets, a `tools` of strings in `allow`, and a value over several lines as `…`.
+- `an agent declared with :: is a block: agent(claude) { … }`, for an agent declared with `::` and made by its call, at the top level or in a proc's block, `critic :: claude.agent[Verdict](model="opus", effort=High)`, on the callee and its brackets. Hint: `write critic :: agent(claude) -> Verdict { model "opus"; effort High }`, the block on one line with each argument a setting: a member as its word, a list as its items, and a value over several lines as `…`. A kind the file does not import, or one not found, is that error alone.
+- `a local agent is made by a call: claude.agent(…)`, for an agent's block written as a local's value, `finder := agent(claude) -> list[Bad_File] { … }`. Hint: `write finder := claude.agent[list[Bad_File]](model="sonnet", effort=High)`, the call with each setting an argument: a word as its member, a list in brackets, a `tools` of strings in `allow`, and a value over several lines as `…`.
 - `the brackets after claude.agent hold its reply type`, for brackets that hold no type. Hint: `write a type, as in claude.agent[list[Bad_File]](…)`.
 - `a constant must be known at load: a call is not`, for an argument such as `fs.read_file("model.txt") ?? "opus"` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
 - `claude.agent(…) makes an agent only as the value of a := local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
-- `a local agent cannot keep a conversation`, at a local's `session` other than `.Fresh`. Hint, the local declared as a constant, the block with the local's settings: `declare it with ::, as in writer :: agent(claude) { model "opus"; session Shared }`, written as the block hint above writes it.
+- `a local agent cannot keep a conversation`, at a local's `session` other than `Fresh`. Hint, the local declared as a constant, the block with the local's settings: `declare it with ::, as in writer :: agent(claude) { model "opus"; session Shared }`, written as the block hint above writes it.
 - Fails the run, for a local's argument known only when the call runs: `timeout must be longer than 0s`, and the refusals of `allow` and `deny` in §7.2, without their hints, a plugin kind named by its install name and kind, as in `@local/echoer.deep takes no rules in deny`.
 - `agent "<name>" is not lower_snake` (§1.5).
 
@@ -3558,27 +3556,27 @@ The call's arguments are the agent's settings, each named-only:
 | --- | --- | --- | --- | --- |
 | `timeout` | every kind | `duration` | `1h` | the deadline of one call; above `0s` |
 | `skills` | every kind | `list[str]` | `[ ]` | skill names, resolved as below |
-| `session` | every kind | `.Fresh`, `.Per_Item` or `.Shared` | `.Fresh` | which conversation a call to the agent continues (§7.5) |
+| `session` | every kind | `Fresh`, `Per_Item` or `Shared` | `Fresh` | which conversation a call to the agent continues (§7.5) |
 | `model` | `claude`, `codex` | `str` | the vendor's | passed to the vendor as written |
-| `effort` | `claude` | `claude.Effort`: `.Low`, `.Medium`, `.High`, `.Xhigh` or `.Max` | the vendor's | the CLI is given its own spelling, `--effort high` |
-| `effort` | `codex` | `codex.Effort`: `.Minimal`, `.Low`, `.Medium`, `.High` or `.Xhigh` | the vendor's | the CLI is given its own spelling, `model_reasoning_effort=high` |
-| `permission_mode` | `claude` | `.Accept_Edits`, `.Auto`, `.Bypass_Permissions`, `.Dont_Ask`, `.Manual` or `.Plan` | none passed | the CLI is given its own spelling, `--permission-mode bypassPermissions` |
+| `effort` | `claude` | `claude.Effort`: `Low`, `Medium`, `High`, `Xhigh` or `Max` | the vendor's | the CLI is given its own spelling, `--effort high` |
+| `effort` | `codex` | `codex.Effort`: `Minimal`, `Low`, `Medium`, `High` or `Xhigh` | the vendor's | the CLI is given its own spelling, `model_reasoning_effort=high` |
+| `permission_mode` | `claude` | `Accept_Edits`, `Auto`, `Bypass_Permissions`, `Dont_Ask`, `Manual` or `Plan` | none passed | the CLI is given its own spelling, `--permission-mode bypassPermissions` |
 | `allow` | `claude` | `list[str]` | every tool | tool names and permission rules: the built-in tools the agent has, and what it may use |
-| `deny` | `claude` | `list[str]` | none passed | tool names and rules it may never use; wins over `allow` in every mode, `.Bypass_Permissions` included |
+| `deny` | `claude` | `list[str]` | none passed | tool names and rules it may never use; wins over `allow` in every mode, `Bypass_Permissions` included |
 | `tools` | `claude`, `codex` | any expression of a list of procs | none | the procs the agent may call as tools (§7.6) |
 
 - **An argument is the kind's.** An argument the agent's kind does not take is an error. A plugin kind takes the settings its manifest declares, beside the three every kind has, and one the manifest marks `required` must be passed; `timeout`, `skills` and `session` are always afkd's, even where a manifest declares a key of the same name.
 - **By name.** Every argument is named-only, so a positional one is §3.7's argument error.
 - **A call overrides four.** A call to the agent may pass `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, for that one call (§7.3). The others are the agent's alone.
-- **Enums.** A setting of words takes a member, written as an expression writes one: `effort=.High`, `session=.Shared`, `permission_mode=.Bypass_Permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `effort=THOROUGH`, with `THOROUGH :: claude.Effort.High`. `session`, `permission_mode` and a plugin's word settings take their members only.
+- **Enums.** A setting of words takes a member, written as an expression writes one: `effort=High`, `session=Shared`, `permission_mode=Bypass_Permissions`. `effort` takes its kind's enum, `claude.Effort` or `codex.Effort` (§2.8), so a constant or a parameter of that type passes one too: `effort=THOROUGH`, with `THOROUGH :: claude.Effort.High`. `session`, `permission_mode` and a plugin's word settings take their members only.
 - **Lists** are written as lists, `allow=[ "Bash", "Read" ]`, or as a constant that holds one. A lone string is not a list.
 - **Own tools.** An item of `allow` or `deny` is a tool's name, `"Edit"`, or a rule in Claude's grammar, `"Bash(make *)"`, whose tool is the text before its `(`. afkd splits `allow` itself: each item's tool goes to `--tools` once, however many rules name it, and the item as written to `--allowed-tools`, so `[ "Read", "Bash(make *)" ]` gives the agent Read and a Bash that runs make and nothing else. With no `allow` the agent has every tool of its kind, and `allow=[ ]` gives it no built-in tool. `deny` goes to `--disallowed-tools` as written, and a call it matches is refused whatever `allow` says, so `allow=[ "Bash" ], deny=[ "Bash(glab *)" ]` runs every command but `glab`.
-- **`allow` bounds built-in tools only.** `--tools` restricts claude's built-in tools and leaves MCP tools alone, so an MCP tool, one a `.mcp.json` in the work dir configures, stays loaded whatever `allow` names. An `allow` rule bounds it only under a mode that refuses, where a call to it no item gives is refused; under `.Bypass_Permissions` the agent may call it. `deny=[ "mcp__*" ]` takes every MCP tool away, in every mode.
-- **A rule needs a mode that refuses.** An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in every permission mode but `.Bypass_Permissions`, which runs anything. Under it a rule in `allow` bounds nothing, so the two are an error together; a name in `allow` and anything in `deny` are not.
+- **`allow` bounds built-in tools only.** `--tools` restricts claude's built-in tools and leaves MCP tools alone, so an MCP tool, one a `.mcp.json` in the work dir configures, stays loaded whatever `allow` names. An `allow` rule bounds it only under a mode that refuses, where a call to it no item gives is refused; under `Bypass_Permissions` the agent may call it. `deny=[ "mcp__*" ]` takes every MCP tool away, in every mode.
+- **A rule needs a mode that refuses.** An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in every permission mode but `Bypass_Permissions`, which runs anything. Under it a rule in `allow` bounds nothing, so the two are an error together; a name in `allow` and anything in `deny` are not.
 - **A bare name in `deny` takes the tool away**, so one whose tool `allow` also gives, by name or by a rule, is an error. A rule in `deny` takes a part of a tool and is never one.
 - **Rules are claude's.** A plugin kind whose manifest declares `allow` or `deny` takes tool names in them, and a rule is an error. `allowed_tools` and `disallowed_tools` are no parameters of an agent, and `tools` takes procs (§7.6): given a list of strings, each is refused with the list written into `allow` or `deny`.
 - **Skills** are relative paths, each resolved first hit wins through three tiers: the service's `<work_dir>/.afkd/skills/`, the config directory's `skills/`, and an installed plugin's skills under its install name (`@local/inbox/triage`). `afkd lint` reports a name no installed plugin provides (`unknown-skill`), and `afkd doctor` looks in the first two tiers as well.
-- **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the jail it runs in bounds what it can reach (§8.2). `.Bypass_Permissions` widens nothing about a jail.
+- **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the jail it runs in bounds what it can reach (§8.2). `Bypass_Permissions` widens nothing about a jail.
 
 ```afk
 import "ai:claude"
@@ -3602,17 +3600,17 @@ critic :: agent(claude) {
 - `unknown setting "<name>" for agent(claude)`, for a block agent's line its kind does not take. Hint: `did you mean "model"?`, or `its settings are …` when nothing is near. A setting of the other compiled-in kind gets the note `allow is a setting of agent(claude)`. `allowed_tools "Read"` and `disallowed_tools "Read"` hint `write allow "Read"` and `write deny "Read"`, and a block's `tools "Read", "Grep"` is `an agent's own tools go in allow` with the hint `write allow "Read", "Grep"`.
 - `an agent's own tools go in allow`, for `tools` given a list of strings on a claude agent, or on a plugin kind whose manifest declares `allow`. Hint: `write allow=[ "Read", "Grep" ]`, the list as written, or `[ … ]` for one over several lines. Any other value is §7.6's.
 - `claude.agent has no parameter "allowed_tools"`, given a list of strings. Hint: `write allow=[ "Bash(git *)" ]`. `disallowed_tools` the same, hint `write deny=[ "Bash(rm *)" ]`.
-- `under .Bypass_Permissions the rule "Bash(make *)" refuses nothing`, at each rule in `allow`. Hint: `drop permission_mode=.Bypass_Permissions, write "Bash" alone, or put what is refused in deny`.
+- `under Bypass_Permissions the rule "Bash(make *)" refuses nothing`, at each rule in `allow`. Hint: `drop permission_mode=Bypass_Permissions, write "Bash" alone, or put what is refused in deny`.
 - `deny takes away Bash, which allow gives`, at the name in `deny`. Hint: `drop "Bash" from allow`, which names each item of `allow` that gives the tool, as in `drop "Bash(make *)" and "Bash(git diff *)" from allow`.
 - `echoer.deep_agent takes no rules in allow`, or `in deny`, at a rule given a plugin kind. Hint: `write the tool's name alone: "Bash"`.
 - `model is named-only`, for a positional argument a setting takes, as in `claude.agent("sonnet")`. Hint: `pass it by name: model="sonnet"`. One no setting takes, such as `claude.agent([ 1 ])`, is `claude.agent takes 0 positional arguments` (§3.7).
 - `missing argument budget of kanban.fast_agent`, for a setting the manifest marks `required`.
-- `codex.Effort has no member "Max"`. Hint: `its members are .Minimal, .Low, .Medium, .High and .Xhigh`, or `did you mean .High?`. A `session` or `permission_mode` member names its enum by its members: `enum { Fresh, Per_Item, Shared } has no member "none"`.
+- `codex.Effort has no member "Max"`. Hint: `its members are Minimal, Low, Medium, High and Xhigh`, or `did you mean High?`. A `session` or `permission_mode` member names its enum by its members: `enum { Fresh, Per_Item, Shared } has no member "none"`.
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of claude.agent takes a claude.Effort`.
-- `unknown name "High"`, for a member written without its dot, with the note `an enum value is written with a leading dot`. Hint: `write .High`.
+- `unknown name "Hihg"`, for a word that is no member of the enum an agent's setting takes, `effort=Hihg`. Hint: `did you mean High?`, or `write one of Low, Medium, High, Xhigh or Max`.
 - `expected list[str], found str`, for `skills="review"`, with the note `parameter skills of claude.agent takes a list[str]`. Hint: `write [ "review" ]`.
 - `timeout must be longer than 0s`. Hint: `write a duration above 0s, such as 30m`.
-- `unknown name "opus"`, for an unquoted model, with the note `only an agent's enum setting takes a word, as .word`. Hint: `a string is quoted: "opus"`.
+- `unknown name "opus"`, for an unquoted model, with the note `only an agent's enum setting takes a bare word`. Hint: `a string is quoted: "opus"`.
 - Warning: `skill "<name>" is not provided by an installed plugin`, with the note `afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/`.
 - Warning, for `claude`: `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written ``, at the `model` value. Hint: `` did you mean `<model>`? ``, only for a near model that is not an older generation of the same family. `afkd lint` reads it off the loaded agent, as `unknown-model` (§16.4).
 
@@ -3622,28 +3620,28 @@ critic :: agent(claude) {
 call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 ```
 
-`critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `result[T, claude.Error]`, `result[T, codex.Error]` for codex: `.Ok` of its reply, a `T` for an agent made `claude.agent[T](…)` and the final message as a `str` otherwise, or `.Err` of why it failed (§7.4).
+`critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `result[T, claude.Error]`, `result[T, codex.Error]` for codex: `Ok` of its reply, a `T` for an agent made `claude.agent[T](…)` and the final message as a `str` otherwise, or `Err` of why it failed (§7.4).
 
 - **The prompt** is the first argument, passed by position. No prompt, a named one or a prompt of another type is §3.7's argument error, naming the agent as the call writes it.
-- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, model="opus", effort=.High, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
+- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, model="opus", effort=High, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
 - **Known when it runs.** A setting's value may be any expression of its type, a parameter or a local included. One §7.2 refuses is an error where load knows it, as a `timeout` of `0s` written in, and fails the run when the call runs otherwise, as a local agent's does (§7.1).
 - The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`c.critic(prompt)`), or a session (§7.5).
 - `prompt |> critic` is `critic(prompt)` (§3.8), and gives what that call gives.
 - A prompt over several lines is a backtick string inside the parentheses (§1.8). Its closing fence stands alone on its line, so the `)` follows on the next, at the statement's indent, and `afkd fmt` prints it so.
-- **A call never fails the run by itself** (§4.13). A failed or timed-out agent is an `.Err`: read it with `match critic(prompt) { .Ok(v) => …; .Err(e) => fail(e.message) }`, take the reply with a fallback, `critic(prompt) ?? ""`, or drop it on purpose with `_ =`. A call alone as a statement is a warning (§4.2).
+- **A call never fails the run by itself** (§4.13). A failed or timed-out agent is an `Err`: read it with `match critic(prompt) { Ok(v) => …; Err(e) => fail(e.message) }`, take the reply with a fallback, `critic(prompt) ?? ""`, or drop it on purpose with `_ =`. A call alone as a statement is a warning (§4.2).
 - A prompt read from a file is the text `fs.read_file(path)`'s result holds, read with `match` or `??` (§4.13).
 - A call runs in its caller's context: the current directory, the `env` overlays and the jail around it (§6.5). The agent starts in that directory.
 
 <!-- validate: steps -->
 ```afk
 match builder("Implement task/README.md, try 1 of 3 — 実装して") {
-  .Ok(_) => { }
-  .Err(e) => fail("builder: #{e.message}")
+  Ok(_) => { }
+  Err(e) => fail("builder: #{e.message}")
 }
 mut plan := ""
 match fs.read_file("#{run.scratch_dir}/plan.md") {
-  .Ok(text) => plan = text
-  .Err(err) => fail(err.message)
+  Ok(text) => plan = text
+  Err(err) => fail(err.message)
 }
 reply := critic(``
   Is this plan safe to ship? Answer yes or no, then one line why.
@@ -3654,9 +3652,9 @@ reply := critic(``
 if reply == "yes" {
   $ echo approved in #{critic.duration}
 }
-match critic("Review it again — 再確認", model="opus", effort=.High, timeout=2h) {
-  .Ok(_) => { }
-  .Err(e) => fail("critic: #{e.message}")
+match critic("Review it again — 再確認", model="opus", effort=High, timeout=2h) {
+  Ok(_) => { }
+  Err(e) => fail("critic: #{e.message}")
 }
 _ = builder("Summarise what changed for the changelog")
 ```
@@ -3669,22 +3667,22 @@ _ = builder("Summarise what changed for the changelog")
 - `expected str, found int`, for a prompt of another type, with the note `parameter prompt of critic takes a str`. Hint: `write "3"`.
 - `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model, effort and tools` when nothing is near, as for `allow` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
 - `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: model="b"`, or `timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model, effort and tools, and none takes a list[int]` (§3.7).
-- `codex.Effort has no member "Max"`. Hint: `its members are .Minimal, .Low, .Medium, .High and .Xhigh` (§7.2).
+- `codex.Effort has no member "Max"`. Hint: `its members are Minimal, Low, Medium, High and Xhigh` (§7.2).
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.
 - `writer takes no tools`, for `tools` at a call to an agent of a plugin kind (§7.6).
 - `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.
 - Fails the run, for a `timeout` known only when the call runs: `timeout must be longer than 0s`.
 - `local "notes" is not callable`, for a value that is neither an agent nor a session, with §3.7's note. For a `T?`, `cannot call maybe, a claude.Session?, which may be nil`, with the check-or-fallback hint of §2.6.
 - Warning: `the result[str, claude.Error] that critic(…) returns is never used` (§4.2).
-- `result[str, claude.Error] has no field "value"`, for a reply read as a field, as in `critic("x").value`. Hint: `read the value with ?? or match: critic("x") ?? …, or match critic("x") { .Ok(v) => …; .Err(e) => … }`. `error`, `session` and `ok` take the hint `read the error with match: …`, and `cost`, `turns` and `duration` §7.4's (§2.13).
+- `result[str, claude.Error] has no field "value"`, for a reply read as a field, as in `critic("x").value`. Hint: `read the value with ?? or match: critic("x") ?? …, or match critic("x") { Ok(v) => …; Err(e) => … }`. `error`, `session` and `ok` take the hint `read the error with match: …`, and `cost`, `turns` and `duration` §7.4's (§2.13).
 - `a constant must be known at load: a call is not` (§5.2).
 
 ### 7.4 Results and spend
 
 A call returns a result of its agent kind (§2.13): `result[T, claude.Error]` for a claude agent, `result[T, codex.Error]` for codex, with `T` the agent's reply type. A plugin's worker kind returns `result[echoer.Reply, echoer.Error]` when its manifest declares reply fields, `echoer.Deep_Reply` for its kind `deep`, and `result[str, echoer.Error]` when it declares none. The type is known at load from the call that made the agent, so a call through a parameter, a local or a loop variable has it too.
 
-- **`.Ok`** holds the reply: the agent's type for an agent made `claude.agent[T](…)`, the final message as a `str` otherwise. A plugin kind's reply type holds `value`, the plugin's answer as a `str`, and the fields its manifest's `[[kind.reply]]` tables declare, each of its declared type and at its zero when the plugin did not report it. Reading any other field is an error.
-- **`.Err`** holds the kind's error (§2.9), whose `message` says why the call failed: `timed out after 20m`, `stopped at its turn limit`, a reply that does not fit its type (below), or `no reply: ` and the reason the agent's CLI gave, `no reply` alone when it gave none.
+- **`Ok`** holds the reply: the agent's type for an agent made `claude.agent[T](…)`, the final message as a `str` otherwise. A plugin kind's reply type holds `value`, the plugin's answer as a `str`, and the fields its manifest's `[[kind.reply]]` tables declare, each of its declared type and at its zero when the plugin did not report it. Reading any other field is an error.
+- **`Err`** holds the kind's error (§2.9), whose `message` says why the call failed: `timed out after 20m`, `stopped at its turn limit`, a reply that does not fit its type (below), or `no reply: ` and the reason the agent's CLI gave, `no reply` alone when it gave none.
 - A result is read with `match` or `??` and has no fields (§2.13): a call's `value`, `error`, `session` and `ok` are errors whose hints write the `match`. A plugin kind's reply is an ordinary value (§2.8): stored, passed, returned, and copied like every value. Its fields are read-only, and it never compares.
 
 **Spend.** An agent and a session carry what their calls have spent this run, read as fields:
@@ -3705,8 +3703,8 @@ A call returns a result of its agent kind (§2.13): `result[T, claude.Error]` fo
 ```afk
 review :: proc(a: claude.Agent, diff: str) -> float {
   match a("Review this diff — 差分を確認して:\n#{diff}") {
-    .Ok(said) => $ echo #{said}
-    .Err(e) => fail("#{e.message} after #{a.turns} turns")
+    Ok(said) => $ echo #{said}
+    Err(e) => fail("#{e.message} after #{a.turns} turns")
   }
   a.cost
 }
@@ -3740,13 +3738,13 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc() -> int {
   match finder("Find every invalid file in the dir — 無効なファイル") {
-    .Ok(files) => {
+    Ok(files) => {
       for bad in files {
         $ echo #{bad.path} #{bad.level}: #{bad.reason} #{bad.lines["日本"] ?? 0}
       }
       len(files)
     }
-    .Err(e) => fail("finder: #{e.message}")
+    Err(e) => fail("finder: #{e.message}")
   }
 }
 ```
@@ -3754,8 +3752,8 @@ audit :: proc() -> int {
 - **The type** is JSON data: `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, recursive structs included. Only a `claude` or `codex` agent declares one; a plugin kind's agent replies with text.
 - **The schema.** Its root is an object holding the type under `value`. A struct lists every field as required and allows no other, an enum is a string of its members, and a `T?` is its type or `null`. An enum with a member that carries values (§2.4) is an `anyOf` on its `$defs` entry: the members that carry nothing as one `{"type": "string", "enum": [...]}` case, then each member that carries values as an object of that one key, required and nothing else allowed. A member of one value holds that value's schema, `{"Running": 2}`, and one of several an object keyed by position, `"0"`, `"1"` and on, every key required, `{"Failed": {"0": "clippy is red", "1": 101}}`. claude takes it as `--json-schema`. codex takes it as an `--output-schema` file in its strict form, where a `map` is a list of `{key, value}` pairs that afkd folds back into a map.
 - **Descriptions.** A described struct, enum or field has its text as `"description"` on the struct's `$defs` entry, on the enum's schema and on the field's property: `"path": {"type": "string", "description": "The file's path, from the repo root."}`. A field whose type is a struct keeps its own beside the `$ref`, and one around an optional, a list or a map sits on that, outside its type's. A member that carries values has its text on its case, and the described members that carry nothing have theirs as `name: text` lines, one each, on the string case, or on a plain enum's schema after its own text and a blank line. A field whose type is a described enum, as `level` above, has the two in one text, the field's first and a blank line between, or the enum's alone when the field has none. A place written as a described type alias (§2.14), the reply type itself, a field's type, a list's or map's item or a type under `?`, has the alias's text there too, after the field's and before the enum's, a blank line between each: with `/// Who signs off.` above `Signer :: str`, `signer: Signer` is `{"type": "string", "description": "Who signs off."}`. Both forms carry them: codex's strict form takes a `"description"` everywhere the open form has one.
-- **The value** is the `.Ok`'s `T`, read with `match` or `??`. A reply decodes into the member it names: `"Approve"` into `.Approve`, `{"Change": ["rename x"]}` into `.Change(["rename x"])`.
-- **A reply that does not fit** is a failed call. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction, a word that is not a member of the enum and an object that names no member that carries values each give an `.Err`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The call's cost, turns and time still count to its agent's fields, and its node in the run tree is failed.
+- **The value** is the `Ok`'s `T`, read with `match` or `??`. A reply decodes into the member it names: `"Approve"` into `Approve`, `{"Change": ["rename x"]}` into `Change(["rename x"])`.
+- **A reply that does not fit** is a failed call. The reply is decoded whole or not at all: an answer in text instead of the type, text that is not JSON, a value of the wrong JSON type, a missing or `null` field that is not a `T?`, an extra key, an `int` with a fraction, a word that is not a member of the enum and an object that names no member that carries values each give an `Err`, whose `message` names where, as a `json.Error` does (§14.10). A missing or `null` field of a `T?` type is `nil`. The call's cost, turns and time still count to its agent's fields, and its node in the run tree is failed.
 
 A reply of an enum whose members carry values names one member, and a `match` reads what it carries. `reviewer` below is handed `{"anyOf": [{"type": "string", "enum": ["Approve"]}, {"type": "object", "properties": {"Change": {"type": "array", "items": {"type": "string"}}}, "required": ["Change"], "additionalProperties": false, "description": "It goes in once these change, one line each."}, …], "description": "What the reviewer decided."}` as `Verdict`'s `$defs` entry, and replies `"Approve"`, `{"Change": ["rename x"]}` or `{"Reject": "it breaks the build"}`:
 
@@ -3775,13 +3773,13 @@ reviewer :: agent(claude) -> Verdict { model "sonnet" }
 review :: proc(diff: str) {
   verdict := reviewer("Review this diff — 差分:\n#{diff}") ?? fail("no verdict")
   match verdict {
-    .Approve => $ gh pr merge --squash
-    .Change(items) => {
+    Approve => $ gh pr merge --squash
+    Change(items) => {
       for item in items {
         io.println("change: #{item}")
       }
     }
-    .Reject(why) => fail("rejected: #{why}")
+    Reject(why) => fail("rejected: #{why}")
   }
 }
 ```
@@ -3793,7 +3791,7 @@ review :: proc(diff: str) {
 - `expected claude.Agent, found claude.Agent[list[Bad_File]]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session. A proc that takes a typed agent writes its type, `claude.Agent[list[Bad_File]]` (§2.8).
 - `expected result[str, claude.Error], found result[list[Bad_File], claude.Error]`, for a typed agent's result where a text one is wanted.
 
-A reply that does not fit is no load error. Its `.Err`'s `message` reads:
+A reply that does not fit is no load error. Its `Err`'s `message` reads:
 
 - `the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs"`, for a run that ended with prose instead of a reply in the type, quoting what it said, cut to 200 characters;
 - `the reply is invalid JSON: EOF while parsing a list at line 1 column 11`, for a reply that opens as JSON and breaks off;
@@ -3818,12 +3816,12 @@ The `session` setting says which conversation a call to the agent continues:
 
 | `session` | A call to the agent |
 | --- | --- |
-| `.Fresh` | starts a new conversation, every time |
-| `.Per_Item` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
-| `.Shared` | continues one conversation of this agent in this service, kept under the key `shared` |
+| `Fresh` | starts a new conversation, every time |
+| `Per_Item` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
+| `Shared` | continues one conversation of this agent in this service, kept under the key `shared` |
 
 - Conversations are always scoped by the service and the agent, so two services, or two agents of one service, never share one.
-- `.Per_Item` is valid only where every service that calls the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `.Per_Item` (§18.1). Making a session with the agent, as in `claude.session(coder)`, is not a use either rule counts, since a call on the session continues the session's own conversation. A call to the agent, or the agent passed to a proc, still is.
+- `Per_Item` is valid only where every service that calls the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `Per_Item` (§18.1). Making a session with the agent, as in `claude.session(coder)`, is not a use either rule counts, since a call on the session continues the session's own conversation. A call to the agent, or the agent passed to a proc, still is.
 
 **Session values.** Code that picks which calls share a conversation makes one with a call, its kind's package's `session`, as `claude.agent` names the call that makes an agent:
 
@@ -3831,7 +3829,7 @@ The `session` setting says which conversation a call to the agent continues:
 - **No key** makes a new conversation that lasts as long as the run. Nothing else can name it.
 - **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `Per_Item` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
 - **A local agent** (§7.1) keeps no conversation across runs, so a session made on one takes no key; with none it is a conversation that lasts the run, as any keyless session is.
-- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, effort=.High)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
+- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, effort=High)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
 - **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). Its fields are its kind's spend, summed over the calls on its conversation this run (§7.4), and it does not interpolate. `==` is true when two name the same conversation, so two `claude.session(coder)` are never equal.
 - **Turns.** Within a run, calls on one conversation run one at a time, whichever handle each goes through, in the order they start. A `parallel` branch cancelled while it waits its turn ends without calling the agent.
 - **Plugin kinds** have no sessions: `<leaf>.session(…)` on a plugin with worker kinds is an error, and a manifest may not name an action `session` (§13.5).
@@ -3853,8 +3851,8 @@ develop :: service(kanban) {
 
   on_run proc(run, card) {
     match coder("Plan #{card.title}") {
-      .Ok(_) => { }
-      .Err(e) => fail(e.message)
+      Ok(_) => { }
+      Err(e) => fail(e.message)
     }
 
     chat := claude.session(coder)
@@ -3868,8 +3866,8 @@ develop :: service(kanban) {
 
 review :: proc(chat: claude.Session) {
   match chat("Now write the tests for those risks") {
-    .Ok(_) => { }
-    .Err(e) => fail(e.message)
+    Ok(_) => { }
+    Err(e) => fail(e.message)
   }
 }
 ```
@@ -3879,9 +3877,9 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 
 **Errors**
 
-- `session=.Per_Item needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afk:6), and service(daily) claims nothing`. Hint: `drop session=.Per_Item, or use the agent only under a claiming trigger`.
-- `session=.Per_Item needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=.Shared, or make a session with claude.session(…)`, or `write session=.Shared` for a plugin kind.
-- `enum { Fresh, Per_Item, Shared } has no member "none"`. Hint: `its members are .Fresh, .Per_Item and .Shared` (§7.2).
+- `session=Per_Item needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afk:6), and service(daily) claims nothing`. Hint: `drop session=Per_Item, or use the agent only under a claiming trigger`.
+- `session=Per_Item needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=Shared, or make a session with claude.session(…)`, or `write session=Shared` for a plugin kind.
+- `enum { Fresh, Per_Item, Shared } has no member "none"`. Hint: `its members are Fresh, Per_Item and Shared` (§7.2).
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent`.
 - `expected str?, found int`, with the note `parameter key of claude.session takes a str?`.
 - `key is named-only`, for a key passed by position. Hint: `pass it by name: key="notes"` (§3.7).
@@ -3919,8 +3917,8 @@ Check :: struct { name: str, ok: bool, log: str }
 /// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
   match exec([ "make", name ], timeout=10m) {
-    .Ok(r) => Check{ name, ok: true, log: r.stdout + r.stderr }
-    .Err(e) => Check{ name, ok: false, log: e.stdout + e.stderr }
+    Ok(r) => Check{ name, ok: true, log: r.stdout + r.stderr }
+    Err(e) => Check{ name, ok: false, log: e.stdout + e.stderr }
   }
 }
 
@@ -3933,8 +3931,8 @@ fixer :: agent(claude) {
 fix_ci :: service(manual) {
   on_run proc(run) {
     match fixer("Make every check in the Makefile pass, and say what you changed.") {
-      .Ok(changes) => io.println(changes)
-      .Err(e) => fail("no fix: #{e.message}")
+      Ok(changes) => io.println(changes)
+      Err(e) => fail("no fix: #{e.message}")
     }
   }
 }
@@ -3963,8 +3961,8 @@ import "@acme/kanban"
 ///   text : The comment, in markdown.
 comment :: proc(card: kanban.Card, text: str) {
   match kanban.comment(card, text) {
-    .Ok(_) => { }
-    .Err(err) => fail("kanban.comment: #{err.message}")
+    Ok(_) => { }
+    Err(err) => fail("kanban.comment: #{err.message}")
   }
 }
 
@@ -4029,8 +4027,8 @@ coder :: agent(claude) {
 
 implement :: proc(chat: claude.Session, p: str, project: Project) {
   match chat(p, tools=project.tools) {
-    .Ok(changes) => io.println(changes)
-    .Err(e) => fail("no change: #{e.message}")
+    Ok(changes) => io.println(changes)
+    Err(e) => fail("no change: #{e.message}")
   }
 }
 
@@ -4178,7 +4176,7 @@ jail_name   = identifier [ '.' identifier ]
 - **Nesting tightens.** Nested jails compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner jail never widens the outer one, and an inner jail that sets no network takes the outer one's, and one that names no path takes the outer one's paths, as one that sets no `env` takes the outer one's names.
 - **Into calls.** The confinement reaches every proc called inside it and every agent called, calls on a session included (§6.5).
 - **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
-- **To a request afkd sends itself.** A `net` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and gives an `.Err` of a `net.Http_Error` naming the jail whose list does not (§14.17).
+- **To a request afkd sends itself.** A `net` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and gives an `Err` of a `net.Http_Error` naming the jail whose list does not (§14.17).
 - **afkd inside a jail.** An afkd that itself runs inside a jail with a network list, or with an empty network, cannot start a jail with a list: the kernel allows one seccomp supervisor per process, and the outer empty network allows afkd no proxy. Such a step fails closed and says which. A jail with an empty network starts anywhere.
 - A service whose `work_dir` is not at or under a path its jail binds is a warning: its commands would start in a directory they cannot see.
 
@@ -4276,13 +4274,13 @@ frozen :: queue { capacity 0 }
 ### 9.2 Joining a queue
 
 - A service joins at most one lane with its `queue` setting, `queue heavy`, or `queue shared.heavy` for a lane of another package (§10.2).
-- **Its place.** The setting may call the lane with the place the service takes on it, `queue heavy(priority=.High, weight=99)`, or `queue shared.heavy(priority=.Low)` across packages. The arguments are the prelude `queue`'s two named-only parameters (§14.2), so a block takes its place the same way (§9.4):
-  - `priority=`, an `afkd.Priority`: `.Low`, `.Normal` or `.High`, `.Normal` by default.
+- **Its place.** The setting may call the lane with the place the service takes on it, `queue heavy(priority=High, weight=99)`, or `queue shared.heavy(priority=Low)` across packages. The arguments are the prelude `queue`'s two named-only parameters (§14.2), so a block takes its place the same way (§9.4):
+  - `priority=`, an `afkd.Priority`: `Low`, `Normal` or `High`, `Normal` by default.
   - `weight=`, an `int` from 1 to 1000, 1 by default.
 
-  A bare `queue heavy` is `.Normal` at weight 1. The call runs nothing: it only names the place, and a lane is called nowhere else.
+  A bare `queue heavy` is `Normal` at weight 1. The call runs nothing: it only names the place, and a lane is called nowhere else.
 - **What counts.** Every run of a service on the lane holds one of its places while it runs, and so does every `with queue(…)` block on it (§9.4). `on_start` and `on_stop` never take their service's lane. A run inside `with unqueue(…)` holds no place on that lane for the block (§9.4).
-- **Who goes next.** When a place frees, the highest level waiting goes next, always: nothing is preempted, so a `.Low` service may wait as long as higher ones keep arriving, and no weight lifts a waiter over a higher level.
+- **Who goes next.** When a place frees, the highest level waiting goes next, always: nothing is preempted, so a `Low` service may wait as long as higher ones keep arriving, and no weight lifts a waiter over a higher level.
 - **The share within a level.** Of the waiters at one level, the lane is shared by weight. Each service keeps a pass, how much of the lane it has had: every turn adds 1/weight of a stride to it, and the waiter with the lowest pass goes next, of equal passes the one that arrived first. Two services that both keep waiting, one at weight 99 and one at 1, get the lane 99 times out of 100.
 - **No banked turns.** A service that joins the line again after time away is lifted to the pass its level last granted at, so its time away banks no turns. A block on a lane its run already holds takes no turn (§9.4). A beat of a trigger that claims work takes the lane before it polls, and gives its turn back when it claims nothing, so a tracker service that polls often spends its weight on work, not on empty checks.
 - **One pending run.** A service has at most one run waiting, so a paused lane holds one run per service, not one per missed trigger.
@@ -4296,7 +4294,7 @@ heavy :: queue { capacity 2 }
 
 builder :: service(fswatch) {
   paths "src"
-  queue heavy(priority=.High)
+  queue heavy(priority=High)
 
   on_run proc(run, changes) {
     $ ./build.sh #{len(changes)}
@@ -4305,7 +4303,7 @@ builder :: service(fswatch) {
 
 indexer :: service(interval) {
   every 15m
-  queue heavy(priority=.Low)
+  queue heavy(priority=Low)
 
   on_run proc(run) {
     $ ./reindex.sh --lang ja
@@ -4315,11 +4313,11 @@ indexer :: service(interval) {
 
 **Errors**
 
-- `priority is an argument of the queue, not a service setting`, at a service's `priority` key. Hint: `write queue heavy(priority=.High)`, the service's own `queue` call with the level added after any argument it already passes, `<lane>` for a service on no lane, and `priority=…` for a value that is no level.
+- `priority is an argument of the queue, not a service setting`, at a service's `priority` key. Hint: `write queue heavy(priority=High)`, the service's own `queue` call with the level added after any argument it already passes, `<lane>` for a service on no lane, and `priority=…` for a value that is no level.
 - `weight must be 1 to 1000, not 0`, at the value, for a weight known at load. A weight known only at run time fails the run at the `with`: `queue(heavy): weight must be 1 to 1000, not 0`.
-- `priority is named-only`, for an argument passed by position. Hint: `pass it by name: priority=.High`.
+- `priority is named-only`, for an argument passed by position. Hint: `pass it by name: priority=High`.
 - `heavy has no parameter "colour"`. Hint: `its parameters are priority and weight`.
-- `afkd.Priority has no member "Urgent"`. Hint: `its members are .Low, .Normal and .High`.
+- `unknown name "Urgent"`, for a `priority=` word that is no member of `afkd.Priority`, a member written bare as every member is (§2.4). Hint: `did you mean "urgent" (daemon.afk:15)?` for a name in scope, or none where no name is near.
 - `unknown name "<name>"`, for a lane that is not declared. Hint: `did you mean "lane" (daemon.afk:3)?`, or `declare it: lane :: queue { … }`.
 - `expected afkd.Queue, found afkd.Jail`, with the note `setting "queue" takes an afkd.Queue`.
 - `queue "heavy" is not callable`, for a lane called in code. Hint: `remove the ( ) to read it: heavy`.
@@ -4334,8 +4332,8 @@ indexer :: service(interval) {
 <!-- validate: steps -->
 ```afk
 match afkd.set_capacity("heavy", 1) {
-  .Ok(_) => { }
-  .Err(err) => fail("cannot narrow the lane: #{err.message}")
+  Ok(_) => { }
+  Err(err) => fail("cannot narrow the lane: #{err.message}")
 }
 $ ./migrate-database.sh --region 東京
 _ = afkd.reset_capacity("heavy")
@@ -4350,7 +4348,7 @@ _ = afkd.reset_capacity("heavy")
 `with queue(q) { … }` runs one block of a run on one place of lane `q`, so a run that needs the lane for one step, a build or a GPU job, takes it for that step alone and the rest of the run stays off it.
 
 - **Wait, hold, give back.** The block waits for a place on the lane, holds it while it runs, and gives it back when it ends for any reason, as every withable's teardown runs (§4.12): success, `return`, `break`, `continue`, `fail(…)`, a failure, a timeout or a stop.
-- **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line, at its own call's place: `with queue(heavy, priority=.High, weight=4)`, `.Normal` at weight 1 unless the call says otherwise, whatever place its service's own runs take. Its turns count against its service's pass, as the service's runs do.
+- **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line, at its own call's place: `with queue(heavy, priority=High, weight=4)`, `Normal` at weight 1 unless the call says otherwise, whatever place its service's own runs take. Its turns count against its service's pass, as the service's runs do.
 - **Capacity.** A block holding a place counts against the lane's capacity as a run does. A paused lane holds the block, and a capacity set by `afkd.set_capacity`, the CLI or the dashboard lets it in (§9.3).
 - **A lane the run holds.** A block on a lane the run already holds, through its service's `queue` or an enclosing `with queue(…)`, goes straight through and takes no second place, so a lane of capacity 1 never waits on itself. The `parallel` branches inside such a block hold it too. `on_start` and `on_stop` hold no lane, so a block in them waits for its place.
 - **The wait is part of the run.** The run has started when its block waits, so the wait counts in the run's time, in `afkd runs` and the dashboard alike, and it has no bound of its own. A stop or a drain during the wait ends it: the run fails at the `with` with `stopped while waiting on queue <lane>`, and the block does not run. A block whose lane is free still runs after a stop, as every other statement does (§17.6).
@@ -4414,8 +4412,8 @@ implement :: service(manual) {
 
   on_run proc(run) {
     match implementer("Make the change, and build it with the tool — 完了したら教えて") {
-      .Ok(_) => $ ./report.sh "完了 ✓"
-      .Err(e) => fail("no change: #{e.message}")
+      Ok(_) => $ ./report.sh "完了 ✓"
+      Err(e) => fail("no change: #{e.message}")
     }
   }
 }
@@ -4476,8 +4474,8 @@ nightly :: service(daily) {
 
   on_start proc() {
     match fs.make_dir("cache/tmp", parents=true) {
-      .Ok(_) => { }
-      .Err(err) => fail(err.message)
+      Ok(_) => { }
+      Err(err) => fail(err.message)
     }
   }
 
@@ -4511,7 +4509,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `on_stop` | slot | empty | once when it stops; passed nothing |
 | `work_dir` | `str`, an absolute path | afkd's working directory | where each run starts; a relative path is an error, `"."` included |
 | `jail` | a jail | unconfined | confines every slot (§8.2) |
-| `queue` | a queue, or a call of one, `heavy(priority=.High, weight=99)` | no lane | the lane the service's runs take turns on, and their place among its waiting runs (§9.2) |
+| `queue` | a queue, or a call of one, `heavy(priority=High, weight=99)` | no lane | the lane the service's runs take turns on, and their place among its waiting runs (§9.2) |
 | `env` | `map[str, str]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
 | `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
 | `keep_runs` | `Always` or `On_Fail` | `On_Fail` | which run directories are kept (§10.5) |
@@ -4560,8 +4558,8 @@ The rules:
 ```afk
 report := "#{run.scratch_dir}/report — 報告.md"
 match fs.write_file(report, "run #{run.id}\n") {
-  .Ok(_) => { }
-  .Err(err) => fail(err.message)
+  Ok(_) => { }
+  Err(err) => fail(err.message)
 }
 $ ./summarise.sh "$AFKD_SCRATCH_DIR"
 ```
@@ -4645,8 +4643,8 @@ preview :: service(interval) {
 
   on_run proc(run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-      .Ok(_) => { }
-      .Err(_) => fail("the preview server stopped answering — 応答なし")
+      Ok(_) => { }
+      Err(_) => fail("the preview server stopped answering — 応答なし")
     }
   }
 
@@ -4673,7 +4671,7 @@ Under a tracker trigger each attempt is a run of its own, so an item that fails 
 
 ### 10.6 Instances
 
-`instances` takes one of three forms, each written bare, as a word is (§5.2): `.n(2)` is no setting value (§5.3). An `n(N)` count is the ceiling of an elastic pool: the service starts with one copy, starts the next whenever none is idle, and stops an idle copy after 10 minutes while another is idle, never going past its N. N is an `int` from 1 to 10 known at load, a constant included. An `each(LIST)` is no pool: it is one fixed copy per string of its list. A service with no `instances` is `n(1)`.
+`instances` takes one of three forms, each written bare, as a word is (§5.2). An `n(N)` count is the ceiling of an elastic pool: the service starts with one copy, starts the next whenever none is idle, and stops an idle copy after 10 minutes while another is idle, never going past its N. N is an `int` from 1 to 10 known at load, a constant included. An `each(LIST)` is no pool: it is one fixed copy per string of its list. A service with no `instances` is `n(1)`.
 
 - **`n(N)`** runs a pool of up to N copies in the whole configuration.
 - **`each(LIST)`** runs one copy per string of `LIST`, a `list[str]` known at load, `keys(ACCOUNTS)` of a constant map included, with 1 to 10 strings. An element may stand more than once, and each time it does is a copy of its own with the same `run.instance`, so `each(["a", "a", "b"])` is two copies on `"a"` and one on `"b"`. `instances` gives the strings no meaning of its own: the config reads them, such as to pick the account a copy runs on.
@@ -4730,8 +4728,8 @@ bosse :: service(manual) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
     with env.vars({ CLAUDE_CONFIG_DIR: dir }) {
       match builder("Take the next task in the queue, in English or 日本語.") {
-        .Ok(_) => { }
-        .Err(e) => fail("builder: #{e.message}")
+        Ok(_) => { }
+        Err(e) => fail("builder: #{e.message}")
       }
     }
   }
@@ -4746,8 +4744,8 @@ _ = afkd.restart("develop", wait=true)
 _ = afkd.stop("develop.1", wait=true)
 for i in 0..<3 {
   match afkd.run("develop.#{i}", wait=true) {
-    .Ok(_) => { }
-    .Err(err) => fail("develop.#{i}: #{err.message}")
+    Ok(_) => { }
+    Err(err) => fail("develop.#{i}: #{err.message}")
   }
 }
 ```
@@ -4761,7 +4759,6 @@ for i in 0..<3 {
 - `expected list[str], found map[str, int]`, and `expected list[str], found list[int]`, for an `each` of a value that is not a `list[str]`.
 - `on takes a map from a machine pattern to n(N) or each(LIST)`, for `on` of a value that is not a map literal, and for an entry of it that is neither.
 - `on names at least one machine pattern`, for `on({})`, and `a machine pattern is not empty`, for an entry whose key is `""`.
-- `.n is no setting value`, and likewise `.each` and `.on`, for a form written with its dot, in the value or in an entry of `on`. Hint: `write n(2)`, the form as written without its dot, `n(…)` over several lines.
 - `instances takes n(N), each(LIST) or on({"<pattern>": n(N), ...})`, for any other value. Hint, for a bare count such as `instances 3`: `write n(N) for a pool of up to N copies`.
 - Warning: `a pool of up to 3 copies behind service(manual) adds runs, not capacity`, with the note `a pool grows with claimed work, and service(manual) claims nothing`. The count is the pool's N, or the largest above 1 of an `on`'s `n(N)` entries; `n(1)` and `each(LIST)` are no pool.
 - Warning: `a pool of up to 3 copies on a lane of capacity 1 never grows`, with the note `queue "lane" (daemon.afk:3) admits one run at a time`. Hint: `give the lane more capacity, or write instances n(1)`.
@@ -4838,7 +4835,7 @@ The compiled-in kinds' slots:
 | `fswatch` | `on_run` | `run: afkd.Run, changes: list[str]` |
 | `webhook` | `on_run` | `run: afkd.Run, request: webhook.Request` |
 
-A compiled-in kind claims nothing, so none of them takes `session=.Per_Item` agents (§7.5) or gains capacity from a pool above one copy (§10.6).
+A compiled-in kind claims nothing, so none of them takes `session=Per_Item` agents (§7.5) or gains capacity from a pool above one copy (§10.6).
 
 **Errors**
 
@@ -4953,7 +4950,7 @@ timesheets :: service(hourly) {
 **Errors**
 
 - `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, at the setting's line.
-- `day has no value "mnday"`, for `day mnday`, or `day .mnday`, a dotted word that is no member, with the note `day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun`. Hint: `write one of its words, such as day Mon`. A quoted day is `Tue is a bare word here`, hint `write Tue, without quotes`.
+- `day has no value "mnday"`, for `day mnday`, a word that is no member, with the note `day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun`. Hint: `write one of its words, such as day Mon`. A quoted day is `Tue is a bare word here`, hint `write Tue, without quotes`.
 - `expected time.Weekday, found int`, for `day [ Mon, LIMIT ]` with `LIMIT :: 3`, with the note `setting "day" takes a list[time.Weekday]`. Hint: `write one of Mon, Tue, Wed, Thu, Fri, Sat or Sun`. A lone value of another type is `expected list[time.Weekday], found Weekday`, for `day OURS` with `OURS :: Weekday.fri` of a config's own `Weekday`, which is another enum.
 - `time.Weekday has no member "mnday"`, for `day time.Weekday.mnday`. Hint: `its members are time.Weekday.Mon, time.Weekday.Tue, time.Weekday.Wed, time.Weekday.Thu, time.Weekday.Fri, time.Weekday.Sat and time.Weekday.Sun`.
 - `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
@@ -5007,7 +5004,7 @@ A day token is:
 - `Last`, the month's last day;
 - `<Ordinal>_<Weekday>`, where the ordinal is `First`, `Second`, `Third`, `Fourth`, `Fifth` or `Last`, and the weekday is `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`, `Sun` or `Weekday`, a day from Monday to Friday: `First_Mon`, `Last_Fri`, `Last_Weekday`.
 
-A token is a bare word, as every setting's word is: `.Fifth_Mon` is no setting value (§5.3). A month without the day is skipped, never moved to its last day: day `31` skips the months of 30 days and February, and `Fifth_Mon` the months with four Mondays. Each is a warning whose hint gives `Last` and `Last_<Weekday>` for the end of every month.
+A token is a bare word, as every setting's word is (§5.3). A month without the day is skipped, never moved to its last day: day `31` skips the months of 30 days and February, and `Fifth_Mon` the months with four Mondays. Each is a warning whose hint gives `Last` and `Last_<Weekday>` for the end of every month.
 
 ```afk
 import "svc:monthly"
@@ -5027,7 +5024,6 @@ reconcile :: service(monthly) {
 
 - `day must be 1 to 31 or <the day words>, not 32`, for an int out of range.
 - `day has no value "First_Funday"`, with a note listing the words. Hint: `write one of its words, such as day Last`.
-- `.Fifth_Mon is no setting value`, for a token written with its dot. Hint: `write Fifth_Mon`.
 - `` Invalid monthly setting `at`: `6pm` is not a `HH:MM` time ``.
 - Warning: `day 31 never runs in a month shorter than 31 days`, and the same for days 29 and 30, with the note `such a month is skipped, not shifted to its last day`. Hint: `use Last or a Last_<Weekday> token for the end of every month`.
 - Warning: `Fifth_Fri never runs in a month with only four Fridays`, with the same note and hint.
@@ -5188,12 +5184,12 @@ develop :: service(kanban) {
 
   on_claim proc(card) {
     match kanban.add_member(card) {
-      .Ok(_) => { }
-      .Err(added) => fail("kanban.add_member: #{added.message}")
+      Ok(_) => { }
+      Err(added) => fail("kanban.add_member: #{added.message}")
     }
-    match kanban.move_to(card, "In Progress", at=.Top) {
-      .Ok(_) => { }
-      .Err(moved) => fail("kanban.move_to: #{moved.message}")
+    match kanban.move_to(card, "In Progress", at=Top) {
+      Ok(_) => { }
+      Err(moved) => fail("kanban.move_to: #{moved.message}")
     }
   }
 
@@ -5203,8 +5199,8 @@ develop :: service(kanban) {
 
   on_done proc(run, card, outcome) {
     match kanban.comment(card, "Landed in #{outcome.duration} — 完了") {
-      .Ok(_) => { }
-      .Err(err) => fail("kanban.comment: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
 
@@ -5215,8 +5211,8 @@ develop :: service(kanban) {
   on_fail proc(run, card, outcome) {
     if outcome.error == nil { return }
     match kanban.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
-      .Ok(_) => { }
-      .Err(err) => fail("kanban.comment: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("kanban.comment: #{err.message}")
     }
   }
 }
@@ -5473,8 +5469,8 @@ triage :: service(hook) {
     if count > 3 { return }
     reply: result[str, claude_agent.Error] = reviewer(request.body)
     match reply {
-      .Ok(_) => { }
-      .Err(e) => fail(e.message)
+      Ok(_) => { }
+      Err(e) => fail(e.message)
     }
   }
 }
@@ -5585,12 +5581,12 @@ A provider's manifest declares, with types, everything a config can name of it:
 | its main kind, if it marks one | `service(<leaf>)` or `<leaf>.agent(…)` | `service(kanban)`, `echoer.agent(…)` | §11.9, §7.1 |
 | every other kind | `service(<leaf>.<kind>)` or `<leaf>.<kind>_agent(…)` | `service(kanban.pr)`, `kanban.fast_agent(…)` | §13.4 |
 | a worker kind's agent type, and its reply type when it declares reply fields | `<leaf>.Agent` and `<leaf>.Reply` for the main kind, `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for another | `echoer.Agent`, `echoer.Reply`, `kanban.Fast_Agent` | §7.4 |
-| actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the type its `returns` names: a handle type or a list of one, or any type a parameter takes but `enum` | `kanban.move_to(card, "Review", at=.Top)` | §13.5 |
+| actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the type its `returns` names: a handle type or a list of one, or any type a parameter takes but `enum` | `kanban.move_to(card, "Review", at=Top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
-| enums | `<leaf>.<Enum>`, a member `.Member` in code where its type is known and `<leaf>.<Enum>.<Member>` elsewhere, the bare word in a setting | `desk.Priority`, `desk.Priority.Urgent`, `min_priority Urgent` | §2.4, §5.3 |
+| enums | `<leaf>.<Enum>`, a member `Member` in code where its type is known and `<leaf>.<Enum>.<Member>` elsewhere, the bare word in a setting | `desk.Priority`, `desk.Priority.Urgent`, `min_priority Urgent` | §2.4, §5.3 |
 | structs | `<leaf>.<Struct>`, built `<leaf>.<Struct>{ … }` with its fields' defaults | `helpdesk.Account{ token: KEY }` | §2.5 |
-| its error type | `<leaf>.Error`, which its actions return and its worker kinds' calls give as their `.Err` | `kanban.Error` | §2.9 |
+| its error type | `<leaf>.Error`, which its actions return and its worker kinds' calls give as their `Err` | `kanban.Error` | §2.9 |
 | skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
 | hooks | slots of a service of its trigger kind | `on_claim proc(card) { … }` | §11.9 |
 
@@ -5632,12 +5628,12 @@ watch :: service(interval) {
     mut eu := ACCOUNT
     eu.base_url = "https://eu.desk.example.com"
     match helpdesk.open(eu, "disk full on build-03 — ディスク") {
-      .Ok(ticket) => {
-        if contains(LOUD, ticket.priority) && ticket.priority != .Low {
+      Ok(ticket) => {
+        if contains(LOUD, ticket.priority) && ticket.priority != Low {
           $ echo #{ticket.title} is #{ticket.priority} at #{eu.base_url}
         }
       }
-      .Err(e) => fail("helpdesk.open: #{e.message}")
+      Err(e) => fail("helpdesk.open: #{e.message}")
     }
   }
 }
@@ -5676,8 +5672,8 @@ counter :: agent(echoer) {
 
 count_words :: proc(text: str) -> int {
   match counter(text) {
-    .Ok(reply) => reply.words
-    .Err(e) => fail("echoer: #{e.message}")
+    Ok(reply) => reply.words
+    Err(e) => fail("echoer: #{e.message}")
   }
 }
 ```
@@ -5696,13 +5692,13 @@ count_words :: proc(text: str) -> int {
 action_call = identifier '.' identifier '(' [ args ] ')'      (§3.7)
 ```
 
-An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progress", at=.Top)`.
+An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progress", at=Top)`.
 
-- **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action takes each handle it acts on, in any parameter (§13.7).
+- **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes a bare member (§2.4), and an action takes each handle it acts on, in any parameter (§13.7).
 - **It may take the run it is called in.** A parameter the manifest types `afkd.Run` or `afkd.Run?` takes the run its slot was passed, `notes.note("deployed", run=run)`, or a proc's `afkd.Run` parameter that a slot passed on; `afkd.Run?` takes `nil` too. It follows a parameter's rules (§3.7), positional or named-only, and has no default. It crosses as the four facts that name the run, `{"machine":…,"service":…,"instance":…,"id":…}`, `instance` a string, as `run.instance` holds it; the run's `scratch_dir` is a path on this machine and stays here. `nil` is sent as `null`, and a named-only one left out is not sent. A withable's parameter takes it the same way (§13.8).
-- **It returns a `result[nil, <leaf>.Error]`:** `.Ok(nil)` when the plugin did it, and otherwise `.Err` of an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
-- **An action that makes something returns it.** One whose `[[action]]` names a handle type of its manifest as its `returns` gives `result[<leaf>.<Handle>, <leaf>.Error]` (§4.14): `.Ok` of the handle the plugin made, `.Err` of its refusal. The handle is of the type the plugin's trigger kinds pass a hook (§13.7), so an action that takes one takes a handle the plugin made and one a service was passed alike. One whose `returns` names a list of a handle type, `returns = "list[Issue]"`, gives `result[list[<leaf>.<Handle>], <leaf>.Error]`, `.Ok` of the handles the plugin read, in its order; one element that does not fit its type makes the whole reply malformed, a false result.
-- **An action may return a value.** One whose `returns` names any type a parameter takes but `enum`, a scalar, a `time`, a `list[…]`, a `map[str, …]` or one of the plugin's own enums or structs, each optional by a `?`, gives a `result` of it, `result[list[str], helpdesk.Error]` or `result[helpdesk.Account, helpdesk.Error]`: `.Ok` of the value the plugin's reply carries, read as an argument of that type is sent. A reply whose value is of another type, or an ok one with none where the type is not optional, is the call's `.Err`, ``it answered `files` with a `value` of [3], and its manifest says it returns a list[str]``; a `null` or absent value is `nil` for a `T?`.
+- **It returns a `result[nil, <leaf>.Error]`:** `Ok(nil)` when the plugin did it, and otherwise `Err` of an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
+- **An action that makes something returns it.** One whose `[[action]]` names a handle type of its manifest as its `returns` gives `result[<leaf>.<Handle>, <leaf>.Error]` (§4.14): `Ok` of the handle the plugin made, `Err` of its refusal. The handle is of the type the plugin's trigger kinds pass a hook (§13.7), so an action that takes one takes a handle the plugin made and one a service was passed alike. One whose `returns` names a list of a handle type, `returns = "list[Issue]"`, gives `result[list[<leaf>.<Handle>], <leaf>.Error]`, `Ok` of the handles the plugin read, in its order; one element that does not fit its type makes the whole reply malformed, a false result.
+- **An action may return a value.** One whose `returns` names any type a parameter takes but `enum`, a scalar, a `time`, a `list[…]`, a `map[str, …]` or one of the plugin's own enums or structs, each optional by a `?`, gives a `result` of it, `result[list[str], helpdesk.Error]` or `result[helpdesk.Account, helpdesk.Error]`: `Ok` of the value the plugin's reply carries, read as an argument of that type is sent. A reply whose value is of another type, or an ok one with none where the type is not optional, is the call's `Err`, ``it answered `files` with a `value` of [3], and its manifest says it returns a list[str]``; a `null` or absent value is `nil` for a `T?`.
 - **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and jail, as a command would run, sends it the plugin's own settings file (§13.9) and the plugin's state directory, which its jail lets it write, and ends it after the reply.
 - **Bounded.** afkd waits 60 seconds for a reply; a missed one is the call's error, and a trigger child that misses one is restarted.
 - **Never retried by afkd.** A retry is the plugin's to make.
@@ -5723,8 +5719,8 @@ digest :: service(interval) {
 
   on_run proc(run) {
     match inbox.note("digest ran in #{run.id} — 要約", labels=[ "digest", "日次" ]) {
-      .Ok(_) => { }
-      .Err(err) => fail("inbox.note: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("inbox.note: #{err.message}")
     }
   }
 }
@@ -5743,14 +5739,14 @@ nightly :: service(interval) {
 
   on_run proc(run) {
     match telegram.send("-100", "nightly #{run.id} — ビルド started") {
-      .Ok(msg) => {
+      Ok(msg) => {
         $ make nightly
         match telegram.edit(msg, "#{msg.body}, done ✓") {
-          .Ok(_) => { }
-          .Err(edited) => fail("telegram.edit: #{edited.message}")
+          Ok(_) => { }
+          Err(edited) => fail("telegram.edit: #{edited.message}")
         }
       }
-      .Err(e) => fail("telegram.send: #{e.message}")
+      Err(e) => fail("telegram.send: #{e.message}")
     }
   }
 }
@@ -5764,7 +5760,7 @@ nightly :: service(interval) {
 - `kanban.comment is an action of plugin kanban, not a value`. Hint: `call it: kanban.comment(…)`.
 - The errors of binding the arguments are §3.7's, as in `expected str, found int`, with the note `parameter name of locker.release takes a str`. A run parameter passed anything but a run is `expected afkd.Run?, found str`, note `parameter run of notes.note takes an afkd.Run?`.
 - `unknown name "<word>"`, for a bare word as an enum argument (§2.4).
-- Warning: `the result[nil, kanban.Error] that kanban.comment returns is never used` (§4.2), hint `match it, as in match kanban.comment(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)`. For an action that returns a handle it is `the result[telegram.Message, telegram.Error] that telegram.send returns is never used`, hint `match it, as in match telegram.send(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = telegram.send(…)`.
+- Warning: `the result[nil, kanban.Error] that kanban.comment returns is never used` (§4.2), hint `match it, as in match kanban.comment(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)`. For an action that returns a handle it is `the result[telegram.Message, telegram.Error] that telegram.send returns is never used`, hint `match it, as in match telegram.send(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = telegram.send(…)`.
 - `result[telegram.Message, telegram.Error] values cannot be compared`, for a returning action's call compared with `nil`. Hint: `read a result with match or ??`.
 - Fails the run when the plugin's answer does not fit the call: an action the running plugin does not declare, or an argument it cannot take.
 
@@ -5787,7 +5783,7 @@ A handle is an item a plugin hands over, such as a tracker's card, typed `<leaf>
 - A handle reaches code as a slot's parameter, when a claiming trigger passes the claimed item (§11.9), or from code that passes one along. No literal builds one.
 - An action or withable takes each item it acts on as an argument: `kanban.move_to(card, "Review")` acts on `card`, never on an implied current item. A handle parameter may sit anywhere, after a value that is no handle, positional or named-only, and one action may take handles of several types. It follows a parameter's rules (§3.7): a positional one is required, a named-only one may be optional, and none has a default. An absent one is left out of the plugin's request.
 - Passing a handle of another type, or of another plugin, is a load error, whichever parameter takes it.
-- A field may be one of the plugin's own enums (§2.4), a list of it or a map of it, `ticket.priority`, read and compared as any value of it, `ticket.priority == .Urgent`. A member the plugin sends that its enum lacks is a malformed reply. A field is never a struct.
+- A field may be one of the plugin's own enums (§2.4), a list of it or a map of it, `ticket.priority`, read and compared as any value of it, `ticket.priority == Urgent`. A member the plugin sends that its enum lacks is a malformed reply. A field is never a struct.
 
 The plugin guide's `@local/tracker` lists issues and orders them, passing a listed issue as a later positional and as a named-only argument ([A handle in any parameter](../plugins.md#a-handle-in-any-parameter)):
 
@@ -5803,7 +5799,7 @@ order :: service(interval) {
     if len(issues) < 2 { return }
     lead := issues[0]
     for issue in slice(issues, 1) {
-      _ = tracker.relate("ENG", issue, .Blocked_By, lead)
+      _ = tracker.relate("ENG", issue, Blocked_By, lead)
       _ = tracker.move_to("ENG", issue, "Next", after=lead)
     }
   }
@@ -5860,7 +5856,7 @@ log_lines 500
 ```
 
 - **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afk` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file. A configuration a joined machine runs reads the file among its own files, `plugins/@examples/web_ui.afk` from its root, and never the machine's.
-- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5). The fallback is a literal, or a `fail(…)` that fails the load when the variable is unset, for a value the plugin cannot do without: `token env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")` (§5.2). A key of an enum takes its member as the bare word, `theme Dark`, as a setting does (§5.3): `theme .Dark` is `.Dark is no setting value`, hint `write Dark`.
+- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5). The fallback is a literal, or a `fail(…)` that fails the load when the variable is unset, for a value the plugin cannot do without: `token env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")` (§5.2). A key of an enum takes its member as the bare word, `theme Dark`, as a setting does (§5.3).
 - **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result: a companion at start and on every reload, a provider in each request that starts it for one action or withable (§13.5, §13.8). A reload's changed file reaches a provider's next call. A key written `nil` reaches the plugin as `null`, its default not filled in; a key left out takes its default, or is not sent when it has none.
 - **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.
 - **Ignored files.** A file for a plugin that is not installed, for a conf pack, or for a companion or provider with no config schema, is a warning, and nothing reads it.
@@ -5872,7 +5868,7 @@ log_lines 500
 - `a settings file declares nothing`. Hint: `` write `key value` ``.
 - `a settings file holds no code`. Hint: `` code lives in the config tree's services; this file takes `key value` settings ``.
 - `a settings file value is a literal or env.get(…)`. Hint: `write the value itself, or env.get("NAME") ?? … to read it from the environment`.
-- `failed at load: WEB_UI_TOKEN is unset`, at a `fail(…)` on the right of `??` whose variable is unset, with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil or an .Err at load; set what the left side reads, or give ?? a value to fall back on`.
+- `failed at load: WEB_UI_TOKEN is unset`, at a `fail(…)` on the right of `??` whose variable is unset, with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil or an Err at load; set what the left side reads, or give ?? a value to fall back on`.
 - `unknown setting "<key>" for plugin @examples/web_ui`. Hint: `did you mean "port"?`.
 - `expected int, found str`, with the note `setting "port" takes an int`. Hint: `write 8080 without quotes`.
 - `expected int, found nil`, for `nil` where the key's type is not a `T?`. Hint: `only an int? holds nil; an int never does`.
@@ -5939,7 +5935,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `ai:claude`, `ai:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
-- **No call fails the run by itself** (§4.13). A function that can fail returns a result of its package's error, `.Ok` when it worked, and one that runs a program a `result[afkd.Process_Result, afkd.Process_Error]`. The few faults that do fail the run are listed with their functions.
+- **No call fails the run by itself** (§4.13). A function that can fail returns a result of its package's error, `Ok` when it worked, and one that runs a program a `result[afkd.Process_Result, afkd.Process_Error]`. The few faults that do fail the run are listed with their functions.
 - **Calls at load.** A function whose row says `yes` under At load also runs in a constant, a setting, a parameter's default and a proc one of them calls (§5.2), computing what it computes in a run. `path.home`, `path.abs`, the clock, files, the shell and the network do not.
 - The functions are called, never read as values (§6.4), but `int.to_str`, `float.to_str` and `bool.to_str`, which are also values of type `proc(n: int) -> str`, `proc(x: float) -> str` and `proc(b: bool) -> str` (§2.7, §14.9).
 
@@ -5949,7 +5945,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | --- | --- | --- |
 | `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` warns at each (§16.4) | no |
 | `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
-| `queue(q: afkd.Queue, ~priority: afkd.Priority = .Normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
+| `queue(q: afkd.Queue, ~priority: afkd.Priority = Normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
 | `unqueue(q: afkd.Queue) -> afkd.Scope` | a withable: gives back the run's place on lane `q` for its block, and takes it again after (§9.4) | no |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
 | `delete_key(m, key)` | removes `key` from a map that a local holds (§4.4); a statement only | no |
@@ -5965,15 +5961,15 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ | yes |
 | `fail(reason := "failed") -> !` | ends the run with a fault (§4.9); it never returns | yes |
 | `inspect(x: T, ~want: str? = nil)` | in a test, fails it unless `x` written as source, on one line, is `want`; a statement only (§19.5) | no |
-| `.Ok(value) -> result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) | no |
-| `.Err(error) -> result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) | no |
+| `Ok(value) -> result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) | no |
+| `Err(error) -> result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) | no |
 
-**`sh`** runs the string `cmd` with `/bin/sh` in a process group of its own, in the current directory, and gives `.Ok` of an `afkd.Process_Result` when it exits 0, and `.Err` of an `afkd.Process_Error` when it does not (§2.8):
+**`sh`** runs the string `cmd` with `/bin/sh` in a process group of its own, in the current directory, and gives `Ok` of an `afkd.Process_Result` when it exits 0, and `Err` of an `afkd.Process_Error` when it does not (§2.8):
 
 - **The string** goes to `/bin/sh -c` as written, so pipes, `&&`, redirects, globs and `$VARS` work. `#{…}` in it is ordinary interpolation and is not quoted; quoting is what a `$` line does (§4.10). A program and its arguments that no shell may read are `exec`'s, below.
-- **A missing program** gives an `.Err` whose `code` is `127`, whose `message` is `exit status 127`, and whose `stderr` holds the shell's `not found` line.
-- **`timeout`** bounds the call, 10 minutes unless written. When it runs out, the process group gets SIGTERM, then SIGKILL 10 seconds later, and the result is an `.Err` whose `code` is `-1` and whose `message` is `timed out after 10m`, in the timeout's own spelling. There is no unbounded call: a long command writes its bound, `timeout=4h`.
-- **`detached=true`** returns `.Ok` as soon as the command is spawned, its `stdout` and `stderr` empty, and the command is never awaited, so it takes no `timeout`. A command that cannot be spawned is an `.Err`.
+- **A missing program** gives an `Err` whose `code` is `127`, whose `message` is `exit status 127`, and whose `stderr` holds the shell's `not found` line.
+- **`timeout`** bounds the call, 10 minutes unless written. When it runs out, the process group gets SIGTERM, then SIGKILL 10 seconds later, and the result is an `Err` whose `code` is `-1` and whose `message` is `timed out after 10m`, in the timeout's own spelling. There is no unbounded call: a long command writes its bound, `timeout=4h`.
+- **`detached=true`** returns `Ok` as soon as the command is spawned, its `stdout` and `stderr` empty, and the command is never awaited, so it takes no `timeout`. A command that cannot be spawned is an `Err`.
 - **`capture=false`** streams the output to the run's log only and leaves `stdout` and `stderr` empty. Otherwise all of the output is captured, with no cap, and it reaches the log too.
 - **`cwd`** resolves against the current directory, and **`env`** overlays variables on those already in effect (§17.4), for this call only.
 - A `$` line is `sh` with its defaults, or with the options in its `$(…)`, as a statement or as a value (§4.10).
@@ -5989,16 +5985,16 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 ```afk
 name := "café menu; v2 — メニュー"
 match exec([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], timeout=2m) {
-  .Ok(_) => { }
-  .Err(copied) => fail("cp: #{copied.message}\n#{copied.stderr}")
+  Ok(_) => { }
+  Err(copied) => fail("cp: #{copied.message}\n#{copied.stderr}")
 }
 count := match sh("ls drafts | wc -l", capture=true, cwd="site") {
-  .Ok(listed) => listed.stdout
-  .Err(e) => fail("ls: #{e.message}")
+  Ok(listed) => listed.stdout
+  Err(e) => fail("ls: #{e.message}")
 }
 match sh("./serve --port 5173", detached=true, env={ PORT: "5173", LANG: "ja_JP.UTF-8" }) {
-  .Ok(_) => { }
-  .Err(served) => fail("the server did not launch: #{served.message}")
+  Ok(_) => { }
+  Err(served) => fail("the server did not launch: #{served.message}")
 }
 $ echo #{count} #{len(name)} #{contains([ "a", "b" ], "b")}
 ```
@@ -6074,18 +6070,18 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 | `fs.temp_dir() -> afkd.Scope` | a withable: runs its block in a new directory, removed after it | no |
 | `fs.lock(path: str) -> afkd.Scope` | a withable: holds an exclusive lock on the file `path` for its block | no |
 
-- **`fs.read_file`** returns a result: `.Ok` of the text, or `.Err` of the error, read with `match` or `??` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
+- **`fs.read_file`** returns a result: `Ok` of the text, or `Err` of the error, read with `match` or `??` (§4.13). Its error's `message` is the bare reason: `no such file`, `permission denied`, `is a directory`, `not UTF-8 text`, or the host's own text.
 - **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
 - **The predicates** answer and cannot fail, so they return a `bool`. One alone as a statement is §4.2's warning.
-- **`fs.make_dir`, `fs.remove_file` and `fs.remove_dir`** return `.Ok(nil)`, or `.Err` of an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
+- **`fs.make_dir`, `fs.remove_file` and `fs.remove_dir`** return `Ok(nil)`, or `Err` of an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
 - **`fs.list_dir`** gives every name in the directory but `.` and `..`, a hidden one too, sorted byte-wise, as `sort` sorts strings. A link to a directory is listed through. Its error's `message` is `no such directory`, `not a directory`, `permission denied`, `a name in it is not UTF-8`, or the host's text.
 - **`fs.glob`** splits its pattern on `/` and drops empty names. `*` matches any run of characters within one name, and `?` one character. `**`, which must be a whole name, matches zero or more directories, so `docs/**/*.md` finds `docs/a.md` and `docs/日本/b.md`; as the last name it matches every entry beneath. None of the three matches a name that starts with `.` unless the pattern's name starts with one too, so `**` never walks into `.git`. `**` never enters a symlinked directory, so it cannot loop, but a `*` or a literal name follows one. There is no escape and no `[…]`: `[` is an ordinary character.
-- **A glob's paths** are the pattern's literal names as written, joined by `/` to the names matched: relative for a relative pattern, so `./docs/*.md` gives `./docs/a.md`, and absolute for an absolute one. They are sorted byte-wise, with no path twice. A pattern that matches nothing gives `.Ok([ ])`. A directory the walk cannot read, and a name that is not UTF-8, are skipped, as a shell skips them. The error, whose `path` is the pattern, is only `the pattern is empty` or `** must be a whole name between separators, as in "docs/**/*.md"`.
+- **A glob's paths** are the pattern's literal names as written, joined by `/` to the names matched: relative for a relative pattern, so `./docs/*.md` gives `./docs/a.md`, and absolute for an absolute one. They are sorted byte-wise, with no path twice. A pattern that matches nothing gives `Ok([ ])`. A directory the walk cannot read, and a name that is not UTF-8, are skipped, as a shell skips them. The error, whose `path` is the pattern, is only `the pattern is empty` or `** must be a whole name between separators, as in "docs/**/*.md"`.
 - **`fs.copy`** copies a file with its permission bits, replacing a file at `to`; a link given as `from` is followed. A directory is copied whole to a `to` that must not exist: links inside it are copied as links, and fifos, sockets and devices are skipped. `to` is always the copy itself, never a directory to copy into, as `cp` would guess. A directory copy that fails partway leaves what it copied.
 - **`fs.move`** renames `from` to `to`, a link as the link. Across devices it copies, then removes `from` only once the copy landed. A file at `to` is replaced; a directory at `to` never is. A move onto another name of the same file, a hard link to it, changes nothing, as `rename` does.
 - **A copy's or a move's error** names the side that failed in its `path`: `no such file` for a missing `from`; `no such directory` for a missing parent of `to`, `already exists` for a directory onto anything, `is a directory` for a file onto a directory, and `cannot copy a directory into itself` or `cannot move a directory into itself`, all on `to`. `fs.copy` onto `from` itself, through a link or a hard link too, is `from and to are the same file`, and the file is left whole. `permission denied`, or the host's text, is on whichever side refused.
 - **`fs.append_file`** adds `text` as UTF-8 at the file's end, creating a missing file, as a shell's `>>` does. It never creates a missing parent. Its errors are `fs.write_file`'s.
-- **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. A failed `fs.stat` is an `.Err`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
+- **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. A failed `fs.stat` is an `Err`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
 - **`fs.sha256`** gives the file's checksum, its bytes read in pieces, and its error is `fs.read_file`'s (§14.13).
 - **`fs.symlink`** writes `target` as given, so a relative target is relative to the link's own directory, as with `ln -s`. A link already at `link` is replaced in one rename, as `ln -sfn` replaces it. Any other entry there is `already exists`. The error's `path` is `link`.
 - **`with fs.temp_dir()`** makes `temp-<n>` under the run's scratch dir, the first `n` free from 1, and moves the current directory into it for the block (§17.3). A jail always binds the scratch dir read-write (§8.2). `with` binds no name, so the block reaches the directory as its current one: `path.abs(".")` names it, and a path taken before the `with` needs `path.abs` first. The directory and all in it are removed when the block ends, however it ends. One that cannot be removed is reported as a `✗` line under the scope's line, and the block's outcome stands.
@@ -6097,17 +6093,17 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 ```afk
 dir := "#{run.scratch_dir}/notes — メモ"
 match fs.make_dir(dir, parents=true) {
-  .Ok(_) => { }
-  .Err(made) => fail("cannot make #{made.path}: #{made.message}")
+  Ok(_) => { }
+  Err(made) => fail("cannot make #{made.path}: #{made.message}")
 }
 mut plan := ""
 match fs.read_file("plans/今週の計画.md") {
-  .Ok(text) => plan = text
-  .Err(err) => plan = "no plan yet: #{err.message}"
+  Ok(text) => plan = text
+  Err(err) => plan = "no plan yet: #{err.message}"
 }
 match fs.write_file("#{dir}/plan.md", plan) {
-  .Ok(_) => { }
-  .Err(written) => fail(written.message)
+  Ok(_) => { }
+  Err(written) => fail(written.message)
 }
 if fs.exists("cache") && !fs.is_file("cache") {
   _ = fs.remove_dir("cache", recursive=true, force=true)
@@ -6127,26 +6123,26 @@ main :: proc(args: list[str]) {
   with fs.lock("#{site}.lock") {
     mut pages: list[str] = [ ]
     match fs.glob("#{site}/docs/**/*.md") {
-      .Ok(found) => pages = found
-      .Err(bad) => fail("#{bad.path}: #{bad.message}")
+      Ok(found) => pages = found
+      Err(bad) => fail("#{bad.path}: #{bad.message}")
     }
     with fs.temp_dir() {
       for page in pages {
         match fs.copy(page, path.base(page)) {
-          .Ok(_) => { }
-          .Err(copied) => fail("cannot copy #{copied.path}: #{copied.message}")
+          Ok(_) => { }
+          Err(copied) => fail("cannot copy #{copied.path}: #{copied.message}")
         }
       }
       $ tar -czf pages.tgz *.md
       _ = fs.make_dir("#{site}/releases", parents=true)
       match fs.move("pages.tgz", "#{site}/releases/pages.tgz") {
-        .Ok(_) => { }
-        .Err(moved) => fail("cannot keep the build: #{moved.message}")
+        Ok(_) => { }
+        Err(moved) => fail("cannot keep the build: #{moved.message}")
       }
     }
     match fs.stat("#{site}/releases/pages.tgz") {
-      .Ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
-      .Err(err) => fail(err.message)
+      Ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")
+      Err(err) => fail(err.message)
     }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
     names := fs.list_dir("#{site}/releases") ?? [ ]
@@ -6157,7 +6153,7 @@ main :: proc(args: list[str]) {
 
 **Errors**
 
-- `expected str, found result[str, fs.Error]`, for `fs.read_file(p)` where its text is expected, and `fs.read_file(p) gives one result[str, fs.Error], not 2 values` for `text, err := fs.read_file(p)` (§4.3). Hint: `match it: match fs.read_file(p) { .Ok(text) => …; .Err(err) => … }`. `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256` read the same.
+- `expected str, found result[str, fs.Error]`, for `fs.read_file(p)` where its text is expected, and `fs.read_file(p) gives one result[str, fs.Error], not 2 values` for `text, err := fs.read_file(p)` (§4.3). Hint: `match it: match fs.read_file(p) { Ok(text) => …; Err(err) => … }`. `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256` read the same.
 - `std namespace fs has no member "read"`, for `fs.read`. Hint: `write fs.read_file`.
 - `std namespace fs has no member "<name>"`. Hint: the member it is close to, `did you mean "glob"?` for `fs.globb`, or else `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock`.
 - `missing argument to of fs.copy`, for `fs.copy(from)`, and `missing argument link of fs.symlink`, for `fs.symlink(target)`.
@@ -6192,20 +6188,20 @@ main :: proc(args: list[str]) {
 | `git.clone(url: str, dir: str) -> result[nil, git.Error]` | clones `url` into the new directory `dir` | no |
 
 - **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, or in the checkout `repo` names, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is a `$` line with options, `$(timeout=1h) git clone …` (§4.10).
-- **`repo`** names the checkout a call acts on, and every call but `git.clone`, which makes one, takes it. `nil`, the default, is the current directory's, and a relative path is resolved against the current directory, so `git.is_clean(repo="../plugins")` reads the checkout beside it. A call given a `repo` runs `git -C <repo>`, so a `repo` that is no checkout fails the call as git fails it, with git's own message: a read or a write gives `.Err` of a `git.Error`, `exit status 128: fatal: not a git repository …`, or for a directory that is not there `exit status 128: fatal: cannot change to '<repo>': No such file or directory`; `git.fetch` gives the same as an `afkd.Process_Error`; and `with git.worktree` fails the run at the `with`.
-- **`git.fetch`** gives the result of `git fetch <remote> <ref>` as `sh` does: `.Ok` of an `afkd.Process_Result`, or `.Err` of an `afkd.Process_Error`.
-- **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `.Ok(true)` when `commit` is reachable from `into` and `.Ok(false)` when it is not. `into` is named-only and required.
+- **`repo`** names the checkout a call acts on, and every call but `git.clone`, which makes one, takes it. `nil`, the default, is the current directory's, and a relative path is resolved against the current directory, so `git.is_clean(repo="../plugins")` reads the checkout beside it. A call given a `repo` runs `git -C <repo>`, so a `repo` that is no checkout fails the call as git fails it, with git's own message: a read or a write gives `Err` of a `git.Error`, `exit status 128: fatal: not a git repository …`, or for a directory that is not there `exit status 128: fatal: cannot change to '<repo>': No such file or directory`; `git.fetch` gives the same as an `afkd.Process_Error`; and `with git.worktree` fails the run at the `with`.
+- **`git.fetch`** gives the result of `git fetch <remote> <ref>` as `sh` does: `Ok` of an `afkd.Process_Result`, or `Err` of an `afkd.Process_Error`.
+- **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `Ok(true)` when `commit` is reachable from `into` and `Ok(false)` when it is not. `into` is named-only and required.
 - **`git.rev_parse`** runs `git rev-parse --verify`, and gives the full hash of the object `rev` names: the commit of a branch or of `HEAD~1`, and the tag object of an annotated tag. `v1.0^{commit}` names that tag's commit.
-- **`git.current_branch`** runs `git symbolic-ref HEAD`, and gives the branch without its `refs/heads/`: `feat/日本` for `refs/heads/feat/日本`. On a detached head it gives `.Ok(nil)`. A new repository's branch is named before its first commit.
+- **`git.current_branch`** runs `git symbolic-ref HEAD`, and gives the branch without its `refs/heads/`: `feat/日本` for `refs/heads/feat/日本`. On a detached head it gives `Ok(nil)`. A new repository's branch is named before its first commit.
 - **`git.is_clean`** gives `true` when `git status --porcelain` lists nothing: no change staged, no change unstaged and no untracked file. An ignored file does not count.
 - **`git.changed_files`** runs `git diff --name-only` between the commits `from` and `to`: every path that differs between the two, in git's order, relative to the repository's top. A rename lists its old path and its new one, and a deleted file is listed. A name comes back as git stores it, with no quoting: `notes — メモ.md`, `it's "quoted".md`.
-- **A read that fails**, as outside a repository, for an unknown revision, or with git missing, gives an `.Err` of a `git.Error`. Each read returns a result (§4.13).
-- **The writes**, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, give `.Ok(nil)` when git exits 0, and `.Err` of a `git.Error` when it does not.
+- **A read that fails**, as outside a repository, for an unknown revision, or with git missing, gives an `Err` of a `git.Error`. Each read returns a result (§4.13).
+- **The writes**, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, give `Ok(nil)` when git exits 0, and `Err` of a `git.Error` when it does not.
 - **A `git.Error`'s `message`** is how git ended, and what git wrote to stderr, or to stdout when stderr is empty: `exit status 128: fatal: Not a valid object name nope`, and for a commit with nothing staged `exit status 1: On branch main` and the rest of git's status, which ends `nothing to commit, working tree clean`. A command that wrote nothing gives the bare `exit status 128`, a killed one `killed by SIGTERM`, a timed-out one `timed out after 10m`.
 - **`git.checkout(rev)`** checks out a branch, or detaches `HEAD` at any other revision. A branch only a remote has, such as `feat/日本` beside `origin/feat/日本`, is created to track it.
 - **`git.reset(rev)`** is git's mixed reset: it moves the current branch and the index to `rev`, and leaves the working tree. `hard=true` resets the working tree too.
 - **`git.rebase(onto)`** replays the current branch's commits onto `onto`. A rebase that stops, as on a conflict, is aborted before the call returns, so the branch and the working tree are as the call found them, and its `git.Error` carries git's own message. A rebase already in progress, from a `$ git rebase` that stopped or a run killed mid-rebase, is left as it is, with whatever was resolved in it: git refuses to start another, and that refusal is the call's `git.Error`. A job that resolves conflicts runs `$ git rebase` itself.
-- **`git.add(paths)`** stages each path, a removed file's removal included: `git.add([ "." ])` stages everything under the current directory. An empty list stages nothing and gives `.Ok(nil)`.
+- **`git.add(paths)`** stages each path, a removed file's removal included: `git.add([ "." ])` stages everything under the current directory. An empty list stages nothing and gives `Ok(nil)`.
 - **`git.commit(message)`** commits what is staged. Nothing staged is an error.
 - **`git.push(remote, ref)`** pushes `ref`, one word that may be a refspec: `"HEAD:refs/heads/main"`. `force=true` pushes with `--force`.
 - **`git.clone(url, dir)`** clones into `dir`, relative to the current directory, which must be missing or empty.
@@ -6224,15 +6220,15 @@ release_notes :: service(manual) {
 
   on_run proc(run) {
     match git.fetch("origin", "release/2.0") {
-      .Ok(_) => { }
-      .Err(fetched) => fail("git fetch: #{fetched.message}")
+      Ok(_) => { }
+      Err(fetched) => fail("git fetch: #{fetched.message}")
     }
     merged := git.is_merged("feat/日本語", into="origin/release/2.0") ?? fail("cannot tell")
     if !merged { return }
     with git.worktree("origin/release/2.0") {
       match fs.read_file("CHANGELOG.md") {
-        .Ok(notes) => $ ./publish-notes.sh #{notes}
-        .Err(read_err) => fail(read_err.message)
+        Ok(notes) => $ ./publish-notes.sh #{notes}
+        Err(read_err) => fail(read_err.message)
       }
     }
   }
@@ -6252,48 +6248,48 @@ changelog :: service(manual) {
   on_run proc(run) {
     if !fs.is_dir("vendor/plugins") {
       match git.clone("https://example.com/afkd-plugins.git", "vendor/plugins") {
-        .Ok(_) => { }
-        .Err(cloned) => fail(cloned.message)
+        Ok(_) => { }
+        Err(cloned) => fail(cloned.message)
       }
     }
     match git.fetch("origin", "feat/日本語") {
-      .Ok(_) => { }
-      .Err(fetched) => fail("git fetch: #{fetched.message}")
+      Ok(_) => { }
+      Err(fetched) => fail("git fetch: #{fetched.message}")
     }
     match git.checkout("feat/日本語") {
-      .Ok(_) => { }
-      .Err(moved) => fail(moved.message)
+      Ok(_) => { }
+      Err(moved) => fail(moved.message)
     }
     match git.rebase("origin/main") {
-      .Ok(_) => { }
-      .Err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
+      Ok(_) => { }
+      Err(stopped) => fail("the rebase stopped, and was aborted: #{stopped.message}")
     }
     mut on := ""
     match git.current_branch() {
-      .Ok(branch) => on = branch ?? fail("HEAD is detached")
-      .Err(err) => fail(err.message)
+      Ok(branch) => on = branch ?? fail("HEAD is detached")
+      Err(err) => fail(err.message)
     }
     mut files: list[str] = [ ]
     match git.changed_files("origin/main") {
-      .Ok(changed) => files = changed
-      .Err(diff_err) => fail(diff_err.message)
+      Ok(changed) => files = changed
+      Err(diff_err) => fail(diff_err.message)
     }
     match fs.write_file("ノート/changes — 日本.md", "#{len(files)} files differ from main\n") {
-      .Ok(_) => { }
-      .Err(wrote) => fail(wrote.message)
+      Ok(_) => { }
+      Err(wrote) => fail(wrote.message)
     }
     if git.is_clean() ?? false { return }
     match git.add([ "ノート/changes — 日本.md" ]) {
-      .Ok(_) => { }
-      .Err(staged) => fail(staged.message)
+      Ok(_) => { }
+      Err(staged) => fail(staged.message)
     }
     match git.commit("docs: what #{on} changes ✓") {
-      .Ok(_) => { }
-      .Err(done) => fail(done.message)
+      Ok(_) => { }
+      Err(done) => fail(done.message)
     }
     match git.push("origin", "HEAD:refs/heads/#{on}") {
-      .Ok(_) => { }
-      .Err(pushed) => {
+      Ok(_) => { }
+      Err(pushed) => {
         _ = git.reset("HEAD~1")
         fail("the push was refused: #{pushed.message}")
       }
@@ -6321,16 +6317,16 @@ bump_plugins :: service(manual) {
       with git.worktree("origin/main", repo=plugins) {
         $ ./bump-afkd.sh #{version}
         match git.add([ "." ]) {
-          .Ok(_) => { }
-          .Err(staged) => fail(staged.message)
+          Ok(_) => { }
+          Err(staged) => fail(staged.message)
         }
         match git.commit("chore: build against afkd #{version} ✓") {
-          .Ok(_) => { }
-          .Err(done) => fail(done.message)
+          Ok(_) => { }
+          Err(done) => fail(done.message)
         }
         match git.push("origin", "HEAD:refs/heads/main") {
-          .Ok(_) => { }
-          .Err(pushed) => fail(pushed.message)
+          Ok(_) => { }
+          Err(pushed) => fail(pushed.message)
         }
       }
     }
@@ -6350,7 +6346,7 @@ bump_plugins :: service(manual) {
 - `std namespace git has no member "checkuot"`. Hint: `did you mean "checkout"?`, or `its members are fetch, is_merged, worktree, rev_parse, current_branch, is_clean, changed_files, checkout, reset, rebase, add, commit, push and clone`.
 - `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }` (§4.12).
 - Warning: `the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used` (§4.2).
-- Warning: `the result[nil, git.Error] that git.commit returns is never used`. Hint: `match it, as in match git.commit(…) { .Ok(_) => { }; .Err(e) => fail(e.message) }, or drop it with _ = git.commit(…)` (§4.2).
+- Warning: `the result[nil, git.Error] that git.commit returns is never used`. Hint: `match it, as in match git.commit(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = git.commit(…)` (§4.2).
 - Warning: `this sh command duplicates git.fetch` (§14.2).
 - Fails the run: `could not create worktree from '<rev>': the run is inside the worktree <dir> of the same repository; a parallel branch can cut one of its own`, for a `with git.worktree` inside another of the same repository, and `could not create worktree from '<rev>': <git's message>`, for one git cannot cut, as from an unknown revision or in a `repo` that is no checkout.
 
@@ -6407,32 +6403,32 @@ sync :: service(interval) {
 | `afkd.run(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | the run is delivered, not finished | no |
 
 - **`s`** is the service's name as a string, or `self` (§10.7). The name is the service's identity, the one the CLI and `afkd top` print: `develop` in package main and `lunchbox.develop` in package `lunchbox`, whatever package the call is written in. The plain name reaches the service and every live copy of it, `"develop.1"` one copy, and `"develop.#{i}"` a computed one (§10.6).
-- **A name written as a literal** in a daemon config's code, with no `daemon`, is checked at load against the config's own services, so a misspelt one is an error with the did-you-mean an unknown name gets (§1.4). A copy's literal names a declared service, whatever its index. A computed name is judged when the call runs: one the daemon has no service by is a no-op that returns `.Ok(nil)`, as an index past the last copy is. A script's call, and any call with a `daemon`, is the daemon's it reaches to judge, which returns `no service named … at <endpoint>` for a name it has no service by (§18.4).
+- **A name written as a literal** in a daemon config's code, with no `daemon`, is checked at load against the config's own services, so a misspelt one is an error with the did-you-mean an unknown name gets (§1.4). A copy's literal names a declared service, whatever its index. A computed name is judged when the call runs: one the daemon has no service by is a no-op that returns `Ok(nil)`, as an index past the last copy is. A script's call, and any call with a `daemon`, is the daemon's it reaches to judge, which returns `no service named … at <endpoint>` for a name it has no service by (§18.4).
 - **`daemon`** is the daemon the call reaches, from `afkd.connect` (§14.7). `nil`, written or left out, is the daemon the code runs on, or a script's local daemon. With a daemon the call sends what `afkd @host stop` sends, over TCP with the same waits, `timeout` and results, and a name there is never the running service: `self` names this daemon's, so `self` with a `daemon` is an error.
-- **`wait`** is `false` unless written: the call sends the action and returns `.Ok(nil)` at once. With `wait=true` it returns when the action completes, as the table says, bounded by `timeout`. A call on the running service, named as `self`, by its identity or by its family's base name, never waits: `wait=true` on it is an error.
-- **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns `.Err` of an `afkd.Daemon_Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call without `wait=true` does not wait, so it takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `afkd.stop("develop", wait=true, timeout=2h)`.
-- **Actions on the running service are deferred.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)`, and the same through the service's identity, return `.Ok(nil)` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `afkd.start(self)` is an error: the service is running.
-- **Each returns** `.Ok(nil)` when it completed or was deferred, and `.Err` of an `afkd.Daemon_Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`. A call that reaches a daemon over its endpoint also returns one when the daemon is unreachable, refuses the password or asks for one the call has none for, has no service by the name, or does not answer. Its `message` starts with the call and names the endpoint: `afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, password=…)`.
+- **`wait`** is `false` unless written: the call sends the action and returns `Ok(nil)` at once. With `wait=true` it returns when the action completes, as the table says, bounded by `timeout`. A call on the running service, named as `self`, by its identity or by its family's base name, never waits: `wait=true` on it is an error.
+- **`timeout`** bounds a wait and nothing else, 10 minutes unless written. The action is sent first, and only the waiting is bounded: when the bound runs out, the call returns `Err` of an `afkd.Daemon_Error` whose `message` is `timed out after 10m`, in the timeout's own spelling, and the action still goes ahead. A call without `wait=true` does not wait, so it takes no `timeout`. There is no unbounded wait: a long drain writes its bound, `afkd.stop("develop", wait=true, timeout=2h)`.
+- **Actions on the running service are deferred.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)`, and the same through the service's identity, return `Ok(nil)` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `afkd.start(self)` is an error: the service is running.
+- **Each returns** `Ok(nil)` when it completed or was deferred, and `Err` of an `afkd.Daemon_Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`. A call that reaches a daemon over its endpoint also returns one when the daemon is unreachable, refuses the password or asks for one the call has none for, has no service by the name, or does not answer. Its `message` starts with the call and names the endpoint: `afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, password=…)`.
 - A wait returns early when the calling service is stopped or the daemon drains (§17.6).
 
 <!-- validate: steps -->
 ```afk
 match afkd.stop("develop", wait=true, timeout=2h) {
-  .Ok(_) => { }
-  .Err(stopped) => fail("#{stopped.service} did not drain: #{stopped.message}")
+  Ok(_) => { }
+  Err(stopped) => fail("#{stopped.service} did not drain: #{stopped.message}")
 }
 $ ./migrate-database.sh --region 東京
 _ = afkd.start("develop", wait=false)
 for i in 0..<2 {
   match afkd.run("develop.#{i}", wait=true) {
-    .Ok(_) => { }
-    .Err(ran) => fail("develop.#{i}: #{ran.message}")
+    Ok(_) => { }
+    Err(ran) => fail("develop.#{i}: #{ran.message}")
   }
 }
 orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
 match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
-  .Ok(_) => { }
-  .Err(drained) => fail("stop on orion: #{drained.message}")
+  Ok(_) => { }
+  Err(drained) => fail("stop on orion: #{drained.message}")
 }
 ```
 
@@ -6461,16 +6457,16 @@ match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
 | `afkd.reset_capacity(q: str, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | restores lane `q`'s declared capacity | no |
 | `afkd.connect(endpoint: str, ~password: str? = nil) -> afkd.Daemon` | names the daemon at `endpoint`, `host[:port]`, which each call made with it dials | no |
 
-- **`afkd.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call gives an `.Err`.
+- **`afkd.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call gives an `Err`.
 - **`afkd.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
 - **`afkd.is_stopping`** is `true` once a stop, a restart or a quit drains the run it is called in, and `false` until then (§17.6). It reads the drain that wakes `time.sleep` (§14.8), so it is `true` wherever a stop cuts a sleep short: in the run's code and the procs it calls, a `parallel` branch, an agent's tool, `on_start` when a stop lands during it, and `on_stop` after a stop. A tracker's hooks run to their end whatever the stop, so a hook reads `false`. It reads the run, not a daemon, and takes no `daemon`. In a script, which no stop drains, it is `false` until Ctrl-C ends the run at its next statement (§18.3). A loop checks it before each try (§17.6).
 - **`q`** is the lane's name as a string, its identity as for a service, matched as `afkd queue` matches one, case aside. A literal in a daemon config's code with no `daemon` is checked at load against the config's own queues, as a service's is (§14.6).
 - **`daemon`** is the daemon the call reaches, as for a service (§14.6): `nil` is the local one, and with a daemon the call is the one `afkd @host reload`, `afkd @host queue` or a quit sends, with the same results.
-- **`afkd.get_capacity`** returns `.Ok` of the capacity lane `q` has now, the declared one or the one `afkd.set_capacity`, the CLI or the dashboard last set until a reload or a restart restores it (§9.3). It returns a result, read with `match` or `??` (§4.13). A lane it cannot read gives an `.Err` of an `afkd.Daemon_Error` whose `service` is `""`.
+- **`afkd.get_capacity`** returns `Ok` of the capacity lane `q` has now, the declared one or the one `afkd.set_capacity`, the CLI or the dashboard last set until a reload or a restart restores it (§9.3). It returns a result, read with `match` or `??` (§4.13). A lane it cannot read gives an `Err` of an `afkd.Daemon_Error` whose `service` is `""`.
 - **`afkd.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
 - In a script, every call that takes a `daemon` and is given none asks the local daemon (§18.4).
 - **`afkd.connect`** names a daemon as the CLI's `@host[:port]` target does: a host name or an IP address, the port 8788 unless written, and an IPv6 address in brackets when it carries a port, as in `[2001:db8::1]:9000`. It dials nothing and never fails: each call made with it dials, so a host that is down, a refused password or an endpoint that is not a `host[:port]` is that call's error. An endpoint written as a literal that is not one is a load error.
-- **`password`** is the one the daemon's `daemon { password }` gates its endpoint with. It is the only password the call dials with: `nil`, written or left out, dials with none, in a script and in a service's code alike. A gated daemon's call with no password gives an `.Err` that says to write one, and never prompts.
+- **`password`** is the one the daemon's `daemon { password }` gates its endpoint with. It is the only password the call dials with: `nil`, written or left out, dials with none, in a script and in a service's code alike. A gated daemon's call with no password gives an `Err` that says to write one, and never prompts.
 
 The example narrows a lane for one step and then puts back the capacity it found, which may be one the dashboard set, where `afkd.reset_capacity` would restore the declared one.
 
@@ -6478,18 +6474,18 @@ The example narrows a lane for one step and then puts back the capacity it found
 ```afk
 mut capacity := 0
 match afkd.get_capacity("heavy") {
-  .Ok(now) => capacity = now
-  .Err(err) => fail("cannot read the lane: #{err.message}")
+  Ok(now) => capacity = now
+  Err(err) => fail("cannot read the lane: #{err.message}")
 }
 match afkd.set_capacity("heavy", 1) {
-  .Ok(_) => { }
-  .Err(narrowed) => fail("cannot narrow the lane: #{narrowed.message}")
+  Ok(_) => { }
+  Err(narrowed) => fail("cannot narrow the lane: #{narrowed.message}")
 }
 $ ./reindex.sh --lang ja
 _ = afkd.set_capacity("heavy", capacity)
 match afkd.reload() {
-  .Ok(_) => { }
-  .Err(reloaded) => $ echo "no reload: #{reloaded.message}"
+  Ok(_) => { }
+  Err(reloaded) => $ echo "no reload: #{reloaded.message}"
 }
 lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
 on_lab := afkd.get_capacity("heavy", daemon=lab) ?? -1
@@ -6535,7 +6531,7 @@ $ echo "heavy on lab: #{on_lab}"
 - **The zone** of `time.format`, `time.today` and `time.weekday` is the daemon's local zone, which `TZ` sets, and so is `time.parse`'s when the text gives no offset or zone of its own.
 - **`time.add`** moves the wall reading by `d`'s whole seconds, rounded down, so `time.add(t, 1500ms)` moves `time.to_unix(t)` on by 1 and `time.add(t, -500ms)` back by 1. It moves a monotonic reading by `d` exactly. A day is `24h` of elapsed time, so on the day summer time starts or ends, `time.add(time.today(), 24h)` is 01:00 or 23:00.
 - **`time.today`** is the first second of today's date: its midnight, or, where a change of offset skips midnight, the first second after it.
-- **`time.weekday`** gives a `time.Weekday` (§2.8), Monday first as ISO 8601 counts, the enum a `daily` or `hourly` service's `day` takes, so `time.weekday(time.now()) == PAYDAY` compares with a setting's day (§11.3). It is not ordered, so the weekend is `day == .Sat || day == .Sun`; `#{day}` writes `Sat`, and `time.format(t, "%u")` gives the number, Monday 1.
+- **`time.weekday`** gives a `time.Weekday` (§2.8), Monday first as ISO 8601 counts, the enum a `daily` or `hourly` service's `day` takes, so `time.weekday(time.now()) == PAYDAY` compares with a setting's day (§11.3). It is not ordered, so the weekend is `day == Sat || day == Sun`; `#{day}` writes `Sat`, and `time.format(t, "%u")` gives the number, Monday 1.
 - **A layout** is strftime's, as `date +FORMAT` writes it, and every other character in it is written as it is. `%-d` and the like drop a number's padding. `%c`, `%x`, `%X` and `%r` are the POSIX locale's, `Fri Oct  9 15:16:05 2026`, and the names are English. The full set is that of the Rust crate `jiff`'s strftime. A `%` that names no conversion is written as it is: `time.format(t, "%Y %Ö")` is `2026 %Ö`. So `time.format` cannot fail. The common conversions, for Friday 2026-10-09 15:16:05 in a zone at `+02:00`:
 
   | Conversion | Writes | Conversion | Writes |
@@ -6554,7 +6550,7 @@ $ echo "heavy on lab: #{on_lab}"
   | `%u` | `5`, Monday 1 to Sunday 7 | `%%` | `%` |
 
 - **`time.parse`** reads `text`, the whitespace around it trimmed, as strptime does, and the whole of it must match `layout`. The layout must give a date. A time of day left out is midnight, and fractions of a second are dropped. The text's place in time is the `%s` or the offset (`%z`, `%:z`) it gives, else the zone `%Q` reads, else the daemon's zone, where a local time a change of offset skips moves on by the gap and one it repeats is the earlier of the two.
-- **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. It is the `.Err` of `time.parse`'s result, read with `match`, and `??` gives the time or a fallback (§4.13).
+- **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. It is the `Err` of `time.parse`'s result, read with `match`, and `??` gives the time or a fallback (§4.13).
 - **The range** of a time is -377705023201 to 253402207200 seconds, about the years -9999 to 9999. `time.from_unix` outside it fails the run, and so does `time.add` moving a time out of it.
 - None of the calls opens a node in the run's tree (§17.7).
 - **At load.** `time.to_unix`, `time.from_unix`, `time.add`, `time.weekday`, `time.format` and `time.parse` run at load (§5.2), in the daemon's zone, which `TZ` sets, and compute what a run computes. A time made at load holds no monotonic reading, and `#{t}` at load writes its RFC 3339 text. `time.now`, `time.since`, `time.today` and `time.sleep` read the clock and do not run at load.
@@ -6568,8 +6564,8 @@ for round in 0..<12 {
     break
   }
   match writer("Draft section #{round + 1} of the café guide — カフェ ✓") {
-    .Ok(_) => { }
-    .Err(e) => fail("writer: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("writer: #{e.message}")
   }
 }
 $ echo took #{time.since(start)}, #{10m - time.since(start)} to spare
@@ -6596,7 +6592,7 @@ import "std:time"
 main :: proc(args: list[str]) {
   now := time.now()
   day := time.weekday(now)
-  if day == .Sat || day == .Sun {
+  if day == Sat || day == Sun {
     $ echo no releases at the weekend — 週末 ✓
     return
   }
@@ -6604,16 +6600,16 @@ main :: proc(args: list[str]) {
   $ mkdir -p builds/#{stamp}
   last := $ git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%S%z
   date := match last {
-    .Ok(out) => out.stdout
-    .Err(e) => fail("git log: #{e.message}")
+    Ok(out) => out.stdout
+    Err(e) => fail("git log: #{e.message}")
   }
   match time.parse(date, "%Y-%m-%dT%H:%M:%S%z") {
-    .Ok(committed) => {
+    Ok(committed) => {
       if time.since(committed) > 168h {
         $ echo the last commit is from #{time.format(committed, "%A %-d %B")}
       }
     }
-    .Err(err) => fail(err.message)
+    Err(err) => fail(err.message)
   }
   epoch := int.from_str(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
   $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}
@@ -6631,7 +6627,7 @@ main :: proc(args: list[str]) {
 - `expected time.Time, found int`, for `time.since(5)`. Note: `parameter t of time.since takes a time.Time`.
 - `expected int, found str`, for `time.from_unix("1793379900")`. Note: `parameter seconds of time.from_unix takes an int`. Hint: `write 1793379900 without quotes`.
 - `expected duration, found int`, for `time.add(t, 5)`. Note: `parameter d of time.add takes a duration`.
-- `expected time.Time, found result[time.Time, time.Error]`, for `time.parse(…)` where a time is expected, and `time.parse(…) gives one result[time.Time, time.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match time.parse(…) { .Ok(t) => …; .Err(err) => … }`, with the call as written.
+- `expected time.Time, found result[time.Time, time.Error]`, for `time.parse(…)` where a time is expected, and `time.parse(…) gives one result[time.Time, time.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match time.parse(…) { Ok(t) => …; Err(err) => … }`, with the call as written.
 - `result[time.Time, time.Error] values cannot be compared`, for `time.parse(…) == nil` (§2.13).
 - `cannot compare time.Weekday with int`, for `time.weekday(t) >= 6`. Hint: `compare values of one type`.
 - `cannot order time.Weekday`, for `time.weekday(t) < time.weekday(u)`. Hint: `enum values are not ordered: compare them with == or !=`.
@@ -6659,7 +6655,7 @@ main :: proc(args: list[str]) {
 - **Trimmed, then whole.** Leading and trailing whitespace is trimmed first, so a `$` command's output parses with its trailing newline. After that, the whole string is the number: `"42abc"`, `"4 2"` and `""` are not numbers.
 - **Decimal ASCII digits**, with an optional `+` or `-` glued to them, and `_` between two digits as in a literal (§1.7): `1_000` parses, and `_1`, `1_` and `1__0` do not.
 - **`int.from_str`** reads digits only, and takes `-9223372036854775808`, which no literal spells.
-- **`float.from_str` reads only real numbers**: digits with an optional `.` and fraction, and an optional exponent, `e` or `E` with its own sign: `1.5`, `.5`, `1.`, `42`, `1e3`, `-2.5e-3`. A digit stands on at least one side of the `.`. `nan`, `inf`, `infinity` and hex, in any case and with any sign, are not numbers, and a value too small to hold is `.Ok(0.0)`.
+- **`float.from_str` reads only real numbers**: digits with an optional `.` and fraction, and an optional exponent, `e` or `E` with its own sign: `1.5`, `.5`, `1.`, `42`, `1e3`, `-2.5e-3`. A digit stands on at least one side of the `.`. `nan`, `inf`, `infinity` and hex, in any case and with any sign, are not numbers, and a value too small to hold is `Ok(0.0)`.
 - **The error's `message`** is the bare reason: `not a number`, or `out of range` for an int outside the 64-bit range or a float too large for a double, such as `1e309`.
 - **Every `from_str` returns a result**, read with `match` or `??` (§4.13): `int.from_str(s) ?? fail("not a number")` is an `int`. A `from_str` never returns a `T?` or a value beside an error, here or in any std package that has one.
 - **`to_str` cannot fail**, so it returns no error. `int.to_str(n)` is the text `"#{n}"` gives, and `float.to_str(x)` the text `"#{x}"` gives.
@@ -6680,13 +6676,13 @@ main :: proc(args: list[str]) {
 ```afk
 counted := $ ./count-open-issues.sh --label 日本語
 count := match counted {
-  .Ok(p) => p.stdout
-  .Err(e) => fail("count-open-issues: #{e.message}")
+  Ok(p) => p.stdout
+  Err(e) => fail("count-open-issues: #{e.message}")
 }
 ratio := float.from_str(env.get("PARK_AT") ?? "0.92") ?? 0.92
 match int.from_str(count) {
-  .Ok(n) => $ echo #{int.to_str(n)} #{float.to_str(ratio)}
-  .Err(err) => fail("not a count: #{count} (#{err.message})")
+  Ok(n) => $ echo #{int.to_str(n)} #{float.to_str(ratio)}
+  Err(err) => fail("not a count: #{count} (#{err.message})")
 }
 ```
 
@@ -6699,7 +6695,7 @@ match int.from_str(count) {
 | `bool.parse_str(s: str) -> bool?` | `s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one | yes |
 
 - **A `bool`'s own package.** `import "std:bool"` binds `bool` beside the type, as `import "std:str"` binds `str`. Where a type is written, `bool` is the type, imported or not; `bool.<name>` in an expression is the package, as is `bool.Error`. Imported `as flag`, the package is read as `flag.from_str`, and `bool` is still the type. Without the import, `bool.from_str(s)` is §12.5's missing-import error.
-- **`bool.from_str` reads the literals.** After trimming, as `int.from_str` trims, the whole string is `true` or `false`, spelled as the literals are (§1.7). Any other text is an `.Err` whose `message` is `not a bool`: `"True"`, `"TRUE"`, `"1"`, `"0"`, `"yes"` and `""` among them.
+- **`bool.from_str` reads the literals.** After trimming, as `int.from_str` trims, the whole string is `true` or `false`, spelled as the literals are (§1.7). Any other text is an `Err` whose `message` is `not a bool`: `"True"`, `"TRUE"`, `"1"`, `"0"`, `"yes"` and `""` among them.
 - **`bool.parse_str` reads a flag as people write one.** After trimming, the whole string is one of `true`, `t`, `yes`, `y`, `on` and `1`, which are `true`, or `false`, `f`, `no`, `n`, `off` and `0`, which are `false`, in any ASCII case: `"True"`, `"tRue"`, `" ON\n"` and `"No"` all read. Any other text is `nil`: `""`, `"2"`, `"01"`, `"enabled"`, `"yes please"`, and full-width `"ｔｒｕｅ"`.
 - **`bool.parse_str` returns a `bool?`, not a result**, since a text that holds no flag has no reason worth giving. Its `nil` says no flag is there (§5.7). Read it with `??`, as in `bool.parse_str(s) ?? false`, or compare it with `nil`. `match` takes no `bool?`.
 - **`bool.to_str(b)` is the text `"#{b}"` gives**, `true` or `false`, and it is a value of type `proc(b: bool) -> str`, as `int.to_str` is one. `bool.from_str` and `bool.parse_str` are only called.
@@ -6719,14 +6715,14 @@ match int.from_str(count) {
 ```afk
 verbose := bool.parse_str(env.get("VERBOSE") ?? "") ?? false
 match bool.from_str(env.get("DRY_RUN") ?? "false") {
-  .Ok(dry) => $ ./deploy.sh --dry-run=#{bool.to_str(dry)} --verbose=#{verbose} --region 日本
-  .Err(err) => fail("DRY_RUN: #{err.message}")
+  Ok(dry) => $ ./deploy.sh --dry-run=#{bool.to_str(dry)} --verbose=#{verbose} --region 日本
+  Err(err) => fail("DRY_RUN: #{err.message}")
 }
 ```
 
 **Errors**
 
-- `expected int, found result[int, int.Error]`, for `int.from_str(s)` where an int is expected, and `int.from_str(s) gives one result[int, int.Error], not 2 values` for `n, err := int.from_str(s)` (§4.3). Hint: `match it: match int.from_str(s) { .Ok(n) => …; .Err(err) => … }`.
+- `expected int, found result[int, int.Error]`, for `int.from_str(s)` where an int is expected, and `int.from_str(s) gives one result[int, int.Error], not 2 values` for `n, err := int.from_str(s)` (§4.3). Hint: `match it: match int.from_str(s) { Ok(n) => …; Err(err) => … }`.
 - `result[int, int.Error] values cannot be compared`, for `int.from_str(s) == nil` (§2.13).
 - `int is not imported in this file`, and `float is not imported in this file` (§12.5). Hint: `add import "std:int" at the top of the file`, or `add import "std:float" at the top of the file`.
 - `std namespace int has no member "parse"`. Hint: `its members are from_str and to_str`.
@@ -6734,7 +6730,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - `a constant must be known at load: int.to_str is not`, for `F :: int.to_str` (§5.2).
 - `unknown std package "std:strconv"`, at the whole import, and `unknown collection "core"` for `"core:strconv"`. Hint: the imports of the parses the calls the file reads off it mean, as in `write import "std:int"; import "std:float"`, or `write import "std:int" or import "std:float"` when it reads none. The import still binds its name, so nothing else read off it is reported.
 - `unknown name "strconv"`, for `strconv.parse_int` and `strconv.parse_float`, read off that import's name, or off `strconv` where nothing binds it. Hint: `write int.from_str(…)`, or `write float.from_str(…)`.
-- `expected bool, found result[bool, bool.Error]`, for `bool.from_str(s)` where a bool is expected, and `bool.from_str(s) gives one result[bool, bool.Error], not 2 values` for `b, err := bool.from_str(s)` (§4.3). Hint: `match it: match bool.from_str(s) { .Ok(b) => …; .Err(err) => … }`.
+- `expected bool, found result[bool, bool.Error]`, for `bool.from_str(s)` where a bool is expected, and `bool.from_str(s) gives one result[bool, bool.Error], not 2 values` for `b, err := bool.from_str(s)` (§4.3). Hint: `match it: match bool.from_str(s) { Ok(b) => …; Err(err) => … }`.
 - `cannot match a bool?`, for `match bool.parse_str(s) { … }`. Hint: `match takes a result[T, E] or an enum value`.
 - `bool is not imported in this file` (§12.5). Hint: `add import "std:bool" at the top of the file`.
 - `std namespace bool has no member "flag"`. Hint: `its members are from_str, to_str and parse_str`.
@@ -6755,9 +6751,9 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - **`T` is a type**, written as §2.1 writes one, in brackets before the call's one argument, the text (§3.7): `Row`, `list[Row]`, `map[str, int]`, `list[Row?]`, `shared.Repo`. A word there is a type whatever local of that name is in scope, and brackets that spell no type are an error.
 - **Without brackets, `T` is the local's type.** A call that is the left side of a `??` in a typed local's value reads that local's type (§4.3), so `rows: list[Row] = json.decode(raw) ?? [ ]` decodes a `list[Row]` and `row: Row? = json.decode(raw) ?? nil` a `Row?`; in a chain `a ?? b ?? c` every operand but the last does, however it is parenthesized. A call with neither is an error: one assigned to a local already declared, returned, passed, or bound by `:=` or with no `??`.
 - **`T` is JSON data**, the set a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error. A schema (§5.4) is a settings type, so it is not one.
-- **The value is a `T`**, the `.Ok` of a `result[T, json.Error]`, and where it falls short of `T` the call is an `.Err`. For a `T` that is optional, as `Row?`, `null` gives `.Ok(nil)`.
+- **The value is a `T`**, the `Ok` of a `result[T, json.Error]`, and where it falls short of `T` the call is an `Err`. For a `T` that is optional, as `Row?`, `null` gives `Ok(nil)`.
 - **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct takes each of its fields and skips any other key, at any depth, so a struct that names only what a config needs reads a large answer; a typed reply and a tool call's arguments still refuse such a key (§7.4, §7.6). A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, with no fraction or exponent: `0.25`, `1.0` and `1e2` are errors. A `float` takes any number. An enum is a string that names one of its members. A member that carries values is read as a typed reply's is (§7.4): an object of its one key, holding its one value, or an object keyed `"0"`, `"1"` and on for several.
-- **A root `null`** gives `.Ok(nil)` when `T` is optional, and an `.Err` otherwise.
+- **A root `null`** gives `Ok(nil)` when `T` is optional, and an `Err` otherwise.
 - **A map keyed by an enum** takes its members' names as keys and no other: a key that is no member is the error, at the key, as that enum's value would be.
 - **The limits above hold**: 16 MiB of text and 128 levels of nesting.
 - **The error's `path`** is where the value fell short. It joins the keys from the root with `.` and writes an array's item as `[n]`. A map's key, and any key that is empty or holds `.`, `[`, `]`, `"` or `\`, is written in brackets and quotes, `["key"]`, whose only escapes are `\"` and `\\`. So it reads `[1].reason`, `items[0].id` or `[0]["日本"]` for a map's key, and `""` for the root and for text that is not JSON or is over a limit. Its **`message`** says why, as a typed reply's misfit does without its lead: `[1].reason is missing, not a string`, `[0].seats is 1.5, not an int`, `invalid JSON: EOF while parsing a value at line 1 column 5`.
@@ -6775,27 +6771,27 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - **At load.** `json.encode` runs at load (§5.2), in a constant, a setting, a parameter's default and a proc one of them calls, and writes the text a run writes; `json.decode` does not.
 - A call opens no node in the run tree.
 
-With `Level :: enum { Low, High }` and `Row :: struct { name: str, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"High","seats":5},{"name":"VW","level":"Low","seats":null}]`, each `.Err` written as its error's `path`, then its `message`:
+With `Level :: enum { Low, High }` and `Row :: struct { name: str, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"High","seats":5},{"name":"VW","level":"Low","seats":null}]`, each `Err` written as its error's `path`, then its `message`:
 
 | Call | Gives |
 | --- | --- |
-| `json.decode[list[Row]](r)` | `.Ok([ Row{ name: "Kia — 日本", level: .High, seats: 5 }, Row{ name: "VW", level: .Low, seats: nil } ])` |
-| `json.decode[list[map[str, str]]](r)` | `.Err`: `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
-| `json.decode[Row?]("null")` | `.Ok(nil)` |
-| `json.decode[Row]("null")` | `.Err`: `""`: `the document is null, not an object` |
-| `json.decode[Row]("{\"name\":\"a\",\"level\":\"Low\"}")` | `.Ok(Row{ name: "a", level: .Low, seats: nil })` |
-| `json.decode[Row]("{\"name\":\"a\",\"level\":\"Low\",\"size\":3}")` | `.Ok(Row{ name: "a", level: .Low, seats: nil })` |
-| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"Low\",\"owner\":{\"id\":1}}]")` | `.Ok([ Row{ name: "a", level: .Low, seats: nil } ])` |
-| `json.decode[list[Row]]("[{\"level\":\"Low\"}]")` | `.Err`: `[0].name`: `[0].name is missing, not a string` |
-| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"Low\",\"seats\":1.5}]")` | `.Err`: `[0].seats`: `[0].seats is 1.5, not an int` |
-| `json.decode[Level]("\"Urgent\"")` | `.Err`: `""`: `the document is "Urgent", not one of "Low", "High"` |
-| `json.decode[map[Level, int]]("{\"Low\":1,\"huge\":2}")` | `.Err`: `["huge"]`: `["huge"] is "huge", not one of "Low", "High"` |
-| `json.decode[Build]("{\"Failed\":{\"0\":\"red\",\"1\":101}}")` | `.Ok(Build.Failed("red", 101))`, with `Build :: enum { Queued, Running(int), Failed(str, int) }` |
-| `json.decode[Build]("{\"Failed\":{\"0\":\"red\"}}")` | `.Err`: `Failed.1`: `Failed.1 is missing, not an int` |
-| `json.decode[Build]("\"Merge\"")` | `.Err`: `""`: `the document is "Merge", not "Queued", or an object keyed by "Running" or "Failed"` |
-| `json.decode[list[int]]("[1, 2")` | `.Err`: `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
+| `json.decode[list[Row]](r)` | `Ok([ Row{ name: "Kia — 日本", level: High, seats: 5 }, Row{ name: "VW", level: Low, seats: nil } ])` |
+| `json.decode[list[map[str, str]]](r)` | `Err`: `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
+| `json.decode[Row?]("null")` | `Ok(nil)` |
+| `json.decode[Row]("null")` | `Err`: `""`: `the document is null, not an object` |
+| `json.decode[Row]("{\"name\":\"a\",\"level\":\"Low\"}")` | `Ok(Row{ name: "a", level: Low, seats: nil })` |
+| `json.decode[Row]("{\"name\":\"a\",\"level\":\"Low\",\"size\":3}")` | `Ok(Row{ name: "a", level: Low, seats: nil })` |
+| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"Low\",\"owner\":{\"id\":1}}]")` | `Ok([ Row{ name: "a", level: Low, seats: nil } ])` |
+| `json.decode[list[Row]]("[{\"level\":\"Low\"}]")` | `Err`: `[0].name`: `[0].name is missing, not a string` |
+| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"Low\",\"seats\":1.5}]")` | `Err`: `[0].seats`: `[0].seats is 1.5, not an int` |
+| `json.decode[Level]("\"Urgent\"")` | `Err`: `""`: `the document is "Urgent", not one of "Low", "High"` |
+| `json.decode[map[Level, int]]("{\"Low\":1,\"huge\":2}")` | `Err`: `["huge"]`: `["huge"] is "huge", not one of "Low", "High"` |
+| `json.decode[Build]("{\"Failed\":{\"0\":\"red\",\"1\":101}}")` | `Ok(Build.Failed("red", 101))`, with `Build :: enum { Queued, Running(int), Failed(str, int) }` |
+| `json.decode[Build]("{\"Failed\":{\"0\":\"red\"}}")` | `Err`: `Failed.1`: `Failed.1 is missing, not an int` |
+| `json.decode[Build]("\"Merge\"")` | `Err`: `""`: `the document is "Merge", not "Queued", or an object keyed by "Running" or "Failed"` |
+| `json.decode[list[int]]("[1, 2")` | `Err`: `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
 
-With the same `Level`, `Row` and `Build`, and `row := Row{ name: "Kia — 日本", level: .High, seats: nil }`:
+With the same `Level`, `Row` and `Build`, and `row := Row{ name: "Kia — 日本", level: High, seats: nil }`:
 
 | Call | Text |
 | --- | --- |
@@ -6839,19 +6835,19 @@ catalog :: service(manual) {
   on_run proc(run) {
     page_ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
     page := match page_ran {
-      .Ok(p) => p
-      .Err(e) => fail("catalog: #{e.message}")
+      Ok(p) => p
+      Err(e) => fail("catalog: #{e.message}")
     }
     mut rows: list[Row] = [ ]
     match json.decode[list[Row]](page.stdout) {
-      .Ok(decoded) => rows = decoded
-      .Err(err) => fail("catalog: #{err.path}: #{err.message}")
+      Ok(decoded) => rows = decoded
+      Err(err) => fail("catalog: #{err.path}: #{err.message}")
     }
     for row in rows {
-      if row.level == .High {
+      if row.level == High {
         match researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
-          .Ok(_) => { }
-          .Err(e) => fail("researcher: #{e.message}")
+          Ok(_) => { }
+          Err(e) => fail("researcher: #{e.message}")
         }
       }
     }
@@ -6874,15 +6870,15 @@ catalog :: service(manual) {
     row := Row{
       id: "6ac7",
       title: "Kia Ceed — 日本 ✓",
-      level: .High,
+      level: High,
       seats: nil,
       labels: { fuel: "electric", body: "hatch" },
     }
     body := json.encode(row)
     posted := $ curl -fsS -X POST -H 'Content-Type: application/json' --data #{body} https://catalog.example.com/api/rows
     match posted {
-      .Ok(_) => { }
-      .Err(failed) => fail("catalog: #{failed.message}")
+      Ok(_) => { }
+      Err(failed) => fail("catalog: #{failed.message}")
     }
   }
 }
@@ -6890,7 +6886,7 @@ catalog :: service(manual) {
 
 **Errors**
 
-- `expected Row, found result[Row, json.Error]`, for `json.decode[Row](t)` where a `Row` is expected, and `json.decode[list[str]](t) gives one result[list[str], json.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match json.decode[list[str]](t) { .Ok(items) => …; .Err(err) => … }`, with the call and the names as written.
+- `expected Row, found result[Row, json.Error]`, for `json.decode[Row](t)` where a `Row` is expected, and `json.decode[list[str]](t) gives one result[list[str], json.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match json.decode[list[str]](t) { Ok(items) => …; Err(err) => … }`, with the call and the names as written.
 - `result[bool, json.Error] values cannot be compared`, for `json.decode[bool](t) == nil` (§2.13).
 - `json.Error has no field "<field>"`. Hint: `its fields are message and path`.
 - `std namespace json has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `json.decod`, or else `its members are decode and encode`.
@@ -7015,7 +7011,7 @@ main :: proc(args: list[str]) {
 - **`fs.sha256` reads the file in pieces** and hashes each piece as it comes, so a file of any size is never held in memory whole.
 - **It hashes the file's bytes, not its text**, so a binary or non-UTF-8 file is fine: unlike `fs.read_file`, it has no `not UTF-8 text` error.
 - **The path is relative to the current directory**, as `fs`'s paths are (§14.1). The error's `path` is the path as the call was given it.
-- **Its error is an `fs.Error`**, whose `message` is the bare reason, as `fs.read_file`'s is: `no such file`, `permission denied`, `is a directory`, or the host's own text. A file it cannot read is an `.Err`.
+- **Its error is an `fs.Error`**, whose `message` is the bare reason, as `fs.read_file`'s is: `no such file`, `permission denied`, `is a directory`, or the host's own text. A file it cannot read is an `Err`.
 - **`str.sha256` cannot fail**, so it returns no error. `fs.sha256` returns a result, read with `match` or `??` (§4.13). Neither opens a node in the run tree.
 
 ```afk
@@ -7025,15 +7021,15 @@ import "std:str"
 main :: proc(args: list[str]) {
   diff := $ git diff origin/master
   text := match diff {
-    .Ok(out) => out.stdout
-    .Err(e) => fail("git diff: #{e.message}")
+    Ok(out) => out.stdout
+    Err(e) => fail("git diff: #{e.message}")
   }
   key := str.sha256(text)
   seen := fs.read_file(".reviewed") ?? ""
   if key == seen { return }
   match fs.sha256("dist/site — 日本.tar") {
-    .Ok(archive) => $ echo reviewing #{key} for #{archive}
-    .Err(err) => fail("cannot hash #{err.path}: #{err.message}")
+    Ok(archive) => $ echo reviewing #{key} for #{archive}
+    Err(err) => fail("cannot hash #{err.path}: #{err.message}")
   }
   _ = fs.write_file(".reviewed", key)
 }
@@ -7043,7 +7039,7 @@ main :: proc(args: list[str]) {
 
 - `missing argument text of str.sha256`, for `str.sha256()`, and `missing argument path of fs.sha256`, for `fs.sha256()`.
 - `expected str, found int`, with the note `parameter text of str.sha256 takes a str`, for a text of another type, such as `str.sha256(42)`. Hint: `write "42"` for that literal.
-- `expected str, found result[str, fs.Error]`, for `fs.sha256(p)` where a string is expected, and `fs.sha256(p) gives one result[str, fs.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match fs.sha256(p) { .Ok(digest) => …; .Err(err) => … }`.
+- `expected str, found result[str, fs.Error]`, for `fs.sha256(p)` where a string is expected, and `fs.sha256(p) gives one result[str, fs.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match fs.sha256(p) { Ok(digest) => …; Err(err) => … }`.
 - `result[str, fs.Error] values cannot be compared`, for `fs.sha256(p) == nil` (§2.13).
 - `std namespace str has no member "sha265"`, for `str.sha265`, and `std namespace fs has no member "sha265"`, for `fs.sha265`. Hint: `did you mean "sha256"?`.
 - `str.sha256 is a function`, for `str.sha256` read without a call. Hint: `call it: str.sha256(…)`.
@@ -7065,7 +7061,7 @@ main :: proc(args: list[str]) {
 - **Matches** are found from left to right and never overlap. `re.find_all` gives each whole match, or, when the pattern has a capturing group, each match's group 1, `""` in a match the group took no part in. `(?:…)` groups without capturing. An empty match counts only where no other match covers it: `re.find_all("a*", "baaac")` is `["", "aaa", ""]`.
 - **Replacement.** `re.replace` replaces every match. In `replacement`, `$1` and `${1}` write group 1's text, `$name` and `${name}` that of the group `(?P<name>…)` names, and `$$` writes a `$`. A group that does not exist, or took no part, writes nothing. The name after `$` is read as far as it goes, so `$1a` names a group `1a`: write `${1}a`. Nothing else in `replacement` is special.
 - **A pattern written as a literal is checked at load**: a string literal with no interpolation, in parentheses or not. An invalid one is a load error at the literal, with the message the call would give. A pattern made at run time, from a constant, a local, an interpolation or a `+`, is checked when the call runs, and an invalid one is the call's error.
-- **The error's `message`** is `invalid pattern "<pattern>" at character <n>: <what>`, `<n>` counting characters from 1 in the pattern as shown, where a line break or a tab is written `\n` or `\t`, or `the pattern compiles past the 10 MiB size limit` for a pattern such as `\w{1000}{1000}`, whose compiled form outgrows 10 MiB. The call gives it as its `.Err`.
+- **The error's `message`** is `invalid pattern "<pattern>" at character <n>: <what>`, `<n>` counting characters from 1 in the pattern as shown, where a line break or a tab is written `\n` or `\t`, or `the pattern compiles past the 10 MiB size limit` for a pattern such as `\w{1000}{1000}`, whose compiled form outgrows 10 MiB. The call gives it as its `Err`.
 - Each returns a result, read with `match` or `??` (§4.13).
 - A pattern is compiled on every call, and nothing is kept between calls. A call opens no node in the run tree.
 
@@ -7075,16 +7071,16 @@ import "std:re"
 main :: proc(args: list[str]) {
   log := $ git log --format=%s origin/main..HEAD
   subjects := match log {
-    .Ok(out) => out.stdout
-    .Err(e) => fail("git log: #{e.message}")
+    Ok(out) => out.stdout
+    Err(e) => fail("git log: #{e.message}")
   }
   match re.find_all("(?i)\\bproj-(\\d+)\\b", subjects) {
-    .Ok(ids) => {
+    Ok(ids) => {
       for id in ids {
         $ echo closes PROJ-#{id}
       }
     }
-    .Err(err) => fail(err.message)
+    Err(err) => fail(err.message)
   }
   if re.match("(?m)^\\w+(\\([^)]*\\))?!:", subjects) ?? false {
     $ echo a breaking change — 日本 ✓
@@ -7101,7 +7097,7 @@ main :: proc(args: list[str]) {
 - `missing argument s of re.match`, for `re.match("^fix")`, and `missing argument replacement of re.replace` for a replacement left out.
 - `expected str, found int`, with the note `parameter pattern of re.find_all takes a str`, for a pattern of another type, such as `re.find_all(42, s)`. Hint: `write "42"` for that literal.
 - `re.match takes 2 positional arguments`, for a third argument. Hint: `remove the extra argument`.
-- `expected bool, found result[bool, re.Error]`, for `re.match(…)` where its answer is expected, and `re.find_all(…) gives one result[list[str], re.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match re.find_all(…) { .Ok(found) => …; .Err(err) => … }`, with the call and the names as written.
+- `expected bool, found result[bool, re.Error]`, for `re.match(…)` where its answer is expected, and `re.find_all(…) gives one result[list[str], re.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match re.find_all(…) { Ok(found) => …; Err(err) => … }`, with the call and the names as written.
 - `result[bool, re.Error] values cannot be compared`, for `re.match(…) == nil`, and `cannot interpolate a result[str, re.Error]` for `#{re.replace(…)}` (§2.13).
 - `re.Error has no field "<field>"`. Hint: `its fields are message`.
 - `std namespace re has no member "<name>"`. Hint: the member it is close to, `did you mean "match"?` for `re.matches`, or else `its members are match, find_all and replace`.
@@ -7170,9 +7166,9 @@ main :: proc(args: list[str]) {
 - **The text is RFC 4180's.** A field is quoted or not. A quoted field may hold the separator, a line break and `""` for each `"`, and its text is kept as written, a `\r\n` inside it included. A row ends at `\n` or `\r\n`, and a lone `\r` is data. A final line break adds no row. Spaces are data, so ` "a"` is an unquoted field with a stray `"` in it. A leading UTF-8 byte order mark is dropped.
 - **Every field is a `str`.** `int.from_str` reads a number out of one (§14.9).
 - **`csv.decode` reads the first row as the header**, and maps each later row's fields to the header's names. `csv.decode_rows` gives every row, the header too. A call's result type never depends on an argument's value, so the two are functions of their own.
-- **Empty text has no rows.** `""` decodes to `.Ok([])`, and so does a header alone in `csv.decode`.
+- **Empty text has no rows.** `""` decodes to `Ok([])`, and so does a header alone in `csv.decode`.
 - **A line with nothing on it is a row of one empty field.** In a file of several columns it is the field-count error, so no row drops out unseen.
-- **The error is a `csv.Error`** (§2.9). Its `line` and `column` are ints from 1, where the fault starts. `line` counts the text's lines, a line break inside quotes included, and `column` counts characters on that line. Its `message` says where and what, so `fail(err.message)` alone names the place. The first fault in the text is the one reported, as the decoder's `.Err`.
+- **The error is a `csv.Error`** (§2.9). Its `line` and `column` are ints from 1, where the fault starts. `line` counts the text's lines, a line break inside quotes included, and `column` counts characters on that line. Its `message` says where and what, so `fail(err.message)` alone names the place. The first fault in the text is the one reported, as the decoder's `Err`.
 - **A text over 16 MiB is refused before it is read**, as `json`'s is (§14.10).
 - **`csv.encode` cannot fail**, so it returns no error. It ends each row with `\n`. It quotes a field that holds the separator, a `"`, a `\r` or a `\n`, and doubles each `"` inside it. It also quotes the text's first field when that field starts with a byte order mark, which a reader would drop.
 - **`csv.decode_rows(csv.encode(rows))` gives `rows` back** for every `rows` that `csv.decode_rows` can return: one or more rows of the same number of fields. A row of no fields is written as an empty line, which reads back as one empty field.
@@ -7190,8 +7186,8 @@ main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
   mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=";") {
-    .Ok(rows) => prices = rows
-    .Err(bad) => fail("priser — 日本.csv: #{bad.message}")
+    Ok(rows) => prices = rows
+    Err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
   gone := csv.decode_rows(fs.read_file("utgått.csv") ?? "") ?? [ ]
   mut skip: list[str] = [ ]
@@ -7201,13 +7197,13 @@ main :: proc(args: list[str]) {
   for row in prices {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
-      .Ok(oere) => {
+      Ok(oere) => {
         if !contains(skip, name) {
           total = total + oere
           list.push(mut report, [ name, "#{oere}" ])
         }
       }
-      .Err(nan) => fail("#{name}: #{nan.message}")
+      Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
   list.push(mut report, [ "totalt", "#{total}" ])
@@ -7222,7 +7218,7 @@ main :: proc(args: list[str]) {
 - `expected list[list[str]], found str`, with the note `parameter rows of csv.encode takes a list[list[str]]`, for rows of another type, such as `csv.encode("a;b")`. For a `list[str]` local `names`, the hint is `write [ names ]`.
 - `expected str, found int`, with the note `parameter sep of csv.decode_rows takes a str`, for `sep=1`. Hint: `write "1"`.
 - `sep is named-only`, for a separator passed by position, such as `csv.decode(text, ";")`. Hint: `pass it by name: sep=";"`.
-- `expected list[map[str, str]], found result[list[map[str, str]], csv.Error]`, for `csv.decode(…)` where its rows are expected, and `csv.decode_rows(…) gives one result[list[list[str]], csv.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match csv.decode_rows(…) { .Ok(rows) => …; .Err(err) => … }`, with the call and the names as written.
+- `expected list[map[str, str]], found result[list[map[str, str]], csv.Error]`, for `csv.decode(…)` where its rows are expected, and `csv.decode_rows(…) gives one result[list[list[str]], csv.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match csv.decode_rows(…) { Ok(rows) => …; Err(err) => … }`, with the call and the names as written.
 - `result[list[map[str, str]], csv.Error] values cannot be compared`, for `csv.decode(…) == nil` (§2.13).
 - `csv.Error has no field "<field>"`. Hint: `its fields are message, line and column`.
 - `expected str, found int`, for `column: str = err.column`. Hint: `interpolate it: "#{err.column}"`.
@@ -7242,8 +7238,8 @@ main :: proc(args: list[str]) {
 | `net.http_request(method: str, url: str, ~body := "", ~headers: map[str, str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a request of any `method` to `url`; or the error of why no answer came | no |
 
 - **A `net.Http_Response`** has the fields `status`, an `int`, `headers`, a `map[str, str]`, and `body`, a `str`. It does not compare and does not interpolate, as `webhook.Request` does not.
-- **A status of 400 or more is a response, not an error.** A 404 or a 500 gives `.Ok` of its response, so the caller reads `resp.status`. The `net.Http_Error` is only for a request that got no answer.
-- **A request that got no answer is an `.Err`**, and holds no response.
+- **A status of 400 or more is a response, not an error.** A 404 or a 500 gives `Ok` of its response, so the caller reads `resp.status`. The `net.Http_Error` is only for a request that got no answer.
+- **A request that got no answer is an `Err`**, and holds no response.
 - **The method** is upper-cased, so `net.http_request("patch", …)` sends `PATCH`. Any method is sent, `PURGE` and `REPORT` too.
 - **The body.** `net.http_post` always sends its body. `net.http_request` sends `body` unless it is `""`, and then sends no body and no content type. `net.http_get` sends none.
 - **The content type.** A body that parses as one JSON value, an object, an array, a string, a number, `true`, `false` or `null`, goes out with `content-type: application/json`, and any other with `text/plain; charset=utf-8`. A `content-type` header the call gives, in any case, is sent as given instead.
@@ -7252,7 +7248,7 @@ main :: proc(args: list[str]) {
 - **The body read** is decoded as UTF-8, a byte that is not one read as U+FFFD, so a body that is not text is still a response. A body over 16 MiB (16 777 216 bytes), after any decompression, is an error, as `json`'s text limit is (§14.10).
 - **Redirects** are followed, at most 10 of them, and an 11th is an error. A 301, 302 or 303 is followed as a `GET`, a `HEAD` staying one. A 307 or 308 keeps the method, and one answering a `POST`, `PUT`, `PATCH` or `DELETE` is the error `redirect failed`, since its body is not sent again.
 - **`timeout`** bounds the whole call, redirects and the body included: `30s` by default, and `0s` gets no answer at all. A negative timeout fails the run.
-- **The jail's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call checks the URL's host and port against the network list of every jail it runs in, and checks each redirect before it follows it. Where every list names them, or outside any jail, it sends. Anywhere else it sends nothing and gives an `.Err` of a `net.Http_Error` that names the jail whose list does not name them. The loopback, as `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name, is named only as an entry names it. The check reads the URL's name, not where the daemon's resolver sends it: a listed name that resolves to the loopback is reached, as afkd itself sends the request.
+- **The jail's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call checks the URL's host and port against the network list of every jail it runs in, and checks each redirect before it follows it. Where every list names them, or outside any jail, it sends. Anywhere else it sends nothing and gives an `Err` of a `net.Http_Error` that names the jail whose list does not name them. The loopback, as `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name, is named only as an entry names it. The check reads the URL's name, not where the daemon's resolver sends it: a listed name that resolves to the loopback is reached, as afkd itself sends the request.
 - **Each call is a node of the run tree**, labelled as the call is written, as `net.http_get("https://api.acme.example/v1/cards")`, and, once an answer comes, its status after it, as `… 200` (§17.7). The `headers` are `{…}` in the label, so a credential sent as a header never shows, and the password of a URL's userinfo is `***` (`https://user:***@host/`, a userinfo with no password `https://***@host/`); a credential written into the path or query shows, so send it as a header. A status of 400 or more, and a call with no answer, are failed nodes, though the call's result is a value the code reads (§4.13).
 - Each call returns a result, read with `match` or `??` (§4.13).
 
@@ -7275,25 +7271,25 @@ main :: proc(args: list[str]) {
   auth := { authorization: "Bearer #{token}", accept: "application/json" }
   mut tickets: list[Ticket] = [ ]
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
-    .Ok(found) => {
+    Ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
       page := json.decode[Ticket_Page](found.body) ?? fail("acme sent no tickets")
       tickets = page.items
     }
-    .Err(err) => fail("acme: #{err.message}")
+    Err(err) => fail("acme: #{err.message}")
   }
   for ticket in tickets { io.print("· #{ticket.title}") }
   note := "{\"body\": \"#{len(tickets)} öppna ärenden — 日本 ✓\"}"
   match net.http_post("#{API}/v1/tickets/1/comments", note, headers=auth) {
-    .Ok(posted) => {
+    Ok(posted) => {
       if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
     }
-    .Err(perr) => fail("acme: #{perr.message}")
+    Err(perr) => fail("acme: #{perr.message}")
   }
   comment := "#{API}/v1/comments/7"
   match net.http_request("delete", comment, headers=auth, timeout=10s) {
-    .Ok(_) => io.print("deleted #{comment}")
-    .Err(gone) => io.print("not deleted: #{gone.message}")
+    Ok(_) => io.print("deleted #{comment}")
+    Err(gone) => io.print("not deleted: #{gone.message}")
   }
 }
 ```
@@ -7304,7 +7300,7 @@ main :: proc(args: list[str]) {
 - `expected map[str, str], found list[str]`, with the note `parameter headers of net.http_get takes a map[str, str]`, for headers of another type.
 - `expected duration, found int`, with the note `parameter timeout of net.http_get takes a duration`, for `timeout=30`. Hint: `a duration has a unit: write 30s or 30m`.
 - `body is named-only`, for a body passed to `net.http_request` by position, such as `net.http_request("PUT", url, "{}")`. Hint: `pass it by name: body="{}"`. `headers` and `timeout` are named-only too.
-- `expected net.Http_Response, found result[net.Http_Response, net.Http_Error]`, for `net.http_get(…)` where a response is expected, and `net.http_post(…) gives one result[net.Http_Response, net.Http_Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match net.http_post(…) { .Ok(resp) => …; .Err(err) => … }`, with the call and the names as written. `net.http_request` reads the same.
+- `expected net.Http_Response, found result[net.Http_Response, net.Http_Error]`, for `net.http_get(…)` where a response is expected, and `net.http_post(…) gives one result[net.Http_Response, net.Http_Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match net.http_post(…) { Ok(resp) => …; Err(err) => … }`, with the call and the names as written. `net.http_request` reads the same.
 - `result[net.Http_Response, net.Http_Error] values cannot be compared`, for `net.http_get(…) == nil` (§2.13).
 - `net.Http_Response has no field "<field>"`. Hint: `its fields are status, headers and body`.
 - `net.Http_Error has no field "<field>"`. Hint: `its fields are message`.
@@ -7593,8 +7589,8 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 | `list.concat(a: list[T], b: list[T]) -> list[T]` | a new list of the items of `a`, then those of `b`; both are left as they were | yes |
 
 - **`push` changes the caller's variable** as any `mut` argument does (§3.7): `xs` is written `mut`, and is a local, or a field or an item of one, of any list type, whose item type is the `T` of the call. It is the one std parameter that takes `mut`. It is a statement, as `delete_key` is (§14.2), and gives no value.
-- **`x` is typed by the list.** `x` is typed as an assignment to the list's item type is (§2.12), so a `.Member` takes the list's enum, and an item of another type is an error naming both types. A `str?` does not enter a `list[str]`. An empty `[ ]` given as `xs` takes its item type from `x`.
-- **`concat` types `b` as `a`**, so a `.Member` in `b` takes the enum of `a`'s items and a list of another type is an error naming both. An empty `[ ]` on either side takes the type of the other.
+- **`x` is typed by the list.** `x` is typed as an assignment to the list's item type is (§2.12), so a `Member` takes the list's enum, and an item of another type is an error naming both types. A `str?` does not enter a `list[str]`. An empty `[ ]` given as `xs` takes its item type from `x`.
+- **`concat` types `b` as `a`**, so a `Member` in `b` takes the enum of `a`'s items and a list of another type is an error naming both. An empty `[ ]` on either side takes the type of the other.
 - **`concat` leaves both lists as they were** and gives a new one, `a`'s items and then `b`'s, in order. It never fails and opens no node. It runs at load (§5.2), so a constant may call it, `TRUST :: list.concat(BASE_TRUST, [ "/etc/resolv.conf" ])`; `push` does not, since it changes a variable, so a proc a constant calls that pushes is refused as one that calls `delete_key` is.
 - **`push` fails only where its place is not there**: `list.push(mut m[k], x)` on a key `m` lacks, or a list index past the end, fails the run (§4.4, §4.13), and no key is added. It opens no node. It is a step of the run as an assignment is.
 - **`list` stays the type's name** in a file that imports `std:list`: `list[str]` is the type where a type is written and `list.push` the package's function, as `str` is both (§14.19). A local named `list` shadows the package in its scope, as `str` does.
@@ -7738,12 +7734,12 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Lexical | UTF-8 and the 4 MiB cap; nesting deeper than 256; comments; separators and continuations; identifiers; numbers, durations and jitter ranges; strings, escapes, backtick strings and interpolation; commas in lists, maps and argument lists | §1 |
 | Packages | an entry file missing or not named `.afk`; a `package` line; import paths; directories that are no package; directory names; two packages of one name; cycles; depth past 64; `main`; unknown collections and std packages; plugins not installed, companions imported, manifests older than proto 2; conf packs | §12.1 to §12.5, §13.1, §13.10 |
 | Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and recognised misspellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
-| Types | every expression, argument, return value and setting value; enums and `.Member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
+| Types | every expression, argument, return value and setting value; enums and `Member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
 | Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
 | Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
-| Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=.Per_Item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
+| Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=Per_Item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Jails and queues | a jail that sets nothing; relative paths; capacity; a `priority` setting on a service; a queue weight outside 1 to 1000 | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
@@ -7819,8 +7815,8 @@ There is no ambient run. A run's data arrives as its slots' parameters (§10.3),
 ```afk
 report := "#{run.scratch_dir}/report — 報告.md"
 match fs.write_file(report, "run #{run.id}\n") {
-  .Ok(_) => { }
-  .Err(written) => fail(written.message)
+  Ok(_) => { }
+  Err(written) => fail(written.message)
 }
 $ ./summarise.sh "$AFKD_SCRATCH_DIR" "copy ${AFKD_INSTANCE:-0}"
 ```
@@ -7880,7 +7876,7 @@ deploy :: service(manual) {
 - **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `afkd.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and an `afkd.*` call's wait, return at once. `afkd.is_stopping()` is `true` from then on (§14.7), so a loop can end its work instead of running its remaining iterations back to back. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
 - **Lane waits.** A `with queue(…)` block waiting for its place is a wait too: a stop or a drain ends it, and the run fails at the `with` with `stopped while waiting on queue <lane>`, its block not run (§9.4). So is the wait for a place a `with unqueue(…)` block gave back, which fails the run with the same fault once the block has ended.
 - **Cutting a run.** Only `afkd stop --abandon`, on a service that is already stopping, and a second interrupt during a quit cut a run short. An abandon kills the run's process groups, and the run fails with `stopped` at its next statement.
-- **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. An agent call that runs past its agent's `timeout` is an `.Err`, `timed out after 20m` (§7.3).
+- **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. An agent call that runs past its agent's `timeout` is an `Err`, `timed out after 20m` (§7.3).
 
 - **Parallel branches.** The first branch to fail cancels the others: no further branch starts, each running one fails with `stopped` at its next statement, and their commands and agents get SIGTERM, then SIGKILL 10 seconds later (§4.11).
 
@@ -7898,8 +7894,8 @@ watcher :: service(interval) {
         return
       }
       match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-        .Ok(_) => return
-        .Err(_) => { }
+        Ok(_) => return
+        Err(_) => { }
       }
       time.sleep(30s)
     }
@@ -7975,8 +7971,8 @@ main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
-      .Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
-      .Err(e) => fail("reviewer: #{e.message}")
+      Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+      Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }
@@ -7996,7 +7992,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afk` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
 - It declares constants, structs, enums, schemas, type aliases, procs, agents and jails. A queue or a `daemon` block is an error. A service is skipped, as above.
-- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=.Per_Item` (§7.5). Write `session=.Shared`, or make a session with the kind's `session`, `claude.session(…)`.
+- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=Per_Item` (§7.5). Write `session=Shared`, or make a session with the kind's `session`, `claude.session(…)`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
 ### 18.2 `main`
@@ -8040,19 +8036,19 @@ main :: proc() {
   orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
 
   match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
-    .Ok(_) => { }
-    .Err(stopped) => fail("stop on orion: #{stopped.message}")
+    Ok(_) => { }
+    Err(stopped) => fail("stop on orion: #{stopped.message}")
   }
 
   match afkd.reload() {
-    .Ok(_) => { }
-    .Err(reloaded) => io.println("reload here: #{reloaded.message}")
+    Ok(_) => { }
+    Err(reloaded) => io.println("reload here: #{reloaded.message}")
   }
 }
 ```
 
-- A service call with `wait=true` waits as in a daemon config, bounded by its `timeout`, and returns `.Ok(nil)` however the service settled. One without it returns `.Ok(nil)` once the daemon took the action. `afkd.reload()` returns `.Ok(nil)` once the daemon applied the reload. `afkd.quit()` returns `.Ok(nil)` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
-- **Each returns** what the same call returns in a daemon config (§14.6, §14.7), and `.Err` of an `afkd.Daemon_Error` for what only a script meets. Its `message` starts with the call, and its `service` is the name a service call was given, and empty for the others:
+- A service call with `wait=true` waits as in a daemon config, bounded by its `timeout`, and returns `Ok(nil)` however the service settled. One without it returns `Ok(nil)` once the daemon took the action. `afkd.reload()` returns `Ok(nil)` once the daemon applied the reload. `afkd.quit()` returns `Ok(nil)` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
+- **Each returns** what the same call returns in a daemon config (§14.6, §14.7), and `Err` of an `afkd.Daemon_Error` for what only a script meets. Its `message` starts with the call, and its `service` is the name a service call was given, and empty for the others:
   - ``afkd.<call>: no afkd daemon reachable at <socket> - start one with `afkd` (or its systemd unit)``, with no daemon running;
   - `afkd.<call>: no service named <name> at <socket>` and `afkd.<call>: no queue named <name> at <socket>`, for a name the daemon has no service or lane by;
   - `afkd.<call>: timed out after 10m waiting on the daemon at <socket>`, in the timeout's own spelling, for a wait the `timeout` ended;
@@ -8072,7 +8068,7 @@ main :: proc() {
 - `a script's main takes no run`, at `main`, for a `main` with an `afkd.Run` parameter, with the note `the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line`. Hint: `write main :: proc(args: list[str])`, or `write main :: proc()` when the run is its only parameter.
 - `a script's main takes () or (args: list[str])`, at `main`, for any other signature. Hint: `write main :: proc()` for a `main` that declares no parameter, else `write main :: proc(args: list[str])`.
 - `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
-- `session=.Per_Item needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=.Shared, or make a session with claude.session(…)`, or `write session=.Shared` for a plugin kind.
+- `session=Per_Item needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afk:9), and a script claims nothing`. Hint: `write session=Shared, or make a session with claude.session(…)`, or `write session=Shared` for a plugin kind.
 
 **Warnings**
 
@@ -8156,7 +8152,7 @@ test "a subject is split" {
 }
 ```
 
-- **`inspect(x, want="…")`** writes `x` as afk source on one line, the form a constant of the value is written in (§5.8): `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`, `.Failed("red", 101)`. Two changes are made to it: a member that carries no values is written `.Name`, and a struct the configuration declares lists its fields in declaration order, `Commit_Message{ subject: "fix: x", body: "" }`, under the name the test's package writes it, bare in the package that declares it and `pkg.Name` in any other. The test fails at the `inspect` unless that text is `want`.
+- **`inspect(x, want="…")`** writes `x` as afk source on one line, the form a constant of the value is written in (§5.8): `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`, `Failed("red", 101)`. Two changes are made to it: a member that carries no values is written `Name`, and a struct the configuration declares lists its fields in declaration order, `Commit_Message{ subject: "fix: x", body: "" }`, under the name the test's package writes it, bare in the package that declares it and `pkg.Name` in any other. The test fails at the `inspect` unless that text is `want`.
 - **A statement only.** `inspect` returns nothing, and only a test may call it, directly in its own body, in a loop or an `if` of it too: a proc, one only tests call and one in a test file included, a constant, a setting, a parameter's default and a proc written inline are refused, as one call site there could hand it a different value each time. It is a reserved prelude word (§1.6) that a local or a parameter may shadow.
 - **Failing.** A text that is not `want` fails the test at the `inspect`, with the reason `inspect got <text>, want <want>`. A call with no `want`, or a `want=nil`, fails it with `inspect has no want yet, run afkd test --update`.
 - **`--update`.** Each `inspect` of a test that passes whose `want` is missing or is not what it wrote records its text in place of failing, so its test passes, and the text is written into the file after the run: the value of its `want` argument is replaced by a string literal, or `want="…"` is added after the last argument written inside the parentheses, which a call piped into, `x |> inspect`, takes as `x |> inspect(want="…")`. A call reached twice in one test, in a loop, is held to the text it wrote the first time and fails the test with `inspect got <text>, want <the first text>` when it writes another. A test that fails, or stops before its end, records nothing, and neither does a load that finds an error.

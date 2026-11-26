@@ -33,8 +33,8 @@ site :: service(manual) {
     for job in [ JOBS[0], Job{ name: "fail", step: retry } ] {
       mood := feel(job.step(job.name, pause=0s))
       match mood {
-        .Yes => $ echo "#{job.name} passed, #{mood == Verdict.Yes}"
-        .No =>$ echo "#{job.name} failed, later is #{LATER == mood}"
+        Yes => $ echo "#{job.name} passed, #{mood == Verdict.Yes}"
+        No =>$ echo "#{job.name} failed, later is #{LATER == mood}"
       }
     }
     $ echo "lanes=#{len(lanes["Zoë"] ?? [ ])}"

@@ -86,10 +86,10 @@ run_steps :: proc(steps: list[proc(n: int) -> int], named: map[str, proc(n: int)
 
 matched :: proc(pick: Pick) {
   match pick {
-    .One(chosen) => {
+    One(chosen) => {
       _ = helper("Chosen.", tools=[ chosen ])
     }
-    .None => { }
+    None => { }
   }
 }
 

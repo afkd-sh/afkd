@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"
 import "ops"
 
 deploy :: service(manual) {
-  queue ops.heavy(priority=.High, weight=3)
+  queue ops.heavy(priority=High, weight=3)
   on_run proc(run: afkd.Run) {
     $ ./deploy.sh "本番 🚀"
   }

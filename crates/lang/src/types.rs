@@ -33,7 +33,7 @@ pub enum Type {
     List(Box<Self>),
     /// `map[K, V]`: a `K`, a `str` or an enum, to `V`s.
     Map(Box<Self>, Box<Self>),
-    /// `result[T, E]` (§5.4): a `T` that `.Ok(…)` holds or an `E` that `.Err(…)` holds.
+    /// `result[T, E]` (§5.4): a `T` that `Ok(…)` holds or an `E` that `Err(…)` holds.
     Result(Box<Self>, Box<Self>),
     /// `T?`: a `T` or `nil` (§5.7). Never of an `Optional` or of `Unknown`; build one
     /// with [`Type::optional`].
@@ -103,11 +103,11 @@ pub enum Type {
         /// The schema's name: `Target`.
         name: String,
     },
-    /// A package's error type (§5.4): what the `.Err` of a fallible call holds, and an
+    /// A package's error type (§5.4): what the `Err` of a fallible call holds, and an
     /// outcome's `error`, an optional that is `nil` when the run worked.
     Error(ErrorOf),
     /// `afkd.Process_Result`: what `sh`, `exec`, `git.fetch` and a `$` value give in their
-    /// `.Ok` when the program exited 0 (§5.4).
+    /// `Ok` when the program exited 0 (§5.4).
     ProcessResult,
     /// What a call of an agent of a plugin's worker kind that declares reply fields gives
     /// when it worked (§9.3): `<leaf>.Reply` or `<leaf>.<Kind>_Reply`, holding the
@@ -2497,7 +2497,7 @@ mod tests {
     #[test]
     fn a_failure_is_an_error_of_the_values_own_domain() {
         // An outcome, which a hook is handed, carries its failure as its `error`; a process
-        // result, a call's `.Ok`, has none, its failure being the call's `.Err`.
+        // result, a call's `Ok`, has none, its failure being the call's `Err`.
         assert_eq!(
             builtin_field(&Type::Outcome, "error").map(|(ty, _)| ty),
             Some(Some(Type::optional(Type::Error(ErrorOf::Std("afkd")))))

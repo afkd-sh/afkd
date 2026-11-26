@@ -13,7 +13,7 @@
 // one kind of job. When it carries more, the service's `queue` setting calls the lane
 // with the place the service takes on it, two named arguments:
 //
-//     queue heavy(priority=.High)    .High > .Normal > .Low; .Normal by default
+//     queue heavy(priority=High)    High > Normal > Low; Normal by default
 //     queue heavy(weight=3)          1 to 1000, 1 by default: a share within a level
 //
 // When the lane frees it goes to the waiting run with the highest level, so below, a
@@ -28,10 +28,10 @@
 //     the half-hour reindex below holds the lane for its whole half hour.
 //   * A free lane is taken by whoever asks, at any level.
 //   * Only lane-mates are compared. There is no global scheduler.
-//   * Priority is STRICT: a `.Low` service behind a lane-mate that is always ready at a
+//   * Priority is STRICT: a `Low` service behind a lane-mate that is always ready at a
 //     higher level can wait indefinitely. There is no ageing rule, and no weight lifts
 //     a waiter over a higher level. Do not put work that must eventually run behind an
-//     always-ready `.High` service.
+//     always-ready `High` service.
 //   * Time away banks no turns: a service that comes back after an idle hour is put
 //     level with its lane-mates' share, not an hour ahead of it.
 //
@@ -54,17 +54,17 @@ reindexer :: service(interval) {
   every 30m
 
   work_dir "/path/to/repo"
-  queue    heavy(priority=.Low)
+  queue    heavy(priority=Low)
 
   on_run proc(run) {
     match sh("./reindex.sh", timeout=45m) {
-      .Ok(_) => { }
-      .Err(r) => fail("reindex: #{r.message}")
+      Ok(_) => { }
+      Err(r) => fail("reindex: #{r.message}")
     }
   }
 }
 
-// The default level, `.Normal`, at weight 3: it goes ahead of the reindexer and
+// The default level, `Normal`, at weight 3: it goes ahead of the reindexer and
 // behind the hotfix, and gets three of every four turns it shares with the docs build.
 builder :: service(fswatch) {
   paths "src"
@@ -74,13 +74,13 @@ builder :: service(fswatch) {
 
   on_run proc(run, changes) {
     match sh("./build.sh", timeout=10m) {
-      .Ok(_) => { }
-      .Err(r) => fail("build: #{r.message}")
+      Ok(_) => { }
+      Err(r) => fail("build: #{r.message}")
     }
   }
 }
 
-// A bare `queue heavy`: `.Normal` at weight 1, the builder's lane-mate at its level.
+// A bare `queue heavy`: `Normal` at weight 1, the builder's lane-mate at its level.
 docs :: service(fswatch) {
   paths "docs"
 
@@ -89,23 +89,23 @@ docs :: service(fswatch) {
 
   on_run proc(run, changes) {
     match sh("./build-docs.sh", timeout=10m) {
-      .Ok(_) => { }
-      .Err(r) => fail("docs: #{r.message}")
+      Ok(_) => { }
+      Err(r) => fail("docs: #{r.message}")
     }
   }
 }
 
 // The one you run by hand when production is on fire. `manual` gives it no schedule
-// of its own, and `priority=.High` means the lane is its the moment it frees, however
+// of its own, and `priority=High` means the lane is its the moment it frees, however
 // long the line in front of it is.
 hotfix :: service(manual) {
   work_dir "/path/to/repo"
-  queue    heavy(priority=.High)
+  queue    heavy(priority=High)
 
   on_run proc(run) {
     match sh("./ship-hotfix.sh", timeout=10m) {
-      .Ok(_) => { }
-      .Err(r) => fail("hotfix: #{r.message}")
+      Ok(_) => { }
+      Err(r) => fail("hotfix: #{r.message}")
     }
   }
 }

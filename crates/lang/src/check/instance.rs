@@ -626,7 +626,7 @@ impl<'a> Checker<'a> {
                     fields,
                 })
             }
-            // A result a proc builds at load is the member `.Ok(value)` or `.Err(error)`.
+            // A result a proc builds at load is the member `Ok(value)` or `Err(error)`.
             (Value::Member { name, values }, Type::Result(ok, err)) => {
                 let held = if name == OK_MEMBER { &**ok } else { &**err };
                 let values = self.named_items(work, values, |_| Some(held.clone()), at)?;

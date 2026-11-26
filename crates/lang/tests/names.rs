@@ -25,7 +25,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 #[test]
 fn the_selfdev_fixture_resolves_clean() {
     // §24's tree: enum words (`effort High`, `network host`, `instances on({"*": n(1)})`,
-    // `at=.Top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.get(…)` reads
+    // `at=Top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.get(…)` reads
     // in constants, settings and interpolations.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
@@ -181,7 +181,7 @@ DONE :: kanban.done_list
 
 review :: service(kanban) {
   on_run proc(run: afkd.Run, card: board.Card) {
-    _ = kanban.move_to(card, "Done — 完了", at=.Bottom)
+    _ = kanban.move_to(card, "Done — 完了", at=Bottom)
   }
 }
 "#,
@@ -315,22 +315,31 @@ fn test_is_reserved_as_a_name_and_free_as_a_member_or_a_key() {
 }
 
 #[test]
-fn a_result_word_as_a_value_is_reported_after_a_syntax_error() {
-    // `Err(…)` as a value is reported by the resolver, with the names: a syntax error the
-    // parser recovers from elsewhere in the file takes nothing from it, as it takes nothing
-    // from the misspelt `Errr(…)`.
+fn a_member_s_word_is_left_to_the_checker_and_reported_once() {
+    // `High` names nothing in scope, but it is a member of `Level`: the resolver leaves it to
+    // the checker, which finds no enum expected where `x := High` stands and reports it, and
+    // that is the one diagnostic, with the enum written in full. `Err(…)` is the same for a
+    // result, and a misspelt `Errr(…)` is no member's, so the resolver's own unknown name.
+    let src = "Level :: enum { High }\n\nx :: proc() {\n  x := High\n}\n";
+    let dir = config_dir(&[("daemon.afk", src)]);
+    let report = typecheck(dir.path(), &[], &[]);
+    assert_eq!(report.matches("error: ").count(), 1, "{report}");
+    assert!(report.contains("error: unknown name \"High\""), "{report}");
+    assert!(
+        report.contains("hint: did you mean Level.High?"),
+        "{report}"
+    );
     let src = "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Err(\"負 — \
                #{n}\")\n  }\n  Errr(n)\n}\n\nX :: [ 1 2 ]\n";
     let dir = config_dir(&[("daemon.afk", src)]);
     let report = typecheck(dir.path(), &[], &[]);
     for said in [
         "error: missing `,` between list items",
-        "error: unknown name \"Err\"",
-        "hint: write .Err(\"負 — #{n}\")",
         "error: unknown name \"Errr\"",
     ] {
         assert!(report.contains(said), "{said}:\n{report}");
     }
+    assert!(!report.contains("unknown name \"Err\""), "{report}");
 }
 
 #[test]

@@ -612,7 +612,7 @@ impl Lowering {
         }
     }
 
-    /// A service's `queue`: a bare lane, `.Normal` at weight 1, or a lane and the place
+    /// A service's `queue`: a bare lane, `Normal` at weight 1, or a lane and the place
     /// written on it (§9.2).
     fn queue_ref(&mut self, at: At<'_>, value: &ir::SettingValue) -> Option<QueueRef> {
         let ir::SettingValue::Place(def, args) = value else {
@@ -1131,7 +1131,7 @@ mod tests {
     #[test]
     fn an_agent_made_at_run_time_lowers_as_one_written_at_load() {
         // `writer := claude.agent(model=m, effort=e, allow=a, timeout=5m,
-        // permission_mode=.Dont_Ask)` with `m`, `e` and `a` known when it runs,
+        // permission_mode=Dont_Ask)` with `m`, `e` and `a` known when it runs,
         // and a plugin kind's alike: each lowers to the agent written with those values.
         use ir::SettingValue::{Value as Val, Word};
         let text = |t: &str| Value::Str(t.into());
@@ -1237,7 +1237,7 @@ mod tests {
                 "Bypass_Permissions",
                 &["Read", "Bash(make *)"][..],
                 &[][..],
-                Some("under .Bypass_Permissions the rule \"Bash(make *)\" refuses nothing"),
+                Some("under Bypass_Permissions the rule \"Bash(make *)\" refuses nothing"),
             ),
             (
                 &claude,

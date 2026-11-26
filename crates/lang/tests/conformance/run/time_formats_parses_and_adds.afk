@@ -3,7 +3,7 @@
 // The calendar calls read the daemon's zone, so each is checked against `date` reading the
 // same second in the same zone, and only what no zone moves is echoed: a parse of a text
 // that gives its offset, `%s` both ways, a move of whole hours, an unknown conversion
-// written as it is, and a parse's `.Err`.
+// written as it is, and a parse's `Err`.
 import "afkd"; import "svc:manual"; import "std:time"
 
 stamp :: service(manual) {
@@ -14,30 +14,30 @@ stamp :: service(manual) {
     shown := time.format(t, layout)
     text_check := "test \"$(LC_ALL=C date -d \"@$N\" \"+$LAYOUT\")\" = \"$SHOWN\""
     match sh(text_check, env={ N: "#{n}", LAYOUT: layout, SHOWN: shown }) {
-      .Ok(_) => { }
-      .Err(same) => fail("#{shown} is not what date writes")
+      Ok(_) => { }
+      Err(same) => fail("#{shown} is not what date writes")
     }
     weekday_check := "test \"$(LC_ALL=C date -d \"@$N\" +%a)\" = \"$DAY\""
     match sh(weekday_check, env={ N: "#{n}", DAY: "#{time.weekday(t)}" }) {
-      .Ok(_) => { }
-      .Err(day) => fail("weekday #{time.weekday(t)} is not date's")
+      Ok(_) => { }
+      Err(day) => fail("weekday #{time.weekday(t)} is not date's")
     }
     today := time.to_unix(time.today())
     midnight_check := "test \"$(date -d \"$(date +%F)\" +%s)\" = \"$TODAY\""
     match sh(midnight_check, env={ TODAY: "#{today}" }) {
-      .Ok(_) => { }
-      .Err(midnight) => fail("today #{today} is not date's midnight")
+      Ok(_) => { }
+      Err(midnight) => fail("today #{today} is not date's midnight")
     }
     local := time.parse("2026-10-30 18:05", "%Y-%m-%d %H:%M") ?? fail("a local parse failed")
     local_check := "test \"$(date -d '2026-10-30 18:05' +%s)\" = \"$LOCAL\""
     match sh(local_check, env={ LOCAL: "#{time.to_unix(local)}" }) {
-      .Ok(_) => { }
-      .Err(back) => fail("a local parse is not date's")
+      Ok(_) => { }
+      Err(back) => fail("a local parse is not date's")
     }
 
     match time.parse(" 2026-10-30 18:05 +01:00\n", "%Y-%m-%d %H:%M %:z") {
-      .Ok(p) => $ echo #{time.to_unix(p)}
-      .Err(err) => fail(err.message)
+      Ok(p) => $ echo #{time.to_unix(p)}
+      Err(err) => fail(err.message)
     }
     q := time.parse(time.format(t, "%s"), "%s") ?? time.from_unix(0)
     r := time.parse(time.format(t, "%F %T %:z"), "%F %T %:z") ?? time.from_unix(0)
@@ -45,8 +45,8 @@ stamp :: service(manual) {
     $ echo #{time.to_unix(time.add(time.from_unix(0), 36h))} #{time.to_unix(time.add(t, -1500ms))}
     $ echo #{time.format(t, "%Y %Ö 100%%")}
     match time.parse("2026-13-01", "%F") {
-      .Ok(bad) => $ echo #{time.to_unix(bad)}
-      .Err(berr) => $ echo #{berr.message}
+      Ok(bad) => $ echo #{time.to_unix(bad)}
+      Err(berr) => $ echo #{berr.message}
     }
   }
 }

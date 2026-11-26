@@ -1,15 +1,16 @@
 // case: fail
 // spec: 4.14
-// Any word but `Ok` and `Err` before a `(` in an arm is no pattern: the error names what an
-// arm starts with, and the match is not read on, so nothing else is reported for it.
+// Any word but `Ok` and `Err` before a `(` in an arm is no pattern of a result: the error
+// names the patterns a result has, and the arms around it are judged as they are.
 
 half :: proc(n: int) -> result[int, str] {
-  .Ok(n / 2)
+  Ok(n / 2)
 }
 
 go :: proc(n: int) -> int {
   match half(n) {
-    Okk(v) => return v // error: expected a pattern: .member, .member(…) or _, found `Okk` // hint: an arm is <pattern> => <statement>
-    .Err(e) => fail("半分 — #{e}")
+    Ok(v) => v
+    Err(e) => fail("半分 — #{e}")
+    Okk(v) => v // error: Okk is not a pattern of a result[int, str] // hint: its patterns are Ok(…), Err(…) and _
   }
 }

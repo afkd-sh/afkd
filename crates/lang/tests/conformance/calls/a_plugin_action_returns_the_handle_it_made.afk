@@ -16,20 +16,20 @@ nightly :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
     match chat.send("-100", "klart — 完了 ✓") {
-      .Ok(msg) => {
+      Ok(msg) => {
         $ make nightly
         match chat.edit(msg, "#{msg.body} nu") {
-          .Ok(_) => { }
-          .Err(err) => fail(err.message)
+          Ok(_) => { }
+          Err(err) => fail(err.message)
         }
       }
-      .Err(e) => fail(e.message)
+      Err(e) => fail(e.message)
     }
     sent := chat.send("-100", "second line\n二行目") ?? fail("no message sent")
     last: result[nil, chat.Error] = chat.edit(sent, "x")
     match last {
-      .Ok(_) => { }
-      .Err(e) => fail("#{sent.chat}/#{sent.id}: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("#{sent.chat}/#{sent.id}: #{e.message}")
     }
     _ = chat.send("-100", "dropped")
     again := post("-100", "#{sent.key} again") ?? fail("no second message")

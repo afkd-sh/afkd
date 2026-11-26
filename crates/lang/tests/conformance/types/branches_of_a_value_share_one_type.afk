@@ -6,8 +6,8 @@
 label :: proc(n: int, r: result[int, str]) -> str {
   word := if n > 1 { "many" } else if n == 1 { "one" } else { 0 } // error: expected str, found int // note: the first branch gives str (daemon.afk:7)
   lane := match r {
-    .Ok(v) => v
-    .Err(e) => e // error: expected int, found str // note: the first arm gives int (daemon.afk:9)
+    Ok(v) => v
+    Err(e) => e // error: expected int, found str // note: the first arm gives int (daemon.afk:9)
   }
   count: int = if n > 0 { n } else { "none — なし" } // error: expected int, found str // note: local count is declared here (daemon.afk:12)
   nested := if n > 0 {

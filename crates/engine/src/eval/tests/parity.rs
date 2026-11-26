@@ -642,7 +642,7 @@ fn each_twin_gives_what_the_engine_gives() {
 
 #[test]
 fn a_std_error_at_load_lowers_to_the_runs_error() {
-    // `csv.decode_rows`'s `.Err` at load, lowered, is the `csv.Error` a run builds, its
+    // `csv.decode_rows`'s `Err` at load, lowered, is the `csv.Error` a run builds, its
     // `line` and `column` ints.
     let fields = Entries::from([
         (

@@ -13,7 +13,7 @@ site :: service(manual) {
     counts: map[Target, int] = { Staging: 1 }
     names: map[str, int] = { "日本": 1 }
     t := Target.Production
-    if has_key(counts, "Staging") { // error: expected Target, found str // hint: write .Staging
+    if has_key(counts, "Staging") { // error: expected Target, found str // hint: write Staging
       $ echo staged
     }
     n := names[t] ?? 0 // error: expected str, found Target // hint: interpolate it: "#{t}"
@@ -22,7 +22,7 @@ site :: service(manual) {
     if { Stagng: 1 } == counts { // error: Target has no member "Stagng" // hint: did you mean Staging?
       $ echo same
     }
-    m := counts.Staging // error: a map key is read with brackets // hint: write counts[.Staging]
+    m := counts.Staging // error: a map key is read with brackets // hint: write counts[Staging]
     $ echo #{n} #{len(typo)} #{len(labels)} #{m ?? 0}
   }
 }

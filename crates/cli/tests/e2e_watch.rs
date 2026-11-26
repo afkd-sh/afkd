@@ -8,7 +8,7 @@
 //! The OS file watcher arms asynchronously after the service starts, so a single early write could
 //! be missed. Instead of guessing a fixed arm delay, the test **repeatedly touches** the watched
 //! path until the sentinel marker appears. The sentinel guard (`match sh("test ! -f done.marker") {
-//! .Ok(_) => { … } … }`) makes every run past the first a no-op, so repeated writes are safe and
+//! Ok(_) => { … } … }`) makes every run past the first a no-op, so repeated writes are safe and
 //! the observable artifact is stable no matter how many change events land. This keeps the e2e
 //! deterministic rather than timing-sensitive (the pre-authorized fallback in the plan — demote to
 //! a smoke-level "arms and drains" assertion — proved unnecessary).
@@ -50,11 +50,11 @@ worker :: service(fswatch) {
 
   on_run proc(run: afkd.Run, changes: list[str]) {
     match sh("test ! -f done.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         $ echo ran > result.txt
         $ touch done.marker
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }
@@ -98,14 +98,14 @@ worker :: service(fswatch) {
 
   on_run proc(run, changes) {
     match sh("test ! -f done.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         for c in changes {
           $ echo #{c} >> seen.txt
         }
         $ echo #{run.id != ""} > result.txt
         $ touch done.marker
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }

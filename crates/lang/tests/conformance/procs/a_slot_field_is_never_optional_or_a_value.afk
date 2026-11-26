@@ -17,8 +17,8 @@ lint :: proc() -> bool {
 
 run_tests :: proc() -> bool {
   match sh("cargo test") {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 

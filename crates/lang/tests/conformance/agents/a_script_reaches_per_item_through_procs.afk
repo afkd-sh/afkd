@@ -5,11 +5,11 @@
 import "ai:claude"; import "ai:codex"
 
 reviewer :: agent(claude) {
-  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "reviewer" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=.Shared, or make a session with claude.session(…)
+  session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "reviewer" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=Shared, or make a session with claude.session(…)
 }
 
 checker :: agent(codex) {
-  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "checker" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=.Shared, or make a session with codex.session(…)
+  session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "checker" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=Shared, or make a session with codex.session(…)
 }
 
 notes :: agent(claude) {

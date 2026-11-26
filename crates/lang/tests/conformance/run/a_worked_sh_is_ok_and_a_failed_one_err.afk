@@ -1,20 +1,20 @@
 // case: run
 // spec: 14.2, 2.13, 4.14
-// A command that worked is `.Ok` of its result. One that failed is `.Err` of an
+// A command that worked is `Ok` of its result. One that failed is `Err` of an
 // `afkd.Process_Error` whose message names the status and whose code is the exit status,
-// read in the `.Err` arm.
+// read in the `Err` arm.
 import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match sh("printf '%s\\n' 'ünï 日本 ✓'") {
-      .Ok(_) => $ echo worked
-      .Err(e) => fail(e.message)
+      Ok(_) => $ echo worked
+      Err(e) => fail(e.message)
     }
     d := $ exit 7
     match d {
-      .Ok(_) => fail("exit 7 worked")
-      .Err(e) => $ echo #{e.message} / #{e.code}
+      Ok(_) => fail("exit 7 worked")
+      Err(e) => $ echo #{e.message} / #{e.code}
     }
   }
 }

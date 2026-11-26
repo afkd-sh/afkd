@@ -36,7 +36,7 @@ coder :: agent(claude) {
 }
 
 // The same worker for a strict read-only review. A call sets its own timeout, model
-// and effort, as in `coder(prompt, effort=.High)`; a different permission set is a
+// and effort, as in `coder(prompt, effort=High)`; a different permission set is a
 // second agent.
 reviewer :: agent(claude) {
   timeout 20m

@@ -25,8 +25,8 @@ gather :: proc(dry: str, loud: str, page: str) -> Switches {
   named: map[str, bool] = { "dry — 日本": on }
   mut e: bool.Error? = nil
   match read(dry, loud) {
-    .Ok(_) => {}
-    .Err(err) => e = err
+    Ok(_) => {}
+    Err(err) => e = err
   }
   if e != nil { fail("#{e.message} #{bool.to_str(on)}") }
   Switches{ dry: on, loud: maybe, bad: e, each, named }

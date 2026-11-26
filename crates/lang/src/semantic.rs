@@ -211,8 +211,8 @@ coder :: agent(claude) {
 
 helper :: proc() {
   match coder("go — 日本語で") {
-    .Ok(_) => { }
-    .Err(e) => fail("coder: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("coder: #{e.message}")
   }
 }
 
@@ -220,7 +220,7 @@ svc :: service(interval) {
   every     1m
   work_dir  "/repo"
   jail      strict
-  queue     heavy(priority=.High)
+  queue     heavy(priority=High)
   instances n(3)
   env       { TOKEN: "t", LOG: "1" }
 

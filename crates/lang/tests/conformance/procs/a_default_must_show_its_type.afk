@@ -1,8 +1,10 @@
 // case: fail
 // spec: 6.2
 // A parameter written `name := default` takes its default's type, so a default that
-// does not show one, `nil`, an empty list or map, or an enum shorthand, is written with
+// does not show one, `nil`, an empty list or map, or a member's word, is written with
 // its type, as on a schema field.
+
+Stage :: enum { Canary, Stable }
 
 deploy :: proc( // warning: takes 6 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
   host: str,
@@ -10,7 +12,7 @@ deploy :: proc( // warning: takes 6 positional parameters, and at most 3 read at
   hook := ( nil ), // error: nil has no type of its own // hint: write `hook: T = default`
   tags := [ ], // error: cannot infer the item type of an empty list // hint: write `tags: T = default`
   labels := { }, // error: cannot infer the value type of an empty map // hint: write `labels: T = default`
-  stage := .Canary, // error: cannot tell which enum .Canary belongs to // hint: write `stage: T = default`
+  stage := Canary, // error: unknown name "Canary" // hint: did you mean Stage.Canary?
 ) {
   $ echo #{host}
 }

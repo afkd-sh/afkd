@@ -13,7 +13,7 @@ coder :: agent(claude) {
   model "opus"
 }
 
-pick :: proc(name: str, tries := TRIES, target: Target = .Staging, ~hint: str? = nil, ~pause: duration = 5s) -> str {
+pick :: proc(name: str, tries := TRIES, target: Target = Staging, ~hint: str? = nil, ~pause: duration = 5s) -> str {
   mut label := "#{name} ×#{tries} 日本"
   ratio: float = 1.5
   items: list[str] = [ ]
@@ -23,11 +23,11 @@ pick :: proc(name: str, tries := TRIES, target: Target = .Staging, ~hint: str? =
   if len(items) > 0 && ratio > 1.0 || !(len(seen) == 0) {
     label = label + " ✓"
   }
-  if name != "" && target == .Production && pause > 1s {
+  if name != "" && target == Production && pause > 1s {
     reply: result[str, claude.Error] = coder(label)
     match reply {
-      .Ok(_) => { }
-      .Err(e) => fail(e.message)
+      Ok(_) => { }
+      Err(e) => fail(e.message)
     }
   }
   maybe ?? label
@@ -35,11 +35,11 @@ pick :: proc(name: str, tries := TRIES, target: Target = .Staging, ~hint: str? =
 
 pick_one :: service(manual) {
   on_run proc(run: afkd.Run) {
-    chosen := pick("Zoë", 2, .Production, hint="ヒント")
+    chosen := pick("Zoë", 2, Production, hint="ヒント")
     found := $ test -n #{chosen}
     match found {
-      .Ok(_) => $ echo #{chosen}
-      .Err(_) => { }
+      Ok(_) => $ echo #{chosen}
+      Err(_) => { }
     }
   }
 }

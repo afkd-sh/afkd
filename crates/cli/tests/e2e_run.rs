@@ -34,11 +34,11 @@ worker :: service(daily) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         $ echo ran > result.txt
         $ touch done.marker
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }
@@ -67,11 +67,11 @@ nightly :: service(daily) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         $ echo ran > result.txt
         $ touch done.marker
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }
@@ -108,12 +108,12 @@ daily_wed :: service(daily) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         $ echo 水曜 ✓ > daily-wed.txt
         $ sleep 1
         $ touch done.marker
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }
@@ -184,13 +184,13 @@ payroll :: service(daily) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         today := time.weekday(time.now())
-        $ echo #{today} #{today == MIDWEEK} #{today == .Wed} #{today != time.Weekday.Thu} 水曜 ✓ > result.txt
+        $ echo #{today} #{today == MIDWEEK} #{today == Wed} #{today != time.Weekday.Thu} 水曜 ✓ > result.txt
         $ sleep 1
         $ touch done.marker
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }
@@ -278,7 +278,7 @@ worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         $ echo outside > outside.txt
         with env.vars({ K: "v" }) {
           with git.worktree("HEAD") {
@@ -292,7 +292,7 @@ worker :: service(interval) {
         }
         $ touch done.marker
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }
@@ -406,13 +406,13 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .Ok(_) => {{
+      Ok(_) => {{
         jailed locked {{
           orchestrator()
         }}
         $ touch done.marker
       }}
-      .Err(_) => {{ }}
+      Err(_) => {{ }}
     }}
   }}
 }}
@@ -517,7 +517,7 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .Ok(_) => {{
+      Ok(_) => {{
         for _ in 0..<2 {{
           jailed locked {{
             $ echo x >> count.txt; ( touch '{leak}/x.leak' ) 2>/dev/null || true
@@ -525,7 +525,7 @@ worker :: service(interval) {{
         }}
         $ touch done.marker
       }}
-      .Err(_) => {{ }}
+      Err(_) => {{ }}
     }}
   }}
 }}
@@ -638,7 +638,7 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .Ok(_) => {{
+      Ok(_) => {{
         parallel {{
           jailed pol_a {{
             $ touch '{zone_a}/own_a.ok'; ( touch '{zone_b}/cross_a.leak' ) 2>/dev/null || true
@@ -649,7 +649,7 @@ worker :: service(interval) {{
         }}
         $ touch done.marker
       }}
-      .Err(_) => {{ }}
+      Err(_) => {{ }}
     }}
   }}
 }}

@@ -587,7 +587,7 @@ fn collect_claim_refs(
                 line: entry.line,
                 problem: format!(
                     "a `Per_Item` session keys the conversation by the claimed unit, \
-                     but the `{kind}` trigger claims none — drop `session=.Per_Item`, or \
+                     but the `{kind}` trigger claims none — drop `session=Per_Item`, or \
                      use the agent only under a claiming trigger"
                 ),
             });
@@ -2997,10 +2997,10 @@ mod tests {
               every 1s
               on_run proc(run: afkd.Run) {
                 match sh("true") {
-                  .Ok(_) => {
+                  Ok(_) => {
                     $ true
                   }
-                  .Err(_) => {
+                  Err(_) => {
                     jailed work_jail {
                       $ true
                     }
@@ -3937,7 +3937,7 @@ mod tests {
                     b :: service(interval) {{
                       every    1s
                       work_dir "/repo"
-                      queue    ops.heavy(priority=.Low, weight=3)
+                      queue    ops.heavy(priority=Low, weight=3)
                       on_run proc(run: afkd.Run) {{
                         $ true
                       }}
@@ -3964,7 +3964,7 @@ mod tests {
                     a :: service(interval) {{
                       every    1s
                       work_dir "/repo"
-                      queue    heavy(priority=.High)
+                      queue    heavy(priority=High)
                       on_run proc(run: afkd.Run) {{
                         $ true
                       }}
@@ -4382,7 +4382,7 @@ role = "worker"
     }
 
     /// The keyless-gate refusal speaks v2: the only source of a `@{run:thread}` in a
-    /// setting is `session=.Per_Item`, so the message names that session, never the
+    /// setting is `session=Per_Item`, so the message names that session, never the
     /// internal session-key template it lowers to.
     #[test]
     fn a_per_item_session_under_a_keyless_trigger_names_the_v2_session() {
@@ -4420,7 +4420,7 @@ role = "worker"
         let text = error.to_string();
         assert!(text.contains("a `Per_Item` session"), "{text}");
         assert!(text.contains("the `daily` trigger claims none"), "{text}");
-        assert!(text.contains("drop `session=.Per_Item`"), "{text}");
+        assert!(text.contains("drop `session=Per_Item`"), "{text}");
         assert!(!text.contains("run:thread"), "{text}");
     }
 

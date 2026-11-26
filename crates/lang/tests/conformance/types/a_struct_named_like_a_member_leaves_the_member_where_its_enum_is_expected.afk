@@ -1,0 +1,40 @@
+// case: check
+// spec: 2.4, 5.2
+// Where an enum is expected, a bare word is that enum's member before any other name of its
+// spelling, a type's included: a struct `Staging` beside `Target :: enum { Staging, Production }`
+// is no `Staging` there, and a struct `Ok` beside a result is no `Ok` where a result is expected.
+// Each struct is still built where a struct is, with its literal.
+import "afkd"; import "svc:manual"
+
+Staging :: struct { replicas: int }
+
+Ok :: struct { lane: int }
+
+Target :: enum { Staging, Production }
+
+ship :: proc(t: Target = Staging, ~fallback: Target = Production) -> Target {
+  if t == Staging {
+    return fallback
+  }
+  Staging
+}
+
+lane_of :: proc(n: int) -> result[Ok, str] {
+  if n < 0 {
+    return Err("negative")
+  }
+  Ok(Ok{ lane: n })
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    t: Target = Staging
+    copies := Staging{ replicas: 2 }
+    targets: list[Target] = [ Staging, Production ]
+    $ echo #{ship(Staging)} #{ship(Production, fallback=Staging)} #{copies.replicas} #{t == Staging} #{len(targets)}
+    match lane_of(3) {
+      Ok(found) => $ echo #{found.lane}
+      Err(why) => $ echo #{why}
+    }
+  }
+}

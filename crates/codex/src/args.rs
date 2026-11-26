@@ -264,7 +264,7 @@ mod tests {
     }
 
     /// Members are written in `Ada_Case`, the CLI keeps its own spelling: a config that makes
-    /// `codex.agent(effort=.High)` is loaded against this crate's manifest, validated, and
+    /// `codex.agent(effort=High)` is loaded against this crate's manifest, validated, and
     /// launched with `-c model_reasoning_effort=high`.
     #[test]
     fn an_ada_case_member_launches_with_the_clis_own_spelling() {
@@ -274,7 +274,7 @@ mod tests {
             &entry,
             "import \"afkd\"; import \"svc:manual\"; import \"ai:codex\"\n\n\
              go :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
-             writer := codex.agent(effort=.High)\n    \
+             writer := codex.agent(effort=High)\n    \
              _ = writer(\"ship it\")\n  }\n}\n",
         )
         .expect("write the config");

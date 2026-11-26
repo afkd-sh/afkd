@@ -6,15 +6,15 @@ import "std:str"
 main :: proc(args: list[str]) {
   diff := $ git diff origin/master
   text := match diff {
-    .Ok(out) => out.stdout
-    .Err(e) => fail("git diff: #{e.message}")
+    Ok(out) => out.stdout
+    Err(e) => fail("git diff: #{e.message}")
   }
   key := str.sha256(text)
   seen := fs.read_file(".reviewed") ?? ""
   if key == seen { return }
   match fs.sha256("dist/site — 日本.tar") {
-    .Ok(archive) => $ echo reviewing #{key} for #{archive}
-    .Err(err) => fail("cannot hash #{err.path}: #{err.message}")
+    Ok(archive) => $ echo reviewing #{key} for #{archive}
+    Err(err) => fail("cannot hash #{err.path}: #{err.message}")
   }
   _ = fs.write_file(".reviewed", key)
 }

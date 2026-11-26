@@ -315,7 +315,7 @@ pub enum SettingValue {
     Jitter(Value, Value),
     /// A sandbox or queue, by identity.
     Ref(DefRef),
-    /// A queue and the place taken on it, `queue heavy(priority=.High)` (§9.2): the lane by
+    /// A queue and the place taken on it, `queue heavy(priority=High)` (§9.2): the lane by
     /// identity, then each named argument's value at load, a level as its word.
     Place(DefRef, Vec<(String, Value)>),
     /// A service's `instances` form, its counts folded at load (§12.5): `n(2)`.
@@ -595,15 +595,15 @@ pub struct MatchArm {
 /// A match arm's pattern (§7.12).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pattern {
-    /// `.Ok(v)`: a result that worked, its value bound to `v`; `None` for `.Ok(_)`.
+    /// `Ok(v)`: a result that worked, its value bound to `v`; `None` for `Ok(_)`.
     Ok(Option<String>),
-    /// `.Err(e)`: a result that did not, its error bound to `e`; `None` for `.Err(_)`.
+    /// `Err(e)`: a result that did not, its error bound to `e`; `None` for `Err(_)`.
     Err(Option<String>),
-    /// `.member` or `.member(a, _)`: an enum value, by its member.
+    /// `Member` or `Member(a, _)`: an enum value, by its member.
     Member {
         /// The member's name.
         name: String,
-        /// The names its places bind, in order, `None` for `_`; empty for `.member`.
+        /// The names its places bind, in order, `None` for `_`; empty for `Member`.
         binds: Vec<Option<String>>,
     },
     /// `_`: any value.
@@ -695,20 +695,20 @@ pub enum Expr {
         /// The shape of the value's type.
         shape: Box<ReplyShape>,
     },
-    /// `.Ok(value)` (§5.4): a result that worked.
+    /// `Ok(value)` (§5.4): a result that worked.
     Ok(Box<Self>),
-    /// `.Err(error)` (§5.4): a result that did not.
+    /// `Err(error)` (§5.4): a result that did not.
     Err(Box<Self>),
-    /// `result ?? fallback` on a `result[T, E]` (§5.4): the `.Ok` value, or the fallback on
-    /// `.Err`. A `??` on any other left side, a `result[T, E]?` among them, is a
+    /// `result ?? fallback` on a `result[T, E]` (§5.4): the `Ok` value, or the fallback on
+    /// `Err`. A `??` on any other left side, a `result[T, E]?` among them, is a
     /// [`Binary`](Self::Binary) `??`, which takes the fallback on `nil` alone.
     UnwrapOr {
         /// The result.
         result: Box<Self>,
-        /// What an `.Err` gives instead.
+        /// What an `Err` gives instead.
         fallback: Box<Self>,
     },
-    /// `.Failed("red", 101)` in code: a member of an enum that carries values (§5.2),
+    /// `Failed("red", 101)` in code: a member of an enum that carries values (§5.2),
     /// built when it is evaluated.
     Member {
         /// The member's name.

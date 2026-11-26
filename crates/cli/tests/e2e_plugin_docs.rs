@@ -1318,7 +1318,7 @@ fn drive_documented(
 #[test]
 fn the_documented_enum_escalates_the_ticket_it_opened() {
     // The page's enum at the surface: `open` is sent its member as a name, the ticket it
-    // answers with reads its `priority` as a `desk.Priority`, and, being no `.Urgent`, is
+    // answers with reads its `priority` as a `desk.Priority`, and, being no `Urgent`, is
     // escalated to one, the member crossing as its name again. Every `→` line is compared
     // with the page's transcript as JSON.
     let home = TempDir::new().expect("tempdir");
@@ -1346,7 +1346,7 @@ fn the_documented_enum_escalates_the_ticket_it_opened() {
 fn the_documented_struct_reaches_the_plugin_whole() {
     // The page's struct at the surface: the account built from `DESK_TOKEN` crosses as an
     // object of every field, `base_url` its default, the ticket answered reads its `priority`
-    // as `.Urgent`, so the run pages, and the secret token shows in no line afkd writes.
+    // as `Urgent`, so the run pages, and the secret token shows in no line afkd writes.
     let token = transcript("struct-transcript")[0].1["args"]["account"]["token"]
         .as_str()
         .expect("the transcript sends the account's token")

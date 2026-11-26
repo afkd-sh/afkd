@@ -1,0 +1,28 @@
+// case: fail
+// spec: 2.4, 5.4
+// A member written bare where no enum is expected names nothing: it is an unknown name, and
+// the hint writes the member with its enum in full, or for a result's `Ok` and `Err`, which
+// have no form in full, types the local. A word several enums share names each, and a result
+// built where a result type is given, `x: result[int, str] = Err("e")`, loads.
+import "afkd"; import "svc:manual"
+
+Level :: enum { Low, High }
+
+Stage :: enum { Low, Canary }
+
+Error_Kind :: enum { Lookup_Failed(str), Gone }
+
+X :: High // error: unknown name "High" // hint: did you mean Level.High or afkd.Priority.High?
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    e := "no lane"
+    why := "gone"
+    x := Err(e) // error: unknown name "Err" // hint: type the local: x: result[…, str] = Err(e)
+    y := Lookup_Failed(why) // error: unknown name "Lookup_Failed" // hint: did you mean Error_Kind.Lookup_Failed(…)?
+    p := High // error: unknown name "High" // hint: did you mean Level.High or afkd.Priority.High?
+    q := Low // error: unknown name "Low" // hint: did you mean Level.Low, Stage.Low or afkd.Priority.Low?
+    ok: result[int, str] = Err("e")
+    _ = ok
+  }
+}

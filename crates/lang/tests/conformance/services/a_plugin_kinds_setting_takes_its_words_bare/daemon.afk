@@ -2,7 +2,7 @@
 // spec: 2.4, 13.3
 // A plugin trigger kind's setting takes each of its words bare: in an optional key of the
 // plugin's enum or of an `enum` of words, in an optional list of the enum (lone, as a comma
-// list or in brackets) and in a map's entries. `.Word` is no setting value there (§5.3).
+// list or in brackets) and in a map's entries.
 import "afkd"
 import "@local/probe"
 

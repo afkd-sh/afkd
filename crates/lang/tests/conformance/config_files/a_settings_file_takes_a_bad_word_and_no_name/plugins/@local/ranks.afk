@@ -1,5 +1,5 @@
 // ~/.config/afkd/plugins/@local/ranks.afk
-default_priority .Hgh // error: default_priority has no value "Hgh" // hint: did you mean "High"? // note: default_priority takes Urgent, High, Normal or Low
+default_priority Hgh // error: default_priority has no value "Hgh" // hint: did you mean "High"? // note: default_priority takes Urgent, High, Normal or Low
 floor            ranks.Priority.Low // error: a settings file value is a literal or env.get(…) // hint: write the value itself
 ceiling          3 // error: expected ranks.Priority, found int // note: setting "ceiling" takes a ranks.Priority // hint: write one of Urgent, High, Normal or Low
-mode             .Slow // error: mode has no value "Slow" // hint: write one of its words, such as mode Fast // note: mode takes Fast or Safe
+mode             Slow // error: mode has no value "Slow" // hint: write one of its words, such as mode Fast // note: mode takes Fast or Safe

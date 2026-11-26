@@ -1,8 +1,8 @@
 // case: run
 // spec: 2.13, 4.14, 3.5
-// A result built `.Ok(…)` or `.Err(…)`, through a return, an argument, a struct field and
-// a list's item, runs as the result it builds: each match arm binds its value, `.Ok(_)`
-// and `_` take theirs, `??` falls back on `.Err`, and an enum's plain `Ok` member, which
+// A result built `Ok(…)` or `Err(…)`, through a return, an argument, a struct field and
+// a list's item, runs as the result it builds: each match arm binds its value, `Ok(_)`
+// and `_` take theirs, `??` falls back on `Err`, and an enum's plain `Ok` member, which
 // carries no value, is its own.
 import "afkd"; import "svc:manual"; import "std:io"
 
@@ -15,38 +15,38 @@ Verdict :: enum { Ok, No }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .Ok(1)
+    return Ok(1)
   }
-  .Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 report :: proc(r: result[int, str]) -> str {
   match r {
-    .Ok(lane) => "lane #{lane}"
-    .Err(e) => "✗ #{e}"
+    Ok(lane) => "lane #{lane}"
+    Err(e) => "✗ #{e}"
   }
 }
 
 worked :: proc(r: result[int, str]) -> str {
   match r {
-    .Ok(_) => "worked"
+    Ok(_) => "worked"
     _ => "did not"
   }
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    lookup := Lookup{ name: "web", lane: .Err("not yet — 未定") }
-    lanes: list[result[int, str]] = [ lane_of("ops"), lane_of("ウェブ"), .Ok(2), lookup.lane ]
+    lookup := Lookup{ name: "web", lane: Err("not yet — 未定") }
+    lanes: list[result[int, str]] = [ lane_of("ops"), lane_of("ウェブ"), Ok(2), lookup.lane ]
     for r in lanes {
       io.println("#{report(r)}, #{worked(r)}")
     }
-    io.println(report(.Ok(7)))
+    io.println(report(Ok(7)))
     io.println("#{lane_of("ops") ?? 0} #{lane_of("db") ?? -1}")
-    verdict: Verdict = .Ok
+    verdict: Verdict = Ok
     match verdict {
-      .Ok => io.println("the plain member ok")
-      .No => io.println("no")
+      Ok => io.println("the plain member ok")
+      No => io.println("no")
     }
   }
 }

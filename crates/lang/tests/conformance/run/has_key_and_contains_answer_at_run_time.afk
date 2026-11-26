@@ -14,7 +14,7 @@ site :: service(manual) {
     $ echo #{contains(names, "日本 🦀")} #{contains(names, "日本")} #{!contains(names, "x")} #{contains([ 1, 2, 3 ], 3)} #{contains([ -0.0 ], 0.0)} #{contains([ ], "x")}
     t := Target.Production
     counts: map[Target, int] = { Production: 2 }
-    $ echo #{contains(TARGETS, .Staging)} #{contains(TARGETS, t)} #{has_key(counts, t)} #{has_key(counts, .Staging)}
+    $ echo #{contains(TARGETS, Staging)} #{contains(TARGETS, t)} #{has_key(counts, t)} #{has_key(counts, Staging)}
   }
 }
 

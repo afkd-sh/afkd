@@ -6,7 +6,7 @@ coder :: agent(claude) { model "opus"; effort High }
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
   match a(task) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }

@@ -10,8 +10,8 @@ main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
   mut prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=";") {
-    .Ok(rows) => prices = rows
-    .Err(bad) => fail("priser — 日本.csv: #{bad.message}")
+    Ok(rows) => prices = rows
+    Err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
   gone := csv.decode_rows(fs.read_file("utgått.csv") ?? "") ?? [ ]
   mut skip: list[str] = [ ]
@@ -21,13 +21,13 @@ main :: proc(args: list[str]) {
   for row in prices {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
-      .Ok(oere) => {
+      Ok(oere) => {
         if !contains(skip, name) {
           total = total + oere
           list.push(mut report, [ name, "#{oere}" ])
         }
       }
-      .Err(nan) => fail("#{name}: #{nan.message}")
+      Err(nan) => fail("#{name}: #{nan.message}")
     }
   }
   list.push(mut report, [ "totalt", "#{total}" ])

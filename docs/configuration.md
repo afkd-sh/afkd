@@ -91,16 +91,16 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 |-------------------|----------------|-------------------------------------------------------|-------------------------|
 | `timeout`         | all            | `duration`                                            | `1h`                    |
 | `skills`          | all            | `list[str]`, resolved as [Skills](#skills) says       | `[ ]`                   |
-| `session`         | all            | `.Fresh`, `.Per_Item` or `.Shared` ([Sessions](#sessions)) | `.Fresh`           |
+| `session`         | all            | `Fresh`, `Per_Item` or `Shared` ([Sessions](#sessions)) | `Fresh`           |
 | `model`           | claude, codex  | `str`, forwarded verbatim                             | the vendor's            |
-| `effort`          | claude         | `claude.Effort`: `.Low`, `.Medium`, `.High`, `.Xhigh`, `.Max` | the vendor's    |
-| `effort`          | codex          | `codex.Effort`: `.Minimal`, `.Low`, `.Medium`, `.High`, `.Xhigh` | the vendor's |
-| `permission_mode` | claude         | `.Accept_Edits`, `.Auto`, `.Bypass_Permissions`, `.Dont_Ask`, `.Manual`, `.Plan` | none emitted |
+| `effort`          | claude         | `claude.Effort`: `Low`, `Medium`, `High`, `Xhigh`, `Max` | the vendor's    |
+| `effort`          | codex          | `codex.Effort`: `Minimal`, `Low`, `Medium`, `High`, `Xhigh` | the vendor's |
+| `permission_mode` | claude         | `Accept_Edits`, `Auto`, `Bypass_Permissions`, `Dont_Ask`, `Manual`, `Plan` | none emitted |
 | `allow`           | claude         | `list[str]`: built-in tools and rules it has and may use | every tool           |
 | `deny`            | claude         | `list[str]`: tool names and rules it may never use    | none emitted            |
 | `tools`           | claude, codex  | any expression of a list of procs: the agent's tools  | none                    |
 
-Every setting is passed by name. A word is written as an enum's member, `effort=.High`, and
+Every setting is passed by name. A word is written as an enum's member, `effort=High`, and
 a list as a list. `tools` hands the agent procs it may call, each a described proc of JSON
 data whose `///` lines say what it does and what its parameters are (see [procs as
 tools](language/reference.md#76-procs-as-tools)). An argument not valid for the agent's kind
@@ -125,18 +125,18 @@ a built-in tool no item names is never loaded, and the item as written goes to
 `--allowed-tools`, so `[ "Read", "Bash(make *)" ]` gives a Bash that runs make and nothing
 else. `--tools` bounds claude's built-in tools alone: an MCP tool, one a `.mcp.json` in the
 work dir configures, stays loaded whatever `allow` names. Under a mode that refuses, a call
-to one no `allow` item gives is refused like any other; under `.Bypass_Permissions` the
+to one no `allow` item gives is refused like any other; under `Bypass_Permissions` the
 agent may call it. `deny` goes to `--disallowed-tools` as written, and wins over `allow` in
-every mode, `.Bypass_Permissions` included: `allow=[ "Bash" ], deny=[ "Bash(glab *)" ]`
+every mode, `Bypass_Permissions` included: `allow=[ "Bash" ], deny=[ "Bash(glab *)" ]`
 runs every command but glab, and `deny=[ "mcp__*" ]` takes every MCP tool away. With no
 `allow` the agent has every tool; `allow=[ ]` gives it no built-in tool.
 
 An agent runs with nobody to answer a prompt, so a call no `allow` item gives is refused in
-every mode but `.Bypass_Permissions`, which runs anything. A rule in `allow` beside
-`.Bypass_Permissions` would bound nothing, so the pair is a load error; so is a bare name in
+every mode but `Bypass_Permissions`, which runs anything. A rule in `allow` beside
+`Bypass_Permissions` would bound nothing, so the pair is a load error; so is a bare name in
 `deny` whose tool `allow` gives. They **scope** what a tool may do; they are **not** the
 security boundary. OS confinement ([Jails](#jails)) is the boundary, and
-`.Bypass_Permissions` widens nothing about a jail: permissions shape what the agent
+`Bypass_Permissions` widens nothing about a jail: permissions shape what the agent
 intends, the jail bounds what it can reach.
 
 **Unset means afkd emits nothing, and that is deliberate.** With neither list and
@@ -170,7 +170,7 @@ critic :: agent(claude) {
 ### `codex.agent(…)`
 
 `codex` runs OpenAI's `codex` CLI non-interactively (`codex exec`). Its `effort` levels are
-codex's own, `codex.Effort` — `.Minimal` is legal, `.Max` is not — and it has no
+codex's own, `codex.Effort` — `Minimal` is legal, `Max` is not — and it has no
 tool-permission settings at all: codex has no per-tool rule grammar, so `allow`, `deny` and
 `permission_mode` are unknown arguments on it. Codex's own sandbox and approval switches are not exposed either:
 afkd fixes them open and lets OS confinement be the single boundary.
@@ -189,18 +189,18 @@ confined service. A service `env` naming `CODEX_HOME` overrides afkd's choice.
 `critic(prompt)` runs the agent once with the prompt, a `str`, its first argument. A prompt
 over several lines is a backtick string inside the parentheses, with the `)` on the line
 after its closing backtick. `fs.read_file(path)` reads a prompt file at run time and
-returns a result, its text or an error; `?? fail(…)` after it, or a `match` whose `.Err` arm
+returns a result, its text or an error; `?? fail(…)` after it, or a `match` whose `Err` arm
 calls `fail`, stops the run on a missing file.
 A call returns a result and never fails the run by itself: a failed or timed-out agent is
-an `.Err`, so `match` it, `match critic(p) { .Ok(said) => …; .Err(e) => fail(e.message) }`, give
+an `Err`, so `match` it, `match critic(p) { Ok(said) => …; Err(e) => fail(e.message) }`, give
 it a fallback, `critic(p) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
 `critic(prompt, model="opus")`; the next call uses the agent's own again.
 
 <!-- validate: steps -->
 ```conf
 match coder("Implement task/README.md in $AFKD_SCRATCH_DIR; try #{run.id}.") {
-  .Ok(_) => { }
-  .Err(e) => fail("coder: #{e.message}")
+  Ok(_) => { }
+  Err(e) => fail("coder: #{e.message}")
 }
 prompt := fs.read_file("docs/agents/40-commit.md") ?? fail("cannot read 40-commit.md")
 _ = builder(prompt) // a failed call ignored on purpose
@@ -217,8 +217,8 @@ if reply == "yes" {
 A call returns a result of its agent's kind: `result[str, claude.Error]` from a claude
 agent, `result[str, codex.Error]` from a codex one, and from a plugin worker kind
 `result[<leaf>.Reply, <leaf>.Error]`, its reply holding `value` and the fields its manifest
-declares, or `result[str, <leaf>.Error]` when it declares none. `.Ok` holds the reply, and
-`.Err` an error whose `message` says why, such as `timed out after 20m`, or `no reply`.
+declares, or `result[str, <leaf>.Error]` when it declares none. `Ok` holds the reply, and
+`Err` an error whose `message` says why, such as `timed out after 20m`, or `no reply`.
 
 What the agent has spent this run is read off the agent, and off a session:
 
@@ -243,9 +243,9 @@ ask :: proc(a: claude.Agent, prompt: str) -> str {
 }
 ```
 
-`.Ok` holds the agent's final message, a `str`, unless the agent declares the type of
+`Ok` holds the agent's final message, a `str`, unless the agent declares the type of
 its reply in brackets after the call's name, `claude.agent[T](…)`. afkd then hands the agent's CLI a JSON schema of the type, and
-`.Ok` holds that type. A reply that does not fit is an `.Err` that says where: `the reply
+`Ok` holds that type. A reply that does not fit is an `Err` that says where: `the reply
 does not fit list[Bad_File]: value[1].path is a number, not a string`:
 
 <!-- validate: decl -->
@@ -256,23 +256,23 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc() -> int {
   match finder("Find every invalid file in the dir.") {
-    .Ok(files) => {
+    Ok(files) => {
       for bad in files {
         $ echo #{bad.path}: #{bad.reason}
       }
       len(files)
     }
-    .Err(_) => 0
+    Err(_) => 0
   }
 }
 ```
 
 ### Sessions
 
-`session=.Fresh`, the default, makes every call a cold start. `session=.Per_Item` gives each
+`session=Fresh`, the default, makes every call a cold start. `session=Per_Item` gives each
 claimed card, issue or merge request its own conversation, resumed whenever that item comes
 back — valid only under a claim-bearing trigger, so an agent with it used by a service
-whose trigger claims nothing is an error. `session=.Shared` keeps one conversation for this
+whose trigger claims nothing is an error. `session=Shared` keeps one conversation for this
 agent in this service. Conversations are always scoped by service and agent. A claude
 conversation follows its item across working directories: claude keeps it under the
 directory it ran in, and afkd moves it to the call's directory before resuming, so a
@@ -290,13 +290,13 @@ makes one as a value, with a call of the agent kind's package:
 plan_and_build :: proc(coder: claude.Agent, key: str) {
   chat := claude.session(coder) // a new conversation, for this run
   match chat("read task/README.md and plan the change") {
-    .Ok(_) => { }
-    .Err(e) => fail(e.message)
+    Ok(_) => { }
+    Err(e) => fail(e.message)
   }
   // the same conversation
   match chat("now implement the plan") {
-    .Ok(_) => { }
-    .Err(e) => fail(e.message)
+    Ok(_) => { }
+    Err(e) => fail(e.message)
   }
   review(chat)
 
@@ -306,15 +306,15 @@ plan_and_build :: proc(coder: claude.Agent, key: str) {
 
 review :: proc(chat: claude.Session) {
   match chat("list the risks in what you just wrote") {
-    .Ok(_) => { }
-    .Err(e) => fail(e.message)
+    Ok(_) => { }
+    Err(e) => fail(e.message)
   }
 }
 ```
 
 `claude.session(agent, key=key)` resumes the conversation kept under `key` for this
 service and agent, or starts it: the same key space as the setting, so a key of `shared`
-is the conversation `session=.Shared` keeps, and an empty key fails the run. Its signature is
+is the conversation `session=Shared` keeps, and an empty key fails the run. Its signature is
 `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, the key
 named-only: without a key, or with `nil`, the conversation is the run's own. A call on a session, `chat(prompt)`, is a call to its agent — same
 result type, timeout and failure rules — that continues the conversation, whatever the
@@ -416,8 +416,8 @@ fix_flaky :: service(interval) {
     $ git fetch origin main
     jailed repo_only {
       match fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
-        .Ok(_) => { }
-        .Err(e) => fail("fixer: #{e.message}")
+        Ok(_) => { }
+        Err(e) => fail("fixer: #{e.message}")
       }
     }
   }
@@ -527,13 +527,13 @@ By default every service on a lane is equal and the lane is granted in plain arr
 A service says otherwise with the place it takes on the lane, two named arguments of the
 queue:
 
-- `priority=` — `.High`, `.Normal` or `.Low`, default `.Normal` — says which kind of job
-  matters more: `queue heavy(priority=.High)`.
+- `priority=` — `High`, `Normal` or `Low`, default `Normal` — says which kind of job
+  matters more: `queue heavy(priority=High)`.
 - `weight=` — an integer from 1 to 1000, default 1 — says how much of the lane a service
   gets beside the others at its level: `queue heavy(weight=3)`.
 
-`queue heavy(priority=.High, weight=99)` writes both, and a bare `queue heavy` is
-`.Normal` at weight 1. Written as a service setting of its own, the level is an error whose
+`queue heavy(priority=High, weight=99)` writes both, and a bare `queue heavy` is
+`Normal` at weight 1. Written as a service setting of its own, the level is an error whose
 hint writes the queue call; a weight below 1 or above 1000 is an error too.
 
 ```conf
@@ -546,7 +546,7 @@ reindexer :: service(interval) {
   every 30m
 
   work_dir "/srv/search"
-  queue    heavy(priority=.Low)
+  queue    heavy(priority=Low)
 
   on_run proc(run) {
     $ ./reindex.sh
@@ -555,7 +555,7 @@ reindexer :: service(interval) {
 
 hotfix :: service(manual) {
   work_dir "/srv/app"
-  queue    heavy(priority=.High)
+  queue    heavy(priority=High)
 
   on_run proc(run) {
     $ ./ship-hotfix.sh
@@ -570,19 +570,19 @@ to the one that has had least of the lane for its weight, ties broken by **arriv
 lane `heavy` is held by `builder`; three runs arrive while it is held
 
   arrival   service      queue
-  1         reindexer    heavy(priority=.Low)
-  2         hotfix       heavy(priority=.High)
-  3         docs         heavy(priority=.Low)
+  1         reindexer    heavy(priority=Low)
+  2         hotfix       heavy(priority=High)
+  3         docs         heavy(priority=Low)
 
   builder finishes    ->  hotfix     (highest level, however late it arrived)
-  hotfix finishes     ->  reindexer  (both .Low and new to the lane; the earlier arrival wins)
+  hotfix finishes     ->  reindexer  (both Low and new to the lane; the earlier arrival wins)
   reindexer finishes  ->  docs
 ```
 
 - **Nothing is preempted.** Priority decides who goes *next*, never who is interrupted.
 - **A free lane is taken by whoever asks**, at any level.
 - **Only lane-mates are compared**: a `High` on one lane means nothing on another.
-- **Priority is strict, so a `.Low` service can wait indefinitely** behind a lane-mate that
+- **Priority is strict, so a `Low` service can wait indefinitely** behind a lane-mate that
   is always ready at a higher level — a busy board poller re-joins the line after every
   beat. There is no ageing rule that eventually lets a long wait win, and no weight lifts a
   waiter over a higher level.
@@ -599,8 +599,8 @@ turns to one.
 - **Only work spends a turn.** A block on a lane its run already holds takes no turn, and a
   claim-bearing beat that wins the lane but claims nothing gives its turn back, so a tracker
   service that polls often spends its weight on work, not on empty checks.
-- **A block takes its own place.** `with queue(heavy, priority=.High, weight=4) { … }` waits
-  at the place its call writes, `.Normal` at weight 1 unless it says otherwise, whatever its
+- **A block takes its own place.** `with queue(heavy, priority=High, weight=4) { … }` waits
+  at the place its call writes, `Normal` at weight 1 unless it says otherwise, whatever its
   service's runs take, and its turns count against its service's pass.
 
 The place belongs to the member and the capacity to the lane, so no member can talk the
@@ -625,7 +625,7 @@ for work, then to `▶ Busy` if it claimed something or back to `● Idle` if it
 `Queued` service can be stopped (`x`), which abandons the wait; it cannot be run now (`t`),
 since its turn is already pending. The info view (`i`) names the lane on a `Queue` row under
 `Group`, reading `shared.heavy (High) · capacity 2` — the resolved name, the level
-(always shown, `.Normal` included) and the lane's **live** capacity, read off the
+(always shown, `Normal` included) and the lane's **live** capacity, read off the
 running daemon.
 
 ### Widening a lane from the dashboard
@@ -728,7 +728,7 @@ nightly :: service(daily) {
 
   on_start proc() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run proc(run) { ship(.Production) }
+  on_run proc(run) { ship(Production) }
 
   on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
@@ -808,8 +808,8 @@ vite :: service(interval) {
 
   on_run proc(run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-      .Ok(_) => { }
-      .Err(_) => fail("vite stopped answering")
+      Ok(_) => { }
+      Err(_) => fail("vite stopped answering")
     }
   }
 
@@ -958,8 +958,8 @@ bosse :: service(manual) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
     with env.vars({ CLAUDE_CONFIG_DIR: dir }) {
       match builder("Take the next task in the queue, in English or 日本語.") {
-        .Ok(_) => { }
-        .Err(e) => fail("builder: #{e.message}")
+        Ok(_) => { }
+        Err(e) => fail("builder: #{e.message}")
       }
     }
   }
@@ -1045,8 +1045,8 @@ design :: service(manual) {
 
   on_run proc(run) {
     match architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.") {
-      .Ok(_) => { }
-      .Err(e) => fail("architect: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("architect: #{e.message}")
     }
     if !fs.is_file("#{run.scratch_dir}/design.md") {
       fail("the architect wrote no design in run #{run.id}")
@@ -1485,8 +1485,8 @@ coder :: agent(claude) {
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
-    .Ok(_) => { }
-    .Err(e) => fail("coder: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("coder: #{e.message}")
   }
   $ cargo test
 }
@@ -1503,27 +1503,27 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.add_member(card) {
-      .Ok(_) => { }
-      .Err(added) => fail("trello.add_member: #{added.message}")
+      Ok(_) => { }
+      Err(added) => fail("trello.add_member: #{added.message}")
     }
-    match trello.move_to(card, "In Progress", at=.Top) {
-      .Ok(_) => { }
-      .Err(moved) => fail("trello.move_to: #{moved.message}")
+    match trello.move_to(card, "In Progress", at=Top) {
+      Ok(_) => { }
+      Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
 
   on_run proc(run, card) { task(run, card) }
 
   on_done proc(run, card, outcome) {
-    match trello.move_to(card, "Review", at=.Top) {
-      .Ok(_) => { }
-      .Err(moved) => fail("trello.move_to: #{moved.message}")
+    match trello.move_to(card, "Review", at=Top) {
+      Ok(_) => { }
+      Err(moved) => fail("trello.move_to: #{moved.message}")
     }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
   on_fail proc(run, card, outcome) {
-    _ = trello.move_to(card, "Backlog", at=.Bottom)
+    _ = trello.move_to(card, "Backlog", at=Bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")
     }
@@ -1605,7 +1605,7 @@ under the name it imports it `as`:
 |--------------------------------|--------------------------------------------|-------------------------------------------|
 | its main kind, if it marks one | `service(leaf)`, `leaf.agent(…)`           | `service(gitea)`                          |
 | any other kind                 | `service(leaf.kind)`, `leaf.kind_agent(…)` | `service(gitea.pr)`, `acme.fast_agent(…)` |
-| actions, each a `result[nil, leaf.Error]` | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=.Top)` |
+| actions, each a `result[nil, leaf.Error]` | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=Top)` |
 | withables                      | `with leaf.name(args) { … }`               |                                           |
 | handle types                   | `leaf.Type`                                | `trello.Card`                             |
 | hooks, which are code slots    | settings of a service of its kind          | `on_claim`, `on_done`                     |
@@ -1817,12 +1817,12 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afk` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable, a struct, enum or schema named `list`, `map` or `result`, or `List`, `Map` or `Result` |
-| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; `List`, `Map` or `Result` written with a capital, which no global type is; an `if` used as a value without `else`, branches of a value of two types, or one that gives nothing; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
+| types | every expression, argument, return and setting value; a member outside its enum, a member's name with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; `List`, `Map` or `Result` written with a capital, which no global type is; an `if` used as a value without `else`, branches of a value of two types, or one that gives nothing; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority=` written as a service setting, a queue weight outside 1 to 1000, `instances` out of range, `description` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
-| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.Per_Item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
+| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=Per_Item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return`, `break` or `continue` in a branch, every slot of a service wrapped in the same jail or `env.vars` |

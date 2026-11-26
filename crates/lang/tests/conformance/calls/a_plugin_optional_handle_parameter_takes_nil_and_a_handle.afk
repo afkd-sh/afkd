@@ -3,7 +3,7 @@
 // `@test/tracker`'s `relate` takes the issue it acts on and a named-only `parent`, an
 // `Issue?`: `nil` clears it, a handle sets it, an `Issue?` passes either, and leaving it out
 // leaves it alone. `find` returns an `Issue?`, `nil` when the tracker has no such issue, so
-// its `.Ok` value is read after a check. The handle's `estimate` is an `int?` and its `due`
+// its `Ok` value is read after a check. The handle's `estimate` is an `int?` and its `due`
 // a `time?`: each narrows once copied into a local, and `lookup` takes either or `nil`.
 import "afkd"; import "std:time"; import "svc:interval"
 import "@test/tracker"
@@ -24,12 +24,12 @@ nightly :: service(interval) {
     }
     _ = tracker.relate(issue, parent=maybe)
     match tracker.find(WS, "ENG-1") {
-      .Ok(found) => {
+      Ok(found) => {
         if found != nil {
           $ echo "#{found.key}"
         }
       }
-      .Err(e) => fail(e.message)
+      Err(e) => fail(e.message)
     }
     estimate := issue.estimate
     if estimate != nil {

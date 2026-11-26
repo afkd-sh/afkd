@@ -333,7 +333,6 @@ fn expr(e: &mut Expr) {
     match &mut e.kind {
         ExprKind::Str(lit) => string(lit),
         ExprKind::Shell(line) => shell(line),
-        ExprKind::EnumValue(member) => ident(member),
         ExprKind::List(items) => items.iter_mut().for_each(expr),
         ExprKind::Map(entries) => {
             for entry in entries {

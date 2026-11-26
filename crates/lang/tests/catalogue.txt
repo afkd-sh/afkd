@@ -426,7 +426,7 @@ Build :: enum { Queued, Failed(why: str, code: int) }
 daemon.afk:1:19: error: a member named Ok cannot carry values
 Verdict :: enum { Ok(str), Refused }
                   ^^
-  hint: .Ok(…) builds a result; pick another name for the member
+  hint: Ok(…) builds a result; pick another name for the member
 == parser/a_member_with_empty_parentheses ==
 daemon.afk:1:31: error: a member's ( ) hold at least one type
 Build :: enum { Queued, Failed() }
@@ -559,19 +559,9 @@ daemon.afk:2:3: error: `while` is not a keyword
   hint: loops are bounded: write `for _ in 0..<n { … }`
 == parser/bar_before_a_match_arm ==
 daemon.afk:7:5: error: unexpected `|` before a match arm
-    | .Ok(v) => return v
+    | Ok(v) => return v
     ^
-  hint: write the arm without it: .Ok(v) => return v
-== parser/a_result_word_in_a_pattern ==
-daemon.afk:7:5: error: expected a pattern: .member, .member(…) or _, found `Ok`
-    Ok(v) => return v
-    ^^
-  hint: write .Ok(v)
-== resolve/a_result_word_as_a_value ==
-daemon.afk:3:12: error: unknown name "Err"
-    return Err("負 — #{n}")
-           ^^^
-  hint: write .Err("負 — #{n}")
+  hint: write the arm without it: Ok(v) => return v
 == parser/parallel_argument ==
 daemon.afk:2:11: error: `parallel` takes only `max=N`
   parallel(limit=2) {
@@ -1194,9 +1184,9 @@ daemon.afk:2:12: error: "key" is already declared
   note: the first is here (daemon.afk:2)
   hint: rename one
 == resolve/a_pattern_binds_a_name_twice ==
-daemon.afk:5:18: error: "why" is already declared
-    .Failed(why, why) => $ echo 失敗 #{why}
-                 ^^^
+daemon.afk:5:17: error: "why" is already declared
+    Failed(why, why) => $ echo 失敗 #{why}
+                ^^^
   note: the first is here (daemon.afk:5)
   hint: rename one
 == resolve/shadowing ==
@@ -1399,12 +1389,12 @@ STAMP :: LOUD()
 daemon.afk:1:10: error: a constant must be known at load: a call is not
 STAMP :: fail("no stamp — 日本")
          ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .Err: env.get("TOKEN") ?? fail("TOKEN is unset")
+  hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an Err: env.get("TOKEN") ?? fail("TOKEN is unset")
 == consts/fallback_fails_at_load ==
 daemon.afk:3:41: error: failed at load: AFKD_UNSET_TOKEN is unset — 日本 ✓
 TOKEN :: env.get("AFKD_UNSET_TOKEN") ?? fail("AFKD_UNSET_TOKEN is unset — 日本 ✓")
                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: the fail(…) after ?? runs when the left side is nil or an .Err at load; set what the left side reads, or give ?? a value to fall back on
+  hint: the fail(…) after ?? runs when the left side is nil or an Err at load; set what the left side reads, or give ?? a value to fall back on
 == consts/std_not_at_load ==
 daemon.afk:3:6: error: time.now() cannot run at load
 T :: time.now()
@@ -1564,7 +1554,7 @@ daemon.afk:7:8: error: expected Target, found str
   ship("Staging")
        ^^^^^^^^^
   note: parameter target of ship is declared here (daemon.afk:3)
-  hint: write .Staging
+  hint: write Staging
 == check/mismatch_struct_from_map ==
 daemon.afk:7:9: error: expected Repo, found map[str, str]
   build({ url: "/srv/リポ", branch: "main" })
@@ -1585,12 +1575,12 @@ daemon.afk:3:11: error: fs.Error? has no field "ok"
 daemon.afk:5:10: error: made is always nil
       if made == nil {
          ^^^^^^^^^^^
-  hint: it is what a result[nil, E] carries on .Ok: match the result, .Ok(_) => …
+  hint: it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …
 == check/ok_on_a_result ==
 daemon.afk:4:16: error: afkd.Process_Result has no field "ok"
   return built.ok
                ^^
-  hint: it is what worked: the failure is its call's .Err, as in .Err(e) => … e.message …
+  hint: it is what worked: the failure is its call's Err, as in Err(e) => … e.message …
 == check/default_not_known_at_load ==
 daemon.afk:1:22: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
 stamp :: proc(~at := fail("no stamp — 日本")) {
@@ -1971,35 +1961,35 @@ daemon.afk:5:28: error: unknown name "txt"
   note: only an enum parameter of a plugin action or withable takes a bare word
   hint: did you mean "text" (daemon.afk:4)?
 == check/no_enum_member ==
-daemon.afk:7:9: error: Target has no member "Stagng"
-  ship(.Stagng)
-        ^^^^^^
-  hint: did you mean .Staging?
+daemon.afk:7:8: error: unknown name "Stagng"
+  ship(Stagng)
+       ^^^^^^
+  hint: did you mean Target.Staging?
 == check/enum_value_without_its_type ==
-daemon.afk:4:8: error: cannot tell which enum .Staging belongs to
-  t := .Staging
-       ^^^^^^^^
-  hint: write t: Target = .Staging
+daemon.afk:4:8: error: unknown name "Staging"
+  t := Staging
+       ^^^^^^^
+  hint: did you mean Target.Staging?
 == check/a_member_build_without_its_enum ==
-daemon.afk:4:12: error: cannot tell which enum .Running belongs to
-  $ echo #{.Running(2)} 走行
-           ^^^^^^^^^^^
-  hint: write it in full: Build.Running(…)
+daemon.afk:4:12: error: unknown name "Running"
+  $ echo #{Running(2)} 走行
+           ^^^^^^^
+  hint: did you mean Build.Running(…)?
 == check/a_member_build_as_an_untyped_default ==
-daemon.afk:3:17: error: cannot tell which enum .Running belongs to
-go :: proc(b := .Running(1)) {
-                ^^^^^^^^^^^
-  hint: write `b: T = default`
+daemon.afk:3:17: error: unknown name "Running"
+go :: proc(b := Running(1)) {
+                ^^^^^^^
+  hint: did you mean Build.Running(…)?
 == check/a_member_build_of_a_plain_member ==
 daemon.afk:7:8: error: Build.Queued takes no values
-  ship(.Queued(1))
-       ^^^^^^^^^^
-  hint: write .Queued
+  ship(Queued(1))
+       ^^^^^^^^^
+  hint: write Queued
 == check/a_member_build_names_its_values ==
-daemon.afk:7:16: error: the values a member carries have no names
-  ship(.Failed(why="clippy は赤", code=101))
-               ^^^
-  hint: drop the names: .Failed("clippy は赤", 101)
+daemon.afk:7:15: error: the values a member carries have no names
+  ship(Failed(why="clippy は赤", code=101))
+              ^^^
+  hint: drop the names: Failed("clippy は赤", 101)
 == check/a_member_build_with_too_few_values ==
 daemon.afk:7:8: error: Build.Failed takes 2 values, found 1
   ship(Build.Failed("clippy は赤"))
@@ -2007,9 +1997,9 @@ daemon.afk:7:8: error: Build.Failed takes 2 values, found 1
   hint: write a value for each of Failed(str, int)
 == check/a_member_without_its_values ==
 daemon.afk:7:8: error: Build.Failed takes 2 values
-  ship(.Failed)
-       ^^^^^^^
-  hint: write .Failed(…, …) with a value for each of Failed(str, int)
+  ship(Failed)
+       ^^^^^^
+  hint: write Failed(…, …) with a value for each of Failed(str, int)
 == check/an_enum_carrying_values_keys_no_map ==
 daemon.afk:3:34: error: Build cannot key a map
 go :: proc(b: Build, counts: map[Build, int]) -> int {
@@ -2021,11 +2011,10 @@ go :: proc(m: map[int, str]) {
                   ^^^
   hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, str]
 == check/bare_enum_word ==
-daemon.afk:4:46: error: unknown name "Top"
-  _ = kanban.move_to(card, "Review — 査読", at=Top)
+daemon.afk:4:46: error: unknown name "Tpo"
+  _ = kanban.move_to(card, "Review — 査読", at=Tpo)
                                                ^^^
-  note: an enum value is written with a leading dot
-  hint: write .Top
+  hint: did you mean Top?
 == check/cannot_interpolate ==
 daemon.afk:2:12: error: cannot interpolate a list[str]
   $ echo #{xs}
@@ -2090,7 +2079,7 @@ daemon.afk:2:8: error: the left side of ?? is never nil
 daemon.afk:3:17: error: float.from_str(reply) gives one result[float, float.Error], not 2 values
   ratio, err := float.from_str(reply)
                 ^^^^^^^^^^^^^^^^^^^^^
-  hint: match it: match float.from_str(reply) { .Ok(ratio) => …; .Err(err) => … }
+  hint: match it: match float.from_str(reply) { Ok(ratio) => …; Err(err) => … }
 == check/env_index ==
 daemon.afk:3:8: error: std namespace env is not a value
   h := env["HOOK_#{repo}"] ?? ""
@@ -2705,14 +2694,14 @@ daemon.afk:5:3: error: an agent's own tools go in allow
   hint: write allow "Read", "Grep — 日本"
 == check/top_level_agent_call ==
 daemon.afk:5:11: error: an agent declared with :: is a block: agent(claude) { … }
-critic :: claude.agent[Verdict](model="opus", effort=.High, allow=[ "Read", "Grep — 日本" ])
+critic :: claude.agent[Verdict](model="opus", effort=High, allow=[ "Read", "Grep — 日本" ])
           ^^^^^^^^^^^^^^^^^^^^^
   hint: write critic :: agent(claude) -> Verdict { model "opus"; effort High; allow "Read", "Grep — 日本" }
 == check/local_agent_block ==
 daemon.afk:6:13: error: a local agent is made by a call: claude.agent(…)
   finder := agent(claude) -> list[Bad_File] {
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.High, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+  hint: write finder := claude.agent[list[Bad_File]](model="sonnet", effort=High, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
 == check/agent_call_outside_a_local ==
 daemon.afk:8:16: error: claude.agent(…) makes an agent only as the value of a := local
   return count(claude.agent(model=model))
@@ -2724,10 +2713,10 @@ daemon.afk:5:35: error: a local agent cannot keep a conversation
                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: declare it with ::, as in writer :: agent(claude) { model model }
 == check/local_enum_member_names_its_enum ==
-daemon.afk:4:13: error: cannot tell which enum .High belongs to
-  effort := .High
-            ^^^^^
-  hint: write effort: claude.Effort = .High
+daemon.afk:4:13: error: unknown name "High"
+  effort := High
+            ^^^^
+  hint: did you mean claude.Effort.High?
 == check/plugin_agent_declares_a_reply_type ==
 daemon.afk:3:28: error: only a claude or codex agent declares its reply type
 writer :: agent(scribe) -> list[str] { model "scribe-2" }
@@ -2800,25 +2789,25 @@ tick :: service(manual) {
 ^^^^
 == check/a_match_arm_after_any ==
 daemon.afk:6:5: error: this arm never runs: _ above takes every case
-    .Low => $ echo low
-    ^^^^
+    Low => $ echo low
+    ^^^
   hint: move _ last, or drop this arm
 == check/a_match_case_with_two_arms ==
-daemon.afk:8:5: error: .Ok has two arms
-    .Ok(w) => $ echo #{w}
-    ^^^^^^
+daemon.afk:8:5: error: Ok has two arms
+    Ok(w) => $ echo #{w}
+    ^^^^^
   note: the first is here (daemon.afk:7)
   hint: merge them into one arm
 == check/a_match_missing_a_case ==
-daemon.afk:4:3: error: match does not cover .Medium and .High
+daemon.afk:4:3: error: match does not cover Medium and High
   match level {
   ^^^^^
   hint: add an arm for each, or _ => … for the rest
 == check/a_member_pattern_with_too_few_places ==
-daemon.afk:5:5: error: .Failed carries 2 values, found 1
-    .Failed(why) => $ echo 失敗 #{why}
-    ^^^^^^^^^^^^
-  hint: write .Failed(_, _)
+daemon.afk:5:5: error: Failed carries 2 values, found 1
+    Failed(why) => $ echo 失敗 #{why}
+    ^^^^^^^^^^^
+  hint: write Failed(_, _)
 == check/a_match_on_an_optional ==
 daemon.afk:4:9: error: cannot match a Level?, which may be nil
   match level {
@@ -2830,45 +2819,46 @@ daemon.afk:2:9: error: cannot match a str
         ^^^^
   hint: match takes a result[T, E] or an enum value
 == check/a_member_pattern_on_a_result ==
-daemon.afk:7:5: error: .Low is not a pattern of a result[int, str]
-    .Low => $ echo 日本
-    ^^^^
-  hint: its patterns are .Ok(…), .Err(…) and _
+daemon.afk:7:5: error: Low is not a pattern of a result[int, str]
+    Low => $ echo 日本
+    ^^^
+  hint: its patterns are Ok(…), Err(…) and _
 == check/a_result_member_takes_one_value ==
-daemon.afk:2:10: error: .Ok takes 1 value, found 2
-  return .Ok(n, "半分")
-         ^^^^^^^^^^^^^^
-  hint: write .Ok(value)
+daemon.afk:2:10: error: Ok takes 1 value, found 2
+  return Ok(n, "半分")
+         ^^^^^^^^^^^^^
+  hint: write Ok(value)
 == check/a_result_member_names_its_value ==
-daemon.afk:2:15: error: the values a member carries have no names
-  return .Err(error="半分 — 日本")
-              ^^^^^
-  hint: drop the names: .Err("半分 — 日本")
+daemon.afk:2:14: error: the values a member carries have no names
+  return Err(error="半分 — 日本")
+             ^^^^^
+  hint: drop the names: Err("半分 — 日本")
 == check/a_result_member_without_its_value ==
 daemon.afk:2:10: error: result[int, str].Ok takes 1 value
-  return .Ok
-         ^^^
-  hint: write .Ok(…) with a value for each of Ok(int)
+  return Ok
+         ^^
+  hint: write Ok(…) with a value for each of Ok(int)
 == check/ok_where_no_result_is_expected ==
-daemon.afk:2:10: error: expected int, found .Ok(…)
-  return .Ok(n)
-         ^^^^^^
-  hint: .Ok(…) and .Err(…) build a result, which only a result[T, E] place holds
+daemon.afk:2:10: error: unknown name "Ok"
+  return Ok(n)
+         ^^
+  note: an int is expected here
+  hint: a result is built where one is expected: a return, a typed local or an argument
 == check/ok_with_no_error_type ==
-daemon.afk:2:12: error: .Ok(3) does not say its error type
-  count := .Ok(3)
-           ^^^^^^
-  hint: type the local: count: result[int, E] = .Ok(3), with E its error's type
+daemon.afk:2:12: error: unknown name "Ok"
+  count := Ok(3)
+           ^^
+  hint: type the local: count: result[int, …] = Ok(3)
 == check/err_with_no_value_type ==
-daemon.afk:2:7: error: .Err("半分 — 日本") does not say its value type
-  _ = .Err("半分 — 日本")
-      ^^^^^^^^^^^^^^^^^^^
-  hint: write it where its result type is known: a return, an argument or a typed local
+daemon.afk:2:7: error: unknown name "Err"
+  _ = Err("半分 — 日本")
+      ^^^
+  hint: a result is built where one is expected: a return, a typed local or an argument
 == check/a_result_has_no_value_field ==
 daemon.afk:7:14: error: result[int, str] has no field "value"
   $ echo #{r.value}
              ^^^^^
-  hint: read the value with ?? or match: r ?? …, or match r { .Ok(v) => …; .Err(e) => … }
+  hint: read the value with ?? or match: r ?? …, or match r { Ok(v) => …; Err(e) => … }
 == check/a_result_never_compares ==
 daemon.afk:6:6: error: result[int, str] values cannot be compared
   if half(n) == half(2) {
@@ -2917,7 +2907,7 @@ daemon.afk:5:5: error: claude.agent has no parameter "disallowed_tools"
     ^^^^^^^^^^^^^^^^
   hint: write deny=[ "Bash(git push *)", "WebFetch" ]
 == settings/allow_rule_under_bypass ==
-daemon.afk:5:27: error: under .Bypass_Permissions the rule "Bash(make — 日本 *)" refuses nothing
+daemon.afk:5:27: error: under Bypass_Permissions the rule "Bash(make — 日本 *)" refuses nothing
   allow           "Read", "Bash(make — 日本 *)"
                           ^^^^^^^^^^^^^^^^^^^^^
   hint: drop permission_mode Bypass_Permissions, write "Bash" alone, or put what is refused in deny
@@ -2984,11 +2974,6 @@ daemon.afk:3:13: error: keep_runs has no value "urgent"
             ^^^^^^
   hint: write one of its words, such as keep_runs Always
   note: keep_runs takes Always or On_Fail
-== settings/a_dotted_member_is_no_setting_value ==
-daemon.afk:3:13: error: .Always is no setting value
-  keep_runs .Always
-            ^^^^^^^
-  hint: write Always
 == settings/quoted_enum_word ==
 daemon.afk:3:13: error: Always is a bare word here
   keep_runs "Always"
@@ -3177,11 +3162,11 @@ daemon.afk:3:6: error: Invalid daily setting `at`: `25:00` is not a `HH:MM` time
 daemon.afk:6:3: error: priority is an argument of the queue, not a service setting
   priority High
   ^^^^^^^^
-  hint: write queue heavy(weight=2, priority=.High)
+  hint: write queue heavy(weight=2, priority=High)
 == settings/queue_weight_out_of_range ==
-daemon.afk:5:38: error: weight must be 1 to 1000, not 0
-  queue heavy(priority=.High, weight=0)
-                                     ^
+daemon.afk:5:37: error: weight must be 1 to 1000, not 0
+  queue heavy(priority=High, weight=0)
+                                    ^
 == settings/description_empty ==
 daemon.afk:3:15: error: description is empty
   description ""
@@ -3276,17 +3261,17 @@ daemon.afk:8:17: error: on_claim under service(kanban) takes no run: it runs bef
                 ^^^^^^^^^^^^^
   hint: write on_claim proc(card)
 == settings/session_per_item ==
-daemon.afk:3:11: error: session=.Per_Item needs a trigger that claims work
+daemon.afk:3:11: error: session=Per_Item needs a trigger that claims work
   session Per_Item
           ^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afk:6), and service(daily) claims nothing
-  hint: drop session=.Per_Item, or use the agent only under a claiming trigger
+  hint: drop session=Per_Item, or use the agent only under a claiming trigger
 == settings/session_per_item_in_a_script ==
-daemon.afk:3:11: error: session=.Per_Item needs a trigger that claims work
+daemon.afk:3:11: error: session=Per_Item needs a trigger that claims work
   session Per_Item
           ^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afk:6), and a script claims nothing
-  hint: write session=.Shared, or make a session with claude.session(…)
+  hint: write session=Shared, or make a session with claude.session(…)
 == settings/plugin_setting_without_a_file ==
 daemon.afk:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
 LABEL :: "日本"
@@ -3383,7 +3368,7 @@ daemon.afk:3:12: warning: password nil binds the TCP endpoint unauthenticated
 daemon.afk:3:3: warning: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used
   git.fetch("origin", "日本/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: match it, as in match git.fetch(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
+  hint: match it, as in match git.fetch(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
 == warn/sh_duplicates_std ==
 daemon.afk:2:10: warning: this sh command duplicates fs.make_dir
   _ = sh("mkdir -p /srv/キャッシュ")

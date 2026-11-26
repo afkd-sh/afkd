@@ -907,7 +907,7 @@ fn read_kind(decl: &KindDecl, types: &Types<'_>) -> Result<(KindSchema, bool), S
                  fields beyond it",
             ),
             "duration" => Some("which afkd reads off the agent: what its sends took this run"),
-            "error" | "ok" => Some("which no reply has: a failed call is the call's .Err"),
+            "error" | "ok" => Some("which no reply has: a failed call is the call's Err"),
             "text" => Some("which no reply has: a reply's answer is its value"),
             _ => None,
         };

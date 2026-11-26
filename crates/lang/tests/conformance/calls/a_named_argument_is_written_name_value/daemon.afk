@@ -27,15 +27,15 @@ paced :: proc(pause: duration) -> str {
 }
 
 pick :: proc(model: str) -> int {
-  effort: claude.Effort = .High
+  effort: claude.Effort = High
   ag := claude.agent[int](
     model=model,
     effort=effort,
     timeout=30s,
   )
   match ag("pick a number", timeout=2m, effort=effort) {
-    .Ok(n) => n
-    .Err(e) => fail("no number: #{e.message}")
+    Ok(n) => n
+    Err(e) => fail("no number: #{e.message}")
   }
 }
 
@@ -53,7 +53,7 @@ site :: service(manual) {
     row := { "name": "日本 ✓" }
     text := json.encode(row, indent=true)
     $ echo #{text}
-    with locker.lock("deploy", wait=1m, mode=.Shared) {
+    with locker.lock("deploy", wait=1m, mode=Shared) {
       $ ./deploy.sh
     }
     wait := 90s
@@ -62,8 +62,8 @@ site :: service(manual) {
     }
     reason := "deployed — 完了 ✓"
     match locker.release("deploy", reason=reason) {
-      .Ok(_) => { }
-      .Err(err) => fail(err.message)
+      Ok(_) => { }
+      Err(err) => fail(err.message)
     }
     chat := claude.session(coder, key="notes 日本")
     key := "notes — メモ ✓"
@@ -81,9 +81,9 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
-    match kanban.move_to(card, "In Progress — 進行中 ✓", at=.Top) {
-      .Ok(_) => { }
-      .Err(err) => fail(err.message)
+    match kanban.move_to(card, "In Progress — 進行中 ✓", at=Top) {
+      Ok(_) => { }
+      Err(err) => fail(err.message)
     }
   }
   on_run proc(run: afkd.Run, card: kanban.Card) {

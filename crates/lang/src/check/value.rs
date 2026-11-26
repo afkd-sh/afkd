@@ -4,10 +4,7 @@
 //! its path with `return`, `break`, `continue` or a statement that is a call typed `!`,
 //! `fail(…)` or a call of a proc that returns `!`, gives `!`, which fits beside any value.
 
-use super::{
-    built_result, strip_parens, takes_context, Checker, Declared, Scope, Site, Why, DEFAULT_HINT,
-    VALUE,
-};
+use super::{strip_parens, Checker, Declared, Scope, Site, Why, DEFAULT_HINT, VALUE};
 use crate::ast::{Block, Else, Expr, ExprKind, IfStmt, Stmt, StmtKind};
 use crate::diag::{Diagnostic, Span};
 use crate::suggest::snippet;
@@ -89,10 +86,11 @@ impl<'a> Branch<'a> {
     }
 
     /// Whether its last statement is a value that takes its type from the context:
-    /// `nil`, an empty literal, a `.member`.
-    fn takes_context(self) -> bool {
-        self.last()
-            .is_some_and(|stmt| matches!(&stmt.kind, StmtKind::Expr(value) if takes_context(value)))
+    /// `nil`, an empty literal, a member's word.
+    fn takes_context(self, checker: &Checker<'a>, sc: &Scope<'a>) -> bool {
+        self.last().is_some_and(
+            |stmt| matches!(&stmt.kind, StmtKind::Expr(value) if checker.takes_context(sc, value)),
+        )
     }
 }
 
@@ -164,8 +162,8 @@ impl<'a> Checker<'a> {
     }
 
     /// An expression as a block's last statement: any value stands there, a call that
-    /// returns nothing gives none, and a call typed `!` gives `!`. A member build is checked
-    /// as a value, against the type the context expects.
+    /// returns nothing gives none, and a call typed `!` gives `!`. A member or a result built
+    /// is checked as a value, against the type the context expects.
     fn tail_value(
         &mut self,
         sc: &mut Scope<'a>,
@@ -175,7 +173,10 @@ impl<'a> Checker<'a> {
         let inner = strip_parens(value);
         let ty = match &inner.kind {
             ExprKind::Call { callee, args }
-                if built_result(inner).is_none() && self.member_callee(sc, callee).is_none() =>
+                if Self::result_callee(callee, expected.map(|(ty, _)| ty)).is_none()
+                    && self
+                        .member_callee(sc, callee, expected.map(|(ty, _)| ty.non_nil()))
+                        .is_none() =>
             {
                 let want = expected.map(|(ty, _)| ty);
                 let rets = self.unpathed(sc, |this, sc| {
@@ -432,7 +433,7 @@ impl<'a> Checker<'a> {
             return;
         };
         let shared = match (&joined.common, expected) {
-            (Some((ty, at)), None) if branch.takes_context() => Some((
+            (Some((ty, at)), None) if branch.takes_context(self, sc) => Some((
                 ty.clone(),
                 Why::Branch {
                     what: joined.construct.branch(),

@@ -23,14 +23,14 @@ restart_all :: proc(s: rt.Service, q: str) {
   _ = rt.restart(s.name, wait=true, timeout=1m)
   _ = rt.run(s.name, wait=false)
   match rt.get_capacity(q) {
-    .Ok(n) => $ echo "容量 #{n}"
-    .Err(err) => show(err)
+    Ok(n) => $ echo "容量 #{n}"
+    Err(err) => show(err)
   }
   _ = rt.set_capacity(q, 3)
   _ = rt.reset_capacity(q)
   match rt.reload() {
-    .Ok(_) => { }
-    .Err(err) => show(err)
+    Ok(_) => { }
+    Err(err) => show(err)
   }
   _ = rt.quit()
 }

@@ -23,8 +23,8 @@ use crate::ast::{
     StrPart,
 };
 use crate::check::{
-    built_result, find_kind, names_proc, strip_parens, CheckOptions, Checked, FoundKind,
-    ProcInstances, ToolsGiven,
+    find_kind, names_proc, strip_parens, CheckOptions, Checked, FoundKind, ProcInstances,
+    ToolsGiven,
 };
 use crate::consts::{
     self, apply_binary, apply_unary, coalesce_left, coalesced, BoundProc, Composed, Entries,
@@ -104,6 +104,8 @@ pub fn build<'p>(
         decode_shapes: &checked.decode_shapes,
         encode_shapes: &checked.encode_shapes,
         member_calls: &checked.member_calls,
+        member_words: &checked.member_words,
+        result_calls: &checked.result_calls,
         secret_places: &checked.secret_places,
         inline_returns: &checked.inline_returns,
         proc_tools: &checked.proc_tools,
@@ -164,6 +166,12 @@ struct Builder<'a> {
     encode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each member build, by file and span, with the member's name.
     member_calls: &'a HashMap<(FileId, Span), String>,
+    /// Each bare word typed as a member of the enum its place expects, by file and span, with
+    /// the member's name.
+    member_words: &'a HashMap<(FileId, Span), String>,
+    /// The callee of each `Ok(…)` or `Err(…)` that builds a result, by file and span: `true`
+    /// for `Ok`.
+    result_calls: &'a HashMap<(FileId, Span), bool>,
     /// Each assignment target that ends in a plugin struct's `secret` field, by file and span.
     secret_places: &'a HashSet<(FileId, Span)>,
     /// How many values each proc written inline returns, by file and its span.
@@ -1359,7 +1367,10 @@ impl<'a> Builder<'a> {
             ExprKind::Duration { value, unit } => Value::Duration(unit.literal_millis(*value)),
             ExprKind::Bool(value) => Value::Bool(*value),
             ExprKind::Nil => Value::Nil,
-            ExprKind::EnumValue(member) => Value::Str(member.name.clone()),
+            // A bare word the checker typed as a member of the enum its place expects.
+            ExprKind::Name(_) if self.member_words.contains_key(&(file, expr.span)) => {
+                Value::Str(self.member_words[&(file, expr.span)].clone())
+            }
             ExprKind::Str(lit) => self.fold_str(cx, lit)?,
             ExprKind::List(items) => {
                 let items: Vec<Option<Value>> =
@@ -2128,8 +2139,12 @@ impl<'a> Builder<'a> {
             ExprKind::Str(lit) => self.string(cx, lit),
             ExprKind::Bool(value) => Expr::Value(Value::Bool(*value)),
             ExprKind::Nil => Expr::Value(Value::Nil),
-            ExprKind::EnumValue(member) => Expr::Value(Value::Str(member.name.clone())),
             ExprKind::SelfRef => Expr::SelfRef,
+            // A bare word the checker typed as a member of the enum its place expects is that
+            // member's word, whatever else is in scope with its spelling.
+            ExprKind::Name(_) if self.member_words.contains_key(&(cx.file, expr.span)) => {
+                Expr::Value(Value::Str(self.member_words[&(cx.file, expr.span)].clone()))
+            }
             ExprKind::Name(name) => self.name(cx, name, expr.span),
             ExprKind::List(items) => {
                 Expr::List(items.iter().map(|item| self.expr(cx, item)).collect())
@@ -2179,13 +2194,13 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Call { callee, args } => match (
                 expr.fail_call().filter(|_| cx.is_top("fail")),
-                built_result(expr),
+                self.result_calls.get(&(cx.file, callee.span)).copied(),
             ) {
                 (Some(reason), _) => {
                     Expr::Fail(reason.map(|reason| Box::new(self.expr(cx, reason))))
                 }
-                (None, Some((ok, [arg]))) => {
-                    let value = Box::new(self.expr(cx, &arg.value));
+                (None, Some(ok)) if args.len() == 1 => {
+                    let value = Box::new(self.expr(cx, &args[0].value));
                     if ok {
                         Expr::Ok(value)
                     } else {
@@ -3433,7 +3448,7 @@ site :: service(manual) {
     c := crew.critic("from a field")
     chat := claude.session(coder)
     said := ask(coder, chat)
-    deep := coder("go deep — 日本", model="claude-opus-5", effort=.High)
+    deep := coder("go deep — 日本", model="claude-opus-5", effort=High)
     show := label
     $ echo "#{show(n)} #{l ?? ""} #{h ?? ""} #{c ?? ""} #{said} #{deep ?? ""}"
   }

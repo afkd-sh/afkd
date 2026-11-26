@@ -19,10 +19,10 @@ go :: proc(b: Build, hook: Hook, step: Step, ~other: Other, ~counts: map[str, in
   }
   by_build: map[Build, int] = { } // error: Build cannot key a map // hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, int]
   $ echo #{len(by_build)}
-  if hook == .None { // error: Hook values cannot be compared // hint: match them and compare what the arms read
+  if hook == None { // error: Hook values cannot be compared // hint: match them and compare what the arms read
     $ echo none
   }
-  if step != Step.Ran(.Ok(1)) { // error: Step values cannot be compared // hint: match them and compare what the arms read
+  if step != Step.Ran(Ok(1)) { // error: Step values cannot be compared // hint: match them and compare what the arms read
     $ echo ran
   }
   if b == other { // error: cannot compare Build with Other // hint: compare values of one type

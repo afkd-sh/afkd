@@ -15,7 +15,7 @@ report :: proc(line: str) {
 }
 
 lookup :: proc(name: str) -> result[int, str] {
-  .Ok(len(name))
+  Ok(len(name))
 }
 
 repo :: proc() -> str {
@@ -61,8 +61,8 @@ shell :: proc() {
 
 matched :: proc(name: str) -> int {
   match lookup(name) {
-    .Ok(len) => len
-    .Err(_) => 0
+    Ok(len) => len
+    Err(_) => 0
   }
 }
 

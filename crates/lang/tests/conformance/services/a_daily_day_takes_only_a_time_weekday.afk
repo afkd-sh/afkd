@@ -2,9 +2,9 @@
 // spec: 11.3, 11.4, 14.8, 2.4
 // A `daily` or `hourly` service's `day` takes only `time.Weekday`'s members: a config's own
 // enum of the same members is another type, and an int is no weekday, each the mismatch any
-// typed setting gives, hinted with the members. A dotted word that is no member is the error
-// its bare word gives (a dotted member is no setting value at all), and a member in full that
-// the enum lacks is the enum's error.
+// typed setting gives, hinted with the members.
+// A bare word that is no member is the setting's own error, and a member in full that the
+// enum lacks is the enum's error.
 import "afkd"; import "std:time"; import "svc:daily"; import "svc:hourly"
 
 Weekday :: enum { Mon, Tue, Wed, Thu, Fri, Sat, Sun }
@@ -30,7 +30,7 @@ timesheets :: service(hourly) {
 
 standup :: service(daily) {
   at  "09:15"
-  day .Mnday // error: day has no value "Mnday" // hint: write one of its words, such as day Mon // note: day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun
+  day Mnday // error: day has no value "Mnday" // hint: write one of its words, such as day Mon // note: day takes Mon, Tue, Wed, Thu, Fri, Sat or Sun
   on_run proc(run: afkd.Run) {
     $ echo "standup — 朝会"
   }

@@ -168,7 +168,7 @@ const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify",
 /// the action, since no call fails the run by itself (§4.13).
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim proc(card: kanban.Card) {\n    match kanban.add_member(card) {\n      .Ok(_) => { }\n      .Err(added) => fail(\"@acme/kanban.add_member: #{added.message}\")\n    }\n    match kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.Top) {\n      .Ok(_) => { }\n      .Err(moved) => fail(\"@acme/kanban.move_to: #{moved.message}\")\n    }\n  }\n"
+        "  on_claim proc(card: kanban.Card) {\n    match kanban.add_member(card) {\n      Ok(_) => { }\n      Err(added) => fail(\"@acme/kanban.add_member: #{added.message}\")\n    }\n    match kanban.move_to(card, \"In Progress — 進行中 ✓\", at=Top) {\n      Ok(_) => { }\n      Err(moved) => fail(\"@acme/kanban.move_to: #{moved.message}\")\n    }\n  }\n"
     } else {
         ""
     };
@@ -188,24 +188,24 @@ develop :: service(kanban) {{
   }}
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
     match kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.error == nil}}") {{
-      .Ok(_) => {{ }}
-      .Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
+      Ok(_) => {{ }}
+      Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
     }}
   }}
   on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
     mut why := ""
     if outcome.error != nil {{ why = outcome.error.message }}
     match kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.error == nil}}: #{{why}}") {{
-      .Ok(_) => {{ }}
-      .Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
+      Ok(_) => {{ }}
+      Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
     }}
   }}
   on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
     mut why := ""
     if outcome.error != nil {{ why = outcome.error.message }}
     match kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.error == nil}} error=#{{why}}") {{
-      .Ok(_) => {{ }}
-      .Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
+      Ok(_) => {{ }}
+      Err(err) => fail("@acme/kanban.comment: #{{err.message}}")
     }}
   }}
 }}
@@ -628,7 +628,7 @@ fn on_done_hook(home: &Path) -> String {
 /// which can land between the plugin's reply and its touch.
 fn on_fail_hook(home: &Path) -> String {
     format!(
-        "  on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    if outcome.error != nil {{\n      $ echo #{{outcome.error.message}} > '{on_fail}'\n    }}\n    kanban.move_to(card, \"Backlog\", at=.Bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
+        "  on_fail proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    if outcome.error != nil {{\n      $ echo #{{outcome.error.message}} > '{on_fail}'\n    }}\n    kanban.move_to(card, \"Backlog\", at=Bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
         on_fail = at(home, "on_fail.txt"),
         done = at(home, "on_fail.done"),
     )
@@ -817,8 +817,8 @@ fn stopper(home: &Path, key: &str, release: &str) -> String {
     if fs.is_file("{key}") && !fs.is_file("{sent}") {{
       $ touch '{sent}'
       match afkd.stop("develop", wait=true, timeout=1s) {{
-        .Ok(_) => $ echo true > '{release}'
-        .Err(_) => $ echo false > '{release}'
+        Ok(_) => $ echo true > '{release}'
+        Err(_) => $ echo false > '{release}'
       }}
     }}
   }}
@@ -955,7 +955,7 @@ fn a_stop_while_the_poll_claims_hands_the_unit_back_marked() {
 fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!(
-            "  on_claim proc(card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.Top)\n  }}\n  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.Top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
+            "  on_claim proc(card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=Top)\n  }}\n  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=Top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
             on_done = at(home, "on_done.txt"),
             on_stop = on_stop_hook(home),
         );

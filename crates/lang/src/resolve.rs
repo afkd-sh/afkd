@@ -1955,6 +1955,13 @@ impl<'p> Resolver<'p, '_> {
                     .find(|(n, _)| *n == near)
                     .expect("the nearest is a candidate");
                 diag = diag.hint(origin.did_you_mean(near));
+            } else if let Some(member) = member
+                .is_none()
+                .then(|| self.member_near(file, name))
+                .flatten()
+            {
+                // A word near a member's, which only the enum its place expects makes one.
+                diag = diag.hint(format!("did you mean {member}?"));
             }
         }
         self.push(file, diag);
@@ -2587,7 +2594,7 @@ impl<'p> Resolver<'p, '_> {
                     SettingValue::Expr(Expr {
                         kind: ExprKind::Call { callee, .. },
                         ..
-                    }) if matches!(callee.kind, ExprKind::Name(_) | ExprKind::EnumValue(_))
+                    }) if matches!(callee.kind, ExprKind::Name(_))
                 );
             match &setting.value {
                 SettingValue::Expr(value) => match &value.kind {
@@ -2603,10 +2610,7 @@ impl<'p> Resolver<'p, '_> {
                             for entry in entries {
                                 match &entry.value.kind {
                                     ExprKind::Call { callee, args }
-                                        if matches!(
-                                            callee.kind,
-                                            ExprKind::Name(_) | ExprKind::EnumValue(_)
-                                        ) =>
+                                        if matches!(callee.kind, ExprKind::Name(_)) =>
                                     {
                                         self.walk_expr(w, callee, SETTING);
                                         for arg in args {
@@ -2616,6 +2620,21 @@ impl<'p> Resolver<'p, '_> {
                                     _ => self.walk_expr(w, &entry.value, VALUE),
                                 }
                             }
+                        }
+                    }
+                    // A service's queue place, `heavy(priority=High)`: its level is the
+                    // schema's word as a setting's is, `afkd.Priority`'s member whether or
+                    // not the file imports `afkd`, and the checker types it (§9.2).
+                    ExprKind::Call { callee, args }
+                        if def == Some(DefKind::Service) && setting.key.name == "queue" =>
+                    {
+                        self.walk_expr(w, callee, VALUE);
+                        for arg in args {
+                            let level = arg.name.as_ref().is_some_and(|n| n.name == "priority")
+                                && matches!(&arg.value.kind, ExprKind::Name(word)
+                                    if crate::model::QueuePriority::from_word(word).is_some());
+                            let pos = if level { ENUM } else { VALUE };
+                            self.walk_expr(w, &arg.value, pos);
                         }
                     }
                     ExprKind::List(items) => {
@@ -3050,7 +3069,6 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Duration { .. }
             | ExprKind::Bool(_)
             | ExprKind::Nil
-            | ExprKind::EnumValue(_)
             // A type where a value goes is the checker's to report.
             | ExprKind::Type(_)
             | ExprKind::Types(_)
@@ -3144,15 +3162,6 @@ impl<'p> Resolver<'p, '_> {
                     let args = self.text(w.file, args);
                     let diag = sleep_moved(callee.span, args, &self.names[&w.file].std);
                     self.push(w.file, diag);
-                } else if let Some(written) = self.result_word(w.file, callee) {
-                    let rest = Span {
-                        start: callee.span.end,
-                        end: expr.span.end,
-                    };
-                    let hint = parser::result_word_hint(written, self.text(w.file, rest));
-                    let diag = self.result_word_call(w.file, callee.span, written, hint);
-                    self.push(w.file, diag);
-                    self.walk_expr(w, callee, VALUE);
                 } else {
                     self.walk_expr(w, callee, VALUE);
                 }
@@ -3376,6 +3385,105 @@ impl<'p> Resolver<'p, '_> {
         name == "_" || self.lookup(file, name).is_some() || self.files[&file].std.is_gone(name)
     }
 
+    /// Each enum with a member `name` that `file` sees, written in full as the file writes
+    /// it: its package's, bare, those of the packages it imports, qualified, an imported std
+    /// package's, under the name the file binds it (an agent package's `Effort`, `time.Weekday`),
+    /// and an imported provider plugin's. It reads what the checker's `enums_with` reads.
+    pub(crate) fn enums_with_member(&self, file: FileId, name: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        self.visit_enums(file, &mut |full, members| {
+            if members.contains(&name) {
+                found.push(full);
+            }
+        });
+        found
+    }
+
+    /// The member `file` sees, written in full, `Target.Staging`, whose spelling is nearest
+    /// `name`'s, for a hint on a word that names nothing.
+    pub(crate) fn member_near(&self, file: FileId, name: &str) -> Option<String> {
+        let mut seen: Vec<(String, String)> = Vec::new();
+        self.visit_enums(file, &mut |full, members| {
+            seen.extend(members.iter().map(|m| (full.clone(), (*m).to_owned())));
+        });
+        let spellings: Vec<&str> = seen.iter().map(|(_, member)| member.as_str()).collect();
+        let near = nearest(name, &spellings)?;
+        let (full, _) = seen.iter().find(|(_, member)| member == near)?;
+        Some(format!("{full}.{near}"))
+    }
+
+    /// Calls `visit` with each enum `file` sees, written in full as the file writes it, and
+    /// its members: its package's, bare, those of the packages it imports, qualified, an
+    /// imported std package's, under the name the file binds it (an agent package's `Effort`,
+    /// `time.Weekday`), and an imported provider plugin's.
+    fn visit_enums(&self, file: FileId, visit: &mut dyn FnMut(String, &[&str])) {
+        let mut packages: Vec<(&str, String)> = Vec::new();
+        if let Some(pkg) = self.file_pkg.get(&file) {
+            packages.push((*pkg, String::new()));
+        }
+        let scope = self.files.get(&file);
+        if let Some(scope) = scope {
+            packages.extend(
+                scope
+                    .packages
+                    .iter()
+                    .map(|(bound, pkg)| (pkg.as_str(), format!("{bound}."))),
+            );
+        }
+        for (pkg, prefix) in packages {
+            let Some(table) = self.tables.get(pkg) else {
+                continue;
+            };
+            for (declared, top) in table {
+                if let DeclValue::Enum(decl) = &top.decl.value {
+                    let members: Vec<&str> =
+                        decl.members.iter().map(|m| m.name.name.as_str()).collect();
+                    visit(format!("{prefix}{declared}"), &members);
+                }
+            }
+        }
+        // A local enum, declared in a block of this file, as bare as its own package's.
+        for site in self.locals.iter().filter(|site| site.file == file) {
+            if let DeclValue::Enum(decl) = &site.decl.value {
+                let members: Vec<&str> =
+                    decl.members.iter().map(|m| m.name.name.as_str()).collect();
+                visit(site.decl.name.name.clone(), &members);
+            }
+        }
+        let Some(scope) = scope else {
+            return;
+        };
+        for bound in scope.std.names() {
+            let Some(package) = scope.std.bound(bound) else {
+                continue;
+            };
+            for ty in package.types() {
+                if let Some(Type::Enum(e)) =
+                    collection::std_enum(package.binds(), ty, scope.std.agents())
+                {
+                    let members: Vec<&str> = e.members.iter().map(String::as_str).collect();
+                    visit(format!("{bound}.{ty}"), &members);
+                }
+            }
+        }
+        for bound in scope.plugins.keys() {
+            let Some(schema) = self.plugin_schema(file, bound) else {
+                continue;
+            };
+            for (declared, e) in &schema.enums {
+                let members: Vec<&str> = e.members.iter().map(String::as_str).collect();
+                visit(format!("{bound}.{declared}"), &members);
+            }
+        }
+    }
+
+    /// Whether `name` is spelled as a member `file` sees, or as a result's `Ok` or `Err`: a
+    /// bare word the checker types against the enum or result its place expects, so the
+    /// resolver leaves it unreported (§5.2).
+    pub(crate) fn member_word(&self, file: FileId, name: &str) -> bool {
+        parser::result_member(name).is_some() || !self.enums_with_member(file, name).is_empty()
+    }
+
     /// Resolves the name `name` at `span` in the walk, reporting it when it is `_` or
     /// undefined (unless `enum_word`), and recording it for the unit being walked when it
     /// means something outside every local. Returns the target when it is a package, plugin
@@ -3408,8 +3516,10 @@ impl<'p> Resolver<'p, '_> {
             None if self.files[&w.file].std.is_gone(name) => None,
             None => {
                 // A bare word is the schema's, but for a local that a local definition
-                // cannot read.
-                if !enum_word || self.hidden_local(name).is_some() {
+                // cannot read; a member's spelling is the checker's to judge.
+                if (!enum_word || self.hidden_local(name).is_some())
+                    && !self.member_word(w.file, name)
+                {
                     self.unbound(w, span, name, None);
                 }
                 None
@@ -3478,41 +3588,6 @@ impl<'p> Resolver<'p, '_> {
             && w.at != In::Bare
             && w.local("sleep").is_none()
             && self.lookup(w.file, "sleep").is_none()
-    }
-
-    /// The word written where `callee`, a call's `.Ok` or `.Err`, stands when the parser read
-    /// it from [`parser::OK`] or [`parser::ERR`]; never a member written with its dot.
-    fn result_word(&self, file: FileId, callee: &Expr) -> Option<&'static str> {
-        parser::written_result_word(callee, self.text(file, callee.span))
-    }
-
-    /// The error at `span` for `written`, [`parser::OK`] or [`parser::ERR`] called as a
-    /// value, with `hint`: what any other word called there is, the type the package
-    /// declares under it not being callable, or else the unknown name it is. A proc, a
-    /// constant or a definition cannot take the capitalised word without a naming error, so
-    /// a type is the one declaration it can be.
-    fn result_word_call(
-        &self,
-        file: FileId,
-        span: Span,
-        written: &str,
-        hint: String,
-    ) -> Diagnostic {
-        match self.lookup(file, written) {
-            Some(Target::Decl { decl, .. })
-                if matches!(
-                    decl.value,
-                    DeclValue::Struct(_)
-                        | DeclValue::Enum(_)
-                        | DeclValue::Schema(_)
-                        | DeclValue::Alias(_)
-                ) =>
-            {
-                let what = format!("{} \"{written}\"", type_noun(&decl.value));
-                crate::check::not_callable_error(span, &what, hint)
-            }
-            _ => Diagnostic::error(span, format!("unknown name \"{written}\"")).hint(hint),
-        }
     }
 
     /// Whether `call` takes bare enum words: its callee is a std or plugin member, read without
@@ -4889,7 +4964,6 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::Bool(_)
         | ExprKind::Nil
         | ExprKind::SelfRef
-        | ExprKind::EnumValue(_)
         | ExprKind::Shell(_)
         | ExprKind::Type(_)
         | ExprKind::Types(_)

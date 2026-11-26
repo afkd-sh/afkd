@@ -1,6 +1,6 @@
 // case: check
 // spec: 5.6, 7.1
-// A local `session=.Per_Item` agent under a claiming trigger is clean.
+// A local `session=Per_Item` agent under a claiming trigger is clean.
 import "afkd"; import "ai:claude"
 import "@test/kanban"
 

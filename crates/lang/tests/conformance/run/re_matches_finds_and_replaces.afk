@@ -2,7 +2,7 @@
 // spec: 14.14
 // `re.match` searches, `re.find_all` gives each match or its first group, `""` for a group
 // that took no part, and `re.replace` expands `$1`, `${1}` and `$$`, all Unicode-aware over
-// multi-line text. A pattern made at run time gives an `.Err` of its error, with the message a
+// multi-line text. A pattern made at run time gives an `Err` of its error, with the message a
 // literal one gets at load, and the run goes on. A pattern that
 // would hang a backtracking engine finishes at once.
 import "afkd"; import "svc:manual"; import "std:re"
@@ -24,16 +24,16 @@ site :: service(manual) {
     $ echo #{dollars}
     open := "("
     match re.match(open + "日本", log) {
-      .Ok(m) => $ echo #{m}
-      .Err(merr) => $ echo #{merr.message}
+      Ok(m) => $ echo #{m}
+      Err(merr) => $ echo #{merr.message}
     }
     match re.find_all(open, log) {
-      .Ok(f) => $ echo #{len(f)}
-      .Err(ferr) => $ echo #{ferr.message}
+      Ok(f) => $ echo #{len(f)}
+      Err(ferr) => $ echo #{ferr.message}
     }
     match re.replace(open, log, "x") {
-      .Ok(r) => $ echo [#{r}]
-      .Err(rerr) => $ echo #{rerr.message}
+      Ok(r) => $ echo [#{r}]
+      Err(rerr) => $ echo #{rerr.message}
     }
     mut long := "a"
     for _ in 0..<15 { long = long + long }

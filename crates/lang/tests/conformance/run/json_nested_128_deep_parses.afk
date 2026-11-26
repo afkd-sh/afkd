@@ -19,8 +19,8 @@ site :: service(manual) {
       deep = "{\"inner\":" + deep + "}"
     }
     match json.decode[Nest](deep) {
-      .Ok(nest) => $ echo #{innermost(nest)}
-      .Err(err) => fail(err.message)
+      Ok(nest) => $ echo #{innermost(nest)}
+      Err(err) => fail(err.message)
     }
   }
 }

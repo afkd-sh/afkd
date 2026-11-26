@@ -18,7 +18,7 @@
 // `wait` is `false` unless written: the call sends the action and returns at once.
 // `wait=true` waits, as here; an action on `self` is deferred until the current slot
 // returns and never waits. A wait is bounded by `timeout`, 10m unless written, so a drain
-// that can take longer writes its own: past it the call returns `.Err` of an
+// that can take longer writes its own: past it the call returns `Err` of an
 // `afkd.Daemon_Error`, and the stop still goes ahead once the in-flight jobs end.
 //
 // `afkd.set_capacity("name", n)` drives a shared QUEUE LANE rather than a service: it
@@ -63,8 +63,8 @@ background_worker :: service(interval) {
   on_run proc(run) {
     // A drain can outlast a `$` line's 10m, so it writes its own bound.
     match sh("./scripts/drain-queue.sh", timeout=1h) {
-      .Ok(_) => { }
-      .Err(drained) => fail("drain: #{drained.message}")
+      Ok(_) => { }
+      Err(drained) => fail("drain: #{drained.message}")
     }
   }
 }
@@ -77,37 +77,37 @@ release :: service(manual) {
     // Each call returns a result; a refused one is matched, so it stops the release there.
     // Drain in-flight jobs first: one can outlast the 10m default, so wait up to an hour.
     match afkd.stop("background_worker", wait=true, timeout=1h) {
-      .Ok(_) => { }
-      .Err(err) => fail("afkd.stop: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("afkd.stop: #{err.message}")
     }
     // Hold the shared lane down for the swap.
     match afkd.set_capacity("build", 1) {
-      .Ok(_) => { }
-      .Err(err) => fail("afkd.set_capacity: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("afkd.set_capacity: #{err.message}")
     }
     match sh("./scripts/swap-release.sh", timeout=30m) {
-      .Ok(_) => { }
-      .Err(swapped) => fail("swap: #{swapped.message}")
+      Ok(_) => { }
+      Err(swapped) => fail("swap: #{swapped.message}")
     }
     // Put its declared capacity back.
     match afkd.reset_capacity("build") {
-      .Ok(_) => { }
-      .Err(err) => fail("afkd.reset_capacity: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("afkd.reset_capacity: #{err.message}")
     }
     // Bounce onto the new release.
     match afkd.restart("api_server", wait=true) {
-      .Ok(_) => { }
-      .Err(err) => fail("afkd.restart: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("afkd.restart: #{err.message}")
     }
     // Resume background jobs.
     match afkd.start("background_worker", wait=true) {
-      .Ok(_) => { }
-      .Err(err) => fail("afkd.start: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("afkd.start: #{err.message}")
     }
     // An immediate post-deploy run.
     match afkd.run("api_server", wait=true) {
-      .Ok(_) => { }
-      .Err(err) => fail("afkd.run: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("afkd.run: #{err.message}")
     }
   }
 }

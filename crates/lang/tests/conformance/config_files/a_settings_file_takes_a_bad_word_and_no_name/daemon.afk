@@ -1,7 +1,7 @@
 // case: fail
 // spec: 13.9, 2.4
-// A settings file takes a word bare, and a `.word` the key lacks is the error its bare word
-// gives, for a plugin's enum and for an `enum` of words alike (a `.word` the key has is no
-// setting value: `a_provider_config_file_takes_no_dotted_word`). It imports nothing, so a
+// A settings file takes a word bare, and a word the key lacks is the error it gives, for a
+// plugin's enum and for an `enum` of words alike (a word the key has is valid:
+// `a_provider_config_file_takes_each_word_bare`). It imports nothing, so a
 // member in full names nothing it can read: it is neither a literal nor `env.get(…)`. A value
 // of another type is the mismatch, hinted with the members.

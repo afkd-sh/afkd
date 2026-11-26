@@ -1,0 +1,13 @@
+// case: fail
+// spec: 2.4, 5.4
+// A bare word that spells a member only of an enum the file does not see, here `afkd`'s
+// `Priority`, which the file does not import, names nothing wherever it is written: it is an
+// unknown name, not silently a string.
+import "std:io"
+
+X :: Normal // error: unknown name "Normal"
+
+show :: proc() {
+  x := Normal // error: unknown name "Normal"
+  io.println(Low) // error: unknown name "Low"
+}

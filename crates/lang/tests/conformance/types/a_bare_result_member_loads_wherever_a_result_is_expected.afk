@@ -1,0 +1,95 @@
+// case: run
+// spec: 2.13, 5.4
+// `Ok(…)` and `Err(…)` are written bare wherever a result is expected: a return, an argument by
+// position and by name, a typed local, a struct field, a list item, a map's value and a match
+// arm's pattern. A constant and a parameter's default hold a result through a proc they call at
+// load, as PORT does, for `Ok(…)` is no load-time value of its own. The cells the tree refuses
+// are these, each with the error that refuses it
+// (`types/a_result_built_bare_where_no_load_time_value_or_comparison_goes_is_an_error.afk` holds
+// them): a comparison, since a result never compares (§2.13), `r == Ok(1)` being "result[int, str]
+// values cannot be compared"; a constant `X :: Ok(1)`, a setting `port Ok(1)` and a schema field's
+// default `port: result[int, str] = Ok(1)`, each "a constant must be known at load: a call is not",
+// which no call of a proc stands in for there; a parameter's default `r: result[int, str] =
+// Ok(1)`, "a default is a load-time value"; and a map key, since a result keys no map,
+// `map[result[int, str], int]` being "result[int, str] cannot key a map" and `{ Ok(1): 1 }`
+// "expected `:` after the map key, found `(`".
+import "afkd"; import "svc:manual"
+
+/// A port read from `text`, or why there is none.
+///
+/// Parameters:
+///   text : The text to read.
+///
+/// Returns the port, or why there is none.
+parse_port :: proc(text: str) -> result[int, str] {
+  if text == "" {
+    return Err("no port")
+  }
+  Ok(len(text) * 1000 + 80)
+}
+
+PORT :: parse_port("443")
+
+Lane :: struct { port: result[int, str], retries: list[result[int, str]] }
+
+/// `n` halved, or why it cannot be.
+///
+/// Parameters:
+///   n : The number to halve.
+///
+/// Returns half of `n`, or why there is none.
+half :: proc(n: int) -> result[int, str] {
+  if n < 0 {
+    return Err("negative")
+  }
+  Ok(n / 2)
+}
+
+/// `r`'s value, or `0` for a failure.
+///
+/// Parameters:
+///   r : The result to read.
+///
+/// Returns the value `r` holds, or `0`.
+read :: proc(r: result[int, str]) -> int {
+  match r {
+    Ok(v) => v
+    Err(_) => 0
+  }
+}
+
+/// What `r` and `backup` hold, added.
+///
+/// Parameters:
+///   r      : The result to read.
+///   backup : The result to read beside it.
+///
+/// Returns their values added.
+value_of :: proc(r: result[int, str], ~backup: result[int, str] = parse_port("22")) -> int {
+  read(r) + read(backup)
+}
+
+/// A result for each of two lanes.
+///
+/// Parameters:
+///   n : The number the first lane holds.
+///
+/// Returns each lane's result.
+by_lane :: proc(n: int) -> map[str, result[int, str]] {
+  lanes: map[str, result[int, str]] = { web: Ok(n), api: Err("down") }
+  lanes
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    kept: result[int, str] = Ok(3)
+    lane := Lane{ port: Err("closed"), retries: [ Ok(1), Err("x"), half(4) ] }
+    total := value_of(Ok(5)) + value_of(Err("no"), backup=Ok(7)) + value_of(PORT)
+    $ echo total #{total}
+    $ echo #{half(8) ?? 0} #{read(kept)} #{read(lane.port)} #{len(lane.retries)} #{len(by_lane(2))}
+    match PORT {
+      Ok(p) => $ echo port #{p}
+      Err(why) => $ echo #{why}
+    }
+  }
+}

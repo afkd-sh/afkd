@@ -316,7 +316,7 @@ fn the_bypass_word_is_the_declarations() {
     let src = config("a :: agent(mock) { mode Slow; allow \"Bash(x)\" }\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afk:6:37: error: under .Slow the rule \"Bash(x)\" refuses nothing\n\
+        "daemon.afk:6:37: error: under Slow the rule \"Bash(x)\" refuses nothing\n\
          a :: agent(mock) { mode Slow; allow \"Bash(x)\" }\n                                    \
          ^^^^^^^^^\n  \
          hint: drop mode Slow, write \"Bash\" alone, or put what is refused in deny\n"

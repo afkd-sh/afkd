@@ -160,8 +160,8 @@ main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
-      .Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
-      .Err(e) => fail("reviewer: #{e.message}")
+      Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+      Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }

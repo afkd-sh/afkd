@@ -43,8 +43,8 @@ publish :: service(manual) {
   jail    work_jail
   on_run proc(run: afkd.Run) {
     match writer(describe(staging, Note{ title: "日本 ✓", tries: 2 })) {
-      .Ok(_) => { }
-      .Err(e) => fail(e.message)
+      Ok(_) => { }
+      Err(e) => fail(e.message)
     }
   }
 }

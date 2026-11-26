@@ -12,7 +12,7 @@ Repo :: schema {
   name:  str,
 }
 
-NOTHING :: fail() // error: a constant must be known at load: a call is not // hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .Err: env.get("TOKEN") ?? fail("TOKEN is unset")
+NOTHING :: fail() // error: a constant must be known at load: a call is not // hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an Err: env.get("TOKEN") ?? fail("TOKEN is unset")
 LISTED  :: [ "日本 ✓", fail("no item") ] // error: a constant must be known at load: a call is not // hint: in a constant's value, fail(…) runs only as the right side of ??
 FIRST   :: fail("left — 日本 ✓") ?? "x" // error: a constant must be known at load: a call is not // hint: in a constant's value, fail(…) runs only as the right side of ??
 

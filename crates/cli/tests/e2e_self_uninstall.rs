@@ -235,12 +235,12 @@ fn services(repo: &Path, work: &Path, markers: &Path, every: &str) -> String {
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {pid}") {{
-      .Ok(_) => {{
+      Ok(_) => {{
         with git.worktree("HEAD", repo="{repo}") {{
           $ sh -c 'echo $$ > {pid}; exec sleep 20'
         }}
       }}
-      .Err(_) => {{ }}
+      Err(_) => {{ }}
     }}
   }}
 }}

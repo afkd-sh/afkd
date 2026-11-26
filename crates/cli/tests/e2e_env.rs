@@ -26,7 +26,7 @@ worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f done.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         e := env.get("AFKD_E2E_EMPTY")
         prefix := "AFKD_E2E_"
         u := env.get("#{prefix}UNSET_9D2B")
@@ -38,7 +38,7 @@ worker :: service(interval) {
         $ printf '%s|%s|%s' #{C} "$GREETING" #{rest} > env-get.txt
         $ touch done.marker
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }
@@ -79,13 +79,13 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
-      .Ok(_) => {{
+      Ok(_) => {{
         found := os.which("deploy-tool") ?? "none"
         missing := os.which("afkd-no-such-program") ?? "none"
         $ printf '%s|%s' #{{found}} #{{missing}} > which.txt
         $ touch done.marker
       }}
-      .Err(_) => {{ }}
+      Err(_) => {{ }}
     }}
   }}
 }}

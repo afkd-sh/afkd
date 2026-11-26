@@ -1,7 +1,6 @@
 # A provider `@local/opt` whose settings file takes its enum's members, bare, in every shape a
-# config setting holds them, and refuses a dotted one in each: `floor`, a `Priority?`; `mode`,
-# an `enum?` of its words; `level`, a `list[Priority]?`; and `weights`, a
-# `map[str, Priority]`.
+# config setting holds them: `floor`, a `Priority?`; `mode`, an `enum?` of its words; `level`, a
+# `list[Priority]?`; and `weights`, a `map[str, Priority]`.
 name = "@local/opt"
 version = "0.1.0"
 source = "https://example.com/afkd-opt"

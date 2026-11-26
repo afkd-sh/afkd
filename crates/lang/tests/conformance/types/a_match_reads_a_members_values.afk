@@ -19,25 +19,25 @@ Event :: enum {
 
 describe :: proc(event: Event) -> str {
   match event {
-    .Ping => "ping"
-    .Pushed(repo, shas) => "#{repo.path}@#{repo.branch}: #{len(shas)} — #{str.join(shas, ", ")}"
-    .Failed(why, code) => "exit #{code + 1 - 1}: #{why}"
-    .Paged(level, why) => match level { .Low => "quiet: #{why}"; .High => "loud: #{why}" }
-    .Waited(took) => "waited #{took + 1s}"
+    Ping => "ping"
+    Pushed(repo, shas) => "#{repo.path}@#{repo.branch}: #{len(shas)} — #{str.join(shas, ", ")}"
+    Failed(why, code) => "exit #{code + 1 - 1}: #{why}"
+    Paged(level, why) => match level { Low => "quiet: #{why}"; High => "loud: #{why}" }
+    Waited(took) => "waited #{took + 1s}"
   }
 }
 
 code_of :: proc(event: Event) -> int {
   match event {
-    .Failed(_, code) => code
-    .Paged(_, _) => 1
+    Failed(_, code) => code
+    Paged(_, _) => 1
     _ => 0
   }
 }
 
 go :: proc() {
   repo := Repo{ path: "/srv/日本/afkd", branch: "main" }
-  for event in [ Event.Ping, .Pushed(repo, [ "a1", "b2" ]), .Failed("red — 赤", 101), .Waited(90s) ] {
+  for event in [ Event.Ping, Pushed(repo, [ "a1", "b2" ]), Failed("red — 赤", 101), Waited(90s) ] {
     io.println("#{describe(event)} #{code_of(event)}")
   }
 }

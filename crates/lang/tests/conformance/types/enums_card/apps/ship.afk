@@ -14,21 +14,21 @@ Locale :: enum {
 
 Release :: struct { target: Target, locale: Locale }
 
-FIRST :: Release{ target: .Staging, locale: Locale.Ja_Jp }
+FIRST :: Release{ target: Staging, locale: Locale.Ja_Jp }
 PROD  :: Target.Production
 
 PORTS :: { Staging: 8080, Production: 443 }
 
 ship :: proc(target: Target) {
-  if target == .Production {
+  if target == Production {
     $ ./deploy --prod
   }
   $ ./deploy --target #{target} --label "出荷 — #{target}"
 }
 
-ship_all :: proc(targets: list[Target], ~locale: Locale = .Ja_Jp) {
+ship_all :: proc(targets: list[Target], ~locale: Locale = Ja_Jp) {
   for target in targets {
-    if .Staging != target {
+    if Staging != target {
       ship(target)
     }
   }
@@ -36,9 +36,9 @@ ship_all :: proc(targets: list[Target], ~locale: Locale = .Ja_Jp) {
 
 pick :: proc(urgent: bool) -> Target {
   if urgent {
-    return .Production
+    return Production
   }
-  .Staging
+  Staging
 }
 
 develop :: service(kanban) {
@@ -48,15 +48,15 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_claim proc(card: kanban.Card) {
-    ship(.Staging)
+    ship(Staging)
     t := Target.Production
     $ echo shipped to #{t}
-    _ = kanban.move_to(card, "Review — 着地", at=.Bottom)
-    ship_all([ .Staging, .Production ], locale=.Pt_Br)
-    mixed := [ Target.Staging, .Production ]
+    _ = kanban.move_to(card, "Review — 着地", at=Bottom)
+    ship_all([ Staging, Production ], locale=Pt_Br)
+    mixed := [ Target.Staging, Production ]
     mut x := pick(false)
-    x = .Production
-    release := Release{ target: x, locale: .En_Gb }
+    x = Production
+    release := Release{ target: x, locale: En_Gb }
     if release.target == FIRST.target || release == FIRST {
       $ echo same
     }
@@ -64,14 +64,14 @@ develop :: service(kanban) {
     if has_key(counts, t) {
       $ echo #{counts[t] ?? 0} on #{PORTS["#{t}"] ?? 0}
     }
-    if contains(mixed, .Staging) && !contains(mixed, x) {
+    if contains(mixed, Staging) && !contains(mixed, x) {
       $ echo listed
     }
     counts[t] = 3
     delete_key(counts, t)
     label := "#{t}"
     $ echo #{label} #{len(mixed)} #{PROD}
-    if shared.roll(.Canary) && shared.Stage.Stable != .Canary {
+    if shared.roll(Canary) && shared.Stage.Stable != Canary {
       $ echo rolled
     }
   }

@@ -13,7 +13,7 @@ use crate::types::Type;
 pub(crate) enum Node {
     /// A type whose values are written as they are, or one that is not known.
     Plain,
-    /// An enum: a `str` value is one of its members, written `.name`.
+    /// An enum: a `str` value is one of its members, written bare.
     Member,
     /// `T?`, its `T`.
     Optional(usize),

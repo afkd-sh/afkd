@@ -2,8 +2,8 @@
 // spec: 12.6, 2.4
 // A bare word is left to the schema check as a setting's whole value, an item of a list
 // or an entry value of a map that is one, where the schema names the words it takes;
-// elsewhere it is an unknown name, and a call's argument writes its enum value with a
-// leading dot.
+// elsewhere it is an unknown name, and a call's argument writes its enum value as the
+// member's own name, which a misspelling is not.
 import "afkd"; import "svc:daily"; import "@test/kanban"; import "ai:claude"
 
 gate :: proc(level: str) { }
@@ -15,7 +15,7 @@ nightly :: service(daily) {
   on_run proc(run: afkd.Run) { }
   on_stop proc() {
     builder := claude.agent(
-      effort=.Hihg, // error: claude.Effort has no member "Hihg" // hint: did you mean .High?
+      effort=Hihg, // error: unknown name "Hihg" // hint: did you mean High?
     )
     gate(hihg) // error: unknown name "hihg"
     level := hihg // error: unknown name "hihg"
@@ -24,5 +24,5 @@ nightly :: service(daily) {
 }
 
 tidy :: proc(card: kanban.Card) {
-  _ = kanban.move_to(card, "Review", at=Tpo) // error: unknown name "Tpo" // note: an enum value is written with a leading dot // hint: did you mean .Top?
+  _ = kanban.move_to(card, "Review", at=Tpo) // error: unknown name "Tpo" // hint: did you mean Top?
 }

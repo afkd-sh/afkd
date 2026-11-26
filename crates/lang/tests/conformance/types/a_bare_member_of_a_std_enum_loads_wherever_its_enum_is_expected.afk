@@ -1,0 +1,59 @@
+// case: check
+// spec: 2.4, 14.8, 14.4
+// A member of a std package's enum is written bare wherever its enum is expected, as a config's
+// own is: `afkd.Priority`, `time.Weekday` and `claude.Effort` each take theirs in a return, an
+// argument by position and by name, a parameter's and a field's default, a typed local, a
+// comparison with a value of the enum, a struct field, a list item, a map's key and value, a
+// setting and a match arm's pattern.
+import "afkd"; import "svc:manual"; import "std:time"; import "ai:claude"
+
+heavy :: queue { capacity 2 }
+
+Shift :: struct { day: time.Weekday, level: afkd.Priority, effort: claude.Effort }
+
+Plan :: schema {
+  day:    time.Weekday = Mon,
+  level:  afkd.Priority = Normal,
+  effort: claude.Effort = Medium,
+}
+
+monday :: Plan { day Tue; level High; effort Xhigh }
+
+reviewer :: agent(claude) {
+  model  "sonnet"
+  effort High
+}
+
+next_day :: proc(day: time.Weekday = Mon, ~level: afkd.Priority = Low) -> time.Weekday {
+  if day == Sun || level == High {
+    return Mon
+  }
+  Tue
+}
+
+is_weekend :: proc(day: time.Weekday) -> bool {
+  match day {
+    Sat => true
+    Sun => true
+    _ => false
+  }
+}
+
+rank :: proc() -> map[time.Weekday, afkd.Priority] {
+  levels: map[time.Weekday, afkd.Priority] = { Mon: High, Fri: Low }
+  levels
+}
+
+site :: service(manual) {
+  queue heavy(priority=High)
+  on_run proc(run: afkd.Run) {
+    day: time.Weekday = Fri
+    level: afkd.Priority = Normal
+    shift := Shift{ day: Mon, level: High, effort: Max }
+    days: list[time.Weekday] = [ Mon, Tue, Sat ]
+    writer := claude.agent(effort=High, model="sonnet")
+    $ echo #{next_day(Sat)} #{next_day(Sun, level=High)} #{is_weekend(Sun)} #{day} #{level}
+    $ echo #{shift.day} #{shift.effort} #{rank()[Mon] ?? Low} #{len(days)} #{monday.effort}
+    _ = writer("go")
+  }
+}

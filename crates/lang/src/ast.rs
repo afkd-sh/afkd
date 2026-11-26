@@ -1198,8 +1198,8 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// The names the pattern binds, in order: `v` of `.Ok(v)` or `.Err(v)`, `why` and `code`
-    /// of `.Failed(why, code)`; a `_` binds nothing.
+    /// The names the pattern binds, in order: `v` of `Ok(v)` or `Err(v)`, `why` and `code`
+    /// of `Failed(why, code)`; a `_` binds nothing.
     #[must_use]
     pub fn bindings(&self) -> Vec<&Ident> {
         self.bound_places()
@@ -1226,12 +1226,12 @@ impl Pattern {
 /// The patterns of a match arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternKind {
-    /// `.member`, an enum value, or `.member(a, _)`, one that carries values, each bound by
-    /// its place: a result's `.Ok(v)` and `.Err(e)` among them.
+    /// `Member`, an enum value, or `Member(a, _)`, one that carries values, each bound by
+    /// its place: a result's `Ok(v)` and `Err(e)` among them.
     Member {
         /// The member's name.
         name: Ident,
-        /// The places, `None` for `.member` alone.
+        /// The places, `None` for `Member` alone.
         places: Option<Vec<PatternPlace>>,
     },
     /// `_`: every case no arm above it takes.
@@ -1241,7 +1241,7 @@ pub enum PatternKind {
     Error,
 }
 
-/// One place of a member pattern: `why` or `_` of `.Failed(why, _)`.
+/// One place of a member pattern: `why` or `_` of `Failed(why, _)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternPlace {
     /// The `mut` that lets the arm change what it binds.
@@ -1388,7 +1388,6 @@ impl Expr {
             | ExprKind::Nil
             | ExprKind::SelfRef
             | ExprKind::Name(_)
-            | ExprKind::EnumValue(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)
             | ExprKind::Error => Vec::new(),
@@ -1435,7 +1434,6 @@ impl Expr {
             | ExprKind::Nil
             | ExprKind::SelfRef
             | ExprKind::Name(_)
-            | ExprKind::EnumValue(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)
             | ExprKind::Error => Vec::new(),
@@ -1521,9 +1519,6 @@ pub enum ExprKind {
         /// The fields, in source order.
         fields: Vec<FieldInit>,
     },
-    /// `.member`, an enum value whose type its context gives (reference §2.4). The
-    /// expression's span covers the dot, the ident's the name.
-    EnumValue(Ident),
     /// `( expr )`, kept so the tree records the grouping as written.
     Paren(Box<Expr>),
     /// `-x` or `!x`.

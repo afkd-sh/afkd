@@ -6,6 +6,6 @@ DONE :: kanban.done_list // error: unknown name "kanban" // hint: this file impo
 
 review :: service(kanban) { // error: unknown service kind "kanban" // hint: this file imports "@test/kanban" as board: write service(board)
   on_run proc(run: afkd.Run, card: board.Card) {
-    _ = kanban.move_to(card, "Done — 完了", at=.Bottom) // error: unknown name "kanban" // hint: this file imports "@test/kanban" as board: write board.move_to
+    _ = kanban.move_to(card, "Done — 完了") // error: unknown name "kanban" // hint: this file imports "@test/kanban" as board: write board.move_to
   }
 }

@@ -15,19 +15,19 @@ catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
     ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
     page := match ran {
-      .Ok(p) => p
-      .Err(e) => fail("catalog: #{e.message}")
+      Ok(p) => p
+      Err(e) => fail("catalog: #{e.message}")
     }
     mut rows: list[Row] = [ ]
     match json.decode[list[Row]](page.stdout) {
-      .Ok(decoded) => rows = decoded
-      .Err(err) => fail("catalog: #{err.path}: #{err.message}")
+      Ok(decoded) => rows = decoded
+      Err(err) => fail("catalog: #{err.path}: #{err.message}")
     }
     for row in rows {
-      if row.level == .High {
+      if row.level == High {
         match researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
-          .Ok(_) => { }
-          .Err(e) => fail("researcher: #{e.message}")
+          Ok(_) => { }
+          Err(e) => fail("researcher: #{e.message}")
         }
       }
     }

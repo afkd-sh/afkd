@@ -23,11 +23,11 @@ Decision :: enum { Go, Stop, Wait }
 
 decide :: proc(ok: bool) -> Decision {
   if ok {
-    .Go
+    Go
   } else if !ok {
     fail("not ok: 日本語の理由")
   } else {
-    .Wait
+    Wait
   }
 }
 

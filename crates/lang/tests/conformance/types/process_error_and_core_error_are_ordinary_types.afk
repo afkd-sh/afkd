@@ -34,24 +34,24 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut build: afkd.Process_Error? = nil
     match sh("cargo build — 日本 ✓") {
-      .Ok(_) => { }
-      .Err(err) => build = err
+      Ok(_) => { }
+      Err(err) => build = err
     }
     mut tests: afkd.Process_Error? = nil
     tested := $ cargo test
     match tested {
-      .Ok(_) => { }
-      .Err(err) => tests = err
+      Ok(_) => { }
+      Err(err) => tests = err
     }
     mut review: claude.Error? = nil
     match writer("summarise") {
-      .Ok(_) => { }
-      .Err(err) => review = err
+      Ok(_) => { }
+      Err(err) => review = err
     }
     mut second: codex.Error? = nil
     match reviewer("review") {
-      .Ok(_) => { }
-      .Err(err) => second = err
+      Ok(_) => { }
+      Err(err) => second = err
     }
     failures := Failures{ build, run: nil, review, second }
     e := first([ build, tests ])

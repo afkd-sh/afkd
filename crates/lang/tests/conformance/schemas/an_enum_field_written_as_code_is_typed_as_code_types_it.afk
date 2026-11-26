@@ -3,9 +3,10 @@
 // A field of a config's own enum written in full, `Stage.Canary`, is judged as code judges it: a
 // member the enum lacks, in full, is the enum's error, and a value of another type is the
 // mismatch any typed setting gives, in a list or a map too, hinted with the enum's members.
-// A dotted word the enum lacks is the error its bare word gives, and a quoted member is still
-// pointed at its bare word. A field of an enum whose member carries values is set in full, so
-// its mismatch names no bare members, and its hint writes a member in full, never with a dot.
+// A word the enum lacks is the error its bare word gives, and a quoted member is still
+// pointed at its bare word. A field of an enum whose member carries values is set as code
+// writes it, `Queued` or `Running(2)`, so its mismatch hint writes a member as a build writes
+// it, with a `…` for each value it carries.
 Stage :: enum { Canary, Stable }
 Rollout :: enum { Canary, Rolled }
 
@@ -19,7 +20,7 @@ PICKED :: Rollout.Canary
 WORDS  :: { web: "x — 日本" }
 
 typo :: Target {
-  stage .Cnary // error: stage has no value "Cnary" // hint: did you mean "Canary"? // note: stage takes Canary or Stable
+  stage Cnary // error: stage has no value "Cnary" // hint: did you mean "Canary"? // note: stage takes Canary or Stable
   order [ Stage.Cnary ] // error: Stage has no member "Cnary" // hint: did you mean Stage.Canary?
   by    { web: Canary }
 }
@@ -27,11 +28,11 @@ typo :: Target {
 foreign :: Target {
   stage Rollout.Canary // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // hint: write one of Canary or Stable
   order [ Canary, Rollout.Rolled ] // error: expected Stage, found Rollout // note: setting "order" takes a list[Stage] // hint: write one of Canary or Stable
-  by    WORDS // error: expected map[str, Stage], found map[str, str] // note: setting "by" takes a map[str, Stage] // note: "WORDS" is a map[str, str], declared here (daemon.afk:19)
+  by    WORDS // error: expected map[str, Stage], found map[str, str] // note: setting "by" takes a map[str, Stage] // note: "WORDS" is a map[str, str], declared here (daemon.afk:20)
 }
 
 named :: Target {
-  stage PICKED // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // note: "PICKED" is a Rollout, declared here (daemon.afk:18) // hint: write one of Canary or Stable
+  stage PICKED // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // note: "PICKED" is a Rollout, declared here (daemon.afk:19) // hint: write one of Canary or Stable
   order Canary
   by    { web: "Canary" } // error: Canary is a bare word here // hint: write Canary, without quotes
 }
@@ -53,9 +54,9 @@ nightly :: Job {
 }
 
 named_member :: Job {
-  state "Queued" // error: expected Build, found str // note: setting "state" takes a Build // hint: write Build.Queued
+  state "Queued" // error: expected Build, found str // note: setting "state" takes a Build // hint: write Queued
 }
 
 unnamed_member :: Job {
-  state "foo" // error: expected Build, found str // note: setting "state" takes a Build // hint: its members are Build.Queued and Build.Running
+  state "foo" // error: expected Build, found str // note: setting "state" takes a Build // hint: its members are Queued and Running(…)
 }

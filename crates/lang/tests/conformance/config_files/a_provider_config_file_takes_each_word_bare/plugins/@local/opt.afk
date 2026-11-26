@@ -1,0 +1,5 @@
+// ~/.config/afkd/plugins/@local/opt.afk
+floor   High
+mode    Fast
+level   [ High, Low ]
+weights { web: Urgent, "docs — 日本": Low }

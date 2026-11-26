@@ -35,11 +35,11 @@ render :: proc(tree: Tree, depth: int) -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     match json.decode[Tree](DOC) {
-      .Ok(tree) => {
+      Ok(tree) => {
         $ echo #{count(tree)}
         $ echo #{render(tree, 0)}
       }
-      .Err(e) => fail(e.message)
+      Err(e) => fail(e.message)
     }
   }
 }

@@ -3,7 +3,7 @@
 // `list.push` adds an item at the end of the caller's variable, as a `mut` argument changes it:
 // a `mut` local, a field of one (`mut card.labels`), a field of an item (`mut cards[0].labels`)
 // and a proc's own `mut` parameter, which it passes on with `mut`. The item is typed as the
-// list's item, so a `.member` takes the list's enum. `list.concat` gives a new list of the
+// list's item, so a member takes the list's enum. `list.concat` gives a new list of the
 // first list's items and then the second's, and an empty `[ ]` on either side takes the other's
 // type; both inputs are left as they were.
 import "afkd"; import "svc:manual"
@@ -42,9 +42,9 @@ site :: service(manual) {
     note_twice(mut notes, "日本")
     $ echo #{len(notes)} #{notes[0]} #{notes[1]}
 
-    mut levels: list[Level] = [ .Low ]
-    list.push(mut levels, .High)
-    $ echo #{len(levels)} #{levels[1] == .High}
+    mut levels: list[Level] = [ Low ]
+    list.push(mut levels, High)
+    $ echo #{len(levels)} #{levels[1] == High}
 
     base := [ "日本", "✓" ]
     more := [ "ünï" ]

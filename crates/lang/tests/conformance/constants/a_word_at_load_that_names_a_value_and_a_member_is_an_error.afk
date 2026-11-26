@@ -1,0 +1,17 @@
+// case: fail
+// spec: 2.4, 5.2, 4.1
+// A word a load reads that names a value in scope, a constant, and is also spelled as a member of
+// an enum the file sees is neither guessed: it is the one error, whose hint writes the member in
+// full or asks for the constant to be renamed. `A` is both an UPPER_SNAKE constant's spelling and
+// an Ada_Case member's.
+Grade :: enum { A, B }
+
+A :: 90
+
+Mark :: schema {
+  grade: Grade = B,
+}
+
+report :: Mark { grade A } // error: "A" could be the constant A or the member Grade.A // hint: write Grade.A for the member, or rename the constant
+
+listed :: Mark { grade Grade.A }

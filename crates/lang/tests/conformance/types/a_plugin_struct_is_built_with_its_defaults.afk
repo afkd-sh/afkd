@@ -12,7 +12,7 @@ WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "" }
 STAGING :: tracker.Workspace{
   api_key: "lin_api_staging",
   base_url: "https://staging.tracker.example.com",
-  watch: [ .Urgent, .High ],
+  watch: [ Urgent, High ],
 }
 BOTH :: [ WS, STAGING ]
 
@@ -29,7 +29,7 @@ nightly :: service(interval) {
     }
     mut copy := WS
     copy.base_url = "https://eu.tracker.example.com"
-    copy.watch = [ .Low ]
+    copy.watch = [ Low ]
     all: list[tracker.Workspace] = [ copy, ws ]
     for w in BOTH {
       if contains(w.watch, tracker.Priority.Urgent) {

@@ -13,16 +13,16 @@ docs :: service(fswatch) {
   on_run proc(run: afkd.Run, changes: list[str]) {
     mut level := Level.Low
     match re.match("^ドキュメント", changes[0]) {
-      .Ok(found) => {
+      Ok(found) => {
         if found {
-          level = .High
+          level = High
         }
       }
-      .Err(err) => fail(err.message)
+      Err(err) => fail(err.message)
     }
     match level {
-      .Low => $ echo calm
-      .High => $ make docs
+      Low => $ echo calm
+      High => $ make docs
     }
   }
 }

@@ -1,13 +1,13 @@
 // case: fail
 // spec: 5.3, 3.5, 4.9
 // A `fail(…)` on the right of `??` in a setting fails the load at the `fail`, with its
-// reason, when the left side is `nil` or a result's `.Err`: a webhook's secret, a service's
+// reason, when the left side is `nil` or a result's `Err`: a webhook's secret, a service's
 // `env` entry, a jail's lone path, a lane's capacity and the daemon's password, each
 // reported once the load has no other error. A `fail(…)` that is not a fallback is still a
 // value no setting can hold at load.
 import "afkd"; import "std:env"; import "std:int"; import "svc:manual"; import "svc:webhook"
 
-lanes :: queue { capacity int.from_str(env.get("AFKD_LANES") ?? "x") ?? fail("AFKD_LANES is no number") } // error: failed at load: AFKD_LANES is no number // hint: the fail(…) after ?? runs when the left side is nil or an .Err at load; set what the left side reads, or give ?? a value to fall back on
+lanes :: queue { capacity int.from_str(env.get("AFKD_LANES") ?? "x") ?? fail("AFKD_LANES is no number") } // error: failed at load: AFKD_LANES is no number // hint: the fail(…) after ?? runs when the left side is nil or an Err at load; set what the left side reads, or give ?? a value to fall back on
 
 work_jail :: jail {
   read_write env.get("AFKD_REPO") ?? fail("AFKD_REPO is unset — 日本 ✓") // error: failed at load: AFKD_REPO is unset — 日本 ✓ // hint: the fail(…) after ?? runs when

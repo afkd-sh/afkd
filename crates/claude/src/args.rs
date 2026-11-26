@@ -657,7 +657,7 @@ mod tests {
     }
 
     /// Members are written in `Ada_Case`, the CLI keeps its own spelling: a config that makes
-    /// `claude.agent(effort=.High, permission_mode=.Bypass_Permissions)` is loaded against
+    /// `claude.agent(effort=High, permission_mode=Bypass_Permissions)` is loaded against
     /// this crate's manifest, validated, and launched with `--effort high` and
     /// `--permission-mode bypassPermissions`.
     #[test]
@@ -668,7 +668,7 @@ mod tests {
             &entry,
             "import \"afkd\"; import \"svc:manual\"; import \"ai:claude\"\n\n\
              go :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
-             writer := claude.agent(effort=.High, permission_mode=.Bypass_Permissions)\n    \
+             writer := claude.agent(effort=High, permission_mode=Bypass_Permissions)\n    \
              _ = writer(\"ship it\")\n  }\n}\n",
         )
         .expect("write the config");

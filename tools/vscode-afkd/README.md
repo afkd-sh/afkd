@@ -7,7 +7,7 @@ proc or a local's field.
 
 It paints `//` and nesting `/* */` comments, the §1.6 reserved words (keywords, definition
 kinds, the prelude, and `match` where it opens a match, before the value it matches), the std package names (`fs`, `git`, `env`, `afkd.`,
-`claude.`), the primitive types (`str`, `int`, `list[…]`, `result[…]`, …), enum values (`.blocked`),
+`claude.`), the primitive types (`str`, `int`, `list[…]`, `result[…]`, …),
 the kind in `service(kind)`
 (a plugin's dotted kind included), names by their case (`Ada_Case` and `PascalCase` types,
 `UPPER_SNAKE` constants, the name before `::`), integers, durations, `true`/`false`,

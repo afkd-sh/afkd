@@ -21,8 +21,8 @@ staging :: ReleaseTarget {
 
 retry :: proc(cmd: str) -> bool {
   match sh(cmd) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
@@ -40,7 +40,7 @@ pick :: proc(targets: TargetList, phase: BuildPhase) -> DeployTarget? {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     targets := [ DeployTarget{ host: "ブログ.example.com", port: 443 } ]
-    found := pick(targets, .Live)
+    found := pick(targets, Live)
     if found != nil {
       $ echo #{found.host} #{staging.host} #{staging.retries} #{run.id}
     }

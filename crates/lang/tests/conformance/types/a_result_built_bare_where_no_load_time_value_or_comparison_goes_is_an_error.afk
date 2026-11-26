@@ -1,0 +1,30 @@
+// case: fail
+// spec: 2.13, 5.4
+// The cells of a result the tree refuses, written bare: `Ok(…)` is no load-time value, so a
+// constant, a setting, a field's default and a parameter's default cannot hold one but through a
+// proc they call at load, a result never compares, so `r == Ok(1)` is no comparison, and a result
+// keys no map, so `{ Ok(1): 1 }` is refused by its key's type and by the parser, which reads a key
+// as a name or a literal.
+Listener :: schema {
+  port: result[int, str] = Ok(80), // error: a constant must be known at load: a call is not
+}
+
+web :: Listener { port Ok(8080) } // error: a constant must be known at load: a call is not
+
+X :: Ok(1) // error: a constant must be known at load: a call is not
+
+half :: proc(n: int) -> result[int, str] {
+  Ok(n / 2)
+}
+
+same :: proc(r: result[int, str]) -> bool {
+  r == Ok(1) // error: result[int, str] values cannot be compared // hint: read a result with match or ??
+}
+
+other :: proc(p: result[int, str] = Ok(2)) { // error: a default is a load-time value
+}
+
+keyed :: proc() -> int {
+  m: map[result[int, str], int] = { Ok(1): 1 } // error: result[int, str] cannot key a map // hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, int] // error: expected `:` after the map key, found `(`
+  len(m)
+}

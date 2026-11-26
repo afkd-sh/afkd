@@ -1,8 +1,8 @@
 // case: check
 // spec: 2.13, 4.14, 3.5
-// A result's members are `.Ok` and `.Err`. Each is built with its one value, typed by a
+// A result's members are `Ok` and `Err`. Each is built with its one value, typed by a
 // return, a proc's last expression, an argument, a typed local, a struct field, a list's
-// item and a `T?`, and a match takes `.Ok(v)`, `.Err(e)`, `.Ok(_)`, `.Err(_)` and `_`.
+// item and a `T?`, and a match takes `Ok(v)`, `Err(e)`, `Ok(_)`, `Err(_)` and `_`.
 // `??` still reads the value, and an enum's own plain `Ok` member, which carries no value,
 // is built and matched alone.
 import "std:fs"; import "std:io"
@@ -16,67 +16,67 @@ Verdict :: enum { Ok, No }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .Ok(1)
+    return Ok(1)
   }
-  .Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 listing :: proc(path: str) -> result[str, fs.Error]? {
   if path == "" {
     return nil
   }
-  .Ok("📁 #{path}")
+  Ok("📁 #{path}")
 }
 
 report :: proc(r: result[int, str]) -> str {
   match r {
-    .Ok(lane) => "lane #{lane + 1 - 1}"
-    .Err(e) => "✗ #{e}"
+    Ok(lane) => "lane #{lane + 1 - 1}"
+    Err(e) => "✗ #{e}"
   }
 }
 
 worked :: proc(r: result[int, str]) -> bool {
   match r {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
 first_lane :: proc(r: result[int, str]) -> int {
   match r {
-    .Ok(lane) => lane
+    Ok(lane) => lane
     _ => 0
   }
 }
 
 judge :: proc(lane: int) -> Verdict {
   if lane > 0 {
-    return .Ok
+    return Ok
   }
-  .No
+  No
 }
 
 main :: proc() {
-  first: result[int, str] = .Ok(3)
-  missing: result[int, str] = .Err("none")
-  lookup := Lookup{ name: "web", lane: .Err("not yet") }
-  lanes: list[result[int, str]] = [ .Ok(2), .Err("down — 停止"), first, missing, lookup.lane ]
+  first: result[int, str] = Ok(3)
+  missing: result[int, str] = Err("none")
+  lookup := Lookup{ name: "web", lane: Err("not yet") }
+  lanes: list[result[int, str]] = [ Ok(2), Err("down — 停止"), first, missing, lookup.lane ]
   for r in lanes {
     io.println("#{report(r)} #{worked(r)} #{first_lane(r)}")
   }
-  io.println(report(.Ok(7)))
-  io.println(report(.Err("by hand — 手作業")))
+  io.println(report(Ok(7)))
+  io.println(report(Err("by hand — 手作業")))
   fallback := lane_of("web") ?? 0
   io.println("#{fallback}")
   found := listing("/srv/ノート")
   if found != nil {
     match found {
-      .Ok(text) => io.println(text)
-      .Err(e) => io.println(e.message)
+      Ok(text) => io.println(text)
+      Err(e) => io.println(e.message)
     }
   }
   match judge(fallback) {
-    .Ok => io.println("ok")
-    .No => io.println("no")
+    Ok => io.println("ok")
+    No => io.println("no")
   }
 }

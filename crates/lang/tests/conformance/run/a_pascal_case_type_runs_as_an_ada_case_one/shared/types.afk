@@ -9,7 +9,7 @@ TargetList :: list[DeployTarget] // warning: type alias "TargetList" is PascalCa
 
 describe :: proc(target: DeployTarget, phase: BuildPhase) -> str {
   match phase {
-    .Draft => "#{target.host}:#{target.port} (draft)"
-    .Live =>"#{target.host}:#{target.port} (live)"
+    Draft => "#{target.host}:#{target.port} (draft)"
+    Live =>"#{target.host}:#{target.port} (live)"
   }
 }

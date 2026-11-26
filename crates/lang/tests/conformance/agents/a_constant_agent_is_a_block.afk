@@ -65,12 +65,12 @@ site :: service(manual) {
     judge :: agent(claude) -> Bad_File? { model "opus"; effort High }
     writer := claude.agent(model="haiku")
     files: list[Bad_File] = finder("find every invalid file — 無効なファイル") ?? []
-    match finder("again", model="opus", effort=.High, timeout=2h) {
-      .Ok(found) => {
+    match finder("again", model="opus", effort=High, timeout=2h) {
+      Ok(found) => {
         again: list[Bad_File] = found
         $ echo "#{len(again)}"
       }
-      .Err(e) => fail("finder: #{e.message}")
+      Err(e) => fail("finder: #{e.message}")
     }
     $ echo "#{len(files)} #{notes("n") ?? ""} #{quick("q") ?? ""} #{careful("c") ?? ""}"
     _ = scribe_agent("draft the notes — メモ")

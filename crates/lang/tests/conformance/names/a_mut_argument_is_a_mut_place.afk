@@ -38,8 +38,8 @@ param :: proc(xs: list[str]) {
 
 arm :: proc(r: result[int, str]) {
   match r {
-    .Ok(n) => bump(mut n) // error: `n` is not mut // hint: write mut before it where the arm binds it: mut n
-    .Err(_) => { }
+    Ok(n) => bump(mut n) // error: `n` is not mut // hint: write mut before it where the arm binds it: mut n
+    Err(_) => { }
   }
 }
 

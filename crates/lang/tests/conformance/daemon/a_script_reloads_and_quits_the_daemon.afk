@@ -6,12 +6,12 @@ import "afkd"
 
 main :: proc() {
   match afkd.reload() {
-    .Ok(_) => { }
-    .Err(err) => $ echo "#{err.message} #{err.service}"
+    Ok(_) => { }
+    Err(err) => $ echo "#{err.message} #{err.service}"
   }
   quit := match afkd.quit() {
-    .Ok(_) => "quitting"
-    .Err(err) => err.message
+    Ok(_) => "quitting"
+    Err(err) => err.message
   }
   $ echo "#{quit}"
 }

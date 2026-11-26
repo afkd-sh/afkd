@@ -5,15 +5,15 @@
 import "ai:claude"
 
 talker :: agent(claude) {
-  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "talker" is used by the script's main (daemon.afk:27), and a script claims nothing // hint: write session=.Shared, or make a session with claude.session(…)
+  session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "talker" is used by the script's main (daemon.afk:27), and a script claims nothing // hint: write session=Shared, or make a session with claude.session(…)
 }
 
 relayed :: agent(claude) {
-  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "relayed" is used by the script's main (daemon.afk:27), and a script claims nothing // hint: write session=.Shared, or make a session with claude.session(…)
+  session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "relayed" is used by the script's main (daemon.afk:27), and a script claims nothing // hint: write session=Shared, or make a session with claude.session(…)
 }
 
 picked :: agent(claude) {
-  session Per_Item // error: session=.Per_Item needs a trigger that claims work // note: agent "picked" is used by the script's main (daemon.afk:27), and a script claims nothing // hint: write session=.Shared, or make a session with claude.session(…)
+  session Per_Item // error: session=Per_Item needs a trigger that claims work // note: agent "picked" is used by the script's main (daemon.afk:27), and a script claims nothing // hint: write session=Shared, or make a session with claude.session(…)
 }
 
 relay :: proc(a: claude.Agent) {

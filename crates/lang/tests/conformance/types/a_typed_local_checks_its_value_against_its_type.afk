@@ -11,8 +11,8 @@ site :: service(manual) {
     dir := home ?? "/srv/ホーム"
     status: result[afkd.Process_Result, afkd.Process_Error] = $ git status --short
     passed := match status {
-      .Ok(_) => true
-      .Err(_) => false
+      Ok(_) => true
+      Err(_) => false
     }
     if passed { reply: result[str, claude.Error] = builder("summarise #{dir}") }
     count: int = 1

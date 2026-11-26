@@ -60,7 +60,6 @@ use crate::types::{
 use generic::{type_param_hint, Reading};
 use instance::GenericSites;
 pub(crate) use instance::{names_proc, ProcInstances};
-use members::bare_member;
 use settings::call_sig;
 pub(crate) use settings::{find_kind, FoundKind, CONSTANT_AGENT_CALL, LOCAL_AGENT_BLOCK};
 use shown::ShownTypes;
@@ -95,7 +94,7 @@ pub struct Checked {
     /// empty list sums to `0.0` there, not `0`.
     pub(crate) float_sums: HashSet<(FileId, Span)>,
     /// Each `??` whose left side is a `result[T, E]` (§5.4), by file and span: it gives the
-    /// `.Ok` value or the right side on `.Err`, where any other `??`, a `result[T, E]?`'s
+    /// `Ok` value or the right side on `Err`, where any other `??`, a `result[T, E]?`'s
     /// included, gives the right side on `nil` alone.
     pub(crate) result_fallbacks: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
@@ -115,6 +114,13 @@ pub struct Checked {
     /// the member's name: what tells the IR builder, which has no types, `Build.Failed(…)`
     /// from a call of a package's proc.
     pub(crate) member_calls: HashMap<(FileId, Span), String>,
+    /// Each bare word that is an enum's member where its enum is expected (§5.2), by file and
+    /// span, with the member's name: what tells the IR builder, which has no types, `High`
+    /// from a local or a constant of that spelling.
+    pub(crate) member_words: HashMap<(FileId, Span), String>,
+    /// The callee of each `Ok(…)` or `Err(…)` that builds a result where one is expected
+    /// (§5.4), by file and span: `true` for `Ok`.
+    pub(crate) result_calls: HashMap<(FileId, Span), bool>,
     /// What each proc is as an agent's tool (§9.8), once for each set of parameters an
     /// `fn.partial` of it sets, by the proc's file and name's span: the cards the IR builder
     /// hands the engine to find a proc value's tool by.
@@ -402,6 +408,10 @@ struct Checker<'a> {
     encode_shapes: HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each member build, by file and span, with the member's name.
     member_calls: HashMap<(FileId, Span), String>,
+    /// Each bare word that is a member where its enum is expected, by file and span.
+    member_words: HashMap<(FileId, Span), String>,
+    /// The callee of each `Ok(…)` or `Err(…)` that builds a result, by file and span.
+    result_calls: HashMap<(FileId, Span), bool>,
     /// Each assignment target that ends in a plugin struct's `secret` field, by file and span.
     secret_places: HashSet<(FileId, Span)>,
     /// How many values each proc written inline returns, by file and the proc's span.
@@ -639,7 +649,7 @@ struct Scope<'a> {
     narrowed: Vec<Narrowed<'a>>,
     /// The map keys read with a dot along the field and index path being typed, each as
     /// the span from its base's end to the key's end, and the key as an index writes it,
-    /// `"blog"` or `.Staging`; `None` outside a path (§6.5).
+    /// `"blog"` or `Staging`; `None` outside a path (§6.5).
     key_dots: Option<Vec<(Span, String)>>,
     /// The code body the walk is in: the first block it entered since [`Checker::in_code`],
     /// whose assignments an `sh` call that runs a local looks through (§18.3).
@@ -783,13 +793,13 @@ impl Words {
             (Self::Std, _) => Some("std functions take no bare enum words"),
             // The resolver reports a proc's or prelude function's word. A plugin's is bound
             // to no parameter, which is reported already, or is an enum's word, which `bind`
-            // reports with its `.word` spelling.
+            // reports.
             (Self::Resolver | Self::Send, _)
             | (Self::Action | Self::Agent, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
             (Self::Action, Some(_)) => {
                 Some("only an enum parameter of a plugin action or withable takes a bare word")
             }
-            (Self::Agent, Some(_)) => Some("only an agent's enum setting takes a word, as .word"),
+            (Self::Agent, Some(_)) => Some("only an agent's enum setting takes a bare word"),
         }
     }
 }
@@ -966,10 +976,14 @@ fn run_time_default_hint(what: &str) -> String {
     format!("{what} is not known at load; drop the default and pass it, or name it in the body")
 }
 
-/// The hint for a `.member` no enum the file sees has, which names its enum only by where
+/// The hint for a member's name no enum the file sees has, which names its enum only by where
 /// it stands (§5.2).
-const MEMBER_IN_CONTEXT: &str = "write .member where an enum is expected: an argument, a return, \
-                                 an assignment or a comparison";
+const MEMBER_IN_CONTEXT: &str = "write a member where its enum is expected: an argument, a \
+                                 return, a typed local or a comparison with a value of the enum";
+
+/// The hint for `Ok` or `Err` written where no result is expected (§5.4).
+const RESULT_IN_CONTEXT: &str =
+    "a result is built where one is expected: a return, a typed local or an argument";
 
 impl<'a> Checker<'a> {
     fn new(program: &'a Program, resolved: &'a Resolved<'a>, opts: &'a CheckOptions<'a>) -> Self {
@@ -999,6 +1013,8 @@ impl<'a> Checker<'a> {
             reads_into: HashMap::new(),
             encode_shapes: HashMap::new(),
             member_calls: HashMap::new(),
+            member_words: HashMap::new(),
+            result_calls: HashMap::new(),
             secret_places: HashSet::new(),
             inline_returns: HashMap::new(),
             tool_uses: Vec::new(),
@@ -1566,8 +1582,8 @@ impl<'a> Checker<'a> {
 
     /// A setting's value with no schema to check it against: typed for its own
     /// consistency, and code walked as a slot of no service's. Why no schema checks it is
-    /// already reported, so no type is expected of it: a dotted word, `.auto`, is not
-    /// reported again as a member of no enum.
+    /// already reported, so no type is expected of it: a bare word that is a member of some
+    /// enum, `Auto`, is not reported again as no member's.
     fn untyped(
         &mut self,
         sc: &mut Scope<'a>,
@@ -2567,7 +2583,9 @@ impl<'a> Checker<'a> {
                         ty
                     }
                     (Some(ty), None) => ty,
-                    (None, Some(default)) => self.untyped_default(&mut sc, &param.name, default),
+                    (None, Some(default)) => {
+                        self.untyped_default(&mut sc, "parameter", &param.name, default)
+                    }
                     // Reported by the parser.
                     (None, None) => Type::Unknown,
                 };
@@ -2603,22 +2621,21 @@ impl<'a> Checker<'a> {
     }
 
     /// The type of `name := default`, a parameter's or a schema field's: its default's,
-    /// typed in `sc`. A default that does not show its type, `nil`, `[ ]`, `{ }`, `.member`
-    /// or `.member(…)`, bare or in parentheses, is reported with the hint to write the
-    /// type, and is `Unknown`; a build's values are typed, with nothing expected of them.
-    fn untyped_default(&mut self, sc: &mut Scope<'a>, name: &Ident, default: &'a Expr) -> Type {
+    /// typed in `sc`. A default that does not show its type, `nil`, `[ ]` or `{ }`, bare or in
+    /// parentheses, is reported with the hint to write the type, and is `Unknown`; so is a
+    /// member's name, `High` or `Failed(why)`, as any member is where no enum is expected,
+    /// by [`stray_member`](Self::stray_member), its `noun` the parameter or field that is
+    /// `name`.
+    fn untyped_default(
+        &mut self,
+        sc: &mut Scope<'a>,
+        noun: &str,
+        name: &Ident,
+        default: &'a Expr,
+    ) -> Type {
         let bare = strip_parens(default);
-        if let Some((member, Some(args))) = bare_member(bare) {
-            for arg in args {
-                self.expr(sc, &arg.value, None, VALUE);
-            }
-            let message = format!("cannot tell which enum .{} belongs to", member.name);
-            self.push(
-                sc.file,
-                Diagnostic::error(bare.span, message)
-                    .hint(format!("write `{}: T = default`", name.name)),
-            );
-            return Type::Unknown;
+        if let Some((word, span, args)) = self.bare_member(sc, bare) {
+            return self.stray_member(sc, span, word, args, None, Some((noun, name)));
         }
         let message = match &bare.kind {
             ExprKind::Nil => "nil has no type of its own".to_owned(),
@@ -2627,9 +2644,6 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Map(entries) if entries.is_empty() => {
                 "cannot infer the value type of an empty map".to_owned()
-            }
-            ExprKind::EnumValue(member) => {
-                format!("cannot tell which enum .{} belongs to", member.name)
             }
             _ => return self.expr(sc, default, None, VALUE),
         };
@@ -2658,7 +2672,7 @@ impl<'a> Checker<'a> {
             return Type::Unknown;
         }
         let mut sc = Scope::new(file, Site::LoadTime);
-        let mut ty = self.untyped_default(&mut sc, &field.name, default);
+        let mut ty = self.untyped_default(&mut sc, "field", &field.name, default);
         if let Type::Proc(sig) = &ty {
             let params: Vec<&str> = sig.params.iter().map(|param| param.name.as_str()).collect();
             self.push(
@@ -3238,17 +3252,10 @@ impl<'a> Checker<'a> {
                 self.untyped_nil(sc, name, strip_parens(value).span);
                 Self::declare(sc, name, Type::Unknown, Declared::Let { value, rest: &[] });
             }
-            StmtKind::Let { name, value, .. } if built_result(strip_parens(value)).is_some() => {
-                let call = strip_parens(value);
-                if let Some((ok, args)) = built_result(call).filter(|_| sc.site == Site::Code) {
-                    self.result_call(sc, call, ok, args, None, Some(name));
-                } else {
-                    self.expr(sc, value, None, VALUE);
+            StmtKind::Let { name, value, .. } if self.bare_member(sc, value).is_some() => {
+                if let Some((word, span, args)) = self.bare_member(sc, value) {
+                    self.stray_member(sc, span, word, args, None, Some(("local", name)));
                 }
-                Self::declare(sc, name, Type::Unknown, Declared::Let { value, rest: &[] });
-            }
-            StmtKind::Let { name, value, .. } if bare_member(value).is_some() => {
-                self.local_enum_value(sc, name, strip_parens(value));
                 Self::declare(sc, name, Type::Unknown, Declared::Let { value, rest: &[] });
             }
             StmtKind::Let { name, value, .. } => {
@@ -3435,7 +3442,7 @@ impl<'a> Checker<'a> {
         }
         let hint = match missing.as_slice() {
             [case] => {
-                let member = case.strip_prefix('.').unwrap_or(case);
+                let member = case.as_str();
                 let arm = match (&cases, parser::result_member(member)) {
                     (Cases::Result(..), Some(true)) => format!("{case}(v)"),
                     (Cases::Result(..), _) => format!("{case}(e)"),
@@ -3456,7 +3463,7 @@ impl<'a> Checker<'a> {
         gives
     }
 
-    /// The cases a match on `value`, of type `ty`, takes: a result's `.Ok` and `.Err`, or an
+    /// The cases a match on `value`, of type `ty`, takes: a result's `Ok` and `Err`, or an
     /// enum's members. Any other type is reported, and its arms are not judged.
     fn match_cases(&mut self, sc: &Scope<'a>, value: &Expr, ty: &Type) -> Cases {
         match ty {
@@ -3487,7 +3494,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The case `pattern` takes of `cases`, the cases of a match on a `ty`, as a message
-    /// names it: `.Ok`, `.Err` or `.Low`. A pattern of another type's cases, or an enum's
+    /// names it: `Ok`, `Err` or `Low`. A pattern of another type's cases, or an enum's
     /// member it lacks, is reported; `_`, and any pattern of a match not judged, takes
     /// none.
     fn pattern_case(
@@ -3500,7 +3507,7 @@ impl<'a> Checker<'a> {
         let PatternKind::Member { name: member, .. } = &pattern.kind else {
             return None;
         };
-        let shown = format!(".{}", member.name);
+        let shown = member.name.clone();
         match cases {
             Cases::Open => None,
             // Its places are judged with the types they bind.
@@ -3510,7 +3517,7 @@ impl<'a> Checker<'a> {
                 self.push(
                     sc.file,
                     Diagnostic::error(pattern.span, shown)
-                        .hint("its patterns are .Ok(…), .Err(…) and _"),
+                        .hint("its patterns are Ok(…), Err(…) and _"),
                 );
                 None
             }
@@ -3518,107 +3525,51 @@ impl<'a> Checker<'a> {
                 if e.has(&member.name) {
                     return Some(shown);
                 }
-                self.push(sc.file, no_member_of(member.span, ty, e, &member.name, "."));
+                self.push(sc.file, no_member_of(member.span, ty, e, &member.name, ""));
                 None
             }
         }
     }
 
-    /// `.Ok(value)` or `.Err(error)`, `call`, which builds the result type `expected` is
-    /// (§5.4): its value is checked against that type's `T` or `E`. With no type expected it
-    /// says nothing of its other type, which is reported, with a hint that types `local` when
-    /// a `:=` declares it.
+    /// `Ok(value)` or `Err(error)`, `call`, whose callee is `callee`, which builds the result
+    /// type `expected` is (§5.4): its value is checked against that type's `T` or `E`, and
+    /// the callee is recorded for the IR builder. With no type to give the result, `expected`
+    /// open or already reported, its value is typed with nothing expected of it.
     fn result_call(
         &mut self,
         sc: &mut Scope<'a>,
         call: &'a Expr,
+        callee: &Expr,
         ok: bool,
         args: &'a [Arg],
         expected: Option<&Type>,
-        local: Option<&Ident>,
     ) -> Type {
         let word = if ok {
-            format!(".{}", parser::OK_MEMBER)
+            parser::OK_MEMBER
         } else {
-            format!(".{}", parser::ERR_MEMBER)
+            parser::ERR_MEMBER
         };
         let what = if ok { "value" } else { "error" };
-        let value = self.result_member_value(sc, call, &word, what, args);
+        let value = self.result_member_value(sc, call, word, what, args);
         let Some(value) = value else {
             for arg in args {
                 self.expr(sc, &arg.value, None, VALUE);
             }
             return Type::Unknown;
         };
-        match expected {
-            Some(Type::Unknown | Type::Never) => {
-                self.expr(sc, value, None, VALUE);
-                Type::Unknown
-            }
-            Some(want) => {
-                let Type::Result(value_ty, error_ty) = want.non_nil() else {
-                    self.expr(sc, value, None, VALUE);
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(call.span, format!("expected {want}, found {word}(…)"))
-                            .hint(
-                                ".Ok(…) and .Err(…) build a result, which only a result[T, E] \
-                                 place holds",
-                            ),
-                    );
-                    return Type::Unknown;
-                };
-                let part = if ok { value_ty } else { error_ty };
-                self.expect(sc, value, part, VALUE, Why::Plain);
-                want.non_nil().clone()
-            }
-            None => {
-                let got = if ok && is_nil(value) {
-                    Some(Type::Nil)
-                } else {
-                    match self.expr(sc, value, None, VALUE) {
-                        Type::Unknown | Type::Never => None,
-                        got => Some(got),
-                    }
-                };
-                let shown = snippet(self.text(sc.file, call.span));
-                let (message, hint) = if ok {
-                    let t = got.map_or_else(|| "T".to_owned(), |t| t.to_string());
-                    (
-                        format!("{shown} does not say its error type"),
-                        local.map(|x| {
-                            format!(
-                                "type the local: {}: result[{t}, E] = {shown}, with E its \
-                                 error's type",
-                                x.name
-                            )
-                        }),
-                    )
-                } else {
-                    let e = got.map_or_else(|| "E".to_owned(), |e| e.to_string());
-                    (
-                        format!("{shown} does not say its value type"),
-                        local.map(|x| {
-                            format!(
-                                "type the local: {}: result[T, {e}] = {shown}, with T its \
-                                 value's type",
-                                x.name
-                            )
-                        }),
-                    )
-                };
-                let hint = hint.unwrap_or_else(|| {
-                    "write it where its result type is known: a return, an argument or a typed \
-                     local"
-                        .to_owned()
-                });
-                self.push(sc.file, Diagnostic::error(call.span, message).hint(hint));
-                Type::Unknown
-            }
+        if let Some(want @ Type::Result(value_ty, error_ty)) = expected.map(Type::non_nil) {
+            let part = if ok { value_ty } else { error_ty };
+            self.result_calls.insert((sc.file, callee.span), ok);
+            self.expect(sc, value, part, VALUE, Why::Plain);
+            want.clone()
+        } else {
+            // Already reported, or open, or beside a `fail(…)`.
+            self.expr(sc, value, None, VALUE);
+            Type::Unknown
         }
     }
 
-    /// The one value of `call`, `.Ok(…)` or `.Err(…)` as `word` writes it, which carries a
+    /// The one value of `call`, `Ok(…)` or `Err(…)` as `word` writes it, which carries a
     /// `what`: a value or an error. A name given to it is reported, and the value kept;
     /// values that are not one are reported, and give none.
     fn result_member_value(
@@ -3835,7 +3786,7 @@ impl<'a> Checker<'a> {
         let ExprKind::Call { callee, args } = &inner.kind else {
             return vec![self.expr(sc, value, None, VALUE)];
         };
-        if self.member_callee(sc, callee).is_some() {
+        if self.member_callee(sc, callee, None).is_some() {
             return vec![self.expr(sc, value, None, VALUE)];
         }
         let rets = self.call(sc, inner, callee, args, VALUE, None);
@@ -3875,7 +3826,7 @@ impl<'a> Checker<'a> {
             }
             let ((ok, ok_body), (err, err_body)) = (arm(ok, "v", assigns), arm(err, "e", assigns));
             let shown = snippet(self.text(sc.file, value.span));
-            let arms = format!(".Ok({ok}) => {ok_body}; .Err({err}) => {err_body}");
+            let arms = format!("Ok({ok}) => {ok_body}; Err({err}) => {err_body}");
             // A `$` command is the whole right side of its line, so it is named to be matched.
             let hint = if matches!(value.kind, ExprKind::Shell(_)) {
                 format!("give it one name and match that: r := {shown}, then match r {{ {arms} }}")
@@ -4251,7 +4202,7 @@ impl<'a> Checker<'a> {
             Type::Duration => format!("compare it: {shown} > 0s"),
             Type::List(_) | Type::Map(..) => format!("test its length: len({shown}) > 0"),
             Type::Result(value, _) if **value == Type::Nil => {
-                format!("match it: match {shown} {{ .Ok(_) => …; .Err(e) => … }}")
+                format!("match it: match {shown} {{ Ok(_) => …; Err(e) => … }}")
             }
             Type::Result(..) => format!("read it with match, or give a fallback: {shown} ?? …"),
             Type::Optional(inner) if **inner == Type::Bool => {
@@ -4267,7 +4218,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `expr`'s type, given the type the context expects, if any: an empty literal and a
-    /// `.member` take it. A mismatch with it is the caller's to report, through
+    /// member's name take it. A mismatch with it is the caller's to report, through
     /// [`Checker::expect`].
     fn expr(
         &mut self,
@@ -4298,7 +4249,7 @@ impl<'a> Checker<'a> {
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Nil => match expected {
-                // A `T?`, or the value of a result that gives nothing, `.Ok(nil)`.
+                // A `T?`, or the value of a result that gives nothing, `Ok(nil)`.
                 Some(ty @ (Type::Optional(_) | Type::Nil | Type::Unknown)) => ty.clone(),
                 // Beside a `fail(…)`, which gives no type.
                 Some(Type::Never) => Type::Unknown,
@@ -4334,11 +4285,13 @@ impl<'a> Checker<'a> {
                     .expect("matched as a generic proc");
                 self.generic_value(sc, decl, expr, expected)
             }
-            ExprKind::Name(name) => self.name(sc, name, expr.span, pos),
-            // Where a `T?` is expected, a literal takes its type from the `T`.
-            ExprKind::EnumValue(member) => {
-                self.enum_value(sc, expr, member, expected.map(Type::non_nil))
-            }
+            // Where an enum is expected, a word that is its member is that member before any
+            // local, constant or type of that spelling (§5.2); where a `T?` is expected, a
+            // member takes its type from the `T`.
+            ExprKind::Name(name) => match self.member_word(sc, expr, name, expected) {
+                Some(ty) => ty,
+                None => self.name(sc, name, expr.span, pos),
+            },
             ExprKind::List(items) => {
                 let values = items.iter().collect();
                 self.collection(sc, expr.span, values, expected.map(Type::non_nil), true)
@@ -4408,18 +4361,22 @@ impl<'a> Checker<'a> {
             ExprKind::Index { base, index } => {
                 self.path(sc, expr, |this, sc| this.index(sc, expr, base, index))
             }
-            ExprKind::Call { callee, args } if self.member_callee(sc, callee).is_some() => {
+            ExprKind::Call { callee, args }
+                if self
+                    .member_callee(sc, callee, expected.map(Type::non_nil))
+                    .is_some() =>
+            {
                 let built = self
-                    .member_callee(sc, callee)
+                    .member_callee(sc, callee, expected.map(Type::non_nil))
                     .expect("matched as a member build");
-                self.member_build(sc, expr, callee, built, args, expected.map(Type::non_nil))
+                self.member_build(sc, expr, callee, built, args)
             }
             ExprKind::Call { callee, args }
                 if matches!(sc.site, Site::Code | Site::Setting)
-                    && built_result(expr).is_some() =>
+                    && Self::result_callee(callee, expected).is_some() =>
             {
-                let ok = built_result(expr).is_some_and(|(ok, _)| ok);
-                self.result_call(sc, expr, ok, args, expected, None)
+                let ok = Self::result_callee(callee, expected).unwrap_or_default();
+                self.result_call(sc, expr, callee, ok, args, expected)
             }
             ExprKind::Call { callee, args } => {
                 let rets = self.call(sc, expr, callee, args, pos, expected);
@@ -4756,7 +4713,7 @@ impl<'a> Checker<'a> {
                     Some("a handle comes from a slot parameter or a plugin action")
                 }
                 Type::Enum(_) => {
-                    Some("an enum value is Name.member, or .member where its type is known")
+                    Some("an enum value is Name.Member, or Member where its type is known")
                 }
                 _ => Some("built-in values come from slot parameters and calls"),
             };
@@ -5077,20 +5034,28 @@ impl<'a> Checker<'a> {
         Type::String
     }
 
-    /// `.member` (§5.2), of the enum `expected` is. With no enum expected it is
-    /// reported, with the enums the file sees that have the member; so is a member that
-    /// carries values, written without them, a result's `.Ok` and `.Err` among them.
-    fn enum_value(
+    /// The word `name`, written at `expr`, as the member of the enum or result `expected` is
+    /// (§5.2): that member before any local, constant or type of that spelling, recorded for
+    /// the IR builder, with the type it has; `None` when it is no member's word. A member
+    /// that carries values, written without them, a result's `Ok` and `Err` among them, is
+    /// reported. A member's word where no enum is expected, or the expected one lacks it, is
+    /// [`stray_member`](Self::stray_member)'s.
+    fn member_word(
         &mut self,
-        sc: &Scope<'a>,
-        expr: &Expr,
-        member: &Ident,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        name: &str,
         expected: Option<&Type>,
-    ) -> Type {
-        let name = member.name.as_str();
+    ) -> Option<Type> {
+        let expected = expected.map(Type::non_nil);
         match expected {
-            // Already reported, or open, or beside a `fail(…)`.
-            Some(Type::Unknown | Type::Never) => Type::Unknown,
+            Some(ty @ Type::Enum(e)) if e.has(name) => {
+                self.member_words
+                    .insert((sc.file, expr.span), name.to_owned());
+                let named = self.shown_name(sc.file, expr.span, None, ty);
+                self.member_alone(sc, expr.span, &named, e, name, name);
+                Some(ty.clone())
+            }
             Some(ty @ Type::Result(value, error)) if parser::result_member(name).is_some() => {
                 let carried = if name == parser::OK_MEMBER {
                     value
@@ -5098,53 +5063,150 @@ impl<'a> Checker<'a> {
                     error
                 };
                 self.result_member_alone(sc, expr.span, ty, name, carried);
-                ty.clone()
+                Some(ty.clone())
             }
-            Some(ty @ Type::Enum(e)) => {
-                if e.has(name) {
-                    let named = self.shown_name(sc.file, expr.span, None, ty);
-                    self.member_alone(sc, expr.span, &named, e, name, &format!(".{name}"));
-                    return ty.clone();
-                }
-                self.push(sc.file, no_member_of(member.span, ty, e, name, "."));
-                Type::Unknown
-            }
-            other => {
-                self.no_enum_for(sc, expr.span, name, other);
-                Type::Unknown
+            _ => {
+                let (word, span, args) = self.bare_member(sc, expr)?;
+                Some(self.stray_member(sc, span, word, args, expected, None))
             }
         }
     }
 
-    /// `name := .member` or `name := .member(…)` (§5.2): a member alone names no enum,
-    /// so it is reported with the local written with its type, for each enum the file sees
-    /// that has the member. A build's values are typed, with nothing expected of them.
-    fn local_enum_value(&mut self, sc: &mut Scope<'a>, name: &Ident, value: &'a Expr) {
-        let Some((member, args)) = bare_member(value) else {
-            return;
+    /// The bare word `expr` is, parentheses stripped, a name or a call of one, with the
+    /// arguments it is called with, when it is a member's word that no local and no value
+    /// names (§5.2): unresolved, or the name of a type, and the name of a result's `Ok` or
+    /// `Err` or of a member of an enum the file sees. A word that is a member only where the
+    /// enum it is expected is known is not told from any other name by this.
+    fn bare_member<'e>(
+        &self,
+        sc: &Scope<'a>,
+        expr: &'e Expr,
+    ) -> Option<(&'e str, Span, Option<&'e [Arg]>)> {
+        let (name, span, args) = match &strip_parens(expr).kind {
+            ExprKind::Name(name) => (name, strip_parens(expr).span, None),
+            ExprKind::Call { callee, args } => match &callee.kind {
+                ExprKind::Name(name) => (name, callee.span, Some(&**args)),
+                _ => return None,
+            },
+            _ => return None,
         };
-        for arg in args.unwrap_or_default() {
-            self.expr(sc, &arg.value, None, VALUE);
+        if name == "_" || sc.local(name).is_some() {
+            return None;
         }
-        let m = member.name.as_str();
-        let typed: Vec<String> = self
-            .enums_with(sc.file, m)
-            .iter()
-            .map(|(ty, built)| format!("{}: {ty} = .{built}", name.name))
-            .collect();
-        let hint = match typed.as_slice() {
-            [] => MEMBER_IN_CONTEXT.to_owned(),
-            [one] => format!("write {one}"),
-            _ => format!("write it with its enum, as in {}", or_list(&typed)),
+        let names_no_value = match self.lookup(sc.file, name, span) {
+            None => true,
+            Some(Target::Decl { decl, .. }) => matches!(
+                decl.value,
+                DeclValue::Struct(_)
+                    | DeclValue::Enum(_)
+                    | DeclValue::Schema(_)
+                    | DeclValue::Alias(_)
+            ),
+            Some(_) => false,
         };
-        self.push(
-            sc.file,
-            Diagnostic::error(
-                value.span,
-                format!("cannot tell which enum .{m} belongs to"),
-            )
-            .hint(hint),
-        );
+        // Only a word that names no value is looked up among the enums' members.
+        let is_member = names_no_value
+            && (parser::result_member(name).is_some()
+                || !self.enums_with(sc.file, name).is_empty());
+        is_member.then_some((name.as_str(), span, args))
+    }
+
+    /// Whether `callee`, a call's, is the `Ok` or `Err` that builds the result `expected` is
+    /// (§5.4), or that is open: `Some(true)` for `Ok`.
+    fn result_callee(callee: &Expr, expected: Option<&Type>) -> Option<bool> {
+        let ExprKind::Name(name) = &callee.kind else {
+            return None;
+        };
+        let ok = parser::result_member(name)?;
+        matches!(
+            expected.map(Type::non_nil),
+            Some(Type::Result(..) | Type::Unknown | Type::Never)
+        )
+        .then_some(ok)
+    }
+
+    /// The member's word `name`, written at `span`, with `args` when it is called, where no
+    /// enum is expected, or `expected`, the type that is, lacks the member (§5.2): an enum
+    /// that lacks it is `has no member`, with its nearest, and any other place is an unknown
+    /// name, with each enum the file sees that has the member, written in full, and for a
+    /// result's `Ok` and `Err`, which have no form in full, the hint that types the `local` or
+    /// parameter, `typed` as its noun and name. A build's values are typed, with nothing
+    /// expected of them. Where `expected` is open, already reported, nothing is.
+    fn stray_member(
+        &mut self,
+        sc: &mut Scope<'a>,
+        span: Span,
+        name: &str,
+        args: Option<&'a [Arg]>,
+        expected: Option<&Type>,
+        typed: Option<(&str, &Ident)>,
+    ) -> Type {
+        let expected = expected.map(Type::non_nil);
+        // The values' types; a result's one value gives its side of the hint.
+        let given_types: Vec<Type> = args
+            .unwrap_or_default()
+            .iter()
+            .map(|arg| {
+                // A result that gives nothing carries `nil`, which says its own type.
+                if is_nil(&arg.value) {
+                    Type::Nil
+                } else {
+                    self.expr(sc, &arg.value, None, VALUE)
+                }
+            })
+            .collect();
+        if matches!(expected, Some(Type::Unknown | Type::Never)) {
+            return Type::Unknown;
+        }
+        // An enum is expected, and has no such member: the member it lacks, with the nearest
+        // it has.
+        if let Some(ty @ Type::Enum(e)) = expected {
+            self.push(sc.file, no_member_of(span, ty, e, name, ""));
+            return Type::Unknown;
+        }
+        let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
+        if let Some(ty) = expected {
+            diag = diag.note(format!("{} is expected here", a(ty)));
+        }
+        let hint = if let Some(ok) = parser::result_member(name) {
+            let shown = match args {
+                Some(args) if !args.is_empty() => {
+                    let values = Span::new(args[0].span.start, args[args.len() - 1].span.end);
+                    format!("{name}({})", snippet(self.text(sc.file, values)))
+                }
+                _ => format!("{name}(…)"),
+            };
+            let given = match given_types.as_slice() {
+                [Type::Unknown | Type::Never] | [] => "…".to_owned(),
+                [ty] => ty.to_string(),
+                _ => "…".to_owned(),
+            };
+            match typed {
+                Some((noun, local)) if ok => Some(format!(
+                    "type the {noun}: {}: result[{given}, …] = {shown}",
+                    local.name
+                )),
+                Some((noun, local)) => Some(format!(
+                    "type the {noun}: {}: result[…, {given}] = {shown}",
+                    local.name
+                )),
+                None => None,
+            }
+            .unwrap_or_else(|| RESULT_IN_CONTEXT.to_owned())
+        } else {
+            let full: Vec<String> = self
+                .enums_with(sc.file, name)
+                .into_iter()
+                .map(|(ty, built)| format!("{ty}.{built}"))
+                .collect();
+            match full.as_slice() {
+                [] => MEMBER_IN_CONTEXT.to_owned(),
+                [one] => format!("did you mean {one}?"),
+                _ => format!("did you mean {}?", or_list(&full)),
+            }
+        };
+        self.push(sc.file, diag.hint(hint));
+        Type::Unknown
     }
 
     /// Each enum with `member` that `file` sees, as the file writes it, with the member as
@@ -5175,6 +5237,14 @@ impl<'a> Checker<'a> {
                     if let Some(m) = decl.members.iter().find(|m| m.name.name == member) {
                         found.push((format!("{prefix}{name}"), m.built()));
                     }
+                }
+            }
+        }
+        // A local enum, declared in a block of this file, as bare as its own package's.
+        for local in resolved.locals.defs.values().filter(|l| l.file == file) {
+            if let DeclValue::Enum(decl) = &local.decl.value {
+                if let Some(m) = decl.members.iter().find(|m| m.name.name == member) {
+                    found.push((local.decl.name.name.clone(), m.built()));
                 }
             }
         }
@@ -5375,16 +5445,35 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// An empty literal, a member's word, `High` or `Failed(why)`, or `nil`, which take their
+    /// type from the items around it.
+    fn takes_context(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
+        is_empty_literal(expr)
+            || self.bare_member(sc, expr).is_some()
+            || matches!(strip_parens(expr).kind, ExprKind::Nil)
+    }
+
+    /// An empty literal, a plain string literal, a member's word, `nil` or a map literal:
+    /// each takes its type from the other side of an operator.
+    fn contextual(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
+        self.takes_context(sc, expr)
+            || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
+            || matches!(strip_parens(expr).kind, ExprKind::Map(_))
+    }
+
     /// The one type `values` share: the first that is not an empty literal or a
-    /// `.member`, joined with each of the rest, which take theirs from it.
+    /// member's word, joined with each of the rest, which take theirs from it.
     fn common(&mut self, sc: &mut Scope<'a>, values: &[&'a Expr], what: &str) -> Type {
-        let first = values.iter().position(|v| !takes_context(v)).unwrap_or(0);
+        let first = values
+            .iter()
+            .position(|v| !self.takes_context(sc, v))
+            .unwrap_or(0);
         let mut common = self.expr(sc, values[first], None, VALUE);
         for (i, value) in values.iter().enumerate() {
             if i == first {
                 continue;
             }
-            let context = takes_context(value).then_some(&common).cloned();
+            let context = self.takes_context(sc, value).then_some(&common).cloned();
             let ty = self.expr(sc, value, context.as_ref(), VALUE);
             if let Some(joined) = common.join(&ty) {
                 common = joined;
@@ -5551,7 +5640,7 @@ impl<'a> Checker<'a> {
     /// Reports `at`, which is `lhs in rhs`, or `!(lhs in rhs)` when `negated`: `in` is no
     /// operator (§6.3), so the hint writes the prelude call that tests membership with
     /// the operands as written. They are still checked, with nothing expected of them, so
-    /// a `.member` or an empty literal among them adds no second error.
+    /// a member word or an empty literal among them adds no second error.
     fn membership(
         &mut self,
         sc: &mut Scope<'a>,
@@ -5670,11 +5759,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The two sides of a binary operator. An empty literal, a plain string literal, a
-    /// `.member` or a map literal takes its type from the other side, which is typed first
-    /// (§5.3), so a map literal's keys are the members of an enum the other side's map is
-    /// keyed by. Of two such sides, an empty literal, a `.member` or `nil` takes its type from
-    /// a string or map literal beside it, `{ } == { a: 1 }`. Two empty literals take
-    /// `expected`.
+    /// member's word or a map literal takes its type from the other side, which is typed
+    /// first (§5.3), so a map literal's keys are the members of an enum the other side's map
+    /// is keyed by. Of two such sides, an empty literal, a member's word or `nil` takes its
+    /// type from a string or map literal beside it, `{ } == { a: 1 }`. Two empty literals
+    /// take `expected`.
     fn operands(
         &mut self,
         sc: &mut Scope<'a>,
@@ -5682,8 +5771,8 @@ impl<'a> Checker<'a> {
         rhs: &'a Expr,
         expected: Option<&Type>,
     ) -> (Type, Type) {
-        let (l_ctx, r_ctx) = (contextual(lhs), contextual(rhs));
-        if l_ctx && (!r_ctx || (takes_context(lhs) && !takes_context(rhs))) {
+        let (l_ctx, r_ctx) = (self.contextual(sc, lhs), self.contextual(sc, rhs));
+        if l_ctx && (!r_ctx || (self.takes_context(sc, lhs) && !self.takes_context(sc, rhs))) {
             let r = self.expr(sc, rhs, None, VALUE);
             let l = self.expr(sc, lhs, Some(&r), VALUE);
             return (l, r);
@@ -5694,7 +5783,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `left ?? right` (§6.4): the left side is a `T?`, and the right side gives the `T`
-    /// when it is `nil`, or a `result[T, E]`, and the right side gives the `T` on `.Err`.
+    /// when it is `nil`, or a `result[T, E]`, and the right side gives the `T` on `Err`.
     /// The result is a `T`, or a `T?` when the right side is one too, so `a ?? b ?? c`
     /// chains.
     fn coalesce(
@@ -5712,7 +5801,7 @@ impl<'a> Checker<'a> {
                 .insert((sc.file, strip_parens(rhs).span));
         }
         let base = match l {
-            // A result gives its `.Ok` value, or the right side on `.Err` (§5.4). The IR
+            // A result gives its `Ok` value, or the right side on `Err` (§5.4). The IR
             // builder, having no types, is told so by the span; a `result[T, E]?` is a `T?`.
             Type::Result(value, _) => {
                 self.result_fallbacks.insert((sc.file, expr.span));
@@ -5789,7 +5878,7 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::error(expr.span, format!("{shown} is always nil")).hint(
-                    "it is what a result[nil, E] carries on .Ok: match the result, .Ok(_) => …",
+                    "it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …",
                 ),
             );
             return;
@@ -5997,7 +6086,7 @@ impl<'a> Checker<'a> {
         field: &Ident,
     ) {
         let hint = if let Type::Error(_) = ty {
-            // An `E` is the failure itself: an `.Err`'s, or one checked not nil.
+            // An `E` is the failure itself: an `Err`'s, or one checked not nil.
             let x = snippet(self.text(sc.file, base_span));
             format!("it is the error itself: read {x}.message")
         } else {
@@ -6027,12 +6116,12 @@ impl<'a> Checker<'a> {
     /// an agent call spent is read off the agent (§9.3).
     fn result_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
         let r = snippet(self.text(sc.file, base_span));
-        // A result that gives nothing has nothing to read on `.Ok`.
+        // A result that gives nothing has nothing to read on `Ok`.
         let on_ok = match ty {
-            Type::Result(value, _) if **value == Type::Nil => ".Ok(_) => { }",
-            _ => ".Ok(v) => …",
+            Type::Result(value, _) if **value == Type::Nil => "Ok(_) => { }",
+            _ => "Ok(v) => …",
         };
-        let arms = format!("match {r} {{ {on_ok}; .Err(e) => … }}");
+        let arms = format!("match {r} {{ {on_ok}; Err(e) => … }}");
         let agent_call = matches!(
             ty,
             Type::Result(_, error) if matches!(
@@ -6043,12 +6132,12 @@ impl<'a> Checker<'a> {
         let f = &field.name;
         let process = *ty == Type::process();
         let hint = match f.as_str() {
-            // What a process gave is on both sides; why it failed, and its status, on `.Err`.
+            // What a process gave is on both sides; why it failed, and its status, on `Err`.
             "stdout" | "stderr" | "duration" if process => format!(
-                "read it off either side: match {r} {{ .Ok(p) => … p.{f} …; .Err(e) => … e.{f} … }}"
+                "read it off either side: match {r} {{ Ok(p) => … p.{f} …; Err(e) => … e.{f} … }}"
             ),
             "error" | "code" if process => format!(
-                "the .Err carries the failure: match {r} {{ .Ok(p) => …; .Err(e) => … e.{} … }}",
+                "the Err carries the failure: match {r} {{ Ok(p) => …; Err(e) => … e.{} … }}",
                 if f == "code" { "code" } else { "message" }
             ),
             "value" => format!("read the value with ?? or match: {r} ?? …, or {arms}"),
@@ -6489,15 +6578,15 @@ impl<'a> Checker<'a> {
                 self.push(sc.file, no_field(name.span, ty, field, &names));
                 return (Type::Unknown, false);
             }
-            // What worked carries no failure: that is its call's `.Err` (§5.4).
+            // What worked carries no failure: that is its call's `Err` (§5.4).
             Type::ProcessResult if matches!(field, "ok" | "error" | "code" | "message") => {
                 let read = if field == "code" { "code" } else { "message" };
                 self.push(
                     sc.file,
                     Diagnostic::error(name.span, format!("{ty} has no field \"{field}\"")).hint(
                         format!(
-                            "it is what worked: the failure is its call's .Err, as in \
-                             .Err(e) => … e.{read} …"
+                            "it is what worked: the failure is its call's Err, as in \
+                             Err(e) => … e.{read} …"
                         ),
                     ),
                 );
@@ -6692,7 +6781,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A map's key, typed as `key_type`, the map's key type, so a `.member` takes the map's
+    /// A map's key, typed as `key_type`, the map's key type, so a member takes the map's
     /// enum (§5.2). A map whose key type is already reported takes any key.
     fn map_key(&mut self, sc: &mut Scope<'a>, key: &'a Expr, key_type: &Type) {
         if *key_type == Type::Unknown {
@@ -6745,9 +6834,19 @@ impl<'a> Checker<'a> {
             }
             _ => (callee, None),
         };
-        if let Some(built) = self.member_callee(sc, callee) {
+        if let Some(built) = self.member_callee(sc, callee, None) {
             self.stray_muts(sc, args);
-            return vec![self.member_build(sc, expr, callee, built, args, None)];
+            return vec![self.member_build(sc, expr, callee, built, args)];
+        }
+        // A member's name called where no enum, or none with it, is expected (§5.2).
+        // A result is not built at load, which the site below reports.
+        let at_load = !matches!(sc.site, Site::Code | Site::Setting);
+        if let Some((word, span, margs)) = self
+            .bare_member(sc, expr)
+            .filter(|(word, ..)| !(at_load && parser::result_member(word).is_some()))
+        {
+            self.stray_muts(sc, args);
+            return vec![self.stray_member(sc, span, word, margs, expected, None)];
         }
         // `inspect` writes a test's own value into its test (§3.8): anywhere else it is the one
         // error, and the load evaluator, which reports no other, stays silent.
@@ -6794,10 +6893,6 @@ impl<'a> Checker<'a> {
         }
         if self.is_partial(sc, callee) {
             return vec![self.partial_call(sc, expr, args)];
-        }
-        if let Some((ok, _)) = built_result(expr) {
-            self.stray_muts(sc, args);
-            return vec![self.result_call(sc, expr, ok, args, None, None)];
         }
         if let Some(made) = self.made_agent(sc, expr) {
             self.stray_muts(sc, args);
@@ -6890,8 +6985,8 @@ impl<'a> Checker<'a> {
             Callee::Open => {
                 self.stray_muts(sc, args);
                 for arg in args {
-                    // An open call's `.word` is its plugin's to judge.
-                    let open = bare_member(&arg.value).is_some();
+                    // An open call's member word is its plugin's to judge.
+                    let open = self.bare_member(sc, &arg.value).is_some();
                     self.expr(sc, &arg.value, open.then_some(&Type::Unknown), VALUE);
                 }
                 return vec![Type::Unknown];
@@ -7416,7 +7511,7 @@ impl<'a> Checker<'a> {
                 (
                     ParamType::Value(ValueType::Enum(_) | ValueType::DeclaredEnum(_)),
                     Value::Str(word),
-                ) => format!(".{word}"),
+                ) => word.clone(),
                 (_, default) => default.to_string(),
             };
             self.defaulted_reads
@@ -7831,7 +7926,7 @@ impl<'a> Checker<'a> {
         // or a second list typed from the first (`list.push`, `list.concat`) defers its `[ ]`.
         let mut item: Option<Type> = None;
         // `has_key`'s and `delete_key`'s map (§6.7): its key type, which the key is typed
-        // against, so a `.member` key takes the map's enum.
+        // against, so a member key takes the map's enum.
         let mut key: Option<Type> = None;
         let mut deferred: Option<&'a Arg> = None;
         let defers_list = params
@@ -7903,8 +7998,16 @@ impl<'a> Checker<'a> {
                             None => self.unbound_arg(sc, arg, words),
                         };
                         let value = self.text(sc.file, arg.value.span);
-                        let diag =
-                            past_positional(arg, value, &ty, shown, &named_only, positional.len());
+                        let member = self.bare_member(sc, &arg.value).map(|(word, ..)| word);
+                        let diag = past_positional(
+                            arg,
+                            member,
+                            value,
+                            &ty,
+                            shown,
+                            &named_only,
+                            positional.len(),
+                        );
                         self.push(sc.file, diag);
                         continue;
                     }
@@ -8027,9 +8130,12 @@ impl<'a> Checker<'a> {
                 ..VALUE
             };
             match &param.ty {
+                // A member of the enum is typed against it, as any argument is: only a word
+                // that is no member is the bare word's to report.
                 ParamTy::Is(Type::Enum(e))
                     if matches!(words, Words::Action | Words::Agent)
-                        && self.is_bare_word(sc, &arg.value) =>
+                        && self.is_bare_word(sc, &arg.value)
+                        && !matches!(&arg.value.kind, ExprKind::Name(word) if e.has(word)) =>
                 {
                     self.bare_enum_word(sc, &arg.value, e);
                 }
@@ -8096,7 +8202,7 @@ impl<'a> Checker<'a> {
                 }
                 ParamTy::Added => {
                     // `x` is typed as an assignment to the list's item type, so a `str?`
-                    // does not enter a `list[str]` and a `.member` takes the list's enum.
+                    // does not enter a `list[str]` and a member takes the list's enum.
                     if let Some(item) = item.as_ref().filter(|t| **t != Type::Unknown) {
                         self.expect(
                             sc,
@@ -8117,7 +8223,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                // `b` is typed as the list `a` is, so a `.member` takes its enum; after an
+                // `b` is typed as the list `a` is, so a member takes its enum; after an
                 // empty first `[ ]` it is read below as a list of its own.
                 ParamTy::Joined if deferred.is_none() => {
                     if let Some(item) = item.as_ref().filter(|t| **t != Type::Unknown) {
@@ -8488,9 +8594,9 @@ impl<'a> Checker<'a> {
             bare_word: words.note(None),
             ..VALUE
         };
-        // An argument bound to no parameter has no enum to read a `.word` against,
+        // An argument bound to no parameter has no enum to read a member word against,
         // which is already reported.
-        let open = bare_member(&arg.value).is_some();
+        let open = self.bare_member(sc, &arg.value).is_some();
         self.expr(sc, &arg.value, open.then_some(&Type::Unknown), pos)
     }
 
@@ -8507,8 +8613,9 @@ impl<'a> Checker<'a> {
             if word != "_" && sc.local(word).is_none() && self.lookup(sc.file, word, value.span).is_none())
     }
 
-    /// Bare word `value` passed for a plugin action's or withable's, or an agent's, enum
-    /// parameter of enum `e`, which is written `.word` in code (§5.2).
+    /// Bare word `value`, no member of enum `e`, passed for a plugin action's or withable's,
+    /// or an agent's, enum parameter of `e`: an enum is expected there, so the hint writes
+    /// its nearest member bare (§5.2).
     fn bare_enum_word(&mut self, sc: &Scope<'a>, value: &Expr, e: &EnumType) {
         let ExprKind::Name(word) = &value.kind else {
             return;
@@ -8517,19 +8624,14 @@ impl<'a> Checker<'a> {
             return;
         }
         let members: Vec<&str> = e.members.iter().map(String::as_str).collect();
-        let hint = if e.has(word) {
-            format!("write .{word}")
-        } else if let Some(near) = nearest(word, &members) {
-            format!("did you mean .{near}?")
+        let hint = if let Some(near) = nearest(word, &members) {
+            format!("did you mean {near}?")
         } else {
-            let dotted: Vec<String> = members.iter().map(|m| format!(".{m}")).collect();
-            format!("write one of {}", or_list(&dotted))
+            format!("write one of {}", or_list(&e.members))
         };
         self.push(
             sc.file,
-            Diagnostic::error(value.span, format!("unknown name \"{word}\""))
-                .note("an enum value is written with a leading dot")
-                .hint(hint),
+            Diagnostic::error(value.span, format!("unknown name \"{word}\"")).hint(hint),
         );
     }
 
@@ -9225,6 +9327,8 @@ impl<'a> Checker<'a> {
             decode_shapes: self.decode_shapes,
             encode_shapes: self.encode_shapes,
             member_calls: self.member_calls,
+            member_words: self.member_words,
+            result_calls: self.result_calls,
             proc_tools: self.proc_tools,
             tool_lists: self.tool_lists,
             proc_instances: self.proc_instances,
@@ -9290,8 +9394,7 @@ pub(crate) fn mismatch_hint(
             if let Some(hint) = enum_literal_hint(inner, expected) {
                 hint
             } else {
-                let dotted: Vec<String> = e.members.iter().map(|m| format!(".{m}")).collect();
-                format!("an enum value is one of {}", or_list(&dotted))
+                format!("an enum value is one of {}", or_list(&e.members))
             }
         }
         (Type::Struct { .. } | Type::PluginStruct { .. }, Type::Map(..)) => {
@@ -9680,22 +9783,19 @@ fn no_parameter(
 
 /// The error for positional argument `arg`, written `value` and of type `ty`, past the `n`
 /// positional parameters of `shown`, whose unbound named-only ones are `named_only` (§6.6):
-/// the first that takes its type, or for a `.member` the first whose enum has it, is written
-/// by name, `p=value`. An empty `[ ]` or `{ }` comes typed as a list or a map of unknown
-/// items, so it is the first that takes a list or a map. With none, the hint lists them and
-/// writes no fix.
+/// the first that takes its type, or for a member's word, `member`, the first whose enum has
+/// it, is written by name, `p=value`. An empty `[ ]` or `{ }` comes typed as a list or a map
+/// of unknown items, so it is the first that takes a list or a map. With none, the hint
+/// lists them and writes no fix.
 fn past_positional(
     arg: &Arg,
+    member: Option<&str>,
     value: &str,
     ty: &Type,
     shown: &str,
     named_only: &[&SigParam],
     n: usize,
 ) -> Diagnostic {
-    let member = match &arg.value.unparen().kind {
-        ExprKind::EnumValue(m) => Some(m.name.as_str()),
-        _ => None,
-    };
     let takes = |p: &SigParam| match (member, &p.ty) {
         // `~tools` takes a list of procs (§9.8).
         (None, ParamTy::Tools) => matches!(ty, Type::List(item) if matches!(**item, Type::Proc(_))),
@@ -9709,7 +9809,7 @@ fn past_positional(
     }
     let noun = if n == 1 { "argument" } else { "arguments" };
     let diag = Diagnostic::error(arg.span, format!("{shown} takes {n} positional {noun}"));
-    let what = member.map_or_else(|| a(ty), |m| format!(".{m}"));
+    let what = member.map_or_else(|| a(ty), str::to_owned);
     match named_only {
         [] => diag.hint("remove the extra argument"),
         [p] => diag.hint(format!(
@@ -9854,7 +9954,7 @@ fn key_dot(span: Span, hint: String) -> Diagnostic {
 
 /// `text`, the source from offset `start`, with each `.key` in `dots`, in source order,
 /// written in brackets as `dots` writes the key: `SITES.blog.dir` as `SITES["blog"]["dir"]`,
-/// and `counts.staging` as `counts[.staging]`. A path spread over lines inside parentheses
+/// and `counts.staging` as `counts[Staging]`. A path spread over lines inside parentheses
 /// comes out on one line.
 fn bracketed(text: &str, start: usize, dots: &[(Span, String)]) -> String {
     let mut out = String::with_capacity(text.len() + 4 * dots.len());
@@ -9869,11 +9969,11 @@ fn bracketed(text: &str, start: usize, dots: &[(Span, String)]) -> String {
 }
 
 /// Key `name`, read with a dot off `map`, as an index of it writes the key (§6.5): a member,
-/// `.Staging`, for a map keyed by an enum, else a string, `"blog"`. A key read with a dot is
+/// `Staging`, for a map keyed by an enum, else a string, `"blog"`. A key read with a dot is
 /// an identifier, so it needs no escape.
 fn written_key(map: &Type, name: &str) -> String {
     match map {
-        Type::Map(key, _) if matches!(**key, Type::Enum(_)) => format!(".{name}"),
+        Type::Map(key, _) if matches!(**key, Type::Enum(_)) => name.to_owned(),
         _ => format!("\"{name}\""),
     }
 }
@@ -9930,22 +10030,6 @@ fn is_empty_literal(expr: &Expr) -> bool {
     }
 }
 
-/// An empty literal, a `.member`, a `.member(…)` or `nil`, which take their type from the
-/// items around it.
-fn takes_context(expr: &Expr) -> bool {
-    is_empty_literal(expr)
-        || bare_member(expr).is_some()
-        || matches!(strip_parens(expr).kind, ExprKind::Nil)
-}
-
-/// An empty literal, a plain string literal, a `.member`, a `.member(…)`, `nil` or a map
-/// literal: each takes its type from the other side of an operator.
-fn contextual(expr: &Expr) -> bool {
-    takes_context(expr)
-        || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
-        || matches!(strip_parens(expr).kind, ExprKind::Map(_))
-}
-
 /// The type of enum `decl` of package `pkg`, at `local` when it is a local one (§4.4).
 fn enum_type(pkg: &str, decl: &ast::Decl, local: Option<(FileId, usize)>) -> Type {
     let DeclValue::Enum(e) = &decl.value else {
@@ -9979,7 +10063,7 @@ pub(crate) fn no_member_of(
     Diagnostic::error(span, format!("{ty} has no member \"{member}\"")).hint(hint)
 }
 
-/// `write .Production` for a plain string literal `value` whose text is a member of
+/// `write Production` for a plain string literal `value` whose text is a member of
 /// `other`, an enum it is used as.
 fn enum_literal_hint(value: &Expr, other: &Type) -> Option<String> {
     let Type::Enum(e) = other else {
@@ -9989,7 +10073,7 @@ fn enum_literal_hint(value: &Expr, other: &Type) -> Option<String> {
         return None;
     };
     let text = lit.plain().filter(|text| e.has(text))?;
-    Some(format!("write .{text}"))
+    Some(format!("write {text}"))
 }
 
 /// Whether `sh` command text holds shell syntax, which no std function stands for.
@@ -10041,14 +10125,14 @@ fn unused_hint(ty: &Type, form: &str) -> String {
         } else {
             "…"
         };
-        // A result that gives nothing has nothing to read on `.Ok`.
+        // A result that gives nothing has nothing to read on `Ok`.
         let on_ok = if **value == Type::Nil {
-            ".Ok(_) => { }"
+            "Ok(_) => { }"
         } else {
-            ".Ok(v) => …"
+            "Ok(v) => …"
         };
         format!(
-            "match it, as in match {form} {{ {on_ok}; .Err(e) => {on_err} }}, or drop it with _ = {form}"
+            "match it, as in match {form} {{ {on_ok}; Err(e) => {on_err} }}, or drop it with _ = {form}"
         )
     } else if error {
         format!(
@@ -10059,22 +10143,9 @@ fn unused_hint(ty: &Type, form: &str) -> String {
     }
 }
 
-/// What `.Ok(…)` or `.Err(…)`, `call`, builds (§5.4): `true` for `Ok`, and its arguments.
-/// No enum's `Ok` or `Err` member carries values, so a build of one with values can only be
-/// a result's.
-pub(crate) fn built_result(call: &Expr) -> Option<(bool, &[Arg])> {
-    let ExprKind::Call { callee, args } = &call.kind else {
-        return None;
-    };
-    match &callee.kind {
-        ExprKind::EnumValue(member) => parser::result_member(&member.name).map(|ok| (ok, &**args)),
-        _ => None,
-    }
-}
-
 /// The cases a `match` takes (§7.12).
 enum Cases {
-    /// A `result[T, E]`'s `.Ok`, holding a `T`, and `.Err`, holding an `E`.
+    /// A `result[T, E]`'s `Ok`, holding a `T`, and `Err`, holding an `E`.
     Result(Box<Type>, Box<Type>),
     /// An enum's members.
     Enum(Arc<EnumType>),
@@ -10084,13 +10155,13 @@ enum Cases {
 }
 
 impl Cases {
-    /// Every case, as a match's message names it: `.Ok`, `.Err`, `.Low`.
+    /// Every case, as a match's message names it: `Ok`, `Err`, `Low`.
     fn all(&self) -> Vec<String> {
         match self {
             Self::Result(..) => [parser::OK_MEMBER, parser::ERR_MEMBER]
-                .map(|member| format!(".{member}"))
+                .map(str::to_owned)
                 .into(),
-            Self::Enum(e) => e.members.iter().map(|m| format!(".{m}")).collect(),
+            Self::Enum(e) => e.members.clone(),
             Self::Open => Vec::new(),
         }
     }

@@ -9,7 +9,7 @@ Level :: enum { Low, High }
 cage :: jail { network [ ] }
 
 LANE :: if true { 1 } else { 2 } // error: a constant must be known at load: an `if` is not // hint: a constant holds literals
-WORD :: match Level.Low { .Low => "calm"; _ => "page" } // error: a constant must be known at load: a `match` is not
+WORD :: match Level.Low { Low => "calm"; _ => "page" } // error: a constant must be known at load: a `match` is not
 NOTES :: with fs.temp_dir() { "日本" } // error: a constant must be known at load: a `with` is not
 SEALED :: jailed cage { "日本" } // error: a constant must be known at load: a jailed block is not
 

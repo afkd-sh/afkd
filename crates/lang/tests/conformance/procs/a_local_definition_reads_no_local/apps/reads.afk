@@ -15,5 +15,5 @@ ship :: proc(model: str, paths: list[str]) {
     model // error: helper is bound at load with ::, so it cannot read the parameter model // hint: make it a value made when the code runs: helper := proc(…) { … }
   }
   REGION_NAME :: env.get("REGION") ?? "eu-north"
-  writer("ship #{LABEL} to #{REGION_NAME}: #{helper()}") // warning: the result[str, claude.Error] that writer(…) returns is never used // hint: match it, as in match writer(…) { .Ok(v) => …; .Err(e) => fail(e.message) }, or drop it with _ = writer(…)
+  writer("ship #{LABEL} to #{REGION_NAME}: #{helper()}") // warning: the result[str, claude.Error] that writer(…) returns is never used // hint: match it, as in match writer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = writer(…)
 }

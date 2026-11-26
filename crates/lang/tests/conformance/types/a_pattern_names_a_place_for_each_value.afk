@@ -7,34 +7,34 @@ Build :: enum { Queued, Running(int), Failed(str, int) }
 
 route :: proc(b: Build) {
   match b {
-    .Queued(x) => $ echo #{x} // error: .Queued carries no values // hint: write .Queued
-    .Running => $ echo running // error: .Running carries 1 value // hint: write .Running(_)
-    .Failed(why) => $ echo #{why} // error: .Failed carries 2 values, found 1 // hint: write .Failed(_, _)
+    Queued(x) => $ echo #{x} // error: Queued carries no values // hint: write Queued
+    Running => $ echo running // error: Running carries 1 value // hint: write Running(_)
+    Failed(why) => $ echo #{why} // error: Failed carries 2 values, found 1 // hint: write Failed(_, _)
   }
   match b {
-    .Queued => $ echo waits
-    .Running(lane, slot) => $ echo #{lane} #{slot} // error: .Running carries 1 value, found 2 // hint: write .Running(_)
-    .Failed(_, _) => $ echo red
+    Queued => $ echo waits
+    Running(lane, slot) => $ echo #{lane} #{slot} // error: Running carries 1 value, found 2 // hint: write Running(_)
+    Failed(_, _) => $ echo red
   }
-  match b { // error: match does not cover .Failed // hint: add an arm for it: .Failed(_, _) => …, or _ => … for the rest
-    .Queued => $ echo waits
-    .Running(lane) => $ echo #{lane}
+  match b { // error: match does not cover Failed // hint: add an arm for it: Failed(_, _) => …, or _ => … for the rest
+    Queued => $ echo waits
+    Running(lane) => $ echo #{lane}
   }
   match b {
     _ => $ echo any
-    .Failed(why, _) => $ echo #{why} // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
+    Failed(why, _) => $ echo #{why} // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
   }
   match b {
-    .Failed(why, _) => $ echo #{why}
-    .Failed(_, code) => $ echo #{code} // error: .Failed has two arms // note: the first is here (daemon.afk:28) // hint: merge them into one arm
+    Failed(why, _) => $ echo #{why}
+    Failed(_, code) => $ echo #{code} // error: Failed has two arms // note: the first is here (daemon.afk:28) // hint: merge them into one arm
     _ => $ echo rest
   }
   match b {
-    .Failed(why, why) => $ echo #{why} // error: "why" is already declared // note: the first is here (daemon.afk:33) // hint: rename one
+    Failed(why, why) => $ echo #{why} // error: "why" is already declared // note: the first is here (daemon.afk:33) // hint: rename one
     _ => $ echo rest
   }
   match b {
-    .Ok(v) => $ echo #{v} // error: Build has no member "Ok" // hint: its members are .Queued, .Running and .Failed
+    Ok(v) => $ echo #{v} // error: Build has no member "Ok" // hint: its members are Queued, Running and Failed
     _ => $ echo rest
   }
 }

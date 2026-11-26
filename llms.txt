@@ -349,8 +349,8 @@ main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
-      .Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
-      .Err(e) => fail("reviewer: #{e.message}")
+      Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
+      Err(e) => fail("reviewer: #{e.message}")
     }
   }
 }
@@ -371,27 +371,27 @@ An **agent** is a named, pre-tuned worker with a deadline, declared as a block t
 its kind — `claude` and `codex` are compiled in, each imported from its agent package,
 `import "ai:claude"`, and a plugin can add more (§9) — whose lines are its settings:
 `reviewer :: agent(claude) { model "opus"; effort High }`, at the top level and in a proc's
-block alike. A local is made by a call, `writer := claude.agent(model="opus", effort=.High)`,
-where a word is written as an enum's member, `.High`, and a list as a list,
+block alike. A local is made by a call, `writer := claude.agent(model="opus", effort=High)`,
+where a word is written as an enum's member, `High`, and a list as a list,
 `allow=[ "Bash", "Read" ]`.
 
 | Argument          | Kinds         | Value                                     | Default      |
 |-------------------|---------------|-------------------------------------------|--------------|
 | `timeout`         | all           | `duration`                                | `1h`         |
 | `skills`          | all           | `list[str]` (Skills, below)               | `[ ]`        |
-| `session`         | all           | `.Fresh`, `.Per_Item`, `.Shared`          | `.Fresh`     |
+| `session`         | all           | `Fresh`, `Per_Item`, `Shared`             | `Fresh`      |
 | `model`           | claude, codex | `str`, forwarded verbatim                 | the vendor's |
-| `effort`          | claude        | `.Low` to `.Max` (a `claude.Effort`)      | the vendor's |
-| `effort`          | codex         | `.Minimal` to `.Xhigh` (a `codex.Effort`) | the vendor's |
+| `effort`          | claude        | `Low` to `Max` (a `claude.Effort`)        | the vendor's |
+| `effort`          | codex         | `Minimal` to `Xhigh` (a `codex.Effort`)   | the vendor's |
 | `permission_mode` | claude        | one of six modes (below)                  | none         |
 | `allow`           | claude        | `list[str]`: built-ins it has and may use | every tool   |
 | `deny`            | claude        | `list[str]`: tools it may never use; wins | none         |
 | `tools`           | claude, codex | any expression of a list of procs         | none         |
 
-`claude.Effort` is `.Low`, `.Medium`, `.High`, `.Xhigh` or `.Max`, and `codex.Effort`
-`.Minimal`, `.Low`, `.Medium`, `.High` or `.Xhigh`: enums a local, a field or a parameter can
-hold, `effort: claude.Effort = .High`. `permission_mode` is `.Accept_Edits`, `.Auto`,
-`.Bypass_Permissions`, `.Dont_Ask`, `.Manual` or `.Plan`, written in Ada_Case; afkd passes
+`claude.Effort` is `Low`, `Medium`, `High`, `Xhigh` or `Max`, and `codex.Effort`
+`Minimal`, `Low`, `Medium`, `High` or `Xhigh`: enums a local, a field or a parameter can
+hold, `effort: claude.Effort = High`. `permission_mode` is `Accept_Edits`, `Auto`,
+`Bypass_Permissions`, `Dont_Ask`, `Manual` or `Plan`, written in Ada_Case; afkd passes
 claude its own spelling.
 
 `tools=[ run_check, fn.partial(comment, card=card) ]` hands the agent procs it may call, and so
@@ -411,7 +411,7 @@ learns its name, and codex models are never reported.
 
 A local, `writer := claude.agent(model=model)`, makes the agent each time its code runs, so
 a setting can be a value the code picked, and one afkd refuses, such as a `timeout` of `0s`,
-fails the run there. A local agent keeps no conversation: a `session` other than `.Fresh`,
+fails the run there. A local agent keeps no conversation: a `session` other than `Fresh`,
 or a session key on it, is a load error whose hint writes the block that declares it with
 `::`, as in `writer :: agent(claude) { model model }`.
 
@@ -423,8 +423,8 @@ time, as a result read with `??` or `match`. `reviewer <- prompt` is a load erro
 `effort` for itself: `reviewer(prompt, model="opus")`. It returns a result of its kind,
 `result[str, claude.Error]` or `result[str, codex.Error]`, through a `claude.Agent`
 parameter as much as straight to the definition, and never fails the run by itself
-(reference §4.13): `match reviewer(p) { .Ok(said) => …; .Err(e) => fail(e.message) }`,
-`reviewer(p) ?? ""`, or `_ =` to drop it. `.Ok` holds the final message, and `.Err` a
+(reference §4.13): `match reviewer(p) { Ok(said) => …; Err(e) => fail(e.message) }`,
+`reviewer(p) ?? ""`, or `_ =` to drop it. `Ok` holds the final message, and `Err` a
 `claude.Error` whose `message` says why, such as `timed out after 20m`, or `no reply`.
 A plugin worker kind returns `result[acme.Reply, acme.Error]`, the reply holding `value`
 and the fields its manifest declares, or `result[str, acme.Error]` when it declares
@@ -444,18 +444,18 @@ and a field the kind lacks is a load error naming the ones it has.
 `claude.agent[list[Bad_File]](…)`, where the type is JSON data: a
 struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
 schema of it, and a call returns `result[list[Bad_File], claude.Error]`:
-`match finder(p) { .Ok(files) => for bad in files { … }; .Err(e) => … }`, or
-`finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `.Err` whose
+`match finder(p) { Ok(files) => for bad in files { … }; Err(e) => … }`, or
+`finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `Err` whose
 `message` says where: `the reply does not fit list[Bad_File]: value[1].reason
 is missing, not a string`. A proc takes or returns a typed agent as messages print it,
 `a: claude.Agent[list[Bad_File]]`, and its session as `claude.Session[T]`, codex alike;
 one fits its own `[T]` or `[T?]`, never a plain `claude.Agent`, which replies with text.
 `claude.Agent[T]?` is an optional one.
 
-**Sessions.** `session=.Fresh`, the default, makes every call a cold start. `.Per_Item`
+**Sessions.** `session=Fresh`, the default, makes every call a cold start. `Per_Item`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
 that item comes back — valid only under a claim-bearing trigger, so an agent with it used
-by a service whose trigger claims nothing is an error. `.Shared` keeps one conversation
+by a service whose trigger claims nothing is an error. `Shared` keeps one conversation
 for this agent in this service. Conversations are always scoped by service and agent. A
 claude conversation follows its item across working directories: afkd moves it to the
 call's directory before resuming, so a service calling from a fresh `git.worktree` every
@@ -483,9 +483,9 @@ has sessions yet, so `acme.session(…)` is a load error.
 `deny` (`--disallowed-tools`) wins in every mode. `--tools` bounds claude's built-in tools
 alone: an MCP tool stays loaded whatever `allow` names, is refused unasked only under a mode
 that refuses, and `deny=[ "mcp__*" ]` takes them all away. A rule in `allow` beside
-`.Bypass_Permissions` is a load error, since that mode runs anything. They shape what the
+`Bypass_Permissions` is a load error, since that mode runs anything. They shape what the
 agent *intends*; the jail (§5) bounds what it can *reach*, and
-`permission_mode=.Bypass_Permissions` widens nothing about a jail. Unset, afkd emits no
+`permission_mode=Bypass_Permissions` widens nothing about a jail. Unset, afkd emits no
 permission flag at all and the vendor CLI's own default stands — afkd sets no floor of
 its own. A codex agent has no permission keys (codex has no per-tool rule grammar), and
 its own sandbox and approval switches are fixed open so that OS confinement is the one
@@ -536,8 +536,8 @@ nightly_review :: service(daily) {
     ) ?? "clean"
     if found != "clean" {
       match nightly_codex("Fix what the review found: #{found}") {
-        .Ok(_) => { }
-        .Err(e) => fail("nightly_codex: #{e.message}")
+        Ok(_) => { }
+        Err(e) => fail("nightly_codex: #{e.message}")
       }
     }
   }
@@ -668,8 +668,8 @@ fix_flaky :: service(interval) {
     for _ in 0..<3 {
       _ = fixer("Make `cargo test` pass. Keep changes minimal.")
       match sh("cargo test", timeout=20m) {
-        .Ok(_) => break
-        .Err(_) => { }
+        Ok(_) => break
+        Err(_) => { }
       }
     }
     jailed offline {
@@ -691,18 +691,18 @@ an error with a did-you-mean), and every one of its runs counts against the lane
 capacity while it runs — `on_start` and `on_stop` never do. A run that comes due on a full
 lane **waits**; nothing is dropped.
 
-- `queue heavy(priority=.High)` — `.Low`, `.Normal` (the default) or `.High` — gives the
+- `queue heavy(priority=High)` — `Low`, `Normal` (the default) or `High` — gives the
   service a level on its lane. When a run leaves the lane, the waiting run with the highest
   level goes next. **Nothing is preempted**, a free lane is taken by whoever asks, only
-  lane-mates are compared, and the level is strict, so a `.Low` service can wait
-  indefinitely behind an always-ready `.High` one.
+  lane-mates are compared, and the level is strict, so a `Low` service can wait
+  indefinitely behind an always-ready `High` one.
 - `queue heavy(weight=3)` — 1 to 1000, default 1 — shares the lane within a level. Each
   service keeps a pass, a turn adds one stride divided by its weight, and of the waiters at
   one level the lowest pass goes next, ties by arrival: two services that both keep
   waiting, at weights 99 and 1, get the lane 99 times out of 100. A service that joins the
   line again is lifted to the pass its level last granted at, so time away banks no turns,
   and a claim-bearing beat that claims nothing gives its turn back. No weight lifts a
-  waiter over a higher level. `queue heavy(priority=.High, weight=99)` writes both.
+  waiter over a higher level. `queue heavy(priority=High, weight=99)` writes both.
 - A service has at most one pending run, so a paused lane banks one run per member, not
   one per missed beat.
 - `capacity 0` **pauses** the lane: every member's run waits (`▷ Queued` in `afkd top`,
@@ -752,7 +752,7 @@ to `● Idle`. None of that is billed as run time. The info view (`i`) names the
 
 A run that needs the lane for one step takes it for one block: `with queue(heavy) { … }`
 waits for a place in the same line, at its own call's place —
-`with queue(heavy, priority=.High)` — `.Normal` and weight 1 unless it says otherwise, holds
+`with queue(heavy, priority=High)` — `Normal` and weight 1 unless it says otherwise, holds
 it while the block runs, and gives it back however the block ends; the steps around it stay
 off the lane. A block on a lane the run already holds — its service's own, or an enclosing
 block's — goes straight through, so a lane of one never waits on itself. Wrapping a whole
@@ -787,7 +787,7 @@ reindexer :: service(interval) {
   every 30m
 
   work_dir "/srv/search"
-  queue    heavy(priority=.Low)
+  queue    heavy(priority=Low)
 
   on_run proc(run) {
     $ ./reindex.sh
@@ -796,13 +796,13 @@ reindexer :: service(interval) {
 
 hotfix :: service(manual) {
   work_dir "/srv/app"
-  queue    heavy(priority=.High)
+  queue    heavy(priority=High)
 
   on_run proc(run) {
     // Hold the lane down for the swap.
     match afkd.set_capacity("heavy", 1) {
-      .Ok(_) => { }
-      .Err(err) => fail("afkd.set_capacity: #{err.message}")
+      Ok(_) => { }
+      Err(err) => fail("afkd.set_capacity: #{err.message}")
     }
     $ ./ship-hotfix.sh
     _ = afkd.reset_capacity("heavy") // and put it back
@@ -1012,8 +1012,8 @@ Target :: enum { Staging, Production }
 
 ship :: proc(run: afkd.Run, target: Target) {
   match architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
-    .Ok(_) => { }
-    .Err(e) => fail("architect: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("architect: #{e.message}")
   }
   if !fs.is_file("#{run.scratch_dir}/notes.md") {
     fail("no release notes in run #{run.id}")
@@ -1030,7 +1030,7 @@ nightly :: service(daily) {
 
   work_dir     REPO
   jail         repo_jail
-  queue        heavy(priority=.High)
+  queue        heavy(priority=High)
   keep_runs    Always
   stop_on_fail true
   instances    n(1)
@@ -1039,7 +1039,7 @@ nightly :: service(daily) {
 
   on_start proc() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run proc(run) { ship(run, .Production) }
+  on_run proc(run) { ship(run, Production) }
 
   on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
@@ -1289,8 +1289,8 @@ coder :: agent(claude) {
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
-    .Ok(_) => { }
-    .Err(e) => fail("coder: #{e.message}")
+    Ok(_) => { }
+    Err(e) => fail("coder: #{e.message}")
   }
   $ cargo test
 }
@@ -1307,27 +1307,27 @@ develop :: service(trello) {
 
   on_claim proc(card) {
     match trello.add_member(card) {
-      .Ok(_) => { }
-      .Err(added) => fail("trello.add_member: #{added.message}")
+      Ok(_) => { }
+      Err(added) => fail("trello.add_member: #{added.message}")
     }
-    match trello.move_to(card, "In Progress", at=.Top) {
-      .Ok(_) => { }
-      .Err(moved) => fail("trello.move_to: #{moved.message}")
+    match trello.move_to(card, "In Progress", at=Top) {
+      Ok(_) => { }
+      Err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
 
   on_run proc(run, card) { task(run, card) }
 
   on_done proc(run, card, outcome) {
-    match trello.move_to(card, "Review", at=.Top) {
-      .Ok(_) => { }
-      .Err(moved) => fail("trello.move_to: #{moved.message}")
+    match trello.move_to(card, "Review", at=Top) {
+      Ok(_) => { }
+      Err(moved) => fail("trello.move_to: #{moved.message}")
     }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
   on_fail proc(run, card, outcome) {
-    _ = trello.move_to(card, "Backlog", at=.Bottom)
+    _ = trello.move_to(card, "Backlog", at=Bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")
     }
@@ -1362,13 +1362,13 @@ or `import "@acme/git" as acme_git`.
 | hooks                 | slots of a service of its kind             | `on_claim`, `on_done`       |
 | skills                | a name under its install name              | `@afkd/trello/trello`       |
 
-An action returns a `result[nil, <leaf>.Error]`, `.Ok(nil)` when it was done, or, when its
+An action returns a `result[nil, <leaf>.Error]`, `Ok(nil)` when it was done, or, when its
 manifest says what it gives back, a `result[<leaf>.<Handle>, <leaf>.Error]` of the handle
 it made or a `result[list[<leaf>.<Handle>], <leaf>.Error]` of the handles it read, or a
 `result[T, <leaf>.Error]` of any other type its manifest says it returns, a `str` or a
 `list[str]` as much as one of its enums or structs. It takes the
 handles it acts on as arguments, in any parameter: `trello.move_to(card, "Review",
-at=.Top)`. It may take the run its slot was passed, `run=run`, typed `afkd.Run?` in its
+at=Top)`. It may take the run its slot was passed, `run=run`, typed `afkd.Run?` in its
 manifest, which reaches the plugin as the run's machine, service, instance and id. afkd
 provides `<leaf>.Error` for every provider; no manifest declares a handle type `Error`.
 
@@ -1443,8 +1443,10 @@ The daemon's settings are the `daemon` block of `package main`.
   while `listen` wants a numeric one.
 - `afkd top` reads no file: it attaches over the local socket or to an `@host[:port]`
   target, prompts for the password when that daemon wants one, answers its built-in keys
-  (`?` lists them) and paints 24-bit under `COLORTERM=truecolor` or `COLORTERM=24bit`, else
-  16 colours, and none under `NO_COLOR`.
+  (`?` lists them) and paints 24-bit under `COLORTERM=truecolor` or `COLORTERM=24bit`,
+  else 16 colours, and none under `NO_COLOR`. A daemon call's `password` is only the one it
+  writes: `daemon=afkd.connect("orion")` with none dials with none, and a gated daemon
+  gives an `Err` rather than a prompt.
 
 ```conf
 import "std:env"
@@ -1487,7 +1489,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
   schema or an instance inside a proc, an instance of something that is not a schema, a
   struct, enum or schema named `list`, `map` or `result`, or `List`, `Map` or `Result`.
 - **types**: every expression, argument, return and setting value; a member outside its
-  enum, a `.member` with no enum expected, a string where an enum is expected; a non-`bool`
+  enum, a member word with no enum expected, a string where an enum is expected; a non-`bool`
   condition; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted,
   `x := nil`; `??` on a left side that is never `nil`; untyped empty literals; `List`,
   `Map` or `Result` written with a capital, which no global type is; a map key
@@ -1507,7 +1509,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
   to 1000, a slot without `proc` or short of its typed signature or with too many
   parameters, `self` outside a service's slots.
 - **agents, scopes, daemon and plugins**: the old `agent(kind) { … }` form, an argument
-  invalid for the kind, `session=.Per_Item` under a trigger that claims nothing, a
+  invalid for the kind, `session=Per_Item` under a trigger that claims nothing, a
   non-scope after `with`, every slot wrapped in one jail, a `daemon` block outside
   `main`, `listen` without `password`,
   `password none`, an empty password, a password that is `nil` at load or falls back to
@@ -1561,8 +1563,8 @@ backup :: service(daily) {
 
   on_run proc(run) {
     match fs.make_dir("/srv/backups/daily", parents=true) {
-      .Ok(_) => { }
-      .Err(made) => fail("cannot make the backup dir: #{made.message}")
+      Ok(_) => { }
+      Err(made) => fail("cannot make the backup dir: #{made.message}")
     }
     $(timeout=30m) ./backup.sh
     _ = fs.remove_file("/srv/data/.lock", force=true)
@@ -1590,8 +1592,8 @@ vite :: service(interval) {
 
   on_run proc(run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
-      .Ok(_) => { }
-      .Err(_) => fail("vite stopped answering")
+      Ok(_) => { }
+      Err(_) => fail("vite stopped answering")
     }
   }
 
@@ -1681,16 +1683,16 @@ task :: proc(run: afkd.Run) {
       Build and test as you go.
       `
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail("builder: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("builder: #{e.message}")
     }
     match critic(`
       Review the working tree against the task.
       Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       `
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail("critic: #{e.message}")
+      Ok(_) => { }
+      Err(e) => fail("critic: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }
   }
@@ -1730,8 +1732,8 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a jail it must also be bound, or the commands start
    somewhere that does not exist in the box (an `afkd lint` finding).
-4. **`session=.Per_Item` under a trigger that claims nothing.** It needs a tracker; on a
-   clock, watch or webhook service it is an error. Use `session=.Shared` for one
+4. **`session=Per_Item` under a trigger that claims nothing.** It needs a tracker; on a
+   clock, watch or webhook service it is an error. Use `session=Shared` for one
    conversation per service.
 5. **Blocking in `on_run`.** A foreground command that never returns holds its run, and
    the graceful drain, until its 10m timeout. Long-running processes start in

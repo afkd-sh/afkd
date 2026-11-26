@@ -15,8 +15,8 @@ publish_or_fail :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test -f build/report.json") {
-      .Ok(_) => $ ./scripts/publish.sh build/report.json
-      .Err(_) => fail("no report to publish")
+      Ok(_) => $ ./scripts/publish.sh build/report.json
+      Err(_) => fail("no report to publish")
     }
   }
 }

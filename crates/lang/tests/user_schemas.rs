@@ -381,21 +381,36 @@ two :: Target { host = "two", label = "café — カフェ", labels = { }, mode 
 fn a_field_and_a_parameter_default_report_alike() {
     // A default that does not show its type is one error on a schema field and on a
     // parameter, with the same message and hint.
-    for default in ["nil", "( nil )", "[ ]", "{ }", ".Canary"] {
-        let reported = |src: String| {
-            let dir = config_dir(&[("daemon.afk", &src)]);
-            let diagnostics = check_diagnostics(dir.path());
-            let [one] = diagnostics.as_slice() else {
-                panic!("expected one diagnostic for {src}, got {diagnostics:?}");
-            };
-            let hints: Vec<&str> = one.labels.iter().map(|l| l.message.as_str()).collect();
-            (one.message.clone(), hints.join("\n"))
+    let reported = |src: String| {
+        let dir = config_dir(&[("daemon.afk", &src)]);
+        let diagnostics = check_diagnostics(dir.path());
+        let [one] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic for {src}, got {diagnostics:?}");
         };
+        let hints: Vec<&str> = one.labels.iter().map(|l| l.message.as_str()).collect();
+        (one.message.clone(), hints.join("\n"))
+    };
+    for default in ["nil", "( nil )", "[ ]", "{ }"] {
         let field = reported(format!("Target :: schema {{ x := {default} }}\n"));
         let param = reported(format!("p :: proc(x := {default}) {{\n}}\n"));
         assert_eq!(field, param, "{default}");
         assert!(
             field.1.contains("write `x: T = default`"),
+            "{default}: {field:?}"
+        );
+    }
+    // A member's word is no type either, and is an unknown name that writes its enum in full.
+    for default in ["Canary", "( Canary )"] {
+        let field = reported(format!(
+            "Stage :: enum {{ Canary }}\nTarget :: schema {{ x := {default} }}\n"
+        ));
+        let param = reported(format!(
+            "Stage :: enum {{ Canary }}\np :: proc(x := {default}) {{\n}}\n"
+        ));
+        assert_eq!(field, param, "{default}");
+        assert_eq!(field.0, "unknown name \"Canary\"", "{default}");
+        assert!(
+            field.1.contains("did you mean Stage.Canary?"),
             "{default}: {field:?}"
         );
     }

@@ -15,15 +15,15 @@ ship :: proc(t: Target, m: map[str, int], site: Site, ~names: list[str]) {
   if has_key(counts, t) {
     $ echo #{counts[t] ?? 0}
   }
-  if !contains(TARGETS, t) && contains(TARGETS, .Staging) {
+  if !contains(TARGETS, t) && contains(TARGETS, Staging) {
     $ echo not listed
   }
   mut found := has_key(m, "日本") || has_key(site.owners, site.name) || !has_key(OWNERS, "web-ui")
   found = found && has_key({ "naïve — 素朴": 1 }, site.name)
   report(contains(names, "naïve — 素朴") || !contains([ ], t))
-  report(contains([ 1, 2, 3 ], len(names)) && !contains([ Target.Production, .Staging ], t))
+  report(contains([ 1, 2, 3 ], len(names)) && !contains([ Target.Production, Staging ], t))
   delete_key(counts, t)
-  if !has_key(counts, t) || contains([ Target.Production ], .Production) {
+  if !has_key(counts, t) || contains([ Target.Production ], Production) {
     $ echo #{found}
   }
 }

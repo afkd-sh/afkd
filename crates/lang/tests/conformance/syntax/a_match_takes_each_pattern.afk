@@ -1,6 +1,6 @@
 // case: check
 // spec: 4.14
-// Every pattern: `.Ok(v)`, `.Err(e)`, each with `_` for its name, an enum's members and `_`
+// Every pattern: `Ok(v)`, `Err(e)`, each with `_` for its name, an enum's members and `_`
 // alone. Arms stand one per line or after a `;`, a `{ … }` holds several statements, and
 // a `$` line is the statement of an arm that starts its line.
 import "std:io"
@@ -9,32 +9,32 @@ Level :: enum { Low, Medium, High }
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
-    return .Ok(1)
+    return Ok(1)
   }
-  .Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 route :: proc(name: str, level: Level) {
   match lane_of(name) {
-    .Ok(lane) => io.println("lane #{lane}")
-    .Err(e) => {
+    Ok(lane) => io.println("lane #{lane}")
+    Err(e) => {
       io.println("✗ #{e}")
       io.println("falling back to the default lane")
     }
   }
-  match lane_of(name) { .Ok(_) => io.println("known"); .Err(_) => io.println("unknown") }
+  match lane_of(name) { Ok(_) => io.println("known"); Err(_) => io.println("unknown") }
   match level {
-    .Low => $ echo "calm — 平穏"
-    .Medium => io.println("watch #{name}")
-    .High => io.println("page the owner")
+    Low => $ echo "calm — 平穏"
+    Medium => io.println("watch #{name}")
+    High => io.println("page the owner")
   }
   match level {
-    .High => io.println("urgent")
+    High => io.println("urgent")
     _ => { }
   }
 }
 
 main :: proc() {
-  route("ops", .Low)
-  route("ウェブ", .High)
+  route("ops", Low)
+  route("ウェブ", High)
 }

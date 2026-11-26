@@ -18,11 +18,11 @@ payroll :: service(daily) {
   day PAYDAY
   on_run proc(run: afkd.Run) {
     today := time.weekday(time.now())
-    if today == PAYDAY && today != .Sat &&!contains(WEEKEND, today) {
+    if today == PAYDAY && today != Sat &&!contains(WEEKEND, today) {
       $ ./run-payroll.sh --team 経理 --day #{today}
     }
     match today {
-      .Mon => $ echo "週の始まり — the week starts ✓"
+      Mon => $ echo "週の始まり — the week starts ✓"
       _ => $ echo "#{today}"
     }
   }

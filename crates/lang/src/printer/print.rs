@@ -964,7 +964,7 @@ impl<'s> Printer<'s> {
     /// `pattern => statement`.
     fn arm(&mut self, arm: &MatchArm) -> Doc {
         let pattern = match &arm.pattern.kind {
-            PatternKind::Member { name, places: None } => Doc::text(format!(".{}", name.name)),
+            PatternKind::Member { name, places: None } => Doc::text(&name.name),
             PatternKind::Member {
                 name,
                 places: Some(places),
@@ -981,7 +981,7 @@ impl<'s> Printer<'s> {
                     })
                     .collect();
                 Doc::Concat(vec![
-                    Doc::text(format!(".{}", name.name)),
+                    Doc::text(&name.name),
                     comma_group("(", ")", "()", places, false),
                 ])
             }
@@ -1316,14 +1316,6 @@ impl<'s> Printer<'s> {
             ExprKind::Nil => Doc::text("nil"),
             ExprKind::SelfRef => Doc::text("self"),
             ExprKind::Name(name) => Doc::text(name),
-            // A member the parser read from `Ok` or `Err` is written as the source wrote it, so
-            // a file that does not load keeps its author's text.
-            ExprKind::EnumValue(member) => {
-                match crate::parser::written_result_word(expr, self.slice(expr.span)) {
-                    Some(word) => Doc::text(word),
-                    None => Doc::text(format!(".{}", member.name)),
-                }
-            }
             ExprKind::List(items) => {
                 let end = match items.last() {
                     Some(last) if last.span.end == expr.span.end => End::Bare(expr.span.end),

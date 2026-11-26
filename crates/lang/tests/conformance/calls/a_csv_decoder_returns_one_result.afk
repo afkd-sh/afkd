@@ -6,7 +6,7 @@ import "std:csv"
 
 first :: proc(text: str) -> int {
   maps: list[map[str, str]] = csv.decode(text) // error: expected list[map[str, str]], found result[list[map[str, str]], csv.Error] // note: local maps is declared here (daemon.afk:8)
-  rows, err := csv.decode_rows(text, sep=";") // error: csv.decode_rows(text, sep=";") gives one result[list[list[str]], csv.Error], not 2 values // hint: match it: match csv.decode_rows(text, sep=";") { .Ok(rows) => …; .Err(err) => … }
+  rows, err := csv.decode_rows(text, sep=";") // error: csv.decode_rows(text, sep=";") gives one result[list[list[str]], csv.Error], not 2 values // hint: match it: match csv.decode_rows(text, sep=";") { Ok(rows) => …; Err(err) => … }
   more := csv.decode_rows(text) ?? [ [ "日本" ] ]
   if csv.decode(text) == nil { return 0 } // error: result[list[map[str, str]], csv.Error] values cannot be compared // hint: read a result with match or ??
   len(more)

@@ -56,7 +56,7 @@ impl Evaluator<'_, '_> {
     /// the call sets for itself, evaluated, and the send as an `Agent` node, a session's
     /// once its conversation's turn comes. A call that sets its own `timeout`, `model` or
     /// `effort` runs the agent with them in place of its own, under its name. Its outcome
-    /// is a result (§9.3): `.Ok` of the reply's value, or `.Err` of why the send failed, never
+    /// is a result (§9.3): `Ok` of the reply's value, or `Err` of why the send failed, never
     /// a fault of its own, but for a setting's value that fails the run as a made agent's
     /// does, or a stop that came while it waited its turn. Every send folds what it spent
     /// into the run's sums, its agent's and its conversation's.
@@ -319,7 +319,7 @@ impl Spent {
     }
 }
 
-/// A finished send's `.Ok` value (§9.3): the reply's own `value` for a kind that declares no
+/// A finished send's `Ok` value (§9.3): the reply's own `value` for a kind that declares no
 /// reply fields, else its reply record, the value beside each of its kind's `blank` fields
 /// as the run `reported` it, or at its zero.
 fn replied(value: Val, blank: &BTreeMap<String, Value>, reported: &BTreeMap<String, Value>) -> Val {
@@ -370,7 +370,7 @@ fn gave_up(shape: Option<&ReplyShape>, said: Option<&str>) -> String {
     )
 }
 
-/// Why a run that did not finish did not, as a send's `.Err` message says it.
+/// Why a run that did not finish did not, as a send's `Err` message says it.
 fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
     match outcome {
         RunOutcome::Unfinished => "stopped at its turn limit".to_owned(),

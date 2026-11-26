@@ -360,8 +360,8 @@ fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
 fn runtime_user(import: &str, ty: &str, call: &str) -> String {
     format!(
         "{import}\nimport \"svc:manual\"\n\nnightly :: service(manual) {{\n  on_run \
-         proc(run: {ty}.Run) {{\n    match {call}.reload() {{\n      .Ok(_) => {{ }}\n      \
-         .Err(err) => {{\n        $ echo \"再読込 #{{run.id}}: #{{err.message}}\"\n      }}\n    \
+         proc(run: {ty}.Run) {{\n    match {call}.reload() {{\n      Ok(_) => {{ }}\n      \
+         Err(err) => {{\n        $ echo \"再読込 #{{run.id}}: #{{err.message}}\"\n      }}\n    \
          }}\n  }}\n}}\n"
     )
 }
@@ -521,7 +521,7 @@ why :: proc(err: {ns}.Error?) -> str {{
 }}
 
 weekend :: proc(day: {ns}.Weekday) -> bool {{
-  return day == .Sat || day == .Sun
+  return day == Sat || day == Sun
 }}
 
 stopwatch :: service(manual) {{
@@ -536,8 +536,8 @@ stopwatch :: service(manual) {{
     stamp := {ns}.format(then, "%y%m%d_%H%M — 日本 ✓")
     read := {ns}.parse(stamp, "%y%m%d_%H%M — 日本 ✓")
     match read {{
-      .Ok(t) => $ echo "開始 —#{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}} #{{weekday == {ns}.Weekday.Sat}} #{{weekend(weekday)}}"
-      .Err(err) => $ echo "#{{why(err)}}"
+      Ok(t) => $ echo "開始 —#{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}} #{{weekday == {ns}.Weekday.Sat}} #{{weekend(weekday)}}"
+      Err(err) => $ echo "#{{why(err)}}"
     }}
   }}
 }}
@@ -904,8 +904,8 @@ fingerprint :: service(manual) {{
     key := {text_ns}.sha256(diff.stdout)
     archive := {fs_ns}.sha256("dist/site — 日本.tar")
     match archive {{
-      .Ok(digest) => $ echo #{{key}} #{{digest}}
-      .Err(err) => fail("cannot hash #{{err.path}}: #{{err.message}}")
+      Ok(digest) => $ echo #{{key}} #{{digest}}
+      Err(err) => fail("cannot hash #{{err.path}}: #{{err.message}}")
     }}
   }}
 }}
@@ -1098,11 +1098,11 @@ pinger :: service(manual) {{
     sent := {ns}.http_post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
     gone := {ns}.http_request("delete", "https://api.example.com/v1/1", body="")
     match resp {{
-      .Ok(got) => {{
+      Ok(got) => {{
         t: {ns}.Http_Response = got
         $ echo #{{t.status}}
       }}
-      .Err(err) => {{
+      Err(err) => {{
         e: {ns}.Http_Error = err
         $ echo #{{e.message}}
       }}

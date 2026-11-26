@@ -122,7 +122,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
-    // for _ in 0..<3 { match builder(…) { .Ok(_) => { }; .Err(e) => fail(…) };
+    // for _ in 0..<3 { match builder(…) { Ok(_) => { }; Err(e) => fail(…) };
     // match critic(…) { … }; if fs.is_file("#{run.scratch_dir}/…") { break } }
     let StmtKind::For(repeat) = &stmts[0].kind else {
         panic!("a for: {:?}", stmts[0]);
@@ -255,6 +255,44 @@ b :: agent(claude) {
 }
 
 #[test]
+fn a_bare_member_lowers_to_its_word_beside_a_struct_of_its_spelling() {
+    // `Staging` where a `Target` is expected is the member's word, a struct of that name
+    // beside the enum notwithstanding, and `Ok(…)` where a result is expected builds one,
+    // `Ok` a struct beside it too.
+    let program = ir_of(
+        r#"import "afkd"; import "svc:manual"
+
+Staging :: struct { n: int }
+Ok :: struct { lane: int }
+Target :: enum { Staging, Production }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    t: Target = Staging
+    r: result[Target, str] = Ok(Staging)
+    _ = [ t, Staging ]
+    _ = r
+  }
+}
+"#,
+        &[],
+    );
+    let stmts = slot(service(&program, "site"), "on_run");
+    let StmtKind::Let { value, .. } = &stmts[0].kind else {
+        panic!("t: Target = Staging: {:?}", stmts[0]);
+    };
+    assert_eq!(value, &Expr::Value(text("Staging")));
+    let StmtKind::Let { value, .. } = &stmts[1].kind else {
+        panic!("r: result[Target, str] = Ok(Staging): {:?}", stmts[1]);
+    };
+    assert_eq!(
+        value,
+        &Expr::Ok(Box::new(Expr::Value(text("Staging")))),
+        "{value:?}"
+    );
+}
+
+#[test]
 fn enum_words_stay_words_and_strings_stay_strings() {
     // A queue named `high` does not turn `effort High` into a reference to it, and a
     // constant is read where it is named.
@@ -365,8 +403,8 @@ groom :: service(kanban) {
   pick_from "Discussion"
 
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=.Top)
-    kanban.move_to(card, "In Progress", at=.Bottom)
+    kanban.move_to(card, "In Progress", at=Top)
+    kanban.move_to(card, "In Progress", at=Bottom)
   }
   on_run proc(_: afkd.Run, card: kanban.Card) {
     label := env.get("AFKD_LABEL") ?? "ラベル"
@@ -634,7 +672,7 @@ beat :: service(manual) {
 #[test]
 fn a_queue_place_builds_as_its_lane_and_its_arguments_at_load() {
     // The lane by identity, reached through its package as any member is, then each named
-    // argument's value at load, in the order written: a level as its word, written dotted or
+    // argument's value at load, in the order written: a level as its word, written bare or
     // in full, and a weight as an int, a constant's read through.
     let dir = config_dir(&[
         (
@@ -645,7 +683,7 @@ import "ops"
 HEAVY :: 99
 
 builder :: service(manual) {
-  queue ops.heavy(priority=.High, weight=HEAVY)
+  queue ops.heavy(priority=High, weight=HEAVY)
   on_run proc(run: afkd.Run) { }
 }
 
@@ -902,12 +940,12 @@ totals :: proc(oere: list[int], kronor: list[float]) {{
 
 #[test]
 fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
-    // `??` on a `result[T, E]` unwraps an `.Ok` and falls back on `.Err` (§5.4); on a `T?`,
+    // `??` on a `result[T, E]` unwraps an `Ok` and falls back on `Err` (§5.4); on a `T?`,
     // a `result[T, E]?` among them, it falls back on `nil` alone and keeps a result whole.
     let program = ir_of(
         r#"lanes :: proc(r: result[int, str], maybe: result[int, str]?, n: int?) {
   a := r ?? 0
-  b := maybe ?? .Err("no lane — 車線なし")
+  b := maybe ?? Err("no lane — 車線なし")
   c := n ?? 1
   $ echo #{a} #{b ?? 2} #{c}
 }
@@ -961,8 +999,8 @@ go :: proc(x: str, lines: list[str]) -> str {
   b := FORM1
   c := FORM2 ?? ""
   n := match FORM3 {
-    .Ok(kib) => kib
-    .Err(_) => 0
+    Ok(kib) => kib
+    Err(_) => 0
   }
   "#{a} #{b} #{c} #{n}"
 }
@@ -1657,7 +1695,7 @@ site :: service(manual) {
 #[test]
 fn a_setting_reads_a_set_variable_past_its_fail_fallback() {
     // A `fail(…)` on the right of `??` in a setting runs only when the left side gives no
-    // value: a set variable is the setting's value, a result's `.Ok` its value, and an unset
+    // value: a set variable is the setting's value, a result's `Ok` its value, and an unset
     // one fails the load at the `fail`.
     let src = r#"import "afkd"; import "std:env"; import "std:int"; import "svc:webhook"
 
@@ -2549,7 +2587,7 @@ fn a_provider_config_file_reads_each_bare_word_as_a_word() {
     // key, an `enum?`, an optional list and a map (§5.2, §16.4). A word reads as a word, a
     // list of them as a list of words, bare or in brackets, and a map's entry as the member's
     // name.
-    const CASE: &str = "tests/conformance/config_files/a_provider_config_file_takes_no_dotted_word";
+    const CASE: &str = "tests/conformance/config_files/a_provider_config_file_takes_each_word_bare";
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(CASE);
     let read = |path: &str| {
         fs::read_to_string(root.join(path)).unwrap_or_else(|err| panic!("{path}: {err}"))
@@ -2683,7 +2721,7 @@ import "svc:interval"; import "@test/tracker"
 PRIO   :: tracker.Priority.Urgent
 PRIOS  :: [ tracker.Priority.Urgent, tracker.Priority.High ]
 KEY    :: "lin_api_鍵 — 日本"
-WS     :: tracker.Workspace{ api_key: KEY, watch: [ .Urgent ] }
+WS     :: tracker.Workspace{ api_key: KEY, watch: [ Urgent ] }
 ENV    :: { LOG: "info — 日本" }
 DESC   :: "日本 ✓"
 CAP    :: 2
@@ -2695,7 +2733,7 @@ FRI    :: time.Weekday.Fri
 DAYS   :: [ time.Weekday.Mon, FRI ]
 
 top_priority :: proc() -> tracker.Priority {
-  .Urgent
+  Urgent
 }
 
 work_days :: proc() -> list[time.Weekday] {
@@ -2812,7 +2850,7 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
         (
             "a struct",
             tracker,
-            "workspace tracker.Workspace{ api_key: KEY, watch: [ .Urgent ] }",
+            "workspace tracker.Workspace{ api_key: KEY, watch: [ Urgent ] }",
             &["workspace WS"],
         ),
         (
@@ -2996,8 +3034,8 @@ site :: service(manual) {{
   on_run proc(run: afkd.Run) {{
 {inner}
     match critic("review the diff — 差分") {{
-      .Ok(verdict) => $ echo "#{{verdict.notes}}"
-      .Err(e) => fail("critic: #{{e.message}}")
+      Ok(verdict) => $ echo "#{{verdict.notes}}"
+      Err(e) => fail("critic: #{{e.message}}")
     }}
     $ echo "#{{helper("help") ?? ""}}"
   }}

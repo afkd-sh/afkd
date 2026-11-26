@@ -72,7 +72,7 @@ impl ProcAt<'_> {
 
 /// What a call's callee is, as a proc running at load takes it.
 enum Callee<'p> {
-    /// A member it builds, by name: `.Ok(…)`, `.Failed(…)`, `Status.Failed(…)` (§5.2).
+    /// A member it builds, by name: `Ok(…)`, `Failed(…)`, `Status.Failed(…)` (§5.2).
     Member(String),
     /// `fail` or `fn.partial`, which take arguments of their own.
     Builtin(&'static str),
@@ -400,7 +400,7 @@ impl<'p> Scan<'_, 'p, '_> {
                 }
                 // A callee that is no name chain is an expression of its own.
                 let (root, _) = flatten(callee);
-                if !matches!(root.kind, ExprKind::Name(_) | ExprKind::EnumValue(_)) {
+                if !matches!(root.kind, ExprKind::Name(_)) {
                     self.expr(root);
                 }
                 for arg in args {
@@ -836,8 +836,13 @@ impl<'p> Resolver<'p, '_> {
         let (root, members) = flatten(callee);
         let value = || Callee::Reaches(format!("the proc value {}", self.text(file, callee.span)));
         let name = match &root.kind {
-            ExprKind::EnumValue(member) if members.is_empty() => {
-                return Callee::Member(member.name.clone())
+            // A member's word called, which no value of its spelling is in scope to be (§5.2).
+            ExprKind::Name(name)
+                if members.is_empty()
+                    && !is_local(name)
+                    && self.unbound_member_word(file, name) =>
+            {
+                return Callee::Member(name.clone())
             }
             ExprKind::Name(name) if name == "_" => return Callee::Open,
             ExprKind::Name(name) if !is_local(name) => name,
@@ -1843,8 +1848,7 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Bool(value) => Ok(Value::Bool(*value)),
             ExprKind::Nil => Ok(Value::Nil),
-            ExprKind::Name(name) => self.run_name(frame, name),
-            ExprKind::EnumValue(member) => Ok(Value::Str(member.name.clone())),
+            ExprKind::Name(name) => self.run_name(frame, expr.span, name),
             ExprKind::List(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for item in items {
@@ -1883,8 +1887,8 @@ impl<'p> Resolver<'p, '_> {
                     _ => Err(Stop::Stuck),
                 }
             }
-            // `nil` and a result's `.Err` take the right side, which runs only then; a
-            // result's `.Ok` gives its value (§5.4, §6.4).
+            // `nil` and a result's `Err` take the right side, which runs only then; a
+            // result's `Ok` gives its value (§5.4, §6.4).
             ExprKind::Binary {
                 op: BinaryOp::Coalesce,
                 lhs,
@@ -1948,11 +1952,19 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The value `name` reads: a local's, then a constant's, an instance's or a proc's.
-    fn run_name(&mut self, frame: &Frame<'p>, name: &str) -> Flow<Value> {
+    /// The value `name`, read at `span`, reads: a local's, then a constant's, an instance's or
+    /// a proc's; a word that names nothing, or only a type, and is spelled as a member is that
+    /// member's word, and one that names a value and a member is an error (§5.2).
+    fn run_name(&mut self, frame: &Frame<'p>, span: Span, name: &str) -> Flow<Value> {
         if let Some(local) = frame.get(name) {
             self.pay(local.size)?;
             return Ok(local.value.clone());
+        }
+        if self.unbound_member_word(frame.file, name) {
+            return Ok(Value::Str(name.to_owned()));
+        }
+        if self.names_value_and_member(frame.file, span, name) {
+            return Err(Stop::Stuck);
         }
         match self.lookup(frame.file, name) {
             Some(Target::Decl { pkg, decl }) => self.run_decl(frame.file, pkg, decl),
@@ -2509,7 +2521,7 @@ impl<'p> Resolver<'p, '_> {
 }
 
 /// What `pattern` binds when it takes `value`, as the engine matches (§7.12); `None` when it
-/// does not take it. A result's `.Ok(v)` and `.Err(e)` are members no enum declares with a
+/// does not take it. A result's `Ok(v)` and `Err(e)` are members no enum declares with a
 /// value.
 fn takes<'a>(pattern: &'a Pattern, value: &Value) -> Option<Vec<(&'a str, Value)>> {
     match (&pattern.kind, value) {

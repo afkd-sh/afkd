@@ -1,9 +1,10 @@
 // case: fail
 // spec: 2.4, 12.6
-// Code keeps its own spelling where a setting takes either: a bare word where code wants an
-// enum value is an unknown name, whether it is an agent's setting, a plugin action's
+// Code takes a bare word where an enum value is wanted only as one of the enum's members:
+// any other word is an unknown name, whether it is an agent's setting, a plugin action's
 // argument, a proc's argument, a typed local or a struct field. Where the enum is an agent's
-// or a plugin's, the hint writes it with its leading dot.
+// or a plugin's, the hint writes its nearest member, and where it is the config's own, the
+// resolver's hint writes the member in full.
 import "afkd"; import "svc:manual"; import "@test/kanban"; import "ai:claude"
 
 Stage :: enum { Canary, Stable }
@@ -16,17 +17,17 @@ Repo :: struct {
 promote :: proc(stage: Stage) { }
 
 tidy :: proc(card: kanban.Card) {
-  _ = kanban.move_to(card, "Review — 日本", at=Bottom) // error: unknown name "Bottom" // note: an enum value is written with a leading dot // hint: write .Bottom
+  _ = kanban.move_to(card, "Review — 日本", at=Botom) // error: unknown name "Botom" // hint: did you mean Bottom?
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     builder := claude.agent(
-      effort=High, // error: unknown name "High" // note: an enum value is written with a leading dot // hint: write .High
+      effort=Hih, // error: unknown name "Hih" // hint: did you mean High?
     )
-    promote(Canary) // error: unknown name "Canary"
-    s: Stage = Canary // error: unknown name "Canary"
-    r := Repo{ name: "web — ウェブ", stage: Canary } // error: unknown name "Canary"
+    promote(Canry) // error: unknown name "Canry" // hint: did you mean Stage.Canary?
+    s: Stage = Canry // error: unknown name "Canry" // hint: did you mean Stage.Canary?
+    r := Repo{ name: "web — ウェブ", stage: Canry } // error: unknown name "Canry" // hint: did you mean Stage.Canary?
     $ echo "#{s} #{r.name}"
   }
 }

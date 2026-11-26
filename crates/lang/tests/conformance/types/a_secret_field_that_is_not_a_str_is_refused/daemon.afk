@@ -9,6 +9,6 @@ import "@test/tracker"
 nightly :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
-    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .Urgent, .High ])
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ Urgent, High ])
   }
 }

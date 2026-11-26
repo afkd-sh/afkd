@@ -19,7 +19,7 @@ ship :: proc(t: Target, xs: list[str], x: str, ~site: Site) {
   if !(x in xs) { // error: in is not an operator; test membership with a call // hint: write !contains(xs, x)
     $ echo missing
   }
-  a := !(x in OWNERS) && .Staging in TARGETS // error: in is not an operator; test membership with a call // hint: write !has_key(OWNERS, x) // error: in is not an operator; test membership with a call // hint: write contains(TARGETS, .Staging)
+  a := !(x in OWNERS) && Staging in TARGETS // error: in is not an operator; test membership with a call // hint: write !has_key(OWNERS, x) // error: in is not an operator; test membership with a call // hint: write contains(TARGETS, Staging)
   b := "日本" in [ "a", "日本" ] // error: in is not an operator; test membership with a call // hint: write contains([ "a", "日本" ], "日本")
   c := x in [ ] // error: in is not an operator; test membership with a call // hint: write contains([ ], x)
   d := x in "abc" // error: in is not an operator; test membership with a call // hint: write has_key("abc", x) over a map, or contains("abc", x) over a list

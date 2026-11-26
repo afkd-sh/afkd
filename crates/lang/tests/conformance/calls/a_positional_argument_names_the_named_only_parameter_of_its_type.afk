@@ -1,7 +1,7 @@
 // case: fail
 // spec: 3.7, 6.2, 7.3
 // A positional argument past the positional parameters is the error of the first named-only
-// parameter that takes its type, or for a `.member` the first whose enum has it, and the
+// parameter that takes its type, or for a member's word the first whose enum has it, and the
 // hint writes it by name, `name=value`, a local of the parameter's own name too; when none
 // takes it, the error counts the positional parameters and the hint lists the named-only
 // ones, writing no fix.
@@ -17,9 +17,8 @@ site :: service(manual) {
     fast := claude.agent("opus") // error: model is named-only // hint: pass it by name: model="opus"
     _ = reviewer("x", "opus") // error: model is named-only // hint: pass it by name: model="opus"
     _ = reviewer("x", 5m) // error: timeout is named-only // hint: pass it by name: timeout=5m
-    _ = reviewer("x", .High) // error: effort is named-only // hint: pass it by name: effort=.High
+    _ = reviewer("x", High) // error: effort is named-only // hint: pass it by name: effort=High
     _ = reviewer("x", [ 1 ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a list[int]
-    _ = reviewer("x", .Urgent) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes .Urgent
     chat := claude.session(reviewer)
     _ = chat("x", "opus — 作品") // error: model is named-only // hint: pass it by name: model="opus — 作品"
     notify("deploy — 配備 ✓", 3) // error: retries is named-only // hint: pass it by name: retries=3

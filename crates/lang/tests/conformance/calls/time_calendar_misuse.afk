@@ -5,7 +5,7 @@
 // which a time cannot stand for and `== nil` cannot compare; `??` reads its time. A misspelt
 // member is the no-member error, near a member or not, a function is called, not read, and
 // `today` is no prelude function. `time.weekday` gives a `time.Weekday`, an enum, which is no
-// int and is not ordered; `.Fri` alone is hinted with it, and the type is no value.
+// int and is not ordered; `Fri` alone is hinted with it, and the type is no value.
 import "afkd"; import "svc:manual"; import "std:time"
 
 stamp :: service(manual) {
@@ -31,7 +31,7 @@ stamp :: service(manual) {
     q := time.weekday(t) >= 6 // error: cannot compare time.Weekday with int // hint: compare values of one type
     r := time.weekday(t) < time.weekday(t) // error: cannot order time.Weekday // hint: enum values are not ordered: compare them with == or !=
     s: int = time.weekday(t) // error: expected int, found time.Weekday // note: local s is declared here (daemon.afk:33)
-    u := .Fri // error: cannot tell which enum .Fri belongs to // hint: write u: time.Weekday = .Fri
+    u := Fri // error: unknown name "Fri" // hint: did you mean time.Weekday.Fri?
     v := time.Weekday // error: time.Weekday is a type, not a value // hint: write it where a type goes, as in p: time.Weekday
     $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{g} #{h} #{i} #{j} #{k} #{l} #{m} #{n} #{o} #{p}
     $ echo #{q} #{r} #{s} #{u} #{v}

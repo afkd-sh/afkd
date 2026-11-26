@@ -33,10 +33,10 @@ fn guarded_service(name: &str) -> String {
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {name}.marker") {{
-      .Ok(_) => {{
+      Ok(_) => {{
         $ touch {name}.marker
       }}
-      .Err(_) => {{ }}
+      Err(_) => {{ }}
     }}
   }}
 }}
@@ -904,11 +904,11 @@ r :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f ran.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         $ touch ran.marker
         afkd.quit()
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }
@@ -980,11 +980,11 @@ worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     match sh("test ! -f started.marker") {
-      .Ok(_) => {
+      Ok(_) => {
         $ touch started.marker
         $ echo $$ > child.pid; exec sleep 300
       }
-      .Err(_) => { }
+      Err(_) => { }
     }
   }
 }

@@ -26,13 +26,13 @@ site :: service(manual) {
     $ echo #{join(unique([ "b", "a", "b", "", "日本", "a", "" ]))}
     once := unique([ 0.0, -0.0, 1.0, 1.0 ])
     $ echo #{len(once)} #{once[0]} #{once[1]}
-    targets := unique([ Target.Production, .Staging, .Production ])
-    $ echo #{len(targets)} #{targets[0] == .Production} #{targets[1] == .Staging}
+    targets := unique([ Target.Production, Staging, Production ])
+    $ echo #{len(targets)} #{targets[0] == Production} #{targets[1] == Staging}
     mirrors := unique([ Mirror{ name: "日本", port: 1 }, Mirror{ name: "web", port: 2 }, Mirror{ name: "日本", port: 1 } ])
     $ echo #{len(mirrors)} #{mirrors[0].name} #{mirrors[1].name}
     $ echo #{join(keys(OWNERS))} + #{join(values(OWNERS))}
     mut seen: map[Target, int] = { }
-    seen[.Staging] = 1
+    seen[Staging] = 1
     seen[targets[0]] = 2
     $ echo #{keys(seen)[0]},#{keys(seen)[1]} #{values(seen)[0]} #{values(seen)[1]}
     nothing: map[str, int] = { }

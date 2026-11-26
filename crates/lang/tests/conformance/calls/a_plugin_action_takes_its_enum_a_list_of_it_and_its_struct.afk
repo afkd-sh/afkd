@@ -2,7 +2,7 @@
 // spec: 13.5, 2.4, 2.5
 // env: TRACKER_KEY=lin_api_0123456789
 // `@test/tracker`'s actions take its own types: `create` a `Workspace` and a named
-// `priority`, an enum written `.High`; `filter` a list of priorities; `weigh` a map of them beside the issue
+// `priority`, an enum written `High`; `filter` a list of priorities; `weigh` a map of them beside the issue
 // it acts on. The struct is built in a constant or in a proc and passed whole. An action may
 // return one of the plugin's types: `me` its `Workspace`, `ranks` a `list[Priority]`, each a
 // result read with `match` or `??`.
@@ -18,17 +18,17 @@ workspace :: proc(key: str) -> tracker.Workspace {
 nightly :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
-    issue := tracker.create(WS, "Fix the login — ログイン", priority=.High) ?? fail("not created")
+    issue := tracker.create(WS, "Fix the login — ログイン", priority=High) ?? fail("not created")
     _ = tracker.create(workspace("lin_api_other"), "second\nline")
-    match tracker.filter(WS, [ .Urgent, .High ]) {
-      .Ok(_) => { }
-      .Err(e) => fail("tracker.filter: #{e.message}")
+    match tracker.filter(WS, [ Urgent, High ]) {
+      Ok(_) => { }
+      Err(e) => fail("tracker.filter: #{e.message}")
     }
     _ = tracker.filter(workspace("k"), [ ])
-    _ = tracker.weigh(issue, { design: .Low, "bug fix": .Urgent })
+    _ = tracker.weigh(issue, { design: Low, "bug fix": Urgent })
     match tracker.me(WS) {
-      .Ok(me) => $ echo "#{me.base_url} #{len(me.watch)}"
-      .Err(e) => fail(e.message)
+      Ok(me) => $ echo "#{me.base_url} #{len(me.watch)}"
+      Err(e) => fail(e.message)
     }
     ranks: list[tracker.Priority] = tracker.ranks(WS) ?? [ ]
     for p in ranks {

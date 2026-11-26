@@ -13,7 +13,7 @@ Level :: enum { Low, High }
 Build :: enum { Queued, Running(int), Failed(str, int) }
 Row :: struct { name: str, level: Level, seats: int? }
 
-KIA :: Row{ name: "Kia — 日本", level: .High, seats: nil }
+KIA :: Row{ name: "Kia — 日本", level: High, seats: nil }
 
 FLAT    :: json.encode(KIA)
 PRETTY  :: json.encode([ KIA ], indent=true)

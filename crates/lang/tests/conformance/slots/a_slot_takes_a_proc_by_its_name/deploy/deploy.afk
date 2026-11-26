@@ -16,7 +16,7 @@ publish :: proc(r: afkd.Run, changed: list[str]) {
 /// Parameters:
 ///   c : The card.
 claim :: proc(c: kanban.Card) {
-  _ = kanban.move_to(c, "進行中 🚧", at=.Top)
+  _ = kanban.move_to(c, "進行中 🚧", at=Top)
 }
 
 /// Reports a run's outcome on its card.

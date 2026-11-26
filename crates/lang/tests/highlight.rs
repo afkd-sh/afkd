@@ -77,7 +77,7 @@ nightly :: service(kanban.board) {
     jailed repo_only { sh("ls") }
     with queue(heavy) { sh("make") }
     for i in 0..<len(hooks) { time.sleep(1s) }
-    if reply.verdict == .Blocked { return false }
+    if reply.verdict == Blocked { return false }
     seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
     first := slice(sort(keys({ b: 2 })), 0, to=1)
     inspect(first)
@@ -173,7 +173,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("time", 0, Identity),
         ("sleep", 0, Plain),
         ("1s", 0, Literal),
-        (".Blocked", 0, Literal),
+        ("Blocked", 0, Identity),
         ("false", 0, Literal),
         ("self", 0, Structure),
         ("??", 1, Structure),
@@ -256,7 +256,7 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 #[test]
 fn nil_paints_as_a_literal_as_a_results_value_type_too() {
     let src = "import \"std:fs\"\n\nmake :: proc(p: str) -> result[nil, fs.Error] {\n  \
-               .Ok(nil) // 日本 ✓\n}\n";
+               Ok(nil) // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "nil", 0), Role::Literal);
     assert_eq!(role_of(src, "nil", 1), Role::Literal);
     assert_tiles(src);
@@ -595,15 +595,15 @@ fn re_is_a_namespace_only_before_a_dot() {
 fn match_is_a_keyword_only_where_a_statement_starts() {
     // `match` before the value it matches starts a statement; before a string, `:=` or
     // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
-    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      .Ok(lane) => $ echo #{lane}\n      .Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return .Err(name)\n}\n";
+    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return Err(name)\n}\n";
     assert_eq!(role_of(src, "match", 0), Role::Plain);
     assert_eq!(role_of(src, "match", 1), Role::Structure);
     assert_eq!(role_of(src, "=>", 0), Role::Structure);
-    assert_eq!(role_of(src, "Ok", 0), Role::Literal);
-    assert_eq!(role_of(src, "Err", 0), Role::Literal);
+    assert_eq!(role_of(src, "Ok", 0), Role::Identity);
+    assert_eq!(role_of(src, "Err", 0), Role::Identity);
     assert_eq!(role_of(src, "match", 2), Role::Plain);
     assert_eq!(role_of(src, "result", 0), Role::Identity);
-    assert_eq!(role_of(src, "Err", 1), Role::Literal);
+    assert_eq!(role_of(src, "Err", 1), Role::Identity);
     assert_tiles(src);
     let local = "go :: proc() {\n  match := 1\n  result := match\n}\n";
     assert_eq!(role_of(local, "match", 0), Role::Plain);
@@ -749,20 +749,21 @@ fn a_slots_proc_paints_as_it_does_in_a_declaration() {
 }
 
 #[test]
-fn enum_values_are_literals_and_field_access_is_not() {
-    // A `.name` where an operand starts is a value, as `true` is; the `.` of a field, of a
-    // call's or an index's result, of a copy index and the point in a float are not.
+fn bare_members_are_capitalised_names_and_field_access_is_not() {
+    // A member is written bare, so it paints as any capitalised name does, a type's; the `.`
+    // of a field, of a call's or an index's result, of a copy index and the point in a float
+    // are not a value's.
     use Role::*;
-    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == .Blocked {\n    return .Blocked\n  }\n  board.move_to(card, \"In Progress\", at=.Top)\n  ok := fs.is_file(path) && contains(stages, .Canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(.Rejected) } // 日本 ✓\n  return .Approved\n}\n";
+    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == Blocked {\n    return Blocked\n  }\n  board.move_to(card, \"In Progress\", at=Top)\n  ok := fs.is_file(path) && contains(stages, Canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(Rejected) } // 日本 ✓\n  return Approved\n}\n";
     assert_roles(
         src,
         &[
-            (".Blocked", 0, Literal),
-            (".Blocked", 1, Literal),
-            (".Top", 0, Literal),
-            (".Canary", 0, Literal),
-            (".Rejected", 0, Literal),
-            (".Approved", 0, Literal),
+            ("Blocked", 0, Identity),
+            ("Blocked", 1, Identity),
+            ("Top", 0, Identity),
+            ("Canary", 0, Identity),
+            ("Rejected", 0, Identity),
+            ("Approved", 0, Identity),
             ("fs", 0, Identity),
             (".is_file", 0, Plain),
             ("move_to", 0, Plain),
@@ -873,7 +874,7 @@ fn the_global_types_paint_before_a_bracket_and_a_local_named_list_elsewhere() {
     // `list`, `map` or `result` is a plain name, but before a `[`, where nothing tells an
     // index from a type, it paints as the type does.
     use Role::*;
-    let src = "lanes :: proc(names: list[str], owners: map[str, int]) -> result[int, str] {\n  list := [ \"日本\", \"Zoë\" ]\n  map := { a: 1 }\n  result := list[0]\n  return .Ok(map[\"a\"] + len(result))\n}\n";
+    let src = "lanes :: proc(names: list[str], owners: map[str, int]) -> result[int, str] {\n  list := [ \"日本\", \"Zoë\" ]\n  map := { a: 1 }\n  result := list[0]\n  return Ok(map[\"a\"] + len(result))\n}\n";
     assert_roles(
         src,
         &[
@@ -1108,20 +1109,20 @@ fn a_compound_duration_is_one_literal() {
 #[test]
 fn a_member_s_values_paint_as_types_built_and_bound() {
     // A member that carries values (§2.4) is written in a type's case, so it paints as one
-    // beside its types; building one paints `.Failed` as an enum value, and `Build.Running`
-    // as any `Enum.Member` is, a type then a member; a pattern's places are names the arm binds.
-    let src = "Build :: enum {\n  Queued,\n  /// It builds, on its lane — 日本.\n  Running(int),\n  Failed(str, int),\n}\n\nstate :: proc(ok: bool) -> Build {\n  if ok { return .Failed(\"red ✓\", 101) }\n  Build.Running(2)\n}\n\nreport :: proc(b: Build) {\n  match b {\n    .Failed(why, _) => fail(why)\n    _ => $ echo fine\n  }\n}\n";
+    // beside its types; building one paints `Failed` as a capitalised name, as `Build.Running`
+    // is, any `Enum.Member`, a type then a member; a pattern's places are names the arm binds.
+    let src = "Build :: enum {\n  Queued,\n  /// It builds, on its lane — 日本.\n  Running(int),\n  Failed(str, int),\n}\n\nstate :: proc(ok: bool) -> Build {\n  if ok { return Failed(\"red ✓\", 101) }\n  Build.Running(2)\n}\n\nreport :: proc(b: Build) {\n  match b {\n    Failed(why, _) => fail(why)\n    _ => $ echo fine\n  }\n}\n";
     for (needle, nth, role) in [
         ("Running", 0, Role::Identity),
         ("int", 0, Role::Identity),
         ("Failed", 0, Role::Identity),
         ("str", 0, Role::Identity),
         ("int", 1, Role::Identity),
-        (".Failed", 0, Role::Literal),
+        ("Failed", 1, Role::Identity),
         ("101", 0, Role::Literal),
         ("Build", 2, Role::Identity),
         ("Running", 1, Role::Identity),
-        (".Failed", 1, Role::Literal),
+        ("Failed", 2, Role::Identity),
         ("why", 0, Role::Plain),
         ("_", 0, Role::Plain),
     ] {

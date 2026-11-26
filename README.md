@@ -78,14 +78,14 @@ bump :: proc() {
       migration guide, then migrate.
     `
     ) {
-      .Ok(_) => { }
-      .Err(e) => fail(e.message)
+      Ok(_) => { }
+      Err(e) => fail(e.message)
     }
     // no changes: the run ends here
     r := $ git commit -am deps
     match r {
-      .Ok(_) => { }
-      .Err(_) => return
+      Ok(_) => { }
+      Err(_) => return
     }
     // don't take the agent's word
     $ cargo test
@@ -101,8 +101,8 @@ weekly_bump :: service(daily) {
 
   on_run proc(run) {
     match git.fetch("origin", "main") {
-      .Ok(_) => { }
-      .Err(r) => fail(r.message)
+      Ok(_) => { }
+      Err(r) => fail(r.message)
     }
     bump()
   }

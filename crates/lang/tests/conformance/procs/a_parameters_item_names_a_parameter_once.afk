@@ -22,8 +22,8 @@ import "afkd"; import "svc:manual"
 /// Returns whether it passed.
 run_check :: proc(name: str, dir := ".") -> bool {
   match exec([ "make", "-C", dir, name ]) {
-    .Ok(_) => true
-    .Err(_) => false
+    Ok(_) => true
+    Err(_) => false
   }
 }
 

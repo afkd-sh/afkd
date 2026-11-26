@@ -80,9 +80,9 @@ pub enum Value {
         /// The fields.
         fields: Entries,
     },
-    /// A member of an enum that carries values (§5.2), `.Failed("red", 101)`: a member
+    /// A member of an enum that carries values (§5.2), `Failed("red", 101)`: a member
     /// that carries none is its name, a [`Str`](Self::Str). A result a proc builds at load
-    /// (§5.4) is the member `.Ok(value)` or `.Err(error)`, which no enum declares with a
+    /// (§5.4) is the member `Ok(value)` or `Err(error)`, which no enum declares with a
     /// value.
     Member {
         /// The member's name.
@@ -265,7 +265,7 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
-/// `Repo{ branch: "main", path: "/srv" }`, `.Failed("red", 101)`, a std error as a struct of
+/// `Repo{ branch: "main", path: "/srv" }`, `Failed("red", 101)`, a std error as a struct of
 /// its fields, `Error{ message: "not a number" }`, an instance by its name, `staging`, a proc
 /// by its identity, `lint`, and a bound one as its `fn.partial`,
 /// `fn.partial(comment, text="hi")`.
@@ -304,7 +304,7 @@ impl fmt::Display for Value {
                 entries_text(fields, f)
             }
             Self::Member { name, values } => {
-                write!(f, ".{name}(")?;
+                write!(f, "{name}(")?;
                 for (i, value) in values.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
@@ -678,14 +678,14 @@ const CONST_HINT: &str = "a constant holds literals, other constants, env.get(�
 const LOCAL_CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), \
      operators, interpolation, lists, maps and struct literals";
 
-/// What `left ?? right` gives (§6.4): `right` for `nil` and for a result's `.Err`, a result's
-/// `.Ok` value, and `left` itself otherwise, as a run's `??` gives.
+/// What `left ?? right` gives (§6.4): `right` for `nil` and for a result's `Err`, a result's
+/// `Ok` value, and `left` itself otherwise, as a run's `??` gives.
 pub(crate) fn coalesced(left: Value, right: Value) -> Value {
     coalesce_left(left).unwrap_or(right)
 }
 
-/// What `left ?? …` keeps of its left side (§6.4): a result's `.Ok` value, or `left` itself;
-/// `None` for `nil` and for a result's `.Err`, where the right side stands in.
+/// What `left ?? …` keeps of its left side (§6.4): a result's `Ok` value, or `left` itself;
+/// `None` for `nil` and for a result's `Err`, where the right side stands in.
 pub(crate) fn coalesce_left(left: Value) -> Option<Value> {
     match left {
         Value::Nil => None,
@@ -703,7 +703,7 @@ pub(crate) fn coalesce_left(left: Value) -> Option<Value> {
 /// constant evaluator, the IR builder and a settings file's check report it alike.
 pub(crate) fn fallback_failed(span: Span, reason: &str) -> Diagnostic {
     Diagnostic::error(span, format!("failed at load: {reason}")).hint(
-        "the fail(…) after ?? runs when the left side is nil or an .Err at load; set what the \
+        "the fail(…) after ?? runs when the left side is nil or an Err at load; set what the \
          left side reads, or give ?? a value to fall back on",
     )
 }
@@ -714,7 +714,7 @@ pub(crate) fn fallback_failed(span: Span, reason: &str) -> Diagnostic {
 fn fail_outside_a_fallback(span: Span) -> Diagnostic {
     Diagnostic::error(span, "a constant must be known at load: a call is not").hint(
         "in a constant's value, fail(…) runs only as the right side of ??, when the left side \
-         is nil or an .Err: env.get(\"TOKEN\") ?? fail(\"TOKEN is unset\")",
+         is nil or an Err: env.get(\"TOKEN\") ?? fail(\"TOKEN is unset\")",
     )
 }
 
@@ -1036,7 +1036,6 @@ impl<'p> Resolver<'p, '_> {
     fn expr_shape(&mut self, cx: Cx, expr: &'p Expr) -> Shape<'p> {
         match &expr.kind {
             ExprKind::Paren(inner) => self.expr_shape(cx, inner),
-            ExprKind::EnumValue(_) => Shape::Enum,
             ExprKind::List(items) => {
                 let item = items.first();
                 let item = item.map_or(Shape::Other, |item| self.expr_shape(cx, item));
@@ -1052,6 +1051,10 @@ impl<'p> Resolver<'p, '_> {
                 .map_or(Shape::Other, |(pkg, decl)| {
                     self.named_shape(cx.file, pkg, decl, ALIAS_DEPTH)
                 }),
+            // A member's word, which no value of its spelling is in scope to be (§5.2).
+            ExprKind::Name(name) if name != "_" && self.unbound_member_word(cx.file, name) => {
+                Shape::Enum
+            }
             ExprKind::Name(name) if name != "_" => match self.lookup(cx.file, name) {
                 Some(Target::Decl { pkg, decl }) => self.decl_shape(cx.file, pkg, decl),
                 _ => Shape::Other,
@@ -1422,7 +1425,6 @@ impl<'p> Resolver<'p, '_> {
                 None
             }
             ExprKind::Name(name) => self.eval_name(cx, name, span),
-            ExprKind::EnumValue(member) => Some(Value::Str(member.name.clone())),
             ExprKind::List(items) => {
                 let items: Vec<Option<Value>> =
                     items.iter().map(|item| self.eval(cx, item)).collect();
@@ -1456,6 +1458,13 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Call { callee, args } if self.is_std(cx, callee, "env", "get") => {
                 self.env_get(cx, args)
+            }
+            // A word that names a value and a member is neither, reported (§5.2).
+            ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Name(name)
+                    if self.names_value_and_member(cx.file, callee.span, name)) =>
+            {
+                None
             }
             ExprKind::Call { callee, args } => match self.member_call(cx, callee) {
                 // Every value is evaluated, so every name in them resolves.
@@ -1693,8 +1702,19 @@ impl<'p> Resolver<'p, '_> {
                 }
                 ok.then(|| Value::Map(Entries::first_wins(map)))
             }
+            // A word that names a value and a member is neither, reported (§5.2).
+            (Shape::Enum, ExprKind::Name(word))
+                if self.names_value_and_member(cx.file, expr.span, word) =>
+            {
+                None
+            }
             // The checker reports a word that is not one of the enum's members.
             (Shape::Enum, ExprKind::Name(word)) if !self.names_constant(cx.file, word) => {
+                Some(Value::Str(word.clone()))
+            }
+            // A member's word of an enum a std package or a plugin declares, which no shape
+            // names (§5.2); the checker judges its enum.
+            (_, ExprKind::Name(word)) if word != "_" && self.unbound_member_word(cx.file, word) => {
                 Some(Value::Str(word.clone()))
             }
             (_, ExprKind::Name(word)) if word != "_" && self.lookup(cx.file, word).is_none() => {
@@ -1714,20 +1734,71 @@ impl<'p> Resolver<'p, '_> {
         )
     }
 
-    /// The member `callee` names when the call it is the callee of builds an enum's member
-    /// (§5.2): `.member`, `Enum.member` or `pkg.Enum.member`. Whether the enum has it, and
-    /// whether it carries values, is the checker's.
-    fn member_call(&self, cx: Cx, callee: &Expr) -> Option<String> {
-        // `.Ok(…)` and `.Err(…)` build a result, which no constant holds.
-        if let ExprKind::EnumValue(member) = &callee.kind {
-            return result_member(&member.name)
-                .is_none()
-                .then(|| member.name.clone());
+    /// Whether `name`, read in `file`, names nothing, or only a type, and is spelled as a
+    /// member some enum the file sees has, or as a result's `Ok` or `Err` (§5.2): the word a
+    /// bare member is at load, whose enum the checker alone judges.
+    pub(crate) fn unbound_member_word(&self, file: FileId, name: &str) -> bool {
+        let unbound = match self.lookup(file, name) {
+            None => true,
+            Some(Target::Decl { decl, .. }) => matches!(
+                decl.value,
+                DeclValue::Struct(_)
+                    | DeclValue::Enum(_)
+                    | DeclValue::Schema(_)
+                    | DeclValue::Alias(_)
+            ),
+            Some(_) => false,
+        };
+        unbound && self.member_word(file, name)
+    }
+
+    /// Reports `name`, read at `span` in `file`, when it names a value, a constant, instance,
+    /// proc or definition, and is also spelled as a member of an enum the file sees: a word
+    /// at load is not guessed to be either (§5.2). Whether it was reported.
+    fn names_value_and_member(&mut self, file: FileId, span: Span, name: &str) -> bool {
+        // Every member is `Ada_Case` (§1.5), so no value spelled otherwise is one's word.
+        if !crate::naming::Case::Ada.fits(name) {
+            return false;
         }
+        let Some(Target::Decl { decl, .. }) = self.lookup(file, name) else {
+            return false;
+        };
+        let noun = match &decl.value {
+            DeclValue::Const(_) => "constant",
+            DeclValue::Instance(_) => "instance",
+            DeclValue::Proc(_) => "proc",
+            DeclValue::Def(def) => def.kind.as_str(),
+            _ => return false,
+        };
+        let Some(ty) = self.enums_with_member(file, name).into_iter().next() else {
+            return false;
+        };
+        self.push(
+            file,
+            Diagnostic::error(
+                span,
+                format!("\"{name}\" could be the {noun} {name} or the member {ty}.{name}"),
+            )
+            .hint(format!(
+                "write {ty}.{name} for the member, or rename the {noun}"
+            )),
+        );
+        true
+    }
+
+    /// The member `callee` names when the call it is the callee of builds an enum's member
+    /// (§5.2): a bare `Member`, `Enum.Member` or `pkg.Enum.Member`. Whether the enum has it,
+    /// and whether it carries values, is the checker's. `Ok(…)` and `Err(…)` build a result,
+    /// which no constant holds.
+    fn member_call(&self, cx: Cx, callee: &Expr) -> Option<String> {
         let (root, members) = flatten(callee);
         let ExprKind::Name(name) = &root.kind else {
             return None;
         };
+        if members.is_empty() {
+            return (result_member(name).is_none() && self.unbound_member_word(cx.file, name))
+                .then(|| name.clone());
+        }
         let is_enum = |decl: &ast::Decl| matches!(decl.value, DeclValue::Enum(_));
         // An alias of an enum builds its members as the enum does (§5.12).
         let target = self.enum_target(cx.file, self.lookup(cx.file, name));
@@ -1869,7 +1940,6 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Nil
             | ExprKind::SelfRef
             | ExprKind::Name(_)
-            | ExprKind::EnumValue(_)
             | ExprKind::Type(_)
             | ExprKind::Types(_)
             | ExprKind::Error => {}
@@ -1901,7 +1971,25 @@ impl<'p> Resolver<'p, '_> {
             self.discard_read(cx.file, span);
             return None;
         }
-        match self.lookup_at(cx.file, name, span) {
+        let found = self.lookup_at(cx.file, name, span);
+        // A word that names nothing, or only a type, and is spelled as a member is that
+        // member's word; the checker alone judges its place (§5.2).
+        let unbound = match &found {
+            None => true,
+            Some(Target::Decl { decl, .. }) => matches!(
+                decl.value,
+                DeclValue::Struct(_)
+                    | DeclValue::Enum(_)
+                    | DeclValue::Schema(_)
+                    | DeclValue::Alias(_)
+            ),
+            Some(_) => false,
+        };
+        if unbound && self.member_word(cx.file, name) {
+            return Some(Value::Str(name.to_owned()));
+        }
+        match found {
+            Some(Target::Decl { .. }) if self.names_value_and_member(cx.file, span, name) => None,
             // The code walk reports it, saying what a local definition cannot read.
             None if cx.local => None,
             None if name == "run" => {
@@ -2444,8 +2532,8 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
 
 /// `expr`'s value at load when it is built from literals: a literal, a negated one, an
 /// interpolated string, a list or map of them, parentheses, and a `??` whose left side is
-/// known, which gives what the evaluator and the IR builder load (§6.4): a result's `.Ok`
-/// value, the right side for `nil` and a result's `.Err`, and the left side otherwise.
+/// known, which gives what the evaluator and the IR builder load (§6.4): a result's `Ok`
+/// value, the right side for `nil` and a result's `Err`, and the left side otherwise.
 /// Every other expression is `leaf`'s to value. The settings check and a settings-only file
 /// read values this way; neither reports what has no value.
 pub(crate) fn load_time_value(expr: &Expr, leaf: &dyn Fn(&Expr) -> Option<Value>) -> Option<Value> {
@@ -3187,7 +3275,7 @@ mod tests {
         }
 
         // The right side is read only when the left gives no value: a `fail(…)` there has none,
-        // so a result's `.Ok` is still read past it, and `.Err` and `nil` give nothing, which
+        // so a result's `Ok` is still read past it, and `Err` and `nil` give nothing, which
         // the IR builder reports as the load failing.
         let required = coalesce_setting(
             "capacity int.from_str(env.get(\"AFKD_HAND_LANES\") ?? \"\") \

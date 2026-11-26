@@ -241,7 +241,7 @@ UNSET [UNSET] = nil
 #[test]
 fn a_fail_fallback_gives_the_variable_where_it_is_set() {
     // A `fail(…)` on the right of `??` runs only when the left side gives no value: a set
-    // variable is the constant's value, an empty one `""`, a result's `.Ok` its value, and
+    // variable is the constant's value, an empty one `""`, a result's `Ok` its value, and
     // the form gives its value in a list item and an interpolation too. An unset one fails
     // that constant alone, and what reads it.
     let dir = config_dir(&[(
@@ -325,8 +325,8 @@ fn a_proc_at_load_reads_a_std_errors_field() {
 /// Returns the error's message.
 why :: proc() -> str {
   match int.from_str("x — 日本") {
-    .Ok(n) => "#{n}"
-    .Err(e) => e.message
+    Ok(n) => "#{n}"
+    Err(e) => e.message
   }
 }
 
@@ -832,8 +832,8 @@ Q    :: big.q
 fn only_an_enum_of_plain_members_hints_its_members_under_a_mismatch() {
     // A value of another type where a member goes is the mismatch, hinted with the members a
     // setting writes bare only where the enum's members carry nothing (§5.2). A field of an
-    // enum with a member that carries values is set in full, so its mismatch, through a
-    // constant or written in place, has no such hint.
+    // enum with a member that carries values is typed as code types it, so its mismatch,
+    // through a constant or written in place, has no such hint.
     let dir = config_dir(&[(
         "daemon.afk",
         r"
@@ -882,7 +882,7 @@ daemon.afk:19:9: error: expected Build, found int
 
 #[test]
 fn an_unknown_word_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_key() {
-    // A word a setting does not take, bare or dotted, with no near member, is one error
+    // A word a setting does not take, with no near member, is one error
     // whose hint writes one it does take (§4.3, §5.2): for an entry value of a map, the entry
     // with its key as written, `such as a: Red`, since the setting's key would write a word
     // where a map is expected; for a whole value and a list item, the key, `such as one Red`.
@@ -905,9 +905,9 @@ big :: Batch {
   one  Blue
   days Blue, Green
   bad  { a: Blue }
-  dot  { a: Green, b: .Blue }
+  dot  { a: Green, b: Blue }
   opt  { a: Blue }
-  may  { a: .Blue }
+  may  { a: Blue }
   q    { "x-y": Blue }
 }
 "#,
@@ -932,8 +932,8 @@ daemon.afk:17:13: error: bad has no value "Blue"
   hint: write one of its words, such as a: Red
   note: bad takes Red or Green
 daemon.afk:18:23: error: dot has no value "Blue"
-  dot  { a: Green, b: .Blue }
-                      ^^^^^
+  dot  { a: Green, b: Blue }
+                      ^^^^
   hint: write one of its words, such as b: Red
   note: dot takes Red or Green
 daemon.afk:19:13: error: opt has no value "Blue"
@@ -942,8 +942,8 @@ daemon.afk:19:13: error: opt has no value "Blue"
   hint: write one of its words, such as a: Red
   note: opt takes Red or Green
 daemon.afk:20:13: error: may has no value "Blue"
-  may  { a: .Blue }
-            ^^^^^
+  may  { a: Blue }
+            ^^^^
   hint: write one of its words, such as a: Red
   note: may takes Red or Green
 daemon.afk:21:17: error: q has no value "Blue"
@@ -989,7 +989,7 @@ Target :: schema {
 LIVE     :: Stage.Canary
 LANES    :: [ Stage.Canary, Stage.Stable ]
 BY       :: { web: Stage.Canary, "docs — 日本": Stage.Stable }
-WEB_REPO :: Repo{ name: "web — ウェブ", stage: .Canary }
+WEB_REPO :: Repo{ name: "web — ウェブ", stage: Canary }
 NOTE     :: "note — 日本"
 RETRIES  :: 3
 WAIT     :: 5m
@@ -1002,7 +1002,7 @@ bare :: Target {
   order   Canary, Stable
   one     Canary
   by      { web: Canary, "docs — 日本": Stable }
-  repo    Repo{ name: "web — ウェブ", stage: .Canary }
+  repo    Repo{ name: "web — ウェブ", stage: Canary }
   note    "note — 日本"
   retries 3
   wait    5m

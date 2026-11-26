@@ -793,17 +793,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/bar_before_a_match_arm",
             "unexpected `|` before a match arm",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | .Ok(v) => return v\n    .Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
-        ),
-        main_case(
-            "parser/a_result_word_in_a_pattern",
-            "expected a pattern",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) => return v\n    .Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
-        ),
-        main_case(
-            "resolve/a_result_word_as_a_value",
-            "unknown name \"Err\"",
-            "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Err(\"負 — #{n}\")\n  }\n  return .Ok(n / 2)\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | Ok(v) => return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
             "parser/parallel_argument",
@@ -1474,7 +1464,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/a_pattern_binds_a_name_twice",
             "\"why\" is already declared",
-            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    .Failed(why, why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    Failed(why, why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "resolve/shadowing",
@@ -1849,7 +1839,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/nil_of_a_result_compared",
             "is always nil",
-            "import \"std:fs\"\ngo :: proc() {\n  match fs.make_dir(\"/srv/キャッシュ ✓\") {\n    .Ok(made) => {\n      if made == nil {\n        $ echo made\n      }\n    }\n    .Err(e) => fail(e.message)\n  }\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  match fs.make_dir(\"/srv/キャッシュ ✓\") {\n    Ok(made) => {\n      if made == nil {\n        $ echo made\n      }\n    }\n    Err(e) => fail(e.message)\n  }\n}\n",
         ),
         main_case(
             "check/ok_on_a_result",
@@ -2233,33 +2223,33 @@ fn cases() -> Vec<Case> {
         .installed(&[("@test/kanban", Provider)]),
         main_case(
             "check/no_enum_member",
-            "Target has no member \"Stagng\"",
-            "Target :: enum { Staging, Production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(.Stagng)\n}\n",
+            "unknown name \"Stagng\"",
+            "Target :: enum { Staging, Production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(Stagng)\n}\n",
         ),
         main_case(
             "check/enum_value_without_its_type",
-            "cannot tell which enum .Staging belongs to",
-            "Target :: enum { Staging, Production }\n\ngo :: proc() {\n  t := .Staging\n}\n",
+            "unknown name \"Staging\"",
+            "Target :: enum { Staging, Production }\n\ngo :: proc() {\n  t := Staging\n}\n",
         ),
         main_case(
             "check/a_member_build_without_its_enum",
-            "cannot tell which enum .Running belongs to",
-            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc() {\n  $ echo #{.Running(2)} 走行\n}\n",
+            "unknown name \"Running\"",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc() {\n  $ echo #{Running(2)} 走行\n}\n",
         ),
         main_case(
             "check/a_member_build_as_an_untyped_default",
-            "cannot tell which enum .Running belongs to",
-            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b := .Running(1)) {\n}\n",
+            "unknown name \"Running\"",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b := Running(1)) {\n}\n",
         ),
         main_case(
             "check/a_member_build_of_a_plain_member",
             "Build.Queued takes no values",
-            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.Queued(1))\n}\n",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(Queued(1))\n}\n",
         ),
         main_case(
             "check/a_member_build_names_its_values",
             "the values a member carries have no names",
-            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.Failed(why=\"clippy は赤\", code=101))\n}\n",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(Failed(why=\"clippy は赤\", code=101))\n}\n",
         ),
         main_case(
             "check/a_member_build_with_too_few_values",
@@ -2269,7 +2259,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_member_without_its_values",
             "Build.Failed takes 2 values",
-            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(.Failed)\n}\n",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\nship :: proc(b: Build) {\n}\n\ngo :: proc() {\n  ship(Failed)\n}\n",
         ),
         main_case(
             "check/an_enum_carrying_values_keys_no_map",
@@ -2283,8 +2273,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/bare_enum_word",
-            "unknown name \"Top\"",
-            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  _ = kanban.move_to(card, \"Review — 査読\", at=Top)\n}\n",
+            "unknown name \"Tpo\"",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  _ = kanban.move_to(card, \"Review — 査読\", at=Tpo)\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -2955,7 +2945,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/top_level_agent_call",
             "an agent declared with :: is a block: agent(claude) { … }",
-            "import \"ai:claude\"\n\nVerdict :: struct { pass: bool, notes: str }\n\ncritic :: claude.agent[Verdict](model=\"opus\", effort=.High, allow=[ \"Read\", \"Grep — 日本\" ])\n",
+            "import \"ai:claude\"\n\nVerdict :: struct { pass: bool, notes: str }\n\ncritic :: claude.agent[Verdict](model=\"opus\", effort=High, allow=[ \"Read\", \"Grep — 日本\" ])\n",
         ),
         main_case(
             "check/local_agent_block",
@@ -2974,8 +2964,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/local_enum_member_names_its_enum",
-            "cannot tell which enum .High belongs to",
-            "import \"ai:claude\"\n\ngo :: proc() -> claude.Effort {\n  effort := .High\n  return effort\n}\n",
+            "unknown name \"High\"",
+            "import \"ai:claude\"\n\ngo :: proc() -> claude.Effort {\n  effort := High\n  return effort\n}\n",
         ),
         main_case(
             "check/plugin_agent_declares_a_reply_type",
@@ -3054,27 +3044,27 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_match_arm_after_any",
             "this arm never runs",
-            "Level :: enum { Low, High }\n\ngo :: proc(level: Level) {\n  match level {\n    _ => $ echo 日本\n    .Low => $ echo low\n  }\n}\n",
+            "Level :: enum { Low, High }\n\ngo :: proc(level: Level) {\n  match level {\n    _ => $ echo 日本\n    Low => $ echo low\n  }\n}\n",
         ),
         main_case(
             "check/a_match_case_with_two_arms",
-            ".Ok has two arms",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .Ok(v) => $ echo #{v}\n    .Ok(w) => $ echo #{w}\n    .Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+            "Ok has two arms",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(v) => $ echo #{v}\n    Ok(w) => $ echo #{w}\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
             "check/a_match_missing_a_case",
-            "match does not cover .Medium and .High",
-            "Level :: enum { Low, Medium, High }\n\ngo :: proc(level: Level) {\n  match level {\n    .Low => $ echo 日本\n  }\n}\n",
+            "match does not cover Medium and High",
+            "Level :: enum { Low, Medium, High }\n\ngo :: proc(level: Level) {\n  match level {\n    Low => $ echo 日本\n  }\n}\n",
         ),
         main_case(
             "check/a_member_pattern_with_too_few_places",
-            ".Failed carries 2 values, found 1",
-            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    .Failed(why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
+            "Failed carries 2 values, found 1",
+            "Build :: enum { Queued, Running(int), Failed(str, int) }\n\ngo :: proc(b: Build) {\n  match b {\n    Failed(why) => $ echo 失敗 #{why}\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "check/a_match_on_an_optional",
             "cannot match a Level?, which may be nil",
-            "Level :: enum { Low, High }\n\ngo :: proc(level: Level?) {\n  match level {\n    .Low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
+            "Level :: enum { Low, High }\n\ngo :: proc(level: Level?) {\n  match level {\n    Low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "check/a_match_on_a_string",
@@ -3083,53 +3073,53 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/a_member_pattern_on_a_result",
-            ".Low is not a pattern of a result[int, str]",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .Low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
+            "Low is not a pattern of a result[int, str]",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "check/a_result_member_takes_one_value",
-            ".Ok takes 1 value, found 2",
-            "go :: proc(n: int) -> result[int, str] {\n  return .Ok(n, \"半分\")\n}\n",
+            "Ok takes 1 value, found 2",
+            "go :: proc(n: int) -> result[int, str] {\n  return Ok(n, \"半分\")\n}\n",
         ),
         main_case(
             "check/a_result_member_names_its_value",
             "the values a member carries have no names",
-            "go :: proc(n: int) -> result[int, str] {\n  return .Err(error=\"半分 — 日本\")\n}\n",
+            "go :: proc(n: int) -> result[int, str] {\n  return Err(error=\"半分 — 日本\")\n}\n",
         ),
         main_case(
             "check/a_result_member_without_its_value",
             "result[int, str].Ok takes 1 value",
-            "go :: proc() -> result[int, str] {\n  return .Ok\n}\n",
+            "go :: proc() -> result[int, str] {\n  return Ok\n}\n",
         ),
         main_case(
             "check/ok_where_no_result_is_expected",
-            "expected int, found .Ok(…)",
-            "go :: proc(n: int) -> int {\n  return .Ok(n)\n}\n",
+            "unknown name \"Ok\"",
+            "go :: proc(n: int) -> int {\n  return Ok(n)\n}\n",
         ),
         main_case(
             "check/ok_with_no_error_type",
-            "does not say its error type",
-            "go :: proc() {\n  count := .Ok(3)\n  _ = count\n}\n",
+            "unknown name \"Ok\"",
+            "go :: proc() {\n  count := Ok(3)\n  _ = count\n}\n",
         ),
         main_case(
             "check/err_with_no_value_type",
-            "does not say its value type",
-            "go :: proc() {\n  _ = .Err(\"半分 — 日本\")\n}\n",
+            "unknown name \"Err\"",
+            "go :: proc() {\n  _ = Err(\"半分 — 日本\")\n}\n",
         ),
         main_case(
             "check/a_result_has_no_value_field",
             "has no field \"value\"",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  r := half(n)\n  $ echo #{r.value}\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  r := half(n)\n  $ echo #{r.value}\n}\n",
         ),
         main_case(
             "check/a_result_never_compares",
             "values cannot be compared",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  if half(n) == half(2) {\n    $ echo 日本\n  }\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  if half(n) == half(2) {\n    $ echo 日本\n  }\n}\n",
         ),
         main_case(
             "check/a_result_does_not_interpolate",
             "cannot interpolate a result[int, str]",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  $ echo \"半分 — #{half(n)}\"\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  $ echo \"半分 — #{half(n)}\"\n}\n",
         ),
         // --- Settings -----------------------------------------------------------------
         main_case(
@@ -3232,11 +3222,6 @@ fn cases() -> Vec<Case> {
             "settings/enum_has_no_value",
             "keep_runs has no value \"urgent\"",
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs urgent\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
-        ),
-        main_case(
-            "settings/a_dotted_member_is_no_setting_value",
-            ".Always is no setting value",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  keep_runs .Always\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_enum_word",
@@ -3452,7 +3437,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/queue_weight_out_of_range",
             "weight must be 1 to 1000, not 0",
-            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue heavy(priority=.High, weight=0)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue heavy(priority=High, weight=0)\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names the range the weight must be in"),
         main_case(
@@ -3552,17 +3537,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/slot_run_before_the_run",
             "on_claim under service(kanban) takes no run",
-            "import \"@test/kanban\"; import \"afkd\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim proc(run: afkd.Run, card: kanban.Card) {\n    _ = kanban.move_to(card, \"In Progress — 進行中\", at=.Top)\n  }\n  on_run proc(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+            "import \"@test/kanban\"; import \"afkd\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim proc(run: afkd.Run, card: kanban.Card) {\n    _ = kanban.move_to(card, \"In Progress — 進行中\", at=Top)\n  }\n  on_run proc(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
             "settings/session_per_item",
-            "session=.Per_Item needs a trigger that claims work",
+            "session=Per_Item needs a trigger that claims work",
             "import \"afkd\"; import \"svc:daily\"; import \"ai:claude\"\ngroomer :: agent(claude) {\n  session Per_Item\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
         ),
         main_case(
             "settings/session_per_item_in_a_script",
-            "session=.Per_Item needs a trigger that claims work",
+            "session=Per_Item needs a trigger that claims work",
             "import \"ai:claude\"\ncoder :: agent(claude) {\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
         ),
         main_case(
@@ -3684,7 +3669,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/code_after_match",
             "code after match never runs",
-            "half :: proc(n: int) -> result[int, str] {\n  return .Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    .Ok(v) => return v\n    .Err(e) => fail(\"半分 — #{e}\")\n  }\n  return 0\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) => return v\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n  return 0\n}\n",
         ),
         main_case(
             "warn/code_after_fail",
@@ -4024,7 +4009,7 @@ fn no_message_says_a_name_changed() {
 fn a_changed_name_is_found_only_where_a_message_says_so() {
     for said in [
         "string is str now",
-        "Ok is .Ok now",
+        "Ok is Ok now",
         "fs.read is now fs.read_file",
         "\"std:strconv\" is gone",
         "\"core:schedule\" was split so that each schedule kind is its own package",
@@ -4081,7 +4066,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 514;
+const SITES: usize = 508;
 
 #[test]
 fn the_catalogue_covers_every_site() {

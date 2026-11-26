@@ -22,7 +22,7 @@ go :: proc(xs: list[int]) {
 
 pick :: proc(r: result[int, str]) {
   match r {
-    .Ok(mut _) => { } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: _ binds nothing
-    .Err(_) => { }
+    Ok(mut _) => { } // error: `mut` marks only a local, an arm's binding or a parameter // hint: drop the mut: _ binds nothing
+    Err(_) => { }
   }
 }

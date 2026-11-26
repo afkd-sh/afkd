@@ -3,8 +3,8 @@
 // An enum's member is named as its type is, in Ada_Case: a lower_snake member is an error and
 // one in PascalCase loads with a warning, each hinting the name in Ada_Case. A member named
 // `result`, `list` or `map` is a member, so it is reported like any other, a local enum's
-// members are held to it too, and members in Ada_Case report nothing, written dotted in code
-// and bare in a setting.
+// members are held to it too, and members in Ada_Case report nothing, written bare in code
+// and in a setting.
 import "afkd"; import "svc:manual"
 
 Step :: enum { Fetch, on_fail } // error: enum member "on_fail" is not Ada_Case // hint: rename it to "On_Fail"
@@ -24,14 +24,14 @@ staging :: Rollout {
 advance :: proc(stage: Stage) -> Stage {
   Phase :: enum { Draft, live } // error: enum member "live" is not Ada_Case // hint: rename it to "Live"
   if stage == Stage.Canary {
-    return .Full_Rollout
+    return Full_Rollout
   }
   stage
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    next := advance(.Canary)
+    next := advance(Canary)
     $ echo #{next} #{staging.stage} #{run.id}
   }
 }

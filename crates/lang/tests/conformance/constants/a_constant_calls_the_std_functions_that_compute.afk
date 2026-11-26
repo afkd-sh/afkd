@@ -50,8 +50,8 @@ worked_out :: proc() -> str {
   valid := "#{matches("(")} #{matches("^x")}"
   found := str.join(re.find_all("v(\\d+)", "v1 v22") ?? [ ], "+")
   why := match int.from_str("x — 日本") {
-    .Ok(n) => "#{n}"
-    .Err(e) => e.message
+    Ok(n) => "#{n}"
+    Err(e) => e.message
   }
   parsed := "#{float.from_str("2.5") ?? 0.0} #{bool.from_str("true") ?? false} #{bool.parse_str("OFF") ?? true}"
   shown := "#{int.to_str(42)} #{float.to_str(0.1)} #{bool.to_str(false)}"
@@ -78,8 +78,8 @@ GREETING :: greet()
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     why := match WRONG {
-      .Ok(x) => "#{x}"
-      .Err(e) => e.message
+      Ok(x) => "#{x}"
+      Err(e) => e.message
     }
     $ echo #{USER} #{CACHE}
     $ echo #{PARSED ?? 0} #{WRONG ?? 0.5} #{why} #{str.starts_with(SHOWN, "80")}

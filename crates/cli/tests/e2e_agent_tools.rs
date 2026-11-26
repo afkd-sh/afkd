@@ -1,7 +1,7 @@
 //! End-to-end test for an agent's own tools (reference §7.2), through the real binary.
 //!
 //! A service calls five claude agents: one allowed tool names, one a rule, one two rules on
-//! one tool, one denied rules beside allowed names under `.Bypass_Permissions`, and one with
+//! one tool, one denied rules beside allowed names under `Bypass_Permissions`, and one with
 //! no `~allow`. A fake `claude` leads the child's `PATH` and records each launch's argv as one
 //! line of `[word]` cells, since a rule holds spaces; the test reads back the tool flags each
 //! launch carried, and the ones it did not.
@@ -18,7 +18,7 @@ use crate::common::*;
 const DONE: &str = "done.marker";
 
 /// A config whose one run, in `work`, calls each agent once with a prompt of its own, and
-/// fails on any call's `.Err`.
+/// fails on any call's `Err`.
 fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "svc:interval"; import "ai:claude"
@@ -41,15 +41,15 @@ worker :: service(interval) {{
 
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{
-      .Ok(_) => {{
-        match named("names") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
-        match ruled("a rule") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
-        match two_rules("two rules") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
-        match denied("denied") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
-        match unbounded("no allow") {{ .Ok(_) => {{ }}; .Err(e) => fail(e.message) }}
+      Ok(_) => {{
+        match named("names") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ruled("a rule") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match two_rules("two rules") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match denied("denied") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match unbounded("no allow") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
         $ touch {DONE}
       }}
-      .Err(_) => {{ }}
+      Err(_) => {{ }}
     }}
   }}
 }}
@@ -142,7 +142,7 @@ fn an_agent_launches_with_the_tools_allow_gives_and_deny_takes_away() {
             "two rules",
             "[--tools][Bash][Read][--allowed-tools][Bash(git diff *)][Read][Bash(git log *)]",
         ),
-        // `~deny` beside `~allow`, under `.Bypass_Permissions`.
+        // `~deny` beside `~allow`, under `Bypass_Permissions`.
         (
             "denied",
             "[--tools][Read][Bash][--allowed-tools][Read][Bash][--disallowed-tools][Bash(glab *)][WebFetch]",

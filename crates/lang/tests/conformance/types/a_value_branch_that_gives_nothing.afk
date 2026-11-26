@@ -6,16 +6,16 @@
 import "std:fs"; import "std:io"
 
 lane_of :: proc(name: str) -> result[int, str] {
-  .Err("no lane named #{name} — 日本")
+  Err("no lane named #{name} — 日本")
 }
 
 label :: proc(name: str, urgent: bool) -> str {
   a := if urgent { io.println("至急") } else { name } // error: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
   b := match lane_of(name) {
-    .Ok(v) => {
+    Ok(v) => {
       for i in 0..<v { io.println("#{i}") } // error: the match is used as a value, but this arm gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
     }
-    .Err(e) => e
+    Err(e) => e
   }
   c := with fs.temp_dir() { } // error: the with is used as a value, but its last line gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
   d := if urgent {

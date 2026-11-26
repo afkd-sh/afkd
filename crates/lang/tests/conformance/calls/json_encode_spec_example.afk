@@ -13,15 +13,15 @@ catalog :: service(manual) {
     row := Row{
       id: "6ac7",
       title: "Kia Ceed — 日本 ✓",
-      level: .High,
+      level: High,
       seats: nil,
       labels: { fuel: "electric", body: "hatch" },
     }
     body := json.encode(row)
     posted := $ curl -fsS -X POST -H 'Content-Type: application/json' --data #{body} https://catalog.example.com/api/rows
     match posted {
-      .Ok(_) => { }
-      .Err(failed) => fail("catalog: #{failed.message}")
+      Ok(_) => { }
+      Err(failed) => fail("catalog: #{failed.message}")
     }
   }
 }
