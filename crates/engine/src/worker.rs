@@ -3,13 +3,14 @@
 //! crates; this module keeps only the trait and its values, free of process concerns.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_lang::{Agent, ReplyShape, Value};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::context::RunContext;
 use crate::inbox::Inbox;
 use crate::log::CapturedOutput;
 use crate::sandbox::SandboxStack;
@@ -301,6 +302,28 @@ pub trait Worker {
     /// on this build, and [`WorkerError::MockExhausted`] when a scripted test worker has no outcome
     /// left.
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError>;
+
+    /// [`run`](Self::run) for a task a jailed body sent over its channel: `task` is what the
+    /// body wrote and cannot be trusted, `record` is the daemon's own record of the scope the
+    /// body runs in, and `tools_dir` the directory of a tool server this daemon has open for
+    /// the task, if the task's mount is one. A worker that starts processes overrides this to
+    /// run the task under `record`'s policy, narrowed by what the task asks for, with only the
+    /// paths the record and `tools_dir` admit; the default has nothing to check and runs the
+    /// task as sent, as a double that starts no process needs.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run), and [`WorkerError::Prepare`] for a task the record does not
+    /// allow.
+    fn run_jailed(
+        &self,
+        task: &WorkerTask,
+        record: &RunContext,
+        tools_dir: Option<&Path>,
+    ) -> Result<RunOutcome, WorkerError> {
+        let _ = (record, tools_dir);
+        self.run(task)
+    }
 
     /// The reply fields `worker_kind` declares, each at its type's zero, which a finished
     /// send's reply starts from before the fields the run reported. Empty for every

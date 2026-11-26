@@ -20,6 +20,7 @@
 pub mod configload;
 pub mod fetch;
 pub mod install;
+mod jailed;
 pub mod pluginaction;
 pub mod plugincall;
 pub mod pluginindex;

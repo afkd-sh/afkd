@@ -105,7 +105,14 @@ pub fn run_script(
         ChildProcessGroups::new()
     };
     let agents = resolved_agents(config);
-    let (router, _requirements) = build_worker_router(providers, &agents, &groups)?;
+    // Before the router, which holds it: the plugins the script imports are the ones its jailed
+    // bodies may call.
+    let provider_settings = ProviderSettings::with_imports(
+        factories::provider_settings(providers, config),
+        factories::plugin_imports(config),
+    );
+    let (router, _requirements) =
+        build_worker_router(providers, &agents, &groups, &provider_settings)?;
     let sandboxes = checked_sandbox_registry(config)?;
     // `.` still names it for every spawn when it cannot be read back.
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -161,7 +168,6 @@ pub fn run_script(
         // The interpreter stamps each send's own node onto the clone it hands over.
         node: None,
     };
-    let provider_settings = ProviderSettings::new(factories::provider_settings(providers, config));
     let runner = ServiceRunner::new(
         router,
         Arc::clone(&groups),

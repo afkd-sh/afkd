@@ -22,8 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
-use afkd_lang::{SettingsTree, SettingsValue};
+use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
+use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 
 // Re-exported so a backend gets the port's data types from one place.
 pub use afkd_engine::sandbox::{ConfinementError, LaunchPlan};
@@ -303,6 +303,87 @@ pub fn compose(
         memory,
         swap,
     }))
+}
+
+/// The stack a body's request runs under when the daemon holds its own `record` of the
+/// scope's policy and the body sent its own stack, `sent`: the record's levels, then the
+/// levels the body pushed, then one ceiling level, so [`compose`]'s meet only narrows what
+/// the record grants.
+///
+/// A `sent` that starts with the record's levels pushed what follows them; any other `sent`
+/// is taken as all pushed, so a body that rewrote the record's levels gets no credit for
+/// them. An empty record is the pushed levels as they are, since nothing is granted for
+/// them to widen, and no pushed levels are the record unchanged.
+///
+/// The ceiling pins each axis the record leaves unset, which a pushed level would otherwise
+/// widen from nothing: `network []` when no record level sets a network, `env []` when none
+/// sets an env, and, when none names a path, `read_write` of the scratch paths the record's
+/// levels bind, bound against `context`. It sets nothing the record sets, so it never changes
+/// what the record alone composes to.
+///
+/// # Errors
+///
+/// A [`PolicyError`] if a level of the record is malformed or names a `@{run:KEY}` path
+/// `context` has no value for, or if the ceiling needs a path and the record binds no scratch
+/// path.
+pub fn narrowed(
+    record: &SandboxStack,
+    sent: &SandboxStack,
+    context: &BTreeMap<String, String>,
+) -> Result<SandboxStack, PolicyError> {
+    let pushed = if sent.0.starts_with(&record.0) {
+        &sent.0[record.0.len()..]
+    } else {
+        &sent.0[..]
+    };
+    let Some(innermost) = record.0.last() else {
+        return Ok(SandboxStack(pushed.to_vec()));
+    };
+    if pushed.is_empty() {
+        return Ok(record.clone());
+    }
+    let levels: Vec<LevelPolicy> = record
+        .0
+        .iter()
+        .map(|level| LevelPolicy::validate(level.policy(), Some(context)))
+        .collect::<Result<_, _>>()?;
+    let mut entries = Vec::new();
+    let mut pin = |key: &str, values: Vec<String>| {
+        entries.push(SettingsEntry {
+            key: key.to_owned(),
+            line: 0,
+            value: Some(SettingsValue::List(values)),
+            block: None,
+        });
+    };
+    if levels.iter().all(|level| level.network.is_none()) {
+        pin(KEY_NETWORK, Vec::new());
+    }
+    if levels.iter().all(|level| level.env.is_none()) {
+        pin(KEY_ENV, Vec::new());
+    }
+    if levels.iter().all(|level| level.fs.is_none()) {
+        let scratch: Vec<String> = levels
+            .iter()
+            .flat_map(|level| &level.scratch)
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        if scratch.is_empty() {
+            return Err(PolicyError::new(
+                "the scope's policy names no path and binds no scratch dir to narrow within",
+                0,
+            ));
+        }
+        pin(KEY_READ_WRITE, scratch);
+    }
+    let mut ceiling = SandboxPolicy::new(SettingsTree::from_entries(entries));
+    if let Some(name) = innermost.name() {
+        ceiling = ceiling.named(name);
+    }
+    let mut stack = record.0.clone();
+    stack.extend_from_slice(pushed);
+    stack.push(ceiling);
+    Ok(SandboxStack(stack))
 }
 
 /// Validates every attachment's intent keys in `stack` without the meet or any
@@ -700,8 +781,6 @@ fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_engine::sandbox::SandboxPolicy;
-    use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 
     /// Builds a sandbox attachment from `(key, value, line)` entries; a `None` value is
     /// a bare, value-less line.
@@ -1715,5 +1794,197 @@ mod tests {
         for (label, levels, expected) in cases {
             assert_eq!(names_run_path(&SandboxStack(levels)), expected, "{label}");
         }
+    }
+
+    /// The scratch dir the narrowing tests' runs bind.
+    const SCRATCH: &str = "/var/lib/afkd/runs/build/RUN_ID";
+
+    /// The context a scope's `@{run:scratch_dir}` binds against.
+    fn scratch_context() -> BTreeMap<String, String> {
+        BTreeMap::from([("scratch_dir".to_owned(), SCRATCH.to_owned())])
+    }
+
+    /// A record that sets every axis, as a lowered `sandbox` does: a network list, an env
+    /// list, read-only `/usr`, and the work tree and the scratch bind read-write.
+    fn setting_every_axis() -> SandboxStack {
+        SandboxStack(vec![attach(vec![
+            ("network", list(&["github.com:443"]), 1),
+            ("env", list(&["PATH"]), 2),
+            ("read_only", scalar("/usr"), 3),
+            ("read_write", list(&["/work", "@{run:scratch_dir}"]), 4),
+        ])
+        .named("strict")])
+    }
+
+    /// A record that sets no axis but the scratch bind every lowered sandbox holds.
+    fn setting_no_axis() -> SandboxStack {
+        SandboxStack(vec![attach(vec![
+            ("memory", scalar("8G"), 1),
+            ("read_write", scalar("@{run:scratch_dir}"), 2),
+        ])
+        .named("loose")])
+    }
+
+    /// A level a body pushes to widen every axis.
+    fn widening() -> SandboxPolicy {
+        attach(vec![
+            ("network", list(&["*:443"]), 1),
+            ("env", list(&["HOME"]), 2),
+            ("read_write", scalar("/"), 3),
+        ])
+    }
+
+    /// `stack` composed for a spawn in `/work` of a run whose scratch dir is [`SCRATCH`].
+    fn composed(stack: &SandboxStack) -> ResolvedPolicy {
+        let dirs = dirs(Some("/work"), &[], &[], &[("scratch_dir", SCRATCH)]);
+        compose(stack, &dirs)
+            .expect("composes")
+            .expect("a stack of levels is confined")
+    }
+
+    /// `record`'s levels then `pushed`, as a body that pushed them sends its stack.
+    fn sent_after(record: &SandboxStack, pushed: Vec<SandboxPolicy>) -> SandboxStack {
+        let mut levels = record.0.clone();
+        levels.extend(pushed);
+        SandboxStack(levels)
+    }
+
+    #[test]
+    fn a_pushed_level_widens_nothing_the_record_grants() {
+        for record in [setting_every_axis(), setting_no_axis()] {
+            let sent = sent_after(&record, vec![widening()]);
+            let stack = narrowed(&record, &sent, &scratch_context()).expect("narrows");
+            let without = composed(&sent);
+            let alone = composed(&record);
+            let result = composed(&stack);
+
+            assert!(
+                result
+                    .fs
+                    .iter()
+                    .all(|(path, mode)| alone.fs.iter().any(|(p, m)| p == path && mode <= m)),
+                "no wider fs than {:?}: {:?}",
+                alone.fs,
+                result.fs
+            );
+            assert!(
+                result.env.iter().all(|name| alone.env.contains(name)),
+                "no wider env than {:?}: {:?}",
+                alone.env,
+                result.env
+            );
+            for host in ["evil.example", "github.com"] {
+                let destination = Destination::of(host);
+                assert!(
+                    !result.network.allows(&destination, 443)
+                        || alone.network.allows(&destination, 443),
+                    "{host} is reached only where the record reaches it"
+                );
+            }
+            if alone.network.reaches_nothing() {
+                // Without the ceiling the pushed level would have granted all three.
+                assert!(without.fs.iter().any(|(path, _)| path == Path::new("/")));
+                assert_eq!(without.env, ["HOME"]);
+                assert!(without
+                    .network
+                    .allows(&Destination::of("evil.example"), 443));
+                assert!(result.network.reaches_nothing());
+                assert_eq!(result.fs, alone.fs);
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_that_sets_every_axis_meets_a_pushed_level_on_each() {
+        let record = setting_every_axis();
+        let sent = sent_after(&record, vec![widening()]);
+        let result = composed(&narrowed(&record, &sent, &scratch_context()).expect("narrows"));
+        assert_eq!(result.env, Vec::<String>::new(), "PATH meets HOME");
+        assert!(result.network.allows(&Destination::of("github.com"), 443));
+        assert!(!result.network.allows(&Destination::of("evil.example"), 443));
+        let paths: Vec<&Path> = result.fs.iter().map(|(path, _)| path.as_path()).collect();
+        // `/usr` stays read-only: the pushed `/` is read-write, and the meet takes the lower.
+        assert_eq!(
+            paths,
+            [Path::new("/usr"), Path::new(SCRATCH), Path::new("/work")]
+        );
+        assert_eq!(result.fs[0].1, FsMode::ReadOnly);
+    }
+
+    #[test]
+    fn a_sent_stack_equal_to_the_record_is_the_record() {
+        for record in [setting_every_axis(), setting_no_axis()] {
+            assert_eq!(
+                narrowed(&record, &record.clone(), &scratch_context()),
+                Ok(record)
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_record_returns_the_pushed_levels_and_no_pushed_level_the_record() {
+        let sent = SandboxStack(vec![widening()]);
+        assert_eq!(
+            narrowed(&SandboxStack::default(), &sent, &BTreeMap::new()),
+            Ok(sent)
+        );
+        let record = setting_every_axis();
+        assert_eq!(
+            narrowed(&record, &SandboxStack::default(), &scratch_context()),
+            Ok(record)
+        );
+    }
+
+    #[test]
+    fn a_rewritten_prefix_is_all_pushed() {
+        let record = setting_every_axis();
+        // The body sends its own levels where the record's should be.
+        let rewritten = SandboxStack(vec![widening(), widening()]);
+        let result = narrowed(&record, &rewritten, &scratch_context()).expect("narrows");
+        assert_eq!(result.0.len(), record.0.len() + 2 + 1);
+        assert_eq!(result.0[0], record.0[0], "the record's own level leads");
+        assert_eq!(result.0[1..3], rewritten.0[..]);
+        let ceiling = result.0.last().expect("a ceiling");
+        assert_eq!(
+            ceiling.name(),
+            Some("strict"),
+            "named for the innermost level"
+        );
+        assert_eq!(composed(&result).env, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_ceiling_never_changes_what_the_record_alone_composes_to() {
+        // A level that grants no more than the scratch dir the record binds.
+        let harmless = || attach(vec![("read_write", scalar("@{run:scratch_dir}"), 1)]);
+        for record in [setting_every_axis(), setting_no_axis()] {
+            let sent = sent_after(&record, vec![harmless()]);
+            let result = narrowed(&record, &sent, &scratch_context()).expect("narrows");
+            let (result, alone) = (composed(&result), composed(&record));
+            // A record that sets no network composes to no list; the ceiling's empty list
+            // reaches nothing too, which is the same grant.
+            assert_eq!(
+                result.network.reaches_nothing(),
+                alone.network.reaches_nothing()
+            );
+            if !alone.network.reaches_nothing() {
+                assert_eq!(result.network, alone.network);
+            }
+            assert_eq!(result.fs, alone.fs);
+            assert_eq!(result.env, alone.env);
+            assert_eq!((result.memory, result.swap), (alone.memory, alone.swap));
+        }
+    }
+
+    #[test]
+    fn a_record_with_no_path_and_no_scratch_bind_has_nothing_to_narrow_within() {
+        let record = SandboxStack(vec![attach(vec![("network", list(&["a.example:1"]), 1)])]);
+        let sent = sent_after(&record, vec![widening()]);
+        let err = narrowed(&record, &sent, &scratch_context()).expect_err("no scratch path");
+        assert!(err.message().contains("scratch"), "{err}");
+        // Unbound, a record's scratch path fails closed as it does at a spawn.
+        let record = setting_no_axis();
+        let sent = sent_after(&record, vec![widening()]);
+        assert!(narrowed(&record, &sent, &BTreeMap::new()).is_err());
     }
 }

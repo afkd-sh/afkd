@@ -21,6 +21,7 @@ use crate::eval::send_deferred;
 use crate::queue::{HeldPlace, LaneHost, Place};
 use crate::signal::Signal;
 use crate::sync::{lock, StopToken, STOP_POLL};
+use crate::tools::{NoToolHost, ToolHost};
 use crate::worker::{Worker, WorkerTask};
 
 /// The id the jail gives the node of the scope it runs for.
@@ -37,6 +38,9 @@ pub(crate) struct JailServer<'a> {
     lanes: Option<&'a dyn LaneHost>,
     /// The clock a wait on a lane or a lifecycle command is timed on.
     clock: &'a (dyn Clock + Sync),
+    /// The host the daemon opens its tool servers through, asked whether it holds the directory
+    /// a worker task names as its tool mount; the default holds none.
+    tools: &'a (dyn ToolHost + Sync),
 }
 
 impl std::fmt::Debug for JailServer<'_> {
@@ -166,7 +170,16 @@ impl<'a> JailServer<'a> {
             plugin_calls,
             lanes,
             clock,
+            tools: &NoToolHost,
         }
+    }
+
+    /// This server asking `tools` which tool server directories the daemon holds open: the one
+    /// directory outside the scope's binds a worker task of the jail may be granted.
+    #[must_use]
+    pub(crate) fn with_tools(mut self, tools: &'a (dyn ToolHost + Sync)) -> Self {
+        self.tools = tools;
+        self
     }
 
     /// Sends the jail `start`, then serves it until it is [`Done`]: each event it sends is
@@ -521,11 +534,16 @@ impl Serving<'_> {
             } => {
                 let node = tables.real(own, frame.node)?;
                 self.reply(scope, id, move || {
-                    let call = self.call_context(frame, node);
-                    let ended = self
-                        .server
-                        .plugin_calls
-                        .call(&install, &action, args, &call);
+                    // What the body sent is only asked for; the daemon's own record of the
+                    // scope is what the call runs under.
+                    let sent = self.call_context(frame, node);
+                    let ended = self.server.plugin_calls.call_jailed(
+                        &install,
+                        &action,
+                        args,
+                        &sent,
+                        &self.scoped(node),
+                    );
                     Reply::Action(ended)
                 });
             }
@@ -537,10 +555,14 @@ impl Serving<'_> {
             } => {
                 let node = tables.real(own, frame.node)?;
                 self.enter(scope, tables, id, ScopeKind::Plugin, move || {
-                    let call = self.call_context(frame, node);
-                    self.server
-                        .plugin_calls
-                        .enter(&install, &withable, args, &call)
+                    let sent = self.call_context(frame, node);
+                    self.server.plugin_calls.enter_jailed(
+                        &install,
+                        &withable,
+                        args,
+                        &sent,
+                        &self.scoped(node),
+                    )
                 });
             }
             Ask::PluginExit { scope } => tables.exit(scope, ScopeKind::Plugin, id)?,
@@ -548,7 +570,18 @@ impl Serving<'_> {
                 let parent = tables.real(own, task.trace_parent)?;
                 self.reply(scope, id, move || {
                     let task = self.worker_task(*task, parent);
-                    Reply::Ran(self.server.worker.run(&task))
+                    // The one directory outside the scope's binds a task may be granted is the
+                    // mount of a tool server this daemon has open, which only the host knows.
+                    let tools_dir = task
+                        .tools
+                        .as_ref()
+                        .map(|mount| mount.dir.as_path())
+                        .filter(|dir| self.server.tools.holds(dir));
+                    Reply::Ran(self.server.worker.run_jailed(
+                        &task,
+                        &self.scoped(parent),
+                        tools_dir,
+                    ))
                 });
             }
             Ask::DaemonCall(request) => self.reply(scope, id, move || {

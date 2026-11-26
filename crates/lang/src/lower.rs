@@ -136,6 +136,8 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
             .iter()
             .map(lower_plugin_config)
             .collect(),
+        // The loader fills it from the imports its files write.
+        plugin_imports: Vec::new(),
         runs_dir,
         bind,
         secrets: program.secrets.clone(),

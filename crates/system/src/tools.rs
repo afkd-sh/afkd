@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -25,21 +26,43 @@ const SOCKET_PATH_MAX: usize = 107;
 
 /// The tool host of a process on this machine: each send's server is a socket in a
 /// directory of its own under the temp dir, which the bridge, the afkd binary at the path this
-/// process was started from, connects to.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SocketToolHost;
+/// process was started from, connects to. It keeps the directories of the servers it has open,
+/// shared by its clones, so [`holds`](ToolHost::holds) tells one of them from any other
+/// directory a caller names.
+#[derive(Debug, Default, Clone)]
+pub struct SocketToolHost {
+    /// The directory of each server opened and not yet closed.
+    open: OpenDirs,
+}
+
+/// The directories of the servers a [`SocketToolHost`] has open.
+type OpenDirs = Arc<Mutex<Vec<PathBuf>>>;
+
+/// `dirs` locked; a holder that panicked leaves a list that is still right.
+fn locked(dirs: &OpenDirs) -> MutexGuard<'_, Vec<PathBuf>> {
+    dirs.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl ToolHost for SocketToolHost {
     fn open(&self) -> Result<Box<dyn ToolListener>, String> {
         let running =
             std::env::current_exe().map_err(|err| format!("cannot find the afkd binary: {err}"))?;
-        open_in(&std::env::temp_dir(), running)
+        open_in(&std::env::temp_dir(), running, &self.open)
+    }
+
+    fn holds(&self, dir: &Path) -> bool {
+        locked(&self.open).iter().any(|open| open == dir)
     }
 }
 
 /// A server whose socket is in a fresh directory under `base`, bridged by `running`, the
-/// path the kernel reports for this process's own binary.
-fn open_in(base: &Path, running: PathBuf) -> Result<Box<dyn ToolListener>, String> {
+/// path the kernel reports for this process's own binary, its directory recorded in `open`
+/// until the server drops.
+fn open_in(
+    base: &Path,
+    running: PathBuf,
+    open: &OpenDirs,
+) -> Result<Box<dyn ToolListener>, String> {
     let command = bridge_binary(running);
     // Only this process's user reaches the socket, and so its tools.
     let dir = tempfile::Builder::new()
@@ -58,11 +81,13 @@ fn open_in(base: &Path, running: PathBuf) -> Result<Box<dyn ToolListener>, Strin
     let listener = UnixListener::bind(&socket)
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
         .map_err(|err| format!("cannot listen at {}: {err}", socket.display()))?;
+    locked(open).push(dir.path().to_path_buf());
     Ok(Box::new(SocketListener {
         listener,
         socket,
         command,
         dir,
+        open: Arc::clone(open),
     }))
 }
 
@@ -98,6 +123,15 @@ struct SocketListener {
     socket: PathBuf,
     command: PathBuf,
     dir: tempfile::TempDir,
+    /// The host's record of the directories it has open, which this one leaves on drop.
+    open: OpenDirs,
+}
+
+impl Drop for SocketListener {
+    fn drop(&mut self) {
+        let dir = self.dir.path();
+        locked(&self.open).retain(|open| open != dir);
+    }
 }
 
 impl ToolListener for SocketListener {
@@ -190,7 +224,7 @@ mod tests {
 
     #[test]
     fn a_server_is_a_socket_in_a_private_directory_removed_when_it_closes() {
-        let listener = SocketToolHost.open().expect("a server opens");
+        let listener = SocketToolHost::default().open().expect("a server opens");
         let mount = listener.mount();
         let socket = PathBuf::from(&mount.args[1]);
         assert_eq!(mount.args[0], "tool-proxy");
@@ -211,7 +245,9 @@ mod tests {
             listener.accept(Duration::ZERO).expect("no error").is_none(),
             "nothing has connected"
         );
-        let other = SocketToolHost.open().expect("a second server opens");
+        let other = SocketToolHost::default()
+            .open()
+            .expect("a second server opens");
         assert_ne!(
             other.mount().dir,
             mount.dir,
@@ -223,7 +259,7 @@ mod tests {
 
     #[test]
     fn the_proxy_moves_lines_both_ways_and_ends_when_the_server_closes() {
-        let listener = SocketToolHost.open().expect("a server opens");
+        let listener = SocketToolHost::default().open().expect("a server opens");
         let socket = PathBuf::from(&listener.mount().args[1]);
         let sent = "{\"id\":1,\"method\":\"ping\"}\n{\"id\":2,\"text\":\"日本 — ✓\"}\n";
         thread::scope(|scope| {
@@ -263,7 +299,7 @@ mod tests {
 
     #[test]
     fn the_proxy_ends_when_the_server_closes_while_its_input_stays_open() {
-        let listener = SocketToolHost.open().expect("a server opens");
+        let listener = SocketToolHost::default().open().expect("a server opens");
         let socket = PathBuf::from(&listener.mount().args[1]);
         let (reader, _writer) = io::pipe().expect("a pipe");
         thread::scope(|scope| {
@@ -340,7 +376,10 @@ mod tests {
         let exe = PathBuf::from(format!("/proc/{}/exe", child.id()));
         let before = std::fs::read_link(&exe).expect("the running binary");
         assert_eq!(before, binary);
-        let mount = open_in(&base, before).expect("a server opens").mount();
+        let open = OpenDirs::default();
+        let mount = open_in(&base, before, &open)
+            .expect("a server opens")
+            .mount();
         assert_eq!(
             mount.command, binary,
             "an unreplaced binary is its own path"
@@ -356,7 +395,9 @@ mod tests {
             PathBuf::from(deleted),
             "the kernel names the replaced image by its old path and a suffix"
         );
-        let mount = open_in(&base, after).expect("a server opens").mount();
+        let mount = open_in(&base, after, &open)
+            .expect("a server opens")
+            .mount();
         assert_eq!(mount.command, binary);
         assert_eq!(mount.read_only, std::slice::from_ref(&binary));
         assert!(mount.command.is_file(), "{}", mount.command.display());
@@ -377,11 +418,38 @@ mod tests {
     fn a_binary_removed_with_nothing_in_its_place_is_mounted_as_reported() {
         let root = tempfile::tempdir().expect("a dir");
         let running = root.path().join("afkd (deleted)");
-        let mount = open_in(root.path(), running.clone())
+        let mount = open_in(root.path(), running.clone(), &OpenDirs::default())
             .expect("a server opens")
             .mount();
         assert_eq!(mount.command, running);
         assert_eq!(mount.read_only, [running]);
+    }
+
+    #[test]
+    fn a_host_holds_the_directory_of_a_server_it_has_open_and_no_other() {
+        let host = SocketToolHost::default();
+        let listener = host.open().expect("a server opens");
+        let dir = listener.mount().dir;
+        assert!(host.holds(&dir), "an open server's directory");
+        assert!(
+            host.clone().holds(&dir),
+            "a clone shares the record of the host it came from"
+        );
+        assert!(
+            !SocketToolHost::default().holds(&dir),
+            "another host opened none"
+        );
+
+        // A directory made by hand, named as a server's is, is not one the host opened.
+        let by_hand = tempfile::Builder::new()
+            .prefix("afkd-tools-")
+            .tempdir()
+            .expect("a dir");
+        assert!(!host.holds(by_hand.path()));
+        assert!(!host.holds(&dir.join("s")), "a path inside it is not it");
+
+        drop(listener);
+        assert!(!host.holds(&dir), "closed with its server");
     }
 
     #[test]
@@ -390,7 +458,7 @@ mod tests {
         let base = root.path().join("ディレクトリ".repeat(6));
         std::fs::create_dir(&base).expect("the long dir");
         let running = std::env::current_exe().expect("this test binary");
-        let err = open_in(&base, running)
+        let err = open_in(&base, running, &OpenDirs::default())
             .map(|_| ())
             .expect_err("too long to bind");
         assert!(

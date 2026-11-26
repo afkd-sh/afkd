@@ -225,6 +225,47 @@ pub trait PluginCalls {
         args: Vec<(Option<String>, Value)>,
         ctx: &RunContext,
     ) -> Result<Box<dyn PluginScope>, String>;
+
+    /// [`call`](Self::call) for a request a jailed body sent over its channel: `sent` is the
+    /// context rebuilt from the frame, which the body wrote and so cannot be trusted, and
+    /// `record` the daemon's own record of the scope the body runs in. An adapter that starts
+    /// processes overrides this to run the call under `record`'s policy, narrowed by what
+    /// `sent` asks for, never `sent`'s alone; the default has nothing to check and calls
+    /// under `sent`, as a double that starts no process needs.
+    ///
+    /// # Errors
+    ///
+    /// As [`call`](Self::call), and a request the record does not allow, worded in full.
+    fn call_jailed(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        sent: &RunContext,
+        record: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        let _ = record;
+        self.call(install, action, args, sent)
+    }
+
+    /// [`enter`](Self::enter) for a request a jailed body sent over its channel, as
+    /// [`call_jailed`](Self::call_jailed) is for [`call`](Self::call): an adapter that starts
+    /// processes overrides it, and the default enters under `sent`.
+    ///
+    /// # Errors
+    ///
+    /// As [`enter`](Self::enter), and a request the record does not allow, worded in full.
+    fn enter_jailed(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+        sent: &RunContext,
+        record: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        let _ = record;
+        self.enter(install, withable, args, sent)
+    }
 }
 
 /// The default [`PluginCalls`]: every call faults, naming the action, so an interpreter

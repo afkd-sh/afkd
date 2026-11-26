@@ -2874,7 +2874,13 @@ pub struct FakeToolHost {
     /// What every connection wrote, in order.
     written: Arc<Mutex<Vec<u8>>>,
     opens: AtomicUsize,
+    /// How many of the listeners it opened are alive, which it [`holds`](ToolHost::holds)
+    /// its dir for.
+    live: Arc<AtomicUsize>,
 }
+
+/// The mount dir of every server a [`FakeToolHost`] opens.
+pub const FAKE_TOOLS_DIR: &str = "/tmp/afkd-tools-fake";
 
 impl std::fmt::Debug for FakeToolHost {
     /// Prints the script and the count of opens, with no gate.
@@ -2934,6 +2940,7 @@ impl FakeToolHost {
 impl ToolHost for FakeToolHost {
     fn open(&self) -> Result<Box<dyn ToolListener>, String> {
         self.opens.fetch_add(1, Ordering::SeqCst);
+        self.live.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(FakeToolListener {
             connection: Mutex::new(Some(GatedLines {
                 lines: self.script.iter().cloned().collect(),
@@ -2941,7 +2948,13 @@ impl ToolHost for FakeToolHost {
                 gate: self.gate.clone(),
             })),
             written: Arc::clone(&self.written),
+            live: Arc::clone(&self.live),
         }))
+    }
+
+    /// Holds [`FAKE_TOOLS_DIR`] while a listener it opened is alive.
+    fn holds(&self, dir: &Path) -> bool {
+        dir == Path::new(FAKE_TOOLS_DIR) && self.live.load(Ordering::SeqCst) > 0
     }
 }
 
@@ -2950,6 +2963,14 @@ struct FakeToolListener {
     /// The lines of its one connection, until it is accepted.
     connection: Mutex<Option<GatedLines>>,
     written: Arc<Mutex<Vec<u8>>>,
+    /// The host's count of live listeners, which this one is one of until it drops.
+    live: Arc<AtomicUsize>,
+}
+
+impl Drop for FakeToolListener {
+    fn drop(&mut self) {
+        self.live.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The bytes of a [`FakeToolHost`]'s script, one line at a time, held back at each `#gate`
@@ -2991,7 +3012,7 @@ impl ToolListener for FakeToolListener {
         ToolMount {
             command: PathBuf::from("/usr/local/bin/afkd"),
             args: vec!["tool-proxy".to_owned(), "/tmp/afkd-tools-fake/s".to_owned()],
-            dir: PathBuf::from("/tmp/afkd-tools-fake"),
+            dir: PathBuf::from(FAKE_TOOLS_DIR),
             read_only: vec![PathBuf::from("/usr/local/bin/afkd")],
         }
     }

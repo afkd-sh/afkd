@@ -198,6 +198,13 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         Ok(ir) => match lower(&ir) {
             Ok(mut config) => {
                 paths.name_definitions(&mut config);
+                config.plugin_imports = outcome
+                    .imports
+                    .iter()
+                    .map(|edge| edge.plugin.clone())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
                 outcome.config = Some(config);
             }
             Err(errors) => {

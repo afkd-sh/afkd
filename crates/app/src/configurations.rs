@@ -358,6 +358,7 @@ pub(crate) fn merged(parts: impl IntoIterator<Item = Config>) -> Config {
         merged.queues.extend(part.queues);
         merged.companions.extend(part.companions);
         merged.provider_configs.extend(part.provider_configs);
+        merged.plugin_imports.extend(part.plugin_imports);
     }
     merged
 }

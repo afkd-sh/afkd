@@ -1099,6 +1099,9 @@ fn headless_reload(
                     "provider `{name}` settings changed (its next call reads them)"
                 ));
             }
+            // And the plugins each configuration imports, which a jailed body's next request
+            // is resolved against.
+            provider_settings.apply_imports(crate::factories::plugin_imports(&new));
 
             // The added services' wire seeds, each at the state boot seeds it: `starting` for
             // one that starts with the daemon, parked otherwise. Built *before* `*new` moves

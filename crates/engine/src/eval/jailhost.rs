@@ -66,7 +66,8 @@ impl<'j, 'a> Jail<'j, 'a> {
             interp.plugin_calls,
             interp.lanes,
             interp.clock,
-        );
+        )
+        .with_tools(interp.tools);
         Jailed(server.serve(link, self.start, self.ctx))
     }
 

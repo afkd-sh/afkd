@@ -214,7 +214,7 @@ impl ServiceRunner {
             host: SystemHost,
             random: SystemRandom,
             http: UreqHttp::from_env(),
-            tools: SocketToolHost,
+            tools: SocketToolHost::default(),
             workflows,
             agents,
             on_trigger,

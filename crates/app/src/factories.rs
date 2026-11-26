@@ -3,7 +3,7 @@
 //! worker or trigger. The one place that names Claude and Codex; an upstream integration
 //! arrives as an installed plugin instead.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -36,6 +36,7 @@ use crate::{
     DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 use afkd_plugin_host::pluginaction::typed_settings;
+use afkd_plugin_host::plugincall::ProviderSettings;
 use afkd_plugin_host::plugins::{PluginKind, Plugins, PluginsRoot};
 use afkd_plugin_host::plugintrigger::{
     unit_ephemeral_scratch, PluginSpine, PluginTrigger, PluginUnits,
@@ -381,6 +382,13 @@ pub(crate) fn provider_settings(
         .collect()
 }
 
+/// The plugins each configuration of `config` imports, by install name under its configuration,
+/// `develop/@acme/kanban` on a daemon running several: what a jailed body's plugin request is
+/// resolved against. Read at boot and on every applied reload, as [`provider_settings`] is.
+pub(crate) fn plugin_imports(config: &Config) -> BTreeSet<String> {
+    config.plugin_imports.iter().cloned().collect()
+}
+
 /// Builds the trigger for a plugin kind: the unit-drive spine over the plugin's executable,
 /// with the service's trigger hooks. It claims a unit and prepares scratch, writing each work
 /// item's files as every claim-bearing spine does. Nothing spawns here: the child starts at
@@ -441,6 +449,21 @@ impl Worker for WorkerRouter {
         self.workers
             .get(worker_kind)
             .map_or_default(|worker| worker.blank_reply_fields(worker_kind))
+    }
+
+    /// Routes a jailed body's task as [`run`](Worker::run) does, to the worker its kind
+    /// names, with the record and the tool server's directory the daemon admitted.
+    fn run_jailed(
+        &self,
+        task: &WorkerTask,
+        record: &RunContext,
+        tools_dir: Option<&std::path::Path>,
+    ) -> Result<RunOutcome, WorkerError> {
+        match self.workers.get(&task.worker_kind) {
+            Some(worker) => worker.run_jailed(task, record, tools_dir),
+            // Unreachable, as for `run`.
+            None => Ok(RunOutcome::no_reply()),
+        }
     }
 
     fn runs_in_daemon(&self, worker_kind: &str) -> bool {
@@ -775,6 +798,7 @@ pub(crate) fn build_worker_router(
     providers: &ProviderRegistry,
     agents: &[Agent],
     process_groups: &Arc<ChildProcessGroups>,
+    provider_settings: &Arc<ProviderSettings>,
 ) -> Result<BuiltRouter, ConfigError> {
     let mut groups: BTreeMap<String, Vec<&Agent>> = BTreeMap::new();
     for agent in agents {
@@ -810,11 +834,10 @@ pub(crate) fn build_worker_router(
                     })
                     .collect();
                 (
-                    Box::new(PluginWorker::new(
-                        decl,
-                        settings,
-                        Arc::clone(process_groups),
-                    )),
+                    Box::new(
+                        PluginWorker::new(decl, settings, Arc::clone(process_groups))
+                            .with_imports(Arc::clone(provider_settings)),
+                    ),
                     Vec::new(),
                 )
             }
@@ -1259,7 +1282,8 @@ mod tests {
         let providers = ProviderRegistry::builtin();
         let groups = ChildProcessGroups::new();
         // The Ok arm is not `Debug` (a boxed `dyn Worker`), so match rather than `expect_err`.
-        match build_worker_router(&providers, &[agent("a", "nope", 7)], &groups) {
+        let imports = ProviderSettings::new(BTreeMap::new());
+        match build_worker_router(&providers, &[agent("a", "nope", 7)], &groups, &imports) {
             Err(ConfigError::UnknownKind {
                 role, kind, line, ..
             }) => {
@@ -1330,7 +1354,8 @@ mod tests {
             ..agent("reviewer", "@acme/echoer.echoer", 4)
         };
         let groups = ChildProcessGroups::new();
-        let (router, _reqs) = build_worker_router(&providers, &[reviewer], &groups)
+        let imports = ProviderSettings::new(BTreeMap::new());
+        let (router, _reqs) = build_worker_router(&providers, &[reviewer], &groups, &imports)
             .unwrap_or_else(|e| panic!("a v2 plugin agent routes: {e:?}"));
 
         let task = WorkerTask::new("reviewer", "@acme/echoer.echoer", "review", tmp.path());
@@ -1397,6 +1422,85 @@ mod tests {
         assert!(router.runs_in_daemon("@acme/échoer.echoer"));
         assert!(!router.runs_in_daemon("claude"));
         assert!(!router.runs_in_daemon("@acme/nowhere.kind"));
+    }
+
+    /// The router hands a jailed task to the worker its kind names with the record and the
+    /// tool server's directory it was given, and a kind it routes nowhere to none.
+    #[test]
+    fn the_router_forwards_run_jailed_with_its_record_and_tools_dir() {
+        type Seen = Arc<Mutex<Vec<(String, PathBuf, Option<PathBuf>)>>>;
+        struct Recording(Seen);
+        impl Worker for Recording {
+            fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                Err(WorkerError::Prepare("run, not run_jailed".to_owned()))
+            }
+
+            fn run_jailed(
+                &self,
+                task: &WorkerTask,
+                record: &RunContext,
+                tools_dir: Option<&std::path::Path>,
+            ) -> Result<RunOutcome, WorkerError> {
+                lock(&self.0).push((
+                    task.agent_name.clone(),
+                    record.scratch_dir.clone(),
+                    tools_dir.map(std::path::Path::to_path_buf),
+                ));
+                Ok(RunOutcome::finished())
+            }
+        }
+        let seen: Seen = Arc::default();
+        let workers: HashMap<String, Box<dyn Worker + Send + Sync>> = HashMap::from([(
+            "@acme/échoer.echoer".to_owned(),
+            Box::new(Recording(Arc::clone(&seen))) as Box<dyn Worker + Send + Sync>,
+        )]);
+        let router = WorkerRouter { workers };
+        let record = RunContext::new("/work", "/scratch/run-1", RunToken::new("run-1"));
+        let tools = PathBuf::from("/tmp/afkd-tools-AbC123");
+
+        let task = WorkerTask::new("reviewer", "@acme/échoer.echoer", "review", "/work");
+        for dir in [Some(tools.as_path()), None] {
+            let outcome = router
+                .run_jailed(&task, &record, dir)
+                .expect("the routed worker answers");
+            assert_eq!(outcome, RunOutcome::finished());
+        }
+        assert_eq!(
+            *lock(&seen),
+            [
+                (
+                    "reviewer".to_owned(),
+                    PathBuf::from("/scratch/run-1"),
+                    Some(tools)
+                ),
+                ("reviewer".to_owned(), PathBuf::from("/scratch/run-1"), None),
+            ]
+        );
+        let elsewhere = WorkerTask::new("reviewer", "@acme/nowhere.kind", "review", "/work");
+        let outcome = router
+            .run_jailed(&elsewhere, &record, None)
+            .expect("an unrouted kind answers no reply");
+        assert_eq!(outcome, RunOutcome::no_reply());
+        assert_eq!(lock(&seen).len(), 2, "the unrouted kind reached no worker");
+    }
+
+    #[test]
+    fn plugin_imports_are_the_configs_qualified_imports() {
+        let config = Config {
+            plugin_imports: vec![
+                "develop/@acme/kanban".to_owned(),
+                "ops/@acme/kanban".to_owned(),
+            ],
+            ..Config::default()
+        };
+        assert_eq!(
+            plugin_imports(&config),
+            BTreeSet::from([
+                "develop/@acme/kanban".to_owned(),
+                "ops/@acme/kanban".to_owned()
+            ])
+        );
+        assert!(plugin_imports(&Config::default()).is_empty());
     }
 
     /// A minimal never-emitting [`ServiceCtx`] naming `service` — enough to drive a

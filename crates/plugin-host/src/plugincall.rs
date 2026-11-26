@@ -22,9 +22,10 @@
 //! kill covers, so its owed `exit` still arrives however the block ended. stderr is teed into the
 //! run's output under `[<install>:err]`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,13 +33,15 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use afkd_engine::action::{ActionEnd, PluginCalls, PluginScope};
-use afkd_engine::context::RunContext;
+use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::log::LogStream;
-use afkd_engine::sync::{read_lock, write_lock};
+use afkd_engine::sync::{read_lock, write_lock, StopToken, STOP_POLL};
+use afkd_engine::worktree::BackingStore;
 use afkd_lang::Value;
 use afkd_system::cgroup::OomKill;
-use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
+use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
 
+use crate::jailed::{checked, Sent};
 use crate::pluginaction::{
     call_args, scope_args, unmade, CallReply, Returns, ScopeRequest, ENTER, EXIT,
 };
@@ -56,22 +59,40 @@ pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(60);
 const REAP_GRACE: Duration = Duration::from_millis(250);
 
 /// Each provider's settings file as the JSON its call children are sent, by install name, under
-/// its configuration on a daemon running several (`develop/@acme/kanban`). Minted once and shared
-/// by every build; written only where a reload is applied.
+/// its configuration on a daemon running several (`develop/@acme/kanban`), and the plugins each
+/// configuration imports, named the same way, which a jailed body's request is held to. Minted
+/// once and shared by every build; written only where a reload is applied.
 #[derive(Debug, Default)]
-pub struct ProviderSettings(RwLock<BTreeMap<String, serde_json::Value>>);
+pub struct ProviderSettings {
+    table: RwLock<BTreeMap<String, serde_json::Value>>,
+    imports: RwLock<BTreeSet<String>>,
+}
 
 impl ProviderSettings {
-    /// The live table, holding `table`.
+    /// The live table, holding `table` and no import: a jailed call through a table built so is
+    /// refused, since no configuration imports anything.
     #[must_use]
     pub fn new(table: BTreeMap<String, serde_json::Value>) -> Arc<Self> {
-        Arc::new(Self(RwLock::new(table)))
+        Self::with_imports(table, BTreeSet::new())
+    }
+
+    /// The live table, holding `table` and the plugins `imports` names, each under its
+    /// configuration (`develop/@acme/kanban`).
+    #[must_use]
+    pub fn with_imports(
+        table: BTreeMap<String, serde_json::Value>,
+        imports: BTreeSet<String>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            table: RwLock::new(table),
+            imports: RwLock::new(imports),
+        })
     }
 
     /// What a child for one of `install`'s calls is sent, `install` named under the calling
     /// run's configuration: `{}` for a provider whose manifest declares no `[config]`.
     pub(crate) fn of(&self, install: &str) -> serde_json::Value {
-        read_lock(&self.0)
+        read_lock(&self.table)
             .get(install)
             .cloned()
             .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
@@ -80,12 +101,24 @@ impl ProviderSettings {
     /// Holds `table` from now on, and returns the providers whose settings it changes. A provider
     /// arriving or leaving is no change: no older adapter can call one it did not know.
     pub fn apply(&self, table: BTreeMap<String, serde_json::Value>) -> Vec<String> {
-        let old = std::mem::replace(&mut *write_lock(&self.0), table.clone());
+        let old = std::mem::replace(&mut *write_lock(&self.table), table.clone());
         table
             .into_iter()
             .filter(|(install, new)| old.get(install).is_some_and(|old| old != new))
             .map(|(install, _)| install)
             .collect()
+    }
+
+    /// Holds `imports` from now on, so a reload that adds or drops an import reaches the next
+    /// jailed call.
+    pub fn apply_imports(&self, imports: BTreeSet<String>) {
+        *write_lock(&self.imports) = imports;
+    }
+
+    /// Whether some configuration imports the plugin named `qualified`, `install` under the
+    /// configuration of the run that calls it.
+    pub(crate) fn imports(&self, qualified: &str) -> bool {
+        read_lock(&self.imports).contains(qualified)
     }
 }
 
@@ -132,13 +165,15 @@ impl PluginCallAdapter {
     }
 
     /// Starts `provider`'s child in `ctx`, its state directory `state_dir` granted, exchanges
-    /// `line`, and ends it whichever way it went.
+    /// `line`, and ends it whichever way it went. A `jailed` call's child is also killed once
+    /// `ctx`'s stop is cancelled, which is the scope that owns it ending.
     fn exchange(
         &self,
         provider: &ActionProvider,
         state_dir: &Path,
         line: &str,
         ctx: &RunContext,
+        jailed: bool,
     ) -> Result<CallReply, String> {
         let mut child = Live::spawn(
             &provider.exec,
@@ -148,21 +183,68 @@ impl PluginCallAdapter {
             ctx,
             &self.process_groups,
         )?;
-        let reply = child.call(CALL, line, self.call_deadline);
+        let reply = if jailed {
+            let pgid = child.pipe.pgid;
+            killing_on_cancel(&ctx.stop, pgid, || {
+                child.call(CALL, line, self.call_deadline)
+            })
+        } else {
+            child.call(CALL, line, self.call_deadline)
+        };
         // Unconditional: a per-call child that outlived its call would accumulate for the
         // daemon's life.
         let oom = child.end();
         decoded(oom_named(reply, oom), CALL)
     }
-}
 
-impl PluginCalls for PluginCallAdapter {
-    fn call(
+    /// The context a jailed body's request runs under, or why it is refused: the record's own,
+    /// but for the working dir, backing store, environment, stack and token the request passes
+    /// [`checked`] with. Refused first when the record's configuration imports no plugin
+    /// `install`, so a body reaches only the plugins its configuration names.
+    fn jailed_context(
+        &self,
+        install: &str,
+        name: &str,
+        sent: &RunContext,
+        record: &RunContext,
+    ) -> Result<RunContext, String> {
+        if !self.settings.imports(&record.qualified(install)) {
+            return Err(format!(
+                "{install}.{name}: this scope's configuration imports no plugin {install}"
+            ));
+        }
+        let passed = checked(
+            record,
+            Sent {
+                work_dir: &sent.working_dir,
+                read_write: &sent.backing_store.read_write,
+                carveouts: &sent.backing_store.read_only,
+                tools_dir: None,
+                extra_env: &sent.extra_env,
+                stack: &sent.sandbox,
+                token: sent.run_token.as_str(),
+            },
+        )
+        .map_err(|why| format!("{install}.{name}: {why}"))?;
+        // Field by field: the context keeps the record's settings, mask, capture, scratch dir
+        // and stop, and so its run context map.
+        let mut ctx = record.clone();
+        ctx.working_dir = passed.work_dir;
+        ctx.backing_store = BackingStore::new(passed.read_write, passed.carveouts);
+        ctx.extra_env = passed.extra_env;
+        ctx.sandbox = passed.stack;
+        ctx.run_token = RunToken::new(passed.token);
+        Ok(ctx)
+    }
+
+    /// `call` in `ctx`; a `jailed` one is a jailed body's, whose child its scope's stop ends.
+    fn call_in(
         &self,
         install: &str,
         action: &str,
         args: Vec<(Option<String>, Value)>,
         ctx: &RunContext,
+        jailed: bool,
     ) -> Result<ActionEnd, String> {
         // Unreachable after the checker; a fault of the call, not a panic, before any spawn.
         let provider = self.providers.get(install).ok_or_else(|| {
@@ -192,7 +274,7 @@ impl PluginCalls for PluginCallAdapter {
                     settings,
                     state_dir: &state_dir.to_string_lossy(),
                 });
-                self.exchange(provider, &state_dir, &request, ctx)
+                self.exchange(provider, &state_dir, &request, ctx, jailed)
             })
             .and_then(|reply| reply.ended(action, returns))
             .unwrap_or_else(|problem| (false, problem, unmade(returns)));
@@ -206,6 +288,49 @@ impl PluginCalls for PluginCallAdapter {
             duration: started.elapsed(),
             secrets,
         })
+    }
+}
+
+impl PluginCalls for PluginCallAdapter {
+    fn call(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        self.call_in(install, action, args, ctx, false)
+    }
+
+    /// Runs the call under `record`'s policy, narrowed by `sent`'s, after the checks of
+    /// [`jailed_context`](Self::jailed_context): the install is one the record's configuration
+    /// imports, the action one the provider declares, its arguments data and its child's
+    /// directories, environment and token ones the record allows. The child is killed once
+    /// `record`'s stop is cancelled.
+    fn call_jailed(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        sent: &RunContext,
+        record: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        let ctx = self.jailed_context(install, action, sent, record)?;
+        self.call_in(install, action, args, &ctx, true)
+    }
+
+    /// Runs the scope's setup as [`call_jailed`](Self::call_jailed) does a call, under the same
+    /// checks. The scope's child is the caller's to end, and a scope dropped ends it.
+    fn enter_jailed(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+        sent: &RunContext,
+        record: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        let ctx = self.jailed_context(install, withable, sent, record)?;
+        self.enter(install, withable, args, &ctx)
     }
 
     /// Starts a child for the scope, under a token no run kill covers, and sends it `enter`.
@@ -278,6 +403,28 @@ impl PluginCalls for PluginCallAdapter {
             deadline: self.call_deadline,
         }))
     }
+}
+
+/// Runs `work`, and kills the process group `pgid` once `stop` is cancelled while it runs: a
+/// jailed call's child belongs to the scope that asked for it, which ends with its stop. The
+/// watcher is told when `work` returns and joined before this does, so it never outlives the
+/// call, which ends the child itself.
+fn killing_on_cancel<T>(stop: &StopToken, pgid: Pid, work: impl FnOnce() -> T) -> T {
+    let (done, finished) = mpsc::channel::<()>();
+    thread::scope(|scope| {
+        scope.spawn(move || loop {
+            if stop.is_cancelled() {
+                ChildProcessGroups::kill_pgid_now(pgid);
+                return;
+            }
+            if let Err(RecvTimeoutError::Disconnected) = finished.recv_timeout(STOP_POLL) {
+                return;
+            }
+        });
+        let out = work();
+        drop(done);
+        out
+    })
 }
 
 /// A failed reply as its child's OOM kill names it, when its cgroup ceiling killed it: the
@@ -442,7 +589,7 @@ impl Live {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
-    use std::sync::PoisonError;
+    use std::sync::{Mutex, PoisonError};
 
     use afkd_engine::action::Made;
     use afkd_engine::context::RunToken;
@@ -452,6 +599,7 @@ mod tests {
     use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
     use afkd_lang::{Entries, SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_sandbox::{ConfinementError, Confiner, FsMode, LaunchPlan, ResolvedPolicy};
 
     use crate::pluginaction::MAX_KEY;
     use crate::plugins::Plugins;
@@ -1819,6 +1967,390 @@ mod tests {
             vec![(0, true), (1, true)],
             "a sibling lane's teardown must not reach this one's child"
         );
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    // --- a jailed body's calls and scopes: held to the daemon's own record of the scope ---
+
+    /// A confiner that records each policy it is asked to confine and wraps nothing.
+    struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
+
+    impl Confiner for Recorder {
+        fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(policy.clone());
+            Ok(LaunchPlan::identity())
+        }
+    }
+
+    /// A sandbox level setting each of `lists`, `(key, values)`.
+    fn level(lists: &[(&str, &[&str])]) -> SandboxPolicy {
+        SandboxPolicy::new(SettingsTree::from_entries(
+            lists
+                .iter()
+                .map(|(key, values)| SettingsEntry {
+                    key: (*key).to_owned(),
+                    line: 0,
+                    value: Some(SettingsValue::List(
+                        values.iter().map(ToString::to_string).collect(),
+                    )),
+                    block: None,
+                })
+                .collect(),
+        ))
+    }
+
+    /// The record of a scope of the configuration `develop`: confined to its working dir and
+    /// its scratch dir, which is how a lowered `sandbox` binds a run.
+    fn record(root: &Path) -> RunContext {
+        let record = ctx(root).with_service("develop/builder");
+        let work = record.working_dir.to_string_lossy().into_owned();
+        let stack = SandboxStack(vec![level(&[(
+            "read_write",
+            &[work.as_str(), "@{run:scratch_dir}"],
+        )])]);
+        record.with_sandbox(stack)
+    }
+
+    /// The table of a daemon whose configurations import `imports`, each under its own.
+    fn importing(imports: &[&str]) -> Arc<ProviderSettings> {
+        ProviderSettings::with_imports(
+            BTreeMap::new(),
+            imports.iter().map(ToString::to_string).collect(),
+        )
+    }
+
+    /// An adapter over `providers` that imports `imports`, its chokepoint recording each
+    /// policy it confines.
+    fn recording(
+        providers: &Plugins,
+        imports: &[&str],
+    ) -> (
+        PluginCallAdapter,
+        Arc<ChildProcessGroups>,
+        Arc<Mutex<Vec<ResolvedPolicy>>>,
+    ) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let groups = ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
+        let adapter = PluginCallAdapter::new(providers, importing(imports), Arc::clone(&groups))
+            .with_call_deadline(Duration::from_secs(5));
+        (adapter, groups, seen)
+    }
+
+    const KANBAN: &str = "develop/@acme/kanban";
+
+    #[test]
+    fn an_install_the_records_configuration_does_not_import_is_refused_and_spawns_nothing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let marker = tmp.path().join("ran.marker");
+        let body = format!("#!/bin/sh\n: > '{}'\n", marker.display());
+        let providers = installed(tmp.path(), &body);
+        // The plugin is imported, by another configuration: `develop` does not see it.
+        let (adapter, groups, seen) = recording(&providers, &["ops/@acme/kanban"]);
+        let record = record(tmp.path());
+
+        let refusal = |name: &str| {
+            format!(
+                "@acme/kanban.{name}: this scope's configuration imports no plugin @acme/kanban"
+            )
+        };
+        assert_eq!(
+            adapter.call_jailed(
+                "@acme/kanban",
+                "note",
+                vec![(None, text("x"))],
+                &record,
+                &record
+            ),
+            Err(refusal("note"))
+        );
+        let Err(err) = adapter.enter_jailed("@acme/kanban", "lock", lock_card(), &record, &record)
+        else {
+            panic!("the scope was set up");
+        };
+        assert_eq!(err, refusal("lock"));
+        // A table built with no imports refuses every call.
+        let bare = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups));
+        assert!(bare
+            .call_jailed("@acme/kanban", "note", vec![], &record, &record)
+            .is_err());
+
+        assert!(!marker.exists(), "nothing was spawned");
+        assert!(seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty());
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    #[test]
+    fn an_undeclared_action_and_an_undeclared_withable_are_refused_and_spawn_nothing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let marker = tmp.path().join("ran.marker");
+        let body = format!("#!/bin/sh\n: > '{}'\n", marker.display());
+        let providers = installed(tmp.path(), &body);
+        let (adapter, groups, seen) = recording(&providers, &[KANBAN]);
+        let record = record(tmp.path());
+
+        assert_eq!(
+            adapter.call_jailed("@acme/kanban", "frobnicate", vec![], &record, &record),
+            Err(
+                "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no action frobnicate"
+                    .to_owned()
+            )
+        );
+        let Err(err) =
+            adapter.enter_jailed("@acme/kanban", "frobnicate", lock_card(), &record, &record)
+        else {
+            panic!("the scope was set up");
+        };
+        assert_eq!(
+            err,
+            "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no withable frobnicate"
+        );
+        // A value that is no data of the parameter's type is refused the same way.
+        assert!(adapter
+            .call_jailed(
+                "@acme/kanban",
+                "move_to",
+                vec![(None, text("kanban:42")), (None, text("Done"))],
+                &record,
+                &record
+            )
+            .is_err());
+        assert!(!marker.exists(), "nothing was spawned");
+        assert!(seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty());
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// What `composed` grants of the one axis each of `fs`, the network and the env.
+    fn assert_no_wider_than_the_record(composed: &ResolvedPolicy, record: &RunContext) {
+        let root = Path::new("/");
+        assert!(
+            !composed.fs.iter().any(|(path, _)| path == root),
+            "{:?}",
+            composed.fs
+        );
+        assert!(composed.network.reaches_nothing(), "{composed:?}");
+        assert!(composed.env.is_empty(), "{composed:?}");
+        assert!(composed
+            .fs
+            .contains(&(record.working_dir.clone(), FsMode::ReadWrite)));
+    }
+
+    #[test]
+    fn a_sent_level_wider_than_the_record_gets_no_wider_grant_for_a_call_and_a_scope() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = installed(tmp.path(), &scoped(&tmp.path().join("calls.log"), OK, OK));
+        let (adapter, groups, seen) = recording(&providers, &[KANBAN]);
+        let record = record(tmp.path());
+        // The body pushed a level of its own: all of the disk, any host on 443, and `HOME`.
+        let mut sent = record.clone();
+        sent.sandbox.0.push(level(&[
+            ("read_write", &["/"]),
+            ("network", &["*:443"]),
+            ("env", &["HOME"]),
+        ]));
+
+        let end = adapter
+            .call_jailed(
+                "@acme/kanban",
+                "note",
+                vec![(None, text("x"))],
+                &sent,
+                &record,
+            )
+            .expect("a result");
+        assert!(end.ok, "{end:?}");
+        adapter
+            .enter_jailed("@acme/kanban", "lock", lock_card(), &sent, &record)
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"))
+            .exit()
+            .expect("the scope is torn down");
+        {
+            let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(seen.len(), 2, "a call's child and a scope's");
+            for composed in seen.iter() {
+                assert_no_wider_than_the_record(composed, &record);
+            }
+        }
+
+        // The same sent stack through the plain entry is what the body asked for.
+        let before = seen.lock().unwrap_or_else(PoisonError::into_inner).len();
+        let end = adapter
+            .call("@acme/kanban", "note", vec![(None, text("x"))], &sent)
+            .expect("a result");
+        assert!(end.ok, "{end:?}");
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let widened = &seen[before];
+        assert!(!widened.network.reaches_nothing());
+        assert_eq!(widened.env, ["HOME"]);
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    #[test]
+    fn a_symlinked_work_dir_is_refused_and_spawns_nothing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let marker = tmp.path().join("ran.marker");
+        let body = format!("#!/bin/sh\n: > '{}'\n", marker.display());
+        let providers = installed(tmp.path(), &body);
+        let (adapter, groups, seen) = recording(&providers, &[KANBAN]);
+        let record = record(tmp.path());
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("mk a dir outside the work tree");
+        let link = record.working_dir.join("out");
+        std::os::unix::fs::symlink(&outside, &link).expect("a link out of the tree");
+        let mut sent = record.clone();
+        sent.working_dir = link;
+
+        let Err(err) = adapter.call_jailed("@acme/kanban", "note", vec![], &sent, &record) else {
+            panic!("the call ran");
+        };
+        assert!(
+            err.starts_with("@acme/kanban.note: the working dir")
+                && err.contains("under no path of this scope's sandbox"),
+            "{err}"
+        );
+        assert!(adapter
+            .enter_jailed("@acme/kanban", "lock", lock_card(), &sent, &record)
+            .is_err());
+        assert!(!marker.exists(), "nothing was spawned");
+        assert!(seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty());
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    #[test]
+    fn a_scope_ending_kills_a_hanging_jailed_calls_child_inside_the_deadline() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pid = tmp.path().join("child.pid");
+        let body = format!(
+            "#!/bin/sh\nIFS= read -r request\necho $$ > '{}'\nsleep 600\n",
+            pid.display()
+        );
+        let providers = installed(tmp.path(), &body);
+        let groups = ChildProcessGroups::new();
+        // A deadline far beyond what the test waits: only the scope ending can end the call.
+        let adapter = PluginCallAdapter::new(&providers, importing(&[KANBAN]), Arc::clone(&groups))
+            .with_call_deadline(Duration::from_secs(60));
+        let stop = StopToken::new();
+        let record = ctx(tmp.path())
+            .with_service("develop/builder")
+            .with_stop(stop.clone());
+
+        let started = Instant::now();
+        let end = thread::scope(|scope| {
+            scope.spawn(|| {
+                // The scope ends once the child is up and holding the call.
+                while !pid.exists() && started.elapsed() < Duration::from_secs(20) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                stop.stop();
+            });
+            adapter
+                .call_jailed(
+                    "@acme/kanban",
+                    "note",
+                    vec![(None, text("x"))],
+                    &record,
+                    &record,
+                )
+                .expect("a result, not a fault")
+        });
+        assert!(!end.ok, "{end:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the call outlasted its scope: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(groups.tracked_groups(), 0, "the call left a group");
+        let child = std::fs::read_to_string(&pid).expect("the child wrote its pid");
+        assert!(
+            !Path::new("/proc").join(child.trim()).exists(),
+            "the child {} is still there",
+            child.trim()
+        );
+
+        // The same call under a scope that is not ending is the deadline's, not the watcher's.
+        let live = ctx(tmp.path()).with_service("develop/builder");
+        let patient = PluginCallAdapter::new(&providers, importing(&[KANBAN]), groups)
+            .with_call_deadline(Duration::from_millis(300));
+        let end = patient
+            .call_jailed(
+                "@acme/kanban",
+                "note",
+                vec![(None, text("x"))],
+                &live,
+                &live,
+            )
+            .expect("a result");
+        assert!(end.error.contains("did not answer `call`"), "{end:?}");
+    }
+
+    #[test]
+    fn a_dropped_jailed_scope_ends_its_child() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("scope.log");
+        let providers = installed(tmp.path(), &scoped(&seen, OK, OK));
+        let groups = ChildProcessGroups::new();
+        let adapter = PluginCallAdapter::new(&providers, importing(&[KANBAN]), Arc::clone(&groups))
+            .with_call_deadline(Duration::from_secs(5));
+        let record = ctx(tmp.path()).with_service("develop/builder");
+
+        let scope = adapter
+            .enter_jailed("@acme/kanban", "lock", lock_card(), &record, &record)
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        assert_eq!(groups.tracked_groups(), 1, "the scope holds its child");
+        let (pid, _) = logged(&seen).remove(0);
+        assert!(Path::new("/proc").join(&pid).exists());
+        drop(scope);
+        assert_eq!(groups.tracked_groups(), 0, "the drop ended the child");
+        assert!(!Path::new("/proc").join(&pid).exists());
+        let calls: Vec<_> = logged(&seen)
+            .into_iter()
+            .map(|(_, r)| r["call"].clone())
+            .collect();
+        assert_eq!(calls, ["enter"], "a drop sends no `exit`");
+    }
+
+    #[test]
+    fn an_imported_declared_call_from_inside_the_work_tree_runs_as_the_plain_call_does() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("calls.jsonl");
+        let providers = installed(tmp.path(), &answering(&seen, r#"{"ok":true}"#));
+        let (adapter, groups, confined) = recording(&providers, &[KANBAN]);
+        let mut record = record(tmp.path());
+        record.extra_env.insert("KANBAN_PROBE".into(), "1".into());
+        let args = || vec![(None, text("digest — 毎日"))];
+        // From its own work tree, with the stack, environment and token it was given.
+        let sent = record.clone();
+        let plain = adapter
+            .call("@acme/kanban", "note", args(), &sent)
+            .expect("a result");
+        let jailed = adapter
+            .call_jailed("@acme/kanban", "note", args(), &sent, &record)
+            .expect("a result");
+        assert_eq!((jailed.ok, &jailed.error), (plain.ok, &plain.error));
+        assert!(jailed.ok, "{jailed:?}");
+        assert_eq!(jailed.made, plain.made);
+
+        let logged = std::fs::read_to_string(&seen).expect("the plugin logged its calls");
+        let requests: Vec<serde_json::Value> = logged
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid JSON"))
+            .collect();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], requests[1], "one request, either way");
+        // The same grant at the confiner, too.
+        let confined = confined.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(confined[0], confined[1]);
         assert_eq!(groups.tracked_groups(), 0);
     }
 }

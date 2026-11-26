@@ -302,6 +302,43 @@ fn every_plugin_import_is_recorded_at_its_file_and_line_errors_or_not() {
 }
 
 #[test]
+fn a_loaded_config_lists_each_imported_plugin_once_sorted() {
+    // Two plugins are imported across two files, `@local/notes` by both: the config names
+    // each install once, in name order, whichever file wrote it first.
+    let dir = support::config_dir(&[
+        (
+            "daemon.afk",
+            "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo hi\n  }\n}\n",
+        ),
+        (
+            "tools/tools.afk",
+            "import \"afkd\"\n\nimport \"@acme/bare\"\nimport \"@local/notes\"\n",
+        ),
+    ]);
+    let installed = [
+        support::provider(dir.path(), "@local/notes"),
+        support::provider(dir.path(), "@acme/bare"),
+    ];
+    let env = |_: &str| None;
+    let outcome = load_v2(
+        &dir.path().join("daemon.afk"),
+        &V2Options {
+            installed: &installed,
+            schemas: &NoPlugins,
+            env: &env,
+            hostname: &|| "build-01".to_owned(),
+            zone: None,
+            by_hand: false,
+            tests: Tests::Skip,
+        },
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(outcome.imports.len(), 3, "the edges keep every import");
+    let config = outcome.config.expect("the tree lowers");
+    assert_eq!(config.plugin_imports, ["@acme/bare", "@local/notes"]);
+}
+
+#[test]
 fn a_lowering_error_renders_in_the_18_1_shape() {
     // Text the runtime would read as a run reference checks clean but cannot be lowered;
     // it still comes back with its file's source line and carets.

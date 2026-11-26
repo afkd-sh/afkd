@@ -36,6 +36,11 @@ pub struct Config {
     /// The installed provider plugins whose manifest declares `[config]`, with what their
     /// files set: what each child afkd starts for their actions is sent.
     pub provider_configs: Vec<PluginConfig>,
+    /// The install names of every plugin import the config's files write, sorted, each
+    /// once: the plugins a jailed body of this configuration may call. A configuration run
+    /// beside others names each [`under`](Self::under) it, like a provider config.
+    #[strip_spans(keep)]
+    pub plugin_imports: Vec<String>,
     /// The `runs_dir` root every service's run tree lives under; `None` anchors runs on the
     /// afkd home.
     pub runs_dir: Option<RunsDirSetting>,
@@ -93,6 +98,9 @@ impl Config {
         }
         for plugin in self.companions.iter_mut().chain(&mut self.provider_configs) {
             rename(&mut plugin.install);
+        }
+        for install in &mut self.plugin_imports {
+            rename(install);
         }
         self
     }
@@ -749,8 +757,10 @@ nightly :: service(interval) {
             install: "@acme/kanban".to_owned(),
             settings: title("開発 ✓"),
         });
+        config.plugin_imports.push("@acme/kanban".to_owned());
         let work_root = Path::new("/var/lib/afkd/runs/develop/.work");
         let under = config.clone().under("develop", work_root);
+        assert_eq!(under.plugin_imports, ["develop/@acme/kanban"]);
 
         let services: Vec<_> = under.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(services, ["develop/builder", "develop/nightly"]);

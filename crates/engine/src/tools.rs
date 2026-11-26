@@ -4,7 +4,7 @@
 //! CLI starts, are the effectful crate's.
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,15 @@ pub trait ToolHost {
     ///
     /// Why no server could be opened, for the send's error.
     fn open(&self) -> Result<Box<dyn ToolListener>, String>;
+
+    /// Whether this host has a server open whose mount directory is `dir`: how the daemon
+    /// tells a directory a jailed body names for its worker as the one of a tool server it
+    /// opened itself, from any other. Only a server this host opened and has not closed
+    /// holds; the default holds none.
+    fn holds(&self, dir: &Path) -> bool {
+        let _ = dir;
+        false
+    }
 }
 
 /// A tool server opened for one send, which closes when it is dropped.

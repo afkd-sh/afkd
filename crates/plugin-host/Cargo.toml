@@ -21,6 +21,9 @@ testutil = ["dep:tempfile"]
 # installed manifests and drives the config load through `afkd_lang::load_v2`.
 afkd-lang.workspace = true
 afkd-engine.workspace = true
+# The stack a jailed body's request runs under is composed against the daemon's own record
+# of the scope's policy (`afkd_sandbox::narrowed`), and its paths against the composed binds.
+afkd-sandbox.workspace = true
 afkd-system.workspace = true
 # The unit-drive spine (ADR-0082 §4): a plugin trigger is a `UnitsHalf`
 # half over `UnitTrigger`, so the lane acquire, the claim journal, the run-id mint,
@@ -48,7 +51,6 @@ ureq.workspace = true
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }
-afkd-sandbox.workspace = true
 afkd-system = { workspace = true, features = ["testutil"] }
 libc.workspace = true
 tempfile.workspace = true

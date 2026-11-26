@@ -462,7 +462,9 @@ fn collect_wiring_errors(
     let process_groups = ChildProcessGroups::new();
     let roster: Arc<[String]> = service_roster(config).into();
 
-    if let Err(e) = build_worker_router(providers, &agents, &process_groups) {
+    // A table of its own: validate holds no daemon's, and never calls a worker.
+    let imports = ProviderSettings::new(BTreeMap::new());
+    if let Err(e) = build_worker_router(providers, &agents, &process_groups, &imports) {
         errors.push(e);
     }
     if let Err(err) = checked_sandbox_registry(config) {
@@ -824,7 +826,10 @@ pub(crate) fn build_first(
     let active_runs = ActiveRuns::new();
     // One lane per name for the whole process, boot and every reload alike.
     let queues = QueueRegistry::new();
-    let provider_settings = ProviderSettings::new(factories::provider_settings(providers, config));
+    let provider_settings = ProviderSettings::with_imports(
+        factories::provider_settings(providers, config),
+        factories::plugin_imports(config),
+    );
     let services = build_services(
         providers,
         config,
@@ -1023,7 +1028,8 @@ fn build_selected(
 ) -> Result<Vec<SupervisedService>, ConfigError> {
     let agents = resolved_agents(config);
     // The router's host requirements are config-wide.
-    let (router, worker_requirements) = build_worker_router(providers, &agents, process_groups)?;
+    let (router, worker_requirements) =
+        build_worker_router(providers, &agents, process_groups, provider_settings)?;
 
     // Built once, not per service.
     let registry = checked_sandbox_registry(config)?;
@@ -4085,6 +4091,69 @@ mod tests {
             3,
             "boot never applied the declared capacity"
         );
+    }
+
+    #[test]
+    fn a_booted_daemons_table_holds_a_configurations_qualified_imports() {
+        use afkd_engine::action::PluginCalls;
+        use afkd_engine::context::{RunContext, RunToken};
+        use afkd_plugin_host::plugincall::PluginCallAdapter;
+
+        // Nothing is installed, so a call that gets past the import check faults on that.
+        let config = Config {
+            plugin_imports: vec!["develop/@acme/kanban".to_owned()],
+            ..Config::default()
+        };
+        let providers = ProviderRegistry::builtin();
+        let FirstBuild::Ready {
+            provider_settings, ..
+        } = build_first(
+            &providers,
+            &config,
+            select_confiner(&config),
+            None,
+            None,
+            LogFormat::Console,
+            MemoryCeilings::unmanaged(),
+        )
+        .expect("first build")
+        else {
+            panic!("the boot was refused");
+        };
+        let adapter = PluginCallAdapter::new(
+            &providers.plugins,
+            Arc::clone(&provider_settings),
+            ChildProcessGroups::new(),
+        );
+        let call = |service: &str| {
+            let record = RunContext::new("/work", "/scratch/run-1", RunToken::new("run-1"))
+                .with_service(service);
+            adapter.call_jailed("@acme/kanban", "note", Vec::new(), &record, &record)
+        };
+        assert_eq!(
+            call("develop/builder"),
+            Err("@acme/kanban.note: no installed plugin @acme/kanban declares actions".to_owned()),
+            "`develop` imports it"
+        );
+        assert_eq!(
+            call("ops/builder"),
+            Err(
+                "@acme/kanban.note: this scope's configuration imports no plugin @acme/kanban"
+                    .to_owned()
+            ),
+            "`ops` does not"
+        );
+
+        // A reload's table replaces what a jailed call is resolved against.
+        provider_settings.apply_imports(std::collections::BTreeSet::from([
+            "ops/@acme/kanban".to_owned()
+        ]));
+        assert!(call("develop/builder")
+            .expect_err("dropped")
+            .contains("imports no plugin"));
+        assert!(call("ops/builder")
+            .expect_err("added")
+            .contains("declares actions"));
     }
 
     #[test]

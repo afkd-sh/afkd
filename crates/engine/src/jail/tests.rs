@@ -1859,3 +1859,294 @@ fn a_take_with_no_lanes_to_take_it_on_fails_the_scope() {
     });
     assert_the_scope_fails(false, &[take], "no lanes to take it on");
 }
+
+// ---- the jailed entries: the daemon's own record of the scope ---------------------------
+
+/// What a jailed entry saw of a context.
+#[derive(Debug, PartialEq, Eq)]
+struct ContextSeen {
+    working_dir: PathBuf,
+    scratch_dir: PathBuf,
+    run_token: String,
+    trace_node: Option<u64>,
+    sandbox: crate::sandbox::SandboxStack,
+}
+
+impl ContextSeen {
+    fn of(ctx: &RunContext) -> Self {
+        Self {
+            working_dir: ctx.working_dir.clone(),
+            scratch_dir: ctx.scratch_dir.clone(),
+            run_token: ctx.run_token.as_str().to_owned(),
+            trace_node: ctx.trace_node,
+            sandbox: ctx.sandbox.clone(),
+        }
+    }
+}
+
+/// Plugin calls that serve only their jailed entries, which record the context the body sent and
+/// the daemon's record of the scope, and the stop of that record.
+#[derive(Default)]
+struct JailedCalls {
+    seen: Mutex<Vec<(String, ContextSeen, ContextSeen)>>,
+    stops: Mutex<Vec<StopToken>>,
+    exits: Arc<Mutex<Vec<String>>>,
+}
+
+impl JailedCalls {
+    fn record(&self, what: String, sent: &RunContext, record: &RunContext) {
+        lock(&self.seen).push((what, ContextSeen::of(sent), ContextSeen::of(record)));
+        lock(&self.stops).push(record.stop.clone());
+    }
+}
+
+impl PluginCalls for JailedCalls {
+    fn call(
+        &self,
+        _install: &str,
+        _action: &str,
+        _args: Vec<(Option<String>, Value)>,
+        _ctx: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        Err("the plain entry was used for a jailed request".to_owned())
+    }
+
+    fn enter(
+        &self,
+        _install: &str,
+        _withable: &str,
+        _args: Vec<(Option<String>, Value)>,
+        _ctx: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        Err("the plain entry was used for a jailed request".to_owned())
+    }
+
+    fn call_jailed(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        sent: &RunContext,
+        record: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        self.record(format!("call {install}.{action} {args:?}"), sent, record);
+        Ok(ended())
+    }
+
+    fn enter_jailed(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+        sent: &RunContext,
+        record: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        self.record(format!("enter {install}.{withable} {args:?}"), sent, record);
+        Ok(Box::new(RecordingScope {
+            name: format!("{install}.{withable}"),
+            exits: Arc::clone(&self.exits),
+        }))
+    }
+}
+
+/// A worker that serves only its jailed entry, which records the record of the scope and the tool
+/// server directory it was given.
+#[derive(Default)]
+struct JailedWorker {
+    seen: Mutex<Vec<(String, ContextSeen, Option<PathBuf>)>>,
+}
+
+impl Worker for JailedWorker {
+    fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        Err(WorkerError::Prepare(
+            "the plain entry was used for a jailed task".to_owned(),
+        ))
+    }
+
+    fn run_jailed(
+        &self,
+        task: &WorkerTask,
+        record: &RunContext,
+        tools_dir: Option<&std::path::Path>,
+    ) -> Result<RunOutcome, WorkerError> {
+        lock(&self.seen).push((
+            task.agent_name.clone(),
+            ContextSeen::of(record),
+            tools_dir.map(std::path::Path::to_path_buf),
+        ));
+        Ok(RunOutcome::finished())
+    }
+}
+
+/// Serves a jail that runs `script` over `server`, the rig's own handles otherwise.
+fn serve_over<R>(
+    rig: &Rig,
+    server: &JailServer<'_>,
+    script: impl FnOnce(&Jail) -> R,
+) -> (Result<Done, String>, R) {
+    let (daemon_end, jail_end) = MemoryLink::pair();
+    let start = slot_start(&rig.ctx);
+    std::thread::scope(|scope| {
+        let serving = scope.spawn(|| server.serve(&daemon_end, &start, &rig.ctx));
+        let scripted = script(&Jail {
+            link: jail_end,
+            pending: RefCell::default(),
+        });
+        let outcome = serving.join().expect("the serve did not panic");
+        (outcome, scripted)
+    })
+}
+
+#[test]
+fn the_jailed_entries_get_the_scopes_own_policy_as_the_record_whatever_the_frame_says() {
+    let mut rig = Rig::new(Some(40));
+    let strict = SandboxPolicy::new(SettingsTree::default()).named("strict");
+    rig.ctx.sandbox = crate::sandbox::SandboxStack(vec![strict]);
+    let calls = JailedCalls::default();
+    let server = JailServer::new(&rig.worker, &calls, None, &rig.clock);
+    let args = vec![(None, Value::Str("ü".to_owned()))];
+
+    let (ended_ok, ()) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        // The frame names another directory and token, and no sandbox.
+        let called = jail.call(
+            1,
+            Ask::PluginCall {
+                install: OTHER.to_owned(),
+                action: "ping".to_owned(),
+                args: args.clone(),
+                frame: frame_in(Some(0)),
+            },
+        );
+        assert!(
+            matches!(called, Reply::Action(Ok(ref end)) if end.ok),
+            "{called:?}"
+        );
+        let entered = jail.call(
+            2,
+            Ask::PluginEnter {
+                install: OTHER.to_owned(),
+                withable: "jail".to_owned(),
+                args: args.clone(),
+                frame: frame_in(Some(0)),
+            },
+        );
+        assert_eq!(format!("{entered:?}"), "Scope(Ok(1))");
+        let exited = jail.call(3, Ask::PluginExit { scope: 1 });
+        assert_eq!(format!("{exited:?}"), "Exited(Ok(()))");
+        jail.done(done_with(Val::Unit));
+    });
+    ended_ok.unwrap();
+
+    let record = ContextSeen::of(&rig.ctx);
+    let sent = ContextSeen {
+        working_dir: PathBuf::from("/other/ディレクトリ"),
+        run_token: "run1+9".to_owned(),
+        sandbox: crate::sandbox::SandboxStack::default(),
+        ..ContextSeen::of(&rig.ctx)
+    };
+    let seen = lock(&calls.seen);
+    assert_eq!(seen.len(), 2);
+    for (index, what) in [
+        format!("call {OTHER}.ping {args:?}"),
+        format!("enter {OTHER}.jail {args:?}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(seen[index].0, what);
+        assert_eq!(seen[index].1, sent, "the frame's, which is only asked for");
+        assert_eq!(
+            seen[index].2, record,
+            "the scope's own directory, scratch dir, token, sandbox and node"
+        );
+    }
+    assert_eq!(*lock(&calls.exits), [format!("exit {OTHER}.jail")]);
+}
+
+#[test]
+fn the_records_stop_is_cancelled_once_the_serve_ends() {
+    let rig = Rig::new(Some(40));
+    let calls = JailedCalls::default();
+    let server = JailServer::new(&rig.worker, &calls, None, &rig.clock);
+    let (ended_ok, ()) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        for (id, node) in [(1, Some(0)), (2, None)] {
+            let called = jail.call(
+                id,
+                Ask::PluginCall {
+                    install: OTHER.to_owned(),
+                    action: "ping".to_owned(),
+                    args: Vec::new(),
+                    frame: frame_in(node),
+                },
+            );
+            assert!(matches!(called, Reply::Action(Ok(_))), "{called:?}");
+        }
+        // The serve's own, linked to the context's: nothing is cancelled while it runs.
+        assert!(lock(&calls.stops).iter().all(|stop| !stop.is_cancelled()));
+        jail.done(done_with(Val::Unit));
+    });
+    ended_ok.unwrap();
+    let stops = lock(&calls.stops);
+    assert_eq!(stops.len(), 2);
+    assert!(stops.iter().all(StopToken::is_cancelled), "{stops:?}");
+    assert!(!rig.ctx.stop.is_cancelled(), "the run's own stop is left");
+}
+
+#[test]
+fn a_worker_tasks_tools_dir_reaches_run_jailed_only_when_the_server_has_it_open() {
+    use crate::testutil::{FakeToolHost, FAKE_TOOLS_DIR};
+    use crate::tools::{ToolHost, ToolMount};
+
+    let rig = Rig::new(Some(40));
+    let worker = JailedWorker::default();
+    let calls = JailedCalls::default();
+    let host = FakeToolHost::new(Vec::<String>::new());
+    let server = JailServer::new(&worker, &calls, None, &rig.clock).with_tools(&host);
+    let mounted = |dir: &str| {
+        let mut task = wire_task(Some(0), false, false);
+        task.tools = Some(ToolMount {
+            command: PathBuf::from("/usr/local/bin/afkd"),
+            args: vec!["tool-proxy".to_owned()],
+            dir: PathBuf::from(dir),
+            read_only: Vec::new(),
+        });
+        task
+    };
+    let listener = host.open().expect("a server opens");
+
+    let (ended_ok, ()) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        let ask = |id, task: WireTask| {
+            let ran = jail.call(id, Ask::Worker(Box::new(task)));
+            assert!(
+                matches!(ran, Reply::Ran(Ok(RunOutcome::Finished { .. }))),
+                "{ran:?}"
+            );
+        };
+        // The dir of a server the host has open.
+        ask(1, mounted(FAKE_TOOLS_DIR));
+        // Another dir, which a body may name as it likes.
+        ask(2, mounted("/tmp/afkd-tools-by-hand"));
+        // No tools at all.
+        ask(3, wire_task(Some(0), false, false));
+        // The same dir once the server is closed.
+        drop(listener);
+        ask(4, mounted(FAKE_TOOLS_DIR));
+        jail.done(done_with(Val::Unit));
+    });
+    ended_ok.unwrap();
+
+    let seen = lock(&worker.seen);
+    let tools: Vec<_> = seen.iter().map(|(_, _, dir)| dir.as_deref()).collect();
+    assert_eq!(
+        tools,
+        [Some(std::path::Path::new(FAKE_TOOLS_DIR)), None, None, None]
+    );
+    // Whatever the task said, the record is the scope's own, under the node of the task.
+    let record = ContextSeen::of(&rig.ctx);
+    assert!(seen
+        .iter()
+        .all(|(_, record_seen, _)| *record_seen == record));
+}

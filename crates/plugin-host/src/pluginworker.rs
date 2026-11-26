@@ -26,6 +26,7 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 
+use afkd_engine::context::RunContext;
 use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_lang::schema::wire::from_json;
@@ -34,8 +35,10 @@ use afkd_lang::{Entries, Float, Value};
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 use afkd_wire::proto::MAX_LINE;
 
+use crate::jailed::{checked, Sent};
 use crate::pluginaction;
-use crate::plugins::{ensure_state_dir, PluginKind};
+use crate::plugincall::ProviderSettings;
+use crate::plugins::{ensure_state_dir, install_name, PluginKind};
 use crate::plugintrigger::exit_sentence;
 
 /// The keys a plugin worker kind's agent sends: the manifest's own, less afkd's common
@@ -79,6 +82,9 @@ pub struct PluginWorker {
     /// The keys the kind's agent sends, which a made agent's settings are lowered by.
     own: afkd_lang::schema::Schema,
     process_groups: Arc<ChildProcessGroups>,
+    /// The plugins each configuration imports, which a jailed body's task is held to; `None`
+    /// until [`with_imports`](Self::with_imports), which refuses every jailed task.
+    imports: Option<Arc<ProviderSettings>>,
 }
 
 // The settings are an agent's, and may carry a token: the worker is named by its kind alone.
@@ -115,7 +121,25 @@ impl PluginWorker {
             settings,
             own: v2_agent_schema(decl),
             process_groups,
+            imports: None,
         }
+    }
+
+    /// This worker holding the live table of imports `table` carries, which a task a jailed
+    /// body sends is checked against ([`run_jailed`](Worker::run_jailed)).
+    #[must_use]
+    pub fn with_imports(mut self, table: Arc<ProviderSettings>) -> Self {
+        self.imports = Some(table);
+        self
+    }
+
+    /// The refusal of a task a jailed body sent, as a whole sentence led by the kind and the
+    /// plugin.
+    fn refused(&self, problem: impl std::fmt::Display) -> WorkerError {
+        WorkerError::Prepare(format!(
+            "worker kind `{}` is provided by plugin `{}`: {problem}",
+            self.kind, self.plugin
+        ))
     }
 
     /// The operator-facing sentence for one failure, leading with the kind and the plugin:
@@ -333,6 +357,90 @@ impl Worker for PluginWorker {
         }
     }
 
+    /// Runs a task a jailed body sent under the daemon's `record` of its scope: the plugin is
+    /// one the record's configuration imports; a declared agent is one this worker holds
+    /// settings for, of the record's configuration; and the task's directories, environment,
+    /// stack and token pass [`checked`], with `tools_dir` bound read-write when it is the
+    /// directory of the tool server the task names. The task then runs as one of the
+    /// daemon's own would, its scratch dir and run context the record's, so the body cannot
+    /// rebind `@{run:scratch_dir}`.
+    fn run_jailed(
+        &self,
+        task: &WorkerTask,
+        record: &RunContext,
+        tools_dir: Option<&std::path::Path>,
+    ) -> Result<RunOutcome, WorkerError> {
+        let install = install_name(&self.plugin);
+        let imported = self
+            .imports
+            .as_ref()
+            .is_some_and(|table| table.imports(&record.qualified(&install)));
+        if !imported {
+            return Err(self.refused(format!(
+                "this scope's configuration imports no plugin {install}"
+            )));
+        }
+        // An agent a call made carries the settings it was made with, which the body wrote as
+        // data; a declared one is the configuration's own.
+        if task.made.is_none() {
+            if !self.settings.contains_key(&task.agent_name) {
+                return Err(self.refused(format!(
+                    "it holds no settings for the agent `{}`",
+                    task.agent_name
+                )));
+            }
+            if afkd_lang::configuration_of(&task.agent_name) != record.configuration() {
+                return Err(self.refused(format!(
+                    "the agent `{}` is not one of this scope's configuration",
+                    task.agent_name
+                )));
+            }
+        }
+        // The mount dir is the one directory outside the binds a task may be granted, and only
+        // the daemon's own open server's, for the task's own mount.
+        let admitted = tools_dir.filter(|dir| {
+            task.tools
+                .as_ref()
+                .is_some_and(|mount| mount.dir.as_path() == *dir)
+        });
+        let (mounted, granted): (Vec<_>, Vec<_>) = task
+            .granted_dirs
+            .iter()
+            .cloned()
+            .partition(|dir| admitted == Some(dir.as_path()));
+        let admitted = admitted.filter(|_| !mounted.is_empty());
+        let passed = checked(
+            record,
+            Sent {
+                work_dir: &task.working_dir,
+                read_write: &granted,
+                carveouts: &task.read_only_carveouts,
+                tools_dir: admitted,
+                extra_env: &task.extra_env,
+                stack: &task.sandbox,
+                token: &task.run_token,
+            },
+        )
+        .map_err(|why| self.refused(why))?;
+        let mut task = task.clone();
+        task.working_dir = passed.work_dir;
+        task.granted_dirs = passed
+            .read_write
+            .into_iter()
+            .chain(passed.tools_dir)
+            .collect();
+        task.read_only_carveouts = passed.carveouts;
+        task.extra_env = passed.extra_env;
+        task.sandbox = passed.stack;
+        task.run_token = passed.token;
+        // The record's, whatever the body wrote.
+        task.sandbox_context = record.run_context_map();
+        task.scratch_dir = Some(record.scratch_dir.clone());
+        // `read_only_paths` pass as sent: `run` never gives them to its `SpawnSpec`, nor puts
+        // them in the envelope, so they reach no bind.
+        self.run(&task)
+    }
+
     fn blank_reply_fields(&self, _worker_kind: &str) -> BTreeMap<String, Value> {
         self.reply
             .iter()
@@ -459,13 +567,17 @@ struct OutcomeEnvelope {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::PoisonError;
+    use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
+    use afkd_engine::context::RunToken;
     use afkd_engine::log::CapturedOutput;
     use afkd_engine::process::ProcessGroups;
+    use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
+    use afkd_engine::tools::ToolMount;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
 
     use crate::plugins::Plugins;
 
@@ -1567,5 +1679,296 @@ main = true
             !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
             "{printed}"
         );
+    }
+
+    // --- a task a jailed body sent: held to the daemon's own record of the scope ---
+
+    /// A confiner that records each policy it is asked to confine and wraps nothing.
+    struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
+
+    impl Confiner for Recorder {
+        fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(policy.clone());
+            Ok(LaunchPlan::identity())
+        }
+    }
+
+    /// A sandbox level setting `key` to the list `values`.
+    fn level(key: &str, values: &[&str]) -> SandboxPolicy {
+        SandboxPolicy::new(SettingsTree::from_entries(vec![entry(
+            key,
+            Some(SettingsValue::List(
+                values.iter().map(ToString::to_string).collect(),
+            )),
+            None,
+        )]))
+    }
+
+    /// The plugin `@local/linear` as the configuration `develop` imports it.
+    const IMPORTED: &str = "develop/@local/linear";
+
+    /// Everything a jailed task test needs: the plugin that records each request it gets in
+    /// `marker`, a worker over it that imports `imports` and holds settings for the agent
+    /// `develop/cards`, the policies its chokepoint confined, and the scope's record.
+    struct Jail {
+        tmp: tempfile::TempDir,
+        marker: PathBuf,
+        worker: PluginWorker,
+        seen: Arc<Mutex<Vec<ResolvedPolicy>>>,
+        record: RunContext,
+    }
+
+    impl Jail {
+        fn new(imports: &[&str]) -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let marker = tmp.path().join("ran.marker");
+            let body = format!(
+                "#!/bin/sh\n: > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
+                marker.display()
+            );
+            let decl = plugin_dir(tmp.path(), &body);
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let groups = ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
+            let table = ProviderSettings::with_imports(
+                BTreeMap::new(),
+                imports.iter().map(ToString::to_string).collect(),
+            );
+            let settings = BTreeMap::from([(
+                "develop/cards".to_owned(),
+                serde_json::Value::Object(serde_json::Map::new()),
+            )]);
+            let worker = PluginWorker::new(&decl, settings, groups).with_imports(table);
+
+            let work = tmp.path().join("a work tree");
+            std::fs::create_dir_all(&work).expect("mk the working dir");
+            let scratch = tmp.path().join("scratch");
+            std::fs::create_dir_all(&scratch).expect("mk the scratch dir");
+            let record = RunContext::new(work.clone(), scratch, RunToken::new("run-jailed"))
+                .with_service("develop/cards")
+                .with_sandbox(SandboxStack(vec![level(
+                    "read_write",
+                    &[&work.to_string_lossy(), "@{run:scratch_dir}"],
+                )]));
+            Self {
+                tmp,
+                marker,
+                worker,
+                seen,
+                record,
+            }
+        }
+
+        /// A task of the scope's agent, as its own body would send it.
+        fn task(&self) -> WorkerTask {
+            WorkerTask {
+                run_token: self.record.run_token.as_str().to_owned(),
+                sandbox: self.record.sandbox.clone(),
+                scratch_dir: Some(self.record.scratch_dir.clone()),
+                sandbox_context: self.record.run_context_map(),
+                ..WorkerTask::new(
+                    "develop/cards",
+                    ROUTED,
+                    "デプロイ done",
+                    &self.record.working_dir,
+                )
+            }
+        }
+
+        fn run(
+            &self,
+            task: &WorkerTask,
+            tools_dir: Option<&std::path::Path>,
+        ) -> Result<RunOutcome, WorkerError> {
+            self.worker.run_jailed(task, &self.record, tools_dir)
+        }
+
+        /// The policies the chokepoint confined so far.
+        fn confined(&self) -> Vec<ResolvedPolicy> {
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+
+        /// A task refused as `Prepare`, whose sentence holds `needle`, with nothing spawned.
+        #[track_caller]
+        fn refused(&self, task: &WorkerTask, tools_dir: Option<&std::path::Path>, needle: &str) {
+            match self.run(task, tools_dir) {
+                Err(WorkerError::Prepare(why)) => {
+                    assert!(why.contains(needle), "wanted `{needle}` in: {why}");
+                    assert!(
+                        why.starts_with("worker kind `bot` is provided by plugin `linear`: "),
+                        "{why}"
+                    );
+                }
+                other => panic!("not refused, or not as a Prepare: {other:?}"),
+            }
+            assert!(!self.marker.exists(), "the plugin was started");
+            assert_eq!(self.confined().len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_task_of_the_scopes_own_agent_runs_under_the_scope() {
+        let jail = Jail::new(&[IMPORTED]);
+        let outcome = jail.run(&jail.task(), None).expect("the plugin answers");
+        assert_eq!(outcome, RunOutcome::finished());
+        let seen = jail.confined();
+        let [composed] = seen.as_slice() else {
+            panic!("one child: {seen:?}");
+        };
+        assert!(composed
+            .fs
+            .contains(&(jail.record.working_dir.clone(), FsMode::ReadWrite)));
+        assert!(composed
+            .fs
+            .contains(&(jail.record.scratch_dir.clone(), FsMode::ReadWrite)));
+    }
+
+    #[test]
+    fn a_task_naming_the_root_as_its_scratch_dir_composes_to_the_records() {
+        let jail = Jail::new(&[IMPORTED]);
+        let root = std::path::Path::new("/");
+        // The body pushes a level binding its scratch dir, and says that dir is `/`.
+        let mut task = jail.task();
+        task.sandbox
+            .0
+            .push(level("read_write", &["@{run:scratch_dir}"]));
+        task.scratch_dir = Some(root.to_path_buf());
+        task.sandbox_context = BTreeMap::from([("scratch_dir".to_owned(), "/".to_owned())]);
+        let outcome = jail.run(&task, None).expect("the plugin answers");
+        assert_eq!(outcome, RunOutcome::finished());
+
+        let seen = jail.confined();
+        let [composed] = seen.as_slice() else {
+            panic!("one child: {seen:?}");
+        };
+        assert!(
+            composed
+                .fs
+                .contains(&(jail.record.scratch_dir.clone(), FsMode::ReadWrite)),
+            "{:?}",
+            composed.fs
+        );
+        assert!(
+            !composed.fs.iter().any(|(path, _)| path == root),
+            "no bind of `/`: {:?}",
+            composed.fs
+        );
+        // The same task through `run` binds `/`: what the check keeps out.
+        let before = jail.confined().len();
+        jail.worker.run(&task).expect("the plugin answers");
+        let seen = jail.confined();
+        assert!(seen[before].fs.iter().any(|(path, _)| path == root));
+    }
+
+    #[test]
+    fn a_plugin_agent_with_tools_runs_with_its_admitted_mount_dir_bound() {
+        let jail = Jail::new(&[IMPORTED]);
+        let tools = jail.tmp.path().join("afkd-tools-served");
+        std::fs::create_dir_all(&tools).expect("mk the mount dir");
+        let mut task = jail.task();
+        task.tools = Some(ToolMount {
+            command: PathBuf::from("/usr/local/bin/afkd"),
+            args: vec!["tool-proxy".to_owned()],
+            dir: tools.clone(),
+            read_only: Vec::new(),
+        });
+        task.granted_dirs = vec![tools.clone()];
+        let outcome = jail.run(&task, Some(&tools)).expect("the plugin answers");
+        assert_eq!(outcome, RunOutcome::finished());
+        let seen = jail.confined();
+        assert!(
+            seen[0].fs.contains(&(tools.clone(), FsMode::ReadWrite)),
+            "{:?}",
+            seen[0].fs
+        );
+    }
+
+    #[test]
+    fn a_dir_outside_the_binds_is_refused_and_so_is_a_mount_dir_nobody_admitted() {
+        let jail = Jail::new(&[IMPORTED]);
+        let tools = jail.tmp.path().join("afkd-tools-served");
+        let other = jail.tmp.path().join("afkd-tools-by-hand");
+        for dir in [&tools, &other] {
+            std::fs::create_dir_all(dir).expect("mk a dir");
+        }
+        let mount = |dir: &PathBuf| ToolMount {
+            command: PathBuf::from("/usr/local/bin/afkd"),
+            args: Vec::new(),
+            dir: dir.clone(),
+            read_only: Vec::new(),
+        };
+        let mut task = jail.task();
+        task.tools = Some(mount(&tools));
+
+        // Any other dir outside the binds, beside the admitted one.
+        task.granted_dirs = vec![tools.clone(), other.clone()];
+        jail.refused(&task, Some(&tools), "read-write dir");
+        // The mount dir when the daemon holds no server open at it.
+        task.granted_dirs = vec![tools.clone()];
+        jail.refused(&task, None, "read-write dir");
+        // A dir the daemon holds that is not the task's own mount.
+        jail.refused(&task, Some(&other), "read-write dir");
+        task.tools = None;
+        jail.refused(&task, Some(&tools), "read-write dir");
+    }
+
+    #[test]
+    fn an_unimported_plugin_and_another_configurations_agent_are_refused() {
+        // `ops` imports the plugin; the scope is `develop`'s.
+        let jail = Jail::new(&["ops/@local/linear"]);
+        jail.refused(&jail.task(), None, "imports no plugin @local/linear");
+        let bare = Jail::new(&[]);
+        bare.refused(&bare.task(), None, "imports no plugin @local/linear");
+
+        let jail = Jail::new(&[IMPORTED]);
+        let mut task = jail.task();
+        task.agent_name = "ops/cards".to_owned();
+        jail.refused(&task, None, "holds no settings for the agent `ops/cards`");
+        // A worker that held settings for it still serves its own configuration only.
+        let held = BTreeMap::from([("ops/cards".to_owned(), serde_json::json!({}))]);
+        let decl = kind_from(jail.tmp.path());
+        let table = ProviderSettings::with_imports(
+            BTreeMap::new(),
+            std::iter::once(IMPORTED.to_owned()).collect(),
+        );
+        let worker = PluginWorker::new(&decl, held, ChildProcessGroups::new()).with_imports(table);
+        match worker.run_jailed(&task, &jail.record, None) {
+            Err(WorkerError::Prepare(why)) => {
+                assert!(
+                    why.contains("the agent `ops/cards` is not one of this scope's configuration"),
+                    "{why}"
+                );
+            }
+            other => panic!("not refused: {other:?}"),
+        }
+        assert!(!jail.marker.exists(), "the plugin was started");
+
+        // A worker with no table of imports refuses every task.
+        let unwired = PluginWorker::new(&decl, BTreeMap::new(), ChildProcessGroups::new());
+        assert!(matches!(
+            unwired.run_jailed(&jail.task(), &jail.record, None),
+            Err(WorkerError::Prepare(_))
+        ));
+    }
+
+    #[test]
+    fn a_task_escaping_the_work_tree_or_the_envs_or_the_token_is_refused() {
+        let jail = Jail::new(&[IMPORTED]);
+        let mut task = jail.task();
+        task.working_dir = jail.tmp.path().to_path_buf();
+        jail.refused(&task, None, "working dir");
+
+        let mut task = jail.task();
+        task.extra_env.insert("HOME".to_owned(), "/root".to_owned());
+        jail.refused(&task, None, "environment variable HOME");
+
+        let mut task = jail.task();
+        task.run_token = "run-other".to_owned();
+        jail.refused(&task, None, "run token");
     }
 }
