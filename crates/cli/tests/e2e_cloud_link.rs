@@ -4673,6 +4673,162 @@ fn the_server_sets_one_configurations_queue_capacity_and_no_other() {
     drain(daemon);
 }
 
+/// `develop`'s queues beside [`CLOUD_LANED`]'s `builder`: a `light` of one, and a `setter` that
+/// stays parked until `afkd start` arms it, when its `on_start` sets `heavy` to 1 from a body.
+const SETTING_EXTRA: &str = r#"
+light :: queue { capacity 1 }
+
+// 設定 — sets develop's heavy from a body, once armed
+setter :: service(manual) {
+  autostart false
+  work_dir  "@HOME@"
+
+  on_start proc() {
+    _ = afkd.set_capacity("heavy", 1)
+  }
+
+  on_run proc(run: afkd.Run) {
+    $ true
+  }
+}
+"#;
+
+#[test]
+fn a_joined_machine_sends_each_queues_capacity_whenever_it_changes() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let dir = joined_home(server.base_url());
+    let home = dir.path();
+    // `develop` declares `heavy` at 2, which its builder holds, and `light` at 1.
+    let develop = laned("develop", SETTING_EXTRA)
+        .replace(
+            r#"import "svc:interval""#,
+            r#"import "svc:interval"; import "svc:manual""#,
+        )
+        .replace(
+            "heavy :: queue { capacity 1 }",
+            "heavy :: queue { capacity 2 }",
+        );
+    let ops = laned("ops", "");
+    let assign = |configurations: &[(&str, &str)]| {
+        let files: Vec<(&str, Vec<(&str, &str)>)> = configurations
+            .iter()
+            .map(|(name, text)| (*name, vec![("daemon.afk", *text)]))
+            .collect();
+        let files: Vec<(&str, &[(&str, &str)])> = files
+            .iter()
+            .map(|(name, files)| (*name, files.as_slice()))
+            .collect();
+        server.set(&frame(home, &files));
+    };
+    let capacities = |configurations: &[(&str, &[(&str, u32)])]| {
+        let held: serde_json::Map<String, serde_json::Value> = configurations
+            .iter()
+            .map(|(name, queues)| {
+                let queues: serde_json::Map<String, serde_json::Value> = queues
+                    .iter()
+                    .map(|(queue, capacity)| ((*queue).to_owned(), (*capacity).into()))
+                    .collect();
+                ((*name).to_owned(), queues.into())
+            })
+            .collect();
+        serde_json::json!({ "capacities": held })
+    };
+    let told = |want: &serde_json::Value| server.capacities().last() == Some(want);
+    assign(&[("develop", &develop)]);
+    let daemon = start_daemon(home);
+
+    // The configuration applied: each queue once, under the name it is declared by.
+    let applied = capacities(&[("develop", &[("heavy", 2), ("light", 1)])]);
+    eventually_sent(home, &server, "the server is told develop's queues", || {
+        told(&applied)
+    });
+    assert_eq!(
+        server.capacities(),
+        [capacities(&[]), applied.clone()],
+        "the open says no configuration yet, then each queue is told once"
+    );
+
+    // A configuration added is a frame that holds its queue too.
+    assign(&[("develop", &develop), ("ops", &ops)]);
+    let both = capacities(&[
+        ("develop", &[("heavy", 2), ("light", 1)]),
+        ("ops", &[("heavy", 1)]),
+    ]);
+    eventually_sent(home, &server, "the server is told ops's queue", || {
+        told(&both)
+    });
+
+    // A service's body sets `heavy` to 1.
+    let out = run_subcommand_args(home, &["start", "develop/setter"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let held = capacities(&[
+        ("develop", &[("heavy", 1), ("light", 1)]),
+        ("ops", &[("heavy", 1)]),
+    ]);
+    eventually_sent(home, &server, "the server is told a body set heavy", || {
+        told(&held)
+    });
+    assert_eq!(
+        lanes(home)
+            .iter()
+            .find(|(name, _)| name == "develop/heavy")
+            .map(|(_, capacity)| capacity.as_str()),
+        Some("1")
+    );
+
+    // `afkd queue` sets it to 3.
+    let out = run_subcommand_args(home, &["queue", "develop/heavy", "3"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let raised = capacities(&[
+        ("develop", &[("heavy", 3), ("light", 1)]),
+        ("ops", &[("heavy", 1)]),
+    ]);
+    eventually_sent(
+        home,
+        &server,
+        "the server is told afkd queue set heavy",
+        || told(&raised),
+    );
+
+    // A reload puts the declared capacity back.
+    let out = run_subcommand_args(home, &["reload"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    eventually_logged(home, "the reload puts develop's lane back", || {
+        log(home).contains("queue `develop/heavy` capacity back to the declared 2 (was 3)")
+    });
+    eventually_sent(
+        home,
+        &server,
+        "the server is told the declared capacity",
+        || told(&both),
+    );
+
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        server.capacities(),
+        [capacities(&[]), applied, both.clone(), held, raised, both],
+        "each change was told once, in order"
+    );
+    assert_eq!(server.upgrades(), 1, "no change dropped the link");
+    fs::write(home.join("gate"), "").expect("open the gate");
+    drain(daemon);
+}
+
 // --- the server updates a plugin a configuration imports ---
 
 /// A conf pack's `jobs.afk` whose `packer` runs one build at a time: it writes `started` to

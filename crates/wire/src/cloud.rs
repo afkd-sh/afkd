@@ -7,8 +7,9 @@
 //! and each [`PluginUpdateFrame`] that asks it to update a plugin, and back the machine's
 //! [`Report`] of each [`Problem`] it has, the [`Instances`] frame that holds each instance's
 //! [`Line`], each run's [`TraceFrame`]s, the [`PluginsFrame`] of the version of each plugin its
-//! configurations import, and its [`AnswerFrame`] to each call, with the capacity a queue's lane
-//! holds now or the versions a plugin moved between. The link's upgrade names the frames the
+//! configurations import, the [`CapacitiesFrame`] of the capacity each of their queues admits
+//! now, and its [`AnswerFrame`] to each call, with the capacity a queue's lane holds now or the
+//! versions a plugin moved between. The link's upgrade names the frames the
 //! daemon reads ([`READS_HEADER`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,7 +62,8 @@ impl fmt::Debug for Membership {
 /// [`AnswerFrame`] to each service, queue capacity or plugin update frame on the link that carried
 /// it. On each open, right after its `Instances`, it sends the opening event of each step still
 /// open in each run in flight, so the server knows where every run is without the events it
-/// missed, then its [`PluginsFrame`], which it sends again whenever a version in it changes.
+/// missed, then its [`PluginsFrame`], which it sends again whenever a version in it changes, then
+/// its [`CapacitiesFrame`], which it sends again whenever a capacity in it changes.
 pub const LINK_PATH: &str = "/api/machine/link";
 
 /// The close code the server ends a link with when its credential no longer names a machine.
@@ -199,6 +201,19 @@ pub struct PluginUpdateCall {
 pub struct PluginsFrame {
     /// Each configuration's plugins' versions, by the configuration's name, then the plugin's.
     pub plugins: BTreeMap<String, BTreeMap<String, Option<String>>>,
+}
+
+/// What a machine tells its server of the queues its configurations run, as one text frame
+/// carries it whole: each configuration it runs, by name, with each queue it declares, by the
+/// name the configuration gives it, `jobs.heavy`, and the capacity the queue admits now, which a
+/// server's call, `afkd queue`, a service's `afkd.set_capacity` or a reload may have moved from
+/// the declared one. A configuration with no queue holds `{}`. A frame is the whole of it, never
+/// a change to the last one, so the server takes it in place of the machine's last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapacitiesFrame {
+    /// Each configuration's queues' capacities, by the configuration's name, then the queue's.
+    pub capacities: BTreeMap<String, BTreeMap<String, u32>>,
 }
 
 /// A machine's answer to a call of its server's, as one text frame carries it:
@@ -1607,6 +1622,50 @@ mod tests {
                 .is_err(),
             "a version is a string"
         );
+    }
+
+    /// A capacities frame as afkd.sh knows it: `develop` runs two queues, one of them held
+    /// at 1 below its declared capacity, and `媒体 builds` runs none.
+    const CAPACITIES: &str =
+        r#"{"capacities":{"develop":{"jobs.heavy":1,"light":1},"媒体 builds":{}}}"#;
+
+    #[test]
+    fn the_capacities_frame_is_the_links_literal() {
+        let frame: CapacitiesFrame = serde_json::from_str(CAPACITIES).unwrap();
+        assert_eq!(
+            frame.capacities["develop"],
+            BTreeMap::from([("jobs.heavy".to_owned(), 1), ("light".to_owned(), 1)])
+        );
+        assert!(frame.capacities["媒体 builds"].is_empty());
+        assert_eq!(
+            serde_json::to_string(&frame).unwrap(),
+            CAPACITIES,
+            "the frame round-trips byte for byte"
+        );
+        let nothing: CapacitiesFrame = serde_json::from_str(r#"{"capacities":{}}"#).unwrap();
+        assert!(
+            nothing.capacities.is_empty(),
+            "a machine running nothing runs no queue"
+        );
+        assert_eq!(
+            serde_json::to_string(&nothing).unwrap(),
+            r#"{"capacities":{}}"#
+        );
+        // Each frame is read as itself alone, so the server tells them apart by their key.
+        assert!(serde_json::from_str::<CapacitiesFrame>(r#"{"problems":[]}"#).is_err());
+        assert!(serde_json::from_str::<CapacitiesFrame>(PLUGINS).is_err());
+        assert!(serde_json::from_str::<Report>(CAPACITIES).is_err());
+        assert!(serde_json::from_str::<Instances>(CAPACITIES).is_err());
+        assert!(serde_json::from_str::<PluginsFrame>(CAPACITIES).is_err());
+        for (text, what) in [
+            (r#"{"capacities":{"develop":{"light":-1}}}"#, "a negative"),
+            (r#"{"capacities":{"develop":{"light":"1"}}}"#, "a string"),
+        ] {
+            assert!(
+                serde_json::from_str::<CapacitiesFrame>(text).is_err(),
+                "{what} capacity is refused"
+            );
+        }
     }
 
     #[test]

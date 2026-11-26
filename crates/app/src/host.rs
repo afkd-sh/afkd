@@ -309,6 +309,9 @@ struct Inner {
     /// What this daemon caps its runs with, which a [`Command::Doctor`] pass reports and
     /// judges each sandbox's ceiling against: the daemon's own verdict, not the pass's.
     memory_ceilings: Arc<MemoryCeilings>,
+    /// Called after each [`Command::QueueCapacity`] that set a lane, outside the lock: how the
+    /// machine hears of a capacity moved from the socket. Set once.
+    lane_set: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Inner {
@@ -445,6 +448,7 @@ impl SocketHost {
             plugins_root: PluginsRoot::default(),
             doctor_running: Arc::new(AtomicBool::new(false)),
             memory_ceilings: MemoryCeilings::unmanaged(),
+            lane_set: OnceLock::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -745,6 +749,12 @@ impl SocketHost {
     /// lane the runs wait on.
     pub(crate) fn set_lanes(&self, lanes: Arc<QueueRegistry>) {
         lock(&self.shared).lanes = Some(lanes);
+    }
+
+    /// Calls `set` after each [`Command::QueueCapacity`] that set a lane, from a connection's
+    /// thread, once the new capacity is broadcast. The first call holds for the host's life.
+    pub(crate) fn on_lane_set(&self, set: impl Fn() + Send + Sync + 'static) {
+        let _ = lock(&self.shared).lane_set.set(Arc::new(set));
     }
 
     /// Broadcasts the declared lanes' readings as [`Meta::Lanes`] when they differ from the
@@ -1814,7 +1824,14 @@ fn handle_connection(
                             let effective =
                                 lanes.and_then(|l| set_lane_capacity(&l, &queue, capacity));
                             match effective {
-                                Some(effective) => broadcast_lane(shared, &queue, effective),
+                                Some(effective) => {
+                                    broadcast_lane(shared, &queue, effective);
+                                    // Cloned out, so the hook runs outside the registry's lock.
+                                    let set = lock(shared).lane_set.get().cloned();
+                                    if let Some(set) = set {
+                                        set();
+                                    }
+                                }
                                 None => {
                                     let _ = reply_tx.try_send(error_answer(format!(
                                         "Queue {queue} does not exist"
@@ -6069,6 +6086,52 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_request_calls_the_lane_set_hook_once_unless_the_lane_is_unknown() {
+        let lane = "ops.媒体-gpu";
+        let (host, path, _queues, _dir) = started_with_lanes(&[(lane, 1)]);
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let told = Arc::clone(&told);
+            host.on_lane_set(move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        for (n, asked) in [2, 0, 5].into_iter().enumerate() {
+            client.send(&Frame::Command(Command::QueueCapacity {
+                queue: lane.into(),
+                capacity: asked,
+            }));
+            // The broadcast precedes the hook, so the hook is waited for.
+            let answer = client.read::<Frame>();
+            assert!(
+                matches!(answer, Frame::Meta(Meta::QueueCapacity { .. })),
+                "{answer:?}"
+            );
+            wait_until(|| told.load(Ordering::SeqCst) == n + 1);
+        }
+        assert_eq!(told.load(Ordering::SeqCst), 3, "once per command");
+
+        client.send(&Frame::Command(Command::QueueCapacity {
+            queue: "nowhere".into(),
+            capacity: 1,
+        }));
+        let refused = client.read::<Frame>();
+        assert!(
+            !matches!(refused, Frame::Meta(Meta::QueueCapacity { .. })),
+            "an unknown lane is refused: {refused:?}"
+        );
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            3,
+            "no hook for an unknown lane"
+        );
+        drop(host);
+    }
+
+    #[test]
     fn the_snapshot_and_the_lanes_broadcast_read_the_declared_lanes() {
         // One table, read off the real registry: every declared lane at its slot's counts,
         // sorted, and never a slot no config declares, however busy. The snapshot reads it at
@@ -6818,6 +6881,7 @@ mod tests {
             plugins_root: PluginsRoot::default(),
             doctor_running: Arc::new(AtomicBool::new(false)),
             memory_ceilings: MemoryCeilings::unmanaged(),
+            lane_set: OnceLock::new(),
         }))
     }
 

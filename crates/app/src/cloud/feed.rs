@@ -1,13 +1,14 @@
 //! What a joined daemon tells its server besides its report: the line of every instance it runs, as
 //! one whole [`Instances`] frame each time any line changes, each of its runs' trace events as a
 //! [`TraceFrame`], the version of each plugin its configurations import as one whole
-//! [`PluginsFrame`] each time one changes, and its [`AnswerFrame`] to each call to start, stop or
-//! restart a service, to set a queue's capacity or to update a plugin. The [`FeedReporter`] folds
-//! the runs' lifecycle into the lines, the trace tap ([`tap_trace`]) hands the [`Feed`] each run's
-//! events, the [`Machine`](super::Machine) says which configurations and services it runs and which
-//! plugins they import, and answers each call, and the link sends what is queued, the current lines
-//! first on each open. Frames are queued in order and never merged, so a run shorter than the
-//! link's read tick still sends its start and its end.
+//! [`PluginsFrame`] each time one changes, the capacity each of their queues admits as one whole
+//! [`CapacitiesFrame`] each time one changes, and its [`AnswerFrame`] to each call to start, stop
+//! or restart a service, to set a queue's capacity or to update a plugin. The [`FeedReporter`]
+//! folds the runs' lifecycle into the lines, the trace tap ([`tap_trace`]) hands the [`Feed`] each
+//! run's events, the [`Machine`](super::Machine) says which configurations and services it runs
+//! and which plugins they import, and answers each call, and the link sends what is queued, the
+//! current lines first on each open. Frames are queued in order and never merged, so a run shorter
+//! than the link's read tick still sends its start and its end.
 //!
 //! The feed also folds each run's events into the steps still open in it, after the rules
 //! `afkd top`'s run tree reconciles a lost event by. A link that opens mid-run, after a drop or as
@@ -32,7 +33,8 @@ use afkd_engine::sync::StopToken;
 use afkd_engine::trace::{TraceEvent as EngineTraceEvent, TraceSink};
 use afkd_lang::Value;
 use afkd_wire::cloud::{
-    AnswerFrame, InstanceTrace, Instances, Issue, Line, LineState, PluginsFrame, TraceFrame,
+    AnswerFrame, CapacitiesFrame, InstanceTrace, Instances, Issue, Line, LineState, PluginsFrame,
+    TraceFrame,
 };
 use afkd_wire::convert::trace_event_to_wire;
 use afkd_wire::proto::TraceEvent;
@@ -41,8 +43,9 @@ use afkd_wire::status::now_ms;
 use super::of_configuration;
 use super::problems::{Problems, RunEnd};
 
-/// The most frames a feed holds for the link; past it the oldest goes. A lines or plugins frame is
-/// whole, so a later one makes up for a dropped one, and the trace is lossy by design.
+/// The most frames a feed holds for the link; past it the oldest goes. A lines, plugins or
+/// capacities frame is whole, so a later one makes up for a dropped one, and the trace is lossy by
+/// design.
 const PENDING_FRAMES: usize = 4096;
 
 /// The most open steps a feed holds of one run for a link's catch-up; past it the oldest goes, so
@@ -244,6 +247,8 @@ struct State {
     lines: String,
     /// The last plugins frame, as [`lines`](Self::lines) is the last lines frame.
     plugins: String,
+    /// The last capacities frame, as [`lines`](Self::lines) is the last lines frame.
+    capacities: String,
     /// The service whose run start queued the newest pending frame, and that frame, which the
     /// item its run claimed takes the place of while it is still pending.
     starting: Option<(String, String)>,
@@ -337,16 +342,15 @@ impl State {
     }
 
     /// Queues `frame` for the link. Past [`PENDING_FRAMES`] the oldest frame goes, unless it is
-    /// the newest lines or plugins frame, which no later frame makes up for until a line or a
-    /// version changes again: then the oldest after them goes.
+    /// the newest lines, plugins or capacities frame, which no later frame makes up for until a
+    /// line, a version or a capacity changes again: then the oldest after them goes.
     fn push(&mut self, frame: String) {
         self.starting = None;
         self.pending.push_back(frame);
         if self.pending.len() > PENDING_FRAMES {
-            let oldest = self
-                .pending
-                .iter()
-                .position(|frame| *frame != self.lines && *frame != self.plugins);
+            let oldest = self.pending.iter().position(|frame| {
+                *frame != self.lines && *frame != self.plugins && *frame != self.capacities
+            });
             if let Some(oldest) = oldest {
                 self.pending.remove(oldest);
             }
@@ -377,6 +381,8 @@ pub(crate) struct Feed {
     /// The end of each run's output so far, by its service's name on the machine: what a
     /// failed run's problem holds. Apart from `state`, so a run's output never waits on a frame.
     tails: Mutex<BTreeMap<String, Tail>>,
+    /// Called when a service body asked to set a queue's capacity, outside the lock.
+    lanes_moved: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 // The pending frames hold the runs' command lines; their count says enough.
@@ -405,6 +411,7 @@ impl Feed {
             now: Box::new(now),
             problems: Arc::new(Problems::new()),
             tails: Mutex::new(BTreeMap::new()),
+            lanes_moved: OnceLock::new(),
         }
     }
 
@@ -421,6 +428,24 @@ impl Feed {
         &self.problems
     }
 
+    /// Calls `moved` whenever a service body asks to set a queue's capacity while a machine is
+    /// joined, from now on. The first call holds for the feed's life.
+    pub(crate) fn on_lanes_moved(&self, moved: impl Fn() + Send + Sync + 'static) {
+        let _ = self.lanes_moved.set(Box::new(moved));
+    }
+
+    /// Says a queue's capacity may have moved outside the machine's own loop, while a machine is
+    /// joined.
+    pub(crate) fn lanes_moved(&self) {
+        let on = self.state().on();
+        if !on {
+            return;
+        }
+        if let Some(moved) = self.lanes_moved.get() {
+            moved();
+        }
+    }
+
     /// A machine joined as `machine`: it runs nothing yet, and every service is heard of from
     /// now on.
     pub(crate) fn start(&self, machine: &str) {
@@ -431,6 +456,7 @@ impl Feed {
         };
         state.lines = state.frame();
         state.plugins = plugins_frame(BTreeMap::new());
+        state.capacities = capacities_frame(BTreeMap::new());
         drop(state);
         self.tails().clear();
         self.problems.forget_machine();
@@ -483,8 +509,9 @@ impl Feed {
 
     /// The frames a link sends as it opens, after its report, while a machine is joined: the
     /// current lines frame, then the steps still open in each run in flight, the oldest first, then
-    /// the current plugins frame. What was queued before is not sent: the lines frame and the open
-    /// steps hold where each run is, and the plugins frame what each configuration imports.
+    /// the current plugins frame, then the current capacities frame. What was queued before is not
+    /// sent: the lines frame and the open steps hold where each run is, the plugins frame what
+    /// each configuration imports and the capacities frame what each queue admits.
     pub(crate) fn opened(&self) -> Vec<String> {
         let mut state = self.state();
         state.pending.clear();
@@ -495,6 +522,7 @@ impl Feed {
         let mut frames = vec![state.lines.clone()];
         frames.extend(state.catch_up());
         frames.push(state.plugins.clone());
+        frames.push(state.capacities.clone());
         frames
     }
 
@@ -511,6 +539,22 @@ impl Feed {
             return;
         }
         state.plugins.clone_from(&frame);
+        state.push(frame);
+    }
+
+    /// Takes the machine's word on the queues its configurations run: each configuration's by its
+    /// name, each queue's capacity now by the name the configuration gives it. The capacities
+    /// frame is queued when it changed, while a machine is joined.
+    pub(crate) fn capacities(&self, capacities: BTreeMap<String, BTreeMap<String, u32>>) {
+        let mut state = self.state();
+        if !state.on() {
+            return;
+        }
+        let frame = capacities_frame(capacities);
+        if frame == state.capacities {
+            return;
+        }
+        state.capacities.clone_from(&frame);
         state.push(frame);
     }
 
@@ -852,6 +896,11 @@ fn plugins_frame(plugins: BTreeMap<String, BTreeMap<String, Option<String>>>) ->
     serde_json::to_string(&PluginsFrame { plugins }).unwrap_or_default()
 }
 
+/// The capacities frame of `capacities`, each configuration's queues' capacities.
+fn capacities_frame(capacities: BTreeMap<String, BTreeMap<String, u32>>) -> String {
+    serde_json::to_string(&CapacitiesFrame { capacities }).unwrap_or_default()
+}
+
 /// An entry of a service that idles from `now`, not armed.
 fn idle(now: u64) -> Entry {
     Entry {
@@ -1024,6 +1073,7 @@ impl Reporter for FeedReporter {
     fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
         self.inner
             .queue_capacity_requested(service, queue, capacity);
+        self.feed.lanes_moved();
     }
 
     fn read_line(&self, service: &str, prompt: &str, stop: &StopToken) -> Option<String> {
@@ -1085,7 +1135,7 @@ impl Reporter for FeedReporter {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use afkd_engine::logclock::StampTime;
     use afkd_engine::testutil::RecordingReporter;
@@ -1585,8 +1635,9 @@ mod tests {
         reporter.run_started("develop/triage");
         trace(&feed, "develop/triage", opened("echo before the open"));
         let first = feed.opened();
-        assert_eq!(first.len(), 3, "{first:?}");
-        assert_eq!(first[2], r#"{"plugins":{}}"#, "the plugins come last");
+        assert_eq!(first.len(), 4, "{first:?}");
+        assert_eq!(first[2], r#"{"plugins":{}}"#, "the plugins come third");
+        assert_eq!(first[3], r#"{"capacities":{}}"#, "the capacities come last");
         let lines: Json = serde_json::from_str(&first[0]).unwrap();
         assert_eq!(lines["instances"]["develop"]["triage"]["state"], "running");
         let step: Json = serde_json::from_str(&first[1]).unwrap();
@@ -1673,13 +1724,14 @@ mod tests {
             .iter()
             .map(|text| serde_json::from_str(text).unwrap())
             .collect();
-        assert_eq!(frames.len(), 3, "{frames:#?}");
+        assert_eq!(frames.len(), 4, "{frames:#?}");
         assert!(frames[0].get("instances").is_some(), "{frames:#?}");
         assert!(frames[1].get("trace").is_some(), "{frames:#?}");
         assert_eq!(
             frames[2],
             serde_json::to_value(PluginsFrame { plugins: moved }).unwrap()
         );
+        assert_eq!(frames[3], json!({"capacities": {}}), "{frames:#?}");
 
         // A trace that floods the queue drops its own oldest frames, never the last versions.
         feed.plugins(versions(&[("develop", "@acme/jobs", Some("1.4.0"))]));
@@ -1698,6 +1750,113 @@ mod tests {
         let fresh = Feed::new();
         fresh.plugins(two);
         assert_eq!(fresh.pending(), Vec::<String>::new());
+    }
+
+    /// The capacities of each `(configuration, queue, capacity)`.
+    fn held_at(rows: &[(&str, &str, u32)]) -> BTreeMap<String, BTreeMap<String, u32>> {
+        let mut capacities: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
+        for (configuration, queue, capacity) in rows {
+            capacities
+                .entry((*configuration).to_owned())
+                .or_default()
+                .insert((*queue).to_owned(), *capacity);
+        }
+        capacities
+    }
+
+    #[test]
+    fn the_capacities_frame_is_queued_once_per_change_and_sent_last_on_each_open() {
+        let (feed, reporter) = develop(noop());
+        let two = held_at(&[
+            ("develop", "jobs.heavy", 2),
+            ("develop", "light", 1),
+            ("媒体 builds", "heavy", 3),
+        ]);
+        feed.capacities(two.clone());
+        feed.capacities(two.clone());
+        assert_eq!(
+            taken(&feed),
+            [json!({"capacities": {
+                "develop": {"jobs.heavy": 2, "light": 1},
+                "媒体 builds": {"heavy": 3},
+            }})],
+            "the same capacities again queue nothing"
+        );
+
+        // A move of one capacity is the whole frame again, after what came before it.
+        reporter.run_started("develop/triage");
+        let moved = held_at(&[
+            ("develop", "jobs.heavy", 1),
+            ("develop", "light", 1),
+            ("媒体 builds", "heavy", 3),
+        ]);
+        feed.capacities(moved.clone());
+        let queued = taken(&feed);
+        assert_eq!(queued.len(), 2, "{queued:?}");
+        assert_eq!(
+            queued[1]["capacities"]["develop"]["jobs.heavy"], 1,
+            "{queued:?}"
+        );
+
+        // An open sends the lines, the open steps, the plugins, then the capacities as they stand.
+        trace(&feed, "develop/triage", opened("echo 監視"));
+        let frames: Vec<Json> = feed
+            .opened()
+            .iter()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 4, "{frames:#?}");
+        assert!(frames[0].get("instances").is_some(), "{frames:#?}");
+        assert!(frames[1].get("trace").is_some(), "{frames:#?}");
+        assert!(frames[2].get("plugins").is_some(), "{frames:#?}");
+        assert_eq!(
+            frames[3],
+            serde_json::to_value(CapacitiesFrame { capacities: moved }).unwrap()
+        );
+
+        // A trace that floods the queue drops its own oldest frames, never the last capacities.
+        feed.capacities(held_at(&[("develop", "light", 4)]));
+        for n in 0..PENDING_FRAMES + 10 {
+            trace(&feed, "develop/triage", opened(&format!("step {n}")));
+        }
+        let held = feed.pending();
+        assert_eq!(held.len(), PENDING_FRAMES);
+        assert_eq!(held[0], r#"{"capacities":{"develop":{"light":4}}}"#);
+        assert!(held[1].contains("\"step 11\""), "{}", held[1]);
+
+        // A machine that left, or a feed no machine started, tells no capacity.
+        feed.stop();
+        feed.capacities(two.clone());
+        assert_eq!(feed.pending(), Vec::<String>::new());
+        let fresh = Feed::new();
+        fresh.capacities(two);
+        assert_eq!(fresh.pending(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_bodys_capacity_request_calls_the_hook_only_while_a_machine_is_joined() {
+        let told = Arc::new(AtomicUsize::new(0));
+        let hooked = |feed: &Feed| {
+            let told = Arc::clone(&told);
+            feed.on_lanes_moved(move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            });
+        };
+
+        let feed = Arc::new(Feed::new());
+        hooked(&feed);
+        let reporter = FeedReporter::new(noop(), Arc::clone(&feed));
+        reporter.queue_capacity_requested("develop/triage", "develop/heavy", 1);
+        assert_eq!(told.load(Ordering::SeqCst), 0, "no machine started it");
+
+        feed.start("orbit");
+        reporter.queue_capacity_requested("develop/triage", "develop/heavy", 1);
+        reporter.queue_capacity_requested("develop/triage", "develop/heavy", 2);
+        assert_eq!(told.load(Ordering::SeqCst), 2, "each request is told");
+
+        feed.stop();
+        reporter.queue_capacity_requested("develop/triage", "develop/heavy", 3);
+        assert_eq!(told.load(Ordering::SeqCst), 2, "the machine left");
     }
 
     #[test]
@@ -2062,10 +2221,15 @@ mod tests {
         );
         assert_eq!(
             frames.last(),
-            Some(&json!({"plugins": {}})),
-            "the plugins come last"
+            Some(&json!({"capacities": {}})),
+            "the capacities come last"
         );
-        let steps: Vec<(u64, Json, String)> = frames[1..frames.len() - 1]
+        assert_eq!(
+            frames[frames.len() - 2],
+            json!({"plugins": {}}),
+            "the plugins come before them"
+        );
+        let steps: Vec<(u64, Json, String)> = frames[1..frames.len() - 2]
             .iter()
             .map(|frame| {
                 let trace = &frame["trace"];
@@ -2208,7 +2372,7 @@ mod tests {
         }
         let mut caught = afkd_tui::TraceTree::default();
         let opened = feed.opened();
-        for text in &opened[1..opened.len() - 1] {
+        for text in &opened[1..opened.len() - 2] {
             let frame: TraceFrame = serde_json::from_str(text).unwrap();
             let (_, event) = afkd_wire::convert::trace_to_engine(afkd_wire::proto::Trace {
                 service: "develop/builder.0".to_owned(),

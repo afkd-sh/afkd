@@ -148,6 +148,11 @@ impl CloudLink {
         self.frames_of("plugins")
     }
 
+    /// Each capacities frame a machine sent so far, `{"capacities":…}`, oldest first.
+    pub(crate) fn capacities(&self) -> Vec<serde_json::Value> {
+        self.frames_of("capacities")
+    }
+
     /// Each answer a machine sent so far, `{"answer":…}`, oldest first.
     pub(crate) fn answers(&self) -> Vec<serde_json::Value> {
         self.frames_of("answer")

@@ -12,18 +12,20 @@
 //! start`, `afkd stop` and `afkd restart` do on the control socket, and answers whether it did.
 //! The server may also ask it to set how many runs one of a configuration's queues admits at
 //! once: it sets its lane of that configuration's queue alone, as `afkd queue` does, and answers
-//! with the capacity the lane holds now. It tells the server the version of each plugin each of
-//! its configurations imports, and the server may ask it to update one: it does so as `afkd
-//! update` does, refused when the new version adds a load error to a configuration importing it,
-//! then reads each of those configurations again and restarts their live services, each run
-//! finishing first, and answers with the version it holds now. A start the server asks of a copy
-//! `pool.2` of an `n(N)` pool builds that copy here, whether or not the machine holds the
-//! pool's `.0`, and a stop of one removes it once its run has finished: the server grows and
-//! shrinks such a pool over its machines, below the N its lines tell it, and the machine never
-//! does. A machine whose link has been down for 8 minutes places each configuration as though
-//! it were not among its live machines, so its `n(N)` services stop before the server hands
-//! them on at 10, each run finishing first, and a run still in flight is killed at 9; one alone
-//! in its configuration keeps every copy, and the first frame after the link returns places
+//! with the capacity the lane holds now. It tells the server the capacity each queue of each
+//! configuration it runs admits, whenever one changes, by the server's ask, `afkd queue`, a
+//! service's `afkd.set_capacity` or a reload that puts the declared one back. It tells the server
+//! the version of each plugin each of its configurations imports, and the server may ask it to
+//! update one: it does so as `afkd update` does, refused when the new version adds a load error to
+//! a configuration importing it, then reads each of those configurations again and restarts their
+//! live services, each run finishing first, and answers with the version it holds now. A start the
+//! server asks of a copy `pool.2` of an `n(N)` pool builds that copy here, whether or not the
+//! machine holds the pool's `.0`, and a stop of one removes it once its run has finished: the
+//! server grows and shrinks such a pool over its machines, below the N its lines tell it, and the
+//! machine never does. A machine whose link has been down for 8 minutes places each configuration
+//! as though it were not among its live machines, so its `n(N)` services stop before the server
+//! hands them on at 10, each run finishing first, and a run still in flight is killed at 9; one
+//! alone in its configuration keeps every copy, and the first frame after the link returns places
 //! them again. An organization not paid for runs nothing: its machine drains, then removes the
 //! plugins it installed for the configurations.
 
@@ -198,6 +200,10 @@ pub(crate) trait Daemon {
     /// The lanes the last applied reload declares, each configuration's under its name,
     /// `develop/heavy`.
     fn lanes(&self) -> Vec<String>;
+    /// Each lane the last applied reload declares, by its name under its configuration,
+    /// `develop/heavy`, with the capacity it admits now, which a set may have moved from the
+    /// declared one.
+    fn capacities(&self) -> BTreeMap<String, u32>;
     /// Sets `lane` to admit `capacity` runs at once, as `afkd queue` does on the control socket,
     /// telling every attached dashboard and the daemon log: the capacity it admits now, `None`
     /// with no such lane.
@@ -891,7 +897,10 @@ impl Machine {
             self.membership.server
         ));
         let (said, capacity) = match self.set_lane(&configuration, &queue, capacity, daemon) {
-            Ok(now) => (Said::Done(format!("capacity {now}")), Some(now)),
+            Ok(now) => {
+                self.report_capacities(daemon);
+                (Said::Done(format!("capacity {now}")), Some(now))
+            }
             Err(why) => (Said::Refused(why), None),
         };
         self.feed.answer(&AnswerFrame {
@@ -1052,6 +1061,7 @@ impl Machine {
             self.drop_placed(daemon);
         }
         self.report_plugins(daemon);
+        self.report_capacities(daemon);
     }
 
     /// Tells the feed the version of each plugin each configuration of the last assignment
@@ -1064,6 +1074,26 @@ impl Machine {
             .map(|(name, sent)| (name.clone(), daemon.plugin_versions(&sent.files)))
             .collect();
         self.feed.plugins(plugins);
+    }
+
+    /// Tells the feed the capacity each queue of each configuration the machine runs admits now,
+    /// each by the name its configuration declares it by, `jobs.heavy`; a configuration with no
+    /// queue holds none. The feed queues the frame only when it differs from the last.
+    pub(crate) fn report_capacities(&self, daemon: &dyn Daemon) {
+        let lanes = daemon.capacities();
+        let capacities = self
+            .running
+            .iter()
+            .map(|configuration| {
+                let queues = lanes
+                    .iter()
+                    .filter(|(lane, _)| of_configuration(lane, configuration))
+                    .map(|(lane, capacity)| (unqualified(lane).to_owned(), *capacity))
+                    .collect();
+                (configuration.clone(), queues)
+            })
+            .collect();
+        self.feed.capacities(capacities);
     }
 
     /// Sets this machine's lane of `configuration`'s `queue` to admit `capacity` runs at once:
@@ -1178,6 +1208,7 @@ impl Machine {
             self.drop_placed(daemon);
         }
         self.report_plugins(daemon);
+        self.report_capacities(daemon);
     }
 
     /// Forgets each removed service once nothing of it is live, or starts it again if the config
@@ -1415,6 +1446,7 @@ impl Machine {
             self.drop_placed(daemon);
         }
         self.report_plugins(daemon);
+        self.report_capacities(daemon);
     }
 
     /// `frame` as this machine plans it: as sent, unless the link's cut is in force, when each
@@ -2138,8 +2170,11 @@ mod tests {
         pinned: BTreeMap<String, String>,
         /// The plugins installed for an organization's configurations, and its name.
         marked: Mutex<BTreeMap<String, String>>,
-        /// The lanes the last reload declared, each under its configuration's name.
-        lanes: Vec<String>,
+        /// The lanes the next reload declares, each under its configuration's name, with the
+        /// capacity it declares.
+        declared: BTreeMap<String, u32>,
+        /// The lanes the last reload declared, with the capacity each admits now.
+        lanes: Mutex<BTreeMap<String, u32>>,
         calls: Mutex<Vec<String>>,
         notes: Mutex<Vec<String>>,
     }
@@ -2250,14 +2285,25 @@ mod tests {
                 ConfigSource::Nothing(_) => ("reload nothing".to_owned(), vec![]),
             };
             self.calls.lock().unwrap().push(call);
-            match source {
+            let applied = match source {
                 ConfigSource::Nothing(_) => Ok(Applied::default()),
                 _ => self
                     .applies
                     .clone()
                     .map(|applied| of_those(applied, &runs))
                     .ok_or_else(|| self.refusal.clone()),
+            };
+            // An applied reload declares its lanes at their declared capacity, whatever a set
+            // moved them to.
+            if applied.is_ok() {
+                *self.lanes.lock().unwrap() = self
+                    .declared
+                    .iter()
+                    .filter(|(lane, _)| runs.iter().any(|run| of_configuration(lane, run)))
+                    .map(|(lane, capacity)| (lane.clone(), *capacity))
+                    .collect();
             }
+            applied
         }
 
         fn missing_plugins(&self, files: &BTreeMap<String, String>) -> Vec<String> {
@@ -2373,7 +2419,11 @@ mod tests {
         }
 
         fn lanes(&self) -> Vec<String> {
-            self.lanes.clone()
+            self.lanes.lock().unwrap().keys().cloned().collect()
+        }
+
+        fn capacities(&self) -> BTreeMap<String, u32> {
+            self.lanes.lock().unwrap().clone()
         }
 
         /// Records the call and sets a lane it holds as asked.
@@ -2382,10 +2432,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("capacity {lane} {capacity}"));
-            self.lanes
-                .iter()
-                .any(|held| held == lane)
-                .then_some(capacity)
+            let mut lanes = self.lanes.lock().unwrap();
+            let held = lanes.get_mut(lane)?;
+            *held = capacity;
+            Some(capacity)
         }
 
         fn note(&self, line: &str) {
@@ -4921,6 +4971,12 @@ mod tests {
     /// A machine running `develop` and `ops`, and `nightly`'s save refused for `why`, with the
     /// lanes `lanes` declared.
     fn laned_machine(why: &str, lanes: &[&str]) -> (Machine, Recorder) {
+        let declared: Vec<(&str, u32)> = lanes.iter().map(|lane| (*lane, 2)).collect();
+        laned_with(why, &declared)
+    }
+
+    /// As [`laned_machine`], each lane declared at the capacity given.
+    fn laned_with(why: &str, lanes: &[(&str, u32)]) -> (Machine, Recorder) {
         let mut daemon = Recorder {
             applies: Some(Applied {
                 services: names(&["develop/builder", "ops/builder"]),
@@ -4936,7 +4992,10 @@ mod tests {
                 )]),
                 ..Applied::default()
             }),
-            lanes: names(lanes),
+            declared: lanes
+                .iter()
+                .map(|(lane, capacity)| ((*lane).to_owned(), *capacity))
+                .collect(),
             ..Recorder::default()
         };
         let mut machine = machine();
@@ -5065,6 +5124,155 @@ mod tests {
         assert_eq!(
             answers(&machine),
             [answered(9, "refused", "this machine does not run develop")]
+        );
+    }
+
+    /// The capacities frames queued for the link since it last took the feed's frames, parsed.
+    fn reported_capacities(machine: &Machine) -> Vec<serde_json::Value> {
+        machine
+            .feed
+            .pending()
+            .iter()
+            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+            .filter(|frame| frame.get("capacities").is_some())
+            .collect()
+    }
+
+    /// A machine that was just assigned `develop`, which declares `heavy` at 2 and the package's
+    /// `jobs.heavy` at 1, and `ops`, which declares no queue, and the capacities frame that
+    /// assignment queued.
+    fn declaring_machine() -> (Machine, Recorder, Vec<serde_json::Value>) {
+        let mut daemon = Recorder {
+            applies: Some(Applied {
+                services: names(&["develop/builder", "ops/builder"]),
+                autostart: names(&["develop/builder", "ops/builder"]),
+                added: names(&["develop/builder", "ops/builder"]),
+                ..Applied::default()
+            }),
+            declared: BTreeMap::from([
+                ("develop/heavy".to_owned(), 2),
+                ("develop/jobs.heavy".to_owned(), 1),
+            ]),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")])),
+            &mut daemon,
+        );
+        let first = reported_capacities(&machine);
+        (machine, daemon, first)
+    }
+
+    #[test]
+    fn a_machine_reports_each_queue_of_each_configuration_once_under_its_declared_name() {
+        let (_, _, first) = declaring_machine();
+        assert_eq!(
+            first,
+            [serde_json::json!({"capacities": {
+                "develop": {"heavy": 2, "jobs.heavy": 1},
+                "ops": {},
+            }})],
+            "one frame, a package's queue by the name the configuration writes it, and a \
+             configuration with no queue as {{}}"
+        );
+    }
+
+    #[test]
+    fn a_queue_set_by_the_server_is_reported_and_one_refused_is_not() {
+        let (mut machine, mut daemon, _) = declaring_machine();
+        machine.on_event(3, capacity_call(1, "develop", "heavy", 3), &mut daemon);
+        assert_eq!(
+            reported_capacities(&machine),
+            [serde_json::json!({"capacities": {
+                "develop": {"heavy": 3, "jobs.heavy": 1},
+                "ops": {},
+            }})]
+        );
+
+        // A queue the configuration lacks, a capacity past the bound and a configuration the
+        // machine does not run are refused, and nothing changed.
+        machine.on_event(3, capacity_call(2, "develop", "light", 1), &mut daemon);
+        machine.on_event(3, capacity_call(3, "develop", "heavy", 33), &mut daemon);
+        machine.on_event(3, capacity_call(4, "staging", "heavy", 1), &mut daemon);
+        assert_eq!(
+            reported_capacities(&machine),
+            Vec::<serde_json::Value>::new()
+        );
+
+        // A set to the capacity the lane holds is no change either.
+        machine.on_event(3, capacity_call(5, "develop", "heavy", 3), &mut daemon);
+        assert_eq!(
+            reported_capacities(&machine),
+            Vec::<serde_json::Value>::new()
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_daemons_lanes_is_reported_once_when_the_machine_is_asked() {
+        let (machine, daemon, _) = declaring_machine();
+        daemon
+            .lanes
+            .lock()
+            .unwrap()
+            .insert("develop/jobs.heavy".to_owned(), 0);
+        machine.report_capacities(&daemon);
+        assert_eq!(
+            reported_capacities(&machine),
+            [serde_json::json!({"capacities": {
+                "develop": {"heavy": 2, "jobs.heavy": 0},
+                "ops": {},
+            }})]
+        );
+        machine.report_capacities(&daemon);
+        assert_eq!(
+            reported_capacities(&machine),
+            Vec::<serde_json::Value>::new()
+        );
+    }
+
+    #[test]
+    fn a_configuration_that_leaves_the_assignment_leaves_the_capacities() {
+        let (mut machine, mut daemon, _) = declaring_machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("develop", "// 監視\n")])),
+            &mut daemon,
+        );
+        assert_eq!(
+            reported_capacities(&machine),
+            [serde_json::json!({"capacities": {
+                "develop": {"heavy": 2, "jobs.heavy": 1},
+            }})]
+        );
+        machine.on_event(3, LinkEvent::Assignment(no_configuration()), &mut daemon);
+        assert_eq!(
+            reported_capacities(&machine),
+            [serde_json::json!({"capacities": {}})]
+        );
+    }
+
+    #[test]
+    fn a_reload_that_puts_a_lane_back_reports_the_declared_capacity() {
+        let (mut machine, mut daemon, _) = declaring_machine();
+        machine.on_event(3, capacity_call(1, "develop", "heavy", 1), &mut daemon);
+        assert_eq!(
+            reported_capacities(&machine)[0]["capacities"]["develop"]["heavy"],
+            1
+        );
+        // A save of `develop` reads it again, which declares `heavy` at 2 again.
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("develop", "// 監視 2\n"), ("ops", "// 運用\n")])),
+            &mut daemon,
+        );
+        assert_eq!(
+            reported_capacities(&machine),
+            [serde_json::json!({"capacities": {
+                "develop": {"heavy": 2, "jobs.heavy": 1},
+                "ops": {},
+            }})]
         );
     }
 

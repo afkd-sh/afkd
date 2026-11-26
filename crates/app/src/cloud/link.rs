@@ -333,8 +333,8 @@ fn send_report(
 }
 
 /// Sends over `session` what `feed` holds: on the first call of an open (`opened` false) what an
-/// open sends, the current lines, the steps open in each run and the plugins' versions, and after
-/// it each frame queued since, in order.
+/// open sends, the current lines, the steps open in each run, the plugins' versions and the
+/// queues' capacities, and after it each frame queued since, in order.
 fn send_feed(session: &mut dyn Session, feed: &Feed, opened: &mut bool) -> Result<(), LinkFault> {
     let frames = if *opened {
         feed.pending()
@@ -1078,7 +1078,7 @@ mod tests {
         let connect = Scripted::new([Opened::Quiet]);
         let (feed, reporter) = develop_feed();
         let (link, _) = started_with(&connect, &Arc::new(FakeClock::new([])), feed);
-        let sent = after_sends(&connect, 3);
+        let sent = after_sends(&connect, 4);
         assert_eq!(
             (sent[0].0, sent[0].1.as_str()),
             (1, r#"{"problems":[]}"#),
@@ -1091,14 +1091,18 @@ mod tests {
         );
         assert_eq!(
             sent[2].1, r#"{"plugins":{}}"#,
-            "the plugins' versions close what an open sends"
+            "the plugins' versions follow the lines"
+        );
+        assert_eq!(
+            sent[3].1, r#"{"capacities":{}}"#,
+            "the queues' capacities close what an open sends"
         );
 
         reporter.run_started("develop/builder.0");
         reporter.run_ok("develop/builder.0", Duration::ZERO);
-        let sent = after_sends(&connect, 5);
+        let sent = after_sends(&connect, 6);
         link.stop();
-        let states: Vec<Option<String>> = sent[3..]
+        let states: Vec<Option<String>> = sent[4..]
             .iter()
             .map(|(_, text)| builder_state(text))
             .collect();
@@ -1133,7 +1137,7 @@ mod tests {
             "develop/builder.0",
             &afkd_engine::payload::Item::new("ENG-1718", "linear:ENG-1718"),
         );
-        let sent = after_sends(&connect, 6);
+        let sent = after_sends(&connect, 8);
         link.stop();
         assert_eq!(
             sent.iter()
@@ -1143,20 +1147,27 @@ mod tests {
                 (1, None),
                 (1, Some("idle".to_owned())),
                 (1, None),
+                (1, None),
                 (3, None),
                 (3, Some("running".to_owned())),
                 (3, None),
+                (3, None),
             ],
-            "each open sends its report, the lines as they are then and the plugins: {sent:?}"
+            "each open sends its report, the lines as they are then, the plugins and the \
+             capacities: {sent:?}"
         );
         assert!(
-            sent[4].1.contains(r#""issue":{"id":"ENG-1718"}"#),
+            sent[5].1.contains(r#""issue":{"id":"ENG-1718"}"#),
             "{}",
-            sent[4].1
+            sent[5].1
         );
         assert_eq!(
-            (sent[2].1.as_str(), sent[5].1.as_str()),
+            (sent[2].1.as_str(), sent[6].1.as_str()),
             (r#"{"plugins":{}}"#, r#"{"plugins":{}}"#)
+        );
+        assert_eq!(
+            (sent[3].1.as_str(), sent[7].1.as_str()),
+            (r#"{"capacities":{}}"#, r#"{"capacities":{}}"#)
         );
     }
 

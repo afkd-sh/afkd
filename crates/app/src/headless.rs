@@ -83,6 +83,9 @@ enum Wake {
     },
     /// What is wrong on the machine changed, so its status says so.
     Problems,
+    /// A queue's capacity was set outside the machine's own loop, by the control socket or a
+    /// service's body, so a joined machine tells its server.
+    Lanes,
     /// A joined daemon's install of a configuration's plugins ended.
     Installed {
         /// The generation of the link whose machine asked for it.
@@ -459,6 +462,20 @@ pub fn run_headless(
             let _ = wake.send(Wake::Problems);
         });
     }
+    // A capacity moved outside the machine's own loop, by a service's `afkd.set_capacity` or by
+    // `afkd queue` on the socket, wakes it to tell the server.
+    {
+        let wake = wake_tx.clone();
+        feed.on_lanes_moved(move || {
+            let _ = wake.send(Wake::Lanes);
+        });
+    }
+    if let Some(host) = &socket_host {
+        let wake = wake_tx.clone();
+        host.on_lane_set(move || {
+            let _ = wake.send(Wake::Lanes);
+        });
+    }
 
     // Its console diagnostics go straight to stderr: no alternate screen to protect.
     let handle = {
@@ -699,6 +716,11 @@ pub fn run_headless(
             }) => {
                 if let Some(machine) = &mut machine {
                     machine.on_updated(generation, ticket, outcome, &mut side);
+                }
+            }
+            Some(Wake::Lanes) => {
+                if let Some(machine) = &machine {
+                    machine.report_capacities(&side);
                 }
             }
             Some(Wake::Problems) | None => {}
@@ -1489,6 +1511,17 @@ impl CloudDaemon for MachineSide<'_> {
             .declared()
             .into_iter()
             .map(|queue| queue.name)
+            .collect()
+    }
+
+    fn capacities(&self) -> BTreeMap<String, u32> {
+        self.queues
+            .readings()
+            .into_iter()
+            .map(|reading| {
+                let capacity = u32::try_from(reading.capacity).unwrap_or(u32::MAX);
+                (reading.name, capacity)
+            })
             .collect()
     }
 

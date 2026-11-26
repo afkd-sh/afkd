@@ -1903,6 +1903,13 @@ Each time the link opens it sends, right after the lines, the steps still open i
 flight, so the server knows where every run is; the rest of what a run did while the link was
 down is not sent later.
 
+It also says what each queue of each configuration it runs admits now, so a configuration's page
+shows what each machine runs, not only what the configuration declares. The machine sends it each
+time the link opens and whenever one changes, whether the server set it, `afkd queue` did, a
+service's `afkd.set_capacity` did, or a reload put back the declared one. Each queue goes by the
+name its configuration declares it by, `jobs.heavy` for a package's, and a configuration with no
+queue is sent with none.
+
 **What goes wrong on the machine.** The machine also tells the server what is wrong on it now,
 its problems, newest first, each with when it began, a title and the lines that say more. It
 sends the whole list each time the link opens and whenever it changes, so a problem the machine
