@@ -1,0 +1,45 @@
+// case: fail
+// spec: 6.1, 4.8
+// A proc's last expression is checked against its return type as a `return`'s value is. An
+// unknown return type is the resolver's to report, so a `nil` there, `return nil` or the bare
+// `nil` that ends the body, adds no second error.
+import "std:fs"
+
+by_return :: proc(x: int) -> Missng? { // error: unknown type "Missng"
+  if x > 0 {
+    return nil
+  }
+  // fmt: off
+  return nil
+}
+
+by_tail :: proc(x: int) -> Missng? { // error: unknown type "Missng"
+  nil
+}
+
+by_if :: proc(x: int) -> Missng? { // error: unknown type "Missng"
+  if x > 0 {
+    nil
+  } else {
+    nil
+  }
+}
+
+lane_of :: proc(x: int) -> result[int, str] {
+  .Ok(x)
+}
+
+by_match :: proc(x: int) -> Missng? { // error: unknown type "Missng"
+  match lane_of(x) {
+    .Ok(_) => nil
+    .Err(_) => {
+      nil
+    }
+  }
+}
+
+by_with :: proc(x: int) -> Missng? { // error: unknown type "Missng"
+  with fs.temp_dir() {
+    nil
+  }
+}

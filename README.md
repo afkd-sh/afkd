@@ -140,7 +140,7 @@ welcome :: service(interval) {
   work_dir "/tmp"
 
   on_start proc() {
-    $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afk) to define your own agents and services - see the commented examples in that file.'
+    $ echo 'afkd is installed and running. Edit ~/.config/afkd/daemon.afk to get started.'
   }
 
   on_run proc(run) {

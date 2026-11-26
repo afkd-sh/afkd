@@ -24,7 +24,7 @@ coder :: agent(claude) {
   model           "sonnet"
   effort          Medium
   permission_mode Accept_Edits
-  skills          "@afkd/telegram/telegram" // skill names, here an installed plugin's (default: none)
+  skills          "@afkd/telegram/telegram" // an installed plugin's skill (default: none)
   // Tool permissions: two optional lists that scope what THIS agent may do. They are
   // SCOPING, not confinement: the jail stays the security boundary. `allow` is what
   // the agent has and may use, a tool's name for all of it and a rule for what the

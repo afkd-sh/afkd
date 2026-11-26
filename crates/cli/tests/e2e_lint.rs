@@ -826,9 +826,8 @@ fn every_example_lints_clean() {
     // Each gallery lesson and the tour, linted by its entry file under the docs' check
     // environment, has no `proc-description` finding: a described proc in an example has an
     // item for each parameter and a `Returns` paragraph when it returns a value. The tour's
-    // `agents/agents.afk` has two findings of other rules from before this rule, a long line
-    // and a skill no plugin of this test installs, which are the follow-up's to fix, so the
-    // assertion holds to this rule alone.
+    // `agents/agents.afk` keeps one finding of another rule, a skill no plugin of this test
+    // installs, so the assertion holds to this rule alone.
     let mut entries: Vec<std::path::PathBuf> =
         std::fs::read_dir(Path::new(EXAMPLES).join("gallery"))
             .expect("read the gallery")

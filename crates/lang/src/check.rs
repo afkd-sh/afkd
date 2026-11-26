@@ -2268,8 +2268,8 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let want = match &ret {
-            // An unknown return type is the resolver's.
-            Some(Why::Return { ty, .. }) if **ty == Type::Unknown => Want::Value(None),
+            // The last expression is checked against the return type as a `return`'s value is:
+            // an unknown type, the resolver's to report, takes any value quietly.
             Some(why @ Why::Return { ty, .. }) => Want::Value(Some((ty, why))),
             _ => Want::Nothing,
         };
@@ -2457,8 +2457,9 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let want = match &ret {
-            // An unknown return type is the resolver's, and an open one is the body's.
-            Some(Why::Return { ty, .. }) if **ty == Type::Unknown => Want::Value(None),
+            // The last expression is checked against the return type as a `return`'s value is:
+            // an unknown type, the resolver's to report, takes any value quietly. An open
+            // type is the body's to give.
             Some(why @ Why::Return { ty, .. }) => Want::Value(Some((ty, why))),
             _ if open => Want::Value(None),
             _ => Want::Nothing,

@@ -6,7 +6,6 @@
 //! `// fmt: on` are not rendered: their lines are copied as written.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
 use std::mem;
 
 use unicode_width::UnicodeWidthStr;
@@ -582,7 +581,8 @@ impl<'s> Printer<'s> {
                     &decl.end,
                     &decl.fields,
                     |field| (field.span, &field.trivia),
-                    |p, field| Doc::text(p.typed(&field.name, field.ty.as_ref())),
+                    // A proc type too long for its line breaks its parameters (reference §2.7).
+                    |p, field| p.typed_doc(&field.name, field.ty.as_ref()),
                 );
                 let mut docs = vec![name];
                 if !decl.type_params.is_empty() {
@@ -672,7 +672,8 @@ impl<'s> Printer<'s> {
     }
 
     fn schema_field(&mut self, field: &SchemaField) -> Doc {
-        let mut docs = vec![Doc::text(self.typed(&field.name, field.ty.as_ref()))];
+        // A proc type too long for its line breaks its parameters (reference §2.7).
+        let mut docs = vec![self.typed_doc(&field.name, field.ty.as_ref())];
         if let Some(default) = &field.default {
             let sign = if field.ty.is_some() { " = " } else { " := " };
             docs.extend([Doc::text(sign), self.expr(default)]);
@@ -836,12 +837,10 @@ impl<'s> Printer<'s> {
                 ty: Some(ty),
                 value,
             } => Doc::Concat(vec![
-                Doc::text(format!(
-                    "{}{}: {} = ",
-                    mut_word(*mutable),
-                    name.name,
-                    self.ty(ty)
-                )),
+                Doc::text(format!("{}{}: ", mut_word(*mutable), name.name)),
+                // A proc type too long for its line breaks its parameters (reference §2.7).
+                self.type_doc(ty),
+                Doc::text(" = "),
                 self.expr(value),
             ]),
             StmtKind::LetMany { names, value } => {
@@ -1110,14 +1109,20 @@ impl<'s> Printer<'s> {
         }
         text.push_str(&param.name.name);
         let mut docs = Vec::new();
+        // A proc type too long for its line breaks its parameters (reference §2.7).
         match (&param.ty, &param.default) {
             (Some(ty), Some(default)) => {
-                let _ = write!(text, ": {} = ", self.ty(ty));
-                docs.extend([Doc::text(text), self.expr(default)]);
+                text.push_str(": ");
+                docs.extend([
+                    Doc::text(text),
+                    self.type_doc(ty),
+                    Doc::text(" = "),
+                    self.expr(default),
+                ]);
             }
             (Some(ty), None) => {
-                let _ = write!(text, ": {}", self.ty(ty));
-                docs.push(Doc::text(text));
+                text.push_str(": ");
+                docs.extend([Doc::text(text), self.type_doc(ty)]);
             }
             (None, Some(default)) => {
                 text.push_str(" := ");
@@ -1129,8 +1134,9 @@ impl<'s> Printer<'s> {
     }
 
     fn slot_param(&self, param: &SlotParam) -> ListItem {
-        let text = self.typed(&param.name, param.ty.as_ref());
-        self.list_item(&param.trivia, Doc::text(text))
+        // A proc type too long for its line breaks its parameters (reference §2.7).
+        let doc = self.typed_doc(&param.name, param.ty.as_ref());
+        self.list_item(&param.trivia, doc)
     }
 
     /// An enum's member: `queued`, or `failed(str, int)`.
@@ -1152,6 +1158,17 @@ impl<'s> Printer<'s> {
         match ty {
             Some(ty) => format!("{}: {}", name.name, self.ty(ty)),
             None => name.name.clone(),
+        }
+    }
+
+    /// [`Self::typed`] as a [`Doc`], so a proc type in it may break its parameters.
+    fn typed_doc(&self, name: &Ident, ty: Option<&Type>) -> Doc {
+        match ty {
+            Some(ty) => Doc::Concat(vec![
+                Doc::text(format!("{}: ", name.name)),
+                self.type_doc(ty),
+            ]),
+            None => Doc::text(&name.name),
         }
     }
 
@@ -1208,6 +1225,78 @@ impl<'s> Printer<'s> {
             TypeKind::Never => "!".into(),
             TypeKind::Nil => "nil".into(),
             TypeKind::Error => self.slice(ty.span).to_owned(),
+        }
+    }
+
+    /// [`Self::ty`] as a [`Doc`]: a proc type's parameters are a [`comma_group`], as a proc
+    /// declaration's are, so they break to one a line, each ending in `,`, when the type
+    /// does not fit on its line (reference §2.7). Everything else prints as `ty` does.
+    fn type_doc(&self, ty: &Type) -> Doc {
+        match &ty.kind {
+            TypeKind::List(item) => Doc::Concat(vec![
+                Doc::text("list["),
+                self.type_doc(item),
+                Doc::text("]"),
+            ]),
+            TypeKind::Map(key, value) => Doc::Concat(vec![
+                Doc::text("map["),
+                self.type_doc(key),
+                Doc::text(", "),
+                self.type_doc(value),
+                Doc::text("]"),
+            ]),
+            TypeKind::Result(value, error) => Doc::Concat(vec![
+                Doc::text("result["),
+                self.type_doc(value),
+                Doc::text(", "),
+                self.type_doc(error),
+                Doc::text("]"),
+            ]),
+            TypeKind::Optional(inner) => match &inner.kind {
+                TypeKind::Proc(sig) if !sig.rets.is_empty() => {
+                    Doc::Concat(vec![Doc::text("("), self.type_doc(inner), Doc::text(")?")])
+                }
+                _ => Doc::Concat(vec![self.type_doc(inner), Doc::text("?")]),
+            },
+            TypeKind::Applied { name, args } => {
+                let mut docs = vec![Doc::text(format!("{}[", qname(name)))];
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        docs.push(Doc::text(", "));
+                    }
+                    docs.push(self.type_doc(arg));
+                }
+                docs.push(Doc::text("]"));
+                Doc::Concat(docs)
+            }
+            TypeKind::Proc(slot) => {
+                let items = slot
+                    .params
+                    .iter()
+                    .map(|param| {
+                        let mutable = mut_word(param.mutable);
+                        let tilde = if param.named_only.is_some() { "~" } else { "" };
+                        let mark = if param.default.is_some() { " = _" } else { "" };
+                        let doc = Doc::Concat(vec![
+                            Doc::text(mutable),
+                            Doc::text(tilde),
+                            self.typed_doc(&param.name, param.ty.as_ref()),
+                            Doc::text(mark),
+                        ]);
+                        ListItem {
+                            doc,
+                            trailing: Vec::new(),
+                            comma: true,
+                        }
+                    })
+                    .collect();
+                Doc::Concat(vec![
+                    Doc::text("proc"),
+                    comma_group("(", ")", "()", items, false),
+                    Doc::text(self.rets(&slot.rets)),
+                ])
+            }
+            _ => Doc::text(self.ty(ty)),
         }
     }
 

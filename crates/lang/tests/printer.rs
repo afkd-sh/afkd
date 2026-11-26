@@ -3381,6 +3381,210 @@ staging :: Target {
 }
 
 #[test]
+fn a_return_nil_that_ends_a_proc_formats_to_a_nil_that_loads() {
+    // The issue's proc: the `return nil` that ends it drops to a bare `nil`.
+    let before = r#"f :: proc(x: int) -> str? { if x > 0 { return "y" }; return nil }
+"#;
+    let after = r#"f :: proc(x: int) -> str? {
+  if x > 0 { return "y" }
+  nil
+}
+"#;
+    assert_format(before, after);
+    for src in [before, after] {
+        let dir = config_dir(&[MAIN, ("apps/f.afk", src)]);
+        assert_eq!(typecheck(dir.path(), &[], &[]), "", "{src}");
+    }
+
+    // Each block of a trailing `if`/`else`, `match` and `with`, a local proc, and an inline
+    // proc with a written `-> str?`, whose values hold non-ASCII text.
+    let before = r#"import "std:fs"
+
+lane_of :: proc(x: int) -> result[int, str] {
+  .Ok(x)
+}
+
+by_if :: proc(x: int) -> str? {
+  if x > 0 {
+    return "正 — #{x}"
+  } else {
+    return nil
+  }
+}
+
+by_match :: proc(x: int) -> str? {
+  match lane_of(x) {
+    .Ok(v) => return "値 #{v}"
+    .Err(_) => return nil
+  }
+}
+
+by_match_block :: proc(x: int) -> str? {
+  match lane_of(x) {
+    .Ok(_) => return nil
+    .Err(e) => {
+      return "誤 — #{e}"
+    }
+  }
+}
+
+by_with :: proc(x: int) -> str? {
+  with fs.temp_dir() {
+    if x > 0 {
+      return "温 ✓"
+    }
+    return nil
+  }
+}
+
+with_local :: proc(x: int) -> str? {
+  inner :: proc(y: int) -> str? {
+    if y > 0 { return "内 ✓" }
+    return nil
+  }
+  return inner(x)
+}
+
+apply :: proc(pick: proc(y: int) -> str?, x: int) -> str? {
+  return pick(x)
+}
+
+with_inline :: proc(x: int) -> str? {
+  return apply(proc(y: int) -> str? {
+    if y > 0 { return "中 — ✓" }
+    return nil
+  }, x)
+}
+"#;
+    let after = format(before, support::agents()).unwrap();
+    assert_eq!(
+        after.matches("return nil").count(),
+        0,
+        "every trailing `return nil` drops: {after}"
+    );
+    assert_eq!(format(&after, support::agents()).as_deref(), Ok(&*after));
+    for src in [before, after.as_str()] {
+        let dir = config_dir(&[MAIN, ("apps/f.afk", src)]);
+        assert_eq!(typecheck(dir.path(), &[], &[]), "", "{src}");
+    }
+}
+
+#[test]
+fn a_proc_type_that_does_not_fit_breaks_its_parameters_one_a_line() {
+    // The issue's struct: 137 columns on one line.
+    let before = r#"import "afkd"
+
+Project :: struct {
+  run_tool_command: proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration) -> result[afkd.Process_Result, afkd.Process_Error],
+}
+"#;
+    let after = r#"import "afkd"
+
+Project :: struct {
+  run_tool_command: proc(
+    cmd: str,
+    cwd: str,
+    ~env: map[str, str],
+    ~timeout: duration,
+  ) -> result[afkd.Process_Result, afkd.Process_Error],
+}
+"#;
+    assert_format(before, after);
+    for src in [before, after] {
+        assert!(
+            src.lines().any(|line| line.chars().count() > 100) == (src == before),
+            "{src}"
+        );
+        let dir = config_dir(&[MAIN, ("apps/f.afk", src)]);
+        assert_eq!(typecheck(dir.path(), &[], &[]), "", "{src}");
+    }
+
+    // A short proc type stays on one line.
+    let short = "Hooks :: struct {\n  done: proc(code: int, why: str) -> bool,\n}\n";
+    assert_format(short, short);
+
+    // A long one is a schema field too, and a trailing comment goes after its last line.
+    let before = r#"import "afkd"
+
+Tools :: schema {
+  run_tool_command: proc(cmd: str, cwd: str, env: map[str, str], timeout: duration, label: str) -> result[afkd.Process_Result, afkd.Process_Error], // 道具 ✓
+  name: str,
+}
+"#;
+    let after = r#"import "afkd"
+
+Tools :: schema {
+  run_tool_command: proc(
+    cmd: str,
+    cwd: str,
+    env: map[str, str],
+    timeout: duration,
+    label: str,
+  ) -> result[afkd.Process_Result, afkd.Process_Error], // 道具 ✓
+  name: str,
+}
+"#;
+    assert_format(before, after);
+
+    // A proc declaration's parameter: the outer list breaks first, the inner one only when
+    // its line still does not fit.
+    let before = r#"import "afkd"
+
+run_with :: proc(label: str, runner: proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration) -> result[afkd.Process_Result, afkd.Process_Error]) {
+  $ echo #{label}
+}
+"#;
+    let after = r#"import "afkd"
+
+run_with :: proc(
+  label: str,
+  runner: proc(
+    cmd: str,
+    cwd: str,
+    ~env: map[str, str],
+    ~timeout: duration,
+  ) -> result[afkd.Process_Result, afkd.Process_Error],
+) {
+  $ echo #{label}
+}
+"#;
+    assert_format(before, after);
+    let dir = config_dir(&[MAIN, ("apps/f.afk", after)]);
+    assert_eq!(typecheck(dir.path(), &[], &[]), "", "{after}");
+
+    // An optional proc, in parentheses, and a proc type nested in a proc type's parameter.
+    let before = r#"import "afkd"
+
+Hooks :: struct {
+  after_command: (proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration) -> result[afkd.Process_Result, afkd.Process_Error])?,
+  wrap: proc(inner: proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration) -> bool, label: str) -> bool,
+}
+"#;
+    let after = r#"import "afkd"
+
+Hooks :: struct {
+  after_command: (proc(
+    cmd: str,
+    cwd: str,
+    ~env: map[str, str],
+    ~timeout: duration,
+  ) -> result[afkd.Process_Result, afkd.Process_Error])?,
+  wrap: proc(
+    inner: proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration) -> bool,
+    label: str,
+  ) -> bool,
+}
+"#;
+    assert_format(before, after);
+    let dir = config_dir(&[MAIN, ("apps/f.afk", after)]);
+    assert_eq!(typecheck(dir.path(), &[], &[]), "", "{after}");
+
+    // An alias keeps its type on its line, however long (§5.12).
+    let alias = "Step :: proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration, ~label: str) -> bool\n";
+    assert_format(alias, alias);
+}
+
+#[test]
 fn shell_lines_are_untouched() {
     let before = "prep :: proc() {
       $   git reset   --hard   // not a comment

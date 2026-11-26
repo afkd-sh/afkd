@@ -481,3 +481,102 @@ fn fmt_keeps_the_lines_between_fmt_off_and_on() {
     let (code, out, err) = afkd(root, &["fmt", "--check", "kept.afk"]);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
 }
+
+/// Copies the directory `from` into `to`, files and subdirectories alike.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("mkdir");
+    for entry in fs::read_dir(from).expect("read dir") {
+        let path = entry.expect("a dir entry").path();
+        let target = to.join(path.file_name().expect("has a name"));
+        if path.is_dir() {
+            copy_tree(&path, &target);
+        } else {
+            fs::copy(&path, &target).expect("copy");
+        }
+    }
+}
+
+/// Every `daemon.afk` under `dir`, at any depth.
+fn entries_under(dir: &Path, into: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read dir") {
+        let path = entry.expect("a dir entry").path();
+        if path.is_dir() {
+            entries_under(&path, into);
+        } else if path.file_name().is_some_and(|name| name == "daemon.afk") {
+            into.push(path);
+        }
+    }
+}
+
+/// A configuration holding both faults of the issue, as written before `afkd fmt`: a proc that
+/// returns `str?` and ends on `return nil`, and a struct whose proc-type field is 137 columns.
+const FIXES: &str = r#"import "afkd"
+
+f :: proc(x: int) -> str? { if x > 0 { return "y" }; return nil }
+
+Project :: struct {
+  run_tool_command: proc(cmd: str, cwd: str, ~env: map[str, str], ~timeout: duration) -> result[afkd.Process_Result, afkd.Process_Error],
+}
+"#;
+
+#[test]
+fn fmt_output_of_every_bundled_config_loads_and_keeps_the_line_limit() {
+    // The shipped examples and the seeded default config, copied beside a file holding both
+    // faults, go through the real `afkd fmt`; then each entry file must still validate, and
+    // lint must find no line over the width in what fmt wrote.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        &root.join("examples"),
+    );
+    let default = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/assets/default-config.afk");
+    write(
+        root,
+        "examples/default/daemon.afk",
+        &fs::read_to_string(default).expect("read the default config"),
+    );
+    write(root, "examples/fixes/daemon.afk", FIXES);
+
+    let (code, out, err) = afkd(root, &["fmt", "examples"]);
+    assert_eq!(code, Some(0), "stdout=\n{out}stderr=\n{err}");
+    assert_eq!(err, "");
+    assert!(
+        out.lines().any(|line| line == "examples/fixes/daemon.afk"),
+        "fmt must have rewritten the fixture: {out}"
+    );
+    let fixed = read(root, "examples/fixes/daemon.afk");
+    assert_ne!(fixed, FIXES);
+    assert!(fixed.contains("\n  nil\n}"), "{fixed}");
+
+    let mut entries = Vec::new();
+    entries_under(&root.join("examples"), &mut entries);
+    entries.sort();
+    assert!(
+        entries.len() >= 26 + 2,
+        "the walk found only {} entry files, so it is broken",
+        entries.len()
+    );
+    let secrets = doc_secret_env();
+    for entry in &entries {
+        let shown = entry.display().to_string();
+        let out = run_subcommand_args_with_env(root, &["validate", &shown], &secrets);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{shown} does not load after fmt.\n{}{stderr}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let out = run_subcommand_args_with_env(root, &["lint", &shown], &secrets);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let long: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains(": warning: line-length: "))
+            .collect();
+        assert!(
+            long.is_empty(),
+            "{shown} has a line over the width:\n{stderr}"
+        );
+    }
+}
