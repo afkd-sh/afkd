@@ -229,7 +229,7 @@ the same order: Format, Clippy, Docs, Build, Test.
 House rules: `rustfmt.toml` wraps at 100 columns, `unreachable_pub` is warned in
 the workspace lints and denied by clippy's `-D warnings`, and `--locked` is
 everywhere because `Cargo.lock` is committed. There are
-**350+ test files across the workspace**, most of them colocated `#[cfg(test)]`
+**370+ test files across the workspace**, most of them colocated `#[cfg(test)]`
 modules rather than integration tests.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)

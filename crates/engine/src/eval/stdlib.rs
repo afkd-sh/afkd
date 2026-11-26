@@ -39,7 +39,7 @@ use super::value::{self, done, outcome, record, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
-use crate::control::{control_of, LifecycleOutcome, QUIT_REFUSAL};
+use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
 use crate::daemoncall::{Daemon, DaemonReply, DaemonRequest, DaemonTarget};
 use crate::http::{with_content_type, HttpRequest, HttpResponse};
 use crate::log::LogStream;
@@ -1112,7 +1112,8 @@ impl Evaluator<'_, '_> {
             // this copy alone.
             let family = ctx.service.as_deref() != Some(name.as_str());
             lock(&self.deferred).push(SelfAction {
-                command: control_of(action, name),
+                action,
+                name,
                 family,
             });
             return Ok(done(None));

@@ -285,7 +285,7 @@ impl Evaluator<'_, '_> {
 /// What the run's sends have spent (§9.3, §9.5): each agent's, by its identity, and each
 /// conversation's, by its agent and key, so every copy of a session reads the same sums.
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub(super) struct Spending {
+pub(crate) struct Spending {
     agents: BTreeMap<String, Spent>,
     /// Written as a sequence of `[(agent, key), spent]` pairs: JSON cannot key an object by
     /// a pair.

@@ -44,6 +44,19 @@ pub(crate) struct Frame {
     unpassed: Vec<String>,
 }
 
+impl fmt::Debug for Frame {
+    /// Prints where the frame runs and how many scopes it holds, never the locals, which may
+    /// hold a secret.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Frame")
+            .field("file", &self.file)
+            .field("line", &self.line)
+            .field("scopes", &self.scopes.len())
+            .field("unpassed", &self.unpassed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Frame {
     /// A frame for code in `file`, starting at `line`, with one empty scope.
     pub(crate) fn new(file: PathBuf, line: usize) -> Self {

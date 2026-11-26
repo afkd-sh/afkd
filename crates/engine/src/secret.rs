@@ -103,6 +103,16 @@ impl Mask {
         }
     }
 
+    /// The texts this mask holds now, each secret and each form of it afkd writes, as a set
+    /// of their own: a copy, sharing nothing with the mask.
+    #[must_use]
+    pub fn held(&self) -> Secrets {
+        self.held
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// How many texts it masks: each secret, and each form of it afkd writes that differs
     /// from it.
     #[must_use]

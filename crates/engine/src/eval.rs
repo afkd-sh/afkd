@@ -13,14 +13,13 @@ pub use afkd_lang::stdcore::MAX_TEXT;
 use afkd_lang::ast::DefKind;
 use afkd_lang::consts;
 use afkd_lang::ir::{self, Arg, Iter, Pattern, ShellLine, ShellPart, StmtKind};
-use afkd_lang::{written_name, Agent, Queue, Secrets, Value, Workflow};
+use afkd_lang::{written_name, Agent, LifecycleAction, Queue, Secrets, Value, Workflow};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
 use crate::command::{shell_quote_in, CommandRunner, ShellCommand, ShellEnd, ShellRequest};
 use crate::context::RunContext;
-use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
 use crate::host::Host;
 use crate::http::HttpClient;
@@ -40,12 +39,15 @@ use crate::wallclock::UnixClock;
 use crate::worker::Worker;
 use crate::worktree::Worktrees;
 
-use agent::Spending;
-use frame::{located, Frame, PathStep};
+pub(crate) use agent::Spending;
+pub(crate) use frame::Frame;
+pub(crate) use value::Val;
+
+use frame::{located, PathStep};
 use node::{add_opt, Flow};
 use scope::sandbox_node;
 use stdlib::{bound, SH_TIMEOUT};
-use value::{BoundVal, CallResult, Val};
+use value::{BoundVal, CallResult};
 
 mod agent;
 mod expr;
@@ -280,14 +282,18 @@ impl Usage {
 }
 
 /// An `afkd.*` service action on the running service, sent when its code ends (§19.6).
-struct SelfAction {
-    command: ServiceControl,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SelfAction {
+    /// The lifecycle verb.
+    pub(crate) action: LifecycleAction,
+    /// The service it names: the running one, or its family base.
+    pub(crate) name: String,
     /// Addressed to the family base the running copy belongs to, so every copy.
-    family: bool,
+    pub(crate) family: bool,
 }
 
 /// Why the code failed, already located.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Fault {
     pub(crate) reason: String,
     /// The trace already holds a `Failed` event for this fault, emitted where it arose, so
@@ -385,8 +391,8 @@ impl ProcCall {
 }
 
 /// How a statement ended, a fault aside.
-#[derive(Debug, Clone, PartialEq)]
-enum Ctl {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Ctl {
     /// Carries on with the next statement.
     Next,
     /// Leaves the innermost `for`.
@@ -477,12 +483,13 @@ fn run_code_deferring(
 
 /// Sends the actions a code slot deferred on its own service, in the order they were called,
 /// through `ctx`'s control: a family's to every live copy, the rest to the one service.
-fn send_deferred(ctx: &RunContext, actions: Vec<SelfAction>) {
+pub(crate) fn send_deferred(ctx: &RunContext, actions: Vec<SelfAction>) {
     for action in actions {
+        let command = crate::control::control_of(action.action, action.name);
         if action.family {
-            ctx.control.send_family(action.command);
+            ctx.control.send_family(command);
         } else {
-            ctx.control.send(action.command);
+            ctx.control.send(command);
         }
     }
 }

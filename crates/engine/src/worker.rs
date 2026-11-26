@@ -273,7 +273,7 @@ impl RunOutcome {
 }
 
 /// A fault raised while a [`Worker`] runs a task.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, Serialize, Deserialize)]
 pub enum WorkerError {
     /// A scripted test worker ran out of scripted outcomes.
     #[error("mock worker has no scripted outcome left for this task")]

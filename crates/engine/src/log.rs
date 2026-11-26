@@ -8,6 +8,8 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
+
 use crate::logclock::LogClock;
 use crate::logtext::{is_format_char, sanitize_console_bytes};
 use crate::secret::Mask;
@@ -16,7 +18,7 @@ use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
 
 /// Which standard stream a captured line belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogStream {
     /// The child's standard output.
     Stdout,
