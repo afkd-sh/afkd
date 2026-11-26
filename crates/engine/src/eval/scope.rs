@@ -16,21 +16,24 @@ use super::frame::Frame;
 use super::node::{Flow, Node};
 use super::stdlib::{def, optional_string, string, write_reason};
 use super::value::Val;
-use super::{expected, millis, vars, Ctl, Evaluator, Fault, Interpreter};
+use super::{expected, millis, vars, Ctl, Evaluator, Fault, Interpreter, Jail};
 use crate::clock::WaitOutcome;
 use crate::context::RunContext;
+use crate::jail::wire::{ContextSnapshot, Ended, Program, Start, StartBody};
 use crate::queue::{wait_for_lane, Place};
 use crate::signal::Signal;
+use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 use crate::worktree::Worktree;
 
 /// How long a `with fs.lock(…)` block waits between two tries at a lock someone holds.
 const LOCK_POLL: Duration = Duration::from_millis(25);
 
+/// Why a jailed block fails when its jail ends with the other kind of end than the block's own.
+const WRONG_END: &str = "the jail ended in a way its block cannot";
+
 /// A scope `with` enters (§15.2), its argument evaluated.
 pub(super) enum Withable {
-    /// `jailed j { }`: the jail's identity. No `with` enters it; `jailed_` does.
-    Sandbox(String),
     /// `queue(q, ~priority, ~weight)`: the lane's identity, and the place the block takes on
     /// it.
     Queue { lane: String, place: Place },
@@ -120,20 +123,20 @@ impl Evaluator<'_, '_> {
         })
     }
 
-    /// `jailed j { body }`: the body run inside the jail `jail`, which its scope's teardown
-    /// leaves however the body ends. A block's `return`, `break` and `continue` cannot leave
-    /// it: the checker refuses each.
+    /// `jailed j { body }`: the body run inside the jail `jail`, over the interpreter's jail
+    /// host. A block's `return`, `break` and `continue` cannot leave it: the checker refuses
+    /// each.
     pub(super) fn jailed_(
         &self,
-        frame: &mut Frame,
+        frame: &Frame,
         jail: &DefRef,
         body: &Block,
         ctx: &RunContext,
     ) -> Result<Ctl, Fault> {
-        let withable = Withable::Sandbox(jail.identity.clone());
-        self.within(frame, withable, ctx, |this, frame, inner| {
-            this.block(frame, body, inner)
-        })
+        match self.jailed(frame, jail, body, false, ctx)? {
+            Ended::Ctl(ctl) => Ok(ctl),
+            Ended::Value(_) => Err(frame.fault(WRONG_END)),
+        }
     }
 
     /// `with scope { body }` used as a value (§7.8): the body's value, given once the
@@ -155,15 +158,75 @@ impl Evaluator<'_, '_> {
     /// left.
     pub(super) fn jailed_value(
         &self,
-        frame: &mut Frame,
+        frame: &Frame,
         jail: &DefRef,
         body: &Block,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let withable = Withable::Sandbox(jail.identity.clone());
-        self.within(frame, withable, ctx, |this, frame, inner| {
-            this.block_value(frame, body, inner)
-        })
+        match self.jailed(frame, jail, body, true, ctx)? {
+            Ended::Value(value) => Ok(value),
+            Ended::Ctl(_) => Err(frame.fault(WRONG_END)),
+        }
+    }
+
+    /// Runs `body` in the jail `jail`: sends it with a copy of the frame to the interpreter's
+    /// jail host, inside the jail's `Sandbox` node, and folds what the jail spent and deferred
+    /// into this run's. Gives how it ended, which a fault located already is, a `return`,
+    /// `break` or `continue` that left a block whose value is used included. A jail the host
+    /// could not run fails at the block, its reason recorded by the host; a jail that is
+    /// unknown fails there, unrecorded.
+    fn jailed(
+        &self,
+        frame: &Frame,
+        jail: &DefRef,
+        body: &Block,
+        value_used: bool,
+        ctx: &RunContext,
+    ) -> Result<Ended, Fault> {
+        let mut ran = None;
+        let signal = self.seams.in_sandbox(&jail.identity, ctx, |inner| {
+            let before = lock(&self.spent).clone();
+            let start = Start {
+                program: Program::of(self.seams),
+                body: StartBody::Block {
+                    block: body.clone(),
+                    frame: frame.clone(),
+                    value_used,
+                },
+                context: ContextSnapshot::of(inner),
+                spent: before.clone(),
+            };
+            let jailed = self.seams.jails.run(&Jail::new(self.seams, &start, inner));
+            let (result, signal) = match jailed.into_result() {
+                Err(why) => (Err(frame.fault(&why).traced()), Signal::Fault(why)),
+                Ok(done) => {
+                    self.fold_usage(done.usage);
+                    {
+                        // What else the run sent while the jail ran is kept beside its own.
+                        let mut spent = lock(&self.spent);
+                        let mut end = done.spending;
+                        end.absorb(&spent.since(&before));
+                        *spent = end;
+                    }
+                    lock(&self.deferred).extend(done.deferred);
+                    let signal = match &done.ended {
+                        Ok(_) => Signal::Proceed,
+                        // A `return`, `break` or `continue` that leaves a value's block is no
+                        // failure.
+                        Err(fault) if fault.unwinds.is_some() => Signal::Proceed,
+                        Err(fault) => Signal::Fault(fault.reason.clone()),
+                    };
+                    (done.ended, signal)
+                }
+            };
+            ran = Some(result);
+            signal
+        });
+        match (ran, signal) {
+            (Some(result), _) => result,
+            (None, Signal::Fault(reason)) => Err(frame.fault(reason)),
+            (None, _) => Err(frame.fault("the jail did not run its block")),
+        }
     }
 
     /// Runs `body` inside `withable`, which tears down once it has run, however it ends,
@@ -199,7 +262,6 @@ impl Evaluator<'_, '_> {
             signal
         };
         let signal = match withable {
-            Withable::Sandbox(name) => self.seams.in_sandbox(&name, ctx, run),
             Withable::Queue { lane, place } => self.seams.in_queue(&lane, place, ctx, run),
             Withable::Unqueue { lane } => self.seams.in_unqueue(&lane, ctx, run),
             Withable::Worktree { rev, repo, written } => {

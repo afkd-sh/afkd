@@ -159,12 +159,48 @@ pub struct RunContext {
     /// call included: 0 in a slot's or `main`'s own code. A `parallel` branch's context and a
     /// tool call's are its caller's, so a branch or a tool counts on from its caller.
     pub(crate) calls: usize,
-    /// The run's `parallel` branch counter, shared by every clone, so no two branches in one
-    /// run share a token.
-    pub(crate) branch_seq: Arc<AtomicUsize>,
-    /// The run's session counter, shared like `branch_seq`, so no two run-scoped sessions
-    /// share a key.
-    pub(crate) session_seq: Arc<AtomicUsize>,
+    /// The run-wide source of `parallel` branch and run-scoped session numbers, shared by
+    /// every clone, so no two branches in one run share a token and no two sessions a key.
+    /// A jail's context reaches the one of the run that started it through the channel.
+    pub(crate) counts: Arc<dyn RunCounts>,
+}
+
+/// The run-wide counters a context numbers its `parallel` branches and run-scoped sessions
+/// by: local atomics in the daemon, a channel proxy in a jail.
+pub(crate) trait RunCounts: Send + Sync + std::fmt::Debug {
+    /// The number of the run's next `parallel` branch, from 1.
+    fn next_branch(&self) -> usize;
+    /// The number of the run's next run-scoped session, from 1.
+    fn next_session(&self) -> usize;
+    /// How many branches the run has numbered so far.
+    fn branches(&self) -> usize;
+    /// How many sessions the run has numbered so far.
+    fn sessions(&self) -> usize;
+}
+
+/// The counters of a run that holds them itself.
+#[derive(Debug, Default)]
+pub(crate) struct LocalCounts {
+    branches: AtomicUsize,
+    sessions: AtomicUsize,
+}
+
+impl RunCounts for LocalCounts {
+    fn next_branch(&self) -> usize {
+        self.branches.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn next_session(&self) -> usize {
+        self.sessions.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn branches(&self) -> usize {
+        self.branches.load(Ordering::Relaxed)
+    }
+
+    fn sessions(&self) -> usize {
+        self.sessions.load(Ordering::Relaxed)
+    }
 }
 
 impl std::fmt::Debug for RunContext {
@@ -197,8 +233,7 @@ impl std::fmt::Debug for RunContext {
             .field("locks_held", &self.locks_held)
             .field("worktrees_held", &self.worktrees_held)
             .field("calls", &self.calls)
-            .field("branch_seq", &self.branch_seq)
-            .field("session_seq", &self.session_seq)
+            .field("counts", &self.counts)
             .finish()
     }
 }
@@ -236,22 +271,20 @@ impl RunContext {
             locks_held: Vec::new(),
             worktrees_held: Vec::new(),
             calls: 0,
-            branch_seq: Arc::new(AtomicUsize::new(0)),
-            session_seq: Arc::new(AtomicUsize::new(0)),
+            counts: Arc::new(LocalCounts::default()),
         }
     }
 
     /// The token for the next `parallel` branch of this run: [`RunToken::branch`] of
     /// this context's token, numbered by the run's shared counter.
     pub(crate) fn next_branch_token(&self) -> RunToken {
-        let n = self.branch_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        self.run_token.branch(n)
+        self.run_token.branch(self.counts.next_branch())
     }
 
     /// The number of the run's next run-scoped session, from 1, drawn from the run's
     /// shared counter.
     pub(crate) fn next_session(&self) -> usize {
-        self.session_seq.fetch_add(1, Ordering::Relaxed) + 1
+        self.counts.next_session()
     }
 
     /// A copy of this context running under `token`, a `parallel` branch's, so the

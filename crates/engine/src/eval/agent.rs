@@ -284,13 +284,56 @@ impl Evaluator<'_, '_> {
 
 /// What the run's sends have spent (§9.3, §9.5): each agent's, by its identity, and each
 /// conversation's, by its agent and key, so every copy of a session reads the same sums.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Spending {
     agents: BTreeMap<String, Spent>,
     /// Written as a sequence of `[(agent, key), spent]` pairs: JSON cannot key an object by
     /// a pair.
     #[serde(with = "session_pairs")]
     sessions: BTreeMap<(String, String), Spent>,
+}
+
+impl Spending {
+    /// What was spent since `start`, an earlier reading of the same run's sums: each entry
+    /// less `start`'s. The cost and the span are subtracted, a turn or token count where both
+    /// readings have one, and the later one's where only it has.
+    #[must_use]
+    pub(crate) fn since(&self, start: &Self) -> Self {
+        fn less<K: Ord + Clone>(
+            end: &BTreeMap<K, Spent>,
+            start: &BTreeMap<K, Spent>,
+        ) -> BTreeMap<K, Spent> {
+            end.iter()
+                .map(|(key, end)| {
+                    let spent = match start.get(key) {
+                        Some(start) => end.less(start),
+                        None => *end,
+                    };
+                    (key.clone(), spent)
+                })
+                .collect()
+        }
+        Self {
+            agents: less(&self.agents, &start.agents),
+            sessions: less(&self.sessions, &start.sessions),
+        }
+    }
+
+    /// Adds what `other` has spent to these sums, entry by entry.
+    pub(crate) fn absorb(&mut self, other: &Self) {
+        for (agent, spent) in &other.agents {
+            self.agents
+                .entry(agent.clone())
+                .or_default()
+                .fold(spent.usage, spent.duration_ms);
+        }
+        for (conversation, spent) in &other.sessions {
+            self.sessions
+                .entry(conversation.clone())
+                .or_default()
+                .fold(spent.usage, spent.duration_ms);
+        }
+    }
 }
 
 /// What an agent's or a conversation's sends have spent: their usage summed, and their
@@ -306,6 +349,24 @@ impl Spent {
     fn fold(&mut self, usage: Usage, duration_ms: i64) {
         self.usage = self.usage.plus(usage);
         self.duration_ms = self.duration_ms.saturating_add(duration_ms);
+    }
+
+    /// What was spent beyond `start`, an earlier reading of the same entry.
+    fn less(&self, start: &Self) -> Self {
+        fn take<T>(end: Option<T>, start: Option<T>, less: fn(T, T) -> T) -> Option<T> {
+            match (end, start) {
+                (Some(end), Some(start)) => Some(less(end, start)),
+                (end, _) => end,
+            }
+        }
+        Self {
+            usage: Usage {
+                cost: self.usage.cost - start.usage.cost,
+                turns: take(self.usage.turns, start.usage.turns, u32::saturating_sub),
+                tokens: take(self.usage.tokens, start.usage.tokens, u64::saturating_sub),
+            },
+            duration_ms: self.duration_ms.saturating_sub(start.duration_ms),
+        }
     }
 
     /// The agent field `name` reads: the cost in dollars, the turns, or the time spent.

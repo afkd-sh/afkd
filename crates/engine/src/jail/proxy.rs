@@ -3,6 +3,8 @@
 //! the link is lost, each proxy gives its trait's answer for a daemon that is not reached.
 
 use std::collections::BTreeMap;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +14,7 @@ use super::client::JailClient;
 use super::wire::{Ask, CallFrame, Event, Reply, ReportEvent, WireTask};
 use crate::action::{ActionEnd, PluginActions, PluginCalls, PluginScope};
 use crate::clock::Clock;
-use crate::context::RunContext;
+use crate::context::{RunContext, RunCounts};
 use crate::control::{ControlPort, LifecycleOutcome};
 use crate::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use crate::inbox::InboxPort;
@@ -661,17 +663,104 @@ pub(crate) fn channel_mask(client: Arc<JailClient>) -> Mask {
     }))
 }
 
+// ---- counts ---------------------------------------------------------------------------
+
+/// The run's branch and session counters as the daemon holds them, which the jail draws its
+/// numbers from through the channel, so no two branches or sessions of the run, in the jail or
+/// out of it, share a token or a key.
+#[derive(Debug)]
+pub(crate) struct ChannelCounts {
+    client: Arc<JailClient>,
+    /// The token of the scope the jail runs for, which the daemon's branch tokens are built on.
+    run_token: String,
+    /// The last branch number seen, for a nested jail's snapshot.
+    branches: AtomicUsize,
+    /// The last session number seen.
+    sessions: AtomicUsize,
+}
+
+impl ChannelCounts {
+    /// Counters over `client`, for the scope whose token is `run_token`, which stood at
+    /// `branches` and `sessions` when the jail started.
+    #[must_use]
+    pub(crate) fn new(
+        client: Arc<JailClient>,
+        run_token: &str,
+        branches: usize,
+        sessions: usize,
+    ) -> Self {
+        Self {
+            client,
+            run_token: run_token.to_owned(),
+            branches: AtomicUsize::new(branches),
+            sessions: AtomicUsize::new(sessions),
+        }
+    }
+
+    /// The next number when the daemon cannot give one. The mirror is abandoned by then, so the
+    /// jail ends at its next statement, and this only keeps the numbers it hands out distinct.
+    fn unreached(counter: &AtomicUsize) -> usize {
+        counter.fetch_add(1, Ordering::Relaxed) + 1
+    }
+}
+
+impl RunCounts for ChannelCounts {
+    fn next_branch(&self) -> usize {
+        let number = match self.client.ask(Ask::NextBranch) {
+            Ok(Reply::Token(token)) => token
+                .strip_prefix(&self.run_token)
+                .and_then(|rest| rest.strip_prefix('+'))
+                .and_then(|number| number.parse::<usize>().ok()),
+            _ => None,
+        };
+        match number {
+            Some(number) => {
+                self.branches.fetch_max(number, Ordering::Relaxed);
+                number
+            }
+            None => Self::unreached(&self.branches),
+        }
+    }
+
+    fn next_session(&self) -> usize {
+        match self.client.ask(Ask::NextSession) {
+            Ok(Reply::Count(number)) => {
+                self.sessions.fetch_max(number, Ordering::Relaxed);
+                number
+            }
+            _ => Self::unreached(&self.sessions),
+        }
+    }
+
+    fn branches(&self) -> usize {
+        self.branches.load(Ordering::Relaxed)
+    }
+
+    fn sessions(&self) -> usize {
+        self.sessions.load(Ordering::Relaxed)
+    }
+}
+
 // ---- worker ---------------------------------------------------------------------------
 
 /// A [`Worker`] that runs a task in the daemon when its kind has to run there, and itself runs
-/// every other.
-pub(crate) struct ChannelWorker {
+/// every other. `L` is how it holds the worker that runs the rest: an owned one behind an
+/// [`Arc`], or the parent's, borrowed.
+pub(crate) struct ChannelWorker<L = Arc<dyn Worker + Send + Sync>>
+where
+    L: Deref + Send + Sync,
+    L::Target: Worker,
+{
     /// The worker that runs the tasks that need not go up.
-    local: Arc<dyn Worker + Send + Sync>,
+    local: L,
     client: Arc<JailClient>,
 }
 
-impl std::fmt::Debug for ChannelWorker {
+impl<L> std::fmt::Debug for ChannelWorker<L>
+where
+    L: Deref + Send + Sync,
+    L::Target: Worker,
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChannelWorker")
             .field("client", &self.client)
@@ -679,16 +768,24 @@ impl std::fmt::Debug for ChannelWorker {
     }
 }
 
-impl ChannelWorker {
+impl<L> ChannelWorker<L>
+where
+    L: Deref + Send + Sync,
+    L::Target: Worker,
+{
     /// A worker that runs its tasks on `local`, except the kinds `local` says run in the daemon,
     /// which it sends over `client`.
     #[must_use]
-    pub(crate) fn new(local: Arc<dyn Worker + Send + Sync>, client: Arc<JailClient>) -> Self {
+    pub(crate) fn new(local: L, client: Arc<JailClient>) -> Self {
         Self { local, client }
     }
 }
 
-impl Worker for ChannelWorker {
+impl<L> Worker for ChannelWorker<L>
+where
+    L: Deref + Send + Sync,
+    L::Target: Worker,
+{
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
         if !self.local.runs_in_daemon(&task.worker_kind) {
             return self.local.run(task);

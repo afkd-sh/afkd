@@ -31,13 +31,6 @@ pub mod host;
 pub mod http;
 pub mod inbox;
 pub mod interrupt;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "nothing routes a scope through a jail yet; only tests do"
-    )
-)]
 pub(crate) mod jail;
 pub mod jitter;
 pub mod log;

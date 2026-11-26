@@ -503,13 +503,6 @@ impl ControlHandle {
 
     /// An attached handle whose lifecycle calls and read of the drain go through `port`. Its
     /// sends are inert and it judges no name: the far side's handle does.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a jail's channel makes the port handle; in this part only tests do"
-        )
-    )]
     #[must_use]
     pub(crate) fn ported(port: Arc<dyn ControlPort>) -> Self {
         Self {

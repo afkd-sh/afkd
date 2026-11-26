@@ -2,6 +2,7 @@
 //! applies every frame it sends back to the scope's real handles, until the jail is [`Done`].
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::thread::Scope;
@@ -23,7 +24,7 @@ use crate::sync::{lock, StopToken, STOP_POLL};
 use crate::worker::{Worker, WorkerTask};
 
 /// The id the jail gives the node of the scope it runs for.
-const OWN_NODE: u64 = 0;
+pub(crate) const OWN_NODE: u64 = 0;
 
 /// Serves a jail over a [`JailLink`], applying what it sends to the handles of the scope it
 /// runs for, and to the parent's lanes, plugin calls and worker.
@@ -207,7 +208,17 @@ impl<'a> JailServer<'a> {
         let (ended, watching) = mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(move || serving.watch(&watching));
-            let outcome = serving.receive(scope);
+            let received = catch_unwind(AssertUnwindSafe(|| serving.receive(scope)));
+            let outcome = match received {
+                Ok(outcome) => outcome,
+                Err(panic) => {
+                    // Nothing is left to serve: cut every wait and end the jail's link, so
+                    // the scope joins its threads and the panic goes on out of it.
+                    serving.stop.stop();
+                    link.close();
+                    resume_unwind(panic)
+                }
+            };
             if let Err(why) = &outcome {
                 failed(link, ctx, why.clone());
             }
@@ -225,6 +236,18 @@ fn failed(link: &dyn JailLink, ctx: &RunContext, why: String) -> String {
     ctx.trace.failed(ctx.trace_node, why.clone());
     link.close();
     why
+}
+
+/// Closes the link when it drops during a panic, so a thread of the serve that panics ends the
+/// jail's pending requests instead of leaving them to wait for an answer that never comes.
+struct CloseOnPanic<'a>(&'a dyn JailLink);
+
+impl Drop for CloseOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.close();
+        }
+    }
 }
 
 /// The answer to a request for an install the context's trigger does not serve.
@@ -406,7 +429,10 @@ impl Serving<'_> {
                     node,
                     leaving,
                 };
-                scope.spawn(move || self.hold(taking));
+                scope.spawn(move || {
+                    let _closing = CloseOnPanic(self.link);
+                    self.hold(taking);
+                });
             }
             Ask::Leave { place, signal } => match tables.leaves.remove(&place) {
                 Some(leave) if leave.send((id, signal)).is_ok() => {}
@@ -542,7 +568,10 @@ impl Serving<'_> {
         id: u64,
         work: impl FnOnce() -> Reply + Send + 's,
     ) {
-        scope.spawn(move || self.answer(id, work()));
+        scope.spawn(move || {
+            let _closing = CloseOnPanic(self.link);
+            self.answer(id, work());
+        });
     }
 
     /// Waits for the place `taking` names and holds it until the jail leaves it, answering the
@@ -606,14 +635,17 @@ impl Serving<'_> {
         tables.next_scope += 1;
         let (exit, exiting) = mpsc::channel();
         tables.scopes.insert(number, (kind, exit));
-        scope.spawn(move || match make() {
-            Err(why) => self.answer(id, Reply::Scope(Err(why))),
-            Ok(entered) => {
-                self.answer(id, Reply::Scope(Ok(number)));
-                match exiting.recv() {
-                    Ok(request) => self.answer(request, Reply::Exited(entered.exit())),
-                    Err(_) => {
-                        let _ = entered.exit();
+        scope.spawn(move || {
+            let _closing = CloseOnPanic(self.link);
+            match make() {
+                Err(why) => self.answer(id, Reply::Scope(Err(why))),
+                Ok(entered) => {
+                    self.answer(id, Reply::Scope(Ok(number)));
+                    match exiting.recv() {
+                        Ok(request) => self.answer(request, Reply::Exited(entered.exit())),
+                        Err(_) => {
+                            let _ = entered.exit();
+                        }
                     }
                 }
             }

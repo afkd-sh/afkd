@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -70,7 +70,7 @@ use crate::worktree::Worktree;
 
 use super::frame::Frame;
 use super::tools::{LiveTool, ToolCalls as _, PROGRESS_EVERY};
-use super::{Evaluator, Fault, Interpreter, Val};
+use super::{Evaluator, Fault, InProcessJail, Interpreter, Jail, JailHost, Jailed, Val};
 
 mod mut_args;
 mod parity;
@@ -12949,4 +12949,380 @@ site :: service(tracker) {
         claimed,
         ["echo claim 'Fix login — ログイン' on 'https://eu.tracker.example.com' as '***'"]
     );
+}
+
+// --- jails over the channel -------------------------------------------------------------
+
+/// `site` running `body` bare, and `site` running it inside `jailed box { … }`, each with
+/// `rest` beside it, and the jail `box` beside the second. Both begin with a local that
+/// nothing reads and that opens no node, so a slot that is the jail alone, which belongs in the
+/// service's own setting, does not fail the load.
+#[track_caller]
+fn bare_and_jailed(body: &str, rest: &str) -> [Harness; 2] {
+    const LEAD: &str = "_ = true\n";
+    let inside = body.lines().fold(String::new(), |mut out, line| {
+        let _ = writeln!(out, "  {line}");
+        out
+    });
+    [
+        Harness::new(&format!("{LEAD}{body}"), rest),
+        Harness::new(
+            &format!("{LEAD}jailed box {{\n{inside}}}"),
+            &format!("{rest}\nbox :: jail {{\n  network []\n}}\n"),
+        ),
+    ]
+}
+
+/// The status the node `id` closed with.
+#[track_caller]
+fn closed_status(h: &Harness, id: u64) -> NodeStatus {
+    h.events()
+        .into_iter()
+        .find_map(|ev| match ev {
+            TraceEvent::Closed {
+                id: closed, status, ..
+            } if closed == id => Some(status),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("node {id} never closed"))
+}
+
+#[test]
+fn a_jailed_runs_lifecycle_calls_as_a_bare_one() {
+    let [bare, jailed] = bare_and_jailed(
+        "afkd.start(\"builder\")\nafkd.stop(\"builder\")\nafkd.stop(self)\n$ echo after",
+        "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+    );
+    let mut runs = Vec::new();
+    for h in [&bare, &jailed] {
+        let (signal, sent) = run_controlled(h, "site");
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            lifecycle_names(&sent),
+            ["start builder", "stop builder", "stop site"]
+        );
+        assert_eq!(h.commands.seen(), ["echo after"]);
+        let scopes: Vec<ControlScope> = sent.iter().map(|request| request.scope).collect();
+        let nodes: Vec<(String, NodeStatus)> = h
+            .opened()
+            .into_iter()
+            .filter(|(_, _, kind, _)| *kind == NodeKind::Lifecycle)
+            .map(|(id, _, _, label)| (label, closed_status(h, id)))
+            .collect();
+        assert_eq!(nodes.len(), 3, "{nodes:?}");
+        // The self-stop is deferred until the code has ended, in the jail as out of it.
+        assert_eq!(h.detail("afkd.stop(site)"), "deferred");
+        runs.push((scopes, nodes));
+    }
+    assert_eq!(runs[0], runs[1]);
+    let box_node = jailed.node("box").0;
+    for (_, parent, kind, label) in jailed.opened() {
+        if kind == NodeKind::Lifecycle {
+            assert_eq!(parent, Some(box_node), "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_jailed_queue_block_holds_one_place_and_waits_under_the_sandbox() {
+    let [bare, jailed] = bare_and_jailed(
+        "with queue(heavy) {\n  $ inside\n}\n$ echo after",
+        "heavy :: queue { capacity 1 }\n",
+    );
+    for h in [&bare, &jailed] {
+        let lane = h.lane("heavy");
+        let probe = LaneProbe::new(Arc::clone(&lane));
+        let ctx = h.ctx();
+        // Paused, the lane makes the block wait; restored, it lets it in.
+        lane.set_capacity(0);
+        let signal = std::thread::scope(|scope| {
+            let run = scope.spawn(|| h.run_over(&probe, &ctx));
+            settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+            lane.set_capacity(1);
+            run.join().unwrap()
+        });
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            probe.seen(),
+            [("inside".to_owned(), 1), ("echo after".to_owned(), 0)]
+        );
+        assert_eq!(lane.held(), 0);
+    }
+    let nodes = |h: &Harness| -> Vec<(Option<u64>, NodeKind, NodeStatus)> {
+        h.opened()
+            .into_iter()
+            .filter(|(.., kind, _)| matches!(kind, NodeKind::QueueWait | NodeKind::Queue))
+            .map(|(id, parent, kind, _)| (parent, kind, closed_status(h, id)))
+            .collect()
+    };
+    assert_eq!(
+        nodes(&bare),
+        [
+            (None, NodeKind::QueueWait, NodeStatus::Ok),
+            (None, NodeKind::Queue, NodeStatus::Ok),
+        ]
+    );
+    let box_node = Some(jailed.node("box").0);
+    assert_eq!(
+        nodes(&jailed),
+        [
+            (box_node, NodeKind::QueueWait, NodeStatus::Ok),
+            (box_node, NodeKind::Queue, NodeStatus::Ok),
+        ]
+    );
+}
+
+/// What `h`'s run opened, as `(label path from the root, kind, closed status)` for each node,
+/// every label as it stood once the run had relabelled it, sorted. With `root`, the node of
+/// that label is left out and its label is taken off the front of every path under it.
+#[track_caller]
+fn tree_shape(h: &Harness, root: Option<&str>) -> Vec<(String, String, String)> {
+    type Seen = (Option<u64>, NodeKind, String, Option<NodeStatus>);
+    let mut nodes: BTreeMap<u64, Seen> = BTreeMap::new();
+    for ev in h.events() {
+        match ev {
+            TraceEvent::Opened { node, .. } => {
+                nodes.insert(node.id, (node.parent, node.kind, node.label, None));
+            }
+            TraceEvent::Relabeled { id, label } => {
+                nodes.get_mut(&id).expect("a relabel of an open node").2 = label;
+            }
+            TraceEvent::Closed { id, status, .. } => {
+                nodes.get_mut(&id).expect("a close of an open node").3 = Some(status);
+            }
+            _ => {}
+        }
+    }
+    let path = |mut id: u64| {
+        let mut labels = Vec::new();
+        loop {
+            let (parent, _, label, _) = &nodes[&id];
+            labels.push(label.as_str());
+            match parent {
+                Some(parent) => id = *parent,
+                None => break,
+            }
+        }
+        labels.reverse();
+        labels.join(" / ")
+    };
+    let mut shape: Vec<(String, String, String)> = nodes
+        .iter()
+        .filter_map(|(id, (_, kind, _, status))| {
+            let path = path(*id);
+            let path = match root {
+                None => path,
+                Some(root) if path == root => return None,
+                Some(root) => path
+                    .strip_prefix(&format!("{root} / "))
+                    .unwrap_or_else(|| panic!("{path} is not under {root}"))
+                    .to_owned(),
+            };
+            Some((path, format!("{kind:?}"), format!("{status:?}")))
+        })
+        .collect();
+    shape.sort();
+    shape
+}
+
+#[test]
+fn a_jailed_body_keeps_the_bare_trace_tree_on_unique_ids() {
+    let [bare, jailed] = bare_and_jailed(
+        "$ echo ünï 日本\ngreet(\"Zoë ✓\")\nwith fs.temp_dir() {\n  $ echo drin — 中\n}\nsh(\"false — 失敗\")\nparallel {\n  $ echo a\n  $ echo b\n}\njailed inner {\n  $ echo innen — 内\n}",
+        "\ngreet :: proc(who: str) {\n  $ echo hallo #{who}\n}\n\ninner :: jail {\n  network []\n}\n",
+    );
+    for h in [&bare, &jailed] {
+        h.fs.mkdir("/scratch/run1");
+        h.commands.push_shell(exited(1));
+        assert_eq!(h.run(), Signal::Proceed);
+    }
+    let shape = tree_shape(&bare, None);
+    // The body made each kind of node the jail has to carry over.
+    for kind in ["Cmd", "Workflow", "Sandbox", "Parallel", "Fs"] {
+        assert!(
+            shape.iter().any(|(_, k, _)| k == kind),
+            "no {kind} node: {shape:#?}"
+        );
+    }
+    assert!(
+        shape
+            .iter()
+            .any(|(path, ..)| path.ends_with("fs.temp_dir() /scratch/run1/temp-1")),
+        "the temp dir's node holds its directory: {shape:#?}"
+    );
+    assert_eq!(shape, tree_shape(&jailed, Some("box")));
+    assert_eq!(bare.commands.seen(), jailed.commands.seen());
+
+    // Every id the jailed run opens is its own, and each closes once.
+    let ids: Vec<u64> = jailed.opened().into_iter().map(|(id, ..)| id).collect();
+    assert_eq!(
+        ids.iter().collect::<BTreeSet<_>>().len(),
+        ids.len(),
+        "{ids:?}"
+    );
+    let closed = jailed.closed_ids();
+    for id in &ids {
+        assert_eq!(closed.iter().filter(|c| *c == id).count(), 1, "node {id}");
+    }
+    assert_eq!(closed.len(), ids.len());
+}
+
+#[test]
+fn branch_tokens_and_session_keys_stay_unique_across_a_jail() {
+    // A key-less session and a `parallel` in the jail, and the same after it, draw from the
+    // run's one pair of counters, however far the jail's own snapshot of them had got.
+    let h = Harness::new(
+        "jailed box {\n  one := claude.session(coder)\n  one(\"in the jail — 中\")\n  parallel {\n    $ echo a\n    $ echo b\n  }\n}\ntwo := claude.session(coder)\ntwo(\"after the jail\")\nparallel {\n  $ echo c\n  $ echo d\n}",
+        &format!("{CODERS}\nbox :: jail {{\n  network []\n}}\n"),
+    );
+    for _ in 0..2 {
+        h.worker.push(RunOutcome::finished());
+    }
+    let commands = GatedCommands::new(&Arc::default());
+    assert_eq!(
+        h.run_gated(&commands, &h.process, &h.ctx()),
+        Signal::Proceed
+    );
+    let key = |n: usize| Some(format!("run1/session-{n}"));
+    assert_eq!(session_keys(&h), [key(1), key(2)]);
+    let tokens: Vec<String> = commands
+        .seen()
+        .into_iter()
+        .map(|(_, token)| token)
+        .collect();
+    assert_eq!(tokens.len(), 4);
+    assert_eq!(
+        tokens.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["run1+1", "run1+2", "run1+3", "run1+4"].map(String::from))
+    );
+}
+
+#[test]
+fn a_jails_spending_and_usage_fold_into_the_run() {
+    let h = Harness::new(
+        "builder(\"before\")\njailed box {\n  builder(\"inside\")\n  $ echo #{builder.turns}\n}\n$ echo #{builder.turns}",
+        &format!("{AGENTS}\nbox :: jail {{\n  network []\n}}\n"),
+    );
+    h.worker.push(finished(Some(3), Some(0.25), "", None));
+    h.worker.push(RunOutcome::Finished {
+        turns: Some(1),
+        cost: None,
+        tokens: Some(24_885),
+        text: String::new(),
+        session: None,
+        fields: BTreeMap::new(),
+    });
+    let facts = h.facts(&h.ctx());
+    assert_eq!(facts.outcome, Signal::Proceed);
+    // The jail read the turns of the send before it, and the run those of the send inside.
+    assert_eq!(h.commands.seen(), ["echo '4'", "echo '4'"]);
+    assert_eq!(
+        (facts.cost, facts.turns, facts.tokens),
+        (0.25, Some(4), Some(24_885))
+    );
+}
+
+/// A jail host that counts the jails it runs, each on the in-process host.
+#[derive(Default)]
+struct CountingJails {
+    runs: AtomicUsize,
+}
+
+impl JailHost for CountingJails {
+    fn run(&self, jail: &Jail<'_, '_>) -> Jailed {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        InProcessJail.run(jail)
+    }
+}
+
+#[test]
+fn nested_jails_run_on_the_interpreters_own_host() {
+    let h = Harness::new(
+        "_ = true\njailed box {\n  $ echo a\n  jailed inner {\n    $ echo b\n  }\n}",
+        "box :: jail {\n  network \"*:443\"\n}\n\ninner :: jail {\n  network []\n}\n",
+    );
+    let counting = CountingJails::default();
+    let body = Harness::slot(h.service("site").on_trigger.as_ref());
+    let signal = h
+        .interp(&h.commands)
+        .with_jails(&counting)
+        .run(&body, &h.ctx())
+        .outcome;
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(counting.runs.load(Ordering::SeqCst), 2);
+    assert_eq!(h.commands.seen(), ["echo a", "echo b"]);
+    let (outer, inner) = (h.policy("box"), h.policy("inner"));
+    assert_eq!(
+        h.commands.sandbox_stacks(),
+        [vec![outer.clone()], vec![outer, inner]]
+    );
+}
+
+/// The payload of the panic [`PanicsOnBoom`] raises.
+#[derive(Debug, PartialEq)]
+struct Boom(&'static str);
+
+/// A command runner that panics at `boom`, and runs every other line as the mock does.
+struct PanicsOnBoom(MockCommands);
+
+impl CommandRunner for PanicsOnBoom {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
+        if cmd == "boom" {
+            std::panic::panic_any(Boom("boom — 爆"));
+        }
+        self.0.run(cmd, timeout, ctx)
+    }
+
+    fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
+        self.0.run_shell(req, ctx)
+    }
+
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()> {
+        self.0.print(stream, text, ctx)
+    }
+}
+
+#[test]
+fn a_panic_in_a_jails_child_is_raised_in_the_run() {
+    let h = Harness::new(
+        "jailed box {\n  $ echo before\n  $ boom\n}\n$ echo never",
+        "box :: jail {\n  network []\n}\n",
+    );
+    let commands = PanicsOnBoom(MockCommands::new());
+    let ctx = h.ctx();
+    let caught =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.run_over(&commands, &ctx)));
+    let payload = caught.expect_err("the jail's panic reached the run");
+    assert_eq!(payload.downcast_ref::<Boom>(), Some(&Boom("boom — 爆")));
+    assert_eq!(commands.0.seen(), ["echo before"]);
+}
+
+/// A worker whose kind runs in the daemon and whose run panics: sent from a jail, the task is
+/// run on a request thread of the serve.
+struct PanickingWorker;
+
+impl Worker for PanickingWorker {
+    fn run(&self, _: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        panic!("the daemon's worker panicked — 崩");
+    }
+
+    fn runs_in_daemon(&self, _: &str) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_panic_in_a_jails_request_is_raised_in_the_run() {
+    let h = Harness::new(
+        "_ = true\njailed box {\n  builder(\"go — 行\")\n}",
+        &format!("{AGENTS}\nbox :: jail {{\n  network []\n}}\n"),
+    );
+    let body = Harness::slot(h.service("site").on_trigger.as_ref());
+    let ctx = h.ctx();
+    // A serve that kept waiting for the jail would hang here instead of panicking.
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        h.interp_of(&PanickingWorker, &h.commands, &h.process)
+            .run(&body, &ctx)
+    }));
+    assert!(caught.is_err(), "the run survived a panic in the serve");
 }

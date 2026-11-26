@@ -23,6 +23,7 @@ use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 use crate::host::Host;
 use crate::http::HttpClient;
+use crate::jail::wire::{ContextSnapshot, Program, Start, StartBody};
 use crate::narrate::signal_name;
 use crate::process::ProcessGroups;
 use crate::queue::{LaneHost, QueueRegistry};
@@ -38,6 +39,8 @@ use crate::trace::{NodeKind, NodeStatus};
 use crate::wallclock::UnixClock;
 use crate::worker::Worker;
 use crate::worktree::Worktrees;
+
+pub use jailhost::{InProcessJail, Jail, JailHost, Jailed};
 
 pub(crate) use agent::Spending;
 pub(crate) use frame::Frame;
@@ -58,6 +61,7 @@ mod fs;
 mod git;
 mod hash;
 mod higher;
+mod jailhost;
 mod json;
 mod leaves;
 mod math;
@@ -121,6 +125,10 @@ pub struct Interpreter<'a> {
     /// The text of each plugin struct's `secret` field the config's values known at load
     /// hold, which every run masks from its start (reference §13.3).
     secrets: &'a Secrets,
+    /// Runs the code of a `jailed` block and of a service's own jail, each as a [`Start`] sent
+    /// over a channel. A jail's own interpreter uses the same host, so a jail inside it runs
+    /// there too.
+    jails: &'a dyn JailHost,
 }
 
 /// The secrets of an interpreter given none.
@@ -182,7 +190,15 @@ impl<'a> Interpreter<'a> {
             plugin_calls: &NoPluginCalls,
             tools: &NoToolHost,
             secrets: &NO_SECRETS,
+            jails: &InProcessJail,
         }
+    }
+
+    /// This interpreter running its jails on `jails`, in place of [`InProcessJail`].
+    #[must_use]
+    pub fn with_jails(mut self, jails: &'a dyn JailHost) -> Self {
+        self.jails = jails;
+        self
     }
 
     /// This interpreter masking `secrets`, the config's known at load, in every run from its
@@ -238,10 +254,37 @@ impl<'a> Interpreter<'a> {
         let flow = match body.sandbox() {
             None => run_code(self, code, ctx),
             Some(name) => {
-                self.traced(Some(sandbox_node(name)), ctx, |ctx| {
-                    self.sandbox_scope(name, ctx, |inner| run_code(self, code, inner))
-                })
-                .0
+                let mut deferred = Vec::new();
+                let flow = self
+                    .traced(Some(sandbox_node(name)), ctx, |ctx| {
+                        self.sandbox_scope(name, ctx, |inner| {
+                            let start = Start {
+                                program: Program::of(self),
+                                body: StartBody::Slot(code.clone()),
+                                context: ContextSnapshot::of(inner),
+                                spent: Spending::default(),
+                            };
+                            match self
+                                .jails
+                                .run(&Jail::new(self, &start, inner))
+                                .into_result()
+                            {
+                                Ok(done) => {
+                                    deferred = done.deferred;
+                                    Flow {
+                                        usage: done.usage,
+                                        ..Flow::of(slot_signal(done.ended.map(drop), inner))
+                                    }
+                                }
+                                // The server has traced why already.
+                                Err(why) => Flow::of(Signal::Fault(why)),
+                            }
+                        })
+                    })
+                    .0;
+                // The node has closed: what the code deferred is sent once it has ended.
+                send_deferred(ctx, deferred);
+                flow
             }
         };
         RunFacts {
@@ -444,32 +487,7 @@ fn run_code_deferring(
         sessions: Mutex::default(),
         spent: Mutex::default(),
     };
-    let ended = if code.params.is_empty() {
-        let mut frame = Frame::slot(
-            code.file.clone(),
-            code.line,
-            &code.slot_params,
-            slot::slot_args(ctx, code.passed_run, interp.host),
-        );
-        evaluator.block(&mut frame, &code.body, ctx).map(drop)
-    } else {
-        Err(located(
-            &code.file,
-            code.line,
-            "a proc takes parameters: call it from code",
-        ))
-    };
-    let signal = match ended {
-        Ok(()) => Signal::Proceed,
-        // Every scope it unwound through tore down on the way out; nothing is recorded.
-        Err(fault) if fault.ends_quietly => Signal::Proceed,
-        Err(fault) => {
-            if !fault.traced {
-                ctx.trace.failed(ctx.trace_node, fault.reason.clone());
-            }
-            Signal::Fault(fault.reason)
-        }
-    };
+    let signal = slot_signal(evaluator.slot_code(code, ctx), ctx);
     let deferred = std::mem::take(&mut *lock(&evaluator.deferred));
     let usage = *lock(&evaluator.usage);
     (
@@ -479,6 +497,44 @@ fn run_code_deferring(
         },
         deferred,
     )
+}
+
+/// The signal a code slot's run `ended` as: [`Signal::Proceed`] when it ended, returned or
+/// ended quietly, [`Signal::Fault`] with the located reason when it failed, which is recorded
+/// on `ctx`'s trace node unless the trace holds it already.
+fn slot_signal(ended: Result<(), Fault>, ctx: &RunContext) -> Signal {
+    match ended {
+        Ok(()) => Signal::Proceed,
+        // Every scope it unwound through tore down on the way out; nothing is recorded.
+        Err(fault) if fault.ends_quietly => Signal::Proceed,
+        Err(fault) => {
+            if !fault.traced {
+                ctx.trace.failed(ctx.trace_node, fault.reason.clone());
+            }
+            Signal::Fault(fault.reason)
+        }
+    }
+}
+
+impl Evaluator<'_, '_> {
+    /// Runs a code slot's body in `ctx`, which the slot's own arguments are read from: how it
+    /// ended, a failure located but not yet recorded.
+    fn slot_code(&self, code: &ir::Code, ctx: &RunContext) -> Result<(), Fault> {
+        if !code.params.is_empty() {
+            return Err(located(
+                &code.file,
+                code.line,
+                "a proc takes parameters: call it from code",
+            ));
+        }
+        let mut frame = Frame::slot(
+            code.file.clone(),
+            code.line,
+            &code.slot_params,
+            slot::slot_args(ctx, code.passed_run, self.seams.host),
+        );
+        self.block(&mut frame, &code.body, ctx).map(drop)
+    }
 }
 
 /// Sends the actions a code slot deferred on its own service, in the order they were called,
