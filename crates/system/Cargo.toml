@@ -27,6 +27,8 @@ afkd-sandbox.workspace = true
 # `std:rnd`'s source (reference §14.20).
 getrandom.workspace = true
 jiff = "0.2.29"
+# `jailchannel`'s `sendmsg` and `recvmsg`, which pass descriptors over a socket.
+libc.workspace = true
 nix = { version = "0.31", features = ["signal", "process", "fs", "hostname", "user"] }
 notify = "8"
 signal-hook = "0.4"

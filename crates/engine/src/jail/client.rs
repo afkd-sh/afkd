@@ -3,11 +3,12 @@
 //! for it and each stop to the [`StopMirror`].
 
 use std::collections::HashMap;
+use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-use super::link::{decode, encode, JailLink};
+use super::link::{decode, encode, Frame, JailLink};
 use super::wire::{Ask, Done, Down, Event, Reply, Start, StopKind, Up};
 use crate::sync::{lock, StopToken};
 
@@ -16,7 +17,10 @@ pub(super) const LOST: &str = "the link to the daemon is lost";
 
 /// The requests that wait for a reply, by id, where each is answered; `None` once the link has
 /// ended, so a request made after that fails at once.
-type Pending = Mutex<Option<HashMap<u64, Sender<Reply>>>>;
+type Pending = Mutex<Option<HashMap<u64, Sender<Answer>>>>;
+
+/// A reply with the file descriptors its frame carried.
+type Answer = (Reply, Vec<OwnedFd>);
 
 /// A stop token the daemon's [`Down::Stop`] flips, at the level the daemon's stop reached.
 #[derive(Debug, Clone, Default)]
@@ -93,7 +97,7 @@ impl JailClient {
         let Some(frame) = link.recv() else {
             return Err("the link ended before the daemon sent the start".to_owned());
         };
-        let start = match decode(&frame) {
+        let start = match decode(&frame.bytes) {
             Ok(Down::Start(start)) => *start,
             Ok(_) => return Err("the first frame from the daemon is not a start".to_owned()),
             Err(why) => return Err(format!("a frame outside the set: {why}")),
@@ -127,6 +131,16 @@ impl JailClient {
     /// `Err` is why there is no reply: the link ended, before the request or while it waited,
     /// or the daemon cannot be reached.
     pub(crate) fn ask(&self, ask: Ask) -> Result<Reply, String> {
+        self.ask_fds(ask).map(|(reply, _fds)| reply)
+    }
+
+    /// Sends the daemon `ask` and waits for its reply, with the file descriptors that came with
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// As [`ask`](Self::ask).
+    pub(crate) fn ask_fds(&self, ask: Ask) -> Result<Answer, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = mpsc::channel();
         {
@@ -165,13 +179,13 @@ impl JailClient {
 /// request waiting on its id and flipping `mirror` on each stop. Then fails every request still
 /// waiting, and cancels `mirror`: a jail whose daemon is gone stops at its next statement.
 fn read(link: &dyn JailLink, pending: &Pending, mirror: &StopMirror) {
-    while let Some(frame) = link.recv() {
-        match decode(&frame) {
+    while let Some(Frame { bytes, fds }) = link.recv() {
+        match decode(&bytes) {
             Ok(Down::Reply { id, reply }) => {
                 let waiting = lock(pending).as_mut().and_then(|open| open.remove(&id));
-                // A reply no one waits for is dropped.
+                // A reply no one waits for is dropped, with its descriptors.
                 if let Some(waiting) = waiting {
-                    let _ = waiting.send(reply);
+                    let _ = waiting.send((reply, fds));
                 }
             }
             Ok(Down::Stop(kind)) => mirror.flip(kind),

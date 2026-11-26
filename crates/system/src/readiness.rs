@@ -218,6 +218,9 @@ fn probe_confinable(
                 format_size(swap.unwrap_or(default.swap))
             )
         }
+        (MemoryCeilings::Remote(_), ..) => {
+            ", memory capped by the daemon that runs this jail".to_owned()
+        }
     };
     match confiner {
         Some(confiner) => match confiner.confine(&resolved) {

@@ -1,6 +1,8 @@
-//! What moves a jail channel's frames: the [`JailLink`] that carries each as bytes, an
-//! in-memory one, and the codec that turns a message into a frame and back.
+//! What moves a jail channel's frames: the [`JailLink`] that carries each as bytes and the file
+//! descriptors that ride with it, an in-memory one, and the codec that turns a message into a
+//! frame and back.
 
+use std::os::fd::OwnedFd;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
@@ -9,19 +11,40 @@ use serde::Serialize;
 
 use crate::sync::lock;
 
+/// One frame as it arrives: the bytes a message was encoded to, and the file descriptors that
+/// were sent with them, in the order they were sent.
+#[derive(Debug, Default)]
+pub struct Frame {
+    /// The bytes of the frame.
+    pub bytes: Vec<u8>,
+    /// The file descriptors sent with it, now owned by the receiver.
+    pub fds: Vec<OwnedFd>,
+}
+
 /// One end of a channel that moves whole frames, each a message [`encode`] wrote, in the order
-/// they were sent. Either end may be used from several threads at once.
-pub(crate) trait JailLink: Send + Sync {
-    /// Sends one frame.
+/// they were sent, with the file descriptors a frame carries. Either end may be used from
+/// several threads at once.
+pub trait JailLink: Send + Sync {
+    /// Sends one frame with `fds`, which the far end receives as its own.
     ///
     /// # Errors
     ///
-    /// `Err` is why the far end cannot be reached: the link is closed or its other end is gone.
-    fn send(&self, frame: &[u8]) -> Result<(), String>;
+    /// `Err` is why the frame cannot be sent: the link is closed or its other end is gone, or
+    /// the frame or its descriptors exceed what the link carries.
+    fn send_fds(&self, bytes: &[u8], fds: Vec<OwnedFd>) -> Result<(), String>;
+
+    /// Sends one frame that carries no file descriptor.
+    ///
+    /// # Errors
+    ///
+    /// As [`send_fds`](Self::send_fds).
+    fn send(&self, bytes: &[u8]) -> Result<(), String> {
+        self.send_fds(bytes, Vec::new())
+    }
 
     /// Waits for the next frame, `None` once the link has ended: closed from the far end, with
     /// every frame sent before it received.
-    fn recv(&self) -> Option<Vec<u8>>;
+    fn recv(&self) -> Option<Frame>;
 
     /// Ends this end's sending, so the far end's [`recv`](Self::recv) gives `None` once it has
     /// read what was sent. A send after it fails. Closing twice is the same as once.
@@ -32,9 +55,9 @@ pub(crate) trait JailLink: Send + Sync {
 #[derive(Debug)]
 pub(crate) struct MemoryLink {
     /// Where this end's frames go; `None` once it is closed.
-    tx: Mutex<Option<Sender<Vec<u8>>>>,
+    tx: Mutex<Option<Sender<Frame>>>,
     /// Where the far end's frames arrive. Behind a lock because a receiver is not `Sync`.
-    rx: Mutex<Receiver<Vec<u8>>>,
+    rx: Mutex<Receiver<Frame>>,
 }
 
 impl MemoryLink {
@@ -57,16 +80,19 @@ impl MemoryLink {
 }
 
 impl JailLink for MemoryLink {
-    fn send(&self, frame: &[u8]) -> Result<(), String> {
+    fn send_fds(&self, bytes: &[u8], fds: Vec<OwnedFd>) -> Result<(), String> {
         match &*lock(&self.tx) {
             None => Err("the link is closed".to_owned()),
             Some(tx) => tx
-                .send(frame.to_vec())
+                .send(Frame {
+                    bytes: bytes.to_vec(),
+                    fds,
+                })
                 .map_err(|_| "the far end of the link is gone".to_owned()),
         }
     }
 
-    fn recv(&self) -> Option<Vec<u8>> {
+    fn recv(&self) -> Option<Frame> {
         lock(&self.rx).recv().ok()
     }
 

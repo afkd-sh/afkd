@@ -3,11 +3,13 @@
 //! `(run token, pgid)`, and that record is the single mechanism behind both the deadline
 //! cut-short and the forced-shutdown kill, so no child outlives the daemon. Under a
 //! [`MemoryCeilings::Capped`] tree each child also joins a cgroup leaf of its own before it
-//! execs, capped at its sandbox's memory and swap ceiling or the default. A confined child
-//! starts with only the daemon's environment variables its sandbox passes on.
+//! execs, capped at its sandbox's memory and swap ceiling or the default; under
+//! [`MemoryCeilings::Remote`], a jail's, the daemon that runs the jail makes the leaf. A
+//! confined child starts with only the daemon's environment variables its sandbox passes on.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -23,7 +25,7 @@ use nix::errno::Errno;
 use nix::sys::signal::{killpg, Signal};
 pub use nix::unistd::Pid;
 
-use crate::cgroup::{Leaf, MemoryCeilings, OomKill};
+use crate::cgroup::{MemoryCeilings, OomKill, OpenLeaf};
 
 /// Bound on the `ETXTBSY` exec retry at the spawn chokepoint. `execve` fails with it
 /// while any process holds a write fd to the binary, and a concurrent `fork()` briefly
@@ -344,6 +346,23 @@ const TERMINATE: [Signal; 2] = [Signal::SIGTERM, Signal::SIGKILL];
 /// How often a grace polls for the group having gone, so escalation stops promptly.
 const POLL: Duration = Duration::from_millis(50);
 
+/// Has `command`'s child join the cgroup `procs` is the open `cgroup.procs` of, by writing `0`
+/// to it between `fork` and `exec`. A write the kernel refuses fails the spawn when `required`,
+/// and lets the child run in its parent's cgroup when not.
+fn join_on_exec(command: &mut Command, procs: OwnedFd, required: bool) {
+    let procs = Arc::new(procs);
+    // SAFETY: the hook runs in the forked child before it execs, and does one `write(2)` on an
+    // fd the parent opened, which is async-signal-safe: no allocation, no lock. The fd is
+    // close-on-exec and outlives every attempt.
+    unsafe {
+        command.pre_exec(move || match nix::unistd::write(&*procs, b"0") {
+            Ok(_) => Ok(()),
+            Err(_) if !required => Ok(()),
+            Err(err) => Err(std::io::Error::from(err)),
+        });
+    }
+}
+
 /// One tracked process group: the run that spawned it and its group id.
 struct Group {
     token: String,
@@ -366,7 +385,7 @@ pub struct ChildProcessGroups {
     /// construction, as the confiner is.
     ceilings: Arc<MemoryCeilings>,
     /// Each live child's cgroup leaf, by group, left when it is deregistered.
-    leaves: Mutex<Vec<(Pid, Leaf)>>,
+    leaves: Mutex<Vec<(Pid, OpenLeaf)>>,
 }
 
 impl std::fmt::Debug for ChildProcessGroups {
@@ -422,9 +441,8 @@ impl ChildProcessGroups {
         if let Some(service) = service {
             lock(&self.detached).push((service.to_owned(), pgid));
         }
-        if let (Some(leaf), MemoryCeilings::Capped(tree)) = (self.take_leaf(pgid), &*self.ceilings)
-        {
-            tree.linger(leaf);
+        if let Some(leaf) = self.take_leaf(pgid) {
+            self.ceilings.linger(leaf);
         }
     }
 
@@ -432,14 +450,28 @@ impl ChildProcessGroups {
     /// child's OOM kill, when its ceiling killed it.
     pub fn deregister(&self, pgid: Pid) -> Option<OomKill> {
         lock(&self.groups).retain(|g| g.pgid != pgid);
-        match (self.take_leaf(pgid), &*self.ceilings) {
-            (Some(leaf), MemoryCeilings::Capped(tree)) => tree.leave(&leaf),
-            _ => None,
+        self.take_leaf(pgid)
+            .and_then(|leaf| self.ceilings.leave(&leaf))
+    }
+
+    /// The files a jail child, and only a jail child, needs bound read-only at their exact
+    /// paths, as the confiner works them out; none without a confiner. For the spawner of a
+    /// jail child to pass to [`SpawnSpec::read_only_paths`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of a confiner that cannot work the images out.
+    pub fn jail_images(&self) -> std::io::Result<Vec<PathBuf>> {
+        match &self.confiner {
+            Some(confiner) => confiner
+                .jail_images()
+                .map_err(|err| std::io::Error::other(err.to_string())),
+            None => Ok(Vec::new()),
         }
     }
 
     /// Takes `pgid`'s cgroup leaf out of the record.
-    fn take_leaf(&self, pgid: Pid) -> Option<Leaf> {
+    fn take_leaf(&self, pgid: Pid) -> Option<OpenLeaf> {
         let mut leaves = lock(&self.leaves);
         let at = leaves.iter().position(|(owner, _)| *owner == pgid)?;
         Some(leaves.swap_remove(at).1)
@@ -519,20 +551,19 @@ impl ChildProcessGroups {
         let leaf = match &*self.ceilings {
             MemoryCeilings::Capped(tree) => {
                 let (leaf, procs) = tree.enter(token, explicit)?;
-                let procs = Arc::new(procs);
-                // SAFETY: the hook runs in the forked child before it execs, and does one
-                // `write(2)` on an fd the parent opened, which is async-signal-safe: no
-                // allocation, no lock. The fd is close-on-exec and outlives every attempt.
-                unsafe {
-                    command.pre_exec(move || {
-                        nix::unistd::write(&*procs, b"0")
-                            .map(drop)
-                            .map_err(std::io::Error::from)
-                    });
-                }
-                Some((tree, leaf))
+                join_on_exec(&mut command, OwnedFd::from(procs), true);
+                Some(OpenLeaf::Local(leaf))
             }
             MemoryCeilings::Uncapped { .. } => None,
+            // The daemon that runs this jail makes the leaf. A migration it lets fail fails an
+            // explicit ceiling closed, and a child with only the default runs uncapped.
+            MemoryCeilings::Remote(remote) => remote
+                .enter(token, explicit)
+                .map_err(std::io::Error::other)?
+                .map(|grant| {
+                    join_on_exec(&mut command, grant.procs, explicit != (None, None));
+                    OpenLeaf::Remote(grant.number)
+                }),
         };
         // Spawn under the groups lock so the child is registered at its birth; on
         // `ETXTBSY` retry, dropping the lock across each backoff so `kill_all` never
@@ -547,7 +578,7 @@ impl ChildProcessGroups {
                         token: token.to_owned(),
                         pgid,
                     });
-                    if let Some((_, leaf)) = leaf {
+                    if let Some(leaf) = leaf {
                         lock(&self.leaves).push((pgid, leaf));
                     }
                     return Ok((child, pgid));
@@ -561,8 +592,8 @@ impl ChildProcessGroups {
                     std::thread::sleep(SPAWN_ETXTBSY_BACKOFF);
                 }
                 Err(e) => {
-                    if let Some((tree, leaf)) = leaf {
-                        tree.leave(&leaf);
+                    if let Some(leaf) = leaf {
+                        self.ceilings.leave(&leaf);
                     }
                     return Err(e);
                 }
@@ -1257,6 +1288,174 @@ mod tests {
         assert_eq!(groups.deregister(calm_pgid), None);
         assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
         assert!(lock(&groups.leaves).is_empty());
+    }
+
+    /// A jail's chokepoint asks the daemon for each leaf, through a [`JailLeaves`] here over a
+    /// capped tree of its own: a child's ceiling is lowered to the jail's, each child writes
+    /// `0` to the leaf's `cgroup.procs` itself, an OOM is reported on deregister, and the
+    /// tree ends empty.
+    #[test]
+    fn a_remote_spawn_enters_the_daemons_leaf_lowered_to_the_jails_and_reports_an_oom() {
+        use crate::cgroup::{fake, Ceiling, JailLeaves};
+        let dir = tempfile::TempDir::new().unwrap();
+        let (tree, runs, steer) = fake::capped(
+            dir.path(),
+            Ceiling {
+                memory: 2 << 30,
+                swap: 256 << 20,
+            },
+        )
+        .unwrap();
+        let daemon = Arc::new(MemoryCeilings::Capped(tree));
+        let jail = JailLeaves::new(Arc::clone(&daemon), (Some(32 << 20), None));
+        let groups = ChildProcessGroups::build(
+            Some(Box::new(Passing(Arc::default()))),
+            Arc::new(MemoryCeilings::Remote(Arc::new(jail))),
+        );
+        let hold = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg("read -r _ || true")
+            .stdio(SpawnStdio::PipedDuplex);
+        let (mut hog, hog_pgid) = groups
+            .spawn_in_group("hog/run+1", &hold, &ceiling_stack("memory", "64M"))
+            .unwrap();
+        let (mut calm, calm_pgid) = groups
+            .spawn_in_group("calm/run", &hold, &SandboxStack::default())
+            .unwrap();
+        let leaf = |name: &str| runs.join(name);
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        // The 64M the stack asks for is lowered to the jail's 32M; a child that asks for no
+        // ceiling gets the jail's, and the swap is the daemon's default.
+        assert_eq!(read(leaf("hog_run+1.1/memory.max")), "33554432");
+        assert_eq!(read(leaf("hog_run+1.1/memory.swap.max")), "268435456");
+        assert_eq!(read(leaf("calm_run.2/memory.max")), "33554432");
+        for name in ["hog_run+1.1", "calm_run.2"] {
+            assert_eq!(read(leaf(&format!("{name}/cgroup.procs"))), "0", "{name}");
+        }
+        assert!(steer
+            .writes()
+            .iter()
+            .all(|(path, _)| !path.ends_with("cgroup.procs")));
+
+        std::fs::write(
+            leaf("hog_run+1.1/memory.events"),
+            "low 0\nhigh 0\nmax 7\noom 1\noom_kill 1\noom_group_kill 1\n",
+        )
+        .unwrap();
+        drop(hog.stdin.take());
+        drop(calm.stdin.take());
+        hog.wait().unwrap();
+        calm.wait().unwrap();
+        assert_eq!(
+            groups.deregister(hog_pgid),
+            Some(OomKill { ceiling: 32 << 20 })
+        );
+        assert_eq!(groups.deregister(calm_pgid), None);
+        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
+        assert!(lock(&groups.leaves).is_empty());
+    }
+
+    /// A [`RemoteLeaves`] whose grant's `cgroup.procs` is open read-only, so the child's write
+    /// to join it is refused; it records the leaves left.
+    #[derive(Debug)]
+    struct Unwritable {
+        procs: PathBuf,
+        left: StdMutex<Vec<u64>>,
+    }
+
+    impl afkd_engine::jail::leaf::RemoteLeaves for Unwritable {
+        fn enter(
+            &self,
+            _token: &str,
+            _ceiling: (Option<u64>, Option<u64>),
+        ) -> Result<Option<afkd_engine::jail::leaf::LeafGrant>, String> {
+            let procs = std::fs::File::open(&self.procs).map_err(|err| err.to_string())?;
+            Ok(Some(afkd_engine::jail::leaf::LeafGrant {
+                number: 7,
+                procs: OwnedFd::from(procs),
+            }))
+        }
+
+        fn left(&self, leaf: u64) -> Result<Option<u64>, String> {
+            self.left
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(leaf);
+            Ok(None)
+        }
+    }
+
+    /// A migration the daemon's leaf refuses fails a spawn with an explicit ceiling closed, and
+    /// leaves the leaf given back; a spawn with only the default ceiling runs uncapped.
+    #[test]
+    fn a_refused_migration_fails_an_explicit_ceiling_closed_and_lets_the_default_run() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let procs = dir.path().join("cgroup.procs");
+        std::fs::write(&procs, "").unwrap();
+        let ran = dir.path().join("ran");
+        let outer = Arc::new(Unwritable {
+            procs,
+            left: StdMutex::default(),
+        });
+        let groups = ChildProcessGroups::build(
+            Some(Box::new(Passing(Arc::default()))),
+            Arc::new(MemoryCeilings::Remote(Arc::clone(&outer) as _)),
+        );
+        let spec = SpawnSpec::new("touch")
+            .arg(&ran)
+            .stdio(SpawnStdio::PipedCapture);
+
+        groups
+            .spawn_in_group("run-m", &spec, &ceiling_stack("memory", "64M"))
+            .expect_err("an explicit ceiling the leaf cannot join fails closed");
+        assert!(!ran.exists(), "the program never ran");
+        assert_eq!(groups.tracked_groups(), 0);
+        assert_eq!(
+            *outer.left.lock().unwrap(),
+            [7],
+            "the refused leaf was given back"
+        );
+
+        groups
+            .run_tracked("run-m", &spec, &sandboxed_stack())
+            .unwrap();
+        assert!(ran.exists(), "a default-capped child runs without the leaf");
+        assert_eq!(*outer.left.lock().unwrap(), [7, 7]);
+    }
+
+    /// The files a jail child is bound are the confiner's, none with no confiner, and a
+    /// confiner that cannot tell fails the call.
+    #[test]
+    fn jail_images_are_the_confiners_and_empty_with_none() {
+        struct Images(Result<Vec<PathBuf>, ConfinementError>);
+
+        impl Confiner for Images {
+            fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                Ok(LaunchPlan::identity())
+            }
+
+            fn jail_images(&self) -> Result<Vec<PathBuf>, ConfinementError> {
+                self.0.clone()
+            }
+        }
+
+        let images = vec![
+            PathBuf::from("/opt/afkd/afkd"),
+            PathBuf::from("/lib/libc.so.6"),
+        ];
+        let groups = ChildProcessGroups::with_confiner(Box::new(Images(Ok(images.clone()))));
+        assert_eq!(groups.jail_images().unwrap(), images);
+        assert_eq!(
+            ChildProcessGroups::new().jail_images().unwrap(),
+            Vec::<PathBuf>::new()
+        );
+        let groups = ChildProcessGroups::with_confiner(Box::new(Images(Err(
+            ConfinementError::new("no loader"),
+        ))));
+        assert_eq!(
+            groups.jail_images().unwrap_err().to_string(),
+            "confinement failed: no loader"
+        );
     }
 
     /// A ceiling the chokepoint cannot enforce refuses the spawn before anything runs,

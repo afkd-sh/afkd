@@ -9,9 +9,8 @@
 //!   namespace the child makes, so nothing confined can see it.
 
 use std::io;
-use std::mem::{size_of, zeroed};
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus};
@@ -19,6 +18,7 @@ use std::sync::Arc;
 use std::thread;
 
 use afkd_sandbox::{Network, NET_CONNECTOR};
+use afkd_system::jailchannel::{recv_fd, send_fd};
 
 use crate::admit::Admitted;
 use crate::proxy::{system_resolve, Proxy};
@@ -38,9 +38,6 @@ const NO_PROXY: &str = "localhost,127.0.0.1,::1";
 /// Why a jail with a list does not start inside another one with a list.
 const NESTED: &str = "a jail with a network list cannot run inside another jail with \
                       one: the kernel allows one seccomp supervisor per process";
-
-/// Room for one `SCM_RIGHTS` control message holding one fd, aligned as `cmsghdr` is.
-type ControlBuffer = [u64; 4];
 
 /// Runs `afkd jail-net` with `args` and returns its exit code; with a network that reaches
 /// nothing it returns only when its program cannot start.
@@ -173,89 +170,4 @@ fn ended_as(status: ExitStatus) -> i32 {
         libc::raise(signal);
     }
     128 + signal
-}
-
-/// Sends `fd` over the Unix socket `socket` as one `SCM_RIGHTS` message, with one data byte.
-/// Async-signal-safe: the message is built on the stack.
-#[cfg_attr(
-    target_env = "musl",
-    expect(
-        trivial_numeric_casts,
-        reason = "musl's msghdr counts in socklen_t, glibc's in size_t"
-    )
-)]
-fn send_fd(socket: RawFd, fd: RawFd) -> io::Result<()> {
-    let mut byte = [0u8];
-    let mut iov = libc::iovec {
-        iov_base: byte.as_mut_ptr().cast(),
-        iov_len: 1,
-    };
-    let mut control: ControlBuffer = [0; 4];
-    // SAFETY: an all-zero `msghdr` is an empty message, filled in below.
-    let mut message: libc::msghdr = unsafe { zeroed() };
-    message.msg_iov = &raw mut iov;
-    message.msg_iovlen = 1;
-    message.msg_control = control.as_mut_ptr().cast();
-    // SAFETY: `CMSG_SPACE` only computes a size.
-    message.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<RawFd>() as u32) } as _;
-    // SAFETY: the control buffer holds one `cmsghdr` and an fd, as `CMSG_SPACE` measured, so
-    // the first header and its data are inside it.
-    unsafe {
-        let header = libc::CMSG_FIRSTHDR(&raw const message);
-        (*header).cmsg_level = libc::SOL_SOCKET;
-        (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(size_of::<RawFd>() as u32) as _;
-        libc::CMSG_DATA(header).cast::<RawFd>().write_unaligned(fd);
-    }
-    // SAFETY: the message and every buffer it points at are live for the call.
-    if unsafe { libc::sendmsg(socket, &raw const message, 0) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// The fd the child sent over `socket` with [`send_fd`].
-#[cfg_attr(
-    target_env = "musl",
-    expect(
-        trivial_numeric_casts,
-        reason = "musl's msghdr counts in socklen_t, glibc's in size_t"
-    )
-)]
-fn recv_fd(socket: &UnixStream) -> io::Result<OwnedFd> {
-    let mut byte = [0u8];
-    let mut iov = libc::iovec {
-        iov_base: byte.as_mut_ptr().cast(),
-        iov_len: 1,
-    };
-    let mut control: ControlBuffer = [0; 4];
-    // SAFETY: an all-zero `msghdr` is an empty message, filled in below.
-    let mut message: libc::msghdr = unsafe { zeroed() };
-    message.msg_iov = &raw mut iov;
-    message.msg_iovlen = 1;
-    message.msg_control = control.as_mut_ptr().cast();
-    // SAFETY: `CMSG_SPACE` only computes a size, which the buffer holds.
-    message.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<RawFd>() as u32) } as _;
-    // SAFETY: the message and every buffer it points at are live for the call.
-    let received =
-        unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, libc::MSG_CMSG_CLOEXEC) };
-    if received <= 0 {
-        return Err(if received == 0 {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "the child sent nothing")
-        } else {
-            io::Error::last_os_error()
-        });
-    }
-    // SAFETY: `recvmsg` filled the control buffer; a header that is there is inside it.
-    unsafe {
-        let header = libc::CMSG_FIRSTHDR(&raw const message);
-        if header.is_null()
-            || (*header).cmsg_level != libc::SOL_SOCKET
-            || (*header).cmsg_type != libc::SCM_RIGHTS
-        {
-            return Err(io::Error::other("the child sent no fd"));
-        }
-        let fd = libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned();
-        Ok(OwnedFd::from_raw_fd(fd))
-    }
 }

@@ -3,6 +3,7 @@
 //! it reaches the handle of the daemon and comes back with that handle's reply.
 
 use std::collections::BTreeSet;
+use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,10 +18,11 @@ use crate::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use crate::eval::Val;
 use crate::inbox::{Inbox, InboxPort};
 use crate::jail::client::{JailClient, StopMirror, LOST};
+use crate::jail::leaf::RemoteLeaves;
 use crate::jail::link::{decode, encode, JailLink, MemoryLink};
 use crate::jail::proxy::{
-    channel_mask, ChannelActions, ChannelControl, ChannelInbox, ChannelLanes, ChannelLog,
-    ChannelPluginCalls, ChannelReporter, ChannelTrace, ChannelWorker, RemotePlace,
+    channel_mask, ChannelActions, ChannelControl, ChannelInbox, ChannelLanes, ChannelLeaves,
+    ChannelLog, ChannelPluginCalls, ChannelReporter, ChannelTrace, ChannelWorker, RemotePlace,
 };
 use crate::jail::wire::{Ask, Down, Reply, StopKind, Up};
 use crate::log::{CapturedOutput, LogSink, LogStream};
@@ -314,7 +316,7 @@ fn a_daemon_that_goes_away_fails_a_pending_ask_and_a_later_one_and_cancels_the_m
     std::thread::scope(|scope| {
         let asking = scope.spawn(|| client.ask(Ask::Machine));
         let frame = daemon_end.recv().expect("the ask reaches the daemon");
-        let up: Up = decode(&frame).expect("a frame of the set");
+        let up: Up = decode(&frame.bytes).expect("a frame of the set");
         assert!(
             matches!(
                 up,
@@ -1077,4 +1079,135 @@ fn with_the_link_lost_each_proxy_gives_its_answer_for_a_daemon_not_reached() {
     );
     let here = WorkerTask::new("写手", "claude", "prüfen", "/work/プロジェクト");
     assert!(matches!(worker.run(&here), Ok(RunOutcome::Unfinished)));
+}
+
+// ---- cgroup leaves --------------------------------------------------------------------
+
+/// Runs `ask` over a [`ChannelLeaves`] on a thread while the scripted daemon end reads its one
+/// request and answers it with `reply` and `fds`. Gives what `ask` returned and the request.
+fn leaves_answered<R: Send>(
+    reply: Reply,
+    fds: Vec<OwnedFd>,
+    ask: impl FnOnce(&ChannelLeaves) -> R + Send,
+) -> (R, Up) {
+    let rig = Rig::new(Some(40));
+    let (daemon_end, client) = connected(&rig);
+    let leaves = ChannelLeaves::new(client);
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(|| ask(&leaves));
+        let frame = daemon_end.recv().expect("the ask reaches the daemon");
+        let up: Up = decode(&frame.bytes).expect("a frame of the set");
+        daemon_end
+            .send_fds(&encode(&Down::Reply { id: 1, reply }), fds)
+            .expect("the jail end is open");
+        (asking.join().expect("the asking thread did not panic"), up)
+    })
+}
+
+/// A pipe's read end and its write end, which stands for a leaf's `cgroup.procs`.
+fn a_pipe() -> (OwnedFd, OwnedFd) {
+    let (read, write) = std::io::pipe().expect("a pipe");
+    (OwnedFd::from(read), OwnedFd::from(write))
+}
+
+#[test]
+fn a_leaf_the_daemon_grants_with_its_procs_is_a_grant_the_child_writes_through() {
+    use std::io::{Read, Write};
+
+    let (read, write) = a_pipe();
+    let (granted, up) = leaves_answered(Reply::Leaf(Ok(Some(5))), vec![write], |leaves| {
+        leaves.enter("run1+3", (Some(32 << 20), None))
+    });
+    let Up::Ask {
+        id: 1,
+        ask: Ask::LeafEnter {
+            token,
+            memory,
+            swap,
+        },
+    } = up
+    else {
+        panic!("a leaf enter was wanted, not {up:?}");
+    };
+    assert_eq!(
+        (token.as_str(), memory, swap),
+        ("run1+3", Some(32 << 20), None)
+    );
+    let grant = granted.unwrap().expect("a leaf");
+    assert_eq!(grant.number, 5);
+    let mut procs = std::fs::File::from(grant.procs);
+    procs.write_all(b"0").unwrap();
+    drop(procs);
+    let mut heard = String::new();
+    std::fs::File::from(read)
+        .read_to_string(&mut heard)
+        .unwrap();
+    assert_eq!(heard, "0");
+}
+
+#[test]
+fn a_grant_without_exactly_one_fd_is_refused() {
+    let (_read, write) = a_pipe();
+    let (_read2, write2) = a_pipe();
+    for fds in [Vec::new(), vec![write, write2]] {
+        let (granted, _) = leaves_answered(Reply::Leaf(Ok(Some(5))), fds, |leaves| {
+            leaves.enter("run1", (None, None))
+        });
+        assert_eq!(
+            granted.unwrap_err(),
+            "the daemon granted leaf 5 without its cgroup.procs"
+        );
+    }
+}
+
+#[test]
+fn no_leaf_and_a_refusal_pass_through_and_another_reply_is_the_wrong_kind() {
+    let (none, _) = leaves_answered(Reply::Leaf(Ok(None)), Vec::new(), |leaves| {
+        leaves.enter("run1", (None, None))
+    });
+    assert!(none.unwrap().is_none());
+    let (refused, _) = leaves_answered(
+        Reply::Leaf(Err("no cgroups".to_owned())),
+        Vec::new(),
+        |leaves| leaves.enter("run1", (None, None)),
+    );
+    assert_eq!(refused.unwrap_err(), "no cgroups");
+    let (wrong, _) = leaves_answered(Reply::Ack, Vec::new(), |leaves| {
+        leaves.enter("run1", (None, None))
+    });
+    assert_eq!(
+        wrong.unwrap_err(),
+        "the daemon answered with a reply of the wrong kind"
+    );
+}
+
+#[test]
+fn a_left_is_forwarded_and_gives_the_daemons_oom_ceiling() {
+    let (left, up) = leaves_answered(Reply::Left(Ok(Some(1 << 20))), Vec::new(), |leaves| {
+        leaves.left(5)
+    });
+    assert!(
+        matches!(
+            up,
+            Up::Ask {
+                id: 1,
+                ask: Ask::LeafLeft { leaf: 5 }
+            }
+        ),
+        "{up:?}"
+    );
+    assert_eq!(left.unwrap(), Some(1 << 20));
+    let (wrong, _) = leaves_answered(Reply::Ack, Vec::new(), |leaves| leaves.left(5));
+    assert_eq!(
+        wrong.unwrap_err(),
+        "the daemon answered with a reply of the wrong kind"
+    );
+}
+
+#[test]
+fn leaves_of_a_daemon_that_goes_away_fail_with_the_lost_link() {
+    let rig = Rig::new(Some(40));
+    let leaves = ChannelLeaves::new(lost(&rig));
+    assert_eq!(leaves.enter("run1", (None, None)).unwrap_err(), LOST);
+    assert_eq!(leaves.left(1).unwrap_err(), LOST);
 }

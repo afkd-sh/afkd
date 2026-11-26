@@ -19,14 +19,17 @@
 //! Neither the cgroup name nor the inherited environment can tell the two apart; only the
 //! `--managed` argv flag the systemd unit sets can.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use afkd_engine::jail::leaf::{LeafGrant, RemoteLeaves};
 use afkd_engine::sync::lock;
 use afkd_lang::format_size;
 use nix::errno::Errno;
@@ -153,6 +156,19 @@ pub enum MemoryCeilings {
         /// Whether this process could not tell or the host does not allow it.
         cause: UncappedCause,
     },
+    /// A jail's chokepoint, whose leaves the daemon that runs the jail makes: each spawn asks
+    /// it for one, and it answers with the leaf's open `cgroup.procs`.
+    Remote(Arc<dyn RemoteLeaves>),
+}
+
+/// A leaf as the spawn chokepoint holds it open: one it made itself in its own tree, or one
+/// another process made, by the number that process gave it.
+#[derive(Debug)]
+pub(crate) enum OpenLeaf {
+    /// A leaf of this process's own [`CgroupTree`].
+    Local(Leaf),
+    /// A leaf of the daemon that runs this jail, by its number.
+    Remote(u64),
 }
 
 impl MemoryCeilings {
@@ -180,6 +196,7 @@ impl MemoryCeilings {
                 format_size(tree.default.swap)
             ),
             Self::Uncapped { reason, .. } => format!("runs are not capped: {reason}"),
+            Self::Remote(_) => "runs are capped by the daemon that runs this jail".to_owned(),
         }
     }
 
@@ -187,7 +204,35 @@ impl MemoryCeilings {
     pub fn tree_root(&self) -> Option<&Path> {
         match self {
             Self::Capped(tree) => Some(&tree.root),
-            Self::Uncapped { .. } => None,
+            Self::Uncapped { .. } | Self::Remote(_) => None,
+        }
+    }
+
+    /// Removes the leaf of a reaped child, returning its OOM kill when it had one. A leaf of
+    /// the daemon that runs this jail is given back to it; where that fails the outer scope's
+    /// end removes the leaf, so the failure is read as no kill.
+    pub(crate) fn leave(&self, leaf: &OpenLeaf) -> Option<OomKill> {
+        match (self, leaf) {
+            (Self::Capped(tree), OpenLeaf::Local(leaf)) => tree.leave(leaf),
+            (Self::Remote(remote), OpenLeaf::Remote(number)) => remote
+                .left(*number)
+                .ok()
+                .flatten()
+                .map(|ceiling| OomKill { ceiling }),
+            _ => None,
+        }
+    }
+
+    /// Hands a detached child's leaf on to be removed once its last process exits: into the
+    /// tree's lingering list, or given back at once to the daemon, whose tree lingers it while
+    /// it is busy.
+    pub(crate) fn linger(&self, leaf: OpenLeaf) {
+        match (self, leaf) {
+            (Self::Capped(tree), OpenLeaf::Local(leaf)) => tree.linger(leaf),
+            (Self::Remote(remote), OpenLeaf::Remote(number)) => {
+                let _ = remote.left(number);
+            }
+            _ => {}
         }
     }
 }
@@ -345,6 +390,108 @@ impl CgroupTree {
     /// How many leaves are waiting on a process to leave, for tests.
     pub fn lingering(&self) -> usize {
         lock(&self.lingering).len()
+    }
+}
+
+/// The leaves one jail's children run in, which the daemon that runs the jail makes for them.
+/// A request can only lower the ceiling the jail's own scope composed, so a child cannot ask
+/// for more than the jail holds. The leaves still open when the scope ends are removed, or
+/// given back to the daemon that made them.
+#[derive(Debug)]
+pub struct JailLeaves {
+    /// What makes the leaves: this daemon's tree, or the daemon above it when this one is
+    /// itself a jail.
+    ceilings: Arc<MemoryCeilings>,
+    /// The memory and swap ceilings the jail's scope composed.
+    ceiling: (Option<u64>, Option<u64>),
+    /// The leaves open, by the number the jail knows them by.
+    open: Mutex<HashMap<u64, OpenLeaf>>,
+    /// The number of the next leaf.
+    next: AtomicU64,
+}
+
+impl JailLeaves {
+    /// The leaves of a jail whose scope composed `ceiling`, made through `ceilings`.
+    #[must_use]
+    pub fn new(ceilings: Arc<MemoryCeilings>, ceiling: (Option<u64>, Option<u64>)) -> Self {
+        Self {
+            ceilings,
+            ceiling,
+            open: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(1),
+        }
+    }
+
+    /// Records `leaf` as open and gives the number the jail knows it by.
+    fn record(&self, leaf: OpenLeaf) -> u64 {
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        lock(&self.open).insert(number, leaf);
+        number
+    }
+}
+
+/// The lower of two ceilings: both set gives the smaller, one set gives it, neither gives none.
+fn lower(jail: Option<u64>, asked: Option<u64>) -> Option<u64> {
+    match (jail, asked) {
+        (Some(jail), Some(asked)) => Some(jail.min(asked)),
+        (jail, asked) => jail.or(asked),
+    }
+}
+
+impl RemoteLeaves for JailLeaves {
+    fn enter(
+        &self,
+        token: &str,
+        ceiling: (Option<u64>, Option<u64>),
+    ) -> Result<Option<LeafGrant>, String> {
+        let lowered = (
+            lower(self.ceiling.0, ceiling.0),
+            lower(self.ceiling.1, ceiling.1),
+        );
+        match &*self.ceilings {
+            MemoryCeilings::Capped(tree) => {
+                let (leaf, procs) = tree.enter(token, lowered).map_err(|err| err.to_string())?;
+                let number = self.record(OpenLeaf::Local(leaf));
+                Ok(Some(LeafGrant {
+                    number,
+                    procs: OwnedFd::from(procs),
+                }))
+            }
+            MemoryCeilings::Uncapped { reason, .. } => {
+                if lowered == (None, None) {
+                    Ok(None)
+                } else {
+                    Err(format!(
+                        "a jail here sets a memory ceiling, but afkd cannot make cgroups: \
+                         {reason}; refusing to spawn uncapped"
+                    ))
+                }
+            }
+            MemoryCeilings::Remote(remote) => Ok(remote.enter(token, lowered)?.map(|outer| {
+                let number = self.record(OpenLeaf::Remote(outer.number));
+                LeafGrant {
+                    number,
+                    procs: outer.procs,
+                }
+            })),
+        }
+    }
+
+    fn left(&self, leaf: u64) -> Result<Option<u64>, String> {
+        let open = lock(&self.open)
+            .remove(&leaf)
+            .ok_or_else(|| format!("unknown leaf {leaf}"))?;
+        Ok(self.ceilings.leave(&open).map(|oom| oom.ceiling))
+    }
+}
+
+impl Drop for JailLeaves {
+    /// Removes every leaf still open: the scope that made them has ended.
+    fn drop(&mut self) {
+        let open = std::mem::take(&mut *lock(&self.open));
+        for leaf in open.values() {
+            self.ceilings.leave(leaf);
+        }
     }
 }
 
@@ -1379,6 +1526,7 @@ mod tests {
                     cause: got_cause,
                 } => assert_eq!((got.as_str(), got_cause), (reason, cause), "{label}"),
                 MemoryCeilings::Capped(_) => panic!("{label}: capped"),
+                MemoryCeilings::Remote(_) => panic!("{label}: remote"),
             }
             assert_eq!(seen, asked, "{label}");
             assert_eq!(host.snapshot(), before, "{label}: touched the tree");
@@ -1460,5 +1608,264 @@ mod tests {
             panic!("{}", verdict.describe());
         };
         assert_eq!(tree.lingering(), 1);
+    }
+
+    // ---- a jail's leaves -------------------------------------------------------------
+
+    /// A memory and a swap ceiling, either of which may be unset.
+    type Axes = (Option<u64>, Option<u64>);
+
+    /// A [`RemoteLeaves`] that stands for the daemon above a jail: it records each request,
+    /// grants leaves numbered from 100 whose `cgroup.procs` is the file `procs`, and reports an
+    /// OOM kill at `oom` for each leaf left.
+    #[derive(Debug)]
+    struct Outer {
+        procs: PathBuf,
+        oom: Option<u64>,
+        entered: Mutex<Vec<(String, Axes)>>,
+        left: Mutex<Vec<u64>>,
+    }
+
+    impl RemoteLeaves for Outer {
+        fn enter(
+            &self,
+            token: &str,
+            ceiling: (Option<u64>, Option<u64>),
+        ) -> Result<Option<LeafGrant>, String> {
+            let mut entered = lock(&self.entered);
+            entered.push((token.to_owned(), ceiling));
+            let procs = OpenOptions::new()
+                .append(true)
+                .open(&self.procs)
+                .map_err(|err| err.to_string())?;
+            Ok(Some(LeafGrant {
+                number: 99 + entered.len() as u64,
+                procs: OwnedFd::from(procs),
+            }))
+        }
+
+        fn left(&self, leaf: u64) -> Result<Option<u64>, String> {
+            lock(&self.left).push(leaf);
+            Ok(self.oom)
+        }
+    }
+
+    /// The jail's leaves over a capped tree in a fresh directory whose default is 8G of memory
+    /// and 1G of swap: the leaves, the shared ceilings, the tree's `runs/` and its steer.
+    fn jail_in_tree(
+        dir: &Path,
+        jail: (Option<u64>, Option<u64>),
+    ) -> (JailLeaves, Arc<MemoryCeilings>, PathBuf, Steer) {
+        let (tree, runs, steer) = capped(
+            dir,
+            Ceiling {
+                memory: 8 * G,
+                swap: G,
+            },
+        )
+        .unwrap();
+        let ceilings = Arc::new(MemoryCeilings::Capped(tree));
+        (
+            JailLeaves::new(Arc::clone(&ceilings), jail),
+            ceilings,
+            runs,
+            steer,
+        )
+    }
+
+    #[test]
+    fn a_request_only_lowers_the_jails_ceiling() {
+        // (the jail's ceiling, what a child asks for, the `memory.max` and `memory.swap.max`
+        // written): never above the jail's, the tree's default where neither sets one.
+        let cases: [(&str, Axes, Axes, (u64, u64)); 7] = [
+            (
+                "a higher request",
+                (Some(64 * M), Some(G)),
+                (Some(128 * M), Some(2 * G)),
+                (64 * M, G),
+            ),
+            (
+                "a lower request",
+                (Some(64 * M), Some(G)),
+                (Some(32 * M), Some(512 * M)),
+                (32 * M, 512 * M),
+            ),
+            (
+                "no request",
+                (Some(64 * M), Some(G)),
+                (None, None),
+                (64 * M, G),
+            ),
+            (
+                "the jail sets neither",
+                (None, None),
+                (None, None),
+                (8 * G, G),
+            ),
+            (
+                "only the child sets memory",
+                (None, None),
+                (Some(16 * M), None),
+                (16 * M, G),
+            ),
+            (
+                "only the jail sets memory, only the child swap",
+                (Some(64 * M), None),
+                (None, Some(7)),
+                (64 * M, 7),
+            ),
+            (
+                "an equal request",
+                (Some(64 * M), Some(0)),
+                (Some(64 * M), Some(0)),
+                (64 * M, 0),
+            ),
+        ];
+        for (label, jail, asked, (memory, swap)) in cases {
+            let dir = tempfile::TempDir::new().unwrap();
+            let (leaves, _ceilings, runs, _steer) = jail_in_tree(dir.path(), jail);
+            let grant = leaves
+                .enter("run1+2", asked)
+                .unwrap()
+                .expect("a leaf is granted");
+            let leaf = runs.join("run1+2.1");
+            let read = |file: &str| fs::read_to_string(leaf.join(file)).unwrap();
+            assert_eq!(read("memory.max"), memory.to_string(), "{label}");
+            assert_eq!(read("memory.swap.max"), swap.to_string(), "{label}");
+            assert_eq!(grant.number, 1, "{label}");
+        }
+    }
+
+    #[test]
+    fn the_granted_fd_joins_the_leaf_and_a_left_reports_its_oom() {
+        use std::io::Write;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let (leaves, _ceilings, runs, _steer) = jail_in_tree(dir.path(), (Some(64 * M), None));
+        let grant = leaves.enter("hog", (None, None)).unwrap().unwrap();
+        let leaf = runs.join("hog.1");
+        File::from(grant.procs).write_all(b"0").unwrap();
+        assert_eq!(fs::read_to_string(leaf.join("cgroup.procs")).unwrap(), "0");
+
+        let calm = leaves.enter("calm", (None, None)).unwrap().unwrap();
+        fs::write(
+            leaf.join("memory.events"),
+            "low 0\nhigh 0\nmax 1803\noom 1\noom_kill 1\noom_group_kill 1\n",
+        )
+        .unwrap();
+        assert_eq!(leaves.left(grant.number), Ok(Some(64 * M)));
+        assert!(!leaf.exists(), "the leaf is removed");
+        assert_eq!(leaves.left(calm.number), Ok(None), "no kill in it");
+        assert_eq!(
+            leaves.left(grant.number),
+            Err(format!("unknown leaf {}", grant.number))
+        );
+        assert_eq!(leaves.left(77), Err("unknown leaf 77".to_owned()));
+    }
+
+    #[test]
+    fn the_end_of_the_scope_removes_every_leaf_still_open_and_lingers_a_busy_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (leaves, ceilings, runs, steer) = jail_in_tree(dir.path(), (None, None));
+        let (first, second) = (
+            leaves.enter("tok", (None, None)).unwrap().unwrap(),
+            leaves.enter("tok", (None, None)).unwrap().unwrap(),
+        );
+        assert_eq!((first.number, second.number), (1, 2));
+        lock(&steer.busy).insert(runs.join("tok.2"));
+        drop(leaves);
+        let left: Vec<_> = fs::read_dir(&runs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["tok.2"], "only the busy leaf remains");
+        let MemoryCeilings::Capped(tree) = &*ceilings else {
+            panic!("capped");
+        };
+        assert_eq!(tree.lingering(), 1);
+    }
+
+    #[test]
+    fn an_uncapped_host_refuses_a_ceiling_and_grants_nothing_without_one() {
+        let uncapped = || {
+            Arc::new(MemoryCeilings::Uncapped {
+                reason: "no cgroups here".to_owned(),
+                cause: UncappedCause::Host,
+            })
+        };
+        // (the jail's ceiling, what a child asks for, whether it is refused).
+        let cases: [(Axes, Axes, bool); 5] = [
+            ((None, None), (None, None), false),
+            ((None, None), (Some(M), None), true),
+            ((None, None), (None, Some(M)), true),
+            ((Some(M), None), (None, None), true),
+            ((None, Some(0)), (None, None), true),
+        ];
+        for (jail, asked, refused) in cases {
+            let leaves = JailLeaves::new(uncapped(), jail);
+            match leaves.enter("run1", asked) {
+                Ok(None) if !refused => {}
+                Err(why) if refused => assert_eq!(
+                    why,
+                    "a jail here sets a memory ceiling, but afkd cannot make cgroups: no cgroups \
+                     here; refusing to spawn uncapped",
+                    "{jail:?} {asked:?}"
+                ),
+                other => panic!("{jail:?} {asked:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_jail_inside_a_jail_asks_the_daemon_above_for_the_lowered_ceiling() {
+        use std::io::Write;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let procs = dir.path().join("cgroup.procs");
+        fs::write(&procs, "").unwrap();
+        let outer = Arc::new(Outer {
+            procs: procs.clone(),
+            oom: Some(64 * M),
+            entered: Mutex::default(),
+            left: Mutex::default(),
+        });
+        let remote = Arc::new(MemoryCeilings::Remote(Arc::clone(&outer) as _));
+        assert_eq!(
+            remote.describe(),
+            "runs are capped by the daemon that runs this jail"
+        );
+        assert_eq!(remote.tree_root(), None);
+        let leaves = JailLeaves::new(remote, (Some(64 * M), None));
+
+        let grant = leaves
+            .enter("tok", (Some(128 * M), Some(5)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            *lock(&outer.entered),
+            [("tok".to_owned(), (Some(64 * M), Some(5)))],
+            "the lowered ceiling is what is forwarded"
+        );
+        assert_eq!(grant.number, 1, "the jail numbers its own leaves");
+        File::from(grant.procs).write_all(b"0").unwrap();
+        assert_eq!(fs::read_to_string(&procs).unwrap(), "0", "the outer's fd");
+
+        // A left is forwarded under the outer's number, and gives the outer's OOM.
+        assert_eq!(leaves.left(1), Ok(Some(64 * M)));
+        assert_eq!(*lock(&outer.left), [100]);
+        assert_eq!(leaves.left(1), Err("unknown leaf 1".to_owned()));
+        assert_eq!(
+            *lock(&outer.left),
+            [100],
+            "an unknown leaf is not forwarded"
+        );
+
+        // The scope's end gives back each leaf still open, once.
+        leaves.enter("tok", (None, None)).unwrap().unwrap();
+        leaves.enter("tok", (None, None)).unwrap().unwrap();
+        drop(leaves);
+        let mut left = lock(&outer.left).clone();
+        left.sort_unstable();
+        assert_eq!(left, [100, 101, 102]);
     }
 }

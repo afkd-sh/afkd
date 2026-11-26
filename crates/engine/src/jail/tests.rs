@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,6 +15,7 @@ use afkd_lang::{LifecycleAction, Queue, Secrets, SettingsTree, Value, Workflow};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use super::leaf::{LeafGrant, RemoteLeaves};
 use super::link::{decode, encode, JailLink, MemoryLink};
 use super::server::JailServer;
 use super::wire::{
@@ -428,8 +430,8 @@ impl Rig {
 /// The jail's end of the link, which a test scripts.
 struct Jail {
     link: MemoryLink,
-    /// The frames read while another was waited for.
-    pending: RefCell<Vec<Down>>,
+    /// The frames read while another was waited for, with the descriptors they carried.
+    pending: RefCell<Vec<(Down, Vec<OwnedFd>)>>,
 }
 
 impl Jail {
@@ -451,13 +453,17 @@ impl Jail {
 
     /// The first frame, as the daemon wrote it.
     fn start_frame(&self) -> Vec<u8> {
-        self.link.recv().expect("the daemon sent the start")
+        self.link.recv().expect("the daemon sent the start").bytes
     }
 
-    /// The first frame read, or already read, that `wanted` holds of.
-    fn pull(&self, wanted: impl Fn(&Down) -> bool) -> Down {
+    /// The first frame read, or already read, that `wanted` holds of, with its descriptors.
+    fn pull_fds(&self, wanted: impl Fn(&Down) -> bool) -> (Down, Vec<OwnedFd>) {
         loop {
-            let found = self.pending.borrow().iter().position(&wanted);
+            let found = self
+                .pending
+                .borrow()
+                .iter()
+                .position(|(down, _)| wanted(down));
             if let Some(at) = found {
                 return self.pending.borrow_mut().remove(at);
             }
@@ -465,16 +471,26 @@ impl Jail {
                 .link
                 .recv()
                 .expect("the link ended while the jail waited");
-            let down = decode(&frame).expect("a frame of the set");
-            self.pending.borrow_mut().push(down);
+            let down = decode(&frame.bytes).expect("a frame of the set");
+            self.pending.borrow_mut().push((down, frame.fds));
         }
+    }
+
+    /// The first frame read, or already read, that `wanted` holds of.
+    fn pull(&self, wanted: impl Fn(&Down) -> bool) -> Down {
+        self.pull_fds(wanted).0
     }
 
     /// The reply to the request `id`.
     fn reply(&self, id: u64) -> Reply {
-        match self.pull(|down| matches!(down, Down::Reply { id: got, .. } if *got == id)) {
-            Down::Reply { reply, .. } => reply,
-            other => panic!("a reply was wanted, not {other:?}"),
+        self.reply_fds(id).0
+    }
+
+    /// The reply to the request `id`, with the descriptors its frame carried.
+    fn reply_fds(&self, id: u64) -> (Reply, Vec<OwnedFd>) {
+        match self.pull_fds(|down| matches!(down, Down::Reply { id: got, .. } if *got == id)) {
+            (Down::Reply { reply, .. }, fds) => (reply, fds),
+            (other, _) => panic!("a reply was wanted, not {other:?}"),
         }
     }
 
@@ -487,6 +503,12 @@ impl Jail {
     fn call(&self, id: u64, ask: Ask) -> Reply {
         self.ask(id, ask);
         self.reply(id)
+    }
+
+    /// Asks `ask` as the request `id` and waits for its reply, with its descriptors.
+    fn call_fds(&self, id: u64, ask: Ask) -> (Reply, Vec<OwnedFd>) {
+        self.ask(id, ask);
+        self.reply_fds(id)
     }
 
     /// The next stop the daemon told of.
@@ -869,6 +891,12 @@ fn every_ask(ctx: &RunContext) -> Vec<Ask> {
             wait: true,
             timeout: Duration::from_secs(30),
         }),
+        Ask::LeafEnter {
+            token: "run1+2/ü".to_owned(),
+            memory: Some(64 << 20),
+            swap: None,
+        },
+        Ask::LeafLeft { leaf: 3 },
     ]
 }
 
@@ -903,6 +931,12 @@ fn every_reply() -> Vec<Reply> {
         Reply::Daemon(Ok(Some(3))),
         Reply::Daemon(Err("afkd.stop: this run reaches no daemon".to_owned())),
         Reply::Lifecycle(None),
+        Reply::Leaf(Ok(Some(4))),
+        Reply::Leaf(Ok(None)),
+        Reply::Leaf(Err("a jail here sets a memory ceiling".to_owned())),
+        Reply::Left(Ok(Some(64 << 20))),
+        Reply::Left(Ok(None)),
+        Reply::Left(Err("unknown leaf 9".to_owned())),
     ];
     replies.extend(
         [
@@ -1080,14 +1114,38 @@ fn a_memory_link_moves_frames_in_order_and_ends_when_the_far_end_closes() {
     a.send(b"one").unwrap();
     a.send(b"two").unwrap();
     b.send(b"back").unwrap();
-    assert_eq!(b.recv().as_deref(), Some(&b"one"[..]));
-    assert_eq!(b.recv().as_deref(), Some(&b"two"[..]));
-    assert_eq!(a.recv().as_deref(), Some(&b"back"[..]));
+    assert_eq!(b.recv().map(|f| f.bytes).as_deref(), Some(&b"one"[..]));
+    assert_eq!(b.recv().map(|f| f.bytes).as_deref(), Some(&b"two"[..]));
+    assert_eq!(a.recv().map(|f| f.bytes).as_deref(), Some(&b"back"[..]));
     a.close();
     a.close();
     assert!(a.send(b"late").is_err(), "a closed link sends nothing");
-    assert_eq!(b.recv(), None, "the far end sees it end");
+    assert!(b.recv().is_none(), "the far end sees it end");
     assert!(b.send(b"still open").is_ok(), "the other direction is open");
+}
+
+#[test]
+fn a_memory_link_hands_the_far_end_the_descriptors_a_frame_was_sent_with() {
+    use std::io::{Read, Write};
+
+    let (a, b) = MemoryLink::pair();
+    let (read, write) = std::io::pipe().expect("a pipe");
+    a.send_fds(b"with a pipe", vec![OwnedFd::from(write)])
+        .unwrap();
+    a.send(b"without").unwrap();
+    let frame = b.recv().expect("the frame arrives");
+    assert_eq!(frame.bytes, b"with a pipe");
+    let [fd] = <[OwnedFd; 1]>::try_from(frame.fds).expect("its one descriptor");
+    // The far end writes through the descriptor it was handed; the pipe's read end hears it.
+    let mut writer = std::fs::File::from(fd);
+    writer.write_all(b"through").unwrap();
+    drop(writer);
+    let mut heard = String::new();
+    std::fs::File::from(OwnedFd::from(read))
+        .read_to_string(&mut heard)
+        .unwrap();
+    assert_eq!(heard, "through");
+    assert!(b.recv().expect("the next frame").fds.is_empty());
 }
 
 // ---- a scripted jail ------------------------------------------------------------------
@@ -2149,4 +2207,108 @@ fn a_worker_tasks_tools_dir_reaches_run_jailed_only_when_the_server_has_it_open(
     assert!(seen
         .iter()
         .all(|(_, record_seen, _)| *record_seen == record));
+}
+
+// ---- cgroup leaves --------------------------------------------------------------------
+
+/// The memory and swap ceilings of a request, either unset.
+type Ceiling = (Option<u64>, Option<u64>);
+
+/// A [`RemoteLeaves`] that records what it is asked, grants a leaf whose `cgroup.procs` is a file,
+/// and reports an OOM kill of a ceiling of 4096 bytes for each leaf that is left.
+#[derive(Debug)]
+struct RecordingLeaves {
+    procs: PathBuf,
+    asked: Mutex<Vec<(String, Ceiling)>>,
+    left: Mutex<Vec<u64>>,
+}
+
+impl RemoteLeaves for RecordingLeaves {
+    fn enter(
+        &self,
+        token: &str,
+        ceiling: (Option<u64>, Option<u64>),
+    ) -> Result<Option<LeafGrant>, String> {
+        lock(&self.asked).push((token.to_owned(), ceiling));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.procs)
+            .map_err(|why| why.to_string())?;
+        Ok(Some(LeafGrant {
+            number: 9,
+            procs: OwnedFd::from(file),
+        }))
+    }
+
+    fn left(&self, leaf: u64) -> Result<Option<u64>, String> {
+        lock(&self.left).push(leaf);
+        Ok(Some(4096))
+    }
+}
+
+#[test]
+fn a_jail_gets_the_leaf_its_server_makes_as_a_number_and_an_fd_and_gives_it_back() {
+    use std::io::Write;
+
+    let rig = Rig::new(Some(40));
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let procs = dir.path().join("cgroup.procs");
+    std::fs::write(&procs, "").unwrap();
+    let leaves = RecordingLeaves {
+        procs: procs.clone(),
+        asked: Mutex::default(),
+        left: Mutex::default(),
+    };
+    let server = rig.server(false).with_leaves(&leaves);
+    let (ended_ok, ()) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        let enter = Ask::LeafEnter {
+            token: "run1+2".to_owned(),
+            memory: Some(1 << 30),
+            swap: None,
+        };
+        let (reply, fds) = jail.call_fds(1, enter);
+        assert!(matches!(reply, Reply::Leaf(Ok(Some(9)))), "{reply:?}");
+        let [fd] = <[OwnedFd; 1]>::try_from(fds).expect("the leaf's cgroup.procs");
+        std::fs::File::from(fd).write_all(b"0").unwrap();
+
+        let (reply, fds) = jail.call_fds(2, Ask::LeafLeft { leaf: 9 });
+        assert!(matches!(reply, Reply::Left(Ok(Some(4096)))), "{reply:?}");
+        assert!(fds.is_empty(), "a left carries no descriptor");
+        jail.done(done_with(Val::Unit));
+    });
+    ended_ok.unwrap();
+    assert_eq!(std::fs::read_to_string(&procs).unwrap(), "0");
+    assert_eq!(
+        *lock(&leaves.asked),
+        [("run1+2".to_owned(), (Some(1 << 30), None))]
+    );
+    assert_eq!(*lock(&leaves.left), [9]);
+}
+
+#[test]
+fn a_server_without_leaves_refuses_an_enter_and_an_unknown_left() {
+    let rig = Rig::new(Some(40));
+    let server = rig.server(false);
+    let (ended_ok, ()) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        let enter = Ask::LeafEnter {
+            token: "run1".to_owned(),
+            memory: None,
+            swap: None,
+        };
+        let (reply, fds) = jail.call_fds(1, enter);
+        assert!(
+            matches!(reply, Reply::Leaf(Err(ref why)) if why == "this jail's host makes no cgroup leaves"),
+            "{reply:?}"
+        );
+        assert!(fds.is_empty());
+        let reply = jail.call(2, Ask::LeafLeft { leaf: 3 });
+        assert!(
+            matches!(reply, Reply::Left(Err(ref why)) if why == "unknown leaf 3"),
+            "{reply:?}"
+        );
+        jail.done(done_with(Val::Unit));
+    });
+    ended_ok.unwrap();
 }

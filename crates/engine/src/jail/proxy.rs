@@ -11,6 +11,7 @@ use std::time::Duration;
 use afkd_lang::{LifecycleAction, Secrets, Value};
 
 use super::client::JailClient;
+use super::leaf::{LeafGrant, RemoteLeaves};
 use super::wire::{Ask, CallFrame, Event, Reply, ReportEvent, WireTask};
 use crate::action::{ActionEnd, PluginActions, PluginCalls, PluginScope};
 use crate::clock::Clock;
@@ -809,5 +810,72 @@ where
 
     fn runs_in_daemon(&self, worker_kind: &str) -> bool {
         self.local.runs_in_daemon(worker_kind)
+    }
+}
+
+// ---- cgroup leaves --------------------------------------------------------------------
+
+/// A [`RemoteLeaves`] that asks the daemon for each leaf over a [`JailClient`]: the daemon makes
+/// it and hands back its open `cgroup.procs`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no jail child is started yet; only tests ask the daemon for a leaf"
+    )
+)]
+#[derive(Debug)]
+pub(crate) struct ChannelLeaves {
+    client: Arc<JailClient>,
+}
+
+impl ChannelLeaves {
+    /// A source of leaves that asks over `client`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no jail child is started yet; only tests ask the daemon for a leaf"
+        )
+    )]
+    #[must_use]
+    pub(crate) fn new(client: Arc<JailClient>) -> Self {
+        Self { client }
+    }
+}
+
+impl RemoteLeaves for ChannelLeaves {
+    fn enter(
+        &self,
+        token: &str,
+        ceiling: (Option<u64>, Option<u64>),
+    ) -> Result<Option<LeafGrant>, String> {
+        let (memory, swap) = ceiling;
+        let ask = Ask::LeafEnter {
+            token: token.to_owned(),
+            memory,
+            swap,
+        };
+        match self.client.ask_fds(ask)? {
+            (Reply::Leaf(Ok(Some(number))), fds) => {
+                let mut fds = fds.into_iter();
+                match (fds.next(), fds.next()) {
+                    (Some(procs), None) => Ok(Some(LeafGrant { number, procs })),
+                    _ => Err(format!(
+                        "the daemon granted leaf {number} without its cgroup.procs"
+                    )),
+                }
+            }
+            (Reply::Leaf(Ok(None)), _) => Ok(None),
+            (Reply::Leaf(Err(why)), _) => Err(why),
+            _ => Err(WRONG_REPLY.to_owned()),
+        }
+    }
+
+    fn left(&self, leaf: u64) -> Result<Option<u64>, String> {
+        match self.client.ask(Ask::LeafLeft { leaf })? {
+            Reply::Left(left) => left,
+            _ => Err(WRONG_REPLY.to_owned()),
+        }
     }
 }

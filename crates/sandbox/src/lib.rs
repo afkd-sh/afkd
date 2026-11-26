@@ -256,6 +256,19 @@ pub trait Confiner: Send + Sync {
     ///
     /// Returns a [`ConfinementError`] when this backend cannot honour `policy`.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError>;
+
+    /// The files a jail child, and only a jail child, must be bound read-only at their exact
+    /// paths: the program it runs and the shared objects that program and this backend's
+    /// launcher need to start inside the confinement. A backend whose confinement needs none
+    /// gives none, as the default does.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfinementError`] when this backend cannot tell which files those are, so
+    /// the jail child fails closed.
+    fn jail_images(&self) -> Result<Vec<PathBuf>, ConfinementError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Composes a containment [`SandboxStack`] into one [`ResolvedPolicy`]: validates every

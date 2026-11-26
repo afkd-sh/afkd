@@ -100,6 +100,23 @@ fn the_always_present_prefix_leads_every_argv() {
          PDEATHSIG, which a fork does not inherit) and what makes the /proc below a \
          private procfs rather than the host's; argv={argv:?}"
     );
+    let uts = argv
+        .windows(4)
+        .position(|w| w == ["--unshare-pid", "--unshare-uts", "--hostname", "afkd-jail"])
+        .unwrap_or_else(|| {
+            panic!(
+                "the jail gets its own UTS namespace and hostname right after the pid \
+                 namespace, so it neither sees the host's name nor sets it; argv={argv:?}"
+            )
+        });
+    let proc_mount = argv
+        .iter()
+        .position(|a| a == "--proc")
+        .expect("/proc is mounted");
+    assert!(
+        uts < proc_mount,
+        "the UTS flags lead the mounts; argv={argv:?}"
+    );
     assert!(
         has_flag_arg(&argv, "--proc", "/proc") && has_flag_arg(&argv, "--dev", "/dev"),
         "/proc + /dev are always mounted — /dev synthesized by bwrap, /proc private \
@@ -110,6 +127,50 @@ fn the_always_present_prefix_leads_every_argv() {
         Some("--"),
         "argv ends with --"
     );
+}
+
+/// The files of a jail child's images, as the confiner names them: afkd and bwrap, a shared
+/// object under a multiarch directory, the loader, and one under a path with a space.
+const IMAGES: [&str; 5] = [
+    AFKD,
+    BWRAP,
+    "/usr/lib/x86_64-linux-gnu/libc.so.6",
+    "/lib64/ld-linux-x86-64.so.2",
+    "/opt/my app/lib/libgit ü.so.1",
+];
+
+#[test]
+fn a_jail_childs_images_bind_as_exact_files_and_no_parent_dir() {
+    let dirs = no_dirs().with_read_only_paths(IMAGES.iter().map(PathBuf::from).collect());
+    let argv = argv(&stack(&[("network", list(&[]))]), &dirs);
+    for image in IMAGES {
+        assert!(
+            argv.windows(3).any(|w| w == ["--ro-bind", image, image]),
+            "{image} is bound read-only at its own path; argv={argv:?}"
+        );
+    }
+    // Nothing above an image is bound, however it is bound: only the files are in.
+    for ancestor in [
+        "/opt/afkd",
+        "/opt/my app",
+        "/opt/my app/lib",
+        "/opt",
+        "/usr/local/bin",
+        "/usr/local",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib",
+        "/usr",
+        "/lib64",
+        "/lib",
+        "/",
+    ] {
+        for flag in ["--ro-bind", "--bind", "--dev-bind"] {
+            assert!(
+                !has_flag_arg(&argv, flag, ancestor),
+                "{flag} {ancestor} would bind more than the images; argv={argv:?}"
+            );
+        }
+    }
 }
 
 #[test]

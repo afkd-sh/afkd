@@ -31,7 +31,7 @@ pub mod host;
 pub mod http;
 pub mod inbox;
 pub mod interrupt;
-pub(crate) mod jail;
+pub mod jail;
 pub mod jitter;
 pub mod log;
 pub mod logclock;

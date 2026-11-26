@@ -380,7 +380,10 @@ own **pid namespace**, so when the step ends — normally, faulting, on its dead
 forced quit — its whole process tree is torn down: nothing it backgrounded, daemonized or
 `setsid`'d survives it. And while it runs it sees only its own processes: `ps` and `/proc`
 list the jail's handful, never the host's. Pids and process groups inside a jail are
-therefore namespace-local, and a pid recorded in one step means nothing in another.
+therefore namespace-local, and a pid recorded in one step means nothing in another. A
+confined step also has its own hostname, `afkd-jail`: the hostname command and `uname -n` print
+that, not the host's name, and the step cannot change the host's. (`os.hostname()` still reads
+the daemon's host, because afkd evaluates it, not the confined process.)
 
 A jail is applied two ways. The service setting `jail name` wraps every slot the
 service has — `on_start`, `on_stop`, its run slots and a tracker's hooks (a plugin action a

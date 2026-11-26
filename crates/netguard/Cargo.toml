@@ -13,4 +13,6 @@ workspace = true
 
 [dependencies]
 afkd-sandbox.workspace = true
+# The descriptor passing a launcher's `pre_exec` and its parent share with the jail channel.
+afkd-system.workspace = true
 libc.workspace = true

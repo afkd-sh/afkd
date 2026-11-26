@@ -355,6 +355,21 @@ pub(crate) enum Ask {
     /// A call of the local daemon, which a script's run dials through its reporter: answered by
     /// [`Reply::Daemon`].
     DaemonCall(DaemonRequest),
+    /// A cgroup leaf for a child the jail is about to spawn, under the memory and swap ceilings
+    /// it composed (`None` for an axis it leaves unset): answered by [`Reply::Leaf`].
+    LeafEnter {
+        /// The run token the leaf is named for.
+        token: String,
+        /// The memory ceiling the child asks for, in bytes.
+        memory: Option<u64>,
+        /// The swap ceiling the child asks for, in bytes.
+        swap: Option<u64>,
+    },
+    /// The child of a leaf has left it: answered by [`Reply::Left`].
+    LeafLeft {
+        /// The leaf, as [`Reply::Leaf`] numbered it.
+        leaf: u64,
+    },
 }
 
 /// A [`WorkerTask`] as it crosses the channel: every field but the three that are handles of the
@@ -511,6 +526,13 @@ pub(crate) enum Reply {
     Ran(Result<RunOutcome, WorkerError>),
     /// What a call of the local daemon came to.
     Daemon(DaemonReply),
+    /// The leaf made for an [`Ask::LeafEnter`], as the number [`Ask::LeafLeft`] asks for, or
+    /// `None` when the daemon caps nothing and nothing was asked, or why not. The frame carries
+    /// the leaf's `cgroup.procs` as its one file descriptor exactly when this is `Ok(Some(_))`.
+    Leaf(Result<Option<u64>, String>),
+    /// How a leaf's removal ended: the memory ceiling, in bytes, of the leaf the OOM killer
+    /// killed in, or `None` when it killed nothing.
+    Left(Result<Option<u64>, String>),
 }
 
 /// How a run ended, with what it spent: the last frame the jail sends.

@@ -2,6 +2,7 @@
 //! applies every frame it sends back to the scope's real handles, until the jail is [`Done`].
 
 use std::collections::HashMap;
+use std::os::fd::OwnedFd;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
@@ -9,6 +10,7 @@ use std::thread::Scope;
 
 use serde::Serialize;
 
+use super::leaf::{NoLeaves, RemoteLeaves};
 use super::link::{decode, encode, JailLink};
 use super::wire::{
     Ask, CallFrame, Done, Down, Event, Reply, ReportEvent, Start, StopKind, Up, WireTask,
@@ -41,6 +43,8 @@ pub(crate) struct JailServer<'a> {
     /// The host the daemon opens its tool servers through, asked whether it holds the directory
     /// a worker task names as its tool mount; the default holds none.
     tools: &'a (dyn ToolHost + Sync),
+    /// Where the cgroup leaves a jail asks for come from; the default makes none.
+    leaves: &'a dyn RemoteLeaves,
 }
 
 impl std::fmt::Debug for JailServer<'_> {
@@ -171,7 +175,22 @@ impl<'a> JailServer<'a> {
             lanes,
             clock,
             tools: &NoToolHost,
+            leaves: &NoLeaves,
         }
+    }
+
+    /// This server making the cgroup leaves a jail asks for through `leaves`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no jail child is started yet; only tests serve a jail's leaves"
+        )
+    )]
+    #[must_use]
+    pub(crate) fn with_leaves(mut self, leaves: &'a dyn RemoteLeaves) -> Self {
+        self.leaves = leaves;
+        self
     }
 
     /// This server asking `tools` which tool server directories the daemon holds open: the one
@@ -279,6 +298,11 @@ impl Serving<'_> {
         self.send(&Down::Reply { id, reply });
     }
 
+    /// Answers the request `id` with `reply`, whose frame carries `fds`.
+    fn answer_fds(&self, id: u64, reply: Reply, fds: Vec<OwnedFd>) {
+        let _ = self.link.send_fds(&encode(&Down::Reply { id, reply }), fds);
+    }
+
     /// Tells the jail when the context's stop flips: a wind-down once it is wound down, an
     /// abandon once it is cancelled. Returns once the scope ends, which drops the sender
     /// of `ended`, or after the abandon.
@@ -306,7 +330,8 @@ impl Serving<'_> {
             let Some(frame) = self.link.recv() else {
                 return Err("the jail's link ended before it was done".to_owned());
             };
-            let up: Up = decode(&frame).map_err(|why| format!("a frame outside the set: {why}"))?;
+            let up: Up =
+                decode(&frame.bytes).map_err(|why| format!("a frame outside the set: {why}"))?;
             match up {
                 Up::Event(event) => self.event(&mut tables, event)?,
                 Up::Ask { id, ask } => self.ask(scope, &mut tables, id, ask)?,
@@ -589,6 +614,27 @@ impl Serving<'_> {
                     ctx.report
                         .daemon_call(DaemonTarget::Local, &request, &self.stop),
                 )
+            }),
+            Ask::LeafEnter {
+                token,
+                memory,
+                swap,
+            } => {
+                scope.spawn(move || {
+                    let _closing = CloseOnPanic(self.link);
+                    match self.server.leaves.enter(&token, (memory, swap)) {
+                        Ok(Some(grant)) => self.answer_fds(
+                            id,
+                            Reply::Leaf(Ok(Some(grant.number))),
+                            vec![grant.procs],
+                        ),
+                        Ok(None) => self.answer(id, Reply::Leaf(Ok(None))),
+                        Err(why) => self.answer(id, Reply::Leaf(Err(why))),
+                    }
+                });
+            }
+            Ask::LeafLeft { leaf } => self.reply(scope, id, move || {
+                Reply::Left(self.server.leaves.left(leaf))
             }),
         }
         Ok(())

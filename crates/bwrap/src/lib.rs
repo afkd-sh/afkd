@@ -19,16 +19,27 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use afkd_sandbox::{ConfinementError, Confiner, FsMode, LaunchPlan, ResolvedPolicy, NET_LAUNCHER};
+
+/// Why a confiner with no launcher confines nothing.
+const NO_LAUNCHER: &str = "afkd cannot find its own binary, which starts every jail";
+
+/// Why a confiner with no `bwrap` confines nothing.
+const NO_BWRAP: &str = "afkd cannot find bwrap on its PATH";
+
+/// The hostname a jail sees, in place of the host's.
+const JAIL_HOSTNAME: &str = "afkd-jail";
 
 /// The bwrap confinement backend: the afkd binary that launches a sandbox's network walls
 /// and the `bwrap` it starts, and nothing else, so one instance is shared across the
 /// spawning threads.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct BwrapConfiner {
     /// The afkd binary run as `afkd jail-net`, or `None` when it could not be found, in
     /// which case every sandbox fails closed.
@@ -37,7 +48,21 @@ pub struct BwrapConfiner {
     /// every sandbox fails closed. By path, since the launcher runs with the sandbox's
     /// environment, which may hold no `PATH` to find it by.
     bwrap: Option<PathBuf>,
+    /// The files a jail child needs bound, worked out the first time they are asked for and
+    /// kept for the confiner's life, an error too: the paths are fixed at construction, so
+    /// every jail child fails the same way.
+    images: OnceLock<Result<Vec<PathBuf>, ConfinementError>>,
 }
+
+/// Two confiners are equal when they start sandboxes through the same paths, whether or not
+/// either has worked out its jail images.
+impl PartialEq for BwrapConfiner {
+    fn eq(&self, other: &Self) -> bool {
+        self.launcher == other.launcher && self.bwrap == other.bwrap
+    }
+}
+
+impl Eq for BwrapConfiner {}
 
 impl BwrapConfiner {
     /// A confiner whose sandboxes start through `launcher`, the afkd binary, which a sandbox
@@ -45,7 +70,11 @@ impl BwrapConfiner {
     /// through `bwrap`, an absolute path.
     #[must_use]
     pub fn new(launcher: Option<PathBuf>, bwrap: Option<PathBuf>) -> Self {
-        Self { launcher, bwrap }
+        Self {
+            launcher,
+            bwrap,
+            images: OnceLock::new(),
+        }
     }
 }
 
@@ -55,7 +84,8 @@ impl Confiner for BwrapConfiner {
     /// | composed input | argv |
     /// |---|---|
     /// | always | `<afkd> jail-net`, the network's lists as `--list ENTRY…`, then `--` |
-    /// | always | `<bwrap> --die-with-parent --unshare-pid --proc /proc --dev /dev` |
+    /// | always | `<bwrap> --die-with-parent --unshare-pid --unshare-uts` |
+    /// | always | `--hostname afkd-jail --proc /proc --dev /dev` |
     /// | `fs (P, ReadOnly)` | `--ro-bind P P` |
     /// | `fs (P, ReadWrite)` | `--bind P P`, or `--dev-bind P P` at or under `/dev` |
     /// | a network list | `--ro-bind <afkd> <afkd>`, after every grant, so none hides it |
@@ -78,15 +108,16 @@ impl Confiner for BwrapConfiner {
         //   namespace. It also makes `--proc` a private mount; with a shared pid namespace
         //   bubblewrap bind-mounts the host's procfs, exposing every process on the box.
         //   Mechanism, not policy, with no opt-out; pids become namespace-local.
+        // - `--unshare-uts --hostname afkd-jail` gives the jail a hostname of its own: it sees
+        //   `afkd-jail`, not the host's, and cannot set the host's. `--hostname` needs the
+        //   UTS unshare, so the two go together.
         // - `--proc /proc` and `--dev /dev` are private and minimal, so deny-by-default holds,
         //   and mandatory: without `/dev/null` even the chokepoint's null stdin fails.
         let Some(launcher) = &self.launcher else {
-            return Err(ConfinementError::new(
-                "afkd cannot find its own binary, which starts every jail",
-            ));
+            return Err(ConfinementError::new(NO_LAUNCHER));
         };
         let Some(bwrap) = &self.bwrap else {
-            return Err(ConfinementError::new("afkd cannot find bwrap on its PATH"));
+            return Err(ConfinementError::new(NO_BWRAP));
         };
         let launcher = launcher.to_string_lossy().into_owned();
         let mut argv: Vec<String> = vec![launcher.clone(), NET_LAUNCHER.to_owned()];
@@ -96,6 +127,9 @@ impl Confiner for BwrapConfiner {
             [
                 "--die-with-parent",
                 "--unshare-pid",
+                "--unshare-uts",
+                "--hostname",
+                JAIL_HOSTNAME,
                 "--proc",
                 "/proc",
                 "--dev",
@@ -134,6 +168,132 @@ impl Confiner for BwrapConfiner {
             env: Vec::new(),
         })
     }
+
+    /// The files a jail child needs to start inside the confinement, each bound at its own
+    /// path and no directory above it: afkd's binary and the shared objects mapped into this
+    /// process, then `bwrap` and the shared objects its loader reports for it. Worked out once,
+    /// by reading `/proc/self/maps` and running `bwrap --version` under the loader's trace, and
+    /// kept, a failure too.
+    ///
+    /// # Errors
+    ///
+    /// A [`ConfinementError`] when the confiner has no launcher or no `bwrap`, when its maps
+    /// cannot be read, or when the probe of `bwrap` fails or finds a library it needs missing.
+    fn jail_images(&self) -> Result<Vec<PathBuf>, ConfinementError> {
+        self.images
+            .get_or_init(|| resolve_images(self.launcher.as_deref(), self.bwrap.as_deref()))
+            .clone()
+    }
+}
+
+/// The files a jail child needs, sorted and without duplicates: see
+/// [`BwrapConfiner::jail_images`].
+fn resolve_images(
+    launcher: Option<&Path>,
+    bwrap: Option<&Path>,
+) -> Result<Vec<PathBuf>, ConfinementError> {
+    let launcher = launcher.ok_or_else(|| ConfinementError::new(NO_LAUNCHER))?;
+    let bwrap = bwrap.ok_or_else(|| ConfinementError::new(NO_BWRAP))?;
+    let maps = std::fs::read_to_string("/proc/self/maps").map_err(|err| {
+        ConfinementError::new(format!("afkd cannot read the images it has mapped: {err}"))
+    })?;
+    let mut images = BTreeSet::new();
+    images.insert(launcher.to_path_buf());
+    images.extend(mapped_images(&maps));
+    images.insert(bwrap.to_path_buf());
+    images.extend(traced_images(&probe_bwrap(bwrap)?)?);
+    Ok(images.into_iter().collect())
+}
+
+/// What `bwrap --version` prints when its loader is asked to list what it loads. A plain
+/// `Command`, not the spawn chokepoint's: a one-shot host probe, as the usrmerge one is, which
+/// starts no child of a run. A traced loader lists the objects and exits 0 without running the
+/// program, and a bwrap with no loader to trace, or one that ignores the trace, prints its
+/// version and exits 0, so a clean exit is success whichever of the two printed.
+fn probe_bwrap(bwrap: &Path) -> Result<String, ConfinementError> {
+    let output = Command::new(bwrap)
+        .arg("--version")
+        .env_clear()
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| {
+            ConfinementError::new(format!(
+                "afkd cannot probe {} for its shared objects: {err}",
+                bwrap.display()
+            ))
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first = stderr.lines().next().unwrap_or("").trim();
+        return Err(ConfinementError::new(format!(
+            "probing {} for its shared objects failed ({}): {first}",
+            bwrap.display(),
+            output.status
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The executable files a `/proc/self/maps` body lists: the sixth field of each line whose
+/// permissions hold `x`, when it is an absolute path of a file still there. A path may hold
+/// spaces. `[vdso]`, `[heap]`, an anonymous mapping and a `memfd:` are no file, and a path the
+/// kernel marks ` (deleted)` is gone.
+fn mapped_images(maps: &str) -> Vec<PathBuf> {
+    maps.lines()
+        .filter_map(|line| {
+            // address, permissions, offset, device, inode, then the path after its padding.
+            let mut rest = line;
+            let mut fields = [""; 5];
+            for field in &mut fields {
+                rest = rest.trim_start();
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                *field = &rest[..end];
+                rest = &rest[end..];
+            }
+            let path = rest.trim_start();
+            (fields[1].contains('x') && path.starts_with('/') && !path.ends_with(" (deleted)"))
+                .then(|| PathBuf::from(path))
+        })
+        .collect()
+}
+
+/// The files a loader's trace of `bwrap` lists, as `LD_TRACE_LOADED_OBJECTS` prints it: `NAME =>
+/// PATH (0x…)` gives `PATH`, a line of an absolute `PATH (0x…)` is the loader itself and gives
+/// it, and a bare `NAME (0x…)`, the vDSO, gives nothing. A line of neither shape is the
+/// program's own output, which a bwrap with no loader to trace prints in its place, and is
+/// ignored, so a clean run with no loader line adds nothing beyond bwrap itself.
+///
+/// # Errors
+///
+/// A [`ConfinementError`] for `NAME => not found`: bwrap would fail to start in the jail.
+fn traced_images(stdout: &str) -> Result<Vec<PathBuf>, ConfinementError> {
+    let mut images = Vec::new();
+    for line in stdout.lines().map(str::trim) {
+        let address = line
+            .strip_suffix(')')
+            .and_then(|head| head.rsplit_once(" (0x"));
+        if let Some((name, found)) = line.split_once(" => ") {
+            let found = found.trim();
+            if found == "not found" {
+                return Err(ConfinementError::new(format!(
+                    "bwrap needs {}, which its loader cannot find",
+                    name.trim()
+                )));
+            }
+            let path = found.rsplit_once(" (0x").map_or(found, |(path, _)| path);
+            if path.starts_with('/') {
+                images.push(PathBuf::from(path));
+            }
+        } else if let Some((path, _)) = address {
+            if path.starts_with('/') {
+                images.push(PathBuf::from(path));
+            }
+        }
+    }
+    Ok(images)
 }
 
 /// Probes the host's top level once and collects the `(target, link)` pairs to recreate
@@ -325,14 +485,18 @@ mod tests {
         type Case<'a> = (&'a str, &'a [(&'a str, FsMode)], &'a [&'a str]);
         // The mechanism prefix every policy gets, in documented order: the launcher with no
         // list, then the lifetime flag, then the pid unshare that both tears the whole tree
-        // down and makes the `/proc` mount private, then bwrap's own minimal /proc and /dev.
-        const PREFIX: [&str; 10] = [
+        // down and makes the `/proc` mount private, then the jail's own hostname, then bwrap's
+        // own minimal /proc and /dev.
+        const PREFIX: [&str; 13] = [
             AFKD,
             "jail-net",
             "--",
             BWRAP,
             "--die-with-parent",
             "--unshare-pid",
+            "--unshare-uts",
+            "--hostname",
+            "afkd-jail",
             "--proc",
             "/proc",
             "--dev",
@@ -471,6 +635,132 @@ mod tests {
                 Err(ConfinementError::new(why))
             );
         }
+    }
+
+    #[test]
+    fn mapped_images_keep_the_executable_files_still_there() {
+        let maps = "\
+55d0c8a00000-55d0c8a2c000 r--p 00000000 08:01 1310725                    /opt/afkd/afkd
+55d0c8a2c000-55d0c8b9a000 r-xp 0002c000 08:01 1310725                    /opt/afkd/afkd
+55d0c8b9a000-55d0c8c10000 r--p 0019a000 08:01 1310725                    /opt/afkd/afkd
+55d0c9d1f000-55d0c9d40000 rw-p 00000000 00:00 0                          [heap]
+7f2a1c000000-7f2a1c021000 rw-p 00000000 00:00 0
+7f2a1c400000-7f2a1c428000 r--p 00000000 08:01 2097364                    /usr/lib/x86_64-linux-gnu/libc.so.6
+7f2a1c428000-7f2a1c5bd000 r-xp 00028000 08:01 2097364                    /usr/lib/x86_64-linux-gnu/libc.so.6
+7f2a1c7a0000-7f2a1c7a4000 r-xp 00000000 08:01 1049091                    /opt/my app/lib x.so
+7f2a1c7b0000-7f2a1c7b2000 r-xp 00000000 00:00 0                          [vdso]
+7f2a1c7c0000-7f2a1c7c4000 r-xp 00000000 00:01 4096                       /memfd:jit (deleted)
+7f2a1c7d0000-7f2a1c7d4000 r-xs 00000000 00:01 4097                       memfd:doublemapped (deleted)
+7f2a1c7e0000-7f2a1c7e4000 r-xp 00000000 08:01 1049092                    /tmp/gone.so (deleted)
+7f2a1c7f0000-7f2a1c7f4000 r--p 00000000 08:01 1049093                    /usr/lib/locale/locale-archive
+7ffd1d1f0000-7ffd1d211000 rw-p 00000000 00:00 0                          [stack]
+";
+        assert_eq!(
+            mapped_images(maps),
+            [
+                "/opt/afkd/afkd",
+                "/usr/lib/x86_64-linux-gnu/libc.so.6",
+                "/opt/my app/lib x.so",
+            ]
+            .map(PathBuf::from),
+        );
+    }
+
+    #[test]
+    fn traced_images_per_loader_listing() {
+        // (label, the probe's stdout, the images it gives or the refusal's message).
+        type Case<'a> = (&'a str, &'a str, Result<Vec<PathBuf>, &'a str>);
+        const GLIBC: &str = "\
+\tlinux-vdso.so.1 (0x00007ffd5a7f6000)
+\tlibselinux.so.1 => /lib/x86_64-linux-gnu/libselinux.so.1 (0x00007f9d4a3b0000)
+\tlibcap.so.2 => /lib/x86_64-linux-gnu/libcap.so.2 (0x00007f9d4a3a0000)
+\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f9d4a000000)
+\t/lib64/ld-linux-x86-64.so.2 (0x00007f9d4a41e000)
+";
+        let paths = |listed: &[&str]| listed.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let cases: [Case<'_>; 7] = [
+            (
+                "a glibc listing: the vDSO is no file, the loader is",
+                GLIBC,
+                Ok(paths(&[
+                    "/lib/x86_64-linux-gnu/libselinux.so.1",
+                    "/lib/x86_64-linux-gnu/libcap.so.2",
+                    "/lib/x86_64-linux-gnu/libc.so.6",
+                    "/lib64/ld-linux-x86-64.so.2",
+                ])),
+            ),
+            (
+                "a library by its absolute name, with a space in it",
+                "\t/opt/my libs/libfoo.so.1 => /opt/my libs/libfoo.so.1 (0x00007f9d4a3b0000)\n",
+                Ok(paths(&["/opt/my libs/libfoo.so.1"])),
+            ),
+            (
+                "a library its loader cannot find",
+                "\tlibcap.so.2 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x00007f)\n",
+                Err("confinement failed: bwrap needs libcap.so.2, which its loader cannot find"),
+            ),
+            ("no output", "", Ok(Vec::new())),
+            (
+                "a static or untraced bwrap prints its version",
+                "bubblewrap 0.11.0\n",
+                Ok(Vec::new()),
+            ),
+            (
+                "a version line among the listing is the program's own",
+                "bubblewrap 0.11.0\n\tlibc.so.6 => /lib/libc.so.6 (0x00007f)\n",
+                Ok(paths(&["/lib/libc.so.6"])),
+            ),
+            (
+                "a vDSO alone",
+                "\tlinux-vdso.so.1 (0x00007ffd5a7f6000)\n",
+                Ok(Vec::new()),
+            ),
+        ];
+        for (label, stdout, expected) in cases {
+            assert_eq!(
+                traced_images(stdout).map_err(|err| err.to_string()),
+                expected.map_err(str::to_owned),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn confiners_with_the_same_paths_are_equal_whether_or_not_they_resolved_their_images() {
+        let (resolved, unresolved) = (confiner(), confiner());
+        resolved
+            .images
+            .set(Ok(vec![PathBuf::from(AFKD)]))
+            .expect("the images are not yet resolved");
+        assert_eq!(resolved, unresolved);
+        assert_eq!(resolved.clone(), unresolved);
+        assert_ne!(
+            resolved,
+            BwrapConfiner::new(Some(PathBuf::from(AFKD)), None)
+        );
+    }
+
+    #[test]
+    fn jail_images_fail_closed_without_a_launcher_or_bwrap_and_the_failure_is_kept() {
+        for (launcher, bwrap, why) in [
+            (None, Some(BWRAP), NO_LAUNCHER),
+            (Some(AFKD), None, NO_BWRAP),
+        ] {
+            let confiner =
+                BwrapConfiner::new(launcher.map(PathBuf::from), bwrap.map(PathBuf::from));
+            let expected = Err(ConfinementError::new(why));
+            assert_eq!(confiner.jail_images(), expected);
+            assert_eq!(
+                confiner.jail_images(),
+                expected,
+                "kept for the confiner's life"
+            );
+        }
+        // A bwrap that cannot be run is an error naming it, and it is kept too.
+        let confiner = confiner();
+        let first = confiner.jail_images().expect_err("no such bwrap");
+        assert!(first.to_string().contains(BWRAP), "{first}");
+        assert_eq!(confiner.jail_images(), Err(first));
     }
 
     #[test]
