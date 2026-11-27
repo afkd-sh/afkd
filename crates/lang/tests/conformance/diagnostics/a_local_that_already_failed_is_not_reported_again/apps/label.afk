@@ -4,7 +4,7 @@ greet :: proc(name: str) {
 }
 
 go :: proc(n: int) {
-  label := n + "日本 ✓" // error: cannot apply + to int and str // hint: write "#{n}日本 ✓"
+  label := n + "日本 ✓" // error: + takes no strings // hint: write "#{n}日本 ✓"
   $ echo #{label}
   greet(label)
   if label == "x" {

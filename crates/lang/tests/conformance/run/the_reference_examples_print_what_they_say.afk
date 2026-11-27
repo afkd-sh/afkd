@@ -45,7 +45,7 @@ arithmetic :: proc() {
   percent := done * 100 / total
   ratio := float(done) / float(total)
   eta := 4m30s - 30s + 1h
-  label := "build " + "#{done}" + " of #{total} — ビルド"
+  label := "build #{done} of #{total} — ビルド"
   checks := list.concat([ "cargo fmt --check" ], [ "cargo test --workspace" ])
   $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 }

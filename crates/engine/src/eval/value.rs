@@ -1054,6 +1054,15 @@ mod tests {
             binary(BinaryOp::Sub, &lhs, &lhs),
             Err("operator - does not apply to a list and a list".to_owned())
         );
+        // `+` joins no strings either (§3.2).
+        assert_eq!(
+            binary(
+                BinaryOp::Add,
+                &Val::Str("/srv/日本".to_owned()),
+                &Val::Str("/api 🦀\n".to_owned())
+            ),
+            Err("operator + does not apply to a str and a str".to_owned())
+        );
     }
 
     #[test]

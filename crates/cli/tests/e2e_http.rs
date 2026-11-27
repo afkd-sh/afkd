@@ -88,7 +88,7 @@ caller :: service(interval) {{
         lines: list[str] = [ refused, wrong_port, reached, ping() ]
         mut out := ""
         for line in lines {{
-          out = out + line + "\n"
+          out = "#{{out}}#{{line}}\n"
         }}
         _ = fs.write_file("http.out", out)
         $ touch done.marker

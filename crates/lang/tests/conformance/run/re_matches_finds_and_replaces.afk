@@ -23,7 +23,7 @@ site :: service(manual) {
     dollars := re.replace("\\d+", "3 of 4 — 日本", "$$") ?? ""
     $ echo #{dollars}
     open := "("
-    match re.match(open + "日本", log) {
+    match re.match("#{open}日本", log) {
       Ok(m) => $ echo #{m}
       Err(merr) => $ echo #{merr.message}
     }
@@ -36,8 +36,8 @@ site :: service(manual) {
       Err(rerr) => $ echo #{rerr.message}
     }
     mut long := "a"
-    for _ in 0..<15 { long = long + long }
-    hang := re.match("(a+)+$", long + "!") ?? true
+    for _ in 0..<15 { long = "#{long}#{long}" }
+    hang := re.match("(a+)+$", "#{long}!") ?? true
     $ echo #{len(long)} #{hang}
   }
 }

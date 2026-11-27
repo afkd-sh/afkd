@@ -2318,8 +2318,8 @@ fn cases() -> Vec<Case> {
             "ALLOW :: [ \"Bash(git push *)\", 3 ]\n",
         ),
         main_case(
-            "check/cannot_add_string_and_int",
-            "cannot apply + to str and int",
+            "check/plus_takes_no_strings",
+            "+ takes no strings",
             "go :: proc(count: int) {\n  label := \"日本-\" + count\n}\n",
         ),
         main_case(
@@ -2799,7 +2799,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/encode_not_json_data",
             "json.encode writes JSON data, and Row.when is a duration",
-            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(rows: list[Row], wait: duration) -> str {\n  return json.encode(rows) + json.encode(wait, indent=true)\n}\n",
+            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(rows: list[Row], wait: duration) -> str {\n  return \"#{json.encode(rows)}#{json.encode(wait, indent=true)}\"\n}\n",
         ),
         main_case(
             "check/reply_type_not_json_data",
@@ -3704,7 +3704,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/sh_interpolation_in_a_local",
             "sh pastes #{dir} into the command unquoted",
-            "go :: proc(dir: str) {\n  base := \"git -C #{dir}\"\n  line := base + \" status — 日本\"\n  _ = sh(line)\n}\n",
+            "go :: proc(dir: str) {\n  base := \"git -C #{dir}\"\n  line := \"#{base} status — 日本\"\n  _ = sh(line)\n}\n",
         ),
         main_case(
             "warn/code_after_match",
@@ -4106,7 +4106,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 515;
+const SITES: usize = 516;
 
 #[test]
 fn the_catalogue_covers_every_site() {

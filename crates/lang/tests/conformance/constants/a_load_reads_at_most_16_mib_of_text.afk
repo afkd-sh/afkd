@@ -4,24 +4,24 @@
 // before it is copied. Doubling S18 into S0 reads 8 MiB less 32 bytes, R1 and R2 4 MiB
 // each and R3 32 bytes: exactly 16 MiB, which loads. OVER reads 16 bytes more and is
 // one error at the constant whose read crossed, which has no value.
-S0   :: S1 + S1
-S1   :: S2 + S2
-S2   :: S3 + S3
-S3   :: S4 + S4
-S4   :: S5 + S5
-S5   :: S6 + S6
-S6   :: S7 + S7
-S7   :: S8 + S8
-S8   :: S9 + S9
-S9   :: S10 + S10
-S10  :: S11 + S11
-S11  :: S12 + S12
-S12  :: S13 + S13
-S13  :: S14 + S14
-S14  :: S15 + S15
-S15  :: S16 + S16
-S16  :: S17 + S17
-S17  :: S18 + S18
+S0   :: "#{S1}#{S1}"
+S1   :: "#{S2}#{S2}"
+S2   :: "#{S3}#{S3}"
+S3   :: "#{S4}#{S4}"
+S4   :: "#{S5}#{S5}"
+S5   :: "#{S6}#{S6}"
+S6   :: "#{S7}#{S7}"
+S7   :: "#{S8}#{S8}"
+S8   :: "#{S9}#{S9}"
+S9   :: "#{S10}#{S10}"
+S10  :: "#{S11}#{S11}"
+S11  :: "#{S12}#{S12}"
+S12  :: "#{S13}#{S13}"
+S13  :: "#{S14}#{S14}"
+S14  :: "#{S15}#{S15}"
+S15  :: "#{S16}#{S16}"
+S16  :: "#{S17}#{S17}"
+S17  :: "#{S18}#{S18}"
 S18  :: "0123456789abcdef"
 R1   :: S0
 R2   :: S0

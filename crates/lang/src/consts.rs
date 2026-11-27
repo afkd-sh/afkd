@@ -2483,7 +2483,8 @@ pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> 
 }
 
 /// `lhs op rhs` (§6.1-§6.3), `??` aside. `Ok(None)` is a pairing of the wrong types,
-/// which is the checker's, two lists included (§3.2). The engine's evaluator applies the
+/// which is the checker's, two lists and two strings included (§3.2): a string is built
+/// with `#{…}`, never with `+`. The engine's evaluator applies the
 /// same function to data at run time, so the two cannot disagree.
 ///
 /// # Errors
@@ -2506,10 +2507,6 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
         // `0.0 / 0.0` too: a float is never NaN.
         (BinaryOp::Div, Float(_), Float(b)) if b.get() == 0.0 => return Err(OpFault::DivZero),
         (BinaryOp::Div, Float(a), Float(b)) => return float_op(a.get() / b.get()),
-        (BinaryOp::Add, Str(mut a), Str(b)) => {
-            a.push_str(&b);
-            Str(a)
-        }
         // `nil` equals only `nil` (§6.3); no other operator takes it.
         (BinaryOp::Eq | BinaryOp::Ne, a, b) if a == Value::Nil || b == Value::Nil => {
             Bool((a == b) == (op == BinaryOp::Eq))
@@ -3219,16 +3216,10 @@ mod tests {
     }
 
     #[test]
-    fn strings_join_and_nothing_else_takes_them() {
-        assert_eq!(
-            apply_binary(BinaryOp::Add, text("/srv/日本"), text("/api 🦀\n")),
-            Ok(Some(text("/srv/日本/api 🦀\n")))
-        );
-        assert_eq!(
-            apply_binary(BinaryOp::Add, text(""), text("")),
-            Ok(Some(text("")))
-        );
+    fn no_operator_takes_strings() {
         let refused = [
+            (BinaryOp::Add, text("/srv/日本"), text("/api 🦀\n")),
+            (BinaryOp::Add, text(""), text("")),
             (BinaryOp::Sub, text("ab"), text("b")),
             (BinaryOp::Mul, text("ab"), text("b")),
             (BinaryOp::Div, text("ab"), text("b")),

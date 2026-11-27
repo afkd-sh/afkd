@@ -22,9 +22,9 @@ clean :: proc(t: str, branch: str, note: str) {
   _ = sh("make lint — 日本")
   _ = sh("echo ##{literal}")
   mut c := "cargo test"
-  c = c + " --workspace"
+  c = "#{c} --workspace"
   _ = sh(c)
-  d := c + " --release"
+  d := "#{c} --release"
   _ = sh(d)
   run_it("make #{t}")
   check := Check{ cmd: "make #{t}", timeout: 5m }

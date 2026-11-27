@@ -876,9 +876,9 @@ fn size() -> Vec<Adversary> {
     let ring = {
         let mut body = "    mut a0 := \"make\"\n".to_owned();
         for i in 1..50_000 {
-            let _ = writeln!(body, "    a{i} := a{} + \" x\"", i - 1);
+            let _ = writeln!(body, "    a{i} := \"#{{a{}}} x\"", i - 1);
         }
-        body.push_str("    a0 = a49999 + \" #{run.id}\"\n");
+        body.push_str("    a0 = \"#{a49999} #{run.id}\"\n");
         for i in (0..50_000).rev() {
             let _ = writeln!(body, "    _ = sh(a{i})");
         }
@@ -888,7 +888,7 @@ fn size() -> Vec<Adversary> {
     // to 4,002, and the body's 4,001 lines one `too-many-lines` warning at the proc's name.
     let calls = {
         let mut text = "go :: proc(t: str) {\n  mut cmd := \"make\"\n".to_owned();
-        text.push_str(&"  cmd = cmd + \" #{t}\"\n".repeat(2_000));
+        text.push_str(&"  cmd = \"#{cmd} #{t}\"\n".repeat(2_000));
         text.push_str(&"  _ = sh(cmd)\n".repeat(2_000));
         text.push_str("}\n");
         let pasted = "sh pastes #{t} into the command unquoted";
@@ -930,7 +930,7 @@ fn size() -> Vec<Adversary> {
         // An operator chain nests as it folds, so a long one crosses the bound.
         Adversary::new(
             "size/a_line_of_160000_terms",
-            entry(format!("X :: {}\"a\"\n", "\"a\" + ".repeat(160_000))),
+            entry(format!("X :: {}1\n", "1 + ".repeat(160_000))),
             errors(&[(ENTRY, 1, &format!("nesting deeper than {NESTING}"))]),
         ),
         Adversary::new(

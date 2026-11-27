@@ -59,7 +59,7 @@ fn read(dir: &Path, name: &str) -> String {
 #[test]
 fn a_service_lists_copies_moves_links_and_locks_with_fs() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "svc:interval"; import "std:fs"; import "std:path"
+        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:path"
 
 keeper :: service(interval) {
   every     100ms
@@ -71,13 +71,13 @@ keeper :: service(interval) {
       match fs.list_dir("site — 日本") {
         Ok(names) => {
           for name in names {
-            out = out + "list " + name + "\n"
+            out = "#{out}list #{name}\n"
           }
         }
-        Err(err) => out = out + "list failed: #{err.message}\n"
+        Err(err) => out = "#{out}list failed: #{err.message}\n"
       }
       for page in fs.glob("site — 日本/**/*.md") ?? [ ] {
-        out = out + "glob " + page + "\n"
+        out = "#{out}glob #{page}\n"
       }
       _ = fs.copy("site — 日本", "backup ✓")
       _ = fs.move("backup ✓/index.md", "backup ✓/moved — ü.md")
@@ -85,8 +85,8 @@ keeper :: service(interval) {
       _ = fs.append_file("deploy.log", "二 — \"two\"\n")
       _ = fs.symlink("site — 日本", "current")
       match fs.stat("current") {
-        Ok(stat) => out = out + "stat #{stat.is_link} #{stat.is_dir}\n"
-        Err(serr) => out = out + "stat failed: #{serr.message}\n"
+        Ok(stat) => out = "#{out}stat #{stat.is_link} #{stat.is_dir}\n"
+        Err(serr) => out = "#{out}stat failed: #{serr.message}\n"
       }
       outside := path.abs("from-temp.txt")
       with fs.temp_dir() {
@@ -101,7 +101,7 @@ keeper :: service(interval) {
     }
   }
 }
-"#,
+"##,
     );
     let site = dir.path().join("site — 日本");
     std::fs::create_dir_all(site.join("docs/深い")).expect("seed the site");

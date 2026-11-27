@@ -16,7 +16,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut deep := "{\"value\":\"日本 ✓\"}"
     for _ in 1..<128 {
-      deep = "{\"inner\":" + deep + "}"
+      deep = "{\"inner\":#{deep}}"
     }
     match json.decode[Nest](deep) {
       Ok(nest) => $ echo #{innermost(nest)}

@@ -5,7 +5,7 @@
 import "std:env"
 
 TOKEN :: env.get("GH_TOKEN")
-NEEDS :: TOKEN + "/x" // error: cannot apply + to str? and str // hint: TOKEN may be nil: check it first with if TOKEN != nil { … }, or give a fallback: TOKEN ?? …
+NEEDS :: TOKEN + "/x" // error: + takes no strings // hint: TOKEN may be nil: check it first with if TOKEN != nil { … }, or give a fallback: TOKEN ?? …
 OK    :: env.get("GH_TOKEN") ?? "none"
 
 reads :: proc(repo: str, label: str = env.get("LABEL") ?? "ラベル") {

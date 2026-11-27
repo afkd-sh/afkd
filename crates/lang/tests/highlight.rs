@@ -543,7 +543,7 @@ fn path_is_a_namespace_only_before_a_dot() {
 fn str_is_the_type_and_before_a_dot_the_package() {
     // `str` paints as the text type wherever a type is written, and as the std package when
     // a `.` follows it; the package's own proc after the `.` keeps the ink.
-    let src = "tidy :: proc(text: str) -> str {\n  text := str.trim(\"  rapport — 日本 \" + text)\n  return text\n}\n";
+    let src = "tidy :: proc(text: str) -> str {\n  text := str.trim(text) // rapport — 日本\n  return text\n}\n";
     assert_eq!(role_of(src, "str", 0), Role::Identity);
     assert_eq!(role_of(src, "str", 1), Role::Identity);
     assert_eq!(role_of(src, "str", 2), Role::Identity);
@@ -556,7 +556,7 @@ fn str_is_the_type_and_before_a_dot_the_package() {
 fn bool_is_the_type_and_before_a_dot_the_package() {
     // `bool` paints as the type wherever a type is written, and as the std package when a
     // `.` follows it; the package's own procs after the `.` keep the ink.
-    let src = "verbose :: proc(flag: str) -> bool? {\n  on: bool = bool.parse_str(flag + \" — 日本\") ?? false\n  return bool.from_str(bool.to_str(on)) ?? nil\n}\n";
+    let src = "verbose :: proc(flag: str) -> bool? {\n  on: bool = bool.parse_str(flag) ?? false // 日本\n  return bool.from_str(bool.to_str(on)) ?? nil\n}\n";
     for nth in 0..5 {
         assert_eq!(role_of(src, "bool", nth), Role::Identity, "bool #{nth}");
     }
@@ -571,7 +571,7 @@ fn bool_is_the_type_and_before_a_dot_the_package() {
 fn string_is_a_plain_name() {
     // `string` is no type word: a local, a field or a parameter of that name keeps the ink,
     // and so does the word where a type is written, which the language refuses.
-    let src = "label :: proc(string: str) -> string {\n  string := str.upper(string) + \" — 日本\"\n  return string\n}\n";
+    let src = "label :: proc(string: str) -> string {\n  string := str.upper(string) // 日本\n  return string\n}\n";
     for nth in 0..5 {
         assert_eq!(role_of(src, "string", nth), Role::Plain, "string {nth}");
     }
@@ -755,7 +755,7 @@ fn bare_members_are_capitalised_names_and_field_access_is_not() {
     // of a field, of a call's or an index's result, of a copy index and the point in a float
     // are not a value's.
     use Role::*;
-    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == Blocked {\n    return Blocked\n  }\n  board.move_to(card, \"In Progress\", at=Top)\n  ok := fs.is_file(path) && contains(stages, Canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(Rejected) } // 日本 ✓\n  return Approved\n}\n";
+    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == Blocked {\n    return Blocked\n  }\n  board.move_to(card, \"In Progress\", at=Top)\n  ok := fs.is_file(path) && contains(stages, Canary)\n  r := \"a\".len + 1.5 + svc.0.port + parse(x).y + seen[0].z\n  for _ in 0..<3 { log(Rejected) } // 日本 ✓\n  return Approved\n}\n";
     assert_roles(
         src,
         &[

@@ -3,13 +3,20 @@
 //! same `#{…}` on a `$` line passes it as exactly one argument. The rule warns at each `#{…}`
 //! of a string written in an `sh` call. Moving the string into a local changes nothing, so it
 //! also warns at the call for each `:=` local the call runs that is given a `#{…}`: by its
-//! `:=`, by an `=` anywhere in its body, or through a `+`, directly or through another such
-//! local. Parameters, fields, what a call returns and the rest are commands held as data,
-//! which is what `sh` is for, and are not followed.
+//! `:=`, by an `=` anywhere in its body, or through a `#{local}` of another such local, and
+//! through other locals and rings of them. Parameters, fields, what a call returns and the
+//! rest are commands held as data, which is what `sh` is for, and are not followed.
+//!
+//! A `#{name}` is followed as the local `name` where `name` is a `:=` local given a `#{…}`,
+//! and it pastes where it is not. In the call's own string, `#{name}` reads a local that
+//! is followed, and a `#{name}` whose local is given no `#{…}` is a paste of its own, like
+//! any other `#{…}`. Inside another local's value, `#{name}` reads a local only when every
+//! `:=` and `=` of `name` gives it a string literal, so a command built up by
+//! `cmd = "#{cmd} …"` is followed and a local holding data, as in `b := branch`, is a paste.
 //!
 //! The hint writes the safe form where it runs the same command: the call as a `$` line with
 //! the same options, each `#{…}` written inside shell quotes lifted out of them, since a `$`
-//! line quotes it as a word of its own; and for a local built up by `cmd = cmd + …` in
+//! line quotes it as a word of its own; and for a local built up by `cmd = "#{cmd} …"` in
 //! straight-line code, the `exec` list of its words. Where neither spells the same command,
 //! it names the safe form without writing it.
 //!
@@ -21,14 +28,12 @@
 //! for a local that warns, on the first call that warns at it, and kept for the rest.
 
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use super::{block_assignments, mut_places, strip_parens, Checker, Declared, Local, Scope};
-use crate::ast::{
-    Arg, AssignOp, BinaryOp, Block, Expr, ExprKind, Member, Stmt, StmtKind, StrLit, StrPart,
-};
+use crate::ast::{Arg, AssignOp, Block, Expr, ExprKind, Member, Stmt, StmtKind, StrPart};
 use crate::diag::{Diagnostic, Lint, Span};
 use crate::dollar;
 use crate::lexer::{is_identifier, lex, reads_back_as_a_dollar_line, TokenKind};
@@ -59,6 +64,12 @@ pub(super) struct BodyIndex<'a> {
     /// The first `:=` of each name in each block, by the name and the block's span, as its
     /// name's span.
     top_lets: HashMap<(&'a str, Span), Span>,
+    /// The names that are commands held as strings: every `:=` of the name in the body is
+    /// given a string literal, and every later assignment is a `=` of one or a
+    /// `name = "#{name}…"`. A `#{name}` of one is followed inside another local's value.
+    commands: HashSet<&'a str>,
+    /// The names a `:=` or an assignment gives anything else, which are not commands.
+    others: HashSet<&'a str>,
 }
 
 /// An assigning statement, as [`BodyIndex::assigns`] keeps it.
@@ -77,7 +88,7 @@ struct Assigned<'a> {
 enum Change<'a> {
     /// `name = value`.
     Set(&'a Expr),
-    /// `name = name + value`.
+    /// `name = "#{name}…"`: the string literal, whose first part reads what the name holds.
     Add(&'a Expr),
     /// `name` among a destructuring's targets, or written with an `<op>=` that is reported.
     Other,
@@ -124,12 +135,20 @@ impl<'a> BodyIndex<'a> {
         for entries in index.assigns.values_mut() {
             entries.sort_by_key(|entry| entry.at.start);
         }
+        let others = std::mem::take(&mut index.others);
+        index.commands.retain(|name| !others.contains(name));
         index
     }
 
     fn record(&mut self, stmt: &'a Stmt, block: Option<&'a Block>) {
         match &stmt.kind {
             StmtKind::Let { name, value, .. } => {
+                // A `:=` of a `match` arm is no block's, and its name is not a command.
+                if block.is_some() && is_string_literal(value) {
+                    self.commands.insert(&name.name);
+                } else {
+                    self.others.insert(&name.name);
+                }
                 if let Some(block) = block {
                     let local = Let {
                         name: &name.name,
@@ -145,18 +164,11 @@ impl<'a> BodyIndex<'a> {
             }
             StmtKind::Assign { target, op, value } => {
                 let change = match (&target.kind, op) {
-                    (ExprKind::Name(name), AssignOp::Set) => match &strip_parens(value).kind {
-                        // `name = name + v` adds `v` to what the name holds.
-                        ExprKind::Binary {
-                            op: BinaryOp::Add,
-                            lhs,
-                            rhs,
-                            ..
-                        } if matches!(&strip_parens(lhs).kind, ExprKind::Name(n) if n == name) => {
-                            Change::Add(rhs)
-                        }
-                        _ => Change::Set(value),
-                    },
+                    // `name = "#{name}…"` adds to what the name holds.
+                    (ExprKind::Name(name), AssignOp::Set) if appends_to(value, name) => {
+                        Change::Add(value)
+                    }
+                    (ExprKind::Name(_), AssignOp::Set) => Change::Set(value),
                     (ExprKind::Name(_), AssignOp::Compound { .. }) => Change::Other,
                     _ => Change::Part,
                 };
@@ -187,6 +199,13 @@ impl<'a> BodyIndex<'a> {
         let Some(root) = root_name(target).filter(|root| *root != "_") else {
             return;
         };
+        match change {
+            Change::Set(value) | Change::Add(value) if is_string_literal(value) => {}
+            Change::Set(_) | Change::Add(_) | Change::Other => {
+                self.others.insert(root);
+            }
+            Change::Part => {}
+        }
         self.assigns.entry(root).or_default().push(Assigned {
             at,
             change,
@@ -278,7 +297,7 @@ impl<'a> Found<'a> {
 enum Form {
     /// By its `:=` alone: the `$` command that runs the same, when one does.
     Fixed(Option<String>),
-    /// By its `:=` and `cmd = cmd + …`: the items of the `exec` list that runs the same,
+    /// By its `:=` and `cmd = "#{cmd} …"`: the items of the `exec` list that runs the same,
     /// when one does, and where its last such assignment ends, which a call must come after
     /// for that list to hold.
     Built {
@@ -336,11 +355,19 @@ struct Frame<'a> {
     found: Found<'a>,
 }
 
-/// A piece of the command a value spells, through parentheses and `+`.
+/// A piece of the command a value spells, through parentheses: the parts of a string
+/// literal, a bare name, or anything else.
+#[derive(Debug, Clone, Copy)]
 enum Piece<'a> {
-    Literal(&'a StrLit),
-    /// A name, with where it is read.
+    /// Text of a string literal, escapes resolved.
+    Text(&'a str),
+    /// A `#{…}` of a string literal, by its expression: a paste.
+    Interp(&'a Expr),
+    /// A bare value that is a name, with where it is read.
     Name(&'a str, Span),
+    /// A `#{name}` the caller's test says reads a local, with the `#{…}`'s expression: it
+    /// is followed as a [`Piece::Name`] is.
+    Local(&'a str, &'a Expr),
     Other,
 }
 
@@ -375,23 +402,51 @@ impl<'a> Checker<'a> {
         bound: &[Option<&'a Arg>],
     ) {
         let source = self.program.source(sc.file).text();
-        let pieces = pieces(cmd);
+        let mut pieces = pieces(cmd, |name| {
+            matches!(
+                sc.local(name),
+                Some(Local {
+                    declared: Declared::Let { .. },
+                    ..
+                })
+            )
+        });
+        // Settle each local the command reads: one given a `#{…}` is followed, and a `#{name}`
+        // whose local is given none is a paste of its own, like any other `#{…}`.
+        let mut held: Vec<Option<(Span, Rc<Given<'a>>)>> = Vec::with_capacity(pieces.len());
+        for piece in &mut pieces {
+            let (name, at) = match *piece {
+                Piece::Name(name, at) => (name, at),
+                Piece::Local(name, value) => (name, interp_span(source, value.span)),
+                _ => {
+                    held.push(None);
+                    continue;
+                }
+            };
+            let given = self
+                .run_local(sc, name)
+                .filter(|given| given.found.first.is_some());
+            if given.is_none() {
+                if let Piece::Local(_, value) = *piece {
+                    *piece = Piece::Interp(value);
+                }
+            }
+            held.push(given.map(|given| (at, given)));
+        }
         // Make the hint of every `#{…}` written in the call once for the call.
         let mut written: Option<String> = None;
-        for piece in &pieces {
+        for (piece, given) in pieces.iter().zip(held) {
             match *piece {
-                Piece::Literal(lit) => {
-                    for value in lit.interps() {
-                        let at = interp_span(source, value.span);
-                        let hint = written
-                            .get_or_insert_with(|| self.written_hint(sc.file, &pieces, sig, bound))
-                            .clone();
-                        let text = &source[at.start..at.end];
-                        self.interpolation_warning(sc.file, at, text, None, hint);
-                    }
+                Piece::Interp(value) => {
+                    let at = interp_span(source, value.span);
+                    let hint = written
+                        .get_or_insert_with(|| self.written_hint(sc.file, &pieces, sig, bound))
+                        .clone();
+                    let text = &source[at.start..at.end];
+                    self.interpolation_warning(sc.file, at, text, None, hint);
                 }
-                Piece::Name(name, at) => {
-                    let Some(given) = self.run_local(sc, name) else {
+                Piece::Name(name, _) | Piece::Local(name, _) => {
+                    let Some((at, given)) = given else {
                         continue;
                     };
                     let Some((first, text)) = given.found.first else {
@@ -435,7 +490,7 @@ impl<'a> Checker<'a> {
                     };
                     self.interpolation_warning(sc.file, at, text, Some(note), hint);
                 }
-                Piece::Other => {}
+                Piece::Text(_) | Piece::Other => {}
             }
         }
     }
@@ -450,14 +505,7 @@ impl<'a> Checker<'a> {
         bound: &[Option<&'a Arg>],
     ) -> String {
         let source = self.program.source(file).text();
-        let bits: Option<Vec<Bit<'_>>> = pieces
-            .iter()
-            .map(|piece| match piece {
-                Piece::Literal(lit) => Some(bits(source, lit)),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(|bits| bits.concat());
+        let bits: Option<Vec<Bit<'_>>> = pieces.iter().map(|piece| bit(source, piece)).collect();
         match bits.and_then(|bits| dollar_command(&bits)) {
             Some(command) => dollar_hint(
                 &self.written_options(file, sig, bound),
@@ -611,17 +659,20 @@ impl<'a> Checker<'a> {
         }
         let mut found = Found::default();
         let mut next = Vec::new();
+        // A `#{name}` reads a local only where `name` is `of` itself or a command, a local
+        // given nothing but string literals; any other `#{…}` is a paste.
+        let local = |name: &str| name == of.name || index.commands.contains(name);
         for &(at, value) in &values {
-            for piece in pieces(value) {
+            for piece in pieces(value, local) {
                 match piece {
-                    Piece::Literal(lit) => {
-                        for value in lit.interps() {
-                            let span = interp_span(source, value.span);
-                            found.add(span, &source[span.start..span.end]);
-                        }
+                    Piece::Interp(value) => {
+                        let span = interp_span(source, value.span);
+                        found.add(span, &source[span.start..span.end]);
                     }
-                    Piece::Name(name, _) => next.extend(index.resolve(sc, of, name, at)),
-                    Piece::Other => {}
+                    Piece::Name(name, _) | Piece::Local(name, _) => {
+                        next.extend(index.resolve(sc, of, name, at));
+                    }
+                    Piece::Text(_) | Piece::Other => {}
                 }
             }
         }
@@ -633,7 +684,9 @@ impl<'a> Checker<'a> {
     fn form(&self, sc: &Scope<'a>, index: &BodyIndex<'a>, of: &Let<'a>) -> Form {
         let source = self.program.source(sc.file).text();
         let rest = of.rest();
-        let mut values = vec![(of.at, of.value)];
+        // Each value with whether it is a `name = "#{name}…"`, whose first `#{…}` is the name
+        // reading itself.
+        let mut values = vec![(of.at, of.value, false)];
         let mut chosen = false;
         let mut adds_inline = true;
         let mut last_add = None;
@@ -641,34 +694,37 @@ impl<'a> Checker<'a> {
             match assigned.change {
                 Change::Set(value) => {
                     chosen = true;
-                    values.push((assigned.at, value));
+                    values.push((assigned.at, value, false));
                 }
                 Change::Add(value) => {
                     adds_inline &= assigned.block == Some(of.block);
                     last_add = last_add.max(Some(assigned.at.end));
-                    values.push((assigned.at, value));
+                    values.push((assigned.at, value, true));
                 }
                 Change::Other => chosen = true,
                 Change::Part => {}
             }
         }
-        // Spell the values' text only when each is string literals whose every `#{…}` reads a
+        // Spell the values' text only when each is a string literal whose every `#{…}` reads a
         // name that nothing assigns again, so a hint reading it at the call reads the same.
-        let spelled = |values: &[(Span, &'a Expr)]| -> Option<Vec<Bit<'a>>> {
+        // The self-read that opens an added value is dropped: it is the text so far.
+        let local = |name: &str| name == of.name || index.commands.contains(name);
+        let spelled = |values: &[(Span, &'a Expr, bool)]| -> Option<Vec<Bit<'a>>> {
             let mut out = Vec::new();
-            for (_, value) in values {
-                for piece in pieces(value) {
-                    let Piece::Literal(lit) = piece else {
-                        return None;
-                    };
-                    let stable = lit.interps().all(|value| {
-                        read_name(value)
-                            .is_some_and(|name| index.assigned_in(name, rest).is_empty())
-                    });
-                    if !stable {
-                        return None;
+            for &(_, value, adds) in values {
+                let mut parts = pieces(value, local).into_iter().peekable();
+                if adds && matches!(parts.peek(), Some(Piece::Local(name, _)) if *name == of.name) {
+                    parts.next();
+                }
+                for piece in parts {
+                    if let Piece::Interp(value) = piece {
+                        let stable = read_name(value)
+                            .is_some_and(|name| index.assigned_in(name, rest).is_empty());
+                        if !stable {
+                            return None;
+                        }
                     }
-                    out.extend(bits(source, lit));
+                    out.push(bit(source, &piece)?);
                 }
             }
             Some(out)
@@ -718,28 +774,42 @@ fn list_hint(options: &str, items: &str) -> String {
     )
 }
 
-/// The pieces of the command `value` spells, in written order, through parentheses and `+`.
-fn pieces(value: &Expr) -> Vec<Piece<'_>> {
-    let mut pieces = Vec::new();
-    let mut todo = vec![value];
-    while let Some(value) = todo.pop() {
-        let value = strip_parens(value);
-        match &value.kind {
-            ExprKind::Binary {
-                op: BinaryOp::Add,
-                lhs,
-                rhs,
-                ..
-            } => {
-                todo.push(rhs);
-                todo.push(lhs);
-            }
-            ExprKind::Str(lit) => pieces.push(Piece::Literal(lit)),
-            ExprKind::Name(name) => pieces.push(Piece::Name(name, value.span)),
-            _ => pieces.push(Piece::Other),
-        }
+/// The pieces of the command `value` spells, in written order, through parentheses only:
+/// `+` builds no string, so a `+` value is [`Piece::Other`]. A string literal is split into
+/// its parts, and a `#{…}` whose expression, through parentheses, is a bare name `local`
+/// holds for is a [`Piece::Local`].
+fn pieces(value: &Expr, local: impl Fn(&str) -> bool) -> Vec<Piece<'_>> {
+    let value = strip_parens(value);
+    match &value.kind {
+        ExprKind::Str(lit) => lit
+            .parts
+            .iter()
+            .map(|part| match part {
+                StrPart::Text(text) => Piece::Text(text),
+                StrPart::Interp(expr) => match &strip_parens(expr).kind {
+                    ExprKind::Name(name) if local(name) => Piece::Local(name, expr),
+                    _ => Piece::Interp(expr),
+                },
+            })
+            .collect(),
+        ExprKind::Name(name) => vec![Piece::Name(name, value.span)],
+        _ => vec![Piece::Other],
     }
-    pieces
+}
+
+/// Whether `value`, through parentheses, is a string literal.
+fn is_string_literal(value: &Expr) -> bool {
+    matches!(strip_parens(value).kind, ExprKind::Str(_))
+}
+
+/// Whether `value`, assigned to `name`, is a string literal whose first part reads `name`:
+/// `name = "#{name}…"`.
+fn appends_to(value: &Expr, name: &str) -> bool {
+    let ExprKind::Str(lit) = &strip_parens(value).kind else {
+        return false;
+    };
+    matches!(lit.parts.first(), Some(StrPart::Interp(first))
+        if matches!(&strip_parens(first).kind, ExprKind::Name(n) if n == name))
 }
 
 /// The name a target is rooted at: the name itself, or the one its fields and items are
@@ -785,18 +855,17 @@ fn interp_span(source: &str, value: Span) -> Span {
     }
 }
 
-/// The bits of `lit`: its decoded text, and each `#{…}` as `source` writes it.
-fn bits<'a>(source: &'a str, lit: &'a StrLit) -> Vec<Bit<'a>> {
-    lit.parts
-        .iter()
-        .map(|part| match part {
-            StrPart::Text(text) => Bit::Text(text),
-            StrPart::Interp(value) => {
-                let at = interp_span(source, value.span);
-                Bit::Interp(&source[at.start..at.end])
-            }
-        })
-        .collect()
+/// The bit `piece` is: its decoded text, or a `#{…}` as `source` writes it. `None` for a
+/// piece that is neither, which no `$` line spells.
+fn bit<'a>(source: &'a str, piece: &Piece<'a>) -> Option<Bit<'a>> {
+    match *piece {
+        Piece::Text(text) => Some(Bit::Text(text)),
+        Piece::Interp(value) => {
+            let at = interp_span(source, value.span);
+            Some(Bit::Interp(&source[at.start..at.end]))
+        }
+        Piece::Name(..) | Piece::Local(..) | Piece::Other => None,
+    }
 }
 
 /// `bits` as one character or one `#{…}` each, so each step sees the next across them.
@@ -1061,7 +1130,7 @@ fn exec_item(word: &[Part<'_>], is_str: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{DeclValue, Item};
+    use crate::ast::{DeclValue, Item, StrLit};
     use crate::parser::parse;
 
     /// The bits of `text`, where each `#{…}` is an interpolation as written.
@@ -1084,6 +1153,12 @@ mod tests {
 
     /// The statements of proc `p`, whose body is `body`, which must parse clean.
     fn parsed(body: &str) -> (String, Vec<Stmt>) {
+        let (src, block) = parsed_block(body);
+        (src, block.stmts)
+    }
+
+    /// The body of proc `p`, which is `body`, which must parse clean.
+    fn parsed_block(body: &str) -> (String, Block) {
         let src = format!("p :: proc() {{\n  {body}\n}}\n");
         let parsed = parse(&src, crate::agent::fixture());
         assert!(
@@ -1097,7 +1172,7 @@ mod tests {
         let DeclValue::Proc(proc) = decl.value else {
             panic!("p is a proc");
         };
-        (src, proc.body.stmts)
+        (src, proc.body)
     }
 
     /// `lit`'s text as the language reads it, each `#{…}` written `«#{…}»`.
@@ -1346,6 +1421,50 @@ mod tests {
                 "{text:?} has no items"
             );
         }
+    }
+
+    #[test]
+    fn a_string_literal_is_split_into_text_and_locals() {
+        let (src, block) = parsed_block("line := \"#{base} status — 日本 #{dir}\"");
+        let [Stmt {
+            kind: StmtKind::Let { value, .. },
+            ..
+        }] = block.stmts.as_slice()
+        else {
+            panic!("one :=");
+        };
+        let got = pieces(value, |name| name == "base");
+        let [Piece::Local("base", local), Piece::Text(" status — 日本 "), Piece::Interp(interp)] =
+            got.as_slice()
+        else {
+            panic!("a local, text and an interpolation: {got:?}");
+        };
+        assert_eq!(bit(&src, &got[2]), Some(Bit::Interp("#{dir}")));
+        assert_eq!(bit(&src, &got[1]), Some(Bit::Text(" status — 日本 ")));
+        assert_eq!(bit(&src, &got[0]), None, "a local is no bit");
+        assert_eq!(&src[interp_span(&src, local.span).start..][..7], "#{base}");
+        assert_eq!(&src[interp_span(&src, interp.span).start..][..6], "#{dir}");
+        // A `+` builds no string, so it is no piece of one.
+        let (_, block) = parsed_block("x := a + b");
+        let [Stmt {
+            kind: StmtKind::Let { value, .. },
+            ..
+        }] = block.stmts.as_slice()
+        else {
+            panic!("one :=");
+        };
+        assert!(matches!(pieces(value, |_| true).as_slice(), [Piece::Other]));
+    }
+
+    #[test]
+    fn the_commands_are_the_names_given_nothing_but_string_literals() {
+        let (_, block) = parsed_block(
+            "c := \"cargo test\"\n  c = \"#{c} --workspace\"\n  b := branch\n  d := \"x\"\n  d = b",
+        );
+        let index = BodyIndex::new(&block);
+        let mut commands: Vec<&str> = index.commands.iter().copied().collect();
+        commands.sort_unstable();
+        assert_eq!(commands, ["c"]);
     }
 
     #[test]

@@ -1712,7 +1712,7 @@ t :: proc() {
     );
     assert_eq!(
         errors.lines().next(),
-        Some("daemon.afk:4:8: error: cannot apply + to int and str"),
+        Some("daemon.afk:4:8: error: + takes no strings"),
         "{errors}"
     );
 }
@@ -1908,7 +1908,7 @@ fn an_assignment_to_a_secret_field_is_marked_to_mask_what_it_stores() {
     // destructuring's target; a field that is not secret and
     // a plain local are not marked.
     let program = tracker_ir_of(
-        r#"import "afkd"; import "svc:manual"
+        r##"import "afkd"; import "svc:manual"
 import "@test/tracker"
 
 pair :: proc() -> (str, int) {
@@ -1919,7 +1919,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut ws := tracker.Workspace{ api_key: "tok-first" }
     ws.api_key = "tok-second-秘密"
-    ws.api_key = ws.api_key + "-tail"
+    ws.api_key = "#{ws.api_key}-tail"
     mut wss: list[tracker.Workspace] = [ ws ]
     wss[0].api_key = "tok-third"
     mut n := 0
@@ -1930,7 +1930,7 @@ site :: service(manual) {
     $ echo #{ws.api_key} #{n} #{plain} #{len(wss)}
   }
 }
-"#,
+"##,
         &[],
     );
     let marked: Vec<Vec<bool>> = slot(service(&program, "site"), "on_run")

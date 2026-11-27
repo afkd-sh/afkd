@@ -981,7 +981,7 @@ run_tests :: proc(run: afkd.Run) -> bool {
   tests := $(timeout=30m) cargo test --workspace
   match tests {
     Ok(_) => true
-    Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", e.stdout + e.stderr) {
+    Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", "#{e.stdout}#{e.stderr}") {
       Ok(_) => false
       Err(err) => fail("cannot keep the test output: #{err.message}")
     }
@@ -1024,7 +1024,7 @@ REPO :: "/home/you/src/app"
 check :: proc(run: afkd.Run, name: str, args: list[str]) -> bool {
   match exec(list.concat([ "cargo" ], args), timeout=30m) {
     Ok(_) => true
-    Err(r) => match fs.write_file("#{run.scratch_dir}/#{name}.log", r.stdout + r.stderr) {
+    Err(r) => match fs.write_file("#{run.scratch_dir}/#{name}.log", "#{r.stdout}#{r.stderr}") {
       Ok(_) => false
       Err(err) => fail("cannot keep the #{name} output: #{err.message}")
     }
@@ -1087,8 +1087,8 @@ Check :: struct { name: str, ok: bool, log: str }
 /// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
   match exec([ "cargo", name ], timeout=30m) {
-    Ok(r) => Check{ name, ok: true, log: r.stdout + r.stderr }
-    Err(e) => Check{ name, ok: false, log: e.stdout + e.stderr }
+    Ok(r) => Check{ name, ok: true, log: "#{r.stdout}#{r.stderr}" }
+    Err(e) => Check{ name, ok: false, log: "#{e.stdout}#{e.stderr}" }
   }
 }
 
@@ -1211,7 +1211,7 @@ run_tests :: proc(run: afkd.Run) -> bool {
   tests := $(timeout=30m) cargo test --workspace
   match tests {
     Ok(_) => true
-    Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", e.stdout + e.stderr) {
+    Err(e) => match fs.write_file("#{run.scratch_dir}/tests.log", "#{e.stdout}#{e.stderr}") {
       Ok(_) => false
       Err(err) => fail("cannot keep the test output: #{err.message}")
     }
@@ -1448,7 +1448,10 @@ fixer :: agent(claude) {
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
     Ok(_) => true
-    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+    Err(r) => match fs.write_file(
+      "#{run.scratch_dir}/#{check.name}.log",
+      "#{r.stdout}#{r.stderr}",
+    ) {
       Ok(_) => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
@@ -1684,7 +1687,10 @@ fixer :: agent(claude) {
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
     Ok(_) => true
-    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+    Err(r) => match fs.write_file(
+      "#{run.scratch_dir}/#{check.name}.log",
+      "#{r.stdout}#{r.stderr}",
+    ) {
       Ok(_) => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
@@ -1882,7 +1888,10 @@ fixer :: agent(claude) {
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
     Ok(_) => true
-    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+    Err(r) => match fs.write_file(
+      "#{run.scratch_dir}/#{check.name}.log",
+      "#{r.stdout}#{r.stderr}",
+    ) {
       Ok(_) => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
@@ -2124,7 +2133,10 @@ fixer :: agent(claude) {
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
     Ok(_) => true
-    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+    Err(r) => match fs.write_file(
+      "#{run.scratch_dir}/#{check.name}.log",
+      "#{r.stdout}#{r.stderr}",
+    ) {
       Ok(_) => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
@@ -2445,7 +2457,10 @@ fixer :: agent(claude) {
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
     Ok(_) => true
-    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+    Err(r) => match fs.write_file(
+      "#{run.scratch_dir}/#{check.name}.log",
+      "#{r.stdout}#{r.stderr}",
+    ) {
       Ok(_) => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
@@ -2687,7 +2702,10 @@ build_jail :: jail {
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
     Ok(_) => true
-    Err(r) => match fs.write_file("#{run.scratch_dir}/#{check.name}.log", r.stdout + r.stderr) {
+    Err(r) => match fs.write_file(
+      "#{run.scratch_dir}/#{check.name}.log",
+      "#{r.stdout}#{r.stderr}",
+    ) {
       Ok(_) => false
       Err(err) => fail("cannot keep the #{check.name} output: #{err.message}")
     }
@@ -3204,7 +3222,7 @@ report_add_line :: proc(report: Report, line: str) -> Report {
 report_write :: proc(report: Report, path: str) -> result[nil, fs.Error] {
   mut text := "# #{report.title}\n"
   for line in report.lines {
-    text = text + "- #{line}\n"
+    text = "#{text}- #{line}\n"
   }
   fs.write_file(path, text)
 }
@@ -3477,7 +3495,7 @@ recheck_down_sites :: proc(down: map[str, str]) -> map[str, str] {
 write_report :: proc(down: map[str, str], run: afkd.Run) -> str {
   mut report := "#{len(down)} site(s) down:\n"
   for name, team in down {
-    report = report + "- #{name}: page #{team}\n"
+    report = "#{report}- #{name}: page #{team}\n"
   }
   path := "#{run.scratch_dir}/down.md"
   match fs.write_file(path, report) {

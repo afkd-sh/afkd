@@ -6,8 +6,8 @@ sums :: proc(n: int, d: duration, xs: list[str], ~name: str) {
   a := n + 1 * 2 - n / 3
   b := d + 30s - 1m
   c := list.concat(xs, [ "日本" ])
-  e := name + "-suffix"
-  f := n + d // error: cannot apply + to int and duration // hint: + takes two ints, two floats, two durations or two strings
+  e := "#{name}-suffix"
+  f := n + d // error: cannot apply + to int and duration // hint: + takes two ints, two floats or two durations
   g := -d
   h := -name // error: cannot apply - to str // hint: - negates an int, float or duration
   i := xs + [ 1 ] // error: + takes no lists // hint: write list.concat(xs, [ 1 ])

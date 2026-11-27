@@ -10,7 +10,7 @@ typed :: service(fswatch) {
   paths [ "src" ]
   on_run proc(run: afkd.Run, changes: list[str]) {
     cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
-    more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats, two durations or two strings
+    more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats or two durations
     shout(run) // error: expected str, found afkd.Run // note: parameter text of shout is declared here (daemon.afk:55)
   }
 }
@@ -19,7 +19,7 @@ untyped :: service(fswatch) {
   paths [ "src" ]
   on_run proc(run, changes) {
     cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
-    more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats, two durations or two strings
+    more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats or two durations
     shout(run) // error: expected str, found afkd.Run // note: parameter text of shout is declared here (daemon.afk:55)
   }
 }

@@ -12,6 +12,6 @@ scan :: proc(text: str) -> str {
   c := re.replace(("foo(?=bar)"), text, "") ?? "" // error: invalid pattern "foo(?=bar)" at character 4: look-around, including look-ahead and look-behind, is not supported // hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
   d := re.match("\\p{Klingon}+", text) ?? false // error: invalid pattern "\p{Klingon}+" at character 1: Unicode property not found
   e := re.find_all("\\w{1000}{1000}", text) ?? [ ] // error: the pattern compiles past the 10 MiB size limit // hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
-  f := re.match("(" + text, text) ?? false
+  f := re.match("(#{text}", text) ?? false
   "#{a} #{len(b)} #{c} #{d} #{len(e)} #{f}"
 }

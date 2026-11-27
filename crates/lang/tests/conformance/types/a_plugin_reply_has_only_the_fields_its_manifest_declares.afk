@@ -25,7 +25,7 @@ site :: service(manual) {
     _ = r.cost // error: scribe.Reply has no field "cost" // hint: its fields are value, score, tags and verdict
     _ = r.duration // error: scribe.Reply has no field "duration" // hint: its fields are value, score, tags and verdict
     _ = r.error // error: scribe.Reply has no field "error" // hint: its fields are value, score, tags and verdict
-    bad := r.score + "x" // error: cannot apply + to int and str // hint: write "#{r.score}x"
+    bad := r.score + "x" // error: + takes no strings // hint: write "#{r.score}x"
     wrong: str = r.tags // error: expected str, found list[str]
     $ echo #{bad} #{wrong}
     d := ask thinker("think it over ✓") ?? ""

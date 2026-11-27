@@ -10,4 +10,4 @@ QUOTE :: SITES["nope"] // error: constant map SITES has no key "nope" // hint: i
 AT    :: [ 1, 2, 3 ][5] // error: index 5 is out of range for a list of 3 items // hint: its indexes are 0 to 2
 NEG   :: [ 1 ][-1] // error: index -1 is out of range for a list of 1 item // hint: its indexes are 0 to 0
 AFTER :: DIV + 1
-TYPE  :: "a" + 1 // error: cannot apply + to str and int // hint: write "a1"
+TYPE  :: "a" + 1 // error: + takes no strings // hint: write "a1"

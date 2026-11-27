@@ -1144,7 +1144,13 @@ impl<'a> Writer<'a> {
         };
         match want {
             Ty::Int => arithmetic(self, ["+", "-"][op.index(2)], Ty::Int),
-            Ty::Text => arithmetic(self, "+", Ty::Text),
+            // A string is built by interpolation: `+` joins none, so the slip keeps it.
+            Ty::Text if self.slip == Some(Slip::WrongOperand) => arithmetic(self, "+", Ty::Text),
+            Ty::Text => {
+                let left = self.operand(a, Ty::Text);
+                let right = self.operand(b, Ty::Text);
+                format!("\"#{{{left}}}#{{{right}}}\"")
+            }
             Ty::Duration => arithmetic(self, "+", Ty::Duration),
             Ty::Bool => {
                 let (symbol, of) = [

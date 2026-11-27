@@ -12,23 +12,23 @@ A4   :: [ A3, A3, A3, A3, A3, A3, A3, A3, A3, A3 ]
 AT   :: [ A4, A4, A4, A4, A4, A4, A4, A4, A4 ]
 OVER :: [ A4, A4, A4, A4, A4, A4, A4, A4, A4, [ ] ] // error: value larger than 100000 values // hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
 READ :: [ OVER ]
-S0   :: S1 + S1
-S1   :: S2 + S2
-S2   :: S3 + S3
-S3   :: S4 + S4
-S4   :: S5 + S5
-S5   :: S6 + S6
-S6   :: S7 + S7
-S7   :: S8 + S8
-S8   :: S9 + S9
-S9   :: S10 + S10
-S10  :: S11 + S11
-S11  :: S12 + S12
-S12  :: S13 + S13
-S13  :: S14 + S14
-S14  :: S15 + S15
-S15  :: S16 + S16
-S16  :: S17 + S17
-S17  :: S18 + S18
+S0   :: "#{S1}#{S1}"
+S1   :: "#{S2}#{S2}"
+S2   :: "#{S3}#{S3}"
+S3   :: "#{S4}#{S4}"
+S4   :: "#{S5}#{S5}"
+S5   :: "#{S6}#{S6}"
+S6   :: "#{S7}#{S7}"
+S7   :: "#{S8}#{S8}"
+S8   :: "#{S9}#{S9}"
+S9   :: "#{S10}#{S10}"
+S10  :: "#{S11}#{S11}"
+S11  :: "#{S12}#{S12}"
+S12  :: "#{S13}#{S13}"
+S13  :: "#{S14}#{S14}"
+S14  :: "#{S15}#{S15}"
+S15  :: "#{S16}#{S16}"
+S16  :: "#{S17}#{S17}"
+S17  :: "#{S18}#{S18}"
 S18  :: "0123456789abcdef"
-TEXT :: S0 + "✓"                                    // error: value larger than 4 MiB of text // hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
+TEXT :: "#{S0}✓"                                    // error: value larger than 4 MiB of text // hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole

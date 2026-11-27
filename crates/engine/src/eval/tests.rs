@@ -9507,7 +9507,7 @@ show_found :: proc(pattern: str, text: str) -> str {
   match re.find_all(pattern, text) {
     Ok(found) => {
       mut out := "#{len(found)}:"
-      for f in found { out = out + " <" + f + ">" }
+      for f in found { out = "#{out} <#{f}>" }
       return out
     }
     Err(err) => return "Err: #{err.message}"
@@ -9528,11 +9528,11 @@ fn re_calls_give_a_result() {
     // checker cannot see (§14.14); the run goes on past it. Pattern syntax and the matching
     // rules are `re.rs`'s tables; here is how the language reads the result.
     let h = Harness::new(
-        r#"log := (sh("git log --format=%s") ?? fail("no output")).stdout
+        r##"log := (sh("git log --format=%s") ?? fail("no output")).stdout
 open := "("
-$ echo #{show_match("(?m)^fix\\(", log)} #{show_match("^deploy", log)} #{show_match(open + "日本", log)}
+$ echo #{show_match("(?m)^fix\\(", log)} #{show_match("^deploy", log)} #{show_match("#{open}日本", log)}
 $ echo #{show_found("PROJ-[0-9]+", log)} #{show_found("(?i)proj-([0-9]+)", log)} #{show_found(open, log)}
-$ echo #{show_replaced("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] $1:")} #{show_replaced(open, log, "x")}"#,
+$ echo #{show_replaced("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] $1:")} #{show_replaced(open, log, "x")}"##,
         SHOW_RE,
     );
     h.commands.push_shell(ShellOutcome {
@@ -9760,7 +9760,7 @@ show_maps :: proc(text: str, sep: str) -> str {
   match csv.decode(text, sep=sep) {
     Ok(rows) => {
       mut out := "#{len(rows)}:"
-      for row in rows { out = out + " <" + (row["vara"] ?? "?") + "=" + (row["öre"] ?? "?") + ">" }
+      for row in rows { out = "#{out} <#{row["vara"] ?? "?"}=#{row["öre"] ?? "?"}>" }
       return out
     }
     Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
@@ -9771,7 +9771,7 @@ show_rows :: proc(text: str, sep: str) -> str {
   match csv.decode_rows(text, sep=sep) {
     Ok(rows) => {
       mut out := "#{len(rows)}:"
-      for row in rows { out = out + " [" + row[0] + "|" + row[1] + "]" }
+      for row in rows { out = "#{out} [#{row[0]}|#{row[1]}]" }
       return out
     }
     Err(err) => return "#{err.line * 1000 + err.column} #{err.message}"
@@ -10312,7 +10312,7 @@ show_rows :: proc(text: str) -> str {
     Ok(rows) => {
       mut out := "#{len(rows)}:"
       for row in rows {
-        out = out + " [" + row.name + "|#{row.level}|#{row.seats ?? -1}|#{len(row.tags)}]"
+        out = "#{out} [#{row.name}|#{row.level}|#{row.seats ?? -1}|#{len(row.tags)}]"
       }
       return out
     }
@@ -12652,7 +12652,7 @@ fn a_value_assigned_to_a_secret_field_is_masked_from_then_on() {
     // assigned a text is not a secret.
     let h = Harness::files(&[(
         "daemon.afk",
-        r#"import "afkd"; import "svc:manual"
+        r##"import "afkd"; import "svc:manual"
 import "@test/tracker"
 
 WS :: tracker.Workspace{ api_key: "tok-first" }
@@ -12670,7 +12670,7 @@ site :: service(manual) {
     $ echo #{ws.api_key}
     ws.api_key = "tok-second-秘密"
     $ echo #{ws.api_key}
-    ws.api_key = ws.api_key + "-tail"
+    ws.api_key = "#{ws.api_key}-tail"
     $ echo #{ws.api_key}
     mut wss: list[tracker.Workspace] = [ ws ]
     wss[0].api_key = "tok-third"
@@ -12684,7 +12684,7 @@ site :: service(manual) {
     }
   }
 }
-"#,
+"##,
     )]);
     let (signal, lines, labels) = masked_run(&h, &EchoingCalls);
     let tokens = [

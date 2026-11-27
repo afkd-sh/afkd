@@ -9,9 +9,9 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut deep := "1"
     for _ in 0..<200 {
-      deep = "{\"名前\":" + deep + "}"
+      deep = "{\"名前\":#{deep}}"
     }
-    match json.decode[int]("\n" + deep) {
+    match json.decode[int]("\n#{deep}") {
       Ok(_) => $ echo never
       Err(err) => fail(err.message)
     }

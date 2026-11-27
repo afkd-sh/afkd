@@ -3972,7 +3972,7 @@ fn a_fenced_left_operand_leads_the_follower_with_its_operator() {
     let before = "PROMPT :: (`
   Review the tree.
   `
-  + \"Write review.ok if sound.\")
+  == \"Write review.ok if sound.\")
 TRIMMED :: (`
   名前 🦀
   `
@@ -3981,7 +3981,7 @@ TRIMMED :: (`
     let after = "PROMPT :: (`
   Review the tree.
   `
-+ \"Write review.ok if sound.\")
+== \"Write review.ok if sound.\")
 TRIMMED :: (`
   名前 🦀
   `

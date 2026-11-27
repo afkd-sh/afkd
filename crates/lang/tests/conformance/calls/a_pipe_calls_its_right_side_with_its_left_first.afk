@@ -17,6 +17,10 @@ shout :: proc(s: str) -> str {
   str.upper(s)
 }
 
+double :: proc(n: int) -> int {
+  n * 2
+}
+
 apply :: proc(s: str, step: proc(s: str) -> str) -> str {
   s |> step
 }
@@ -35,7 +39,7 @@ site :: service(manual) {
     xs := [ 3, 1 ]
     ys := [ 2 ]
     joined: list[int] = list.concat(xs, ys) |> sort
-    both: str = "a" + "b" |> shout
+    both: int = 1 + 2 |> double
     n: int = "42" |> int.from_str ?? 0
     empty: bool = xs |> len == 0
     missing: bool = !(xs |> contains(5))

@@ -3128,7 +3128,7 @@ report :: proc() -> str {
         // reference §6.7, §5.6: a proc that takes type parameters, built for two types, builds
         // its local proc, its local agent and the agent a local makes once, under its own
         // identity, so no `#2` copy is made.
-        let daemon = r#"import "ai:claude"; import "std:json"
+        let daemon = r##"import "ai:claude"; import "std:json"
 
 parse[T] :: proc(text: str) -> result[T, json.Error] {
   helper :: proc(s: str) -> str {
@@ -3138,7 +3138,7 @@ parse[T] :: proc(text: str) -> result[T, json.Error] {
   made := claude.agent(model="haiku")
   said := ask writer("read — 日本") ?? ""
   again := ask made(said) ?? ""
-  json.decode[T](helper(text + again))
+  json.decode[T](helper("#{text}#{again}"))
 }
 
 report :: proc() -> int {
@@ -3146,7 +3146,7 @@ report :: proc() -> int {
   b: list[str] = parse("[\"x\"]") ?? [ ]
   len(a) + len(b)
 }
-"#;
+"##;
         let (_, built) = checked_and_built(&[("daemon.afk", daemon)]);
         let procs = proc_identities(&built);
         assert!(procs.contains(&"parse[list[int]]"), "{procs:?}");

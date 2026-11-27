@@ -22,7 +22,7 @@ thinker :: agent(scribe.deep) { tier Large }
 review :: proc(a: claude.Agent, diff: str, model: str, ~effort: claude.Effort, ~t: duration) -> str {
   quick := ask a("Review this diff:\n#{diff}")
   deep := ask a("Review this diff:\n#{diff}", model=model, effort=effort, timeout=t)
-  (quick ?? "") + (deep ?? "")
+  "#{quick ?? ""}#{deep ?? ""}"
 }
 
 site :: service(manual) {

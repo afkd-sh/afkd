@@ -27,7 +27,7 @@ roots :: proc(mut m: map[str, str], repo: str) {
   need(SITES["blog"] ?? "/srv")
   need(BLOG_DIR)
   m["blog"] = "x"
-  m["n"] = (m["n"] ?? "") + "y"
+  m["n"] = "#{m["n"] ?? ""}y"
   $ echo #{a ?? ""} #{c ?? ""} #{d ?? ""} #{m["blog"] ?? "—"}
   f := m[1] // error: expected str, found int // hint: write "1"
 }

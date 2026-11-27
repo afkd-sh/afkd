@@ -426,7 +426,7 @@ mod tests {
              verify :: proc(name: str) -> bool {{\n  return name == \"all\"\n}}\n\n\
              /// Says a word.\n///\n/// Parameters:\n///   card : The card.\n\
              ///   word : The word.\n\
-             say :: proc(card: str, word: str) {{\n  io.println(card + word)\n}}\n\n\
+             say :: proc(card: str, word: str) {{\n  io.println(\"#{{card}}#{{word}}\")\n}}\n\n\
              unused :: proc() {{\n  io.println(\"never\")\n}}\n\n\
              coder :: agent(claude) {{ tools lint }}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \

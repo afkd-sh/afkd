@@ -15,7 +15,7 @@ shout :: proc(s: str) -> str {
 
 go :: proc(x: str) {
   y := take(split(x)) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
-  m := split(x) + "!" // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  m := split(x) + 1 // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   // error-next: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   $ echo #{split(x)}
   if split(x) { // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)

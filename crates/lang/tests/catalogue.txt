@@ -2055,8 +2055,8 @@ daemon.afk:1:32: error: list items share one type: expected str, found int
 ALLOW :: [ "Bash(git push *)", 3 ]
                                ^
   hint: write "3"
-== check/cannot_add_string_and_int ==
-daemon.afk:2:12: error: cannot apply + to str and int
+== check/plus_takes_no_strings ==
+daemon.afk:2:12: error: + takes no strings
   label := "日本-" + count
            ^^^^^^^^^^^^^^^
   hint: write "日本-#{count}"
@@ -2064,7 +2064,7 @@ daemon.afk:2:12: error: cannot apply + to str and int
 daemon.afk:2:8: error: cannot apply + to int and duration
   t := n + d
        ^^^^^
-  hint: + takes two ints, two floats, two durations or two strings
+  hint: + takes two ints, two floats or two durations
 == check/cannot_compare ==
 daemon.afk:2:11: error: cannot compare int with str
   same := n == name
@@ -2547,13 +2547,13 @@ daemon.afk:7:20: error: json.decode reads JSON data, not a duration
                    ^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/encode_not_json_data ==
-daemon.afk:6:22: error: json.encode writes JSON data, and Row.when is a duration
-  return json.encode(rows) + json.encode(wait, indent=true)
-                     ^^^^
+daemon.afk:6:25: error: json.encode writes JSON data, and Row.when is a duration
+  return "#{json.encode(rows)}#{json.encode(wait, indent=true)}"
+                        ^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-daemon.afk:6:42: error: json.encode writes JSON data, not a duration
-  return json.encode(rows) + json.encode(wait, indent=true)
-                                         ^^^^
+daemon.afk:6:45: error: json.encode writes JSON data, not a duration
+  return "#{json.encode(rows)}#{json.encode(wait, indent=true)}"
+                                            ^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_not_json_data ==
 daemon.afk:5:28: error: a reply is JSON data, and Bad_File.when is a duration

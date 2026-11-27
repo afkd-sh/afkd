@@ -153,7 +153,7 @@ fn lint_tree_takes_skipped_service_from_the_by_hand_pass() {
 fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
     // Each proc runs one command whose hint writes code: a `$` line with options and a
     // `#{…}` lifted out of its quotes, one reading a field, one for a local given one string,
-    // and an `exec` list for a local built up by `cmd = cmd + …`, with a `str`, an `int` and a
+    // and an `exec` list for a local built up by `cmd = "#{cmd} …"`, with a `str`, an `int` and a
     // field.
     let daemon = "import \"afkd\"\n\n\
         literal :: proc(branch: str, dir: str) {\n  \
@@ -167,15 +167,15 @@ fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
           _ = sh(line, timeout=5m)\n}\n\n\
         built :: proc(pkg: str) {\n  \
           mut args := \"cargo test\"\n  \
-          args = args + \" -p #{pkg}\"\n  \
+          args = \"#{args} -p #{pkg}\"\n  \
           _ = sh(args, timeout=30m)\n}\n\n\
         counted :: proc(jobs: int) {\n  \
           mut cmd := \"make\"\n  \
-          cmd = cmd + \" -j #{jobs} --message='日本 ✓'\"\n  \
+          cmd = \"#{cmd} -j #{jobs} --message='日本 ✓'\"\n  \
           _ = sh(cmd)\n}\n\n\
         scratch :: proc(run: afkd.Run) {\n  \
           mut cmd := \"ls\"\n  \
-          cmd = cmd + \" -la #{run.scratch_dir}\"\n  \
+          cmd = \"#{cmd} -la #{run.scratch_dir}\"\n  \
           _ = sh(cmd)\n}\n";
     let found = lint(&[("daemon.afk", daemon)]);
     // The code each hint writes, by the line of the call it stands in for.

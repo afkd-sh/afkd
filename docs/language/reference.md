@@ -560,7 +560,7 @@ qualified_name = identifier [ '.' identifier ]
 | `int` | whole numbers from −2⁶³ to 2⁶³−1 | `+ - * /`, unary `-`, comparison and ordering |
 | `float` | 64-bit IEEE doubles, never NaN or infinite | `+ - * /`, unary `-`, comparison and ordering |
 | `bool` | `true` and `false` | `!`, `&&`, `\|\|`, comparison |
-| `str` | UTF-8 text | `+` joins, comparison, byte-wise ordering |
+| `str` | UTF-8 text | built with `#{…}` (§3.2), comparison, byte-wise ordering |
 | `duration` | whole milliseconds, 64-bit, negative too | `+` and `-` with a duration, unary `-`, comparison and ordering |
 
 - Nothing converts implicitly. `float(n)` and `int(x)` convert between the number types; `int` drops the fraction, rounding toward zero, and fails the run when the result is outside the 64-bit range. Text becomes a number through `int.from_str` and `float.from_str`, and a `bool` through `bool.from_str` or the more lenient `bool.parse_str` (§14.9), and anything that interpolates becomes text through `"#{x}"` (§1.8), a number or a `bool` also through `int.to_str`, `float.to_str` and `bool.to_str`.
@@ -1429,7 +1429,7 @@ primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_st
 - `float` takes `+ - * /` and unary `-`. `/` is true division.
 - `duration` takes `+` and `-` with another duration, and unary `-`. There is no `*` or `/` on durations.
 - `int` and `float` never mix: `1 + 0.5` is an error, written `float(1) + 0.5`. Nor does either mix with a duration.
-- `str + str` joins two strings: `BASE + "/api"`. Nothing else joins a string: `"n=" + 3` is an error, and interpolation, `"n=#{n}"`, is how a string is built from another type. `-`, `*` and `/` take no strings.
+- `+` takes no strings: `BASE + "/api"` and `"n=" + 3` are errors. A string is built with interpolation, `"#{BASE}/api"` and `"n=#{n}"`, which takes a value of any type that interpolates (§1.8). `-`, `*` and `/` take no strings either.
 - `+` takes no lists: two lists are joined by `list.concat(a, b)` (§14.24).
 
 <!-- validate: steps -->
@@ -1439,7 +1439,7 @@ total := 9
 percent := done * 100 / total
 ratio := float(done) / float(total)
 eta := 4m30s - 30s + 1h
-label := "build " + "#{done}" + " of #{total} — ビルド"
+label := "build #{done} of #{total} — ビルド"
 checks := list.concat([ "cargo fmt --check" ], [ "cargo test --workspace" ])
 $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 ```
@@ -1449,12 +1449,12 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 **Errors**
 
 - `cannot apply + to int and float`, and the same for `-`, `*`, `/` and the other order. The hint converts the int side: ``write `float(1) + 0.5` ``, or ``convert the int side with `float(…)` ``.
-- `cannot apply + to int and duration`, and other operands `+` does not take. Hint: `+ takes two ints, two floats, two durations or two strings`.
+- `cannot apply + to int and duration`, and other operands `+` does not take. Hint: `+ takes two ints, two floats or two durations`.
 - `cannot apply - to str and str`. Hint: `- takes two ints, two floats or two durations`.
 - `cannot apply * to duration and int`. Hint: `* takes two ints or two floats`.
 - `cannot apply - to str`, for a unary `-`. Hint: `- negates an int, float or duration`.
-- `cannot apply + to str and int`. The hint writes one interpolated string: `write "n=3"`, `write "n=#{count}"`, `write "#{count}x"`.
-- `+ takes no lists`, at the `+` of two lists of any item types. Hint: `write list.concat(a, b)`, the operands as written, as in `write list.concat(xs, [ "日本" ])`. And `cannot apply + to list[str] and str`, with the hint of `+`.
+- `+ takes no strings`, at the outermost `+` of a chain with a `str` on either side of any of its `+`s, once for the chain, whatever the other operand is. The hint writes the whole chain as one interpolated string, a literal's text as written and any other operand as `#{…}`: `write "n=3"` for `"n=" + 3`, `write "#{BASE}/api"` for `BASE + "/api"`, `write "#{first} #{last}"` for `first + " " + last`. Where an operand is a `str?`, the hint is its nil check; where it is no value that interpolates, such as a list, or spans several lines, it is `build strings with interpolation: "#{a}#{b}"`.
+- `+ takes no lists`, at the `+` of two lists of any item types. Hint: `write list.concat(a, b)`, the operands as written, as in `write list.concat(xs, [ "日本" ])`. A list beside a `str` is `+ takes no strings`.
 - Fails the run on an int or float division by zero, `0.0 / 0.0` included (`division by zero`), and on a result past the 64-bit range (`integer overflow`, `float overflow`, `duration overflow`). In a constant, each of these is a load error with the same message.
 
 ### 3.3 Comparison
@@ -1825,7 +1825,7 @@ place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 - `name = value` assigns an existing local or parameter declared `mut` (§4.3, §6.2). The value has the place's type.
 - `m["k"] = v`, `m[key] = v`, `xs[i] = v` and `s.field = v` assign into a `mut` local's or parameter's collection or struct (§2.12).
 - Every change needs the `mut` of the name it is rooted at: `=`, a destructuring `=`, a field or item target at any depth, `delete_key(m, k)`, and a place a call passes with `mut` (§3.7), `list.push(mut card.labels, "x")`.
-- `=` is the one way to give a place a value. A number or a string is changed by writing it out, `n = n + 1`, `label = label + " ✓"`, `pause = pause - 10s`. A list grows by `list.push(mut xs, item)` and joins another by `list.concat(a, b)` (§14.24). There is no `+=`, no `-=`, and no other `<op>=`: each is an error at the operator.
+- `=` is the one way to give a place a value. A number is changed by writing it out, `n = n + 1`, `pause = pause - 10s`, and a string by interpolating it into itself, `label = "#{label} ✓"` (§3.2). A list grows by `list.push(mut xs, item)` and joins another by `list.concat(a, b)` (§14.24). There is no `+=`, no `-=`, and no other `<op>=`: each is an error at the operator.
 - `list.push(mut m[k], x)` fails the run when `m` has no key `k`, as any place a `mut` argument names that is not there does: write `m[k] = (m[k] ?? 0) + v` to change a number there. A list index past the end fails the run too.
 - `x = nil` empties a `T?`, and ends any narrowing of `x` (§2.6).
 - `a, b = f()` assigns a multi-value call's values in order. Each target is a place, or `_`, which drops its value. The count rules of §4.3 hold.
@@ -1837,7 +1837,7 @@ place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 mut attempts := 0
 attempts = attempts + 1
 mut label := "build"
-label = label + " ✓"
+label = "#{label} ✓"
 mut pause := 30s
 pause = pause - 10s
 mut sites := [ "blog" ]
@@ -1862,7 +1862,7 @@ $ echo #{attempts} #{label} #{pause} #{len(sites)} #{merged} #{hint ?? "none"}
 - `cannot assign to loop variable "<name>"`. Hint: `copy it into a local with mut copy := <name>, and change that`.
 - `cannot assign to a name of package "shared"`, and of a plugin, a std package or the prelude. Hint: `declare a local with mut name := … and assign to that`.
 - `expected str, found int`, for a value of another type, with a note at the declaration. Hint: `write "3"`, or `interpolate it: "#{n}"`.
-- `there is no +=`, and the same for `-=`, `*=`, `/=`, `&&=`, `||=` and `??=`, at the operator, whatever the place holds. Hint: the assignment written out, `write n = n + 1`, `write left = left - 5s`, `write label = label + " ✓"` or `write m[k] = m[k] + v`, the value in parentheses when it is itself a binary expression, `write n = n - (1 + 2)`. On a list, `xs += [ item ]` with one item written in place gets `write list.push(mut xs, item)`, and any other `xs += ys` gets `write xs = list.concat(xs, ys)`.
+- `there is no +=`, and the same for `-=`, `*=`, `/=`, `&&=`, `||=` and `??=`, at the operator, whatever the place holds. Hint: the assignment written out, `write n = n + 1`, `write left = left - 5s` or `write m[k] = m[k] + v`, the value in parentheses when it is itself a binary expression, `write n = n - (1 + 2)`. On a string, `label += " ✓"` gets the string written as one interpolation, `write label = "#{label} ✓"`. On a list, `xs += [ item ]` with one item written in place gets `write list.push(mut xs, item)`, and any other `xs += ys` gets `write xs = list.concat(xs, ys)`.
 - `` expected `:=` or `=` after the names, found `+=` ``. Hint: ``declare the names with `:=`, or assign them with `=` ``.
 - `cannot assign to this expression` (§2.12), and `fields of <type> are read-only` (§2.8).
 - Fails the run with `no key "<key>"` for `list.push` onto a missing key, and with `index <i> is out of range for a list of <n> items`.
@@ -3950,8 +3950,8 @@ Check :: struct { name: str, ok: bool, log: str }
 /// Returns whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
   match exec([ "make", name ], timeout=10m) {
-    Ok(r) => Check{ name, ok: true, log: r.stdout + r.stderr }
-    Err(e) => Check{ name, ok: false, log: e.stdout + e.stderr }
+    Ok(r) => Check{ name, ok: true, log: "#{r.stdout}#{r.stderr}" }
+    Err(e) => Check{ name, ok: false, log: "#{e.stdout}#{e.stderr}" }
   }
 }
 
@@ -6668,7 +6668,7 @@ main :: proc(args: list[str]) {
 - `time.Weekday is a type, not a value`, for `v := time.Weekday`. Hint: `write it where a type goes, as in p: time.Weekday`.
 - `time.Time has no field "year"`. Hint: `a field is read off a struct, a handle, a map or an afkd value`.
 - `time.Error has no field "path"`. Hint: `its fields are message`.
-- `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats, two durations or two strings`.
+- `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats or two durations`.
 - `std namespace time has no member "<name>"`. Hint: the member it is close to, `did you mean "from_unix"?` for `time.fromunix`, or else `its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse`, as for `time.unix` and `time.strftime`.
 - `time.format is a function`, for `time.format` read without a call. Hint: `call it: time.format(…)`.
 - `unknown name "today"`, for a bare `today()`. Hint: `did you mean "time.today()"?`.
@@ -7093,7 +7093,7 @@ main :: proc(args: list[str]) {
 - **A search.** `re.match` is `true` when the pattern matches anywhere in `s`. `^` and `$` anchor it to the start and the end of `s`, or of each line under `(?m)`.
 - **Matches** are found from left to right and never overlap. `re.find_all` gives each whole match, or, when the pattern has a capturing group, each match's group 1, `""` in a match the group took no part in. `(?:…)` groups without capturing. An empty match counts only where no other match covers it: `re.find_all("a*", "baaac")` is `["", "aaa", ""]`.
 - **Replacement.** `re.replace` replaces every match. In `replacement`, `$1` and `${1}` write group 1's text, `$name` and `${name}` that of the group `(?P<name>…)` names, and `$$` writes a `$`. A group that does not exist, or took no part, writes nothing. The name after `$` is read as far as it goes, so `$1a` names a group `1a`: write `${1}a`. Nothing else in `replacement` is special.
-- **A pattern written as a literal is checked at load**: a string literal with no interpolation, in parentheses or not. An invalid one is a load error at the literal, with the message the call would give. A pattern made at run time, from a constant, a local, an interpolation or a `+`, is checked when the call runs, and an invalid one is the call's error.
+- **A pattern written as a literal is checked at load**: a string literal with no interpolation, in parentheses or not. An invalid one is a load error at the literal, with the message the call would give. A pattern made at run time, from a constant, a local or an interpolation, is checked when the call runs, and an invalid one is the call's error.
 - **The error's `message`** is `invalid pattern "<pattern>" at character <n>: <what>`, `<n>` counting characters from 1 in the pattern as shown, where a line break or a tab is written `\n` or `\t`, or `the pattern compiles past the 10 MiB size limit` for a pattern such as `\w{1000}{1000}`, whose compiled form outgrows 10 MiB. The call gives it as its `Err`.
 - Each returns a result, read with `match` or `??` (§4.13).
 - A pattern is compiled on every call, and nothing is kept between calls. A call opens no node in the run tree.
@@ -7797,7 +7797,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `proc-reads-no-locals` | `<name> reads nothing of the code around it, so name it with ::`, at the local's name of a `name := proc(…) { … }` that is not `mut`, has no written type and whose proc has every parameter's type written and reads no local or parameter of the code around it, no `self` and no type parameter of its proc, with the hint `name :: <the proc as written>`, or `name :: <its header> { … }` when it spans lines. One passed as an argument, returned or put in a field is not reported | §6.4 |
 | `proc-description` | `the description of <proc> has no item for <parameter>`, `<proc> returns <type>, and its description has no Returns paragraph`, `the Returns paragraph of <proc> is not its description's last`, `the Returns paragraph of <proc> has no blank /// line before it` and `Parameters: of <proc> has no blank /// line before it`, at the name of a top-level or local `::` proc that has a description, with a hint that writes the missing item or paragraph. A proc with no description, a type parameter and a proc that returns nothing or `!` are not held to the part that does not apply | §1.2 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
-| `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal an `sh` call's command is made of, the whole argument or joined by `+` (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of the same way that is given one, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line or `exec` list that runs the same, or names the safe form | §4.10, §14.2 |
+| `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal that is an `sh` call's command (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of that is given one: the whole argument, or a `#{local}` of the string, followed through the `#{local}`s of other locals it is given, where the local holds only string literals, the `#{name}` of any other local being a paste of its own, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line or `exec` list that runs the same, or names the safe form | §4.10, §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |
 | `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |
 | `scratch-dir-bound` | `the run's scratch dir is bound automatically` | §8.1 |

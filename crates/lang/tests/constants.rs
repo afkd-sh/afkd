@@ -144,19 +144,19 @@ TEXT [TEXT] = "2.0 0.92 1250.5 0.30000000000000004"
 }
 
 #[test]
-fn strings_join_in_a_constant() {
-    // `+` on two strings folds at load like any other constant operator (§6.2).
+fn strings_are_built_by_interpolation_in_a_constant() {
+    // A string is built with `#{…}`, which folds at load; `+` joins none (§3.2).
     let dir = config_dir(&[(
         "daemon.afk",
-        r#"import "std:env"
+        r##"import "std:env"
 
 BASE  :: "/srv/日本"
-URL   :: BASE + "/api"
-CHAIN :: "a" + BASE + "" + "🦀\n"
-EMPTY :: "" + ""
-CMP   :: "a" + "b" == "ab"
-HOST  :: (env.get("HOOK_SET") ?? "x") + ":8080"
-"#,
+URL   :: "#{BASE}/api"
+CHAIN :: "a#{BASE}#{""}🦀\n"
+EMPTY :: "#{""}#{""}"
+CMP   :: "a#{"b"}" == "ab"
+HOST  :: "#{env.get("HOOK_SET") ?? "x"}:8080"
+"##,
     )]);
     let vars = [("HOOK_SET", "s3cret")];
     assert_check(dir.path(), &[], &vars, "");
@@ -1646,14 +1646,14 @@ fn text_at_the_size_bound_loads_and_one_byte_more_is_the_bound() {
     // A value holds at most 4 MiB of text (§4.1): `S0` doubles a 16-byte string 18 times,
     // to exactly 4 MiB, and loads; `OVER` adds a 3-byte `✓` and is one error.
     let mut main: String = (0..18).fold(String::new(), |mut out, i| {
-        let _ = writeln!(out, "S{i} :: S{} + S{0}", i + 1);
+        let _ = writeln!(out, "S{i} :: \"#{{S{}}}#{{S{0}}}\"", i + 1);
         out
     });
-    main += "S18 :: \"0123456789abcdef\"\nOVER :: S0 + \"✓\"\n";
+    main += "S18 :: \"0123456789abcdef\"\nOVER :: \"#{S0}✓\"\n";
     let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     assert_text(
         &diagnostics,
-        &too_large(20, "OVER :: S0 + \"✓\"", "4 MiB of text"),
+        &too_large(20, "OVER :: \"#{S0}✓\"", "4 MiB of text"),
     );
     let s0 = value_line(&values, "S0");
     let text = s0.strip_prefix("S0 [S0] = ").unwrap();
@@ -1745,7 +1745,7 @@ fn a_load_at_the_text_read_bound_loads_and_one_byte_more_is_the_bound() {
     // into `S0` reads 8 MiB less 32 bytes, `R1` and `R2` 4 MiB each and `R3` 32 bytes,
     // exactly 16 MiB, and the load is clean. `OVER` reads 16 bytes more and is one error.
     let mut main: String = (0..18).fold(String::new(), |mut out, i| {
-        let _ = writeln!(out, "S{i} :: S{} + S{0}", i + 1);
+        let _ = writeln!(out, "S{i} :: \"#{{S{}}}#{{S{0}}}\"", i + 1);
         out
     });
     main += "S18 :: \"0123456789abcdef\"\nR1 :: S0\nR2 :: S0\nR3 :: S17\n";
@@ -2023,7 +2023,7 @@ fn a_code_read_past_the_text_read_bound_is_the_bound() {
     // `S0`, 4 MiB, reads 8 MiB less 32 bytes, and two reads of `S0` in code take the
     // load to 16 MiB less 32 bytes, which builds. A third is one error, at that read.
     let mut chain: String = (0..18).fold(String::new(), |mut out, i| {
-        let _ = writeln!(out, "S{i} :: S{} + S{0}", i + 1);
+        let _ = writeln!(out, "S{i} :: \"#{{S{}}}#{{S{0}}}\"", i + 1);
         out
     });
     chain += "S18 :: \"0123456789abcdef\"\n";

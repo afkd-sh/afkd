@@ -18,7 +18,10 @@ numbers :: proc(mut n: int, mut pause: duration) {
 }
 
 texts :: proc(mut label: str, mut hint: str?) {
-  label += " ✓" // error: there is no += // hint: write label = label + " ✓"
+  label += " ✓" // error: there is no += // hint: write label = "#{label} ✓"
+  label += ( // error: there is no += // hint: build strings with interpolation: "#{a}#{b}"
+    " ✓"
+  )
   label -= "x" // error: there is no -= // hint: write label = label - "x"
   label *= 2 // error: there is no *= // hint: write label = label * 2
   label /= 2 // error: there is no /= // hint: write label = label / 2

@@ -23,7 +23,7 @@ inside :: proc(mut a: list[str], mut b: Box) {
 }
 
 names :: proc(mut a: str, mut b: str) {
-  a = a + b
+  a = "#{a}#{b}"
   b = ""
 }
 

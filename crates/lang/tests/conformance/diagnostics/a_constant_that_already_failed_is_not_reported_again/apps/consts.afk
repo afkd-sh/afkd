@@ -1,5 +1,5 @@
 
-BASE :: 1 + "a" // error: cannot apply + to int and str // hint: write "1a"
+BASE :: 1 + "a" // error: + takes no strings // hint: write "1a"
 FIRST :: BASE
 SECOND :: [ BASE, BASE ]
 THIRD :: "#{BASE}/リポ"

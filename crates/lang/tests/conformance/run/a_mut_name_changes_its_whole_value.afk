@@ -39,7 +39,7 @@ site :: service(manual) {
     mut xs := [ 1, 2 ]
     mut m := { k: 1, gone: 2 }
     n = 5
-    label = label + " ✓"
+    label = "#{label} ✓"
     left = left - 3s
     a, b = flip(a, b)
     s.x = 3

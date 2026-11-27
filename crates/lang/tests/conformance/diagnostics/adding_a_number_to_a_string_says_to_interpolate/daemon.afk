@@ -1,4 +1,4 @@
 // case: fail
 // spec: 3.2
-// Two strings join; a number never converts, so the hint writes one string.
+// `+` takes no strings, a number beside one included; the hint writes one string.
 import "apps"

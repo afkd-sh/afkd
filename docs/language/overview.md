@@ -168,7 +168,7 @@ Full rules: [comments](reference.md#12-comments).
 
 A string is `"..."` on one line, with the escapes `\"`, `\\`, `\n` and `\t`. `#{expr}` inserts the value of a string, int, float, duration, bool, `time.Time` or enum expression, and `##{` writes a literal `#{`. `$NAME` is never touched: it reaches the shell or the agent as written.
 
-`+` joins two strings, as in `BASE + "/api"`; any other value goes in through `#{…}`.
+`+` joins no strings: a string is built with `#{…}`, as in `"#{BASE}/api"`.
 
 ```afk
 import "svc:manual"

@@ -396,6 +396,12 @@ struct Checker<'a> {
     /// runs at load, failing the load when the left side gives no value (§5.2), so it is
     /// checked as a call where any other `fail(…)` there is the evaluator's to refuse.
     load_fallback_fails: HashSet<(FileId, Span)>,
+    /// Each `+` that is an operand of another `+` (parentheses aside), by file and span:
+    /// set before the operands are typed, so a join there hands its leaves up (§3.2).
+    join_operands: HashSet<(FileId, Span)>,
+    /// The leaves of each `+` in `join_operands` that joins strings, by file and span,
+    /// each with its type: the `+` above reports one error for the whole chain.
+    joins: HashMap<(FileId, Span), Vec<(&'a Expr, Type)>>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
     /// Each local a call makes an agent for, by its file and name, with the block that
@@ -1028,6 +1034,8 @@ impl<'a> Checker<'a> {
             inspected: Inspected::default(),
             result_fallbacks: HashSet::new(),
             load_fallback_fails: HashSet::new(),
+            join_operands: HashSet::new(),
+            joins: HashMap::new(),
             agent_replies: HashMap::new(),
             made_agents: HashMap::new(),
             decode_shapes: HashMap::new(),
@@ -3745,6 +3753,11 @@ impl<'a> Checker<'a> {
                     snippet(value_text)
                 )
             }
+            // §3.2: a string is built with `#{…}`, never with `+`.
+            (Type::String, BinaryOp::Add, _) => match self.join_hint(sc.file, &[target, value]) {
+                Some(joined) => format!("write {place} = {joined}"),
+                None => PLAIN_JOIN_HINT.to_owned(),
+            },
             _ => format!("write {}", written_out(&place, binary, value, value_text)),
         };
         self.push(
@@ -5589,7 +5602,39 @@ impl<'a> Checker<'a> {
             }
             Coalesce => self.coalesce(sc, expr, lhs, rhs, expected),
             Add | Sub | Mul | Div => {
+                // §3.2: `+` takes no strings. A chain `a + "-" + b` is one error at its
+                // outermost `+`, so an inner `+` hands its leaves up to the `+` above it.
+                if op == Add {
+                    for side in [lhs, rhs] {
+                        let inner = strip_parens(side);
+                        if matches!(inner.kind, ExprKind::Binary { op: Add, .. }) {
+                            self.join_operands.insert((sc.file, inner.span));
+                        }
+                    }
+                }
                 let (l, r) = self.operands(sc, lhs, rhs, expected);
+                if op == Add {
+                    let mut leaves: Vec<(&'a Expr, Type)> = Vec::new();
+                    let mut handed_up = false;
+                    for (side, ty) in [(lhs, &l), (rhs, &r)] {
+                        match self.joins.get(&(sc.file, strip_parens(side).span)) {
+                            Some(inner) => {
+                                handed_up = true;
+                                leaves.extend(inner.iter().cloned());
+                            }
+                            None => leaves.push((side, ty.clone())),
+                        }
+                    }
+                    let unknown = l == Type::Unknown || r == Type::Unknown;
+                    if handed_up || ((l == Type::String || r == Type::String) && !unknown) {
+                        if self.join_operands.contains(&(sc.file, expr.span)) {
+                            self.joins.insert((sc.file, expr.span), leaves);
+                            return Type::String;
+                        }
+                        self.join_error(sc, expr, &leaves);
+                        return Type::Unknown;
+                    }
+                }
                 let ty = match (op, &l, &r) {
                     (_, Type::Unknown, _) | (_, _, Type::Unknown) => Some(Type::Unknown),
                     (_, Type::Never, ty) | (_, ty, Type::Never) => Some(ty.clone()),
@@ -5613,7 +5658,6 @@ impl<'a> Checker<'a> {
                     (_, Type::Int, Type::Int) => Some(Type::Int),
                     (_, Type::Float, Type::Float) => Some(Type::Float),
                     (Add | Sub, Type::Duration, Type::Duration) => Some(Type::Duration),
-                    (Add, Type::String, Type::String) => Some(Type::String),
                     _ => None,
                 };
                 ty.unwrap_or_else(|| {
@@ -5624,18 +5668,11 @@ impl<'a> Checker<'a> {
                         hint
                     } else if let Some((side, _)) = maybe {
                         self.nil_use_hint(sc, side)
-                    } else if op == Add
-                        && (l.is_string() || r.is_string())
-                        && l.interpolates()
-                        && r.interpolates()
-                    {
-                        self.concat_hint(sc.file, lhs, rhs)
                     } else if let Some(hint) = self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r) {
                         hint
                     } else {
                         let takes = match op {
-                            Add => "two ints, two floats, two durations or two strings",
-                            Sub => "two ints, two floats or two durations",
+                            Add | Sub => "two ints, two floats or two durations",
                             _ => "two ints or two floats",
                         };
                         format!("{} takes {takes}", op.as_str())
@@ -5803,32 +5840,61 @@ impl<'a> Checker<'a> {
         ))
     }
 
-    /// The hint for `+` joining a string with an int, float, duration, bool or enum
-    /// (§2.6, §6.2), which never converts: `lhs` and `rhs` spliced into one
-    /// interpolated string, a quoted literal's text and a number's or bool's as they
-    /// are, and any other side as `#{…}`. An unterminated literal, which the lexer
-    /// reports, has no text to splice, so it gets the plain hint.
-    fn concat_hint(&self, file: FileId, lhs: &Expr, rhs: &Expr) -> String {
-        let part = |side: &Expr| -> Option<String> {
-            let shown = self.text(file, side.span);
-            if shown.contains('\n') {
+    /// `leaves`, the operands of a `+` that joins strings (§3.2), written as one
+    /// interpolated string `"…"`: a quoted literal's text as written, its own `#{…}` kept,
+    /// a number's, duration's or bool's as it is, and any other leaf as `#{…}`. `None`
+    /// when a leaf spans lines, or is an unterminated literal, which the lexer reports and
+    /// has no text to splice.
+    fn join_hint(&self, file: FileId, leaves: &[&Expr]) -> Option<String> {
+        let mut joined = String::new();
+        for leaf in leaves {
+            if self.text(file, leaf.span).contains('\n') {
                 return None;
             }
-            Some(match &strip_parens(side).kind {
+            let bare = strip_parens(leaf);
+            let shown = self.text(file, bare.span);
+            match &bare.kind {
                 ExprKind::Str(lit) if lit.kind == ast::StrKind::Quoted => {
-                    quoted_contents(self.text(file, lit.span))?.to_owned()
+                    joined.push_str(quoted_contents(self.text(file, lit.span))?);
                 }
                 ExprKind::Int(_)
                 | ExprKind::Float(_)
                 | ExprKind::Duration { .. }
-                | ExprKind::Bool(_) => self.text(file, strip_parens(side).span).to_owned(),
-                _ => format!("#{{{}}}", self.text(file, strip_parens(side).span)),
-            })
-        };
-        match (part(lhs), part(rhs)) {
-            (Some(l), Some(r)) => format!("write \"{l}{r}\""),
-            _ => "build strings with interpolation: \"#{a}#{b}\"".to_owned(),
+                | ExprKind::Bool(_) => joined.push_str(shown),
+                _ => {
+                    joined.push_str("#{");
+                    joined.push_str(shown);
+                    joined.push('}');
+                }
+            }
         }
+        Some(format!("\"{joined}\""))
+    }
+
+    /// The hint of the `+` at `sc`'s `expr`, which joins `leaves` into a string (§3.2).
+    fn join_error(&mut self, sc: &Scope<'a>, expr: &Expr, leaves: &[(&'a Expr, Type)]) {
+        let hint = leaves
+            .iter()
+            .find_map(|(_, ty)| type_param_hint(ty))
+            .or_else(|| {
+                leaves
+                    .iter()
+                    .find(|(_, ty)| ty.is_optional())
+                    .map(|(side, _)| self.nil_use_hint(sc, side))
+            })
+            .or_else(|| {
+                if !leaves.iter().all(|(_, ty)| ty.interpolates()) {
+                    return None;
+                }
+                let sides: Vec<&Expr> = leaves.iter().map(|(side, _)| *side).collect();
+                self.join_hint(sc.file, &sides)
+                    .map(|joined| format!("write {joined}"))
+            })
+            .unwrap_or_else(|| PLAIN_JOIN_HINT.to_owned());
+        self.push(
+            sc.file,
+            Diagnostic::error(expr.span, "+ takes no strings").hint(hint),
+        );
     }
 
     /// The two sides of a binary operator. An empty literal, a plain string literal, a
@@ -9737,6 +9803,9 @@ fn assigned_why<'a>(file: FileId, declared: Option<(&str, Span)>) -> Why<'a> {
         None => Why::Plain,
     }
 }
+
+/// The hint of a string join that has no one-line interpolated spelling (§3.2).
+const PLAIN_JOIN_HINT: &str = "build strings with interpolation: \"#{a}#{b}\"";
 
 /// `place = place op value`, which `place op= value` is written out as (§4.4): the value in
 /// parentheses when it is itself a binary expression.

@@ -7,7 +7,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut deep := "1"
     for _ in 0..<129 {
-      deep = "[" + deep + "]"
+      deep = "[#{deep}]"
     }
     match json.decode[list[int]](deep) {
       Ok(_) => $ echo never

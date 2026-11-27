@@ -8,8 +8,8 @@ site :: service(manual) {
     mut text := "1 "
     mut pad := " "
     for _ in 0..<24 {
-      text = text + pad
-      pad = pad + pad
+      text = "#{text}#{pad}"
+      pad = "#{pad}#{pad}"
     }
     match json.decode[int](text) {
       Ok(_) => $ echo never
