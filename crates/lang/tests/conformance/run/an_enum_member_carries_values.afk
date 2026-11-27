@@ -3,8 +3,8 @@
 // A member that carries values is built in code, in a default and in a constant, and a
 // match binds its values by position, `_` binding nothing. `==` and `!=` compare member
 // and values both, and a member that carries nothing never equals one that carries
-// values, whichever side holds it, in code, in a constant and inside `contains`.
-import "afkd"; import "svc:manual"; import "std:io"
+// values, whichever side holds it, in code, in a constant and inside `list.contains`.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:list"
 
 Ran :: struct { sha: str, took: duration }
 
@@ -32,7 +32,7 @@ site :: service(manual) {
     red := Build.Failed("x", 1)
     io.println("#{q == red} #{q != red} #{red == q} #{red != q}")
     io.println("#{Q} #{NOT} #{SAME}")
-    io.println("#{contains([ Build.Failed("x", 1) ], Queued)} #{contains([ Build.Queued, red ], Failed("x", 1))}")
+    io.println("#{list.contains([ Build.Failed("x", 1) ], Queued)} #{list.contains([ Build.Queued, red ], Failed("x", 1))}")
     io.println("#{red == Failed("x", 2)} #{red == Failed("y", 1)} #{red == Running(1)}")
     io.println("#{state_of("web") == Done(Ran{ sha: "a1b2c3", took: 90s })}")
     io.println("#{state_of("docs") != Changes([ "rename x" ])}")

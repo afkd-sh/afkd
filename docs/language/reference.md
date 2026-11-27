@@ -54,7 +54,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`net`](#1417-net), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages), [`list`](#1424-list)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`net`](#1417-net), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages), [`list`](#1424-list), [`map`](#1425-map)
 15. [Daemon configuration](#15-daemon-configuration): [the `daemon` block](#151-the-daemon-block)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -315,13 +315,13 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `jailed` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `ask` `test` |
 | Definition kinds | `agent` `jail` `queue` `service` |
-| Prelude | `sh` `exec` `unqueue` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `inspect` `ok` |
+| Prelude | `sh` `exec` `unqueue` `len` `int` `float` `fail` `inspect` `ok` |
 
 `jail` is a definition kind only: a block is confined by the keyword `jailed` (§8.2). `queue` is both a definition kind and a prelude withable, `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `ask` stands only in front of a call to an agent or a session, `ask critic(prompt)`, and binds to that call alone (§3.1, §7.3). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `Ok(…)` and `Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn`, `list` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str`, `list` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.24, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn`, `list`, `map` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `contains`, `sort`, `reverse`, `unique`, `slice`, `keys`, `values`, `has_key` and `delete_key` are functions of `std:list`, `std:map` and `std:str`, not reserved words, so they are free names too (§14.24, §14.25). `str`, `list`, `map` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.24, §14.25, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -594,13 +594,13 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 
 - `list[T]` is an ordered sequence of `T`s, indexed from `0` (§3.6).
 - `map[K, V]` maps keys of type `K` to `V` values. The key type is always written: a `str` or an enum whose members carry no values, as in `map[str, int]` and `map[Target, int]`.
-- An index, a `for`, `has_key` and `delete_key` take a `K`, so a `Member` key takes the map's enum, `counts[Staging]`, and `keys` gives a `list[K]` (§2.4, §14.2). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names["#{t}"]` keys a `str` map by a member's name.
+- An index, a `for`, `map.has_key` and `map.delete` take a `K`, so a `Member` key takes the map's enum, `counts[Staging]`, and `map.keys` gives a `list[K]` (§2.4, §14.25). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names["#{t}"]` keys a `str` map by a member's name.
 - A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ Staging: 1 }`, as a `Member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
 - Reading a key gives a `V?`, since the key may be missing (§2.6).
 - A literal's items, or its values, share one type: the first item's. A `Member` item takes the enum a typed context gives, or the one the first item names.
 - An empty `[ ]` or `{ }` takes its item type from where it stands: an argument, as in `list.concat(xs, [ ])`, or an assignment to a typed local or field. Where nothing gives it one, such as `x := [ ]`, it is an error.
 - A list or map is copied on assignment and on every call (§2.12), and changed only through the name that holds it (§4.4).
-- Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `contains` and `has_key` look for one (§3.3), and `list.concat` joins two lists (§14.24). `sort`, `reverse`, `slice` and `unique` give a new list from one, and `keys` and `values` list a map's keys and values in key order (§14.2).
+- Maps iterate in byte-wise key order (§4.6). `len` counts items or entries, `list.contains` and `map.has_key` look for one (§3.3), and `list.concat` joins two lists (§14.24). `list.sort`, `list.reverse`, `list.slice` and `list.unique` give a new list from one (§14.24), and `map.keys` and `map.values` list a map's keys and values in key order (§14.25).
 
 <!-- validate: steps -->
 ```afk
@@ -608,7 +608,7 @@ mut repos := [ "blog", "web-ui", "日本語サイト" ]
 ports := { blog: 8789, "web-ui": 8788 }
 mut served: map[str, bool] = { }
 for repo in repos {
-  served[repo] = has_key(ports, repo)
+  served[repo] = map.has_key(ports, repo)
 }
 list.push(mut repos, "docs")
 $ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
@@ -635,7 +635,7 @@ member_build = enum_val '(' expr { ',' expr } [ ',' ] ')'      (Failed("red", 10
 An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.6). A member may carry values, each member its own.
 
 - The enum's name and its members are `Ada_Case` (§1.5), `Target` and `In_Review`. It has at least one member, no member twice, and no two members that differ only in case.
-- **`Member`**, written bare, is a value wherever the expected enum is known: an argument by position or by name, a return value, a parameter's or a field's default, a typed local, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, a key or a value of a map of it, `counts[Staging]` and `has_key(counts, Staging)`, an item of a list whose item type is known, a setting, and a match arm's pattern (§4.14). There the bare word is that enum's member before any other name of its spelling, a local, a constant or a type's included: with a struct `Staging` beside `Target`, `t: Target = Staging` is the member. Elsewhere the value is written in full, `Target.Staging`, or `shared.Target.Staging` for another package's enum, and a bare member's name where no enum is expected is an unknown name (below).
+- **`Member`**, written bare, is a value wherever the expected enum is known: an argument by position or by name, a return value, a parameter's or a field's default, a typed local, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `list.contains` over a list of it, a key or a value of a map of it, `counts[Staging]` and `map.has_key(counts, Staging)`, an item of a list whose item type is known, a setting, and a match arm's pattern (§4.14). There the bare word is that enum's member before any other name of its spelling, a local, a constant or a type's included: with a struct `Staging` beside `Target`, `t: Target = Staging` is the member. Elsewhere the value is written in full, `Target.Staging`, or `shared.Target.Staging` for another package's enum, and a bare member's name where no enum is expected is an unknown name (below).
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
@@ -686,6 +686,7 @@ report :: proc(name: str) {
 ```
 
 ```afk
+import "std:list"
 import "@acme/kanban"
 
 Target :: enum { Staging, Production }
@@ -709,10 +710,10 @@ release :: service(kanban) {
   pick_from "Ready — 出荷待ち"
 
   on_run proc(run, card) {
-    target := pick(contains(card.labels, "urgent"))
+    target := pick(list.contains(card.labels, "urgent"))
     ship(target)
     shipped := [ Target.Staging, Production ]
-    if contains(shipped, target) {
+    if list.contains(shipped, target) {
       _ = kanban.move_to(card, "Shipped — 出荷済み", at=Bottom)
     }
     $ echo #{card.title} went to #{target}
@@ -1126,12 +1127,13 @@ A handle is an item a plugin hands over, such as a tracker's card. Its type is d
 
 - A handle has the read-only fields its manifest declares, each of its declared type, and every handle has `id`, the plugin's own id for the item, and `key`, the key afkd holds it under.
 - A handle carries the values the plugin sent when it handed the item over, fixed for the run. A field its manifest types `T?` reads `nil` when the plugin sent `null`, and narrows as any `T?` does once copied into a local (§7.4); a field typed `time` is a `time.Time`.
-- Handles are passed, returned, stored in locals, struct fields, lists and maps, and compared: `==` is true when two name the same item, one plugin's under one handle type and one `key`. Their other fields, `id` among them, are not compared, so a handle read again after a change equals the one claimed, and `contains` finds it.
+- Handles are passed, returned, stored in locals, struct fields, lists and maps, and compared: `==` is true when two name the same item, one plugin's under one handle type and one `key`. Their other fields, `id` among them, are not compared, so a handle read again after a change equals the one claimed, and `list.contains` finds it.
 - No literal builds a handle: it arrives as a slot parameter or from an action.
 - A plugin's actions take the handle they act on as an argument: `kanban.move_to(card, "Review", at=Top)`. A parameter typed `kanban.Card?` takes a card or `nil`.
 - A handle does not interpolate; interpolate a field, `#{card.title}`.
 
 ```afk
+import "std:list"
 import "@acme/kanban"
 
 triage :: service(kanban) {
@@ -1141,7 +1143,7 @@ triage :: service(kanban) {
   pick_from "Inbox — 受信箱"
 
   on_run proc(run, card) {
-    if contains(card.labels, "bug") {
+    if list.contains(card.labels, "bug") {
       note(card, "Triaged as a bug: #{card.title}")
     }
     $ ./triage --card #{card.key} --url #{card.url}
@@ -1203,7 +1205,7 @@ Every value is copied on assignment and on every call. Nothing is shared between
 
 - A proc changes its caller's variable only through a parameter declared `mut` (§6.2), and the caller writes `mut` before the argument, `push(mut problems, "x")` (§3.7). A parameter that is not `mut` holds a copy; to change it, copy it into a local, `mut t := tries`, and change that.
 - A name is immutable unless it is declared `mut`, and `mut` covers the whole value: through a `mut` name its fields and items change too, at any depth (§4.3).
-- A collection changes only through the `mut` name that holds it: `m["k"] = v`, `xs[0] = v`, `list.push(mut xs, item)` (§14.24), `delete_key(m, "k")` (§4.4). A collection a call returns is a copy that no name holds, so it cannot be changed in place.
+- A collection changes only through the `mut` name that holds it: `m["k"] = v`, `xs[0] = v`, `list.push(mut xs, item)` (§14.24), `map.delete(mut m, "k")` (§4.4). A collection a call returns is a copy that no name holds, so it cannot be changed in place.
 - A constant never changes; copy it into a local to change the copy.
 - Handles and sessions are values too, but a copy names the same item or conversation as the original.
 
@@ -1214,7 +1216,7 @@ mut mirror := sites
 list.push(mut mirror, "日本語サイト")
 mut ports := { blog: 8789 }
 ports["web-ui"] = 8788
-delete_key(ports, "blog")
+map.delete(mut ports, "blog")
 $ echo #{len(sites)} #{len(mirror)} #{len(ports)}
 ```
 
@@ -1408,10 +1410,10 @@ primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_st
 ```
 
 - Operators on one level associate left to right: `a - b - c` is `(a - b) - c`, and `a ?? b ?? c` is `(a ?? b) ?? c`.
-- `!` binds tighter than comparison: `!a == b` is `(!a) == b`. Write `!(a == b)`, or `a != b`. `!` applies to a whole call, so `!contains(xs, x)` needs no parentheses.
+- `!` binds tighter than comparison: `!a == b` is `(!a) == b`. Write `!(a == b)`, or `a != b`. `!` applies to a whole call, so `!list.contains(xs, x)` needs no parentheses.
 - Comparisons do not chain: `a < b < c` is an error.
 - `+` binds tighter than `??`, and `??` tighter than comparison: `n ?? 0 + 1` is `n ?? (0 + 1)`, and `n ?? 0 > 3` is `(n ?? 0) > 3`.
-- `|>` sits between `+ -` and `??`: `a |> f |> g` is `g(f(a))`, `n + 1 |> int.to_str` pipes the sum, `s |> int.from_str |> ok ?? 0` falls back on the parse, and `xs |> len == 0` compares the length. `!` binds tighter, so a negated pipe is written `!(xs |> contains(x))`.
+- `|>` sits between `+ -` and `??`: `a |> f |> g` is `g(f(a))`, `n + 1 |> int.to_str` pipes the sum, `s |> int.from_str |> ok ?? 0` falls back on the parse, and `xs |> len == 0` compares the length. `!` binds tighter, so a negated pipe is written `!(xs |> list.contains(x))`.
 - `&&` and `||` inside the text of a `$` line or an `sh("…")` string are the shell's.
 - `ask` binds to the postfix run that follows it up to and including its first argument list, and no further: `ok(ask critic(p)) ?? ""` falls back on the reply, `match ask critic(p) { … }` matches it, and `ask c.critic(p).cost` reads the field off the result, where the `.cost` after the call belongs to the asked result. A parenthesised callee, `ask (pick())(p)`, is read to its first argument list too.
 - An `if … else`, a `match` and a `with` where a value stands are values: the value of the block that runs (§4.5, §4.14, §4.12). `x := if ok { 1 } else { 0 }` is the local `x` the chosen branch gives.
@@ -1467,14 +1469,14 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.
 - Some values never compare: proc values, an `afkd.Process_Result`, an `afkd.Run`, errors (only with `nil`), and a struct with such a field.
-- There is no membership operator. `contains(xs, x)` tests whether an item of a list equals `x`, and `has_key(m, key)` whether a map holds a key. `x` is typed as the list's item, so a `Member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.6), a setting (§5.3) and a parameter's default (§6.2) may call either. A schema field's default (§5.4), a schema instance's field (§5.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
+- There is no membership operator. `list.contains(xs, x)` (§14.24) tests whether an item of a list equals `x`, and `map.has_key(m, key)` (§14.25) whether a map holds a key. `x` is typed as the list's item, so a `Member` takes the list's enum. Both are calls, and both run at load, as `len` does (§5.2): a constant, top-level or local (§5.6), a setting (§5.3) and a parameter's default (§6.2) may call either. A schema field's default (§5.4), a schema instance's field (§5.5) and the arguments of an agent declared with `::` (§7.1) call no function but `env.get(…)`, so they call neither.
 
 <!-- validate: steps -->
 ```afk
 branches := [ "master", "release/2.0", "feat/日本語" ]
 owners := { blog: "ada", "web-ui": "グレース" }
 branch := env.get("BRANCH") ?? "master"
-if contains(branches, branch) && !has_key(owners, "docs") {
+if list.contains(branches, branch) && !map.has_key(owners, "docs") {
   $ echo #{branch} is tracked
 }
 if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
@@ -1487,9 +1489,9 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 - `cannot compare int with str`. Hint: `compare values of one type`. For an int and a float the hint converts one side: ``write `float(n) < 0.5` ``.
 - `cannot order list[str]`. Hint: `<, <=, > and >= take ints, floats, durations, strings and time.Time values`.
 - `afkd.Process_Result values cannot be compared`, and the same for other values that do not compare. Hint: `compare their fields one by one`.
-- `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call: `write has_key(counts, t)`, `write contains(TARGETS, Staging)`, or, for `!(x in xs)`, `write !contains(xs, x)`. When the right side's type is not known it names both: `write has_key(m, x) over a map, or contains(m, x) over a list`.
-- `cannot compare int with str`, for a `contains` item of another type. Hint: `the second argument of contains is one item of the list`.
-- `expected a list, found str`, for `contains` given a string, with §14.2's hint toward `str.contains`; `expected a map, found list[str]`, for `has_key`.
+- `in is not an operator; test membership with a call`, for `x in xs`. The hint writes the call under the names the file binds the packages to: `write map.has_key(counts, t)`, `write list.contains(TARGETS, Staging)`, or, for `!(x in xs)`, `write !list.contains(xs, x)`. When the right side's type is not known it names both: `write map.has_key(m, x) over a map, or list.contains(m, x) over a list`. Where the file lacks the import, the hint ends `, and add import "std:list" at the top of the file`, or `"std:map"`, or both: `, and add import "std:map" and import "std:list" at the top of the file`.
+- `cannot compare int with str`, for a `list.contains` item of another type. Hint: `the second argument of list.contains is one item of the list`.
+- `expected a list, found str`, for `list.contains` given a string, with §14.24's hint toward `str.contains`; `expected a map, found list[str]`, for `map.has_key`.
 - `a constant must be known at load: a call is not`, for a call of any std function but `env.get(…)`, `len` among them, in a schema field's default (§5.4), a schema instance's field (§5.5) or the arguments of an agent declared with `::` (§7.1). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals`.
 - The `nil` comparisons' errors are §2.6's.
 
@@ -1609,7 +1611,7 @@ arg  = [ identifier '=' ] [ 'mut' ] ( expr | type )
 - **A `mut` argument.** A parameter declared `mut` is the caller's variable (§6.2), so the call writes `mut` before its argument: `push(mut problems, "x")`, or after a name, `xs=mut problems`. The argument is a name declared `mut`, or a field or an item reached through one, `mut card.labels` or `mut runs[i]`: the places an assignment may change (§4.4). The call resolves the place once, passes a copy of its value in as the parameter, and when the proc returns writes the parameter's final value back to the place, so the caller sees the change at once (§2.12). A proc that fails writes nothing back, and the failure ends the run (§4.13). A `mut` parameter is positional, so `xs=mut problems` binds as any positional parameter passed by name does, and reports it.
 - **Its type.** The place's declared type is exactly the parameter's type, not any type that fits it: a `str` variable is no `str?` one for a callee that may set it to `nil`, and a `str?` variable narrowed to `str` by a check is no `str` one (§2.6). A call that passes a variable `mut` ends every narrowing of it, as an assignment does.
 - **Once.** One call passes a variable `mut` once. Two places where one holds the other, `mut a` with `mut a.items`, are an error, and so are two items of one list, `mut xs[0]` with `mut xs[1]`, since an index is not known until the call runs. Two fields, `mut p.first` with `mut p.last`, and two variables are apart. In a `parallel` branch (§4.11) a `mut` argument that names a local declared outside the branch is an error, as assigning it is.
-- **Only procs.** A proc and a value of a proc type take `mut` arguments, an `fn.partial` one included (§6.6). `list.push`'s `xs` is the one `mut` parameter of the prelude's and the std packages' functions (§14.24). Plugins' actions and agents have none either, so `mut` before one of their arguments, or of any other std function's, is an error, and a piped value is never `mut`: `xs |> push("x")` is `push(xs, "x")`, which fails for a `mut` parameter.
+- **Only procs.** A proc and a value of a proc type take `mut` arguments, an `fn.partial` one included (§6.6). `list.push`'s `xs` and `map.delete`'s `m` are the two `mut` parameters of the prelude's and the std packages' functions (§14.24, §14.25). Plugins' actions and agents have none either, so `mut` before one of their arguments, or of any other std function's, is an error, and a piped value is never `mut`: `xs |> push("x")` is `push(xs, "x")`, which fails for a `mut` parameter.
 - **A type argument.** One call takes a type, in brackets before its arguments, as an agent's reply type is written (§7.4): `json.decode[T](text)`, whose `T` is written as §2.1 writes a type, `Row`, `list[Row]`, `map[str, int]`, `list[Row?]` or `shared.Repo` (§14.10). A type is not a value, so no call takes one among its arguments: tokens there that read as a type and not as an expression, such as `list[Row?]` and `Row?`, are `a type is not a value`. Inside `json.decode`'s brackets every word is read as a parameter's type is, whatever local, parameter, constant or proc of that name is in scope, so `json.decode[list[str]](raw)` decodes a `list[str]` beside a local named `list`, and `json.decode[n](text)` is `unknown type "n"`. `afkd fmt` prints the brackets as the type they hold.
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as the proc it holds is, `step(dir)` or `c.run(dir)`: its positional arguments in order, its `~` ones by name, and a parameter its type marks `= _` left out at will, the proc filling it with its own default when the call runs (§2.7). A positional parameter's name is the type's own, `t` in `proc(c: str, t: int = _)`, and a call that fails through a value fails with a direct call's message, the callee named as written.
@@ -1755,12 +1757,12 @@ expr_stmt = call
 
 - An expression standing alone as a statement is a call. Anything else, such as `x + 1` or a string, is an error, except as the last statement of a block whose value is used, which it gives (§4.1).
 - A call standing alone never uses its value, so it is a warning, whatever the value is, unless the call returns nothing. The hint suits the value's type: a `result[T, E]`, which a program's run and an agent call return, writes the `match` (§2.13), an error says to check it against `nil`, a multi-value call writes the destructuring, and any other value says to use it. Every hint offers `_ = …`, which drops the value on purpose and silences the warning.
-- A call that returns nothing, such as `delete_key` or a proc with no `-> T`, never warns. A withable alone is §4.12's error instead.
+- A call that returns nothing, such as `map.delete` or a proc with no `-> T`, never warns. A withable alone is §4.12's error instead.
 
 <!-- validate: steps -->
 ```afk
 mut cache := { stale: "v1", fresh: "v2 — 新" }
-delete_key(cache, "stale")
+map.delete(mut cache, "stale")
 _ = $ make lint
 $(timeout=30m) cargo test --workspace
 _ = ask reviewer("Review the diff in #{run.scratch_dir}")
@@ -1833,8 +1835,9 @@ place      = identifier | '_' | place '.' identifier | place '[' expr ']'
 
 - `name = value` assigns an existing local or parameter declared `mut` (§4.3, §6.2). The value has the place's type.
 - `m["k"] = v`, `m[key] = v`, `xs[i] = v` and `s.field = v` assign into a `mut` local's or parameter's collection or struct (§2.12).
-- Every change needs the `mut` of the name it is rooted at: `=`, a destructuring `=`, a field or item target at any depth, `delete_key(m, k)`, and a place a call passes with `mut` (§3.7), `list.push(mut card.labels, "x")`.
-- `=` is the one way to give a place a value. A number is changed by writing it out, `n = n + 1`, `pause = pause - 10s`, and a string by interpolating it into itself, `label = "#{label} ✓"` (§3.2). A list grows by `list.push(mut xs, item)` and joins another by `list.concat(a, b)` (§14.24). There is no `+=`, no `-=`, and no other `<op>=`: each is an error at the operator.
+- Every change needs the `mut` of the name it is rooted at: `=`, a destructuring `=`, a field or item target at any depth, and a place a call passes with `mut` (§3.7), `list.push(mut card.labels, "x")` and `map.delete(mut m, k)`.
+- `=` is the one way to give a place a value. A number is changed by writing it out, `n = n + 1`, `pause = pause - 10s`, and a string by interpolating it into itself, `label = "#{label} ✓"` (§3.2). A list grows by `list.push(mut xs, item)` and joins another by `list.concat(a, b)` (§14.24), and a map loses a key by `map.delete(mut m, key)` (§14.25). There is no `+=`, no `-=`, and no other `<op>=`: each is an error at the operator.
+- `map.delete(mut m, key)` removes a key from the `mut` map it is passed and does nothing when the map lacks the key (§14.25).
 - `list.push(mut m[k], x)` fails the run when `m` has no key `k`, as any place a `mut` argument names that is not there does: write `m[k] = (m[k] ?? 0) + v` to change a number there. A list index past the end fails the run too.
 - `x = nil` empties a `T?`, and ends any narrowing of `x` (§2.6).
 - `a, b = f()` assigns a multi-value call's values in order. Each target is a place, or `_`, which drops its value. The count rules of §4.3 hold.
@@ -1855,6 +1858,7 @@ sites[0] = "docs"
 mut ports := { web: 8788 }
 ports["api"] = 8789
 ports["web"] = (ports["web"] ?? 0) + 1
+map.delete(mut ports, "api")
 mut merged := false
 merged = ok(git.is_merged("HEAD", into="origin/master")) ?? false
 mut hint: str? = "retry later — 後で"
@@ -2564,7 +2568,7 @@ A constant names a value that is known at load.
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
 - **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `Ok(…)` and `Err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, the `time` calculators (§14.8), and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name; the `time` calculators read the zone of the process that loads, as a run's do.
-- **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and `delete_key`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, an `fn` function's proc held in a constant, a local or a parameter, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
+- **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec`, `list.push` and `map.delete`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, an `fn` function's proc held in a constant, a local or a parameter, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its result, which `match` reads and `ok(…) ??` takes a fallback over, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: list[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil`, which an `ok(…)` of an `Err(…)` is, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
@@ -2600,7 +2604,7 @@ SITES :: {
 }
 BLOG     :: SITES["blog"] ?? { dir: "/srv", host: "localhost" }
 BLOG_DIR :: BLOG["dir"] ?? "/srv"
-HAS_BLOG :: has_key(SITES, "blog") && len(SITES) > 1
+HAS_BLOG :: map.has_key(SITES, "blog") && len(SITES) > 1
 ```
 
 The dirs a jail binds on this machine, worked out at load:
@@ -2859,7 +2863,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - An instance is a value of its schema's type: a parameter `t: Target` takes one, `staging.host` reads a field, and `staging.on_done()` calls a slot. A slot runs in its caller's context, as a proc does (§6.5).
 - A constant list may hold instances by name: `TARGETS :: [ staging, production ]` is a `list[Target]`.
 - Instances are fixed at load. Assigning a field, through the instance or through a parameter or local that holds it, is an error.
-- A schema's value is never compared with `==` or `!=`, looked for with `contains` or interpolated: interpolate a field. A slot is called, never read as a value.
+- A schema's value is never compared with `==` or `!=`, looked for with `list.contains` or interpolated: interpolate a field. A slot is called, never read as a value.
 - Schemas and instances are exported across packages: `deploy.Target`, `deploy.staging`, `deploy.staging.on_done()`.
 - A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is its identity; the node a run's tree shows is `on_done()`, its key and the arguments it was called with (§17.7). A call of it is a proc call, which counts toward the depth limit (§6.3), so a slot may call back into the proc that called it. It is a node of the call graph, and a call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
 - A slot that names a proc runs as that proc, under the proc's own name, so a run's tree shows `first_host`. The slot still has its node in the call graph, with an edge to the proc (§6.3).
@@ -3233,7 +3237,7 @@ An inline proc is a `proc(…) { … }` with a block after its parameters and `-
 - **Bound procs.** `fn.partial(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `fn.partial(comment, card=card)` is a `proc(text: str) -> str`.
 - **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, compose two, or set some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **Written inline.** `proc(params) -> T { body }` with no name is an expression wherever a proc value stands: an argument, the right side of `:=` or `=`, a `return`, a struct field, a list item. Its body is a block, and its last expression is its value as a block's is (§4.1). It is made each time the code around it runs, as `x := 1` is, where `X :: 1` and a `name :: proc(…)` are bound at load (§5.6). Only code makes one: a constant, a setting and a parameter's default hold a named proc, and one written inline there is an error.
-- **Copies.** An inline proc may read the locals and parameters of the code around it: `keep := proc(n: str) -> bool { str.starts_with(n, prefix) }`. Each one it reads is copied into the proc value when the value is made, so a later change to the local is not seen, as every value is copied (§2.12), and the proc reads its own copy as a local. Its copies are the names it reads, in the order it first reads them. A proc written inside another copies for the outer one, too, what the inner reads of the code around the outer. Assigning to a copy inside the proc, through its name, a field of it or `delete_key`, is an error, whether the local is `mut` or not: `mut own := prefix` makes a local of the proc's own to change. Its own parameters and locals take no name of a local around it (§7.2), which keeps its copies unambiguous. It may read `self` in a service's slot and the type parameters of the proc around it, as that code does, which are not copies.
+- **Copies.** An inline proc may read the locals and parameters of the code around it: `keep := proc(n: str) -> bool { str.starts_with(n, prefix) }`. Each one it reads is copied into the proc value when the value is made, so a later change to the local is not seen, as every value is copied (§2.12), and the proc reads its own copy as a local. Its copies are the names it reads, in the order it first reads them. A proc written inside another copies for the outer one, too, what the inner reads of the code around the outer. Assigning to a copy inside the proc, through its name, a field of it or `map.delete`, is an error, whether the local is `mut` or not: `mut own := prefix` makes a local of the proc's own to change. Its own parameters and locals take no name of a local around it (§7.2), which keeps its copies unambiguous. It may read `self` in a service's slot and the type parameters of the proc around it, as that code does, which are not copies.
 - **Left-out types.** An inline proc's parameter and return types may be left out where the proc type it fits gives them, as `fn.filter(names, proc(n) { len(n) > 3 })` reads `n: str` and `-> bool` from `fn.filter` (§14.21): where a struct field, a declared return, a list item, a typed local, the place an `=` changes or a parameter of a proc has a proc type, too. Where the type leaves its return open, `fn.map`'s `U`, `fn.sort_by`'s `K` and `fn.compose`'s `C`, a left-out `->` is the type of the body's last expression, and a `return` with a value in the proc is an error, since it has no type to be checked against. Where no proc type is expected, as after `:=`, every parameter's type is written, and a proc that leaves out its `->` returns nothing, as a declared one does.
 - **A proc that reads nothing.** `name := proc(…) { … }` whose proc reads no local or parameter of the code around it, no `self` and no type parameter, runs as written and is the `proc-reads-no-locals` warning (§16.4): `name :: proc(…) { … }` declares the same proc at load. One passed straight as an argument, returned or put in a field is not reported.
 - **Identity and tracing.** The proc is loaded under `<holder>::proc@<line>` (§5.6), and a call through its value is a node of the run's tree named so (§17.7). An agent's `~tools` takes its procs by name (§9.8), so an inline proc there is refused, as a bound one is (§6.6).
@@ -4215,7 +4219,7 @@ jail_name   = identifier [ '.' identifier ]
 
 - **To a service.** The setting `jail repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. It is a `jailed repo_jail` around each slot's code, so it meets a `jailed` inside a slot as one `jailed` meets another. A plugin action a slot calls still runs in the plugin's own process: the jail confines the slot's commands and agents, not the plugin.
 - **To a block.** `jailed repo_jail { … }` runs one block inside the jail, and is the one way to confine a block of code. It is a statement, and it is a value where an expression stands (§4.1): the value of its block's last expression, given once the jail is left, as `report := jailed repo_jail { … }` shows below. The name is a declared jail, bare or through its package as `jailed ops.repo_jail { … }`: not a local, not a parameter and not any other expression, so a proc that confines a block names the jail it means.
-- **Copies.** The block reads the locals and parameters around it as copies taken when it starts, as a proc written inline does (§6.4), so it changes none of them: not by assigning one, not by passing one as a `mut` argument and not by `delete_key`. The new value of one comes back as the block's value: `new_dir := jailed repo_jail { … }`. A local the block declares is its own, and it may change it.
+- **Copies.** The block reads the locals and parameters around it as copies taken when it starts, as a proc written inline does (§6.4), so it changes none of them: not by assigning one, not by passing one as a `mut` argument, `map.delete` and `list.push` included. The new value of one comes back as the block's value: `new_dir := jailed repo_jail { … }`. A local the block declares is its own, and it may change it.
 - **No way out.** `return`, `break` and `continue` do not leave a `jailed` block, as they do not leave a `parallel` branch (§4.11): the block ends at its last line. A `for` inside the block takes its own `break` and `continue`, and a proc written inline in it its own `return`. Where `parallel` and `jailed` nest, the inner one decides.
 - **Nesting tightens.** Nested jails compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner jail never widens the outer one, and an inner jail that sets no network takes the outer one's, and one that names no path takes the outer one's paths, as one that sets no `env` takes the outer one's names.
 - **Into calls.** The confinement reaches every proc called inside it and every agent called, calls on a session included (§6.5).
@@ -4270,7 +4274,7 @@ $ echo #{report}
 - `unknown name "<name>"`, for a jail that is not declared, in a service's `jail` setting and after `jailed`. Hint: `did you mean "work_jail" (daemon.afk:4)?`, or `declare it: work_jail :: jail { … }`.
 - `expected afkd.Jail, found afkd.Queue`, with the note `setting "jail" takes an afkd.Jail` for the setting, and `jailed takes a declared jail` for the name after `jailed`.
 - `jailed takes a declared jail, not the parameter j`, or `not the local j`, for a name that holds a jail but declares none. Hint: `name the jail, as in jailed work_jail { … }`.
-- `dir is a copy the jail took when the block started, and cannot be assigned`, for an assignment, a `mut` argument or a `delete_key` that changes a local or parameter around the block. Hint: `give the new value back as the block's value, as in new_dir := jailed work_jail { … }`.
+- `dir is a copy the jail took when the block started, and cannot be assigned`, for an assignment or a `mut` argument, `map.delete` and `list.push` included, that changes a local or parameter around the block. Hint: `give the new value back as the block's value, as in new_dir := jailed work_jail { … }`.
 - `return cannot leave a jailed block`. Hint: `give the value as the block's last line, as in x := jailed <jail> { … }`. For `break` and `continue` it is `<word> cannot leave a jailed block`, with the hint `the block ends at its last line; skip the rest with if`.
 - `the jailed block is used as a value, but its last line gives nothing`, at the block's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
 - `` expected a jail's name after `jailed`, found `(` ``, for anything but a name after `jailed`. Hint: `name a declared jail, as in jailed work_jail { … }`.
@@ -4718,7 +4722,7 @@ Under a tracker trigger each attempt is a run of its own, so an item that fails 
 `instances` takes one of three forms, each written bare, as a word is (§5.2). An `n(N)` count is the ceiling of an elastic pool: the service starts with one copy, starts the next whenever none is idle, and stops an idle copy after 10 minutes while another is idle, never going past its N. N is an `int` from 1 to 10 known at load, a constant included. An `each(LIST)` is no pool: it is one fixed copy per string of its list. A service with no `instances` is `n(1)`.
 
 - **`n(N)`** runs a pool of up to N copies in the whole configuration.
-- **`each(LIST)`** runs one copy per string of `LIST`, a `list[str]` known at load, `keys(ACCOUNTS)` of a constant map included, with 1 to 10 strings. An element may stand more than once, and each time it does is a copy of its own with the same `run.instance`, so `each(["a", "a", "b"])` is two copies on `"a"` and one on `"b"`. `instances` gives the strings no meaning of its own: the config reads them, such as to pick the account a copy runs on.
+- **`each(LIST)`** runs one copy per string of `LIST`, a `list[str]` known at load, `map.keys(ACCOUNTS)` of a constant map included, with 1 to 10 strings. An element may stand more than once, and each time it does is a copy of its own with the same `run.instance`, so `each(["a", "a", "b"])` is two copies on `"a"` and one on `"b"`. `instances` gives the strings no meaning of its own: the config reads them, such as to pick the account a copy runs on.
 - **`on({"<pattern>": n(N) or each(LIST), …})`** runs on each machine a pattern matches, a pool of up to N copies for an `n(N)` or every copy of the list for an `each(LIST)`, and none on a machine no pattern matches. The two may be mixed in one map. The argument is one map literal from a string to `n(N)` or `each(LIST)`, with at least one entry. A pattern is a machine's name in which `*` stands for any run of characters, as `"alpha-7941"`, `"delta-*"` and `"*"`, and it is not empty. Case counts. Where several patterns match a machine, the one with the most characters other than `*` wins, and the first written wins a tie.
 - **Names.** A pool's copies are named `develop.0` upwards: `selfdev.develop.0` and so on in another package. A service whose N is 1 keeps its plain name, so raising `n(1)` to `n(2)` renames the service to `develop.0`. The copies of an `each` are named `.0` upwards by their place in the list, and a list of one string keeps the service's plain name. A service of `on` is named `develop.0` when the largest of its counts, or of its lists' lengths, is above 1, and has its plain name otherwise, whichever machine it lands on. Each copy has `AFKD_INSTANCE` in its commands' environment, its index under `n(N)` and its string under `each(LIST)`, and no count: a pool resizes, so a `hash % COUNT` shard cannot be sound over it. `run.instance` (§10.3) is the same value, a `str`.
 - **Machines.** On a machine of its own, `n(N)` runs a pool of up to N copies, `each(LIST)` runs every copy of its list, and a service of `on` runs none: it places copies by a machine's name in its organization, which a machine of its own has none of, and `afkd doctor` reports it. On a machine joined to a configuration with others, `n(1)` is one copy on one live machine: it is placed on the live machine whose id gives the highest first 8 bytes, read big-endian, of the SHA-256 of the service's name, a NUL byte and the id, and starts there only once no other machine runs it. So it runs on one machine only, and a machine coming or going moves only the services it wins or held. Each copy of an `each(LIST)` is placed so, as a single copy is, by its own name. `n(N)` above 1 is a pool over the configuration's machines: its `develop.0` is placed as a single copy is, and every other copy starts only where the server asks, on whichever machine it asks and at an index below N, never of the machine's own accord. A service of `on` runs on each machine whose name, as the server knows it, a pattern matches: as a pool of its own, grown by the machine, up to the N of the pattern that wins, or as every copy of the list of the pattern that wins; where no pattern matches, the machine runs nothing of the service.
@@ -4759,14 +4763,14 @@ build :: service(manual) {
 }
 ```
 
-A service whose copies each run on their own account: `ACCOUNTS` maps an account's name to its Claude login dir, `each(keys(ACCOUNTS))` runs one copy per name, and each run looks its own name up in `run.instance`, a `str`, which `$AFKD_INSTANCE` holds too.
+A service whose copies each run on their own account: `ACCOUNTS` maps an account's name to its Claude login dir, `each(map.keys(ACCOUNTS))` runs one copy per name, and each run looks its own name up in `run.instance`, a `str`, which `$AFKD_INSTANCE` holds too.
 
 <!-- validate: decl -->
 ```afk
 ACCOUNTS :: { a: "/srv/claude/a", b: "/srv/claude/b" }
 
 bosse :: service(manual) {
-  instances each(keys(ACCOUNTS))
+  instances each(map.keys(ACCOUNTS))
 
   on_run proc(run) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
@@ -5454,10 +5458,11 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
 | `import "std:net"` | `net` | `net.http_get`, `net.http_post`, `net.http_request`, `net.Http_Response`, `net.Http_Error` | §14.17 |
 | `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
-| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.trim_start`, `str.trim_end`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.sha256` | §14.19, §14.13 |
+| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.trim_start`, `str.trim_end`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.slice`, `str.sha256` | §14.19, §14.13 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
 | `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose`, `fn.partial` | §14.21 |
-| `import "std:list"` | `list` | `list.push`, `list.concat` | §14.24 |
+| `import "std:list"` | `list` | `list.push`, `list.concat`, `list.contains`, `list.sort`, `list.reverse`, `list.unique`, `list.slice` | §14.24 |
+| `import "std:map"` | `map` | `map.keys`, `map.values`, `map.has_key`, `map.delete` | §14.25 |
 | `import "svc:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "svc:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "svc:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -5476,7 +5481,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **A recognised misspelling** is the unknown type it is, whose hint names the spelling to write and the import it needs: the bare `Process_Result` is `unknown type "Process_Result"`, hint `write afkd.Process_Result, and add import "afkd" at the top of the file`.
 - **`core` names no package.** `import "core"` and `import "core:daemon"`, with or without `as`, are each the unknown collection `core` at the whole import, whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other misspellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is an unknown type whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type with the hint any qualified type gets.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is the unknown collection `core`, whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
-- **The library is the `std` collection.** `import "core:fs"`, or any other of the nineteen library packages imported as `core:<name>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the twenty library packages imported as `core:<name>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - **A service kind is a `svc` package.** `import "core:daily"`, or any other of the seven kinds imported as `core:<kind>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `svc` import in its place, `as` and all: `write import "svc:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afk
@@ -5523,14 +5528,14 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path, and `unknown collection "vendor"` for any `vendor:` path, each with this hint but the paths below, whose hint writes the import they mean. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "svc:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `unknown type "core.Run"`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the hint is `write rt.Run`.
 - `unknown collection "core"`, for `import "core"` and `import "core:daemon"`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`.
-- `unknown collection "core"`, for each of the nineteen library packages imported as `core:<name>`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- `unknown collection "core"`, for each of the twenty library packages imported as `core:<name>`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `unknown collection "core"`, for any of the seven kinds imported as `core:<kind>`. Hint: `write import "svc:daily"`, with the import's `as` when it has one.
 - `unknown collection "vendor"`, for `import "vendor:claude"` and the same for `codex`, at the whole import. Hint: `write import "ai:claude"`, with the import's `as` when it has one, as in `write import "ai:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `unknown collection "core"`, for `import "core:schedule"` (§11.1).
@@ -5659,6 +5664,7 @@ The plugin guide's `@local/helpdesk` declares the enum `Priority`, the struct `A
 
 ```afk
 import "std:env"
+import "std:list"
 import "svc:interval"
 import "@local/helpdesk"
 
@@ -5673,7 +5679,7 @@ watch :: service(interval) {
     eu.base_url = "https://eu.desk.example.com"
     match helpdesk.open(eu, "disk full on build-03 — ディスク") {
       Ok(ticket) => {
-        if contains(LOUD, ticket.priority) && ticket.priority != Low {
+        if list.contains(LOUD, ticket.priority) && ticket.priority != Low {
           $ echo #{ticket.title} is #{ticket.priority} at #{eu.base_url}
         }
       }
@@ -5832,6 +5838,7 @@ A handle is an item a plugin hands over, such as a tracker's card, typed `<leaf>
 The plugin guide's `@local/tracker` lists issues and orders them, passing a listed issue as a later positional and as a named-only argument ([A handle in any parameter](../plugins.md#a-handle-in-any-parameter)):
 
 ```afk
+import "std:list"
 import "svc:interval"
 import "@local/tracker"
 
@@ -5842,7 +5849,7 @@ order :: service(interval) {
     issues := ok(tracker.issues("ENG", "Todo — 未着手")) ?? fail("tracker.issues failed")
     if len(issues) < 2 { return }
     lead := issues[0]
-    for issue in slice(issues, 1) {
+    for issue in list.slice(issues, 1) {
       _ = tracker.relate("ENG", issue, Blocked_By, lead)
       _ = tracker.move_to("ENG", issue, "Next", after=lead)
     }
@@ -5954,7 +5961,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 | Package | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| the prelude | nothing: built in | `sh`, `exec`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
+| the prelude | nothing: built in | `sh`, `exec`, `len`, `int`, `float`, `fail` | §14.2 |
 | `afkd` | `afkd` | the runtime's types, the running daemon: its services, itself and its lanes, and whether a stop is draining the run | §2.8, §14.6, §14.7 |
 | `std:fs` | `fs` | files and directories, and their checksums | §14.3, §14.13 |
 | `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
@@ -5971,10 +5978,11 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
 | `std:net` | `net` | the network: requests to HTTP APIs | §14.17 |
 | `std:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
-| `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, changing case and hashing | §14.19, §14.13 |
+| `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, cutting, changing case and hashing | §14.19, §14.13 |
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
 | `std:fn` | `fn` | procs over lists: mapping, filtering, testing, finding and sorting by a key, and composing two procs | §14.21 |
-| `std:list` | `list` | lists: adding an item to a variable's list, and joining two lists | §14.24 |
+| `std:list` | `list` | lists: adding an item to a variable's list, joining two lists, finding an item, sorting, reversing, removing repeats and cutting | §14.24 |
+| `std:map` | `map` | maps: their keys and values, whether one holds a key, and removing a key from a variable's map | §14.25 |
 | `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch`, `svc:webhook` | the kind's name | a service kind each | §14.22 |
 | `ai:claude`, `ai:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
 
@@ -5992,15 +6000,6 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `queue(q: afkd.Queue, ~priority: afkd.Priority = Normal, ~weight := 1) -> afkd.Scope` | a withable: runs its block on one place of lane `q`, at its `priority=` and `weight=` (§9.4) | no |
 | `unqueue(q: afkd.Queue) -> afkd.Scope` | a withable: gives back the run's place on lane `q` for its block, and takes it again after (§9.4) | no |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
-| `delete_key(m, key)` | removes `key` from a map that a local holds (§4.4); a statement only | no |
-| `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) | yes |
-| `contains(xs, x) -> bool` | whether an item of list `xs` equals `x` (§3.3) | yes |
-| `sort(xs) -> list[T]` | the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3) | yes |
-| `reverse(xs) -> list[T]` | the items of `xs`, last first | yes |
-| `slice(xs, from: int, ~to: int? = nil) -> list[T]` | the items of a list, or the characters of a string, from `from` up to `to`, clamped to its length | yes |
-| `unique(xs) -> list[T]` | the items of `xs` without repeats, the first of each kept in order (§3.3) | yes |
-| `keys(m) -> list[K]` | the keys of map `m` in byte-wise order | yes |
-| `values(m) -> list[V]` | the values of map `m`, in the order of its keys | yes |
 | `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) | yes |
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ | yes |
 | `fail(reason := "failed") -> !` | ends the run with a fault (§4.9); it never returns | yes |
@@ -6041,34 +6040,12 @@ match sh("./serve --port 5173", detached=true, env={ PORT: "5173", LANG: "ja_JP.
   Ok(_) => { }
   Err(served) => fail("the server did not launch: #{served.message}")
 }
-$ echo #{count} #{len(name)} #{contains([ "a", "b" ], "b")}
+$ echo #{count} #{len(name)} #{list.contains([ "a", "b" ], "b")}
 ```
 
 `cp` gets `drafts/café menu; v2 — メニュー` as one argument, and `len(name)` is 20.
 
-**`sort`, `reverse`, `slice`, `unique`, `keys` and `values`** each give a new value and leave their argument as it was. None of them can fail, so each returns its one value:
-
-- **`sort`** orders a `list[str]` byte-wise, the order a map's keys iterate in (§4.6), so `"Zebra"` comes before `"apple"` and `"Émile"` after both. It orders a `list[int]` or a `list[float]` from least to greatest. It is stable, so `-0.0` and `0.0`, which are equal, keep their order. A list of anything else, enums and bools included, is a load error.
-- **`reverse`** gives the items of a list, last first.
-- **`slice`** takes the items of a list, or the characters of a string as `len` counts them, from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `[ ]` or `""`. Nothing counts from the end. On a string it gives a `str`, and on a list a list of the same items.
-- **`unique`** drops each item that is `==` an earlier one (§3.3), so the first of each stays, in order: `unique([ 0.0, -0.0 ])` is `[ 0.0 ]`. Its items must compare, so a list of procs or agents is a load error.
-- **`keys`** lists a map's keys in byte-wise order, and **`values`** its values in that same order. `keys` of a `map[K, V]` is a `list[K]`: an enum key comes back as its enum's member, which a `match` or a call taking the enum reads.
-- A result has the type of the argument: `sort(xs)` over a `list[int]` is a `list[int]`, `slice(s, 0, to=3)` over a `str` is a `str`, `values(m)` over a `map[str, float]` is a `list[float]`, and `keys(m)` over a `map[Target, float]` is a `list[Target]`.
-
-<!-- validate: steps -->
-```afk
-owners := { api: "ada", docs: "ada", web: "grace", "édition": "chen" }
-branches := [ "fix/login", "feat/日本", "fix/login", "chore/deps" ]
-for site in keys(owners) {
-  $ echo #{site}
-}
-people := unique(sort(values(owners)))
-latest := slice(reverse(sort(unique(branches))), 0, to=2)
-title := slice("naïve — 素朴", 0, to=5)
-$ echo #{len(people)} #{len(latest)} #{title}
-```
-
-The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` sorts after every ASCII letter. `people` is `[ "ada", "chen", "grace" ]`, `latest` is `[ "fix/login", "feat/日本" ]`, and `title` is `naïve`.
+**`int`, `float` and `len`** give a new value from their argument and leave it as it was. The functions that read a list or a map, `list.contains`, `list.sort`, `map.keys` and the rest, are the packages' own (§14.24, §14.25).
 
 **Errors**
 
@@ -6079,14 +6056,9 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - `the command list is empty`, for `exec([ ])`. Hint: `name the program as its first item, as in exec([ "make", "test" ])`.
 - `detached=true cannot take a timeout`. Hint: `drop the timeout, or set detached=false`.
 - `timeout is named-only` (§3.7), and the other errors of binding an argument.
-- `expected a list, map or str, found int`, for `len(3)`; `expected a list, found str`, for `reverse("abc")` or `unique("abc")`, with no hint; `expected a map, found list[int]`, for `keys([ 1 ])` or `values([ 1 ])`.
-- `expected a list, found str`, for `contains("abc", "b")`. Hint: `did you mean "str.contains()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file` (§14.19). A list of the wrong item type is §3.3's `cannot compare` error, with no such hint.
-- `expected a list of strings or numbers, found list[bool]`, for `sort([ true ])`.
-- `expected a list or str, found int`, for `slice(3, 0)`.
-- `proc() values cannot be compared`, for `unique` over a list of procs, and the same for any item `==` cannot compare (§3.3).
-- `cannot infer the item type of an empty list`, for `sort([ ])` or `reverse([ ])`. Hint: `write it where its type is known, such as an argument or an assignment to a typed local`.
-- `missing argument from of slice`, and `to is named-only` for `slice(names, 0, 2)` with the hint `pass it by name: to=2` (§3.7).
-- `unknown name "revers"`. Hint: `did you mean "reverse"?`, and the same for each prelude function.
+- `expected a list, map or str, found int`, for `len(3)`.
+- `unknown name "contains"`, for a bare call of `contains`, `sort`, `reverse`, `unique`, `slice`, `keys`, `values`, `has_key` or `delete_key`, which are functions of `std:list`, `std:map` and `std:str`, not of the prelude. Hint: `did you mean "list.sort()"?`, the package's function under the file's name for it, `did you mean "str.contains()" or "list.contains()"?` where two packages hold one, and nothing for `delete_key`, which is `map.delete(mut m, key)` (§14.25).
+- `unknown name "lenn"`. Hint: `did you mean "len"?`, and the same for each prelude function.
 - `prelude function "sh" is not a value` (§3.7).
 - `inspect is only for tests`, for an `inspect(…)` anywhere but directly in the body of a test: a proc, a constant, a setting, a parameter's default or a proc written inline (§19.5). Hint: `call inspect in a test block`. A proc's call is the one error, whatever its arguments are.
 - Warning: `this sh command duplicates fs.make_dir`, and the same for each std function. Hint: `call fs.make_dir(…), which needs no shell`. For an `exec` list, `this exec command duplicates fs.make_dir`, with the hint `call fs.make_dir(…) instead`.
@@ -6119,7 +6091,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - **`fs.write_file`** creates the file or replaces its whole content, as UTF-8. It writes a temporary file beside it and renames it over, so a reader never sees half a file and a failed write leaves the old content. It never creates a missing parent: call `fs.make_dir(dir, parents=true)` first. Its error's `message` is `no such directory`, `permission denied`, `is a directory`, or the host's text.
 - **The predicates** answer and cannot fail, so they return a `bool`. One alone as a statement is §4.2's warning.
 - **`fs.make_dir`, `fs.remove_file` and `fs.remove_dir`** return `Ok(nil)`, or `Err` of an error whose `message` says what stopped them: `file not found: <path>`, `not a file: <path>`, `directory not found: <path>`, `not a directory: <path>`, or `could not create <path>: <reason>` and `could not delete <path>: <reason>`. Without `parents`, `fs.make_dir` fails when the directory exists already or a parent is missing. `force` accepts only a missing target: a removal that fails on one that is there is still an error.
-- **`fs.list_dir`** gives every name in the directory but `.` and `..`, a hidden one too, sorted byte-wise, as `sort` sorts strings. A link to a directory is listed through. Its error's `message` is `no such directory`, `not a directory`, `permission denied`, `a name in it is not UTF-8`, or the host's text.
+- **`fs.list_dir`** gives every name in the directory but `.` and `..`, a hidden one too, sorted byte-wise, as `list.sort` sorts strings. A link to a directory is listed through. Its error's `message` is `no such directory`, `not a directory`, `permission denied`, `a name in it is not UTF-8`, or the host's text.
 - **`fs.glob`** splits its pattern on `/` and drops empty names. `*` matches any run of characters within one name, and `?` one character. `**`, which must be a whole name, matches zero or more directories, so `docs/**/*.md` finds `docs/a.md` and `docs/日本/b.md`; as the last name it matches every entry beneath. None of the three matches a name that starts with `.` unless the pattern's name starts with one too, so `**` never walks into `.git`. `**` never enters a symlinked directory, so it cannot loop, but a `*` or a literal name follows one. There is no escape and no `[…]`: `[` is an ordinary character.
 - **A glob's paths** are the pattern's literal names as written, joined by `/` to the names matched: relative for a relative pattern, so `./docs/*.md` gives `./docs/a.md`, and absolute for an absolute one. They are sorted byte-wise, with no path twice. A pattern that matches nothing gives `Ok([ ])`. A directory the walk cannot read, and a name that is not UTF-8, are skipped, as a shell skips them. The error, whose `path` is the pattern, is only `the pattern is empty` or `** must be a whole name between separators, as in "docs/**/*.md"`.
 - **`fs.copy`** copies a file with its permission bits, replacing a file at `to`; a link given as `from` is followed. A directory is copied whole to a `to` that must not exist: links inside it are copied as links, and fifos, sockets and devices are skipped. `to` is always the copy itself, never a directory to copy into, as `cp` would guess. A directory copy that fails partway leaves what it copied.
@@ -6808,7 +6780,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 
 - **`value` is JSON data**, the set `json.decode` reads and a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. Anything else, a duration, a proc, an agent, a handle, an `afkd` value, a `time.Time` or a schema's instance, is a load error at the value. A `nil`, `[ ]` or `{ }` written as the value has no type to write, so it is an error, as anywhere no type is expected (§2.11).
 - **It cannot fail**, so it returns one value and no error (§14.1).
-- **A struct** is an object of its fields in declaration order, a field that holds `nil` written `null`, never left out. **A map** is an object with its keys in byte-wise order, as `keys` gives them. **An enum** is its member's name as a string, and a member that carries values an object of its one key, holding its one value or an object keyed `"0"`, `"1"` and on for several, as a typed reply's (§7.4). **`nil`** is `null`.
+- **A struct** is an object of its fields in declaration order, a field that holds `nil` written `null`, never left out. **A map** is an object with its keys in byte-wise order, as `map.keys` gives them. **An enum** is its member's name as a string, and a member that carries values an object of its one key, holding its one value or an object keyed `"0"`, `"1"` and on for several, as a typed reply's (§7.4). **`nil`** is `null`.
 - **An `int`** is written whole. **A `float`** is written in the shortest form that reads back as the same number, always with a fraction or an exponent: `690.0`, `0.1`, `1e+21`.
 - **A string** is escaped as RFC 8259 asks and no further: `"` as `\"`, `\` as `\\`, the control characters as `\n`, `\t`, `\r`, `\b`, `\f` or `\u001f`. `/` and every character past ASCII, emoji included, stay as UTF-8.
 - **`indent`** is a `bool`. Left out or `false`, the text holds no whitespace at all. `indent=true` writes two spaces per level, one member or item per line, and `": "` after a key; an empty list or object stays `[]` or `{}`. Neither ends the text with a newline.
@@ -7243,7 +7215,7 @@ main :: proc(args: list[str]) {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
       Ok(oere) => {
-        if !contains(skip, name) {
+        if !list.contains(skip, name) {
           total = total + oere
           list.push(mut report, [ name, "#{oere}" ])
         }
@@ -7415,6 +7387,7 @@ main :: proc(args: list[str]) {
 | `str.ends_with(s: str, suffix: str) -> bool` | whether `s` ends with `suffix` | yes |
 | `str.lower(s: str) -> str` | `s` in lower case, by Unicode's case mapping | yes |
 | `str.upper(s: str) -> str` | `s` in upper case, by Unicode's case mapping | yes |
+| `str.slice(s: str, from: int, ~to: int? = nil) -> str` | the characters of `s` from `from` up to `to`, clamped to its length | yes |
 | `str.sha256(text: str) -> str` | the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits | yes |
 
 - **They keep every character.** A string is UTF-8, and a character is a Unicode scalar value, the unit `len` counts (§2.2). Matching is exact, with no case folding and no normalization: `str.contains("ABC", "b")` is `false`, and a precomposed `é` does not match `e` followed by U+0301.
@@ -7425,8 +7398,9 @@ main :: proc(args: list[str]) {
 - **`str.replace` replaces every `old`**, left to right and without overlap: `str.replace("aaa", "aa", "b")` is `"ba"`. An empty `old` puts `new` before every character and at the end: `str.replace("abc", "", "-")` is `"-a-b-c-"`.
 - **`str.contains`, `str.starts_with` and `str.ends_with` find an empty `sub`, `prefix` or `suffix`** in every string, `""` included.
 - **`str.lower` and `str.upper` use Unicode's default case mapping**, with no locale's: `str.upper("straße")` is `"STRASSE"`, longer than what it was given, `str.lower("ΟΔΟΣ")` is `"οδος"` with a final sigma, and `str.lower("İ")` is `"i̇"`, an `i` and a combining dot.
+- **`str.slice` takes the characters of `s`** as `len` counts them, not its bytes, from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `""`. Nothing counts from the end. `str.slice("naïve — 素朴", 0, to=5)` is `"naïve"`, and `str.slice("naïve — 素朴", 8)` is `"素朴"`. `list.slice` is the same cut of a list (§14.24).
 - **`str.sha256`** gives the checksum of the string's UTF-8 bytes (§14.13).
-- **None of the thirteen can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
+- **None of the fourteen can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
 - **A local or a parameter named `str` shadows `std:str`** in a file that imports it (§4.3, §12.6): in its scope `str.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `str` is still `"str" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
 
 ```afk
@@ -7438,7 +7412,7 @@ main :: proc(args: list[str]) {
     branch := str.trim(str.replace(line, "*", ""))
     stale := str.contains(str.lower(branch), "wip") || str.ends_with(branch, "-old")
     if str.starts_with(branch, "afk-") && !stale {
-      $ echo #{str.upper(branch)}: #{str.join(str.split(branch, "-"), " ")} — 日本 ✓
+      $ echo #{str.upper(branch)}: #{str.join(str.split(branch, "-"), " ")} — 日本 ✓ #{str.slice(branch, 0, to=8)}
     }
   }
 }
@@ -7446,16 +7420,18 @@ main :: proc(args: list[str]) {
 
 **Errors**
 
-- `missing argument sep of str.split`, for `str.split("a")`; `missing argument new of str.replace`, for `str.replace("a", "b")`; `missing argument sub of str.contains`, `missing argument prefix of str.starts_with` and `missing argument suffix of str.ends_with` for one argument to those; and `missing argument s of str.trim`, for `str.trim()`, with `str.trim_start`, `str.trim_end`, `str.lines`, `str.lower` and `str.upper` reading the same. `str.join()` gives `missing arguments xs and sep of str.join`.
+- `missing argument sep of str.split`, for `str.split("a")`; `missing argument new of str.replace`, for `str.replace("a", "b")`; `missing argument sub of str.contains`, `missing argument prefix of str.starts_with` and `missing argument suffix of str.ends_with` for one argument to those; and `missing argument s of str.trim`, for `str.trim()`, with `str.trim_start`, `str.trim_end`, `str.lines`, `str.lower` and `str.upper` reading the same. `str.join()` gives `missing arguments xs and sep of str.join`, and `str.slice("abc")` gives `missing argument from of str.slice`.
+- `expected str, found list[str]`, with the note `parameter s of str.slice takes a str`, for `str.slice(names, 0)`; and `to is named-only` for `str.slice("abc", 0, 2)`, with the hint `pass it by name: to=2` (§3.7).
 - `expected list[str], found str`, with the note `parameter xs of str.join takes a list[str]`, for one string given to `str.join`, such as `str.join("a, 日本", ", ")`. Hint: `write [ "a, 日本" ]` for that literal.
 - `expected str, found int`, for an item of another type in the list given to `str.join`, such as the `7` of `str.join([ "日本", 7 ], ",")`. Hint: `write "7"` for that literal.
 - `expected str, found int`, with the note `parameter s of str.split takes a str`, for text of another type, such as `str.split(42, ",")`. Hint: `write "42"` for that literal.
 - `str.trim takes 1 positional argument`, for a second argument to `str.trim`, and `str.trim_start takes 1 positional argument` and `str.trim_end takes 1 positional argument` for one to those. Hint: `remove the extra argument`.
 - `expected int, found list[str]`, for `n: int = str.lines(s)`, with the note `local n is declared here (<file>:<line>)`.
-- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, trim_start, trim_end, replace, contains, starts_with, ends_with, lower, upper and sha256`.
+- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, trim_start, trim_end, replace, contains, starts_with, ends_with, lower, upper, slice and sha256`.
 - `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
 - `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `trim_start`, `trim_end`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `sha256(…)` hints `did you mean "str.sha256()"?` (§14.13).
-- `expected a list, found str`, for a bare `contains(…)` given a string, such as `contains("abc", "b")`: a bare `contains` is the prelude's, which tests a list's items (§14.2). Hint: `did you mean "str.contains()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file`.
+- `unknown name "contains"`, for a bare `contains` or `slice` call, which `str` and `list` both hold. Hint: `did you mean "str.contains()" or "list.contains()"?`, each under the file's `as` name, and only the package the file imports where it imports one of them (§14.24).
+- `expected a list, found str`, for `list.contains("abc", "b")` or `list.slice("abc", 0)`: they test and cut a list's items, which `str.contains` and `str.slice` do a string's. Hint: `did you mean "str.contains()"?` or `"str.slice()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file` (§14.24).
 - `unknown name "str"`, for `str.trim(…)` in a file that imports `std:str` under another name. Hint: `this file imports "std:str" as text: write text.trim`.
 - `str is not imported in this file` (§12.5).
 
@@ -7468,7 +7444,7 @@ main :: proc(args: list[str]) {
 | `rnd.uuid_v4() -> str` | a random version 4 UUID, lowercase and hyphenated | no |
 
 - **They draw from the operating system's secure random source**, `getrandom(2)` on Linux, `getentropy` on macOS and `ProcessPrng` on Windows. There is no seed, so no two runs draw alike, and a value is fit for an id or a token nobody may guess.
-- **`rnd.int` counts as `slice` does**: from `from` up to but not including `to`, so `rnd.int(1, 7)` is a die's face and `rnd.int(7, 8)` is always `7`. Every number in the range is as likely as every other, and the range may span the whole `int` range. A `to` at or below `from` holds no number and fails the run, `rnd.int: to 5 is not above from 5` (§4.13).
+- **`rnd.int` counts as `list.slice` does**: from `from` up to but not including `to`, so `rnd.int(1, 7)` is a die's face and `rnd.int(7, 8)` is always `7`. Every number in the range is as likely as every other, and the range may span the whole `int` range. A `to` at or below `from` holds no number and fails the run, `rnd.int: to 5 is not above from 5` (§4.13).
 - **`rnd.float` is a multiple of 2^-53**, the precision of a `float`, from `0.0` up to but not including `1.0`, each as likely, so `rnd.float() < 0.25` holds a quarter of the time and `1.0` never comes.
 - **`rnd.uuid_v4` is RFC 9562's version 4**: 122 random bits, its version digit `4` and its variant digit one of `8`, `9`, `a` or `b`, written as 36 lowercase characters in groups of 8, 4, 4, 4 and 12 hex digits, such as `9b2c4f1e-3a7d-4c58-8e21-6f0d4b7a1c93`.
 - **None runs at load** (§5.2): a random value is only known at run time, so a constant, a setting or a parameter's default that calls one is an error, and so is a proc it calls that reaches one.
@@ -7508,14 +7484,14 @@ main :: proc(args: list[str]) {
 | `fn.any(xs: list[T], test: proc(x: T) -> bool) -> bool` | whether some item of `xs` passes `test`; `false` for an empty list | yes |
 | `fn.all(xs: list[T], test: proc(x: T) -> bool) -> bool` | whether every item of `xs` passes `test`; `true` for an empty list | yes |
 | `fn.find(xs: list[T], test: proc(x: T) -> bool) -> T?` | the first item of `xs` that passes `test`, or `nil` | yes |
-| `fn.sort_by(xs: list[T], key: proc(x: T) -> K) -> list[T]` | the items of `xs` in the order `sort` gives their keys, equal keys keeping their order | yes |
+| `fn.sort_by(xs: list[T], key: proc(x: T) -> K) -> list[T]` | the items of `xs` in the order `list.sort` gives their keys, equal keys keeping their order | yes |
 | `fn.compose(f: proc(x: A) -> B, g: proc(y: B) -> C) -> proc(x: A) -> C` | a proc value that runs `f`, then `g` on its result | yes |
 | `fn.partial(p, param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) | yes |
 
 - **Each but `partial` takes its proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. It calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree labelled with the name of the proc it holds and the item it was given, `shout("web")`.
-- **What fits.** The proc fits the shape its parameter writes as any proc fits a proc type (§2.7). `T` is the item type of `xs`, and `U`, `K`, `B` and `C` are the type of the one value the proc returns. So `keep` is a `proc(x: T) -> bool` exactly: a proc of another parameter type, of a second parameter, defaulted or not, of a `~` parameter, or that returns another type does not fit, and neither does one that returns nothing, several values or `!` where a letter after the arrow is wanted. A `sort_by` key is a `str`, an `int` or a `float`, which `sort` orders (§14.2), and `compose`'s `g` takes what its `f` returns.
+- **What fits.** The proc fits the shape its parameter writes as any proc fits a proc type (§2.7). `T` is the item type of `xs`, and `U`, `K`, `B` and `C` are the type of the one value the proc returns. So `keep` is a `proc(x: T) -> bool` exactly: a proc of another parameter type, of a second parameter, defaulted or not, of a `~` parameter, or that returns another type does not fit, and neither does one that returns nothing, several values or `!` where a letter after the arrow is wanted. A `sort_by` key is a `str`, an `int` or a `float`, which `list.sort` orders (§14.24), and `compose`'s `g` takes what its `f` returns.
 - **A proc written inline is a proc value too** (§6.4): `fn.filter(names, proc(n) { len(n) > 3 })`. It may leave out the types the shape gives it: `n` is `T`, and `-> bool` is what `filter`'s `keep` returns. Where the shape leaves the return open, `map`'s `U`, `sort_by`'s `K` and `compose`'s `C`, the proc's last expression gives it; `compose`'s `f` writes its own parameter's type. It copies the locals it reads when it is made, as the call runs, so `proc(c) { c.age > min }` holds the `min` it was made with.
-- **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
+- **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `list.sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
 - **`any`, `all` and `find` stop at the first item that settles them**: `any` and `find` at the first item that passes, `all` at the first that does not, and the proc is never called on the items after it. `any` of an empty list is `false`, `all` of one is `true` and `find` of one is `nil`.
 - **`partial` follows §6.6.** It sets some of a proc's parameters and gives a proc value of the rest, calling nothing: its proc is named directly, not passed as any proc value, and every other argument sets one of its parameters by name.
 - **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. In the call graph, a call through a value of its type reaches what a call through `f` and through `g` reach (§6.3).
@@ -7526,10 +7502,11 @@ main :: proc(args: list[str]) {
 ```afk
 import "std:fn"
 import "std:io"
+import "std:list"
 
 Card :: struct { title: str, labels: list[str], age: int }
 
-is_bug :: proc(c: Card) -> bool { contains(c.labels, "bug") }
+is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
 age :: proc(c: Card) -> int { c.age }
 title :: proc(c: Card) -> str { c.title }
 
@@ -7573,7 +7550,7 @@ older_titles :: proc(cards: list[Card], min: int) -> list[str] {
 - `expected proc(x: A) -> B, found proc(a: int, b: int) -> int`, for a `compose` whose `f` is not one parameter to one value, with the note `parameter f of fn.compose takes a proc(x: A) -> B, where A and B are the types of its one parameter and the one value it returns`. Hint: `pass a proc of one parameter that returns one value`. A `g` that does not take what `f` returns is `expected proc(y: int) -> int, found proc(s: str) -> int`, with the note `parameter g of fn.compose takes a proc(y: int) -> int`.
 - `cannot tell the type of n`, for a `compose` `f` written inline that leaves its parameter's type out, which no shape gives (§6.4).
 - `expected proc(x: Card) -> bool, found claude.Agent`, for an agent where a proc goes (§6.4).
-- `cannot infer the item type of an empty list`, for `fn.map([ ], title)` (§14.2).
+- `cannot infer the item type of an empty list`, for `fn.map([ ], title)` (§2.3).
 - `missing argument keep of fn.filter`; `std namespace fn has no member "mapp"`, whose hint is the member it is close to, `did you mean "map"?`; `fn.map is a function`, for `fn.map` read without a call. Hint: `call it: fn.map(…)`.
 - `unknown name "sort_by"`, for a bare `sort_by(…)`. Hint: `did you mean "fn.sort_by()"?`, with the file's `as` name for `std:fn`.
 - `fn is not imported in this file` (§12.5).
@@ -7632,13 +7609,25 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 | --- | --- | --- |
 | `list.push(mut xs: list[T], x: T)` | adds `x` at the end of the caller's `xs`, as a `mut` argument changes it (§3.7) | no |
 | `list.concat(a: list[T], b: list[T]) -> list[T]` | a new list of the items of `a`, then those of `b`; both are left as they were | yes |
+| `list.contains(xs, x) -> bool` | whether an item of list `xs` equals `x` (§3.3) | yes |
+| `list.sort(xs) -> list[T]` | the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3) | yes |
+| `list.reverse(xs) -> list[T]` | the items of `xs`, last first | yes |
+| `list.unique(xs) -> list[T]` | the items of `xs` without repeats, the first of each kept in order (§3.3) | yes |
+| `list.slice(xs, from: int, ~to: int? = nil) -> list[T]` | the items of `xs` from `from` up to `to`, clamped to its length | yes |
 
-- **`push` changes the caller's variable** as any `mut` argument does (§3.7): `xs` is written `mut`, and is a local, or a field or an item of one, of any list type, whose item type is the `T` of the call. It is the one std parameter that takes `mut`. It is a statement, as `delete_key` is (§14.2), and gives no value.
+- **`push` changes the caller's variable** as any `mut` argument does (§3.7): `xs` is written `mut`, and is a local, or a field or an item of one, of any list type, whose item type is the `T` of the call. With `map.delete` (§14.25) it is one of the two std parameters that take `mut`. It is a statement, as `map.delete` is, and gives no value.
 - **`x` is typed by the list.** `x` is typed as an assignment to the list's item type is (§2.12), so a `Member` takes the list's enum, and an item of another type is an error naming both types. A `str?` does not enter a `list[str]`. An empty `[ ]` given as `xs` takes its item type from `x`.
 - **`concat` types `b` as `a`**, so a `Member` in `b` takes the enum of `a`'s items and a list of another type is an error naming both. An empty `[ ]` on either side takes the type of the other.
-- **`concat` leaves both lists as they were** and gives a new one, `a`'s items and then `b`'s, in order. It never fails and opens no node. It runs at load (§5.2), so a constant may call it, `TRUST :: list.concat(BASE_TRUST, [ "/etc/resolv.conf" ])`; `push` does not, since it changes a variable, so a proc a constant calls that pushes is refused as one that calls `delete_key` is.
+- **`concat` leaves both lists as they were** and gives a new one, `a`'s items and then `b`'s, in order. It never fails and opens no node. It runs at load (§5.2), so a constant may call it, `TRUST :: list.concat(BASE_TRUST, [ "/etc/resolv.conf" ])`; `push` does not, since it changes a variable, so a proc a constant calls that pushes is refused as one that calls `map.delete` is.
+- **`contains`, `sort`, `reverse`, `unique` and `slice`** each give a new value and leave their list as it was. None of them can fail, so each returns its one value, opens no node and runs at load:
+  - **`contains`** tells whether an item of `xs` is `==` `x` (§3.3), `-0.0` equal to `0.0`. `x` is typed as an item of the list, so a `Member` takes the list's enum, `list.contains(targets, Staging)`, where `targets` is a `list[Target]`, and an item of another type is `cannot compare`. An empty `[ ]` as `xs` takes its item type from `x`. Items must compare, so a list of procs is an error.
+  - **`sort`** orders a `list[str]` byte-wise, the order a map's keys iterate in (§4.6), so `"Zebra"` comes before `"apple"` and `"Émile"` after both. It orders a `list[int]` or a `list[float]` from least to greatest. It is stable, so `-0.0` and `0.0`, which are equal, keep their order. A list of anything else, enums and bools included, is an error.
+  - **`reverse`** gives the items of a list, last first.
+  - **`unique`** drops each item that is `==` an earlier one (§3.3), so the first of each stays, in order: `list.unique([ 0.0, -0.0 ])` is `[ 0.0 ]`. Its items must compare, so a list of procs or agents is an error.
+  - **`slice`** takes the items from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `[ ]`. Nothing counts from the end. The characters of a string are `str.slice`'s (§14.19).
+  - A result has the type of the argument: `list.sort(xs)` over a `list[int]` is a `list[int]`, and `list.slice(names, 0, to=3)` over a `list[str]` is a `list[str]`.
 - **`push` fails only where its place is not there**: `list.push(mut m[k], x)` on a key `m` lacks, or a list index past the end, fails the run (§4.4, §4.13), and no key is added. It opens no node. It is a step of the run as an assignment is.
-- **`list` stays the type's name** in a file that imports `std:list`: `list[str]` is the type where a type is written and `list.push` the package's function, as `str` is both (§14.19). A local named `list` shadows the package in its scope, as `str` does.
+- **`list` stays the type's name** in a file that imports `std:list`: `list[str]` is the type where a type is written and `list.push` the package's function, as `str` is both (§14.19) and `map` is beside `std:map` (§14.25). A local named `list` shadows the package in its scope, as `str` does.
 - **`+` and `+=` join no lists** (§3.2, §4.4): `list.push` and `list.concat` are the one way to grow and join a list, and `xs + ys` and `xs += [ x ]` are load errors whose hints write them.
 
 ```afk
@@ -7659,14 +7648,26 @@ main :: proc(args: list[str]) {
   everything := list.concat(base, problems)
   mut card := Card{ title: "crash on start — 起動", labels: base }
   label(mut card, "urgent")
-  for p in everything {
+  for p in list.slice(list.sort(list.unique(everything)), 0, to=3) {
     io.println(p)
   }
-  io.println("#{len(card.labels)} labels on #{card.title}")
+  io.println("#{len(card.labels)} labels on #{card.title} #{list.contains(card.labels, "bug")}")
 }
 ```
 
-It prints the four items of `everything`, then `3 labels on crash on start — 起動`: `base` is as it was, and `card` holds a copy of it with `urgent` added.
+It prints the first three of `everything` sorted and without repeats, `bug`, `docs` and `subject ends in a full stop`, then `3 labels on crash on start — 起動 true`: `base` is as it was, and `card` holds a copy of it with `urgent` added.
+
+<!-- validate: steps -->
+```afk
+steps := [ "lint", "build", "test", "build", "ship" ]
+ordered := list.sort(list.unique(steps))
+for step in list.slice(list.reverse(ordered), 0, to=2) {
+  $ echo #{step}
+}
+$ echo #{len(ordered)} #{list.contains(ordered, "ship")}
+```
+
+The loop prints `test` and `ship`, and the last line `4 true`: `ordered` is `[ "build", "lint", "ship", "test" ]`.
 
 **Errors**
 
@@ -7677,10 +7678,69 @@ It prints the four items of `everything`, then `3 labels on crash on start — �
 - A `mut` argument that is no place, or a place that is not a list, is the error `mut` gives anywhere (§3.7).
 - `list.push returns nothing, so it is a statement only`, for `n := list.push(mut xs, x)`. Hint: `call it on a line of its own`.
 - `` `fixed` is not mut ``, for `list.push(mut fixed, "x")` onto a name not declared `mut`. Hint: `declare it mut fixed := …` (§4.4).
-- `cannot infer the item type of an empty list`, for `list.concat([ ], [ ])` (§14.2).
+- `cannot infer the item type of an empty list`, for `list.concat([ ], [ ])`, `list.sort([ ])` or `list.reverse([ ])`. Hint: `write it where its type is known, such as an argument or an assignment to a typed local` (§2.3).
+- `expected a list, found str`, for `list.reverse("abc")` or `list.unique("abc")`, with no hint, and for `list.contains("abc", "b")` or `list.slice("abc", 0)`, whose hint is `did you mean "str.contains()"?` or `"str.slice()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file` (§14.19). A list of the wrong item type is §3.3's `cannot compare` error, with no such hint.
+- `expected a list of strings or numbers, found list[bool]`, for `list.sort([ true ])`.
+- `cannot compare int with str`, for `list.contains([ "a" ], 3)`. Hint: `the second argument of list.contains is one item of the list`.
+- `proc() values cannot be compared`, for `list.unique` or `list.contains` over a list of procs, and the same for any item `==` cannot compare (§3.3).
+- `missing argument from of list.slice`, and `to is named-only` for `list.slice(names, 0, 2)` with the hint `pass it by name: to=2` (§3.7).
 - `std namespace list has no member "pushh"`, whose hint is the member it is close to, `did you mean "push"?`; `list.push is a function`, for `list.push` read without a call. Hint: `call it: list.push(…)`.
-- `unknown name "push"`, for a bare `push(…)`. Hint: `did you mean "list.push()"?`, with the file's `as` name for `std:list`; the same for `concat` and `"list.concat()"?`.
+- `unknown name "push"`, for a bare `push(…)`. Hint: `did you mean "list.push()"?`, with the file's `as` name for `std:list`; the same for `concat`, `sort`, `reverse` and `unique`, and `did you mean "str.contains()" or "list.contains()"?` for a bare `contains` and `slice` (§14.19).
 - `list is not imported in this file` (§12.5).
+
+### 14.25 `map`
+
+| Signature | Does | At load |
+| --- | --- | --- |
+| `map.keys(m) -> list[K]` | the keys of map `m` in byte-wise order | yes |
+| `map.values(m) -> list[V]` | the values of map `m`, in the order of its keys | yes |
+| `map.has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) | yes |
+| `map.delete(mut m: map[K, V], key: K)` | removes `key` from the caller's `m`, as a `mut` argument changes it (§4.4); a statement only | no |
+
+- **`keys` lists a map's keys in byte-wise order, and `values` its values** in that same order. `keys` of a `map[K, V]` is a `list[K]`: an enum key comes back as its enum's member, which a `match` or a call taking the enum reads. `values` of a `map[str, float]` is a `list[float]`, and `keys` of a `map[Target, float]` a `list[Target]`. Each gives a new list and leaves the map as it was.
+- **`has_key` tells whether a map holds a key.** `key` is typed as the map's key type, so a `Member` takes the map's enum, `map.has_key(counts, Staging)` for a `map[Target, int]`, and a `str` key for one keyed by an enum, or a member for one keyed by `str`, is an error (§2.3).
+- **`delete` removes a key from the caller's map** as any `mut` argument changes its variable (§3.7): `m` is written `mut`, and is a local, or a field or an item of one, of any map type, whose key type is the `K` of the call. `key` is typed as `K`. A key the map lacks is no fault and changes nothing, so `delete` never fails. It is a statement, as `list.push` is (§14.24), and gives no value. It does not run at load (§5.2), since it changes a variable, so a proc a constant calls that deletes is refused as one that pushes is.
+- **None of the four opens a node** in the run tree, and `keys`, `values` and `has_key` run at load, so a constant may call each, `NAMES :: map.keys(OWNERS)`.
+- **`map` stays the type's name** in a file that imports `std:map`: `map[str, int]` is the type where a type is written, which the parser reads only where a `[` follows it, and `map.keys` the package's function, as `list` is beside `std:list` (§14.24). A local named `map` shadows the package in its scope.
+
+```afk
+import "std:io"
+import "std:map"
+
+Target :: enum { Staging, Production }
+
+drop :: proc(mut dirs: map[str, str], name: str) {
+  map.delete(mut dirs, name)
+}
+
+main :: proc(args: list[str]) {
+  mut dirs := { shop: "/srv/shop", blog: "/srv/blog — ブログ", docs: "/srv/docs" }
+  drop(mut dirs, "shop")
+  map.delete(mut dirs, "nobody")
+  for name in map.keys(dirs) {
+    io.println("#{name}: #{dirs[name] ?? ""}")
+  }
+  mut counts: map[Target, int] = { Staging: 1, Production: 2 }
+  map.delete(mut counts, Production)
+  io.println(
+    "#{len(map.values(dirs))} dirs, #{map.has_key(counts, Staging)} #{map.has_key(counts, Production)}",
+  )
+}
+```
+
+It prints `blog: /srv/blog — ブログ` and `docs: /srv/docs`, then `2 dirs, true false`: `shop` went through `drop`'s `mut` parameter, a key the map lacked changed nothing, and `Production` went by its member.
+
+**Errors**
+
+- `expected a map, found list[str]`, for `map.keys(names)`, `map.values(names)`, `map.has_key(names, "a")` and `map.delete(mut names, "a")`; and `expected a map, found str`, for `map.keys("x")`.
+- `expected str, found int`, for `map.has_key(m, 3)` on a `map[str, int]`, with the hint `write "3"`; `expected Target, found str`, for `map.has_key(counts, "Staging")` on a `map[Target, int]`, with the hint `write Staging`; the same for the key of `map.delete`.
+- `m of map.delete is mut, so the call changes it`, for `map.delete(m, "k")`. Hint: `write map.delete(mut m, …)` (§3.7).
+- `` `m` is not mut ``, for `map.delete(mut m, "k")` onto a local or a parameter not declared `mut` (§4.4). Hint: `declare it mut m := …` for a local, and for a parameter as it is written with `mut` in front, `declare it mut m: map[str, int]`. For a constant, `` `OWNERS` is not mut ``, with the hint `copy it into a local with mut copy := OWNERS, and pass that` (§3.7).
+- `map.delete returns nothing, so it is a statement only`, for `n := map.delete(mut m, k)`. Hint: `call it on a line of its own`.
+- `missing argument m of map.keys`, and `missing argument key of map.delete`, for a call without it.
+- `std namespace map has no member "key"`, whose hint is the member it is close to, `did you mean "keys"?`; `map.keys is a function`, for `map.keys` read without a call. Hint: `call it: map.keys(…)`.
+- `unknown name "keys"`, for a bare `keys` call. Hint: `did you mean "map.keys()"?`, with the file's `as` name for `std:map`; the same for `values` and `has_key`. A bare `delete_key` call is an unknown name with no hint: it is `map.delete(mut m, key)`.
+- `map is not imported in this file` (§12.5).
 
 ## 15. Daemon configuration
 

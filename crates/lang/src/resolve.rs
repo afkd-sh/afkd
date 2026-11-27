@@ -42,26 +42,8 @@ use alias::AliasEnds;
 mod alias;
 
 /// The prelude words (§14.1), its functions.
-pub(crate) const PRELUDE: [&str; 19] = [
-    "sh",
-    "exec",
-    "queue",
-    "unqueue",
-    "len",
-    "delete_key",
-    "has_key",
-    "contains",
-    "sort",
-    "reverse",
-    "slice",
-    "unique",
-    "keys",
-    "values",
-    "int",
-    "float",
-    "fail",
-    "inspect",
-    "ok",
+pub(crate) const PRELUDE: [&str; 10] = [
+    "sh", "exec", "queue", "unqueue", "len", "int", "float", "fail", "inspect", "ok",
 ];
 
 /// The boolean literals, which a did-you-mean for an unknown name offers (§2.6).
@@ -69,53 +51,11 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 46] = [
-    "package",
-    "import",
-    "proc",
-    "if",
-    "else",
-    "match",
-    "for",
-    "in",
-    "return",
-    "break",
-    "continue",
-    "with",
-    "jailed",
-    "parallel",
-    "struct",
-    "enum",
-    "schema",
-    "true",
-    "false",
-    "nil",
-    "self",
-    "mut",
-    "ask",
-    "test",
-    "agent",
-    "jail",
-    "queue",
-    "unqueue",
-    "service",
-    "sh",
-    "exec",
-    "len",
-    "delete_key",
-    "has_key",
-    "contains",
-    "sort",
-    "reverse",
-    "slice",
-    "unique",
-    "keys",
-    "values",
-    "int",
-    "float",
-    "fail",
-    "inspect",
-    "ok",
+const RESERVED: [&str; 37] = [
+    "package", "import", "proc", "if", "else", "match", "for", "in", "return", "break", "continue",
+    "with", "jailed", "parallel", "struct", "enum", "schema", "true", "false", "nil", "self",
+    "mut", "ask", "test", "agent", "jail", "queue", "unqueue", "service", "sh", "exec", "len",
+    "int", "float", "fail", "inspect", "ok",
 ];
 
 /// Whether a bare word in a type position names a primitive type (§5.1).
@@ -696,7 +636,7 @@ enum Role {
 /// What changes a name: the hint of a name that is not `mut` depends on it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChangeBy {
-    /// `=`, `+=`, `-=` or `delete_key`.
+    /// `=`, `+=` or `-=`.
     Assignment,
     /// A call's argument written with `mut`.
     MutArg,
@@ -3218,10 +3158,6 @@ impl<'p> Resolver<'p, '_> {
                         self.walk_expr(w, &arg.value, pos);
                     }
                 }
-                // `delete_key(m, k)` changes `m` as `m[k] = …` does (§7.3).
-                if let (Some(first), true) = (args.first(), self.calls_delete_key(w, callee)) {
-                    self.change_by_delete(w, &first.value);
-                }
             }
         }
     }
@@ -3391,17 +3327,6 @@ impl<'p> Resolver<'p, '_> {
             )
             .hint(declared),
         );
-    }
-
-    /// Whether `callee` names the prelude's `delete_key`, which no local of that name
-    /// shadows.
-    fn calls_delete_key(&self, w: &Walk<'p>, callee: &Expr) -> bool {
-        let ExprKind::Name(name) = &callee.kind else {
-            return false;
-        };
-        name == "delete_key"
-            && w.local(name).is_none()
-            && matches!(self.lookup(w.file, name), Some(Target::Prelude(_)))
     }
 
     /// Resolves `value`, the name of a struct field alone (§5.8), which fills the field from
@@ -4129,23 +4054,6 @@ impl<'p> Resolver<'p, '_> {
             w.file,
             Diagnostic::error(target.span, format!("`{name}` is not mut")).hint(hint),
         );
-    }
-
-    /// Records the change `delete_key(place, …)` makes to the local `place` is rooted at.
-    fn change_by_delete(&mut self, w: &Walk<'p>, place: &Expr) {
-        let mut root = place;
-        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
-            root = base;
-        }
-        let ExprKind::Name(name) = &root.kind else {
-            return;
-        };
-        match w.local(name) {
-            Some(&local) if local.role != Role::Loop => {
-                self.change(w, local, place, ChangeBy::Assignment);
-            }
-            _ => {}
-        }
     }
 
     /// Reports `name = value` at `span`, `name` naming nothing yet, as the declaration
@@ -4888,10 +4796,11 @@ pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String>
     }
 }
 
-/// A did-you-mean for the prelude function `name` given a string where it takes a list,
-/// naming the `str` function of that name as a file with std imports `std` writes it, and the
-/// import to add where the file lacks `std:str`: `contains("abc", "b")` is `str.contains()`.
-/// `None` where `str` has no function `name`, as for `reverse`.
+/// A did-you-mean for the `list` function `name`, the bare name, given a string where it
+/// takes a list, naming the `str` function of that name as a file with std imports `std`
+/// writes it, and the import to add where the file lacks `std:str`:
+/// `list.contains("abc", "b")` is `str.contains()`. `None` where `str` has no function
+/// `name`, as for `reverse`.
 pub(crate) fn str_twin_hint(name: &str, std: &StdBindings) -> Option<String> {
     stdlib::lookup(Some("str"), name)?;
     let call = format!("did you mean \"{}.{name}()\"?", std.namespace_name("str"));

@@ -1,0 +1,25 @@
+// case: check
+// spec: 3.4, 14.19, 14.25
+// In a file that imports `std:map`, `map[str, int]` is still the type and `map.keys` the
+// package's function, as `list` is both beside `std:list` (14.24): a parameter, a decoded
+// value and a `mut` local are maps, and the package reads and changes them by name.
+import "std:io"
+import "std:json"
+import "std:map"
+
+counts_of :: proc(text: str) -> map[str, int] {
+  ok(json.decode[map[str, int]](text)) ?? { }
+}
+
+without :: proc(counts: map[str, int], key: str) -> map[str, int] {
+  mut copy: map[str, int] = counts
+  map.delete(mut copy, key)
+  copy
+}
+
+main :: proc(args: list[str]) {
+  mut counts := counts_of("{\"日本\": 1, \"✓\": 2}")
+  map.delete(mut counts, "✓")
+  fewer := without(counts, "日本")
+  io.println("#{len(map.keys(counts))} #{len(map.values(fewer))} #{map.has_key(counts, "日本")}")
+}

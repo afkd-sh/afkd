@@ -394,7 +394,7 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
             "{kw:?}"
         );
     }
-    // Definition kinds, std namespaces and prelude names are names in expressions
+    // Definition kinds, std namespaces and function names are names in expressions
     // (`afkd.set_capacity`, `queue(...)`); reserving them is the resolver's job.
     for word in [
         "agent",

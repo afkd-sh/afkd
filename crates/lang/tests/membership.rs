@@ -1,6 +1,7 @@
-//! Membership (reference §3.3, §14.2): `has_key(m, key)` and `contains(xs, x)` format as
-//! written. Whether a program's membership checks (the calls' rules, and `in`, which is
-//! no operator) is the conformance cases in `tests/conformance/calls/`.
+//! Membership (reference §3.3, §14.24, §14.25): `map.has_key(m, key)` and
+//! `list.contains(xs, x)` format as written. Whether a program's membership checks (the calls'
+//! rules, and `in`, which is no operator) is the conformance cases in
+//! `tests/conformance/calls/`.
 
 use afkd_lang::format;
 

@@ -2345,7 +2345,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/contains_item_type",
             "cannot compare int with str",
-            "go :: proc() {\n  found := contains([ \"a\", \"日本\" ], 3)\n}\n",
+            "import \"std:list\"\ngo :: proc() {\n  found := list.contains([ \"a\", \"日本\" ], 3)\n}\n",
         ),
         main_case(
             "check/in_is_not_an_operator",

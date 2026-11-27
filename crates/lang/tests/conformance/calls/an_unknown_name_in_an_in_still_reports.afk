@@ -1,7 +1,8 @@
 // case: fail
 // spec: 3.3, 1.4
-// The unknown name is still reported, beside the `in`'s one error.
+// The unknown name is still reported, beside the `in`'s one error, whose hint adds the
+// imports of the two packages the file lacks.
 
 go :: proc(x: str) {
-  e := x in nope.field // error: in is not an operator; test membership with a call // hint: write has_key(nope.field, x) over a map, or contains(nope.field, x) over a list // error: unknown name "nope" // hint: did you mean "notes"? add import "@local/notes"
+  e := x in nope.field // error: in is not an operator; test membership with a call // hint: write map.has_key(nope.field, x) over a map, or list.contains(nope.field, x) over a list, and add import "std:map" and import "std:list" at the top of the file // error: unknown name "nope" // hint: did you mean "notes"? add import "@local/notes"
 }

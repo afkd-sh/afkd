@@ -130,8 +130,10 @@ pub fn call_with_procs_at_load(
         (Some("str"), _) => str(name, args),
         (Some("fn"), "partial") => Some(Ok(partial(args)?)),
         (Some("fn"), _) => higher::higher(name, args, host, call),
-        // `list.push` changes a variable, so it never runs at load and the guard above ends it.
-        (Some("list"), "concat") => concat(args),
+        // `list.push` and `map.delete` change a variable, so they never run at load and the
+        // guard above ends them.
+        (Some("list"), _) => list(name, args),
+        (Some("map"), _) => map(name, args),
         _ => None,
     }
 }
@@ -191,7 +193,7 @@ fn bind<const N: usize>(args: Args<'_>, names: [&str; N]) -> Option<[Option<Valu
     Some(bound)
 }
 
-/// A prelude function's value (§14.1).
+/// A prelude function's value (§14.2).
 fn prelude(name: &str, args: Args<'_>) -> Given {
     let value = match name {
         "len" => {
@@ -207,51 +209,6 @@ fn prelude(name: &str, args: Args<'_>) -> Given {
             };
             Value::Int(i64::try_from(len).unwrap_or(i64::MAX))
         }
-        // An enum key is its member's name, as a constant holds it.
-        "has_key" => match bind(args, ["m", "key"])? {
-            [Some(Value::Map(entries)), Some(Value::Str(key))] => {
-                Value::Bool(entries.contains_key(&key))
-            }
-            _ => return None,
-        },
-        // An item equals `x` by `==` (§6.3), the operator the engine applies.
-        "contains" => match bind(args, ["xs", "x"])? {
-            [Some(Value::List(items)), Some(x)] => {
-                Value::Bool(items.iter().any(|item| equal(&x, item)))
-            }
-            _ => return None,
-        },
-        "sort" => match bind(args, ["xs"])? {
-            [Some(Value::List(items))] => Value::List(sorted(items)?),
-            _ => return None,
-        },
-        "reverse" => match bind(args, ["xs"])? {
-            [Some(Value::List(mut items))] => {
-                items.reverse();
-                Value::List(items)
-            }
-            _ => return None,
-        },
-        "slice" => slice(args)?,
-        "unique" => match bind(args, ["xs"])? {
-            [Some(Value::List(items))] => Value::List(unique(items)),
-            _ => return None,
-        },
-        "keys" => match bind(args, ["m"])? {
-            [Some(Value::Map(entries))] => Value::List(
-                entries
-                    .into_iter()
-                    .map(|(key, _)| Value::Str(key))
-                    .collect(),
-            ),
-            _ => return None,
-        },
-        "values" => match bind(args, ["m"])? {
-            [Some(Value::Map(entries))] => {
-                Value::List(entries.into_iter().map(|(_, value)| value).collect())
-            }
-            _ => return None,
-        },
         // The `Ok` value of a result, or `nil` for an `Err` (§3.5).
         "ok" => match bind(args, ["r"])? {
             [Some(Value::Member { name, mut values })] if values.len() == 1 => match &*name {
@@ -284,40 +241,111 @@ fn prelude(name: &str, args: Args<'_>) -> Given {
     Some(Ok(value))
 }
 
-/// `slice(xs, from, ~to)` (§14.1): the items of a list, or the characters of a string, from
-/// `from` up to `to`, each index clamped to its length.
-fn slice(args: Args<'_>) -> Option<Value> {
-    let [xs, from, to] = bind(args, ["xs", "from", "to"])?;
-    let Some(Value::Int(from)) = from else {
+/// The `from` and `to` of `slice`'s arguments, `to` as `None` when it is left out or `nil`.
+fn slice_range(from: Option<&Value>, to: Option<&Value>) -> Option<(i64, Option<i64>)> {
+    let Some(&Value::Int(from)) = from else {
         return None;
     };
     let to = match to {
         None | Some(Value::Nil) => None,
-        Some(Value::Int(to)) => Some(to),
+        Some(&Value::Int(to)) => Some(to),
         Some(_) => return None,
     };
-    Some(match xs? {
-        Value::List(mut items) => {
-            let range = stdcore::clamp_range(items.len(), from, to);
-            Value::List(items.drain(range).collect())
-        }
-        Value::Str(text) => {
-            let range = stdcore::clamp_range(text.chars().count(), from, to);
-            Value::Str(text.chars().skip(range.start).take(range.len()).collect())
-        }
-        _ => return None,
-    })
+    Some((from, to))
 }
 
-/// `list.concat(a, b)` (§14.24): a new list of the items of `a`, then those of `b`.
-fn concat(args: Args<'_>) -> Given {
-    match bind(args, ["a", "b"])? {
-        [Some(Value::List(mut items)), Some(Value::List(more))] => {
-            items.extend(more);
-            Some(Ok(Value::List(items)))
-        }
-        _ => None,
-    }
+/// `list.slice(xs, from, ~to)` (§14.24): the items of a list from `from` up to `to`, each
+/// index clamped to its length.
+fn list_slice(args: Args<'_>) -> Option<Value> {
+    let [xs, from, to] = bind(args, ["xs", "from", "to"])?;
+    let (from, to) = slice_range(from.as_ref(), to.as_ref())?;
+    let Some(Value::List(mut items)) = xs else {
+        return None;
+    };
+    let range = stdcore::clamp_range(items.len(), from, to);
+    Some(Value::List(items.drain(range).collect()))
+}
+
+/// `str.slice(s, from, ~to)` (§14.19): the characters of a string from `from` up to `to`,
+/// each index clamped to its length in characters.
+fn str_slice(args: Args<'_>) -> Option<Value> {
+    let [s, from, to] = bind(args, ["s", "from", "to"])?;
+    let (from, to) = slice_range(from.as_ref(), to.as_ref())?;
+    let text = string(s)?;
+    let range = stdcore::clamp_range(text.chars().count(), from, to);
+    Some(Value::Str(
+        text.chars().skip(range.start).take(range.len()).collect(),
+    ))
+}
+
+/// A `list` call's value (§14.24): an item looked for, a list sorted, reversed, cut or
+/// made unique, or two joined. `list.push` changes a variable and never runs at load.
+fn list(name: &str, args: Args<'_>) -> Given {
+    let value = match name {
+        // An item equals `x` by `==` (§6.3), the operator the engine applies.
+        "contains" => match bind(args, ["xs", "x"])? {
+            [Some(Value::List(items)), Some(x)] => {
+                Value::Bool(items.iter().any(|item| equal(&x, item)))
+            }
+            _ => return None,
+        },
+        "sort" => match bind(args, ["xs"])? {
+            [Some(Value::List(items))] => Value::List(sorted(items)?),
+            _ => return None,
+        },
+        "reverse" => match bind(args, ["xs"])? {
+            [Some(Value::List(mut items))] => {
+                items.reverse();
+                Value::List(items)
+            }
+            _ => return None,
+        },
+        "slice" => list_slice(args)?,
+        "unique" => match bind(args, ["xs"])? {
+            [Some(Value::List(items))] => Value::List(unique(items)),
+            _ => return None,
+        },
+        "concat" => match bind(args, ["a", "b"])? {
+            [Some(Value::List(mut items)), Some(Value::List(more))] => {
+                items.extend(more);
+                Value::List(items)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Ok(value))
+}
+
+/// A `map` call's value (§14.25): a map's keys or values, or whether it holds a key.
+/// `map.delete` changes a variable and never runs at load.
+fn map(name: &str, args: Args<'_>) -> Given {
+    let value = match name {
+        "keys" => match bind(args, ["m"])? {
+            [Some(Value::Map(entries))] => Value::List(
+                entries
+                    .into_iter()
+                    .map(|(key, _)| Value::Str(key))
+                    .collect(),
+            ),
+            _ => return None,
+        },
+        "values" => match bind(args, ["m"])? {
+            [Some(Value::Map(entries))] => {
+                Value::List(entries.into_iter().map(|(_, value)| value).collect())
+            }
+            _ => return None,
+        },
+        // An enum key is its member's name, as a constant holds it.
+        "has_key" => match bind(args, ["m", "key"])? {
+            [Some(Value::Map(entries)), Some(Value::Str(key))] => {
+                Value::Bool(entries.contains_key(&key))
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Ok(value))
 }
 
 /// `fn.partial(p, name=value, …)` (§8.6): proc `p` with each parameter written after it set
@@ -688,8 +716,8 @@ fn path(name: &str, args: Args<'_>) -> Given {
     Some(Ok(Value::Str(text)))
 }
 
-/// A `str` call's value (§14.19): text split, joined, trimmed, replaced, searched or changed
-/// in case.
+/// A `str` call's value (§14.19): text split, joined, trimmed, replaced, searched, cut or
+/// changed in case.
 fn str(name: &str, args: Args<'_>) -> Given {
     let value = match name {
         "join" => {
@@ -729,6 +757,7 @@ fn str(name: &str, args: Args<'_>) -> Given {
                 _ => Value::Str(s.to_uppercase()),
             }
         }
+        "slice" => str_slice(args)?,
         "sha256" => {
             let [text] = bind(args, ["text"])?;
             Value::Str(stdcore::hash::sha256_text(&string(text)?))
@@ -948,13 +977,21 @@ mod tests {
     fn contains_compares_by_the_operator() {
         let floats = Value::List(vec![float(-0.0)]);
         assert_eq!(
-            call(None, "contains", vec![(None, floats), (None, float(0.0))]),
+            call(
+                Some("list"),
+                "contains",
+                vec![(None, floats), (None, float(0.0))]
+            ),
             Some(Ok(Value::Bool(true))),
             "-0.0 == 0.0, as the operator has it"
         );
         let words = Value::List(vec![text("blog")]);
         assert_eq!(
-            call(None, "contains", vec![(None, words), (None, text("web"))]),
+            call(
+                Some("list"),
+                "contains",
+                vec![(None, words), (None, text("web"))]
+            ),
             Some(Ok(Value::Bool(false))),
             "no item equals it"
         );
@@ -969,15 +1006,45 @@ mod tests {
             )]))
         };
         assert_eq!(
-            call(None, "has_key", vec![(None, map()), (None, text("blog"))]),
+            call(
+                Some("map"),
+                "has_key",
+                vec![(None, map()), (None, text("blog"))]
+            ),
             Some(Ok(Value::Bool(true))),
             "a key it holds"
         );
         assert_eq!(
-            call(None, "has_key", vec![(None, map()), (None, text("web-ui"))]),
+            call(
+                Some("map"),
+                "has_key",
+                vec![(None, map()), (None, text("web-ui"))]
+            ),
             Some(Ok(Value::Bool(false))),
             "a key it lacks"
         );
+    }
+
+    #[test]
+    fn str_slice_counts_characters_and_clamps() {
+        let slice = |from: i64, to: Option<i64>| {
+            let mut args = vec![(None, text("日本語テキスト")), (None, Value::Int(from))];
+            args.extend(to.map(|to| (Some("to"), Value::Int(to))));
+            call(Some("str"), "slice", args)
+        };
+        assert_eq!(slice(1, Some(3)), Some(Ok(text("本語"))), "by characters");
+        assert_eq!(slice(4, None), Some(Ok(text("キスト"))), "to the end");
+        assert_eq!(slice(5, Some(99)), Some(Ok(text("スト"))), "`to` clamped");
+        assert_eq!(slice(99, None), Some(Ok(text(""))), "`from` clamped");
+        let given = call(Some("str"), "slice", vec![(None, Value::List(Vec::new()))]);
+        assert_eq!(given, None, "a list is `list.slice`'s");
+    }
+
+    #[test]
+    fn map_delete_changes_a_variable_so_it_never_runs_at_load() {
+        let map = Value::Map(Entries::first_wins(vec![("a".to_owned(), Value::Nil)]));
+        let args = vec![(None, map), (None, text("a"))];
+        assert_eq!(call(Some("map"), "delete", args), None);
     }
 
     #[test]
@@ -985,7 +1052,7 @@ mod tests {
         let xs = Value::List((0..5).map(Value::Int).collect());
         assert_eq!(
             call(
-                None,
+                Some("list"),
                 "slice",
                 vec![
                     (None, xs),
@@ -994,7 +1061,7 @@ mod tests {
                 ]
             ),
             Some(Ok(Value::List(vec![Value::Int(1), Value::Int(2)]))),
-            "slice(xs, 1, to=3)"
+            "list.slice(xs, 1, to=3)"
         );
         assert_eq!(
             call(
@@ -1300,7 +1367,7 @@ mod tests {
         };
         assert_eq!(
             call(
-                None,
+                Some("list"),
                 "contains",
                 vec![(None, Value::List(vec![at(60)])), (None, plain.clone())]
             ),
@@ -1308,7 +1375,7 @@ mod tests {
         );
         assert_eq!(
             call(
-                None,
+                Some("list"),
                 "contains",
                 vec![(None, Value::List(vec![at(60)])), (None, at(61))]
             ),
@@ -1316,7 +1383,7 @@ mod tests {
         );
         assert_eq!(
             call(
-                None,
+                Some("list"),
                 "unique",
                 vec![(None, Value::List(vec![at(60), plain, at(61), at(60)]))]
             ),

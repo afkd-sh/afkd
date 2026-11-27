@@ -11,7 +11,7 @@ site :: service(manual) {
     rename(local)
     $ echo #{AFKD_REPO.branch} #{local.branch}
     same := Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
-    $ echo #{same == AFKD_REPO} #{local != AFKD_REPO} #{contains([ same ], AFKD_REPO)}
+    $ echo #{same == AFKD_REPO} #{local != AFKD_REPO} #{list.contains([ same ], AFKD_REPO)}
     grown := grow(AFKD_REPO)
     $ echo #{len(grown.checks)} #{len(AFKD_REPO.checks)} #{grown == AFKD_REPO}
     built := Repo{ path: "#{AFKD_REPO.path}/sub dir", branch: local.branch, checks: grown.checks }

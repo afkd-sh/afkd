@@ -4,6 +4,7 @@
 // interpolate, and a struct holding one does not compare either. An optional proc compares
 // with nil only.
 import "@test/kanban"
+import "std:list"
 
 Check :: struct {
   name: str,
@@ -18,7 +19,7 @@ go :: proc(f: proc(dir: str) -> bool, g: proc(dir: str) -> bool, on_fail: proc()
   b := sh // error: prelude function "sh" is not a value // hint: call it: sh(…)
   c := kanban.comment // error: kanban.comment is an action of plugin kanban, not a value // hint: call it: kanban.comment(…)
   same := f == g // error: proc(dir: str) -> bool values cannot be compared // hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
-  found := contains([ g, lint ], f) // error: proc(dir: str) -> bool values cannot be compared // hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
+  found := list.contains([ g, lint ], f) // error: proc(dir: str) -> bool values cannot be compared // hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
   // error-next: cannot interpolate a proc(dir: str) -> bool // hint: a proc value is code, not text: interpolate a name kept beside it
   $ echo #{f} — ✓
   set := on_fail == nil

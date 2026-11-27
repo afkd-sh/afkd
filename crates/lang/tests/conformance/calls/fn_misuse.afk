@@ -7,13 +7,13 @@
 // signature writes, a missing argument is named, a misspelt member is the namespace's
 // no-member error, a function is called and not read, an empty `[ ]` gives no `T`, an agent is
 // no proc, and a composed value is no tool.
-import "afkd"; import "ai:claude"; import "svc:manual"; import "std:fn"
+import "afkd"; import "ai:claude"; import "svc:manual"; import "std:fn"; import "std:list"
 
 Card :: struct { title: str, labels: list[str], age: int }
 
 title :: proc(c: Card) -> str { c.title }
 age :: proc(c: Card) -> int { c.age }
-is_bug :: proc(c: Card) -> bool { contains(c.labels, "bug") }
+is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
 odd :: proc(n: int) -> bool { n > 1 }
 noted :: proc(c: Card, ~via: str) -> bool { len(via) > 0 }
 paired :: proc(c: Card, other: Card) -> bool { c.age > other.age }

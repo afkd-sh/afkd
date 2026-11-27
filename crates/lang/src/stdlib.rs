@@ -80,9 +80,11 @@ enum StdTy {
     Ordered,
     /// A list whose items compare with `==`.
     ComparableList,
-    /// A list or a string.
-    Sliceable,
-    /// The type of the call's list or string: `list[T]` for a list, `str` for a string.
+    /// `map[K, V]`: the map `map.delete` removes a key from (§14.25), a `mut` argument.
+    Entries,
+    /// `K`: the key `map.delete` removes (§14.25), typed as the map's key type.
+    Removed,
+    /// The type of the call's list: `list[T]`, whatever the item type is.
     Same,
     /// A list of the value type of the call's map.
     Values,
@@ -137,15 +139,14 @@ impl StdTy {
         match self {
             Self::Takes(_) => ParamTy::Higher,
             Self::Sized => ParamTy::Sized,
-            Self::AnyMap => ParamTy::AnyMap,
-            Self::Key => ParamTy::Key,
+            Self::AnyMap | Self::Entries => ParamTy::AnyMap,
+            Self::Key | Self::Removed => ParamTy::Key,
             Self::AnyList | Self::Items => ParamTy::AnyList,
             Self::Item => ParamTy::Item,
             Self::Added => ParamTy::Added,
             Self::Joined => ParamTy::Joined,
             Self::Ordered => ParamTy::Ordered,
             Self::ComparableList => ParamTy::ComparableList,
-            Self::Sliceable => ParamTy::Sliceable,
             Self::Command => ParamTy::Command,
             Self::Argv => ParamTy::Argv,
             Self::Number => ParamTy::Number,
@@ -204,7 +205,8 @@ impl StdTy {
             | Self::Item
             | Self::Ordered
             | Self::ComparableList
-            | Self::Sliceable
+            | Self::Entries
+            | Self::Removed
             | Self::Same
             | Self::Values
             | Self::Keys
@@ -229,12 +231,14 @@ impl StdTy {
         }
     }
 
-    /// The type a signature writes for an `fn` or `list` function's list, item, return or
-    /// proc (§14.21, §14.24), in its letters: `list[T]`, `T`, `proc(x: T) -> U`; `None` for
-    /// any other type.
+    /// The type a signature writes for an `fn`, `list` or `map` function's list, map, item,
+    /// key, return or proc (§14.21, §14.24, §14.25), in its letters: `list[T]`, `map[K, V]`,
+    /// `T`, `K`, `proc(x: T) -> U`; `None` for any other type.
     fn higher_written(self) -> Option<&'static str> {
         Some(match self {
             Self::Items | Self::Joined => "list[T]",
+            Self::Entries => "map[K, V]",
+            Self::Removed => "K",
             Self::Added | Self::Value => "T",
             Self::Takes(shape) => shape.written(),
             Self::Mapped => "list[U]",
@@ -388,8 +392,9 @@ impl StdFn {
     }
 
     /// The type a call gives when its list, map or string argument is `collection`, for a
-    /// function whose return type is taken from it: `sort`, `reverse`, `slice`, `unique`,
-    /// `keys` and `values`. `None` for every other, whose signature fixes its type.
+    /// function whose return type is taken from it: `list.sort`, `list.reverse`,
+    /// `list.slice`, `list.unique`, `map.keys` and `map.values`. `None` for every other,
+    /// whose signature fixes its type.
     #[must_use]
     pub(crate) fn ret_from(&self, collection: &Type) -> Option<Type> {
         match self.ret? {
@@ -620,8 +625,11 @@ const RND: &str = "rnd";
 /// The std package of the functions that take or give a proc (§14.21).
 const FN: &str = "fn";
 
-/// The std package that adds to and joins lists (§14.24).
+/// The std package of the functions of lists (§14.24).
 const LIST: &str = "list";
+
+/// The std package of the functions of maps (§14.25).
+const MAP: &str = "map";
 
 /// An `fn` function's list and the proc it calls on each item, of `shape`, named `proc`.
 const fn over_items(proc: &'static str, shape: Shape) -> [StdParam; 2] {
@@ -706,74 +714,6 @@ static FUNCTIONS: &[StdFn] = &[
         &[pos("x", StdTy::Sized)],
         Some(StdTy::Int),
         "the items of a list, the entries of a map, the characters of a string (§2.2)",
-    )),
-    fun(
-        None,
-        "delete_key",
-        &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
-        None,
-        "removes `key` from a map that a local holds (§4.4); a statement only",
-    ),
-    loads(fun(
-        None,
-        "has_key",
-        &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
-        Some(StdTy::Bool),
-        "whether map `m` holds `key` (§3.3)",
-    )),
-    loads(fun(
-        None,
-        "contains",
-        &[pos("xs", StdTy::AnyList), pos("x", StdTy::Item)],
-        Some(StdTy::Bool),
-        "whether an item of list `xs` equals `x` (§3.3)",
-    )),
-    loads(fun(
-        None,
-        "sort",
-        &[pos("xs", StdTy::Ordered)],
-        Some(StdTy::Same),
-        "the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3)",
-    )),
-    loads(fun(
-        None,
-        "reverse",
-        &[pos("xs", StdTy::AnyList)],
-        Some(StdTy::Same),
-        "the items of `xs`, last first",
-    )),
-    loads(fun(
-        None,
-        "slice",
-        &[
-            pos("xs", StdTy::Sliceable),
-            pos("from", StdTy::Int),
-            named_default("to", StdTy::OptInt, "nil"),
-        ],
-        Some(StdTy::Same),
-        "the items of a list, or the characters of a string, from `from` up to `to`, clamped \
-         to its length",
-    )),
-    loads(fun(
-        None,
-        "unique",
-        &[pos("xs", StdTy::ComparableList)],
-        Some(StdTy::Same),
-        "the items of `xs` without repeats, the first of each kept in order (§3.3)",
-    )),
-    loads(fun(
-        None,
-        "keys",
-        &[pos("m", StdTy::AnyMap)],
-        Some(StdTy::Keys),
-        "the keys of map `m` in byte-wise order",
-    )),
-    loads(fun(
-        None,
-        "values",
-        &[pos("m", StdTy::AnyMap)],
-        Some(StdTy::Values),
-        "the values of map `m`, in the order of its keys",
     )),
     loads(fun(
         None,
@@ -1739,6 +1679,17 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Str),
         "`s` in upper case, by Unicode's case mapping",
     )),
+    loads(fun(
+        Some("str"),
+        "slice",
+        &[
+            pos("s", StdTy::Str),
+            pos("from", StdTy::Int),
+            named_default("to", StdTy::OptInt, "nil"),
+        ],
+        Some(StdTy::Str),
+        "the characters of `s` from `from` up to `to`, clamped to its length",
+    )),
     // §14.13
     loads(fun(
         Some("str"),
@@ -1811,7 +1762,8 @@ static FUNCTIONS: &[StdFn] = &[
         "sort_by",
         &KEYS,
         Some(StdTy::Same),
-        "the items of `xs` in the order `sort` gives their keys, equal keys keeping their order",
+        "the items of `xs` in the order `list.sort` gives their keys, equal keys keeping their \
+         order",
     )),
     loads(fun(
         Some(FN),
@@ -1842,6 +1794,75 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Same),
         "a new list of the items of `a`, then those of `b`; both are left as they were",
     )),
+    loads(fun(
+        Some(LIST),
+        "contains",
+        &[pos("xs", StdTy::AnyList), pos("x", StdTy::Item)],
+        Some(StdTy::Bool),
+        "whether an item of list `xs` equals `x` (§3.3)",
+    )),
+    loads(fun(
+        Some(LIST),
+        "sort",
+        &[pos("xs", StdTy::Ordered)],
+        Some(StdTy::Same),
+        "the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3)",
+    )),
+    loads(fun(
+        Some(LIST),
+        "reverse",
+        &[pos("xs", StdTy::AnyList)],
+        Some(StdTy::Same),
+        "the items of `xs`, last first",
+    )),
+    loads(fun(
+        Some(LIST),
+        "unique",
+        &[pos("xs", StdTy::ComparableList)],
+        Some(StdTy::Same),
+        "the items of `xs` without repeats, the first of each kept in order (§3.3)",
+    )),
+    loads(fun(
+        Some(LIST),
+        "slice",
+        &[
+            pos("xs", StdTy::AnyList),
+            pos("from", StdTy::Int),
+            named_default("to", StdTy::OptInt, "nil"),
+        ],
+        Some(StdTy::Same),
+        "the items of `xs` from `from` up to `to`, clamped to its length",
+    )),
+    // §14.25
+    loads(fun(
+        Some(MAP),
+        "keys",
+        &[pos("m", StdTy::AnyMap)],
+        Some(StdTy::Keys),
+        "the keys of map `m` in byte-wise order",
+    )),
+    loads(fun(
+        Some(MAP),
+        "values",
+        &[pos("m", StdTy::AnyMap)],
+        Some(StdTy::Values),
+        "the values of map `m`, in the order of its keys",
+    )),
+    loads(fun(
+        Some(MAP),
+        "has_key",
+        &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
+        Some(StdTy::Bool),
+        "whether map `m` holds `key` (§3.3)",
+    )),
+    fun(
+        Some(MAP),
+        "delete",
+        &[mut_pos("m", StdTy::Entries), pos("key", StdTy::Removed)],
+        None,
+        "removes `key` from the caller's `m`, as a `mut` argument changes it (§4.4); a statement \
+         only",
+    ),
 ];
 
 /// Members no namespace has that the checker recognises as meaning another: each is the
@@ -2154,13 +2175,19 @@ mod tests {
 
     #[test]
     fn list_functions_return_the_type_of_their_collection() {
-        let ret = |name, collection: &Type| lookup(None, name).unwrap().ret_from(collection);
+        let ret =
+            |ns, name, collection: &Type| lookup(Some(ns), name).unwrap().ret_from(collection);
         let ints = Type::List(Box::new(Type::Int));
         for name in ["sort", "reverse", "unique", "slice"] {
-            assert_eq!(ret(name, &ints), Some(ints.clone()), "{name}");
+            assert_eq!(ret("list", name, &ints), Some(ints.clone()), "{name}");
         }
-        assert_eq!(ret("slice", &Type::String), Some(Type::String));
-        assert_eq!(ret("sort", &Type::Never), Some(Type::Unknown));
+        // `str.slice` gives a `str`, whatever its argument is, as its signature fixes it.
+        assert_eq!(ret("str", "slice", &Type::String), None);
+        assert_eq!(
+            lookup(Some("str"), "slice").unwrap().signature().rets,
+            [Type::String]
+        );
+        assert_eq!(ret("list", "sort", &Type::Never), Some(Type::Unknown));
         // `keys` gives the map's key type, an enum included, and `values` its value type.
         let target = Type::Enum(Arc::new(EnumType {
             name: Some(("main".into(), "Target".into())),
@@ -2169,35 +2196,39 @@ mod tests {
             carries: false,
         }));
         let by_target = Type::Map(Box::new(target.clone()), Box::new(Type::Float));
-        assert_eq!(ret("keys", &by_target), Some(Type::List(Box::new(target))));
         assert_eq!(
-            ret("values", &by_target),
+            ret("map", "keys", &by_target),
+            Some(Type::List(Box::new(target)))
+        );
+        assert_eq!(
+            ret("map", "values", &by_target),
             Some(Type::List(Box::new(Type::Float)))
         );
         let by_name = Type::Map(Box::new(Type::String), Box::new(Type::Float));
         assert_eq!(
-            ret("keys", &by_name),
+            ret("map", "keys", &by_name),
             Some(Type::List(Box::new(Type::String)))
         );
         // An argument that is no map, already reported, gives a list of no known type.
         for name in ["keys", "values"] {
             assert_eq!(
-                ret(name, &Type::Int),
+                ret("map", name, &Type::Int),
                 Some(Type::List(Box::new(Type::Unknown))),
                 "{name}"
             );
         }
-        assert_eq!(ret("len", &ints), None);
+        assert_eq!(lookup(None, "len").unwrap().ret_from(&ints), None);
         // `ok` gives the `Ok` type as an optional, which an optional `Ok` type flattens.
         let found = Type::Result(Box::new(Type::Int), Box::new(Type::String));
-        assert_eq!(ret("ok", &found), Some(Type::optional(Type::Int)));
+        let ok = lookup(None, "ok").unwrap();
+        assert_eq!(ok.ret_from(&found), Some(Type::optional(Type::Int)));
         let maybe = Type::Result(
             Box::new(Type::optional(Type::String)),
             Box::new(Type::String),
         );
-        assert_eq!(ret("ok", &maybe), Some(Type::optional(Type::String)));
-        assert_eq!(ret("ok", &Type::Int), Some(Type::Unknown));
-        let slice = lookup(None, "slice").unwrap().signature();
+        assert_eq!(ok.ret_from(&maybe), Some(Type::optional(Type::String)));
+        assert_eq!(ok.ret_from(&Type::Int), Some(Type::Unknown));
+        let slice = lookup(Some("list"), "slice").unwrap().signature();
         let to = &slice.params[2];
         assert_eq!((to.name.as_str(), to.named_only), ("to", true));
         assert_eq!(to.presence, Presence::Default);
@@ -2355,16 +2386,16 @@ mod tests {
             "ends_with",
             "lower",
             "upper",
+            "slice",
             "sha256",
         ];
         assert_eq!(members("str", agent::fixture()), text);
-        for name in text.into_iter().filter(|name| *name != "contains") {
+        for name in text {
             assert!(lookup(None, name).is_none(), "{name}");
         }
-        assert!(lookup(None, "contains").is_some());
         for name in text
             .into_iter()
-            .filter(|name| !["join", "replace", "sha256"].contains(name))
+            .filter(|name| !["join", "replace", "sha256", "contains", "slice"].contains(name))
         {
             assert_eq!(namespaces_of(name, agent::fixture()), ["str"], "{name}");
         }
@@ -2898,15 +2929,28 @@ mod tests {
             ["map", "filter", "any", "all", "find", "sort_by", "compose", "partial"]
         );
         assert_eq!(namespaces_of("sort_by", agent::fixture()), ["fn"]);
-        assert!(!lookup(None, "sort").unwrap().higher());
+        assert!(!lookup(Some("list"), "sort").unwrap().higher());
         assert!(!lookup(Some("str"), "contains").unwrap().calls_its_proc());
     }
 
     #[test]
-    fn list_holds_push_and_concat() {
+    fn list_holds_push_concat_and_what_reads_a_list() {
         // §14.24: `push` changes the caller's list through its `mut` first parameter and
-        // runs only in a run; `concat` gives a new list and also runs at load.
-        assert_eq!(members("list", agent::fixture()), ["push", "concat"]);
+        // runs only in a run; `concat` gives a new list and also runs at load, as do the
+        // functions that read a list.
+        assert_eq!(
+            members("list", agent::fixture()),
+            ["push", "concat", "contains", "sort", "reverse", "unique", "slice"]
+        );
+        for name in ["contains", "sort", "reverse", "unique", "slice"] {
+            assert!(
+                lookup(None, name).is_none(),
+                "{name} is no prelude function"
+            );
+            assert!(lookup(Some("list"), name).unwrap().at_load, "{name}");
+        }
+        assert_eq!(namespaces_of("contains", agent::fixture()), ["str", "list"]);
+        assert_eq!(namespaces_of("slice", agent::fixture()), ["str", "list"]);
         assert_eq!(namespaces_of("push", agent::fixture()), ["git", "list"]);
         assert_eq!(namespaces_of("concat", agent::fixture()), ["list"]);
         assert_eq!(meant_namespace("push"), Some("list"));
@@ -2931,7 +2975,35 @@ mod tests {
             .filter(|f| f.params.iter().any(|p| p.mutable))
             .map(|f| (f.ns, f.name))
             .collect();
-        assert_eq!(muts, [(Some("list"), "push")]);
+        assert_eq!(muts, [(Some("list"), "push"), (Some("map"), "delete")]);
+    }
+
+    #[test]
+    fn map_holds_what_reads_a_map_and_delete() {
+        // §14.25: `keys`, `values` and `has_key` run at load; `delete` changes the caller's
+        // map through its `mut` first parameter and runs only in a run.
+        assert_eq!(
+            members("map", agent::fixture()),
+            ["keys", "values", "has_key", "delete"]
+        );
+        for name in ["keys", "values", "has_key", "delete_key"] {
+            assert!(
+                lookup(None, name).is_none(),
+                "{name} is no prelude function"
+            );
+        }
+        for name in ["keys", "values", "has_key"] {
+            assert!(lookup(Some("map"), name).unwrap().at_load, "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["map"], "{name}");
+        }
+        let delete = lookup(Some("map"), "delete").unwrap();
+        assert!(!delete.at_load);
+        let sig = delete.signature();
+        assert_eq!(sig.rets, []);
+        assert!(sig.params[0].mutable);
+        assert!(matches!(sig.params[0].ty, ParamTy::AnyMap));
+        assert!(!sig.params[1].mutable);
+        assert!(matches!(sig.params[1].ty, ParamTy::Key));
     }
 
     #[test]
@@ -3388,14 +3460,6 @@ mod tests {
             marked,
             [
                 "len",
-                "has_key",
-                "contains",
-                "sort",
-                "reverse",
-                "slice",
-                "unique",
-                "keys",
-                "values",
                 "int",
                 "float",
                 "fail",
@@ -3448,6 +3512,7 @@ mod tests {
                 "str.ends_with",
                 "str.lower",
                 "str.upper",
+                "str.slice",
                 "str.sha256",
                 "fn.map",
                 "fn.filter",
@@ -3458,6 +3523,14 @@ mod tests {
                 "fn.compose",
                 "fn.partial",
                 "list.concat",
+                "list.contains",
+                "list.sort",
+                "list.reverse",
+                "list.unique",
+                "list.slice",
+                "map.keys",
+                "map.values",
+                "map.has_key",
             ],
             "the std functions marked to run at load"
         );

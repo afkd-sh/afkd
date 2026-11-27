@@ -1623,21 +1623,21 @@ fn a_pipe_gets_one_space_each_side_and_a_short_chain_one_line() {
     // types in brackets they make it a call.
     let before = r#"go :: proc(text: str, xs: list[int]) {
   n := xs|>len
-  m := xs  |>  sort()
-  k := xs |> slice(1,2)
+  m := xs  |>  list.sort()
+  k := xs |> list.slice(1,2)
   rows := text|>json.decode[ list[str] ]()
   parts := text |> str.trim
     |> str.split("-") |> len
-  if !( xs|>contains(n) ) { fail(text |> str.trim) }
+  if !( xs|>list.contains(n) ) { fail(text |> str.trim) }
 }
 "#;
     let after = r#"go :: proc(text: str, xs: list[int]) {
   n := xs |> len
-  m := xs |> sort
-  k := xs |> slice(1, 2)
+  m := xs |> list.sort
+  k := xs |> list.slice(1, 2)
   rows := text |> json.decode[list[str]]()
   parts := text |> str.trim |> str.split("-") |> len
-  if !(xs |> contains(n)) { fail(text |> str.trim) }
+  if !(xs |> list.contains(n)) { fail(text |> str.trim) }
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -1649,8 +1649,8 @@ fn a_long_chain_breaks_before_each_pipe_one_step_a_line() {
     // argument alike; the wide glyphs count two columns each.
     let before = r#"go :: proc(text: str) {
   if text != "" {
-    parts := text |> str.trim |> str.split("、日本語の区切り文字、") |> sort |> unique |> slice(0, 10) |> str.join("・")
-    fail(text |> str.trim |> str.split("、日本語の区切り文字、") |> sort |> unique |> slice(0, 10) |> str.join("・"))
+    parts := text |> str.trim |> str.split("、日本語の区切り文字、") |> list.sort |> list.unique |> list.slice(0, 10) |> str.join("・")
+    fail(text |> str.trim |> str.split("、日本語の区切り文字、") |> list.sort |> list.unique |> list.slice(0, 10) |> str.join("・"))
   }
 }
 "#;
@@ -1659,17 +1659,17 @@ fn a_long_chain_breaks_before_each_pipe_one_step_a_line() {
     parts := text
       |> str.trim
       |> str.split("、日本語の区切り文字、")
-      |> sort
-      |> unique
-      |> slice(0, 10)
+      |> list.sort
+      |> list.unique
+      |> list.slice(0, 10)
       |> str.join("・")
     fail(
       text
         |> str.trim
         |> str.split("、日本語の区切り文字、")
-        |> sort
-        |> unique
-        |> slice(0, 10)
+        |> list.sort
+        |> list.unique
+        |> list.slice(0, 10)
         |> str.join("・"),
     )
   }
@@ -1710,7 +1710,7 @@ fn a_piped_call_keeps_its_pipe_where_fmt_would_rewrite_the_call() {
 }
 
 ks :: proc() -> list[str] {
-  return { a: 1 } |> keys
+  return { a: 1 } |> map.keys
 }
 "#;
     assert_format_keeps_values(src, src);

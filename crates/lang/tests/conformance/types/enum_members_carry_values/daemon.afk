@@ -6,6 +6,7 @@
 // values by position, `_` binding nothing. Two values compare, member and values both,
 // and an enum of plain members still interpolates and keys a map.
 import "std:io"
+import "std:list"
 import "shared"
 
 Ran :: struct { sha: str, took: duration }
@@ -84,7 +85,7 @@ go :: proc(name: str, level: Level) {
   report(name, Done(Ran{ sha: "d4e5f6", took: 2m }))
   job := Job{ name, state: Running(lane_of(state_of(name))) }
   states: list[Build] = [ Queued, Running(1), RED, job.state ]
-  io.println("#{contains(states, Running(1))} #{b == Failed("timed out — タイムアウト", 124)}")
+  io.println("#{list.contains(states, Running(1))} #{b == Failed("timed out — タイムアウト", 124)}")
   io.println("#{b != RED} #{SAME} #{state_of(name) == state_of("ops")}")
   io.println(review(shared.Verdict.Reject("unsafe — 危険")))
   io.println(review(shared.Verdict.Change([ "rename x" ])))

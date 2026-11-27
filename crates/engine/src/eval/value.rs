@@ -127,7 +127,7 @@ pub(crate) enum Val {
     /// Two procs run one after the other (§14.21), what `fn.compose` gives: code, and
     /// nothing else.
     Composed(Box<ComposedVal>),
-    /// What a proc with no `-> T` and `delete_key` return.
+    /// What a proc with no `-> T`, `list.push` and `map.delete` return.
     Unit,
     /// `nil`: a `T?` that holds nothing (§5.7).
     Nil,

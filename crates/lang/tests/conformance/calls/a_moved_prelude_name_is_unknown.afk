@@ -1,0 +1,24 @@
+// case: fail
+// spec: 14.2, 14.24, 14.25, 14.19
+// `contains`, `sort`, `reverse`, `unique`, `slice`, `keys`, `values`, `has_key` and `delete_key`
+// are functions of `std:list`, `std:map` and `std:str`, so a bare call is an unknown name whose
+// hint names the package's function, `str` and `list` both for `contains` and `slice`, however
+// the file imports.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    xs := [ "web", "日本" ]
+    m := { blog: 1 }
+    a := contains(xs, "web") // error: unknown name "contains" // hint: did you mean "str.contains()" or "list.contains()"?
+    b := sort(xs) // error: unknown name "sort" // hint: did you mean "list.sort()"?
+    c := reverse(xs) // error: unknown name "reverse" // hint: did you mean "list.reverse()"?
+    d := unique(xs) // error: unknown name "unique" // hint: did you mean "list.unique()"?
+    e := slice(xs, 0) // error: unknown name "slice" // hint: did you mean "str.slice()" or "list.slice()"?
+    f := keys(m) // error: unknown name "keys" // hint: did you mean "map.keys()"?
+    g := values(m) // error: unknown name "values" // hint: did you mean "map.values()"?
+    h := has_key(m, "blog") // error: unknown name "has_key" // hint: did you mean "map.has_key()"?
+    delete_key(m, "blog") // error: unknown name "delete_key"
+    $ echo #{a} #{len(b)} #{len(c)} #{len(d)} #{len(e)} #{len(f)} #{len(g)} #{h}
+  }
+}

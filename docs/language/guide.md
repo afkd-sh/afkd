@@ -3292,7 +3292,7 @@ Full rules: [declarations](reference.md#51-declarations), [packages](reference.m
 Three types hold several values under names. Pick by what the names are:
 
 - **A struct** when the names are fixed, and known when you write the code. Each field has its own type, and a misspelt field is a load error. `Check` and `Site` are structs. A list of structs, such as `CHECKS`, holds records.
-- **A `map`** when the names are data. Its type names its key and its value: a key is a `str`, `map[str, int]`, or a member of an enum whose members carry no values, `map[Target, int]`, and every value has the value type. Reading a key gives a `V?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `keys` lists its keys in that order and `values` its values. `contains` asks the same of a `list` of plain values, and `sort`, `reverse`, `unique` and `slice` give a new list from one; `slice` cuts a string too.
+- **A `map`** when the names are data. Its type names its key and its value: a key is a `str`, `map[str, int]`, or a member of an enum whose members carry no values, `map[Target, int]`, and every value has the value type. Reading a key gives a `V?`, since the key may be missing. `map.has_key` asks whether it holds a key, `map.delete(mut m, key)` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `map.keys` lists its keys in that order and `map.values` its values. `list.contains` asks the same of a `list` of plain values, and `list.sort`, `list.reverse`, `list.unique` and `list.slice` give a new list from one; `str.slice` cuts a string.
 - **A schema** when the config itself should declare records as settings bodies, each a named instance that afkd checks at load, and each with code of its own in slots:
 
 <!-- validate: decl -->
@@ -3437,6 +3437,8 @@ An uptime check. Every ten minutes it checks each site that is not muted, checks
 ```afk
 import "afkd"
 import "std:fs"
+import "std:list"
+import "std:map"
 import "std:time"
 import "svc:interval"
 
@@ -3469,7 +3471,7 @@ check_site :: proc(site: Site) -> bool {
 find_down_sites :: proc() -> map[str, str] {
   mut down: map[str, str] = { }
   for site in SITES {
-    if contains(MUTED, site.name) {
+    if list.contains(MUTED, site.name) {
       $ echo #{site.name} is muted
     } else if !check_site(site) {
       if site.tier == Critical {
@@ -3485,8 +3487,8 @@ find_down_sites :: proc() -> map[str, str] {
 recheck_down_sites :: proc(down: map[str, str]) -> map[str, str] {
   mut still := down
   for site in SITES {
-    if has_key(still, site.name) && check_site(site) {
-      delete_key(still, site.name)
+    if map.has_key(still, site.name) && check_site(site) {
+      map.delete(mut still, site.name)
     }
   }
   still
@@ -3695,15 +3697,16 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It draws random values through the `rnd` package, `import "std:rnd"`: `rnd.uuid_v4()` names a scratch file or a request nobody can guess, `rnd.int(5, 30)` picks a wait from 5 up to but not including 30 seconds, and `rnd.float() < 0.1` samples a tenth of the runs. They draw from the operating system's secure source with no seed, so no two runs draw alike, and none runs in a constant, where a random value is not yet known.
 
-- It sifts and sorts lists of its own types through the `fn` package, `import "std:fn"`: `fn.filter(cards, is_bug)` keeps the items a proc says yes to, `fn.sort_by(cards, age)` orders them by the key a proc gives each one, which `sort` cannot do for a struct, and `fn.map(cards, title)` turns each into what a proc returns. `fn.any`, `fn.all` and `fn.find` ask whether some or every item passes, or which one passes first, and `fn.compose(title, shout)` makes one proc of two. Each takes a proc by its name, and the types are checked when the file loads, so a `key` that returns a `bool` is an error before anything runs. This script lists the bugs, the youngest first:
+- It sifts and sorts lists of its own types through the `fn` package, `import "std:fn"`: `fn.filter(cards, is_bug)` keeps the items a proc says yes to, `fn.sort_by(cards, age)` orders them by the key a proc gives each one, which `list.sort` cannot do for a struct, and `fn.map(cards, title)` turns each into what a proc returns. `fn.any`, `fn.all` and `fn.find` ask whether some or every item passes, or which one passes first, and `fn.compose(title, shout)` makes one proc of two. Each takes a proc by its name, and the types are checked when the file loads, so a `key` that returns a `bool` is an error before anything runs. This script lists the bugs, the youngest first:
 
 ```afk
 import "std:fn"
 import "std:io"
+import "std:list"
 
 Card :: struct { title: str, labels: list[str], age: int }
 
-is_bug :: proc(c: Card) -> bool { contains(c.labels, "bug") }
+is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
 age :: proc(c: Card) -> int { c.age }
 
 main :: proc() {

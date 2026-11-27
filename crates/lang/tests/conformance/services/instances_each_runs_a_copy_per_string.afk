@@ -4,7 +4,7 @@
 // copies are named by their place in the list, a string standing twice is two copies, and
 // `run.instance` is the copy's string. It is a form of `instances` itself and a value of
 // `on({…})`. The list holds 1 to 10 strings.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:map"
 
 M :: {"a": 1, "b": 2}
 
@@ -23,7 +23,7 @@ solo :: service(manual) {
 }
 
 keyed :: service(manual) {
-  instances on({"*": each(keys(M))})
+  instances on({"*": each(map.keys(M))})
   on_run proc(run: afkd.Run) {
     $ echo "鍵 #{run.instance}"
   }

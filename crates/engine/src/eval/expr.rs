@@ -225,9 +225,9 @@ impl Evaluator<'_, '_> {
                     Val::Int(i64::try_from(len).unwrap_or(i64::MAX))
                 }
                 Callee::Std {
-                    ns: None,
-                    name: "delete_key",
-                } => self.delete_key(frame, args, ctx)?,
+                    ns: Some("map"),
+                    name: "delete",
+                } => self.map_delete(frame, args, ctx)?,
                 Callee::Std {
                     ns: Some("list"),
                     name: "push",

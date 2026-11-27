@@ -1949,6 +1949,133 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
     );
 }
 
+/// The functions of `std:list`, `std:map` and `std:str` that share a name with no prelude
+/// function (§14.24, §14.25): each is called through its package, `list.contains(xs, x)` and
+/// `map.delete(mut m, key)`, and a bare call of one is an unknown name.
+const MOVED_PRELUDE: &[&str] = &[
+    "contains",
+    "sort",
+    "reverse",
+    "unique",
+    "slice",
+    "keys",
+    "values",
+    "has_key",
+    "delete_key",
+];
+
+/// The one `.afk` file that writes them bare: the case that pins their unknown name, whose
+/// every bare call is a marked error.
+const MOVED_PRELUDE_CASE: &str =
+    "crates/lang/tests/conformance/calls/a_moved_prelude_name_is_unknown.afk";
+
+/// Each call `name(` of [`MOVED_PRELUDE`] that `line` writes bare, once per call, in the
+/// order they stand: no `.` and no word byte comes before the name, so `list.sort(` and
+/// `str.contains(` are a package's own and `my_keys(` is another name.
+fn moved_prelude_calls(line: &str) -> Vec<&'static str> {
+    let mut found: Vec<(usize, &'static str)> = Vec::new();
+    for name in MOVED_PRELUDE {
+        let call = format!("{name}(");
+        for (at, _) in line.match_indices(&call) {
+            let before = at.checked_sub(1).map(|i| line.as_bytes()[i]);
+            if !before.is_some_and(|byte| byte == b'.' || is_word_byte(byte)) {
+                found.push((at, name));
+            }
+        }
+    }
+    found.sort_unstable();
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+#[test]
+fn no_manual_page_or_afk_file_calls_a_moved_prelude_function() {
+    let mut found = Vec::new();
+    let walked = each_page_config_and_manifest(|path, lines| {
+        // The case that pins the unknown name is read below.
+        if path == MOVED_PRELUDE_CASE {
+            return;
+        }
+        for (number, line) in lines {
+            if !moved_prelude_calls(&line).is_empty() {
+                found.push(format!("{path}:{number}: {}", line.trim()));
+            }
+        }
+    });
+    walked.assert_whole();
+    // The case writes a bare call of each, and every one is a marked error.
+    let case = std::fs::read_to_string(Path::new(REPO_ROOT).join(MOVED_PRELUDE_CASE))
+        .unwrap_or_else(|e| panic!("cannot read {MOVED_PRELUDE_CASE}: {e}"));
+    let mut pinned = BTreeSet::new();
+    for (index, line) in case.lines().enumerate() {
+        let calls = moved_prelude_calls(line);
+        assert!(
+            calls.is_empty() || line.contains("// error: unknown name"),
+            "{MOVED_PRELUDE_CASE}:{}: a bare call that no marker claims: {}",
+            index + 1,
+            line.trim()
+        );
+        pinned.extend(calls);
+    }
+    assert_eq!(
+        pinned.into_iter().collect::<Vec<_>>(),
+        {
+            let mut all = MOVED_PRELUDE.to_vec();
+            all.sort_unstable();
+            all
+        },
+        "{MOVED_PRELUDE_CASE} writes a bare call of each of them"
+    );
+    assert!(
+        found.is_empty(),
+        "`contains`, `sort`, `reverse`, `unique`, `slice`, `keys`, `values`, `has_key` and \
+         `delete_key` are no prelude functions: call them as `list.contains(xs, x)`, \
+         `map.keys(m)`, `str.slice(s, 0)` and `map.delete(mut m, key)` (§14.24, §14.25):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_bare_call_of_a_moved_function_is_found_and_a_package_s_own_is_not() {
+    assert_eq!(moved_prelude_calls("n := keys(m)"), ["keys"]);
+    assert_eq!(
+        moved_prelude_calls("if !contains(xs, x) { delete_key(m, k) }"),
+        ["contains", "delete_key"]
+    );
+    assert_eq!(
+        moved_prelude_calls("`keys(m)` and (slice(xs, 0))"),
+        ["keys", "slice"]
+    );
+    for kept in [
+        "n := map.keys(m)",
+        "a := str.contains(s, x)",
+        "list.sort(xs) |> list.slice(0, to=2)",
+        "map.delete(mut m, k)",
+        "let my_keys(m) and values_of(m) and xs.values(m)",
+        "keys and values are words, and so is sort",
+        "// the reader sees did you mean \"list.sort()\"?",
+    ] {
+        assert!(
+            moved_prelude_calls(kept).is_empty(),
+            "{kept:?} is found: {:?}",
+            moved_prelude_calls(kept)
+        );
+    }
+    // A page is read as the gate reads one: fenced or not, outside the spec's decisions.
+    let page = "# Maps\n\nRead them with `keys(m)`.\n\n```afk\nn := map.keys(m)\n```\n";
+    let found: Vec<(usize, String)> = page_lines("docs/concepts.md", page)
+        .into_iter()
+        .filter(|(_, line)| !moved_prelude_calls(line).is_empty())
+        .collect();
+    assert_eq!(found, [(3, "Read them with `keys(m)`.".to_owned())]);
+    let spec = "## 14. Library\n\nNo `sort(xs)`.\n\n## 22. Decisions\n\n| 99 | `sort(xs)` |\n";
+    let found: Vec<usize> = page_lines(SPEC, spec)
+        .into_iter()
+        .filter(|(_, line)| !moved_prelude_calls(line).is_empty())
+        .map(|(number, _)| number)
+        .collect();
+    assert_eq!(found, [3]);
+}
+
 /// What [`one_type_map_lines`] reads in one file.
 #[derive(Debug, Default)]
 struct OneTypeMaps {
@@ -2776,7 +2903,7 @@ const RESULT_CALLS: &[&str] = &[
 /// which gives a result too (§16.3).
 const STD_LEAVES: &[&str] = &[
     "afkd", "bool", "claude", "codex", "csv", "env", "float", "fn", "fs", "git", "int", "io",
-    "json", "list", "math", "net", "os", "path", "re", "rnd", "str", "time",
+    "json", "list", "map", "math", "net", "os", "path", "re", "rnd", "str", "time",
 ];
 
 /// The manual's lines that name an old failure read as the error that refuses it, as

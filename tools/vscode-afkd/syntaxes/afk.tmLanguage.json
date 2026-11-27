@@ -289,7 +289,7 @@
     "prelude": {
       "comment": "Painted by the word and the next character only, so a dotted pkg.len call is painted as the prelude function.",
       "patterns": [
-        { "match": "\\b(sh|exec|len|delete_key|has_key|contains|sort|reverse|slice|unique|keys|values|fail|inspect)\\b", "name": "support.function.afk" },
+        { "match": "\\b(sh|exec|len|fail|inspect)\\b", "name": "support.function.afk" },
         { "match": "\\b(int|float)(?=\\s*\\()", "name": "support.function.afk" },
         { "match": "\\b(queue|unqueue|ok)(?=\\s*\\()", "name": "support.function.afk" }
       ]

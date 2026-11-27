@@ -1,0 +1,41 @@
+// case: run
+// spec: 5.2, 14.24, 14.25, 14.19
+// `list.contains`, `list.sort`, `list.reverse`, `list.unique`, `list.slice`, `map.keys`,
+// `map.values`, `map.has_key` and `str.slice` run at load: each constant holds what the same
+// call gives in a run, which the last lines print beside it. `list.push` and `map.delete`
+// change a variable, so no constant calls them.
+import "afkd"; import "svc:manual"
+import "std:list"
+import "std:map"
+import "std:str"
+
+Target :: enum { Staging, Production }
+
+TARGETS :: [ Target.Production ]
+AGES    :: { ada: 36, "日本": 5 }
+WORDS   :: [ "web", "日本", "api", "web" ]
+
+HAS_TARGET :: list.contains(TARGETS, Production)
+SORTED     :: list.sort(WORDS)
+REVERSED   :: list.reverse(WORDS)
+UNIQUE     :: list.unique(WORDS)
+MIDDLE     :: list.slice(WORDS, 1, to=3)
+KEYS       :: map.keys(AGES)
+VALUES     :: map.values(AGES)
+HAS        :: map.has_key(AGES, "日本")
+LACKS      :: map.has_key(AGES, "bob")
+PREFIX     :: str.slice("naïve — 素朴", 0, to=5)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{HAS_TARGET} #{list.contains(TARGETS, Production)}
+    $ echo #{str.join(SORTED, ",")} / #{str.join(list.sort(WORDS), ",")}
+    $ echo #{str.join(REVERSED, ",")} / #{str.join(list.reverse(WORDS), ",")}
+    $ echo #{str.join(UNIQUE, ",")} / #{str.join(list.unique(WORDS), ",")}
+    $ echo #{str.join(MIDDLE, ",")} / #{str.join(list.slice(WORDS, 1, to=3), ",")}
+    $ echo #{str.join(KEYS, ",")} / #{str.join(map.keys(AGES), ",")}
+    $ echo #{VALUES[0]} #{VALUES[1]} / #{map.values(AGES)[0]} #{map.values(AGES)[1]}
+    $ echo #{HAS} #{LACKS} / #{map.has_key(AGES, "日本")} #{map.has_key(AGES, "bob")}
+    $ echo #{PREFIX} / #{str.slice("naïve — 素朴", 0, to=5)}
+  }
+}

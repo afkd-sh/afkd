@@ -442,7 +442,10 @@ mod tests {
             written_as(None, "unqueue"),
             "unqueue(q: afkd.Queue) -> afkd.Scope"
         );
-        assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");
+        assert_eq!(
+            written_as(Some("map"), "delete"),
+            "map.delete(mut m: map[K, V], key: K)"
+        );
         assert_eq!(
             written_as(Some("json"), "decode"),
             "json.decode[T](text: str) -> result[T, json.Error]"
@@ -493,15 +496,32 @@ mod tests {
             written_as(Some("fn"), "partial"),
             "fn.partial(p, param=value, …) -> proc(…)"
         );
-        assert_eq!(written_as(None, "sort"), "sort(xs) -> list[T]");
-        assert_eq!(written_as(None, "reverse"), "reverse(xs) -> list[T]");
         assert_eq!(
-            written_as(None, "slice"),
-            "slice(xs, from: int, ~to: int? = nil) -> list[T]"
+            written_as(Some("list"), "contains"),
+            "list.contains(xs, x) -> bool"
         );
-        assert_eq!(written_as(None, "unique"), "unique(xs) -> list[T]");
-        assert_eq!(written_as(None, "keys"), "keys(m) -> list[K]");
-        assert_eq!(written_as(None, "values"), "values(m) -> list[V]");
+        assert_eq!(written_as(Some("list"), "sort"), "list.sort(xs) -> list[T]");
+        assert_eq!(
+            written_as(Some("list"), "reverse"),
+            "list.reverse(xs) -> list[T]"
+        );
+        assert_eq!(
+            written_as(Some("list"), "slice"),
+            "list.slice(xs, from: int, ~to: int? = nil) -> list[T]"
+        );
+        assert_eq!(
+            written_as(Some("list"), "unique"),
+            "list.unique(xs) -> list[T]"
+        );
+        assert_eq!(written_as(Some("map"), "keys"), "map.keys(m) -> list[K]");
+        assert_eq!(
+            written_as(Some("map"), "values"),
+            "map.values(m) -> list[V]"
+        );
+        assert_eq!(
+            written_as(Some("map"), "has_key"),
+            "map.has_key(m, key) -> bool"
+        );
         assert_eq!(
             written_as(Some("math"), "round"),
             "math.round(x: float, ~places := 0) -> float"
@@ -575,6 +595,10 @@ mod tests {
         assert_eq!(
             written_as(Some("str"), "contains"),
             "str.contains(s: str, sub: str) -> bool"
+        );
+        assert_eq!(
+            written_as(Some("str"), "slice"),
+            "str.slice(s: str, from: int, ~to: int? = nil) -> str"
         );
     }
 

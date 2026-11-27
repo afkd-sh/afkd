@@ -1073,12 +1073,15 @@ fn a_script_that_passes_a_mut_parameter_a_plain_variable_fails_to_load_with_its_
 
 #[test]
 fn an_enum_keyed_maps_keys_come_back_as_its_members() {
-    // `keys` of a map keyed by an enum gives the enum's members, which a proc that takes the
-    // enum takes and a `match` reads, and `has_key` and an index take a member as the key.
+    // `map.keys` of a map keyed by an enum gives the enum's members, which a proc that takes
+    // the enum takes and a `match` reads, and `map.has_key`, `map.delete` and an index take a
+    // member as the key.
     let place = Place::new();
     let path = place.write(
         "ship.afk",
-        r"/// Where a build ships — 出荷先.
+        r#"import "std:map"
+
+/// Where a build ships — 出荷先.
 Target :: enum { Staging, Production }
 
 deploy :: proc(t: Target) {
@@ -1091,13 +1094,13 @@ deploy :: proc(t: Target) {
 main :: proc() {
   mut counts: map[Target, int] = { Production: 2 }
   counts[Staging] = 1
-  for t in keys(counts) {
+  for t in map.keys(counts) {
     deploy(t)
   }
-  delete_key(counts, Production)
-  $ echo #{has_key(counts, Staging)} #{has_key(counts, Production)} #{counts[Staging] ?? 0}
+  map.delete(mut counts, Production)
+  $ echo #{map.has_key(counts, Staging)} #{map.has_key(counts, Production)} #{counts[Staging] ?? 0}
 }
-",
+"#,
     );
     let out = place.run(&[path.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));

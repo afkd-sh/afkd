@@ -2,8 +2,9 @@
 // spec: 3.8
 // A pipe runs as the call written out: each line prints a piped form, then the same call
 // written out, and the two halves read alike. Named arguments follow the piped one, the
-// trim-then-parse chain is a `match` subject, `list.concat` joins before `|>` sorts, `??` falls
-// back on the parse, `==` compares the length, and `!` negates a pipe in parentheses.
+// trim-then-parse chain is a `match` subject, `list.concat` joins before `|>` sorts with
+// `list.sort`, `??` falls back on the parse, `==` compares the length, and `!` negates a pipe
+// in parentheses.
 import "afkd"; import "svc:manual"; import "std:int"; import "std:list"; import "std:str"
 
 label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
@@ -28,9 +29,9 @@ tidy :: service(manual) {
     $ echo #{"7" |> int.from_str |> ok ?? 0} #{"x — 日本" |> int.from_str |> ok ?? 0} / #{ok(int.from_str("7")) ?? 0} #{ok(int.from_str("x — 日本")) ?? 0}
     names := [ "b", "ü" ]
     more := [ "a" ]
-    $ echo #{str.join(list.concat(names, more) |> sort, ",")} / #{str.join(sort(list.concat(names, more)), ",")}
+    $ echo #{str.join(list.concat(names, more) |> list.sort, ",")} / #{str.join(list.sort(list.concat(names, more)), ",")}
     empty: list[str] = [ ]
     $ echo #{names |> len == 0} #{empty |> len == 0} / #{len(names) == 0} #{len(empty) == 0}
-    $ echo #{!(names |> contains("ü"))} #{!(names |> contains("x"))} / #{!contains(names, "ü")} #{!contains(names, "x")}
+    $ echo #{!(names |> list.contains("ü"))} #{!(names |> list.contains("x"))} / #{!list.contains(names, "ü")} #{!list.contains(names, "x")}
   }
 }

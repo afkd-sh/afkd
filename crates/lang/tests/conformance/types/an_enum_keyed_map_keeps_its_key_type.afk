@@ -1,10 +1,10 @@
 // case: check
-// spec: 2.4, 3.6, 2.3
+// spec: 2.4, 3.6, 2.3, 14.25
 // A map keyed by an enum keeps its key type through every use: a literal written with the
-// members' names, bare or quoted, an index, has_key and delete_key with a `Member`, a `for`'s
-// key, keys, which gives the members back, values, len, and an empty literal and a literal
-// beside `==`, which take their key type from where they stand.
-import "afkd"; import "svc:manual"
+// members' names, bare or quoted, an index, map.has_key and map.delete with a `Member`, a
+// `for`'s key, map.keys, which gives the members back, map.values, len, and an empty literal
+// and a literal beside `==`, which take their key type from where they stand.
+import "afkd"; import "svc:manual"; import "std:map"
 
 /// Where a build ships — 出荷先.
 Target :: enum { Staging, Production }
@@ -14,7 +14,7 @@ ship :: proc(t: Target) {
 }
 
 tally :: proc(counts: map[Target, int]) -> list[Target] {
-  keys(counts)
+  map.keys(counts)
 }
 
 fresh_of :: proc() -> map[Target, int] {
@@ -27,23 +27,23 @@ site :: service(manual) {
       Staging: 1,
       "Production": 2,
     }
-    targets: list[Target] = keys(counts)
-    for t in keys(counts) {
+    targets: list[Target] = map.keys(counts)
+    for t in map.keys(counts) {
       ship(t)
     }
     for t, n in counts {
       ship(t)
       $ echo #{t} #{n} 日本
     }
-    if has_key(counts, Staging) {
+    if map.has_key(counts, Staging) {
       counts[Staging] = 3
     }
-    delete_key(counts, Production)
+    map.delete(mut counts, Production)
     if counts == { Staging: 3 } && { "Staging": 3 } != fresh_of() {
       $ echo same — 同じ
     }
     n := counts[Staging] ?? 0
-    total: list[int] = values(counts)
+    total: list[int] = map.values(counts)
     mut fresh: map[Target, int] = { }
     fresh[Production] = len(counts) + n + len(total) + len(targets)
     $ echo #{len(tally(fresh))} #{fresh[Production] ?? 0}

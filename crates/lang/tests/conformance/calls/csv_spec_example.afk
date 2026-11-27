@@ -22,7 +22,7 @@ main :: proc(args: list[str]) {
     name := row["vara"] ?? ""
     match int.from_str(row["öre"] ?? "") {
       Ok(oere) => {
-        if !contains(skip, name) {
+        if !list.contains(skip, name) {
           total = total + oere
           list.push(mut report, [ name, "#{oere}" ])
         }

@@ -2,8 +2,8 @@
 // spec: 12.5, 14.19
 // `str` is `std:str`'s (§14.19): without the import it is an error like every std
 // namespace's, and a bare `split`, `trim` or another of its calls is an unknown name whose
-// hint is the std one. A bare `join` or `replace` names both packages that hold one. A bare
-// `contains` over a string keeps the prelude's error, and its hint adds the import.
+// hint is the std one. A bare `join` or `replace` names both packages that hold one. A
+// `list.contains` without `std:list` is the missing import, as `str.split` is.
 import "afkd"; import "svc:manual"
 
 tidy :: service(manual) {
@@ -18,7 +18,7 @@ tidy :: service(manual) {
     h := ends_with("notes.md", ".md") // error: unknown name "ends_with" // hint: did you mean "str.ends_with()"?
     i := join([ "a", "日本" ], ", ") // error: unknown name "join" // hint: did you mean "path.join()" or "str.join()"?
     j := replace("rapport — 日本", "日本", "ü") // error: unknown name "replace" // hint: did you mean "re.replace()" or "str.replace()"?
-    k := contains("rapport — 日本", "日本") // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
+    k := list.contains("rapport — 日本", "日本") // error: list is not imported in this file // hint: add import "std:list" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
     l := trim_start("  a b \n") // error: unknown name "trim_start" // hint: did you mean "str.trim_start()"?
     m := trim_end("  a b \n") // error: unknown name "trim_end" // hint: did you mean "str.trim_end()"?
     $ echo #{len(a)} #{len(b)} #{c} #{len(d)} #{e} #{f} #{g} #{h} #{i} #{j} #{k} #{l} #{m}

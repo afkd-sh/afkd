@@ -78,8 +78,8 @@ nightly :: service(kanban.board) {
     with queue(heavy) { sh("make") }
     for i in 0..<len(hooks) { time.sleep(1s) }
     if reply.verdict == Blocked { return false }
-    seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
-    first := slice(sort(keys({ b: 2 })), 0, to=1)
+    seen := map.has_key({ k: 1 }, "日本") && !list.contains(hooks, "lint")
+    first := list.slice(list.sort(map.keys({ b: 2 })), 0, to=1)
     inspect(first)
     x := self.name ?? "1.5"
     ratio := 0.92
@@ -165,11 +165,17 @@ fn every_construct_paints_in_the_grammar_s_role() {
         (" in ", 0, Structure),
         ("..<", 0, Structure),
         ("len", 0, Identity),
-        ("has_key", 0, Identity),
-        ("contains", 0, Identity),
-        ("slice", 0, Identity),
-        ("sort", 0, Identity),
-        ("keys", 0, Identity),
+        // After a `.`, a package's member paints plain.
+        ("map", 0, Identity),
+        ("has_key", 0, Plain),
+        ("list", 0, Identity),
+        ("contains", 0, Plain),
+        ("list", 1, Identity),
+        ("slice", 0, Plain),
+        ("list", 2, Identity),
+        ("sort", 0, Plain),
+        ("map", 1, Identity),
+        ("keys", 0, Plain),
         ("inspect", 0, Identity),
         ("time", 0, Identity),
         ("sleep", 0, Plain),
@@ -276,7 +282,7 @@ fn nil_paints_as_a_literal_as_a_results_value_type_too() {
 #[test]
 fn a_pipe_paints_as_the_plain_operators_do() {
     // `|>` takes the ink `+`, `==` and `&&` take, over a chain broken before each step.
-    let src = "go :: proc(xs: list[str]) {\n  n := xs |> len + 1\n    |> str.from_int // 日本 ✓\n  ok := n == \"2\" && xs |> contains(\"名\")\n}\n";
+    let src = "go :: proc(xs: list[str]) {\n  n := xs |> len + 1\n    |> str.from_int // 日本 ✓\n  ok := n == \"2\" && xs |> list.contains(\"名\")\n}\n";
     let plus = role_of(src, "+", 0);
     for (needle, nth) in [("|>", 0), ("|>", 1), ("|>", 2), ("==", 0), ("&&", 0)] {
         assert_eq!(role_of(src, needle, nth), plus, "{needle:?} #{nth}");
@@ -765,7 +771,7 @@ fn bare_members_are_capitalised_names_and_field_access_is_not() {
     // of a field, of a call's or an index's result, of a copy index and the point in a float
     // are not a value's.
     use Role::*;
-    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == Blocked {\n    return Blocked\n  }\n  board.move_to(card, \"In Progress\", at=Top)\n  ok := fs.is_file(path) && contains(stages, Canary)\n  r := \"a\".len + 1.5 + svc.0.port + parse(x).y + seen[0].z\n  for _ in 0..<3 { log(Rejected) } // 日本 ✓\n  return Approved\n}\n";
+    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == Blocked {\n    return Blocked\n  }\n  board.move_to(card, \"In Progress\", at=Top)\n  ok := fs.is_file(path) && list.contains(stages, Canary)\n  r := \"a\".len + 1.5 + svc.0.port + parse(x).y + seen[0].z\n  for _ in 0..<3 { log(Rejected) } // 日本 ✓\n  return Approved\n}\n";
     assert_roles(
         src,
         &[

@@ -1693,6 +1693,7 @@ The config:
 
 <!-- example: handles-config -->
 ```conf
+import "std:list"
 import "svc:interval"
 import "@local/tracker"
 
@@ -1710,7 +1711,7 @@ order :: service(interval) {
           Ok(_) => { }
           Err(moved) => fail("tracker.move_to: #{moved.message}")
         }
-        for issue in slice(issues, 1) {
+        for issue in list.slice(issues, 1) {
           match tracker.relate(TEAM, issue, Blocked_By, lead) {
             Ok(_) => { }
             Err(related) => fail("tracker.relate: #{related.message}")

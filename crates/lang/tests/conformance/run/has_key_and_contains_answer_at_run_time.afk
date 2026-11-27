@@ -1,20 +1,20 @@
 // case: run
-// spec: 14.2, 3.3
-// `has_key` reads a map's keys, string or enum, after a `delete_key` too; `contains` finds
-// an item by `==`, `-0.0` equal to `0.0`, and an empty list holds nothing. `!` negates
+// spec: 14.24, 14.25, 3.3
+// `map.has_key` reads a map's keys, string or enum, after a `map.delete` too; `list.contains`
+// finds an item by `==`, `-0.0` equal to `0.0`, and an empty list holds nothing. `!` negates
 // either.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut m := { keep: 1, "日本": 2 }
-    delete_key(m, "keep")
-    $ echo #{has_key(m, "keep")} #{has_key(m, "日本")} #{!has_key(m, "keep")} #{has_key(SITES, "web-ui")} #{has_key({ a: 1 }, "b")}
+    map.delete(mut m, "keep")
+    $ echo #{map.has_key(m, "keep")} #{map.has_key(m, "日本")} #{!map.has_key(m, "keep")} #{map.has_key(SITES, "web-ui")} #{map.has_key({ a: 1 }, "b")}
     names := [ "naïve — 素朴", "日本 🦀" ]
-    $ echo #{contains(names, "日本 🦀")} #{contains(names, "日本")} #{!contains(names, "x")} #{contains([ 1, 2, 3 ], 3)} #{contains([ -0.0 ], 0.0)} #{contains([ ], "x")}
+    $ echo #{list.contains(names, "日本 🦀")} #{list.contains(names, "日本")} #{!list.contains(names, "x")} #{list.contains([ 1, 2, 3 ], 3)} #{list.contains([ -0.0 ], 0.0)} #{list.contains([ ], "x")}
     t := Target.Production
     counts: map[Target, int] = { Production: 2 }
-    $ echo #{contains(TARGETS, Staging)} #{contains(TARGETS, t)} #{has_key(counts, t)} #{has_key(counts, Staging)}
+    $ echo #{list.contains(TARGETS, Staging)} #{list.contains(TARGETS, t)} #{map.has_key(counts, t)} #{map.has_key(counts, Staging)}
   }
 }
 

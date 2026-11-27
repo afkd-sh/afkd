@@ -4,8 +4,9 @@
 // it changes the variable; a parameter that is not `mut` takes none. Either mismatch is an
 // error at the argument, its hint writing the call as it should be, and the same holds for a
 // call through a proc value, one by name, a piped value, which is never `mut`, and a std
-// function, which takes no `mut` argument but `list.push`'s (14.24).
+// function, which takes no `mut` argument but `list.push`'s and `map.delete`'s (14.24, 14.25).
 import "std:list"
+import "std:map"
 
 push :: proc(mut xs: list[str], x: str) {
   list.push(mut xs, x)
@@ -37,5 +38,7 @@ calls :: proc() {
   g := plain
   _ = g(mut problems) // error: xs of g is not mut // hint: drop the mut
   _ = len(mut problems) // error: x of len is not mut // hint: drop the mut
-  delete_key(mut m, "k") // error: m of delete_key is not mut // hint: drop the mut
+  m["z"] = 2
+  map.delete(m, "k") // error: m of map.delete is mut, so the call changes it // hint: write map.delete(mut m, …)
+  list.push(problems, "y") // error: xs of list.push is mut, so the call changes it // hint: write list.push(mut problems, …)
 }

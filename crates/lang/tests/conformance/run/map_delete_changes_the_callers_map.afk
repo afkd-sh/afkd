@@ -1,0 +1,43 @@
+// case: run
+// spec: 14.25, 3.7, 4.4
+// `map.delete` removes a key from the caller's variable, as a `mut` argument changes it: a
+// `mut` local, a field of one, and a proc's own `mut` parameter, which it passes on with
+// `mut`. A key the map lacks is no fault, an enum's member is a key by its name, and a copy
+// the caller kept is left as it was.
+import "afkd"; import "svc:manual"
+import "std:map"
+
+Target :: enum { Staging, Production }
+
+Shop :: struct { name: str, owners: map[str, str] }
+
+forget :: proc(mut owners: map[str, str], who: str) {
+  map.delete(mut owners, who)
+}
+
+forget_twice :: proc(mut owners: map[str, str], who: str) {
+  forget(mut owners, who)
+  forget(mut owners, "日本")
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    mut dirs := { shop: "ada", blog: "grace", "日本": "花子" }
+    map.delete(mut dirs, "shop")
+    map.delete(mut dirs, "nobody")
+    $ echo #{len(dirs)} #{map.has_key(dirs, "shop")} #{map.has_key(dirs, "blog")}
+
+    mut found := Shop{ name: "web", owners: { a: "x", b: "y" } }
+    map.delete(mut found.owners, "a")
+    $ echo #{found.name} #{len(found.owners)} #{map.has_key(found.owners, "b")}
+
+    mut owners := { blog: "ada", "日本": "花子", docs: "chen" }
+    kept := owners
+    forget_twice(mut owners, "blog")
+    $ echo #{len(owners)} #{len(kept)} #{map.has_key(owners, "docs")}
+
+    mut counts: map[Target, int] = { Staging: 1, Production: 2 }
+    map.delete(mut counts, Production)
+    $ echo #{len(counts)} #{map.has_key(counts, Staging)} #{map.has_key(counts, Production)}
+  }
+}

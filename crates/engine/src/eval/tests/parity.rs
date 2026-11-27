@@ -112,30 +112,34 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("note", Value::Nil),
     ]);
     vec![
-        // The prelude (§14.1).
+        // The prelude (§14.2).
         ("len", one(texts(&["a", "日本"]))),
         ("len", one(ledger.clone())),
         ("len", one(text("日本 ✓\u{301}"))),
-        ("has_key", args([ledger.clone(), text("kaffe — 日本")])),
-        ("has_key", args([ledger.clone(), text("kaffe")])),
-        ("contains", args([floats(&[-0.0]), float(0.0)])),
-        ("contains", args([texts(&["blog", "web-ui"]), text("web")])),
-        ("sort", one(texts(&["ö", "z", "a", "Z", "日本", ""]))),
-        ("sort", one(floats(&[0.0, -0.0, -1.5, 2.0]))),
-        ("sort", one(ints(&[3, i64::MIN, 3, -7]))),
-        ("sort", one(Value::List(Vec::new()))),
-        ("reverse", one(texts(&["a", "日本", "✓"]))),
-        ("unique", one(floats(&[-0.0, 0.0, 1.5]))),
-        ("unique", one(texts(&["日本", "a", "日本", ""]))),
+        // The functions of `list` and `map` (§14.24, §14.25), and `str.slice` (§14.19).
+        ("map.has_key", args([ledger.clone(), text("kaffe — 日本")])),
+        ("map.has_key", args([ledger.clone(), text("kaffe")])),
+        ("list.contains", args([floats(&[-0.0]), float(0.0)])),
         (
-            "unique",
+            "list.contains",
+            args([texts(&["blog", "web-ui"]), text("web")]),
+        ),
+        ("list.sort", one(texts(&["ö", "z", "a", "Z", "日本", ""]))),
+        ("list.sort", one(floats(&[0.0, -0.0, -1.5, 2.0]))),
+        ("list.sort", one(ints(&[3, i64::MIN, 3, -7]))),
+        ("list.sort", one(Value::List(Vec::new()))),
+        ("list.reverse", one(texts(&["a", "日本", "✓"]))),
+        ("list.unique", one(floats(&[-0.0, 0.0, 1.5]))),
+        ("list.unique", one(texts(&["日本", "a", "日本", ""]))),
+        (
+            "list.unique",
             one(Value::List(vec![Value::Nil, text("a"), Value::Nil])),
         ),
         ("ok", one(member("Ok", text("夜間 ✓")))),
         ("ok", one(member("Err", text("夜間 ✗")))),
-        ("slice", args([ints(&[1, 2, 3, 4]), Value::Int(-3)])),
+        ("list.slice", args([ints(&[1, 2, 3, 4]), Value::Int(-3)])),
         (
-            "slice",
+            "str.slice",
             vec![
                 (None, text("日本語テキスト")),
                 (None, Value::Int(2)),
@@ -143,15 +147,24 @@ fn cases() -> Vec<(&'static str, Row)> {
             ],
         ),
         (
-            "slice",
+            "str.slice",
+            vec![
+                (Some("to"), Value::Int(3)),
+                (Some("from"), Value::Int(1)),
+                (Some("s"), text("日本語テキスト")),
+            ],
+        ),
+        (
+            "list.slice",
             vec![
                 (None, ints(&[1, 2, 3])),
                 (None, Value::Int(2)),
                 (Some("to"), Value::Int(1)),
             ],
         ),
-        ("keys", one(ledger.clone())),
-        ("values", one(ledger)),
+        ("map.keys", one(ledger.clone())),
+        ("map.values", one(ledger)),
+        // The prelude (§14.2) again.
         ("int", one(float(-2.7))),
         ("int", one(float(1e300))),
         ("float", one(Value::Int(i64::MAX))),

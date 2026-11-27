@@ -5,7 +5,8 @@
 // called at load that calls one. A constant may hold a composed proc that runs a `$` line,
 // since holding it runs nothing; the run calls it through `fn.map` and directly, and passes
 // a std value, which only a run knows.
-import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:list"
+import "std:str"
 
 Card :: struct { title: str, labels: list[str], age: int }
 
@@ -15,8 +16,8 @@ CARDS :: [
   Card{ title: "typo", labels: [ "bug", "docs" ], age: 2 },
 ]
 
-is_bug :: proc(c: Card) -> bool { contains(c.labels, "bug") }
-labelled :: proc(c: Card, label: str) -> bool { contains(c.labels, label) }
+is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
+labelled :: proc(c: Card, label: str) -> bool { list.contains(c.labels, label) }
 title :: proc(c: Card) -> str { c.title }
 age :: proc(c: Card) -> int { c.age }
 old :: proc(c: Card) -> bool { c.age > 5 }

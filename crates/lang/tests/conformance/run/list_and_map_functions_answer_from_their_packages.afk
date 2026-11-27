@@ -1,0 +1,27 @@
+// case: run
+// spec: 14.24, 14.25, 14.19
+// Each of these functions answers from its own package, each on its own import:
+// `list.contains`, `list.sort`, `list.reverse`, `list.unique` and `list.slice` over a
+// list, an item typed as the list's, so a bare `Staging` takes the list's enum;
+// `map.keys`, `map.values` and `map.has_key` over a map; and `str.slice`, which counts
+// a string's characters, not its bytes.
+import "afkd"; import "svc:manual"
+import "std:list"
+import "std:map"
+import "std:str"
+
+Target :: enum { Staging, Production }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    targets := [ Target.Production ]
+    $ echo #{list.contains(targets, Staging)} #{list.contains(targets, Production)}
+    $ echo #{str.join(list.sort([ "web", "日本", "api" ]), ",")}
+    $ echo #{str.join(list.reverse([ "web", "日本", "api" ]), ",")}
+    $ echo #{len(list.unique([ 1, 2, 1, 3, 2 ]))}
+    $ echo #{str.join(list.slice([ "a", "b", "c", "d" ], 1, to=3), ",")}
+    ages := { ada: 36, "日本": 5 }
+    $ echo #{str.join(map.keys(ages), ",")} #{map.values(ages)[0]} #{map.has_key(ages, "日本")} #{map.has_key(ages, "bob")}
+    $ echo #{str.slice("naïve — 素朴", 0, to=5)} #{str.slice("naïve — 素朴", 8)}
+  }
+}

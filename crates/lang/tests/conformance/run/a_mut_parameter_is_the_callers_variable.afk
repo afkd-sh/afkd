@@ -21,7 +21,7 @@ push_tagged :: proc(mut xs: list[str], tag: str, x: str) {
 }
 
 push_once :: proc(mut xs: list[str], x: str) -> bool {
-  if contains(xs, x) {
+  if list.contains(xs, x) {
     return false
   }
   push(mut xs, x)

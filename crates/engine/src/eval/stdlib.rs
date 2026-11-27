@@ -1,11 +1,10 @@
-//! The std namespaces (reference §14.3, §14.4, §14.6, §14.7, §14.8-§14.20) and `float`,
-//! `int`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values`
-//! (§14.2), and `list.concat` (§14.24): each over the seam or the interpreter's leaf that
-//! does it, its outcome a value, or a result of a value or `nil` and a package's error; and
-//! the agent packages' `session` (§7.5), which
-//! only makes a value. `time.now` reads both clocks, and it, the other `time` calls but
-//! `time.sleep`, `json.decode` and `json.encode`, `afkd.get_capacity` in a daemon's run,
-//! `afkd.is_stopping`, which reads the run's stop token, `io.read_line`, which asks the
+//! The std namespaces (reference §14.3, §14.4, §14.6, §14.7, §14.8-§14.20) and `float` and
+//! `int` (§14.2), and the `list` and `map` calls but `list.push` and `map.delete` (§14.24,
+//! §14.25): each over the seam or the interpreter's leaf that does it, its outcome a value,
+//! or a result of a value or `nil` and a package's error; and the agent packages' `session`
+//! (§7.5), which only makes a value. `time.now` reads both clocks, and it, the other `time`
+//! calls but `time.sleep`, `json.decode` and `json.encode`, `afkd.get_capacity` in a daemon's
+//! run, `afkd.is_stopping`, which reads the run's stop token, `io.read_line`, which asks the
 //! run's reporter, `io.print`, `io.println` and `io.eprintln`, which write through the
 //! command seam, `os.platform`, `os.hostname` and `os.which`, which read the host seam,
 //! `str.sha256` and `fs.sha256`, which reads through the file seam, the `re`, `math`, `csv`
@@ -89,28 +88,40 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `slice(xs, from, ~to)` (§14.1): the items of a list, or the characters of a string,
-    /// from `from` up to `to`, each index clamped to its length, so it never fails. A fault
-    /// is an argument the checker rules out.
-    fn slice(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
-        let [xs, from, to] = self.bind(frame, args, ["xs", "from", "to"], ctx)?;
-        let from = int(frame, from, "slice's from")?;
+    /// `list.slice(xs, from, ~to)` (§14.24) and `str.slice(s, from, ~to)` (§14.19) of package
+    /// `ns`: the items of a list, or the characters of a string, from `from` up to `to`, each
+    /// index clamped to its length, so it never fails. `first` is the name of the first
+    /// parameter, `xs` or `s`. A fault is an argument the checker rules out.
+    fn slice(
+        &self,
+        frame: &mut Frame,
+        ns: &str,
+        first: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let [xs, from, to] = self.bind(frame, args, [first, "from", "to"], ctx)?;
+        let from = int(frame, from, &format!("{ns}.slice's from"))?;
         let to = match to {
             None | Some(Val::Nil) => None,
             Some(Val::Int(to)) => Some(to),
-            Some(other) => return Err(frame.fault(expected("slice's to", "an int", &other))),
+            Some(other) => {
+                let what = format!("{ns}.slice's to");
+                return Err(frame.fault(expected(&what, "an int", &other)));
+            }
         };
         match xs {
-            Some(Val::List(mut items)) => {
+            Some(Val::List(mut items)) if ns == "list" => {
                 let range = stdcore::clamp_range(items.len(), from, to);
                 Ok(Val::List(items.drain(range).collect()))
             }
-            Some(Val::Str(text)) => {
+            Some(Val::Str(text)) if ns == "str" => {
                 let range = stdcore::clamp_range(text.chars().count(), from, to);
                 let taken = text.chars().skip(range.start).take(range.len());
                 Ok(Val::Str(taken.collect()))
             }
-            _ => Err(frame.fault("slice takes a list or a str")),
+            _ if ns == "list" => Err(frame.fault("list.slice takes a list")),
+            _ => Err(frame.fault("str.slice takes a str")),
         }
     }
 
@@ -590,7 +601,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
-    /// `None`, that `sh`, `exec`, `len`, `delete_key` and `list.push` aside.
+    /// `None`, that `sh`, `exec`, `len`, `list.push` and `map.delete` aside.
     pub(super) fn std(
         &self,
         frame: &mut Frame,
@@ -779,44 +790,45 @@ impl Evaluator<'_, '_> {
                 }),
                 [other] => Err(frame.fault(expected_opt("int's argument", "a float", other))),
             },
-            // An enum key is its member's name at run time, as `delete_key`'s.
-            (None, "has_key") => match self.bind(frame, args, ["m", "key"], ctx)? {
-                [Some(Val::Map(entries)), Some(Val::Str(key))] => {
-                    Ok(Val::Bool(entries.contains_key(&key)))
-                }
-                _ => Err(frame.fault("has_key takes a map and a key")),
-            },
-            (None, "contains") => match self.bind(frame, args, ["xs", "x"], ctx)? {
+            (Some("list"), "contains") => match self.bind(frame, args, ["xs", "x"], ctx)? {
                 [Some(Val::List(items)), Some(x)] => Ok(Val::Bool(value::contains(&items, &x))),
-                _ => Err(frame.fault("contains takes a list and a value")),
+                _ => Err(frame.fault("list.contains takes a list and a value")),
             },
-            (None, "sort") => match self.bind(frame, args, ["xs"], ctx)? {
+            (Some("list"), "sort") => match self.bind(frame, args, ["xs"], ctx)? {
                 [Some(Val::List(items))] => value::sorted(items)
                     .map(Val::List)
                     .map_err(|message| frame.fault(message)),
-                _ => Err(frame.fault("sort takes a list")),
+                _ => Err(frame.fault("list.sort takes a list")),
             },
-            (None, "reverse") => match self.bind(frame, args, ["xs"], ctx)? {
+            (Some("list"), "reverse") => match self.bind(frame, args, ["xs"], ctx)? {
                 [Some(Val::List(mut items))] => {
                     items.reverse();
                     Ok(Val::List(items))
                 }
-                _ => Err(frame.fault("reverse takes a list")),
+                _ => Err(frame.fault("list.reverse takes a list")),
             },
-            (None, "slice") => self.slice(frame, args, ctx),
-            (None, "unique") => match self.bind(frame, args, ["xs"], ctx)? {
+            (Some("list"), "slice") => self.slice(frame, "list", "xs", args, ctx),
+            (Some("str"), "slice") => self.slice(frame, "str", "s", args, ctx),
+            (Some("list"), "unique") => match self.bind(frame, args, ["xs"], ctx)? {
                 [Some(Val::List(items))] => Ok(Val::List(value::unique(items))),
-                _ => Err(frame.fault("unique takes a list")),
+                _ => Err(frame.fault("list.unique takes a list")),
             },
-            (None, "keys") => match self.bind(frame, args, ["m"], ctx)? {
+            (Some("map"), "keys") => match self.bind(frame, args, ["m"], ctx)? {
                 [Some(Val::Map(entries))] => {
                     Ok(Val::List(entries.into_keys().map(Val::Str).collect()))
                 }
-                _ => Err(frame.fault("keys takes a map")),
+                _ => Err(frame.fault("map.keys takes a map")),
             },
-            (None, "values") => match self.bind(frame, args, ["m"], ctx)? {
+            (Some("map"), "values") => match self.bind(frame, args, ["m"], ctx)? {
                 [Some(Val::Map(entries))] => Ok(Val::List(entries.into_values().collect())),
-                _ => Err(frame.fault("values takes a map")),
+                _ => Err(frame.fault("map.values takes a map")),
+            },
+            // An enum key is its member's name at run time, as `map.delete`'s.
+            (Some("map"), "has_key") => match self.bind(frame, args, ["m", "key"], ctx)? {
+                [Some(Val::Map(entries)), Some(Val::Str(key))] => {
+                    Ok(Val::Bool(entries.contains_key(&key)))
+                }
+                _ => Err(frame.fault("map.has_key takes a map and a key")),
             },
             (Some("fs"), "read_file") => self.fs_read_file(frame, args, ctx),
             (Some("fs"), "write_file") => self.fs_write_file(frame, args, ctx),
@@ -1622,6 +1634,7 @@ fn std_section(ns: Option<&str>, name: &str) -> &'static str {
         (Some("rnd"), _) => "14.20",
         (Some("fn"), _) => "14.21",
         (Some("list"), _) => "14.24",
+        (Some("map"), _) => "14.25",
         _ => "14",
     }
 }
@@ -1702,6 +1715,7 @@ mod tests {
             "rnd",
             "fn",
             "list",
+            "map",
         ] {
             assert!(
                 read.get(package).is_some_and(|rows| *rows > 0),

@@ -4,7 +4,7 @@
 // own enum is: a handle field of it compares with `Urgent`, a member is written
 // `tracker.Priority.High` where no type is known, in a constant too, and a value of it is a
 // parameter, a local, a `match`'s subject, an interpolation, a map's key and a list's item.
-import "afkd"; import "svc:interval"
+import "afkd"; import "std:list"; import "svc:interval"
 import "@test/tracker"
 
 FLOOR :: tracker.Priority.High
@@ -36,7 +36,7 @@ triage :: service(tracker) {
     picked := tracker.Priority.Normal
     mut counts: map[tracker.Priority, int] = { Urgent: 0 }
     counts[issue.priority] = (counts[issue.priority] ?? 0) + 1
-    if contains(seen, issue.priority) || contains(FIRST, picked) || loud(picked) {
+    if list.contains(seen, issue.priority) || list.contains(FIRST, picked) || loud(picked) {
       $ echo "#{picked} #{counts[picked] ?? 0}"
     }
     weight := issue.weights["design — 設計"] ?? Low

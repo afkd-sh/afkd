@@ -239,9 +239,9 @@ fn word_role(
         // A global type before its brackets; an indexed local named `list` paints so too, as
         // nothing in its position tells it apart.
         "list" | "map" | "result" if !after_dot && touching(TokenKind::LBracket) => Role::Identity,
-        "fs" | "git" | "env" | "int" | "float" | "sh" | "exec" | "len" | "delete_key"
-        | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
-        | "fail" | "inspect" => Role::Identity,
+        "fs" | "git" | "env" | "int" | "float" | "sh" | "exec" | "len" | "fail" | "inspect" => {
+            Role::Identity
+        }
         "queue" | "unqueue" if next(TokenKind::LParen) => Role::Identity,
         // The prelude's `ok(…)`; a result's field `ok:` and a local `ok` are names.
         "ok" if !after_dot && next(TokenKind::LParen) => Role::Identity,

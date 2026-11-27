@@ -735,7 +735,7 @@ done
 /// and moves it after it, and writes the titles it read to `titles.txt`.
 fn tracker_config(home: &Path) -> String {
     format!(
-        r#"import "afkd"; import "std:fs"; import "svc:interval"
+        r#"import "afkd"; import "std:fs"; import "std:list"; import "svc:interval"
 
 import "@test/tracker"
 
@@ -750,7 +750,7 @@ order :: service(interval) {{
     issues := ok(tracker.issues(TEAM)) ?? fail("no issues")
     lead := issues[0]
     tracker.move_to(TEAM, lead)
-    for issue in slice(issues, 1) {{
+    for issue in list.slice(issues, 1) {{
       tracker.relate(TEAM, issue, lead)
       tracker.move_to(TEAM, issue, after=lead)
     }}

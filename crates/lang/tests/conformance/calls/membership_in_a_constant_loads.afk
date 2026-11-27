@@ -1,17 +1,17 @@
 // case: check
-// spec: 14.2, 5.2
-// A top-level constant calls `len`, `contains` and `has_key` at load, over other
+// spec: 14.2, 14.24, 14.25, 5.2
+// A top-level constant calls `len`, `list.contains` and `map.has_key` at load, over other
 // constants, and its type is the call's.
-import "afkd"; import "svc:manual"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"
 
 Target :: enum { Staging, Production }
 
 SITES   :: { blog: 1, "web-ui": 2, "日本": 3 }
 TARGETS :: [ Target.Staging ]
-HAS     :: has_key(SITES, "blog")
-NAMED   :: has_key(SITES, "web-ui")
-LISTED  :: contains([ "blog", "日本" ], "日本")
-STAGED  :: contains(TARGETS, Staging)
+HAS     :: map.has_key(SITES, "blog")
+NAMED   :: map.has_key(SITES, "web-ui")
+LISTED  :: list.contains([ "blog", "日本" ], "日本")
+STAGED  :: list.contains(TARGETS, Staging)
 WIDTH   :: len("日本 ✓") + len(SITES) + len([ [ 1 ], [ 2, 3 ] ])
 ALL     :: HAS && NAMED && LISTED && STAGED && WIDTH == 9
 

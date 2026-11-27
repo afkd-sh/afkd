@@ -977,10 +977,10 @@ fn precedence_follows_the_table() {
     // `|>` sits between `+ -` and `??`, folds left, and hands its left side to the call on
     // its right as that call's first argument (§6.8); `!` stays tighter.
     assert_expr("a |> f |> g", "g(f(a))");
-    assert_expr("xs + ys |> sort", "sort((xs + ys))");
+    assert_expr("xs + ys |> list.sort", "list.sort((xs + ys))");
     assert_expr("s |> int.from_str |> ok ?? 0", "(ok(int.from_str(s)) ?? 0)");
     assert_expr("xs |> len == 0", "(len(xs) == 0)");
-    assert_expr("!(xs |> contains(x))", "(!(contains(xs, x)))");
+    assert_expr("!(xs |> list.contains(x))", "(!(list.contains(xs, x)))");
     assert_expr("!xs |> f", "f((!xs))");
     // Postfix binds tightest, in any run.
     assert_expr("develop.1", "develop.1");

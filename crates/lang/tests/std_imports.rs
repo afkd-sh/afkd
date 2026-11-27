@@ -1256,27 +1256,28 @@ sample :: service(manual) {{
 
 #[test]
 fn a_list_function_given_no_string_takes_no_str_hint() {
-    // A bare `contains` given a str hints `str.contains()`, the case
-    // `calls/a_bare_contains_on_a_string_hints_str_contains`. A list of the wrong item type,
-    // and `reverse`, which `str` has no twin of, keep their errors without it.
+    // `list.contains` given a str hints `str.contains()`, the case
+    // `calls/a_list_contains_on_a_string_hints_str_contains`. A list of the wrong item type,
+    // and `list.reverse`, which `str` has no twin of, keep their errors without it.
     let src = r#"import "std:str"
+import "std:list"
 
 go :: proc(xs: list[str]) {
-  a := contains([ 1, 2 ], "日本")
-  b := contains(xs, "✓")
-  c := reverse("rapport — 日本")
+  a := list.contains([ 1, 2 ], "日本")
+  b := list.contains(xs, "✓")
+  c := list.reverse("rapport — 日本")
   $ echo #{a} #{b} #{len(c)}
 }
 "#;
     assert_text(
         &diagnostics_of(src),
-        r#"daemon.afk:4:8: error: cannot compare str with int
-  a := contains([ 1, 2 ], "日本")
-       ^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: the second argument of contains is one item of the list
-daemon.afk:6:16: error: expected a list, found str
-  c := reverse("rapport — 日本")
-               ^^^^^^^^^^^^^^^^
+        r#"daemon.afk:5:8: error: cannot compare str with int
+  a := list.contains([ 1, 2 ], "日本")
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: the second argument of list.contains is one item of the list
+daemon.afk:7:21: error: expected a list, found str
+  c := list.reverse("rapport — 日本")
+                    ^^^^^^^^^^^^^^^^
 "#,
     );
 }

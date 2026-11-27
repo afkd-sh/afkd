@@ -505,6 +505,17 @@ struct Checker<'a> {
 /// the type is written.
 type StructField<'a> = (&'a str, Type, FileId, Span);
 
+/// An enum's member: its name, and how a hint writes it built, `failed(…, …)`.
+type EnumMember<'a> = (&'a str, String);
+
+/// The members of the enum `decl`.
+fn declared_members(decl: &ast::EnumDecl) -> Vec<EnumMember<'_>> {
+    decl.members
+        .iter()
+        .map(|m| (m.name.name.as_str(), m.built()))
+        .collect()
+}
+
 /// What an expression is evaluated for, which decides what may appear in it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Site {
@@ -759,11 +770,21 @@ struct Pos {
     /// The operand of `with`, where a scope belongs.
     with_operand: bool,
     /// For a whole argument of a call whose unresolved bare words the resolver left to
-    /// this check, the note reporting one; `None` where a bare word is not reported.
-    bare_word: Option<&'static str>,
+    /// this check, how it is reported; `None` where a bare word is not reported.
+    bare_word: Option<Report>,
     /// Whether that argument's parameter takes a string, so a bare word is first a string
     /// missing its quotes, never a std namespace to import.
     string: bool,
+}
+
+/// How an unresolved bare word is reported where the resolver left it to the checker.
+#[derive(Clone, Copy)]
+enum Report {
+    /// As an unknown name under this note.
+    Noted(&'static str),
+    /// As an unknown name with no note, for an item or a key that a member of the
+    /// collection's own enum may be: the hint is the nearest member in full.
+    Plain,
 }
 
 const VALUE: Pos = Pos {
@@ -789,20 +810,26 @@ enum Words {
 }
 
 impl Words {
-    /// The note an unresolved bare word bound to `param`, or to no parameter, is reported
-    /// with; `None` where it is not reported.
-    fn note(self, param: Option<&SigParam>) -> Option<&'static str> {
+    /// How an unresolved bare word bound to `param`, or to no parameter, is reported;
+    /// `None` where it is not reported.
+    fn note(self, param: Option<&SigParam>) -> Option<Report> {
         match (self, param.map(|p| &p.ty)) {
-            (Self::Std, _) => Some("std functions take no bare enum words"),
+            // An item, a key or an added item is typed as the enum of the collection it goes
+            // with, so a word it misspells is reported as a proc's argument is, with the
+            // nearest member.
+            (Self::Std, Some(ParamTy::Item | ParamTy::Key | ParamTy::Added)) => Some(Report::Plain),
+            (Self::Std, _) => Some(Report::Noted("std functions take no bare enum words")),
             // The resolver reports a proc's or prelude function's word. A plugin's is bound
             // to no parameter, which is reported already, or is an enum's word, which `bind`
             // reports.
             (Self::Resolver | Self::Send, _)
             | (Self::Action | Self::Agent, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
-            (Self::Action, Some(_)) => {
-                Some("only an enum parameter of a plugin action or withable takes a bare word")
-            }
-            (Self::Agent, Some(_)) => Some("only an agent's enum setting takes a bare word"),
+            (Self::Action, Some(_)) => Some(Report::Noted(
+                "only an enum parameter of a plugin action or withable takes a bare word",
+            )),
+            (Self::Agent, Some(_)) => Some(Report::Noted(
+                "only an agent's enum setting takes a bare word",
+            )),
         }
     }
 }
@@ -5067,15 +5094,23 @@ impl<'a> Checker<'a> {
                 // The resolver left a bare word here to the schema, which this parameter
                 // does not take one from.
                 if let Some(note) = pos.bare_word.filter(|_| !sc.no_parens()) {
+                    // An item or a key may be a member of the collection's own enum: the
+                    // nearest member is written in full, as the resolver writes it for a
+                    // proc's argument.
                     let hint = habit_hint(name)
                         .or_else(|| self.near_name(sc, name, !pos.string))
+                        .or_else(|| {
+                            matches!(note, Report::Plain)
+                                .then(|| self.member_near(sc.file, name))
+                                .flatten()
+                                .map(|member| format!("did you mean {member}?"))
+                        })
                         .unwrap_or_else(|| format!("a string is quoted: \"{name}\""));
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(span, format!("unknown name \"{name}\""))
-                            .note(note)
-                            .hint(hint),
-                    );
+                    let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
+                    if let Report::Noted(note) = note {
+                        diag = diag.note(note);
+                    }
+                    self.push(sc.file, diag.hint(hint));
                 }
                 Type::Unknown
             }
@@ -5286,16 +5321,48 @@ impl<'a> Checker<'a> {
     }
 
     /// Each enum with `member` that `file` sees, as the file writes it, with the member as
-    /// a hint writes it built, `failed(…, …)`: its package's, bare, those of the packages it
-    /// imports, qualified, and an imported std package's enums, an agent package's `Effort`
-    /// (§9.2) and `time.Weekday` (§14.8), under the name the file binds it.
+    /// a hint writes it built, `failed(…, …)`, among those [`visit_enums`](Self::visit_enums)
+    /// reads.
     fn enums_with(&self, file: FileId, member: &str) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        self.visit_enums(file, &mut |full, members| {
+            if let Some((_, built)) = members.iter().find(|(name, _)| *name == member) {
+                found.push((full, built.clone()));
+            }
+        });
+        found
+    }
+
+    /// The member `file` sees, written in full, `Target.Staging`, whose spelling is nearest
+    /// `word`'s, for a hint on a word that names nothing.
+    fn member_near(&self, file: FileId, word: &str) -> Option<String> {
+        let mut seen: Vec<(String, String)> = Vec::new();
+        self.visit_enums(file, &mut |full, members| {
+            seen.extend(
+                members
+                    .iter()
+                    .map(|(name, _)| (full.clone(), (*name).to_owned())),
+            );
+        });
+        let spellings: Vec<&str> = seen.iter().map(|(_, member)| member.as_str()).collect();
+        let near = nearest(word, &spellings)?;
+        let (full, _) = seen.iter().find(|(_, member)| member == near)?;
+        Some(format!("{full}.{near}"))
+    }
+
+    /// Calls `visit` with each enum `file` sees, as the file writes it, and its members, each
+    /// as `(name, built)`, `built` being how a hint writes it, `failed(…, …)`: its package's,
+    /// bare, those of the packages it imports, qualified, a local one's, and an imported std
+    /// package's, an agent package's `Effort` (§9.2) and `time.Weekday` (§14.8), and an
+    /// imported provider's (§16.3), under the name the file binds it.
+    fn visit_enums(&self, file: FileId, visit: &mut dyn FnMut(String, &[EnumMember<'_>])) {
         let resolved = self.resolved;
         let mut packages: Vec<(&str, String)> = Vec::new();
         if let Some(pkg) = self.file_pkg(file) {
             packages.push((pkg, String::new()));
         }
-        if let Some(scope) = resolved.files.get(&file) {
+        let scope = resolved.files.get(&file);
+        if let Some(scope) = scope {
             packages.extend(
                 scope
                     .packages
@@ -5303,53 +5370,52 @@ impl<'a> Checker<'a> {
                     .map(|(bound, pkg)| (pkg.as_str(), format!("{bound}."))),
             );
         }
-        let mut found = Vec::new();
         for (pkg, prefix) in packages {
             let Some(names) = resolved.packages.get(pkg) else {
                 continue;
             };
-            for (name, declared) in &names.names {
-                if let DeclValue::Enum(decl) = &declared.decl.value {
-                    if let Some(m) = decl.members.iter().find(|m| m.name.name == member) {
-                        found.push((format!("{prefix}{name}"), m.built()));
-                    }
+            for (name, top) in &names.names {
+                if let DeclValue::Enum(decl) = &top.decl.value {
+                    visit(format!("{prefix}{name}"), &declared_members(decl));
                 }
             }
         }
         // A local enum, declared in a block of this file, as bare as its own package's.
         for local in resolved.locals.defs.values().filter(|l| l.file == file) {
             if let DeclValue::Enum(decl) = &local.decl.value {
-                if let Some(m) = decl.members.iter().find(|m| m.name.name == member) {
-                    found.push((local.decl.name.name.clone(), m.built()));
+                visit(local.decl.name.name.clone(), &declared_members(decl));
+            }
+        }
+        let Some(scope) = scope else {
+            return;
+        };
+        for bound in scope.std.names() {
+            let Some(package) = scope.std.bound(bound) else {
+                continue;
+            };
+            for ty in package.types() {
+                if let Some(Type::Enum(e)) =
+                    collection::std_enum(package.binds(), ty, scope.std.agents())
+                {
+                    let members: Vec<EnumMember<'_>> =
+                        e.members.iter().map(|m| (m.as_str(), m.clone())).collect();
+                    visit(format!("{bound}.{ty}"), &members);
                 }
             }
         }
-        if let Some(scope) = resolved.files.get(&file) {
-            for bound in scope.std.names() {
-                let Some(package) = scope.std.bound(bound) else {
-                    continue;
-                };
-                for ty in package.types() {
-                    let has = collection::std_enum(package.binds(), ty, scope.std.agents())
-                        .is_some_and(|enum_ty| matches!(enum_ty, Type::Enum(e) if e.has(member)));
-                    if has {
-                        found.push((format!("{bound}.{ty}"), member.to_owned()));
-                    }
-                }
-            }
-            // An imported provider's enums, under the name the file binds it (§16.3).
-            for bound in scope.plugins.keys() {
-                let Some(plugin) = self.plugin_of(file, bound) else {
-                    continue;
-                };
-                for (name, members) in &plugin.schema.enums {
-                    if members.has(member) {
-                        found.push((format!("{bound}.{name}"), member.to_owned()));
-                    }
-                }
+        for bound in scope.plugins.keys() {
+            let Some(plugin) = self.plugin_of(file, bound) else {
+                continue;
+            };
+            for (name, enum_ty) in &plugin.schema.enums {
+                let members: Vec<EnumMember<'_>> = enum_ty
+                    .members
+                    .iter()
+                    .map(|m| (m.as_str(), m.clone()))
+                    .collect();
+                visit(format!("{bound}.{name}"), &members);
             }
         }
-        found
     }
 
     /// `Name.member` of the enum `decl` of `pkg`, written `shown` (`Target`,
@@ -5740,9 +5806,11 @@ impl<'a> Checker<'a> {
     }
 
     /// Reports `at`, which is `lhs in rhs`, or `!(lhs in rhs)` when `negated`: `in` is no
-    /// operator (§6.3), so the hint writes the prelude call that tests membership with
-    /// the operands as written. They are still checked, with nothing expected of them, so
-    /// a member word or an empty literal among them adds no second error.
+    /// operator (§6.3), so the hint writes the `list` or `map` call that tests membership
+    /// with the operands as written, under the names the file binds them to, and the import
+    /// to add where it lacks `std:list` or `std:map`. They are still checked, with nothing
+    /// expected of them, so a member word or an empty literal among them adds no second
+    /// error.
     fn membership(
         &mut self,
         sc: &mut Scope<'a>,
@@ -5755,12 +5823,42 @@ impl<'a> Checker<'a> {
         self.expr(sc, lhs, Some(&Type::Unknown), VALUE);
         let (x, xs) = (self.text(sc.file, lhs.span), self.text(sc.file, rhs.span));
         let not = if negated { "!" } else { "" };
-        let has_key = format!("{not}has_key({xs}, {x})");
-        let contains = format!("{not}contains({xs}, {x})");
-        let hint = match (&strip_parens(rhs).kind, &container) {
-            (ExprKind::Map(_), _) | (_, Type::Map(..)) => format!("write {has_key}"),
-            (ExprKind::List(_), _) | (_, Type::List(_)) => format!("write {contains}"),
-            _ => format!("write {has_key} over a map, or {contains} over a list"),
+        let std = self.resolved.files.get(&sc.file).map(|scope| &scope.std);
+        let name =
+            |ns: &str| std.map_or_else(|| ns.to_owned(), |s| s.namespace_name(ns).to_owned());
+        let has_key = format!("{not}{}.has_key({xs}, {x})", name("map"));
+        let contains = format!("{not}{}.contains({xs}, {x})", name("list"));
+        let (map, list) = (
+            matches!(
+                (&strip_parens(rhs).kind, &container),
+                (ExprKind::Map(_), _) | (_, Type::Map(..))
+            ),
+            matches!(
+                (&strip_parens(rhs).kind, &container),
+                (ExprKind::List(_), _) | (_, Type::List(_))
+            ),
+        );
+        let (hint, packages) = match (map, list) {
+            (true, _) => (format!("write {has_key}"), vec!["std:map"]),
+            (_, true) => (format!("write {contains}"), vec!["std:list"]),
+            _ => (
+                format!("write {has_key} over a map, or {contains} over a list"),
+                vec!["std:map", "std:list"],
+            ),
+        };
+        // Each package the file lacks is an import to add, for the call to be written.
+        let missing: Vec<String> = packages
+            .into_iter()
+            .filter(|path| std.is_some_and(|s| !s.imports(path)))
+            .map(|path| format!("import \"{path}\""))
+            .collect();
+        let hint = if missing.is_empty() {
+            hint
+        } else {
+            format!(
+                "{hint}, and add {} at the top of the file",
+                missing.join(" and ")
+            )
         };
         self.push(
             sc.file,
@@ -6897,7 +6995,7 @@ impl<'a> Checker<'a> {
                 (**item).clone()
             }
             Type::Map(key, value) => {
-                self.map_key(sc, index, key);
+                self.map_key(sc, index, key, VALUE);
                 (**value).clone()
             }
             Type::Service => {
@@ -6930,11 +7028,11 @@ impl<'a> Checker<'a> {
 
     /// A map's key, typed as `key_type`, the map's key type, so a member takes the map's
     /// enum (§5.2). A map whose key type is already reported takes any key.
-    fn map_key(&mut self, sc: &mut Scope<'a>, key: &'a Expr, key_type: &Type) {
+    fn map_key(&mut self, sc: &mut Scope<'a>, key: &'a Expr, key_type: &Type, pos: Pos) {
         if *key_type == Type::Unknown {
-            self.expr(sc, key, Some(&Type::Unknown), VALUE);
+            self.expr(sc, key, Some(&Type::Unknown), pos);
         } else {
-            self.expect(sc, key, key_type, VALUE, Why::Plain);
+            self.expect(sc, key, key_type, pos, Why::Plain);
         }
     }
 
@@ -8150,11 +8248,12 @@ impl<'a> Checker<'a> {
         let (mut next, mut named) = (0, false);
         // The parameters a misspelt name is nearest to, which it stands for.
         let mut misspelt: HashSet<usize> = HashSet::new();
-        // `contains`'s list (§6.7): its item type, which the item is typed against, or the
-        // empty `[ ]` that takes its item type from the item. Only a signature with an item
-        // or a second list typed from the first (`list.push`, `list.concat`) defers its `[ ]`.
+        // `list.contains`'s list (§6.7): its item type, which the item is typed against, or
+        // the empty `[ ]` that takes its item type from the item. Only a signature with an
+        // item or a second list typed from the first (`list.push`, `list.concat`) defers its
+        // `[ ]`.
         let mut item: Option<Type> = None;
-        // `has_key`'s and `delete_key`'s map (§6.7): its key type, which the key is typed
+        // `map.has_key`'s and `map.delete`'s map (§6.7): its key type, which the key is typed
         // against, so a member key takes the map's enum.
         let mut key: Option<Type> = None;
         let mut deferred: Option<&'a Arg> = None;
@@ -8398,7 +8497,8 @@ impl<'a> Checker<'a> {
                     }
                 }
                 ParamTy::Key => {
-                    self.map_key(sc, &arg.value, key.as_ref().unwrap_or(&Type::Unknown));
+                    let key = key.as_ref().unwrap_or(&Type::Unknown);
+                    self.map_key(sc, &arg.value, key, pos);
                 }
                 ParamTy::Command => self.command(sc, &arg.value, args, param, shown, pos),
                 ParamTy::Argv => self.argv(sc, &arg.value, args, param, shown, pos),
@@ -8498,7 +8598,6 @@ impl<'a> Checker<'a> {
                 | ParamTy::Joined
                 | ParamTy::Ordered
                 | ParamTy::ComparableList
-                | ParamTy::Sliceable
                 | ParamTy::Number
                 | ParamTy::Numbers
                 | ParamTy::AnyResult => {
@@ -8563,10 +8662,6 @@ impl<'a> Checker<'a> {
                             };
                             (fits, "a list[int] or a list[float]")
                         }
-                        ParamTy::Sliceable => (
-                            matches!(ty, Type::List(_)) || ty.is_string() || unknown,
-                            "a list or str",
-                        ),
                         ParamTy::AnyResult => {
                             (matches!(ty, Type::Result(..)) || unknown, "a result")
                         }
@@ -8602,9 +8697,14 @@ impl<'a> Checker<'a> {
                         if ty.is_optional() {
                             diag = diag.hint(self.nil_use_hint(sc, &arg.value));
                         } else if matches!(param.ty, ParamTy::AnyList) && ty.is_string() {
-                            // Point a string given to a list function at its `str` twin (§14.19).
+                            // Point a string given to a `list` function at its `str` twin
+                            // (§14.19), by the function's own name, as the file binds `list`.
                             let std = self.resolved.files.get(&sc.file).map(|scope| &scope.std);
-                            if let Some(hint) = std.and_then(|std| str_twin_hint(shown, std)) {
+                            let own = std.and_then(|std| {
+                                let name = shown.strip_prefix(std.namespace_name("list"))?;
+                                str_twin_hint(name.strip_prefix('.')?, std)
+                            });
+                            if let Some(hint) = own {
                                 diag = diag.hint(hint);
                             }
                         }

@@ -1,4 +1,6 @@
 import "afkd"
+import "std:list"
+import "std:map"
 import "shared"
 import "@test/kanban"
 
@@ -61,14 +63,14 @@ develop :: service(kanban) {
       $ echo same
     }
     mut counts: map[Target, int] = { Staging: 1, Production: 2 }
-    if has_key(counts, t) {
+    if map.has_key(counts, t) {
       $ echo #{counts[t] ?? 0} on #{PORTS["#{t}"] ?? 0}
     }
-    if contains(mixed, Staging) && !contains(mixed, x) {
+    if list.contains(mixed, Staging) && !list.contains(mixed, x) {
       $ echo listed
     }
     counts[t] = 3
-    delete_key(counts, t)
+    map.delete(mut counts, t)
     label := "#{t}"
     $ echo #{label} #{len(mixed)} #{PROD}
     if shared.roll(Canary) && shared.Stage.Stable != Canary {

@@ -2,10 +2,11 @@
 // spec: 14.21
 import "std:fn"
 import "std:io"
+import "std:list"
 
 Card :: struct { title: str, labels: list[str], age: int }
 
-is_bug :: proc(c: Card) -> bool { contains(c.labels, "bug") }
+is_bug :: proc(c: Card) -> bool { list.contains(c.labels, "bug") }
 age :: proc(c: Card) -> int { c.age }
 title :: proc(c: Card) -> str { c.title }
 

@@ -1,11 +1,12 @@
 
+import "std:list"
 import "shared"
 
 Node :: struct { name: str, kids: list[Node] }
 Nested :: struct { repo: Repo, tags: map[str, str] }
 
 same :: proc(a: Repo, b: Repo, repos: list[Repo], ~n: Nested, ~m: Nested, ~x: Node, ~y: Node) -> bool {
-  a == b && a != Repo{ path: "/srv", branch: "main", checks: [ ] } && contains(repos, a) && n == m && x != y
+  a == b && a != Repo{ path: "/srv", branch: "main", checks: [ ] } && list.contains(repos, a) && n == m && x != y
 }
 
 Repo :: struct {

@@ -1,5 +1,5 @@
 // case: run
-// spec: 5.2, 14.1, 14.2, 14.9, 14.13, 14.14, 14.15, 14.16, 14.18, 14.19
+// spec: 5.2, 14.1, 14.2, 14.9, 14.13, 14.14, 14.15, 14.16, 14.18, 14.19, 14.24, 14.25
 // A constant calls the std functions that compute from their arguments, directly or through
 // a proc, and a default calls one too: each runs at load and gives what a run's call gives.
 // A check reads USER unset and HOME as /home/you, so USER is afkd. SUMMARY and GREETING are
@@ -7,17 +7,18 @@
 // A constant holding a number package's result is read in code as the call's result is.
 import "afkd"; import "svc:manual"
 import "std:bool"; import "std:csv"; import "std:env"; import "std:float"
-import "std:int"; import "std:math"; import "std:path"; import "std:re"; import "std:str"
+import "std:int"; import "std:list"; import "std:map"; import "std:math"; import "std:path"
+import "std:re"; import "std:str"
 
 USER :: str.lower(env.get("USER") ?? "afkd")
 CACHE :: path.join([ env.get("HOME") ?? "/root", ".cache", USER ])
 
-SORTED :: sort([ "web-ui", "blog", "日本" ])
-FIRST  :: slice(SORTED, 0, to=2)
-NAMES  :: keys({ blog: 1, "web-ui": 2 })
+SORTED :: list.sort([ "web-ui", "blog", "日本" ])
+FIRST  :: list.slice(SORTED, 0, to=2)
+NAMES  :: map.keys({ blog: 1, "web-ui": 2 })
 CENTS  :: int(math.round(2.675, places=2) * 100.0)
 RATIO  :: float(3) / 4.0
-DIGEST :: slice(str.sha256("日本 ✓"), 0, to=12)
+DIGEST :: str.slice(str.sha256("日本 ✓"), 0, to=12)
 TAGGED :: ok(re.replace("v(\\d+)", "v1 and v22", "version $1")) ?? ""
 PORT   :: ok(int.from_str("8_080")) ?? 0
 PARSED :: int.from_str("8_080")
@@ -39,7 +40,7 @@ matches :: proc(pattern: str) -> bool {
 /// Returns what they gave, written out.
 worked_out :: proc() -> str {
   words := str.split("日本 ✓,blog,web-ui", ",")
-  joined := str.join(reverse(words), "|")
+  joined := str.join(list.reverse(words), "|")
   shout := str.upper(str.trim("  ada lovelace  "))
   quiet := str.lower(str.replace(shout, "LOVELACE", "BYRON"))
   marks := "#{str.contains(joined, "blog")} #{str.starts_with(joined, "web")} #{str.ends_with(joined, "✓")}"
@@ -58,7 +59,7 @@ worked_out :: proc() -> str {
   rows := ok(csv.decode("name,port\nblog,80\n")) ?? [ ]
   cells := ok(csv.decode_rows("a;b\n", sep=";")) ?? [ ]
   text := str.trim(csv.encode([ [ "x", "y,z" ] ]))
-  picked := "#{len(unique([ 1, 1, 2 ]))} #{contains(values({ a: 1 }), 1)} #{has_key({ a: 1 }, "a")}"
+  picked := "#{len(list.unique([ 1, 1, 2 ]))} #{list.contains(map.values({ a: 1 }), 1)} #{map.has_key({ a: 1 }, "a")}"
   "#{joined} #{quiet} #{marks} #{lines} #{dir} #{file} #{nums} #{valid} #{found} #{why} #{parsed} #{shown} #{rows[0]["port"] ?? ""} #{cells[0][1]} #{text} #{picked}"
 }
 

@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.5
 // Instances neither compare nor interpolate, and slots are called, not read.
-import "afkd"
+import "afkd"; import "std:list"
 
 Target :: schema {
   host:    str,
@@ -23,7 +23,7 @@ ship :: proc(t: Target) {
     // error-next: cannot interpolate a Target // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
     $ echo #{t}
   }
-  if contains([ staging ], t) { // error: Target values cannot be compared // hint: compare their fields one by one
+  if list.contains([ staging ], t) { // error: Target values cannot be compared // hint: compare their fields one by one
     $ echo listed
   }
   hook := t.on_done // error: "on_done" is a slot of Target, called rather than read // hint: call it: t.on_done(…)

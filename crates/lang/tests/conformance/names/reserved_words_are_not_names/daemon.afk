@@ -8,7 +8,6 @@ queue :: 3 // error: "queue" is a reserved word and cannot be a name // hint: pi
 if :: 3 // error: expected a declaration, found `if` // hint: `if` is a reserved word; pick another name
 continue :: 3 // error: expected a declaration, found `continue` // hint: `continue` is a reserved word; pick another name
 _ :: 4 // error: "_" discards a value and declares nothing // hint: give it a name
-delete_key :: 1 // error: "delete_key" is a reserved word and cannot be a name // hint: pick another name
 // A prelude function's name may name a parameter, a local or a loop variable, which shadows
 // the function in its scope (§3.5); a definition kind may not.
 gate :: proc(len: int) {
@@ -25,8 +24,8 @@ notify_lane :: proc(service: str) { } // error: "service" is a reserved word and
 report :: proc() {
   fail := "失敗 ✗"
 }
-sort :: 1 // error: "sort" is a reserved word and cannot be a name // hint: pick another name
-reverse :: proc() { } // error: "reverse" is a reserved word and cannot be a name // hint: pick another name
+// The functions of `std:list` and `std:map` are not reserved words, so they are names like any other.
+reverse :: proc() { }
 tally :: proc(values: map[str, int]) {
   keys := [ "naïve — 素朴" ]
   for slice in [ 1 ] { }

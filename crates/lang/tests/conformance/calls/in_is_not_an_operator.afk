@@ -1,27 +1,29 @@
 // case: fail
-// spec: 3.3, 14.2
+// spec: 3.3, 14.24, 14.25
 // One error per `in`, whatever its operands, whose hint is the call written with
 // their text; `!(x in xs)` is one error over the whole negation.
+import "std:list"
+import "std:map"
 
 Target :: enum { Staging, Production }
 
 TARGETS :: [ Target.Staging ]
 OWNERS  :: { blog: "ada", "web-ui": "グレース" }
-LISTED  :: "blog" in OWNERS // error: in is not an operator; test membership with a call // hint: write has_key(OWNERS, "blog")
+LISTED  :: "blog" in OWNERS // error: in is not an operator; test membership with a call // hint: write map.has_key(OWNERS, "blog")
 
 Site :: struct { name: str, owners: map[str, str] }
 
 ship :: proc(t: Target, xs: list[str], x: str, ~site: Site) {
   counts: map[Target, int] = { Staging: 1, Production: 2 }
-  if t in counts { // error: in is not an operator; test membership with a call // hint: write has_key(counts, t)
+  if t in counts { // error: in is not an operator; test membership with a call // hint: write map.has_key(counts, t)
     $ echo #{counts[t] ?? 0}
   }
-  if !(x in xs) { // error: in is not an operator; test membership with a call // hint: write !contains(xs, x)
+  if !(x in xs) { // error: in is not an operator; test membership with a call // hint: write !list.contains(xs, x)
     $ echo missing
   }
-  a := !(x in OWNERS) && Staging in TARGETS // error: in is not an operator; test membership with a call // hint: write !has_key(OWNERS, x) // error: in is not an operator; test membership with a call // hint: write contains(TARGETS, Staging)
-  b := "日本" in [ "a", "日本" ] // error: in is not an operator; test membership with a call // hint: write contains([ "a", "日本" ], "日本")
-  c := x in [ ] // error: in is not an operator; test membership with a call // hint: write contains([ ], x)
-  d := x in "abc" // error: in is not an operator; test membership with a call // hint: write has_key("abc", x) over a map, or contains("abc", x) over a list
-  e := site.name in site.ownrs // error: in is not an operator; test membership with a call // hint: write has_key(site.ownrs, site.name) over a map, or contains(site.ownrs, site.name) over a list // error: Site has no field "ownrs" // hint: did you mean "owners"?
+  a := !(x in OWNERS) && Staging in TARGETS // error: in is not an operator; test membership with a call // hint: write !map.has_key(OWNERS, x) // error: in is not an operator; test membership with a call // hint: write list.contains(TARGETS, Staging)
+  b := "日本" in [ "a", "日本" ] // error: in is not an operator; test membership with a call // hint: write list.contains([ "a", "日本" ], "日本")
+  c := x in [ ] // error: in is not an operator; test membership with a call // hint: write list.contains([ ], x)
+  d := x in "abc" // error: in is not an operator; test membership with a call // hint: write map.has_key("abc", x) over a map, or list.contains("abc", x) over a list
+  e := site.name in site.ownrs // error: in is not an operator; test membership with a call // hint: write map.has_key(site.ownrs, site.name) over a map, or list.contains(site.ownrs, site.name) over a list // error: Site has no field "ownrs" // hint: did you mean "owners"?
 }

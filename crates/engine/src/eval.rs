@@ -1369,10 +1369,11 @@ impl Evaluator<'_, '_> {
         *usage = usage.plus(sent);
     }
 
-    /// `delete_key(m, key)` (§6.7): `m` is a local, or a field or item of one.
-    fn delete_key(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
+    /// `map.delete(mut m, key)` (§14.25): `m` is a local, or a field or item of one; `key` is
+    /// removed from its map, and a missing key is no fault.
+    fn map_delete(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [map, key] = args else {
-            return Err(frame.fault("delete_key takes a map and a key"));
+            return Err(frame.fault("map.delete takes a map and a key"));
         };
         let (root, path) = self.target(frame, &map.value, ctx)?;
         let key = self.text(frame, &key.value, ctx)?;
@@ -1472,7 +1473,7 @@ impl Evaluator<'_, '_> {
         Ok(bound)
     }
 
-    /// The place an assignment, `delete_key` or `list.push` writes: its local, then each field and
+    /// The place an assignment, `map.delete` or `list.push` writes: its local, then each field and
     /// item, the index and key expressions evaluated left to right (§7.3).
     fn target<'e>(
         &self,

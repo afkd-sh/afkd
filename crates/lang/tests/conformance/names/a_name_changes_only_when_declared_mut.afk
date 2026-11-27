@@ -1,9 +1,11 @@
 // case: fail
 // spec: 4.3, 4.4, 4.14, 6.2
 // A name changes only when it is declared `mut`: `=`, a destructuring `=`, a field
-// or an item target and `delete_key` on one that is not are each an error at the target. Its
-// hint declares a local `mut` with `x := …`, sends a parameter to a local it is copied into,
-// and gives the arm's place for a name an arm binds.
+// or an item target and `map.delete(mut …)` on one that is not are each an error at the
+// target. Its hint declares a local `mut` with `x := …`, sends a parameter to a local it is
+// copied into, and gives the arm's place for a name an arm binds.
+import "std:map"
+
 Point :: struct { x: int, y: int }
 
 pair :: proc() -> (int, int) {
@@ -24,7 +26,7 @@ local :: proc() {
   s.x = 3 // error: `s` is not mut // hint: declare it mut s := …
   xs[0] = 4 // error: `xs` is not mut // hint: declare it mut xs := …
   m["k"] = 5 // error: `m` is not mut // hint: declare it mut m := …
-  delete_key(m, "k") // error: `m` is not mut // hint: declare it mut m := …
+  map.delete(mut m, "k") // error: `m` is not mut // hint: declare it mut m := …
   $ echo #{n} #{label} #{a} #{b} #{s.x} #{xs[0]} #{len(m)}
 }
 
@@ -39,7 +41,7 @@ fill :: proc(s: Point, xs: list[int], m: map[str, int]) {
   s.x = 3 // error: `s` is not mut // hint: copy it into a local with mut copy := s, and change that
   xs[0] = 4 // error: `xs` is not mut // hint: copy it into a local with mut copy := xs, and change that
   m["k"] = 5 // error: `m` is not mut // hint: copy it into a local with mut copy := m, and change that
-  delete_key(m, "k") // error: `m` is not mut // hint: copy it into a local with mut copy := m, and change that
+  map.delete(mut m, "k") // error: `m` is not mut // hint: declare it mut m: map[str, int]
   $ echo #{s.x} #{xs[0]} #{len(m)}
 }
 

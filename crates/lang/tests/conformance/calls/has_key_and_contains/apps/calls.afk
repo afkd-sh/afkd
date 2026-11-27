@@ -1,3 +1,6 @@
+import "std:list"
+import "std:map"
+
 // Where a build ships.
 Target :: enum { Staging, Production }
 
@@ -12,18 +15,20 @@ report :: proc(found: bool) {
 
 ship :: proc(t: Target, m: map[str, int], site: Site, ~names: list[str]) {
   mut counts: map[Target, int] = { Staging: 1, Production: 2 }
-  if has_key(counts, t) {
+  if map.has_key(counts, t) {
     $ echo #{counts[t] ?? 0}
   }
-  if !contains(TARGETS, t) && contains(TARGETS, Staging) {
+  if !list.contains(TARGETS, t) && list.contains(TARGETS, Staging) {
     $ echo not listed
   }
-  mut found := has_key(m, "日本") || has_key(site.owners, site.name) || !has_key(OWNERS, "web-ui")
-  found = found && has_key({ "naïve — 素朴": 1 }, site.name)
-  report(contains(names, "naïve — 素朴") || !contains([ ], t))
-  report(contains([ 1, 2, 3 ], len(names)) && !contains([ Target.Production, Staging ], t))
-  delete_key(counts, t)
-  if !has_key(counts, t) || contains([ Target.Production ], Production) {
+  mut found := map.has_key(m, "日本") || map.has_key(site.owners, site.name)
+  found = found || !map.has_key(OWNERS, "web-ui")
+  found = found && map.has_key({ "naïve — 素朴": 1 }, site.name)
+  report(list.contains(names, "naïve — 素朴") || !list.contains([ ], t))
+  report(list.contains([ 1, 2, 3 ], len(names)))
+  report(!list.contains([ Target.Production, Staging ], t))
+  map.delete(mut counts, t)
+  if !map.has_key(counts, t) || list.contains([ Target.Production ], Production) {
     $ echo #{found}
   }
 }

@@ -1,0 +1,21 @@
+// case: fail
+// spec: 14.24, 14.19
+// `list.contains` and `list.slice` take a list: given a string, each keeps that error and
+// hints the `str` call of its name. A list, of any item type, takes no such hint, nor does a
+// `str?`, whose nil hint is the fix, nor `list.reverse`, which `str` has no twin of.
+import "std:list"
+import "std:str"
+
+go :: proc(name: str, maybe: str?, xs: list[str]) {
+  a := list.contains("rapport — 日本", "日本") // error: expected a list, found str // hint: did you mean "str.contains()"?
+  b := list.contains(name, "✓") // error: expected a list, found str // hint: did you mean "str.contains()"?
+  c := list.contains(xs, name)
+  d := list.contains([ "a", "日本" ], "日本")
+  e := list.contains([ 1, 2 ], "b") // error: cannot compare str with int // hint: the second argument of list.contains is one item of the list
+  f := list.contains(maybe, "b") // error: expected a list, found str? // hint: maybe may be nil
+  g := str.contains(name, "✓")
+  h := list.reverse("abc") // error: expected a list, found str
+  i := list.slice("abc", 0) // error: expected a list, found str // hint: did you mean "str.slice()"?
+  j := str.slice(name, 0, to=2)
+  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{g} #{len(h)} #{len(i)} #{j}
+}

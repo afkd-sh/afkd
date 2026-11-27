@@ -194,7 +194,7 @@ impl Frame {
             other => Err(located(
                 &file,
                 line,
-                format!("delete_key takes a map, not {}", other.describe()),
+                format!("map.delete takes a map, not {}", other.describe()),
             )),
         }
     }

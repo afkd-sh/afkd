@@ -1460,13 +1460,14 @@ pub(crate) enum ParamTy {
     Is(Type),
     /// A list, map or string: `len`'s argument.
     Sized,
-    /// A map of any value type: `delete_key`'s, `has_key`'s, `keys`'s and `values`'s.
+    /// A map of any value type: `map.delete`'s, `map.has_key`'s, `map.keys`'s and
+    /// `map.values`'s.
     AnyMap,
-    /// A map's key, a string or an enum value: `delete_key`'s and `has_key`'s.
+    /// A map's key, a string or an enum value: `map.delete`'s and `map.has_key`'s.
     Key,
-    /// A list of any item type: `contains`'s and `reverse`'s.
+    /// A list of any item type: `list.contains`'s, `list.reverse`'s and `list.slice`'s.
     AnyList,
-    /// One item of the list an `AnyList` parameter of the same call takes: `contains`'s
+    /// One item of the list an `AnyList` parameter of the same call takes: `list.contains`'s
     /// `x`.
     Item,
     /// The item `list.push` adds to the list its `AnyList` parameter takes (§14.24), typed as
@@ -1475,12 +1476,10 @@ pub(crate) enum ParamTy {
     /// The list `list.concat` joins to the list its `AnyList` parameter takes (§14.24), typed
     /// as that list's type.
     Joined,
-    /// A list of strings, ints or floats: `sort`'s.
+    /// A list of strings, ints or floats: `list.sort`'s.
     Ordered,
-    /// A list whose items compare with `==`: `unique`'s.
+    /// A list whose items compare with `==`: `list.unique`'s.
     ComparableList,
-    /// A list or a string: `slice`'s.
-    Sliceable,
     /// `sh`'s command, a `str`; a list is `exec`'s.
     Command,
     /// `exec`'s command: a `list[str]`, the program and its arguments.
@@ -1532,7 +1531,6 @@ impl ParamTy {
             | Self::Joined
             | Self::Ordered
             | Self::ComparableList
-            | Self::Sliceable
             | Self::Number
             | Self::Numbers
             | Self::JsonData

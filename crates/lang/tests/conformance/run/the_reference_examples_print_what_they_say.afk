@@ -2,7 +2,7 @@
 // spec: 1.8, 3.2, 2.12
 // The language reference's examples of strings, primitive types, arithmetic and value
 // semantics, each run as written, print what the reference says they print.
-import "afkd"; import "svc:manual"; import "std:list"
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -56,6 +56,6 @@ copies :: proc() {
   list.push(mut mirror, "日本語サイト")
   mut ports := { blog: 8789 }
   ports["web-ui"] = 8788
-  delete_key(ports, "blog")
+  map.delete(mut ports, "blog")
   $ echo #{len(sites)} #{len(mirror)} #{len(ports)}
 }

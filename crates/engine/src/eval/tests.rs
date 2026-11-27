@@ -395,7 +395,22 @@ fn service(body: &str, rest: &str) -> String {
         ("std:str", &["str."]),
         ("std:rnd", &["rnd."]),
         ("std:fn", &["fn."]),
-        ("std:list", &["list.push", "list.concat"]),
+        (
+            "std:list",
+            &[
+                "list.push",
+                "list.concat",
+                "list.contains",
+                "list.sort",
+                "list.reverse",
+                "list.unique",
+                "list.slice",
+            ],
+        ),
+        (
+            "std:map",
+            &["map.keys", "map.values", "map.has_key", "map.delete"],
+        ),
         ("ai:claude", &["claude.", "agent(claude)"]),
         ("ai:codex", &["codex.", "agent(codex)"]),
         ("ai:quill", &["quill.", "agent(quill)"]),
@@ -6199,7 +6214,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // two agents. Held in a map or a struct field, a session sends on the same
     // conversation.
     let h = Harness::new(
-        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\nask a(\"one\")\nask (by_name[\"first\"] ?? a)(\"two\")\nask pair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
+        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{list.contains(both, b)} #{list.contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\nask a(\"one\")\nask (by_name[\"first\"] ?? a)(\"two\")\nask pair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
         &format!("{CODERS}\ncritic :: agent(claude) {{ timeout 5m }}\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
     );
     for _ in 0..3 {
@@ -9148,7 +9163,7 @@ fn time_moments_without_a_monotonic_reading_compare_by_the_wall() {
         r"a := time.from_unix(5)
 b := time.from_unix(5)
 now := time.now()
-$ echo #{a == b} #{a != b} #{a <= b} #{a < b} #{[a] == [b]} #{contains([a], b)}
+$ echo #{a == b} #{a != b} #{a <= b} #{a < b} #{[a] == [b]} #{list.contains([a], b)}
 $ echo #{a < now} #{now > a} #{time.from_unix(1791551760) == now} #{time.add(a, 1s) > b}
 $ echo #{time.since(time.from_unix(1791551700))} #{time.since(time.from_unix(1791551820))} #{time.since(time.today())}",
         "",
@@ -10621,7 +10636,7 @@ fn kanban_run(body: &str, rest: &str) -> String {
         let _ = writeln!(out, "    {line}");
         out
     });
-    format!("import \"afkd\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run proc(run: afkd.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
+    format!("import \"afkd\"; import \"std:list\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run proc(run: afkd.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
 }
 
 impl Harness {
@@ -10965,7 +10980,7 @@ fn a_claimed_handle_equals_its_item_read_again_after_a_change() {
     if again != card {
       $ echo apart
     }
-    if contains([card], again) && contains([again], card) {
+    if list.contains([card], again) && list.contains([again], card) {
       $ echo found
     }
     $ echo #{again.title}

@@ -1,18 +1,25 @@
 // case: fail
-// spec: 14.2
+// spec: 14.24, 14.25
 // An item of another type, a value that is not a list or map, a key that is
 // neither a string nor an enum value, and a word the list's enum has no member for.
+import "std:list"
+import "std:map"
 
 Target :: enum { Staging, Production }
 
 TARGETS :: [ Target.Staging ]
 
 go :: proc(name: str, xs: list[str], m: map[str, int], ~maybe: list[str]?) {
-  a := contains([ "a", "日本" ], 3) // error: cannot compare int with str // hint: the second argument of contains is one item of the list
-  b := contains("abc", name) // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
-  c := has_key(xs, "a") // error: expected a map, found list[str]
-  d := has_key(m, 3) // error: expected str, found int // hint: write "3"
-  e := contains(TARGETS, Stagng) // error: unknown name "Stagng" // hint: did you mean Target.Staging?
-  f := contains(maybe, name) // error: expected a list, found list[str]? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
-  g := contains([ sh("true") ], sh("false")) // error: result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(sh("false")) ?? …
+  a := list.contains([ "a", "日本" ], 3) // error: cannot compare int with str // hint: the second argument of list.contains is one item of the list
+  b := list.contains("abc", name) // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
+  c := map.has_key(xs, "a") // error: expected a map, found list[str]
+  d := map.has_key(m, 3) // error: expected str, found int // hint: write "3"
+  e := list.contains(TARGETS, Stagng) // error: unknown name "Stagng" // hint: did you mean Target.Staging?
+  f := list.contains(maybe, name) // error: expected a list, found list[str]? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
+  g := list.contains([ sh("true") ], sh("false")) // error: result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(sh("false")) ?? …
+}
+
+keyed :: proc(mut by: map[Target, int]) {
+  h := map.has_key(by, Stagng) // error: unknown name "Stagng" // hint: did you mean Target.Staging?
+  map.delete(mut by, Producton) // error: unknown name "Producton" // hint: did you mean Target.Production?
 }

@@ -1,9 +1,9 @@
 // case: run
-// spec: 2.4, 14.2, 14.10
-// A map keyed by an enum hands its keys back as the enum's members: keys gives each to a match
-// and to a proc that takes the enum, a key is set, read and deleted by its member, and
+// spec: 2.4, 14.25, 14.10
+// A map keyed by an enum hands its keys back as the enum's members: map.keys gives each to a
+// match and to a proc that takes the enum, a key is set, read and deleted by its member, and
 // json.decode reads a map keyed by the enum and refuses a key that is no member, at that key.
-import "afkd"; import "svc:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:map"
 
 /// Where a build ships — 出荷先.
 Target :: enum { Staging, Production }
@@ -16,15 +16,15 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut counts: map[Target, int] = { Production: 2 }
     counts[Staging] = 1
-    for t in keys(counts) {
+    for t in map.keys(counts) {
       match t {
         Staging => $ echo #{t}: 試験 #{counts[t] ?? 0}
         Production => $ echo #{t}: 本番 #{counts[t] ?? 0}
       }
       deploy(t)
     }
-    delete_key(counts, Production)
-    $ echo left #{len(counts)} #{has_key(counts, Staging)} #{has_key(counts, Production)}
+    map.delete(mut counts, Production)
+    $ echo left #{len(counts)} #{map.has_key(counts, Staging)} #{map.has_key(counts, Production)}
     match json.decode[map[Target, int]]("{\"Staging\": 2, \"Production\": 0}") {
       Ok(read) => $ echo decoded #{len(read)}, staging #{read[Staging] ?? -1}
       Err(e) => $ echo #{e.path}: #{e.message}

@@ -470,24 +470,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         (
             "reference §1.6: prelude",
             &[
-                "sh",
-                "exec",
-                "jail",
-                "len",
-                "delete_key",
-                "has_key",
-                "contains",
-                "sort",
-                "reverse",
-                "slice",
-                "unique",
-                "keys",
-                "values",
-                "int",
-                "float",
-                "fail",
-                "inspect",
-                "ok",
+                "sh", "exec", "jail", "len", "int", "float", "fail", "inspect", "ok",
             ],
         ),
     ] {
@@ -3621,7 +3604,7 @@ fn every_language_word_is_named_by_the_reference_and_the_guide() {
     // type that neither the reference nor the guide names is one no page names.
     let rows = language_rows();
     let all: BTreeSet<&String> = rows.iter().flat_map(|(_, words)| words).collect();
-    for live in ["proc", "has_key", "fs", "duration"] {
+    for live in ["proc", "len", "fs", "duration"] {
         assert!(
             all.contains(&live.to_owned()),
             "the language rows lost `{live}` — a keyword, prelude, std or type row is gone"

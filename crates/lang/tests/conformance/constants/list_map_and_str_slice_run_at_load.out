@@ -1,0 +1,9 @@
+true true
+api,web,web,日本 / api,web,web,日本
+web,api,日本,web / web,api,日本,web
+web,日本,api / web,日本,api
+日本,api / 日本,api
+ada,日本 / ada,日本
+36 5 / 36 5
+true false / true false
+naïve / naïve

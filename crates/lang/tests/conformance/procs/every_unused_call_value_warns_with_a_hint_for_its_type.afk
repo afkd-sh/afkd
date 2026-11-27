@@ -7,6 +7,7 @@
 // scope error's) do not warn; an expression that is not a call is an error.
 import "afkd"; import "std:fs"; import "std:git"; import "std:time"; import "ai:claude"
 import "@test/kanban"
+import "std:map"
 
 critic :: agent(claude) { model "opus" }
 
@@ -48,7 +49,7 @@ checks :: proc(xs: list[str], path: str, card: kanban.Card, ~web: afkd.Service) 
   checked() // warning: the result[afkd.Process_Result, afkd.Process_Error] that checked returns is never used // hint: match it, as in match checked(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = checked(…)
   wrapped(path) // warning: the fs.Error? that wrapped returns is never used // hint: check it, as in err := wrapped(…) then if err != nil { fail(err.message) }, or drop it with _ = wrapped(…)
   claude.session(critic) // warning: the claude.Session that claude.session returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session(…)
-  delete_key(m, "k")
+  map.delete(mut m, "k")
   git.worktree("main") // error: an afkd.Scope is valid only directly after with // hint: enter it: with git.worktree("main") { … }
   nope() // error: unknown name "nope" // hint: did you mean "notes"? add import "@local/notes"
 }

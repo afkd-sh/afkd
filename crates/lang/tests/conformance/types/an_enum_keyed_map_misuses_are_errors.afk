@@ -2,23 +2,25 @@
 // spec: 2.4, 3.6
 // A map keyed by an enum takes its members alone, and one keyed by str no member: a key of the
 // other type is a mismatch whose hint writes the key as the map takes it, a literal's key that
-// is no member is the enum's own error, keys gives a list of the enum, and a dot on the map is
-// hinted as the member in brackets.
-import "afkd"; import "svc:manual"
+// is no member is the enum's own error, map.keys gives a list of the enum, a `map.delete` key
+// of another type is the same mismatch, and a dot on the map is hinted as the member in
+// brackets.
+import "afkd"; import "svc:manual"; import "std:map"
 
 Target :: enum { Staging, Production }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    counts: map[Target, int] = { Staging: 1 }
+    mut counts: map[Target, int] = { Staging: 1 }
     names: map[str, int] = { "日本": 1 }
     t := Target.Production
-    if has_key(counts, "Staging") { // error: expected Target, found str // hint: write Staging
+    if map.has_key(counts, "Staging") { // error: expected Target, found str // hint: write Staging
       $ echo staged
     }
+    map.delete(mut counts, "Production") // error: expected Target, found str // hint: write Production
     n := names[t] ?? 0 // error: expected str, found Target // hint: interpolate it: "#{t}"
     typo: map[Target, int] = { Stagng: 1, "本番": 2 } // error: Target has no member "Stagng" // hint: did you mean Staging? // error: Target has no member "本番" // hint: its members are Staging and Production
-    labels: list[str] = keys(counts) // error: expected list[str], found list[Target]
+    labels: list[str] = map.keys(counts) // error: expected list[str], found list[Target]
     if { Stagng: 1 } == counts { // error: Target has no member "Stagng" // hint: did you mean Staging?
       $ echo same
     }

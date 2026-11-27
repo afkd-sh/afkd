@@ -5,7 +5,7 @@
 // typed local, an optional, nested in one another, an alias, a typed agent's reply as its
 // declaration and as a parameter, and json.decode's type.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:fs"
-import "std:json"; import "std:io"
+import "std:json"; import "std:io"; import "std:list"; import "std:map"
 
 Bad_File :: struct { path: str, reason: str }
 
@@ -38,7 +38,7 @@ lane_of :: proc(name: str) -> result[int, str] {
 }
 
 owners_of :: proc(repo: Repo) -> list[str] {
-  sort(keys(repo.owners))
+  list.sort(map.keys(repo.owners))
 }
 
 listing :: proc(path: str) -> result[list[str], fs.Error] {

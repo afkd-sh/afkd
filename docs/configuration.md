@@ -877,7 +877,7 @@ one of three forms, each written bare, as `n(2)`:
 | `on({"<pattern>": n(N) or each(LIST), …})` | on each machine a pattern matches, a pool of up to N copies or every copy of the list, and none on a machine no pattern matches |
 
 N runs from 1 to 10 and is any `int` known at load, a constant included. `LIST` is any
-`list[str]` known at load, `keys(ACCOUNTS)` of a constant map included, of 1 to 10 strings: an
+`list[str]` known at load, `map.keys(ACCOUNTS)` of a constant map included, of 1 to 10 strings: an
 element may stand more than once, and each time it does is a copy of its own with the same
 `run.instance`, so `each(["a", "a", "b"])` is two copies on `"a"` and one on `"b"`. `instances` gives
 the strings no meaning of its own; the config reads them, such as to pick the account a copy
@@ -958,7 +958,7 @@ up, and `$AFKD_INSTANCE` holds the same string:
 ACCOUNTS :: { a: "/srv/claude/a", b: "/srv/claude/b" }
 
 bosse :: service(manual) {
-  instances each(keys(ACCOUNTS))
+  instances each(map.keys(ACCOUNTS))
 
   on_run proc(run) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")

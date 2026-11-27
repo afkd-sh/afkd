@@ -105,7 +105,7 @@ A config is a tree of `.afk` files. The entry file is `daemon.afk`; its director
 
 `import "shared"` loads the package in `shared/`, by its path from the config root, and its names are then read as `shared.name`. Every top-level name in a package is visible to all of its files and to every file that imports it. `import "@scope/name"` imports an installed plugin instead.
 
-`import "std:fs"` imports a package of the library, afkd's `std` collection, and `import "afkd"` the runtime's own package. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without an import: `afkd` holds the runtime's types, such as `afkd.Run`, and the calls that steer the daemon, such as `afkd.start`; `std:fs`, `std:git`, `std:env`, `std:time`, `std:int`, `std:float`, `std:bool`, `std:json`, `std:io`, `std:os`, `std:re`, `std:math`, `std:csv`, `std:net`, `std:path`, `std:str`, `std:rnd`, `std:fn` and `std:list` hold `fs.read_file`, `git.fetch`, `env.get`, `time.sleep`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `io.read_line`, `os.which`, `re.match`, `math.round`, `csv.decode`, `net.http_get`, `path.join`, `str.split`, `rnd.uuid_v4`, `fn.map` and `list.push`; and each service kind comes from its own package of the `svc` collection: `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch` and `svc:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "std:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
+`import "std:fs"` imports a package of the library, afkd's `std` collection, and `import "afkd"` the runtime's own package. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without an import: `afkd` holds the runtime's types, such as `afkd.Run`, and the calls that steer the daemon, such as `afkd.start`; `std:fs`, `std:git`, `std:env`, `std:time`, `std:int`, `std:float`, `std:bool`, `std:json`, `std:io`, `std:os`, `std:re`, `std:math`, `std:csv`, `std:net`, `std:path`, `std:str`, `std:rnd`, `std:fn`, `std:list` and `std:map` hold `fs.read_file`, `git.fetch`, `env.get`, `time.sleep`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `io.read_line`, `os.which`, `re.match`, `math.round`, `csv.decode`, `net.http_get`, `path.join`, `str.split`, `rnd.uuid_v4`, `fn.map`, `list.push` and `map.keys`; and each service kind comes from its own package of the `svc` collection: `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch` and `svc:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "std:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
 
 <!-- validate: file daemon.afk -->
 ```afk
@@ -371,10 +371,11 @@ Full rules: [inference and annotation](reference.md#211-inference-and-annotation
 
 ### Value semantics
 
-Every value is copied when it is assigned and when it is passed, so nothing is shared between two names. A proc changes its caller's variable only through a parameter declared `mut`, which the caller passes with `mut`, `note(mut steps)`: the call copies the variable in and, when it returns, copies the parameter's final value back out. A collection is changed through the `mut` name that holds it, and `mut` covers the whole value, its fields and items at any depth: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `list.push(mut xs, item)` to append and `xs[i] =` to replace.
+Every value is copied when it is assigned and when it is passed, so nothing is shared between two names. A proc changes its caller's variable only through a parameter declared `mut`, which the caller passes with `mut`, `note(mut steps)`: the call copies the variable in and, when it returns, copies the parameter's final value back out. A collection is changed through the `mut` name that holds it, and `mut` covers the whole value, its fields and items at any depth: `m["key"] =` for any key, `m[name] =` for a computed one, `map.delete(mut m, key)` to remove one, `list.push(mut xs, item)` to append and `xs[i] =` to replace.
 
 ```afk
 import "std:list"
+import "std:map"
 import "svc:manual"
 
 note :: proc(mut steps: list[str]) {
@@ -394,7 +395,7 @@ tidy :: service(manual) {
     name := "docs"
     dirs["blog"] = "/srv/blog-v2"
     dirs[name] = "/srv/docs"
-    delete_key(dirs, "shop")
+    map.delete(mut dirs, "shop")
 
     $ echo #{len(a)} #{len(b)} #{len(dirs)} #{dirs["blog"] ?? "none"}
   }
@@ -1013,9 +1014,10 @@ Full rules: [`return`](reference.md#48-return), [calling a proc](reference.md#63
 
 ### Missing values
 
-A proc that may find nothing returns a `T?` and lets its caller check it. One that always has an answer gives a fallback with `??` instead, as in [nil and optional types](#nil-and-optional-types). `has_key(map, key)` asks whether a key is there before you read it, and `contains(list, item)` whether a list holds an item.
+A proc that may find nothing returns a `T?` and lets its caller check it. One that always has an answer gives a fallback with `??` instead, as in [nil and optional types](#nil-and-optional-types). `map.has_key(m, key)` asks whether a key is there before you read it, and `list.contains(xs, item)` whether a list holds an item.
 
 ```afk
+import "std:map"
 import "svc:manual"
 
 OWNERS :: { blog: "ada", shop: "grace" }
@@ -1027,7 +1029,7 @@ owner_of :: proc(owners: map[str, str], site: str) -> str {
 page :: service(manual) {
   on_run proc(run) {
     for site in [ "blog", "docs" ] {
-      if !has_key(OWNERS, site) {
+      if !map.has_key(OWNERS, site) {
         $ echo #{site} has no owner, paging ops
       }
       $ ./page #{owner_of(OWNERS, site)} #{site}

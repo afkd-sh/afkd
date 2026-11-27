@@ -5,7 +5,7 @@
 // a constant and in code alike. A field its manifest gives a `default` may be left out, and
 // the value holds it then; every field reads as a config's own struct's does, and two
 // workspaces compare field by field. A local copy's field may be assigned.
-import "afkd"; import "std:env"; import "svc:interval"
+import "afkd"; import "std:env"; import "std:list"; import "svc:interval"
 import "@test/tracker"
 
 WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "" }
@@ -32,7 +32,7 @@ nightly :: service(interval) {
     copy.watch = [ Low ]
     all: list[tracker.Workspace] = [ copy, ws ]
     for w in BOTH {
-      if contains(w.watch, tracker.Priority.Urgent) {
+      if list.contains(w.watch, tracker.Priority.Urgent) {
         $ echo "#{w.base_url}"
       }
     }

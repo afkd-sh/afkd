@@ -1,8 +1,8 @@
 // case: run
 // spec: 2.4
 // A member argument and return, a typed local compared with `==` and `!=`, interpolated, a map
-// key read, tested with `has_key` and deleted. Each is its member's name at run time.
-import "afkd"; import "svc:manual"
+// key read, tested with `map.has_key` and deleted. Each is its member's name at run time.
+import "afkd"; import "svc:manual"; import "std:map"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -11,11 +11,11 @@ site :: service(manual) {
     ship(t)
     $ echo shipped to #{t} — 出荷
     mut counts: map[Target, int] = { Staging: 1, Production: 2 }
-    if has_key(counts, t) {
+    if map.has_key(counts, t) {
       $ echo count #{counts[t] ?? 0}
     }
-    delete_key(counts, t)
-    if !has_key(counts, t) && t != Staging {
+    map.delete(mut counts, t)
+    if !map.has_key(counts, t) && t != Staging {
       $ echo gone
     }
   }

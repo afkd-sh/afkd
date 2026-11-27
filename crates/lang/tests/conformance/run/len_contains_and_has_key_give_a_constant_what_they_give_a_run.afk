@@ -1,8 +1,9 @@
 // case: run
-// spec: 14.2, 5.2
-// `len`, `contains` and `has_key` give a constant, top-level or local, at load what they give
-// a run: each line prints the value worked out at load, then the same call made in the run.
-import "afkd"; import "svc:manual"
+// spec: 14.2, 14.24, 14.25, 5.2
+// `len`, `list.contains` and `map.has_key` give a constant, top-level or local, at load what
+// they give a run: each line prints the value worked out at load, then the same call made in
+// the run.
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"
 
 Target :: enum { Staging, Production }
 
@@ -11,28 +12,28 @@ CHARS   :: len("日本 ✓")
 EMPTY   :: len("")
 ITEMS   :: len([ [ 1 ], [ 2, 3 ] ])
 ENTRIES :: len(SITES)
-ZERO    :: contains([ -0.0 ], 0.0)
-STAGED  :: contains([ Target.Staging ], Production)
-NESTED  :: contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])
-HAS     :: has_key(SITES, "日本")
-LACKS   :: has_key(SITES, "web")
+ZERO    :: list.contains([ -0.0 ], 0.0)
+STAGED  :: list.contains([ Target.Staging ], Production)
+NESTED  :: list.contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])
+HAS     :: map.has_key(SITES, "日本")
+LACKS   :: map.has_key(SITES, "web")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     IN_SLOT_COUNT :: len(SITES)
-    IN_SLOT_HAS   :: has_key(SITES, "日本")
-    IN_SLOT_ANY   :: contains([ Target.Staging ], Staging)
+    IN_SLOT_HAS   :: map.has_key(SITES, "日本")
+    IN_SLOT_ANY   :: list.contains([ Target.Staging ], Staging)
     $ echo #{CHARS} #{len("日本 ✓")}
     $ echo #{EMPTY} #{len("")}
     $ echo #{ITEMS} #{len([ [ 1 ], [ 2, 3 ] ])}
     $ echo #{ENTRIES} #{len(SITES)}
-    $ echo #{ZERO} #{contains([ -0.0 ], 0.0)}
-    $ echo #{STAGED} #{contains([ Target.Staging ], Production)}
-    $ echo #{NESTED} #{contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])}
-    $ echo #{HAS} #{has_key(SITES, "日本")}
-    $ echo #{LACKS} #{has_key(SITES, "web")}
+    $ echo #{ZERO} #{list.contains([ -0.0 ], 0.0)}
+    $ echo #{STAGED} #{list.contains([ Target.Staging ], Production)}
+    $ echo #{NESTED} #{list.contains([ [ "a" ], [ "b", "日本" ] ], [ "b", "日本" ])}
+    $ echo #{HAS} #{map.has_key(SITES, "日本")}
+    $ echo #{LACKS} #{map.has_key(SITES, "web")}
     $ echo #{IN_SLOT_COUNT} #{len(SITES)}
-    $ echo #{IN_SLOT_HAS} #{has_key(SITES, "日本")}
-    $ echo #{IN_SLOT_ANY} #{contains([ Target.Staging ], Staging)}
+    $ echo #{IN_SLOT_HAS} #{map.has_key(SITES, "日本")}
+    $ echo #{IN_SLOT_ANY} #{list.contains([ Target.Staging ], Staging)}
   }
 }

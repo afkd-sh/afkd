@@ -1,43 +1,45 @@
 // case: run
-// spec: 14.2, 14.15
-// `sort` orders strings byte-wise, so an empty string and capitals come first and `É` and
-// `日` after ASCII, and numbers by value, keeping the order of `-0.0` and `0.0`; `reverse`
-// of nothing is nothing; `slice` counts characters and clamps each index, past the end,
-// below zero and with `to` before `from`; `unique` keeps the first of each by `==`, `0.0`
-// before `-0.0`; `keys` and `values` read a map in its byte-wise key order, `keys` of a map
-// keyed by an enum giving back its members. A `math` sum of what `sort` or `slice` gives is
-// of its item type, so an empty `list[float]` sums to `0.0`.
-import "afkd"; import "svc:manual"; import "std:math"
+// spec: 14.24, 14.25, 14.19, 14.15
+// `list.sort` orders strings byte-wise, so an empty string and capitals come first and `É` and
+// `日` after ASCII, and numbers by value, keeping the order of `-0.0` and `0.0`;
+// `list.reverse` of nothing is nothing; `list.slice` counts items and `str.slice` characters,
+// and both clamp each index, past the end, below zero and with `to` before `from`;
+// `list.unique` keeps the first of each by `==`, `0.0` before `-0.0`; `map.keys` and
+// `map.values` read a map in its byte-wise key order, `map.keys` of a map keyed by an enum
+// giving back its members. A `math` sum of what `list.sort` or `list.slice` gives is of its
+// item type, so an empty `list[float]` sums to `0.0`.
+import "afkd"; import "svc:manual"; import "std:list"; import "std:map"; import "std:math"
+import "std:str"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    words := sort([ "Émile", "apple", "Zebra", "日本", "", "apple" ])
+    words := list.sort([ "Émile", "apple", "Zebra", "日本", "", "apple" ])
     $ echo #{len(words)} #{join(words)}
-    ns := sort([ 3, 9_223_372_036_854_775_807, -1, 0, -42 ])
+    ns := list.sort([ 3, 9_223_372_036_854_775_807, -1, 0, -42 ])
     $ echo #{ns[0]} #{ns[1]} #{ns[2]} #{ns[3]} #{ns[4]}
-    zs := sort([ 2.5, -0.0, 0.0, -1.5 ])
+    zs := list.sort([ 2.5, -0.0, 0.0, -1.5 ])
     $ echo #{zs[0]} #{zs[1]} #{zs[2]} #{zs[3]}
     none: list[str] = [ ]
-    $ echo #{len(reverse(none))} #{join(reverse([ "only" ]))} #{join(reverse(words))}
+    $ echo #{len(list.reverse(none))} #{join(list.reverse([ "only" ]))} #{join(list.reverse(words))}
     branches := [ "fix/login", "feat/日本", "chore/deps", "docs" ]
-    $ echo #{join(slice(branches, 1, to=3))} + #{join(slice(branches, 2))} + #{join(slice(branches, 3, to=99))} + #{join(slice(branches, 9))} + #{join(slice(branches, 3, to=1))} + #{join(slice(branches, -5, to=2))} + #{join(slice(branches, 0, to=nil))}
+    $ echo #{join(list.slice(branches, 1, to=3))} + #{join(list.slice(branches, 2))} + #{join(list.slice(branches, 3, to=99))} + #{join(list.slice(branches, 9))} + #{join(list.slice(branches, 3, to=1))} + #{join(list.slice(branches, -5, to=2))} + #{join(list.slice(branches, 0, to=nil))}
     title := "naïve — 素朴 🦀"
-    $ echo [#{slice(title, 0, to=5)}] [#{slice(title, 6, to=7)}] [#{slice(title, 8)}] [#{slice(title, 11, to=50)}] [#{slice(title, 20)}] [#{slice(title, 4, to=2)}] [#{slice(title, -3, to=1)}] [#{slice("", 0)}]
-    $ echo #{join(unique([ "b", "a", "b", "", "日本", "a", "" ]))}
-    once := unique([ 0.0, -0.0, 1.0, 1.0 ])
+    $ echo [#{str.slice(title, 0, to=5)}] [#{str.slice(title, 6, to=7)}] [#{str.slice(title, 8)}] [#{str.slice(title, 11, to=50)}] [#{str.slice(title, 20)}] [#{str.slice(title, 4, to=2)}] [#{str.slice(title, -3, to=1)}] [#{str.slice("", 0)}]
+    $ echo #{join(list.unique([ "b", "a", "b", "", "日本", "a", "" ]))}
+    once := list.unique([ 0.0, -0.0, 1.0, 1.0 ])
     $ echo #{len(once)} #{once[0]} #{once[1]}
-    targets := unique([ Target.Production, Staging, Production ])
+    targets := list.unique([ Target.Production, Staging, Production ])
     $ echo #{len(targets)} #{targets[0] == Production} #{targets[1] == Staging}
-    mirrors := unique([ Mirror{ name: "日本", port: 1 }, Mirror{ name: "web", port: 2 }, Mirror{ name: "日本", port: 1 } ])
+    mirrors := list.unique([ Mirror{ name: "日本", port: 1 }, Mirror{ name: "web", port: 2 }, Mirror{ name: "日本", port: 1 } ])
     $ echo #{len(mirrors)} #{mirrors[0].name} #{mirrors[1].name}
-    $ echo #{join(keys(OWNERS))} + #{join(values(OWNERS))}
+    $ echo #{join(map.keys(OWNERS))} + #{join(map.values(OWNERS))}
     mut seen: map[Target, int] = { }
     seen[Staging] = 1
     seen[targets[0]] = 2
-    $ echo #{keys(seen)[0]},#{keys(seen)[1]} #{values(seen)[0]} #{values(seen)[1]}
+    $ echo #{map.keys(seen)[0]},#{map.keys(seen)[1]} #{map.values(seen)[0]} #{map.values(seen)[1]}
     nothing: map[str, int] = { }
-    $ echo #{len(keys(nothing))} #{len(values(nothing))}
-    $ echo #{math.sum(sort([ 2.5, -1.25, 0.5 ]))} #{math.sum(slice(sort([ 2.5 ]), 1))} #{math.max(unique([ 3, 9, 3 ]))}
+    $ echo #{len(map.keys(nothing))} #{len(map.values(nothing))}
+    $ echo #{math.sum(list.sort([ 2.5, -1.25, 0.5 ]))} #{math.sum(list.slice(list.sort([ 2.5 ]), 1))} #{math.max(list.unique([ 3, 9, 3 ]))}
   }
 }
 
