@@ -257,7 +257,8 @@ reads as a service, and it takes the muted recede — as does the `╎` fence
 between the two runs. At 24-bit the free run takes a
 darker tone of its own (`free`), the fence and the `≡` lead are faint, and a
 `Held` or `Waiting` count above 0 takes its run's hue, the accent or the pre-run
-purple; a zero stays in the ground. On the selection bar the free run, the fence
+purple; a zero takes the row's tone, the ground on a lane in use and faint on one
+no run holds (below). On the selection bar the free run, the fence
 and the lead keep the recede, since a dark tone sinks into the bar. A held `◆` is drawn once per
 **holder**, the ones past the lane's declared capacity included (a narrowing never
 evicts a live guard, so a draining lane holds more than it is wide), and every
@@ -307,6 +308,20 @@ and the **selected** row lifts the recede entirely, badge included: the faint
 tone sinks into the selection bar and `DIM` under `REVERSED` is no better, so the
 one row the operator is looking at gets legibility, and still says "off" by
 shape (`□ Stopped`, the `▫` mark, the blank `Next Run`).
+
+A **queue lane** no run holds (`Held` 0) recedes the same way (`shell::lane_line_style`,
+which asks `row_line_style` for `Stopped`): its whole line is faint at 24-bit with no
+`DIM`, faint plus `DIM` at 16 colours, and `DIM` alone under `NO_COLOR`, so an idle
+lane stands back from a busy one as a stopped service stands back from a running one.
+What carries its own look keeps it, as the stopped row's mark does: the free run's
+tone, the waiting `◇` pips and a `Waiting` count above 0. The name, the zero counts,
+the capacity and the gaps take the row's recede. The selected lane lifts the recede
+exactly as a selected stopped row does, and a run taking the lane lights it again, at
+the row's own weight. *Enforced by*
+`shell::tests::a_lane_no_run_holds_recedes_as_a_stopped_row_in_every_palette` (a lane
+held 0 and held 1, off the bar and on it, in all four palettes) and
+`top_dims_a_queue_lane_no_run_holds_and_lights_it_while_one_does` (a live `afkd top`
+at 16 colours, dim while the lane is free, lit while a run holds it).
 
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.

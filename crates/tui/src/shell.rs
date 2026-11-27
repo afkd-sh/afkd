@@ -1340,7 +1340,8 @@ fn render_peek_rails(
 /// Overpaints the `Queues` header and lane rows across the list's full content width, so the
 /// section reads as its own table rather than clipping to the `Service` column. A lane hues
 /// its `Usage` runs from the badge roles the rows above state; the header wears the list's
-/// column-header style. The spans are built from the composed string and only then clipped
+/// column-header style. A lane no run holds recedes as a stopped row does, through
+/// [`lane_line_style`]. The spans are built from the composed string and only then clipped
 /// span-wise: eliding the string first would invalidate the byte offsets [`UsageRanges`]
 /// address. Each row keeps its selection style, so a selected lane wears the bar across the
 /// whole width.
@@ -1363,7 +1364,6 @@ fn render_queue_rows(
             } => Some((usage, (*held, *waiting))),
             _ => continue,
         };
-        let header = usage.is_none();
         // Only rows in the visible window; the header eats the first body row.
         if d < offset {
             continue;
@@ -1384,10 +1384,10 @@ fn render_queue_rows(
                 queue_lane_spans(row.service.as_str(), usage, counts, selected, palette)
             }
         };
-        let mut style = row_style(selected, palette);
-        if header {
-            style = style.patch(column_header_style(palette));
-        }
+        let style = match usage {
+            None => row_style(selected, palette).patch(column_header_style(palette)),
+            Some((_, (held, _))) => lane_line_style(held, selected, palette),
+        };
         frame.render_widget(
             Paragraph::new(Line::from(elide_spans(spans, rect.width as usize))).style(style),
             rect,
@@ -2274,7 +2274,9 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
 /// At 24-bit the lead and the fence are faint, the free cells take their own dark tone, and a
 /// `Held` or `Waiting` count above 0 takes its run's hue; on the selection bar the quiet runs
 /// keep the recede, since a dark tone sinks into the bar. The ranges come from the layout: a
-/// lane name could spell any of those glyphs.
+/// lane name could spell any of those glyphs. A zero count takes the row's tone, which is the
+/// ground on a lane in use and faint on a lane no run holds, whose line recedes as a stopped
+/// row does ([`lane_line_style`]).
 fn queue_lane_spans(
     cell: &str,
     usage: &UsageRanges,
@@ -2296,7 +2298,7 @@ fn queue_lane_spans(
     }
     let quiet = |style: Style| if selected { recede } else { style };
     let faint = quiet(fg_style(palette, Hue::Faint));
-    // A zero count takes the ground, so only a lane in use draws a hued number.
+    // A zero count takes the row's tone, so only a lane in use draws a hued number.
     let count = |n: usize, role: Hue| {
         if n > 0 {
             fg_style(palette, role)
@@ -2435,6 +2437,19 @@ fn row_line_style(badge: Badge, selected: bool, palette: Palette) -> Style {
         base.add_modifier(Modifier::DIM)
     };
     palette.hue(Hue::Faint).map_or(receded, |c| receded.fg(c))
+}
+
+/// The whole-line style of a queue lane that `held` runs hold. A lane no run holds recedes as
+/// a stopped service row does, through [`row_line_style`] for [`Badge::Stopped`]: faint at
+/// 24-bit, faint plus `DIM` at 16 colours, `DIM` under `NO_COLOR`, and lifted on the selection
+/// bar exactly as a selected stopped row is. A lane one or more runs hold keeps the neutral
+/// [`row_style`].
+fn lane_line_style(held: usize, selected: bool, palette: Palette) -> Style {
+    if held == 0 {
+        row_line_style(Badge::Stopped, selected, palette)
+    } else {
+        row_style(selected, palette)
+    }
 }
 
 /// One cell of a rendered [`Row`], keyed by its [`Column`], minted through [`aligned_cell`]
@@ -2600,15 +2615,15 @@ fn render_row<'a>(
             row.kind,
             RowKind::Peek { .. } | RowKind::Spacer | RowKind::QueuesHeader
         );
-    // A service row takes its badge-tinted line style. Every other kind has no badge and
-    // takes the neutral selection style, so a selected lane's bar reads like a service's.
+    // A service row takes its badge-tinted line style, and a lane the stopped recede when no
+    // run holds it. Every other kind has no badge and takes the neutral selection style, so a
+    // selected lane's bar reads like a service's.
     let line_style = match row.kind {
         RowKind::Service { badge, .. } => row_line_style(badge, selected, palette),
-        RowKind::Group { .. }
-        | RowKind::Peek { .. }
-        | RowKind::Queue { .. }
-        | RowKind::QueuesHeader
-        | RowKind::Spacer => row_style(selected, palette),
+        RowKind::Queue { held, .. } => lane_line_style(held, selected, palette),
+        RowKind::Group { .. } | RowKind::Peek { .. } | RowKind::QueuesHeader | RowKind::Spacer => {
+            row_style(selected, palette)
+        }
     };
     TableRow::new(
         cols.iter()
@@ -8875,7 +8890,8 @@ mod tests {
 
         // 7. A lane's faint `≡` lead, its held `◆` run in the accent, its free `▯` run dark,
         // its faint fence and its waiting `◇` purple, and a `Held` or `Waiting` count above 0
-        // in its run's hue; a lane in no use keeps its zeros in the ground.
+        // in its run's hue; a lane no run holds recedes to faint as a stopped row does, its
+        // name and its zeros with it, and only its free run keeps its own tone.
         let y = row("≡ ops.gpu");
         assert_eq!(col(y, "≡ ops.gpu"), 0, "the lane leads its line");
         assert_cells(buf, (0, y), 1, faint, none, "the lane lead");
@@ -8903,12 +8919,28 @@ mod tests {
         let waiting_x = count_col(y, "ops.gpu", |usage| usage.waiting_count.clone());
         assert_cells(buf, (waiting_x, y), 1, pre_run, none, "the `Waiting` count");
         let y = row("≡ ops.io");
+        assert_cells(
+            buf,
+            (col(y, "ops.io"), y),
+            6,
+            faint,
+            none,
+            "an idle lane's name",
+        );
+        assert_cells(
+            buf,
+            (col(y, "▯"), y),
+            1,
+            free,
+            none,
+            "an idle lane's free run",
+        );
         for pick in [
             |usage: &UsageRanges| usage.held_count.clone(),
             |usage: &UsageRanges| usage.waiting_count.clone(),
         ] {
             let x = count_col(y, "ops.io", pick);
-            assert_cells(buf, (x, y), 1, text, none, "a zero count");
+            assert_cells(buf, (x, y), 1, faint, none, "a zero count");
         }
     }
 
@@ -12971,20 +13003,31 @@ mod tests {
                     "{at}: the line moved"
                 );
                 if held.is_none() {
-                    // No held cell was drawn, so no cell may wear one's weight, and the `DIM`
-                    // the door and the pips wear stays inside the field they were composed into.
+                    // No held cell was drawn, so no cell may wear one's weight. A lane no run
+                    // holds, off the bar and below 24-bit, wears the stopped row's whole-line
+                    // `DIM` on every column. Any other lane's `DIM` stays inside the name or
+                    // the door-to-pip field it was composed into.
+                    let whole_line_dim =
+                        lane_counts(row).0 == 0 && !selected && !palette.truecolor();
                     for x in 0..row.service.width() {
                         let cell = buf.cell((x as u16, y)).expect("a painted cell");
                         assert!(
                             !cell.modifier.contains(Modifier::BOLD),
                             "{at}: column {x} wears a held cell's weight: {line:?}"
                         );
-                        assert!(
-                            !cell.modifier.contains(Modifier::DIM)
-                                || name.contains(&x)
-                                || field.contains(&x),
-                            "{at}: column {x} wears a step of its own: {line:?}"
-                        );
+                        if whole_line_dim {
+                            assert!(
+                                cell.modifier.contains(Modifier::DIM),
+                                "{at}: column {x} lost the stopped row's whole-line DIM: {line:?}"
+                            );
+                        } else {
+                            assert!(
+                                !cell.modifier.contains(Modifier::DIM)
+                                    || name.contains(&x)
+                                    || field.contains(&x),
+                                "{at}: column {x} wears a step of its own: {line:?}"
+                            );
+                        }
                     }
                 }
                 if !selected {
@@ -13033,6 +13076,192 @@ mod tests {
                         ),
                         "{at}: the selection bar stops at column {x}: {line:?}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lane_no_run_holds_recedes_as_a_stopped_row_in_every_palette() {
+        // Read off the **buffer** in all four palettes: a lane whose `Held` count is 0 draws its
+        // name and its zero counts in the look a stopped service row has, the one `lonely`
+        // beside it wears, and lights up again as soon as one run holds it. On the selection bar
+        // the recede lifts, exactly as a selected stopped row's does. The expectations are asked
+        // of `row_line_style`, `row_style` and `usage_roles`, never typed as a colour.
+        let (w, h) = (110u16, 21u16);
+        let weight = Modifier::BOLD | Modifier::DIM;
+        let fold = |style: Style| {
+            (
+                style.fg.unwrap_or(Color::Reset),
+                style.add_modifier & weight,
+            )
+        };
+        for palette in [Palette::Plain, Palette::Ansi, Palette::Night, Palette::Day] {
+            let at = format!("ops.gpu ({palette:?})");
+            let board = |held: usize, selected: bool| {
+                let mut m = stamped_queue_board(w);
+                for card in m.cards.iter_mut().filter(|c| c.name == "lonely") {
+                    card.badge = Badge::Stopped;
+                }
+                crate::model::testkit::set_lane(&mut m, "ops.gpu", 3, held, 0);
+                let view = list_view(&stamped_depth(&m, palette), m.started, stock());
+                let d = lane_row(&view, "ops.gpu").0;
+                if selected {
+                    m.select_index(d);
+                }
+                m
+            };
+            for (held, selected) in [(0usize, false), (1, false), (0, true)] {
+                let at = format!("{at} held {held} selected={selected}");
+                let model = board(held, selected);
+                // Each palette lays its own view: the 24-bit lead is one cell narrower.
+                let view = list_view(&stamped_depth(&model, palette), model.started, stock());
+                let (lane_at, row) = lane_row(&view, "ops.gpu");
+                let lonely = view
+                    .rows
+                    .iter()
+                    .position(|r| r.name == "lonely")
+                    .expect("the `lonely` row");
+                assert_eq!(view.selected == Some(lane_at), selected, "{at}: the cursor");
+                assert_ne!(view.selected, Some(lonely), "{at}: the cursor is on lonely");
+                assert_eq!(lane_counts(row), (held, 0), "{at}: the counts");
+                let usage = lane_usage(row);
+                let terminal = render_list_buf(&model, w, h, palette);
+                let buf = terminal.backend().buffer();
+                let y = LIST_TITLE_ROWS + 1 + lane_at as u16;
+                let screen = |range: &Range<usize>| {
+                    let start = row.service[..range.start].width() as u16;
+                    start..start + row.service[range.clone()].width() as u16
+                };
+                let cells = |range: &Range<usize>| -> Vec<(Color, Modifier)> {
+                    screen(range)
+                        .map(|x| {
+                            let cell = buf.cell((x, y)).expect("a painted cell");
+                            (cell.fg, cell.modifier & weight)
+                        })
+                        .collect()
+                };
+                let name = cells(&row.name_range);
+                let held_count = cells(&usage.held_count);
+                let waiting_count = cells(&usage.waiting_count);
+                assert!(
+                    !name.is_empty() && !held_count.is_empty() && !waiting_count.is_empty(),
+                    "{at}: a vacuous look: {name:?} {held_count:?} {waiting_count:?}"
+                );
+                let line_dim = |x: usize| {
+                    buf.cell((x as u16, y))
+                        .expect("a painted cell")
+                        .modifier
+                        .contains(Modifier::DIM)
+                };
+                match (held, selected) {
+                    // (a) No run holds it and the cursor is elsewhere: the stopped row's look.
+                    (0, false) => {
+                        assert_eq!(
+                            lane_line_style(0, false, palette),
+                            row_line_style(Badge::Stopped, false, palette),
+                            "{at}: the lane's line style"
+                        );
+                        let stopped = fold(row_line_style(Badge::Stopped, false, palette));
+                        let ly = needle_row(buf, w, h, "lonely");
+                        let lx = needle_col(buf, ly, w, "lonely", false);
+                        let lonely_name: Vec<(Color, Modifier)> = (lx..lx + 6)
+                            .map(|x| {
+                                let cell = buf.cell((x, ly)).expect("a painted cell");
+                                (cell.fg, cell.modifier & weight)
+                            })
+                            .collect();
+                        for (what, run) in [
+                            ("name", &name),
+                            ("held count", &held_count),
+                            ("waiting count", &waiting_count),
+                        ] {
+                            for (i, look) in run.iter().enumerate() {
+                                assert_eq!(*look, stopped, "{at}: {what} cell {i}");
+                                assert_eq!(
+                                    *look, lonely_name[0],
+                                    "{at}: {what} cell {i} is not a stopped row's"
+                                );
+                            }
+                        }
+                        assert!(
+                            lonely_name.iter().all(|look| *look == stopped),
+                            "{at}: lonely's name: {lonely_name:?}"
+                        );
+                        for x in 0..row.service.width() {
+                            assert_eq!(
+                                line_dim(x),
+                                !palette.truecolor(),
+                                "{at}: column {x}'s DIM: {:?}",
+                                row_text(buf, y, w)
+                            );
+                        }
+                    }
+                    // (b) One run holds it: today's look, at full weight.
+                    (_, false) => {
+                        assert_eq!(
+                            lane_line_style(held, false, palette),
+                            row_style(false, palette),
+                            "{at}: the lane's line style"
+                        );
+                        let row_look =
+                            row_style(false, palette).patch(tone_style(palette, Tone::Text));
+                        let want = fold(row_look);
+                        assert!(
+                            !want.1.contains(Modifier::DIM),
+                            "{at}: a lit lane is not dim"
+                        );
+                        assert_ne!(
+                            want,
+                            fold(row_line_style(Badge::Stopped, false, palette)),
+                            "{at}: lit and receded look alike"
+                        );
+                        for (what, run) in [("name", &name), ("waiting count", &waiting_count)] {
+                            for (i, look) in run.iter().enumerate() {
+                                assert_eq!(*look, want, "{at}: {what} cell {i}");
+                            }
+                        }
+                        assert_usage_run(
+                            buf,
+                            y,
+                            &row.service,
+                            &usage.held,
+                            usage_roles(false, palette)[0].1,
+                            row_look,
+                            &format!("{at} held run"),
+                        );
+                    }
+                    // (c) The cursor is on the idle lane: the bar lifts the recede.
+                    (_, true) => {
+                        assert_eq!(
+                            lane_line_style(0, true, palette),
+                            row_style(true, palette),
+                            "{at}: the lane's line style"
+                        );
+                        let bar = row_style(true, palette);
+                        let faint = palette.hue(Hue::Faint);
+                        for (i, look) in name.iter().enumerate() {
+                            assert!(!look.1.contains(Modifier::DIM), "{at}: name cell {i} dim");
+                            assert_ne!(Some(look.0), faint, "{at}: name cell {i} is faint");
+                            let cell = buf.cell((screen(&row.name_range).start + i as u16, y));
+                            let cell = cell.expect("a painted cell");
+                            assert_eq!(
+                                cell.bg,
+                                bar.bg.unwrap_or(cell.bg),
+                                "{at}: name cell {i}'s bar"
+                            );
+                        }
+                        let row_look = bar.patch(tone_style(palette, Tone::Text));
+                        assert_usage_run(
+                            buf,
+                            y,
+                            &row.service,
+                            &usage.free,
+                            usage_roles(true, palette)[1].1,
+                            row_look,
+                            &format!("{at} free run"),
+                        );
+                    }
                 }
             }
         }

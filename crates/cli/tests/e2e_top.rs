@@ -3195,6 +3195,119 @@ fn top_leads_a_queue_lane_with_its_text_glyph_at_every_depth() {
     );
 }
 
+/// A queue lane no run holds is drawn dim, as a stopped service's row is, and lights up while a
+/// run holds it: a live `afkd top` at 16 colours reads the `heavy` lane's name in the dark-gray
+/// hue with the dim weight while the lane is free, in the default hue at full weight while the
+/// one `holder` run keeps it, and dim again once that run ends.
+#[test]
+fn top_dims_a_queue_lane_no_run_holds_and_lights_it_while_one_does() {
+    let dir = dir_with_config("\n");
+    std::fs::write(
+        daemon_afk(dir.path()),
+        r#"import "afkd"; import "svc:interval"
+
+heavy :: queue
+
+holder :: service(interval) {
+  every 1h
+
+  queue heavy
+
+  on_run proc(run: afkd.Run) {
+    $ sleep 10
+  }
+}
+"#,
+    )
+    .expect("write the one-lane config");
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured_sized(
+        dir.path(),
+        &["top"],
+        &[
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", ""),
+            ("WT_SESSION", ""),
+            ("COLORTERM", ""),
+            ("NO_COLOR", ""),
+        ],
+        100,
+        40,
+    );
+    // The lane row's text, one character per cell, and its five `heavy` cells two after the
+    // `≡`: each cell's hue and whether it is dim. `None` until the row is painted.
+    let lane = || -> Option<(String, Vec<vt100::Color>, Vec<bool>)> {
+        let row = (0..40u16).find(|&r| {
+            let text: String = tui.row_cells(r).iter().map(|(c, _)| c.as_str()).collect();
+            text.trim_start().starts_with("≡ heavy")
+        })?;
+        let cells = tui.row_cells(row);
+        let weights = tui.row_weights(row);
+        let at = cells.iter().position(|(c, _)| c == "≡")? + 2;
+        let text = cells.iter().map(|(c, _)| c.as_str()).collect();
+        Some((
+            text,
+            cells[at..at + 5].iter().map(|(_, hue)| *hue).collect(),
+            weights[at..at + 5].iter().map(|(_, dim)| *dim).collect(),
+        ))
+    };
+    // The one run takes ten seconds, so the wait for its end is longer than [`BUDGET`].
+    let run_end = BUDGET + Duration::from_secs(10);
+    let looks = |hue: vt100::Color, dim: bool| {
+        move |lane: &Option<(String, Vec<vt100::Color>, Vec<bool>)>| {
+            lane.as_ref().is_some_and(|(_, hues, dims)| {
+                hues.iter().all(|h| *h == hue) && dims.iter().all(|d| *d == dim)
+            })
+        }
+    };
+
+    let dimmed = looks(vt100::Color::Idx(8), true);
+    assert!(
+        tui.wait_until(BUDGET, |_| dimmed(&lane())),
+        "the free lane never read dark gray and dim; lane {:?}; last screen:\n{}",
+        lane(),
+        tui.screen()
+    );
+
+    // The boot cursor is on `holder`, the only service: force its run, which takes the lane.
+    tui.send(b"t");
+    let lit = looks(vt100::Color::Default, false);
+    assert!(
+        tui.wait_until(BUDGET, |_| lane()
+            .is_some_and(|l| l.0.contains('◆') && lit(&Some(l)))),
+        "the held lane never lit up with its ◆; lane {:?}; last screen:\n{}",
+        lane(),
+        tui.screen()
+    );
+
+    assert!(
+        tui.wait_until(run_end, |_| dimmed(&lane())),
+        "the lane never dimmed again once the run ended; lane {:?}; last screen:\n{}",
+        lane(),
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// **Widening and narrowing a queue lane from `afkd top`**, on a real PTY against a real
 /// daemon — end to end, on the one surface a unit test cannot reach.
 ///
