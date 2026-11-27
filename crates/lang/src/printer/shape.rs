@@ -360,7 +360,7 @@ fn expr(e: &mut Expr) {
                 expr(&mut field.value);
             }
         }
-        ExprKind::Paren(inner) => expr(inner),
+        ExprKind::Paren(inner) | ExprKind::Ask(inner) => expr(inner),
         ExprKind::Unary { operand, .. } => expr(operand),
         ExprKind::Binary {
             op_span, lhs, rhs, ..

@@ -135,13 +135,13 @@ notes :: agent(claude) {
 }
 
 main :: proc(args: list[str]) {
-  _ = notes("summarise «#{args[0]}» 日本")
+  _ = ask notes("summarise «#{args[0]}» 日本")
 }
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
-    _ = coder("groom «#{card.title}» 日本")
+    _ = ask coder("groom «#{card.title}» 日本")
   }
 }
 "#,
@@ -164,18 +164,18 @@ coder :: agent(claude) {
   session Per_Item
 }
 
-ask :: proc(what: str) {
-  _ = coder("remember «#{what}» ✓")
+consult :: proc(what: str) {
+  _ = ask coder("remember «#{what}» ✓")
 }
 
 main :: proc(args: list[str]) {
-  ask("kiwi")
+  consult("kiwi")
 }
 
 nightly :: service(daily) {
   at [ "09:00" ]
   on_run proc(run: afkd.Run) {
-    ask("日本")
+    consult("日本")
   }
 }
 "#,
@@ -204,7 +204,7 @@ writer :: agent(scribe) {
 }
 
 main :: proc(args: list[str]) {
-  _ = writer("write «#{args[0]}» in 日本語")
+  _ = ask writer("write «#{args[0]}» in 日本語")
 }
 "#,
     );

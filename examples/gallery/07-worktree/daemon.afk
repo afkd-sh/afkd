@@ -29,7 +29,7 @@ fix_flaky :: service(interval) {
   on_run proc(run) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
-        match fixer("Make `cargo test` pass. Keep changes minimal.") {
+        match ask fixer("Make `cargo test` pass. Keep changes minimal.") {
           Ok(_) => { }
           Err(e) => fail("fixer: #{e.message}")
         }

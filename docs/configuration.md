@@ -64,8 +64,10 @@ This page documents afkd's features. The language they are written in has pages 
 
 An **agent** is a named, pre-tuned worker with a deadline, declared as a block that names
 its kind, `agent(claude) { … }`, whose lines are its settings, at the top level and in a
-proc's block alike; a local is made by a call, `writer := claude.agent(…)`. Code calls it
-with a prompt, `critic(prompt)`.
+proc's block alike; a local is made by a call, `writer := claude.agent(…)`. Code asks it
+with a prompt, `ask critic(prompt)`: `ask` stands in front of every call to an agent or a
+session, so a call that runs an agent for minutes at a cost reads differently from a proc
+call.
 
 <!-- validate: decl -->
 ```conf
@@ -186,25 +188,26 @@ confined service. A service `env` naming `CODEX_HOME` overrides afkd's choice.
 
 ### Calls, results and spend
 
-`critic(prompt)` runs the agent once with the prompt, a `str`, its first argument. A prompt
+`ask critic(prompt)` runs the agent once with the prompt, a `str`, its first argument. A prompt
 over several lines is a backtick string inside the parentheses, with the `)` on the line
 after its closing backtick. `fs.read_file(path)` reads a prompt file at run time and
 returns a result, its text or an error; `?? fail(…)` after it, or a `match` whose `Err` arm
 calls `fail`, stops the run on a missing file.
-A call returns a result and never fails the run by itself: a failed or timed-out agent is
-an `Err`, so `match` it, `match critic(p) { Ok(said) => …; Err(e) => fail(e.message) }`, give
-it a fallback, `critic(p) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
-`critic(prompt, model="opus")`; the next call uses the agent's own again.
+An ask returns a result and never fails the run by itself: a failed or timed-out agent is
+an `Err`, so `match` it, `match ask critic(p) { Ok(said) => …; Err(e) => fail(e.message) }`, give
+it a fallback, `ask critic(p) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, as in
+`ask critic(prompt, model="opus")`; the next call uses the agent's own again. The call
+without its `ask`, `critic(prompt)`, is a load error that says so and writes the call with it.
 
 <!-- validate: steps -->
 ```conf
-match coder("Implement task/README.md in $AFKD_SCRATCH_DIR; try #{run.id}.") {
+match ask coder("Implement task/README.md in $AFKD_SCRATCH_DIR; try #{run.id}.") {
   Ok(_) => { }
   Err(e) => fail("coder: #{e.message}")
 }
 prompt := fs.read_file("docs/agents/40-commit.md") ?? fail("cannot read 40-commit.md")
-_ = builder(prompt) // a failed call ignored on purpose
-reply := critic(`
+_ = ask builder(prompt) // a failed call ignored on purpose
+reply := ask critic(`
   Is this diff safe to ship? Answer yes or no, then one line why.
   Quote nothing longer than a line — 引用は一行まで.
   `
@@ -231,14 +234,14 @@ What the agent has spent this run is read off the agent, and off a session:
 An agent sums every call made under its name in the run, those on its sessions included,
 and a session sums the calls on its conversation; each reads `0` before the first call.
 The type is known at load, and reading a field the kind does not have is an error. A
-parameter that takes an agent names its kind, so a call through it has that kind's result,
+parameter that takes an agent names its kind, so an ask through it has that kind's result,
 and passing an agent of another kind is an error naming both; there is no type for any
 agent:
 
 <!-- validate: decl -->
 ```conf
-ask :: proc(a: claude.Agent, prompt: str) -> str {
-  reply: result[str, claude.Error] = a(prompt)
+consult :: proc(a: claude.Agent, prompt: str) -> str {
+  reply: result[str, claude.Error] = ask a(prompt)
   "#{reply ?? ""} ($#{a.cost})"
 }
 ```
@@ -255,7 +258,7 @@ Bad_File :: struct { path: str, reason: str }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc() -> int {
-  match finder("Find every invalid file in the dir.") {
+  match ask finder("Find every invalid file in the dir.") {
     Ok(files) => {
       for bad in files {
         $ echo #{bad.path}: #{bad.reason}
@@ -289,23 +292,23 @@ makes one as a value, with a call of the agent kind's package:
 ```conf
 plan_and_build :: proc(coder: claude.Agent, key: str) {
   chat := claude.session(coder) // a new conversation, for this run
-  match chat("read task/README.md and plan the change") {
+  match ask chat("read task/README.md and plan the change") {
     Ok(_) => { }
     Err(e) => fail(e.message)
   }
   // the same conversation
-  match chat("now implement the plan") {
+  match ask chat("now implement the plan") {
     Ok(_) => { }
     Err(e) => fail(e.message)
   }
   review(chat)
 
   notes := claude.session(coder, key=key) // resumed across runs under this key
-  _ = notes("record what changed — 変更点")
+  _ = ask notes("record what changed — 変更点")
 }
 
 review :: proc(chat: claude.Session) {
-  match chat("list the risks in what you just wrote") {
+  match ask chat("list the risks in what you just wrote") {
     Ok(_) => { }
     Err(e) => fail(e.message)
   }
@@ -316,7 +319,7 @@ review :: proc(chat: claude.Session) {
 service and agent, or starts it: the same key space as the setting, so a key of `shared`
 is the conversation `session=Shared` keeps, and an empty key fails the run. Its signature is
 `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, the key
-named-only: without a key, or with `nil`, the conversation is the run's own. A call on a session, `chat(prompt)`, is a call to its agent — same
+named-only: without a key, or with `nil`, the conversation is the run's own. An ask of a session, `ask chat(prompt)`, is an ask of its agent — same
 result type, timeout and failure rules — that continues the conversation, whatever the
 agent's setting, and `chat.cost`, `chat.turns` and `chat.duration` sum its calls. A `claude.Session` (or `codex.Session`) is a handle: copies are one
 conversation, it can be passed, returned and stored, `==` is true for the same agent and
@@ -418,7 +421,7 @@ fix_flaky :: service(interval) {
   on_run proc(run) {
     $ git fetch origin main
     jailed repo_only {
-      match fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
+      match ask fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
         Ok(_) => { }
         Err(e) => fail("fixer: #{e.message}")
       }
@@ -960,7 +963,7 @@ bosse :: service(manual) {
   on_run proc(run) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
     with env.vars({ CLAUDE_CONFIG_DIR: dir }) {
-      match builder("Take the next task in the queue, in English or 日本語.") {
+      match ask builder("Take the next task in the queue, in English or 日本語.") {
         Ok(_) => { }
         Err(e) => fail("builder: #{e.message}")
       }
@@ -1047,7 +1050,7 @@ design :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run proc(run) {
-    match architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.") {
+    match ask architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.") {
       Ok(_) => { }
       Err(e) => fail("architect: #{e.message}")
     }
@@ -1487,7 +1490,7 @@ coder :: agent(claude) {
 }
 
 task :: proc(run: afkd.Run, card: trello.Card) {
-  match coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
+  match ask coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
     Ok(_) => { }
     Err(e) => fail("coder: #{e.message}")
   }

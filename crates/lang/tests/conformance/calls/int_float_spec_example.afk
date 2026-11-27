@@ -5,7 +5,7 @@ import "std:float"
 import "std:int"
 
 budget :: proc(input: str, judge: claude.Agent) -> (int, float) {
-  ratio := float.from_str(judge("a ratio from 0 to 1?") ?? "") ?? 0.5
+  ratio := float.from_str(ask judge("a ratio from 0 to 1?") ?? "") ?? 0.5
 
   n := int.from_str(input) ?? 0                 // 0 when it does not parse
 

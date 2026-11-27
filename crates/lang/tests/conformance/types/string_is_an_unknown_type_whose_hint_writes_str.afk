@@ -28,8 +28,8 @@ width :: proc(text: string) -> int { // error: unknown type "string" // hint: wr
   text // error: expected int, found str // note: width returns int (daemon.afk:27)
 }
 
-ask :: proc(a: claude.Agent[string]) -> str { // error: unknown type "string" // hint: write str
-  a("summarise the café diff — 差分 ✓") ?? ""
+consult :: proc(a: claude.Agent[string]) -> str { // error: unknown type "string" // hint: write str
+  ask a("summarise the café diff — 差分 ✓") ?? ""
 }
 
 site :: service(manual) {
@@ -38,6 +38,6 @@ site :: service(manual) {
     one := json.decode[string](raw) ?? "" // error: unknown type "string" // hint: write str
     all := json.decode[list[string]](raw) ?? [] // error: unknown type "string" // hint: write str
     string := len(all)
-    $ echo "#{greet(one)} #{string} #{ask(writer)}"
+    $ echo "#{greet(one)} #{string} #{consult(writer)}"
   }
 }

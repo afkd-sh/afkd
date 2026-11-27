@@ -15,38 +15,38 @@ rev :: agent(codex) { model "gpt-5.1-codex" }
 writer :: agent(scribe) { model "scribe-2" }
 
 spent :: proc(finder: claude.Agent[list[Bad_File]]) -> float {
-  _ = finder("find every invalid file in the dir — 日本 ✓")
+  _ = ask finder("find every invalid file in the dir — 日本 ✓")
   finder.cost
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = critic("review the diff — レビュー ✓")
+    _ = ask critic("review the diff — レビュー ✓")
     c: float = critic.cost
     t: int = critic.turns
     d: duration = critic.duration
     $ echo "critic: \$#{c} in #{t} turns over #{d}"
 
-    _ = rev("review it again")
+    _ = ask rev("review it again")
     rt: int = rev.turns
     rd: duration = rev.duration
     $ echo "rev: #{rt} turns over #{rd}"
 
     chat := claude.session(critic, key="notes — メモ")
-    _ = chat("remember the plan")
+    _ = ask chat("remember the plan")
     copy := chat
     $ echo "chat: \$#{chat.cost} in #{chat.turns} turns over #{chat.duration}, copy #{copy.turns}"
 
     pair := codex.session(rev)
-    _ = pair("pair on it")
+    _ = ask pair("pair on it")
     $ echo "pair: #{pair.turns} turns over #{pair.duration}"
 
     local := claude.agent(timeout=5m)
     finder := claude.agent[list[Bad_File]](timeout=5m)
-    _ = local("one line")
+    _ = ask local("one line")
     $ echo "local: #{local.turns} turns, finder: \$#{spent(finder)}"
 
-    _ = writer("draft the notes")
+    _ = ask writer("draft the notes")
     wd: duration = writer.duration
     $ echo "writer: #{wd}"
   }

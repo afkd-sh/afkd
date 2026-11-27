@@ -16,14 +16,14 @@ count :: proc(files: list[Bad_File]) -> int {
 }
 
 first_path :: proc() -> str {
-  files := finder("find all invalid files in the dir") ?? []
+  files := ask finder("find all invalid files in the dir") ?? []
   if len(files) == 0 { return "" }
   files[0].path
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    match finder("find all invalid files in the dir — 日本") {
+    match ask finder("find all invalid files in the dir — 日本") {
       Ok(found) => {
         for bad in found {
           $ echo "#{bad.path}: #{bad.reason} #{bad.lines["日本"] ?? 0}"
@@ -34,8 +34,8 @@ site :: service(manual) {
       }
       Err(e) => fail("finder: #{e.message}")
     }
-    path := (worst("the worst one") ?? Bad_File{ path: "", reason: "", lines: {} }).path
-    copied := maybe("the worst one, if any") ?? nil
+    path := (ask worst("the worst one") ?? Bad_File{ path: "", reason: "", lines: {} }).path
+    copied := ask maybe("the worst one, if any") ?? nil
     if copied != nil {
       $ echo "#{copied.reason}"
     }

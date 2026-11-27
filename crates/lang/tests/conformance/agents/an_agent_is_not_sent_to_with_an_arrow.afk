@@ -1,17 +1,17 @@
 // case: fail
 // spec: 7.3
-// An agent is called with its prompt: an arrow from a prompt to an agent or a session is
-// an error whose hint writes the call, one error a line.
+// An agent is asked with its prompt: an arrow from a prompt to an agent or a session is
+// an error whose hint writes the call with `ask`, one error a line.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 critic :: agent(claude) { model "opus" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := critic <- "Review it — 査読" // error: unexpected `<-` // hint: an agent is called with its prompt: critic("Review it — 査読")
+    r := critic <- "Review it — 査読" // error: unexpected `<-` // hint: an agent is asked with its prompt: ask critic("Review it — 査読")
     chat := claude.session(critic)
-    chat <- "x" // error: unexpected `<-` // hint: an agent is called with its prompt: chat("x")
-    // error-next: unexpected `<-` // hint: an agent is called with its prompt: critic(…)
+    chat <- "x" // error: unexpected `<-` // hint: an agent is asked with its prompt: ask chat("x")
+    // error-next: unexpected `<-` // hint: an agent is asked with its prompt: ask critic(…)
     long := critic <- ``
       Is this plan safe to ship?
       ``

@@ -37,7 +37,7 @@ careful :: agent(claude) {
 nightly :: service(manual) {
   keep_runs On_Fail
   on_run proc(run: afkd.Run) {
-    $ echo "#{reviewer("review") ?? ""} #{careful("review") ?? ""}"
+    $ echo "#{ask reviewer("review") ?? ""} #{ask careful("review") ?? ""}"
   }
 }
 

@@ -80,7 +80,7 @@ nightly :: service(daily) {
     r := $(timeout=30m) cargo test
     match r {
       Ok(_) => return
-      Err(t) => match fixer("Fix it: #{t.stderr}") {
+      Err(t) => match ask fixer("Fix it: #{t.stderr}") {
         Ok(_) => { }
         Err(e) => fail(e.message)
       }
@@ -218,11 +218,11 @@ coder :: agent(claude) { timeout 1h }
 
 develop :: service(manual) {
   on_run proc(run) {
-    match coder(TASK) {
+    match ask coder(TASK) {
       Ok(_) => { }
       Err(e) => fail("coder: #{e.message}")
     }
-    match coder(REVIEW) {
+    match ask coder(REVIEW) {
       Ok(_) => { }
       Err(e) => fail("coder: #{e.message}")
     }
@@ -338,7 +338,7 @@ Full rules: [constants](reference.md#52-constants), [locals](reference.md#43-loc
 
 ### Inference and annotation
 
-Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: result[str, claude.Error] = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
+Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: result[str, claude.Error] = ask coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afk
 import "std:time"
@@ -681,7 +681,7 @@ What a call returns is a type of its own: every call that can fail returns a `re
 | `afkd.Error?` | `message` | an `afkd.Outcome`'s `error` |
 | `kanban.Error` | `message` | the `Err` of every action of a plugin, here `kanban`'s |
 
-`afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results and errors included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `ask` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
+`afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results and errors included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `consult` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
 
 ```afk
 import "afkd"
@@ -693,8 +693,8 @@ reviewer :: agent(claude) {
   model   "opus"
 }
 
-ask :: proc(who: claude.Agent, question: str) -> str {
-  who(question) ?? ""
+consult :: proc(who: claude.Agent, question: str) -> str {
+  ask who(question) ?? ""
 }
 
 record :: proc(svc: afkd.Service, run: afkd.Run, answer: str) {
@@ -703,7 +703,7 @@ record :: proc(svc: afkd.Service, run: afkd.Run, answer: str) {
 
 review :: service(manual) {
   on_run proc(run) {
-    answer := ask(reviewer, "Is the diff in #{run.scratch_dir} safe to ship?")
+    answer := consult(reviewer, "Is the diff in #{run.scratch_dir} safe to ship?")
     record(self, run, answer)
   }
 }
@@ -1402,7 +1402,7 @@ Full rules: [results](reference.md#213-results), [error types](reference.md#29-e
 
 ## Agents
 
-An agent is a named, pre-tuned worker with a deadline: a coding agent you call with a prompt and that works in the run's current directory.
+An agent is a named, pre-tuned worker with a deadline: a coding agent you ask with a prompt and that works in the run's current directory.
 
 ### Making an agent
 
@@ -1432,11 +1432,11 @@ develop :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run) {
-    match builder("Implement the task in TODO.md and run the tests.") {
+    match ask builder("Implement the task in TODO.md and run the tests.") {
       Ok(_) => { }
       Err(e) => fail("builder: #{e.message}")
     }
-    match reviewer("Review the last commit and list anything unsafe.") {
+    match ask reviewer("Review the last commit and list anything unsafe.") {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")
     }
@@ -1452,7 +1452,7 @@ import "ai:claude"
 pick :: proc(model: str) -> str {
   writer := claude.agent(model=model)
 
-  writer("write one line about #{model}") ?? fail("no line")
+  ask writer("write one line about #{model}") ?? fail("no line")
 }
 ```
 
@@ -1460,7 +1460,7 @@ Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings]
 
 ### Calling an agent
 
-`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `Err`, so read it with `match coder(prompt) { Ok(said) => …; Err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=High)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
+`ask coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `Err`, so read it with `match ask coder(prompt) { Ok(said) => …; Err(e) => fail(e.message) }`, take the answer with a fallback, `ask coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `ask coder(prompt, model="opus", effort=High)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
 ```afk
 import "ai:claude"
@@ -1480,9 +1480,9 @@ develop :: service(manual) {
         Ok(_) => break
         Err(_) => { }
       }
-      _ = coder("The tests fail. Implement task/README.md, try #{attempt} of 3.")
+      _ = ask coder("The tests fail. Implement task/README.md, try #{attempt} of 3.")
     }
-    match coder(`
+    match ask coder(`
       Write a commit message for the staged diff.
       Keep the subject under 72 characters.
       `
@@ -1495,7 +1495,7 @@ develop :: service(manual) {
       Ok(text) => review = text
       Err(err) => fail("cannot read #{err.path}: #{err.message}")
     }
-    match coder(review) {
+    match ask coder(review) {
       Ok(_) => { }
       Err(e) => fail("coder: #{e.message}")
     }
@@ -1522,7 +1522,7 @@ review :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run) {
-    match critic(`
+    match ask critic(`
       Is #{run.scratch_dir}/change.diff safe to ship?
       Answer with exactly yes or no.
       `
@@ -1540,7 +1540,7 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"Failed": {"0": "red", "1": 101}}` into `Failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `Ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode[T](text)` reads out of a text, its type in brackets as the agent's is or the typed local's it goes to through `??`, `rows: list[Row] = json.decode(text) ?? [ ]`, and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"Failed": {"0": "red", "1": 101}}` into `Failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `Ok` holds a `T`: `ask auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode[T](text)` reads out of a text, its type in brackets as the agent's is or the typed local's it goes to through `??`, `rows: list[Row] = json.decode(text) ?? [ ]`, and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afk
 import "ai:claude"
@@ -1570,7 +1570,7 @@ audit :: service(manual) {
 
   on_run proc(run) {
     mut findings: list[Finding] = [ ]
-    match auditor("List every unchecked unwrap in src/, one finding each.") {
+    match ask auditor("List every unchecked unwrap in src/, one finding each.") {
       Ok(found) => findings = found
       Err(e) => fail("the auditor did not answer: #{e.message}")
     }
@@ -1611,7 +1611,7 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_run proc(run, card) {
-    match worker("Work on the card \"#{card.title}\". Pick up where you left off.") {
+    match ask worker("Work on the card \"#{card.title}\". Pick up where you left off.") {
       Ok(_) => { }
       Err(e) => fail("worker: #{e.message}")
     }
@@ -1620,13 +1620,13 @@ develop :: service(kanban) {
 
 chat :: service(manual) {
   on_run proc(run) {
-    said := pairing("What did we decide about the cache last time?") ?? ""
+    said := ask pairing("What did we decide about the cache last time?") ?? ""
     $ echo #{said}
   }
 }
 ```
 
-The setting governs every call to the agent. Code that picks which calls share a conversation makes one as a value: `claude.session(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session(agent, key=key)` resumes the one kept under `key` for this service and agent, across runs. Calling it, `chat(prompt)`, continues the conversation, with the same result as a call to the agent, and `chat.cost`, `chat.turns` and `chat.duration` sum the calls on it. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Calls on one conversation take turns, even from two `parallel` branches.
+The setting governs every call to the agent. Code that picks which calls share a conversation makes one as a value: `claude.session(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session(agent, key=key)` resumes the one kept under `key` for this service and agent, across runs. Asking it, `ask chat(prompt)`, continues the conversation, with the same result as a call to the agent, and `chat.cost`, `chat.turns` and `chat.duration` sum the calls on it. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Calls on one conversation take turns, even from two `parallel` branches.
 
 ```afk
 import "ai:claude"
@@ -1635,7 +1635,7 @@ import "svc:manual"
 pairing :: agent(claude) { timeout 30m }
 
 review :: proc(chat: claude.Session) {
-  match chat("List the risks in what you just wrote.") {
+  match ask chat("List the risks in what you just wrote.") {
     Ok(_) => { }
     Err(e) => fail(e.message)
   }
@@ -1644,18 +1644,18 @@ review :: proc(chat: claude.Session) {
 change :: service(manual) {
   on_run proc(run) {
     chat := claude.session(pairing)
-    match chat("Read task/README.md and plan the change.") {
+    match ask chat("Read task/README.md and plan the change.") {
       Ok(_) => { }
       Err(e) => fail(e.message)
     }
-    match chat("Now implement the plan.") {
+    match ask chat("Now implement the plan.") {
       Ok(_) => { }
       Err(e) => fail(e.message)
     }
     review(chat)
 
     notes := claude.session(pairing, key="release-notes")
-    _ = notes("Add today's change to the notes — 変更点.")
+    _ = ask notes("Add today's change to the notes — 変更点.")
     $ echo "the change took #{chat.turns} turns, #{pairing.turns} in all"
   }
 }
@@ -1701,7 +1701,7 @@ fix :: service(manual) {
       allow=[ "Read", "Edit" ],
       tools=[ make, fn.partial(note, report="#{run.scratch_dir}/report.md") ],
     )
-    match fixer("Make lint and test pass; note anything you could not fix.") {
+    match ask fixer("Make lint and test pass; note anything you could not fix.") {
       Ok(summary) => io.println(summary)
       Err(e) => fail("fixer: #{e.message}")
     }
@@ -1746,7 +1746,7 @@ nightly :: service(daily) {
     r := $(timeout=30m) cargo test --offline
     match r {
       Ok(_) => { }
-      Err(t) => match fixer("Fix the failing tests:\n#{t.stderr}") {
+      Err(t) => match ask fixer("Fix the failing tests:\n#{t.stderr}") {
         Ok(_) => { }
         Err(e) => fail("fixer: #{e.message}")
       }
@@ -1811,7 +1811,7 @@ review_master :: service(manual) {
     }
     with git.worktree("origin/master") {
       $ cargo test
-      match reviewer("Review the newest commit in this checkout.") {
+      match ask reviewer("Review the newest commit in this checkout.") {
         Ok(_) => { }
         Err(e) => fail("reviewer: #{e.message}")
       }
@@ -2346,7 +2346,7 @@ work :: proc(run: afkd.Run, card: kanban.Card) {
     Ok(text) => task = text
     Err(err) => fail("cannot read #{err.path}: #{err.message}")
   }
-  match coder(task) {
+  match ask coder(task) {
     Ok(_) => { }
     Err(e) => fail("coder: #{e.message}")
   }

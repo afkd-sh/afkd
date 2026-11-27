@@ -75,7 +75,7 @@ named :: proc(job: Odd[int]) -> str {
 }
 
 judge :: proc(bot: Bot[Verdict]) -> bool {
-  (bot("ok?") ?? Verdict{ ok: false }).ok
+  (ask bot("ok?") ?? Verdict{ ok: false }).ok
 }
 
 read :: proc() -> int {

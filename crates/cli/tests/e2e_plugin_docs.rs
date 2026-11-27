@@ -910,10 +910,10 @@ fn one_run_worker_config() -> String {
             "import \"std:env\"\nimport \"std:fs\"\n",
         )
         .replace(
-            "    match reviewer(\"review the デプロイ notes\") {",
+            "    match ask reviewer(\"review the デプロイ notes\") {",
             "    if fs.is_file(\"ran.marker\") { return }\n    \
              $ touch ran.marker\n    \
-             match reviewer(\"review the デプロイ notes\") {",
+             match ask reviewer(\"review the デプロイ notes\") {",
         );
     assert!(
         config.contains("every    200ms")

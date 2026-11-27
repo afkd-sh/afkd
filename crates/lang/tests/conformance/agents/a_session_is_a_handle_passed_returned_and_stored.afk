@@ -17,7 +17,7 @@ open :: proc(a: claude.Agent, key: str) -> claude.Session {
 }
 
 critique :: proc(s: codex.Session) -> result[str, codex.Error] {
-  s(`
+  ask s(`
     Review the diff — 差分を確認.
     Line two.
     `
@@ -33,12 +33,12 @@ site :: service(manual) {
     pair := Pair{ chat, label: "naïve" }
     mut maybe: claude.Session? = nil
     maybe = chat
-    r := pair.chat("plan")
+    r := ask pair.chat("plan")
     s := by_name["first"] ?? chat
-    t := both[1]("again")
+    t := ask both[1]("again")
     u := critique(codex.session(reviewer, key="review"))
     same := chat == keyed && both[0] != chat
     $ echo "#{r ?? ""} #{t ?? ""} #{u ?? ""} #{chat.cost} #{keyed.turns} #{same} #{pair.label}"
-    _ = s("and once more")
+    _ = ask s("and once more")
   }
 }

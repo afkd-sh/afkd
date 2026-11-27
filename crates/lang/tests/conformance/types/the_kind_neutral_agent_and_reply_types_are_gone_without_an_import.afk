@@ -4,6 +4,6 @@
 // at all.
 
 
-ask :: proc(a: core.Agent, q: str) -> core.Reply { // error: unknown type "core.Agent" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo // error: unknown type "core.Reply" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo
-  a(q)
+consult :: proc(a: core.Agent, q: str) -> core.Reply { // error: unknown type "core.Agent" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo // error: unknown type "core.Reply" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo
+  ask a(q)
 }

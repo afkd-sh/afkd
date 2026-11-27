@@ -50,7 +50,7 @@ repo_only :: jail {
 ship_task :: proc() {
   // 1) Plan the work (no code yet). A backtick fence holds a multi-line string.
   // A call returns a result; `match` reads it, so a failed one fails the run.
-  match agents.planner(`
+  match ask agents.planner(`
     Read the task description, explore the repository, and write a concise
     implementation plan to plan.md. Do not write code yet.
     `
@@ -63,7 +63,7 @@ ship_task :: proc() {
   // `with` runs a block inside a scope and always tears it down after.
   with git.worktree("origin/main") {
     for _ in 0..<3 {
-      match agents.coder("Implement the plan in plan.md. Keep changes minimal and tested.") {
+      match ask agents.coder("Implement the plan in plan.md. Keep changes minimal and tested.") {
         Ok(_) => { }
         Err(e) => fail("coder: #{e.message}")
       }
@@ -76,7 +76,7 @@ ship_task :: proc() {
     }
 
     // 3) Review before handing the work off, with the read-only reviewer.
-    match agents.reviewer(
+    match ask agents.reviewer(
       "Review the diff for correctness and clarity. Be strict: do not modify anything.",
     ) {
       Ok(_) => { }
@@ -123,7 +123,7 @@ nightly_docs :: service(interval) {
   }
 
   on_run proc(run) {
-    match agents.codexer("Scan the docs/ folder for anything stale and list the fixes.") {
+    match ask agents.codexer("Scan the docs/ folder for anything stale and list the fixes.") {
       Ok(_) => { }
       Err(e) => fail("codexer: #{e.message}")
     }
@@ -150,7 +150,9 @@ standup_prep :: service(daily) {
   work_dir REPO
 
   on_run proc(run) {
-    match agents.reviewer("Summarize what changed since the last run and flag anything urgent.") {
+    match ask agents.reviewer(
+      "Summarize what changed since the last run and flag anything urgent.",
+    ) {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")
     }

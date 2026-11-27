@@ -1,0 +1,95 @@
+// case: check
+// spec: 7.3, 7.5, 3.1
+// An agent or a session is asked with `ask` in front of its call: a claude, a codex and a
+// plugin worker kind's agent, named by its definition or held in a parameter, a local made by
+// a call, a loop variable or a struct's field, with its prompt and, for that one call, the
+// settings its kind lets a call set. `ask` binds to the call alone, so `??` takes the reply,
+// `match` reads it as a statement and as a value, and a multi-line prompt stays in the
+// parentheses.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
+
+import "@test/scribe"
+
+Bad_File :: struct { path: str, reason: str }
+
+Crew :: struct { critic: claude.Agent, chat: claude.Session }
+
+critic :: agent(claude) { model "opus" }
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+writer :: agent(scribe) { model "scribe-2" }
+
+/// Runs one make target.
+///
+/// Parameters:
+///   name : The make target — lint or test.
+///
+/// Returns whether it passed.
+run_check :: proc(name: str) -> bool {
+  name == "lint"
+}
+
+held :: proc(a: claude.Agent, p: str) -> str {
+  first := ask a(p) ?? ""
+  second := ask a(p, model="opus", effort=High, timeout=2h) ?? ""
+  "#{first} #{second}"
+}
+
+made :: proc(model: str, p: str) -> str {
+  local := claude.agent(model=model, effort=claude.Effort.Low)
+  first := ask local(p) ?? ""
+  second := ask local(p, model="haiku", timeout=5m) ?? ""
+  "#{first} #{second}"
+}
+
+counted :: proc(p: str) -> int {
+  match ask finder(p, tools=[ run_check ]) {
+    Ok(files) => len(files)
+    Err(e) => fail("finder: #{e.message}")
+  }
+}
+
+verdict :: proc(p: str) -> str {
+  if p == "" {
+    return match ask critic("say something — 何か") {
+      Ok(v) => v
+      Err(e) => fail("critic: #{e.message}")
+    }
+  }
+  ask critic(p) ?? ""
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    p := "review the diff of #{run.id} — 差分 ✓"
+    said := ask critic(p) ?? ""
+    set := ask critic(p, model="opus", effort=High, timeout=2h, tools=[ run_check ]) ?? ""
+    checked := ask reviewer(p, model="gpt-5.1-codex-mini", effort=Minimal, timeout=45m) ?? ""
+    drafted := ask writer(p, timeout=10m) ?? fail("no draft")
+    for each in [critic, critic] {
+      _ = ask each(p)
+    }
+    crew := Crew{ critic: critic, chat: claude.session(critic) }
+    field := ask crew.critic(p) ?? ""
+    chat := claude.session(critic, key="notes — メモ")
+    again := ask chat("and now?", effort=Low) ?? ""
+    match ask critic(p) {
+      Ok(_) => { }
+      Err(e) => fail("critic: #{e.message}")
+    }
+    value := match ask critic(p) {
+      Ok(v) => v
+      Err(_) => ""
+    }
+    listed := [ask critic(p)]
+    // Parentheses around the call are seen through.
+    wrapped := ask (critic(p)) ?? ""
+    long := ask critic(`
+      Is this diff safe to ship?
+      #{p}
+      `
+    )
+    $ echo "#{said} #{set} #{checked} #{drafted.value} #{field} #{again} #{value} #{len(listed)} #{wrapped} #{long ?? ""}"
+    $ echo "#{held(critic, p)} #{made("sonnet", p)} #{counted(p)} #{verdict(p)}"
+  }
+}

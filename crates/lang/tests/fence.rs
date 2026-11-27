@@ -68,7 +68,7 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
 /// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
 /// comment, and the use of a name the frame brings.
 const STEPS: &str = "// 再確認 — review, then report ✓\n\
-                     reply := reviewer(`\n  差分を確認して: #{run.id}\n  `\n)\n\
+                     reply := ask reviewer(`\n  差分を確認して: #{run.id}\n  `\n)\n\
                      $ echo \"résumé\" #{reply ?? \"\"}\n\
                      match reply {\n  Ok(_) => { }\n  Err(e) => fail(\"échec : #{repyl.message}\")\n}\n";
 
@@ -186,7 +186,7 @@ fn an_error_in_the_frame_tail_clamps_to_the_block_s_end() {
 
 #[test]
 fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
-    let source = "reviewer(\"go — 行け\")\n";
+    let source = "ask reviewer(\"go — 行け\")\n";
     let frame = Frame::new(Shape::Steps, source, support::agents());
     let offset = frame
         .text
@@ -711,7 +711,7 @@ fn the_shape_words_round_trip() {
 /// with wide glyphs and an emoji, a `$` line continued onto an indented line, a nested
 /// block, and a trailing comment.
 const CANONICAL_STEPS: &str = "// 再確認 — review, then report ✓\n\
-                               reply := reviewer(`\n  差分を確認して: #{run.id} 🚀\n  `\n)\n\
+                               reply := ask reviewer(`\n  差分を確認して: #{run.id} 🚀\n  `\n)\n\
                                $ cargo test --workspace \\\n    --no-fail-fast\n\
                                if reply.error != nil {\n  fail(\"échec : #{reply.error.message}\") // 失敗 ✗\n}\n";
 
@@ -746,13 +746,13 @@ fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
 fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     // `coder` is a name the check's frame brings; the formatted block holds none of it,
     // and its imports are sorted above its own service only.
-    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
+    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: afkd.Run) {\n    ask coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
     assert!(Frame::new(Shape::Decl, block, support::agents())
         .text
         .contains("coder :: agent(claude)"));
     assert_eq!(
         format_block(Shape::Decl, block, support::agents()).unwrap(),
-        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n"
+        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    ask coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n"
     );
 }
 
@@ -775,7 +775,7 @@ fn a_steps_block_that_does_not_parse_is_a_syntax_error_and_a_blank_one_is_empty(
     assert!(matches!(
         format_block(
             Shape::Steps,
-            "reply := reviewer(\nif {\n",
+            "reply := ask reviewer(\nif {\n",
             support::agents()
         ),
         Err(FormatError::Syntax(_))
@@ -853,12 +853,12 @@ fn a_daemon_calls_literal_name_frames_its_service_or_lane() {
 fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     // The raw rest of the line after `:=`, `=` or `return`, and the line a `\` continues,
     // name nothing, as on a `$` line; a `#{…}` inside the command is still read as code.
-    let raw = "out := $ echo jailed box && reviewer(x) \\\n  queue lane // 日本\n\
+    let raw = "out := $ echo jailed box && ask reviewer(x) \\\n  queue lane // 日本\n\
                _ = $ echo afkd.run(ghost)\nreturn $ echo heavy\n";
     assert_eq!(frame_definitions(raw, support::agents()), "");
     assert_eq!(
         frame_definitions(
-            "out := $ echo #{reviewer(\"p\")} → 本番\n",
+            "out := $ echo #{ask reviewer(\"p\")} → 本番\n",
             support::agents()
         ),
         "reviewer :: agent(claude)\n"
@@ -866,30 +866,51 @@ fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     // A `$` anywhere takes the rest of its line raw, as the lexer reads it, so nothing
     // after it is framed.
     assert_eq!(
-        frame_definitions("ok := x == $ || reviewer(\"p\")\n", support::agents()),
+        frame_definitions("ok := x == $ || ask reviewer(\"p\")\n", support::agents()),
         ""
     );
 }
 
 #[test]
-fn a_called_name_nothing_declares_is_framed_as_an_agent() {
-    // A fence that calls a proc declares it, so a plain name called that is neither a
-    // reserved word nor a prelude function is an agent: once, however often it is called.
-    // A member, a jail or a lane entered, a declared proc, and a parameter, a local and
-    // a loop variable called frame nothing.
-    let steps = "plan := planner(\"Plan it — 計画 ✓\")\n\
+fn a_name_asked_and_nothing_declares_is_framed_as_an_agent() {
+    // A fence that asks a name, `ask planner(…)`, has an agent in mind, so a plain name with
+    // `ask` before it and `(` after it is an agent: once, however often it is asked. A
+    // member, a jail or a lane entered, a proc called without `ask`, a declared proc, and a
+    // parameter, a local and a loop variable asked frame nothing.
+    let steps = "plan := ask planner(\"Plan it — 計画 ✓\")\n\
                  jailed box {\n  _ = sh(\"cargo test\")\n}\n\
-                 with queue(gpu) {\n  _ = planner(\"again\")\n}\n\
+                 with queue(gpu) {\n  _ = ask planner(\"again\")\n}\n\
                  tidy()\nif plan.error != nil { fail(\"no plan\") }\n\
-                 x := len([1]) + str.len(\"a\") + agents.critic(\"p\").cost\n\
+                 x := len([1]) + str.len(\"a\") + (ask agents.critic(\"p\")).cost\n\
                  tidy :: proc() {\n  $ echo done\n}\n";
     assert_eq!(
         frame_definitions(steps, support::agents()),
         "planner :: agent(claude)\nbox :: jail { network [] }\ngpu :: queue\n"
     );
-    let bound = "ask :: proc(a: claude.Agent) {\n  r := a(\"p\")\n  for b in [a] {\n    \
-                 _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";
+    let bound = "consult :: proc(a: claude.Agent) {\n  r := ask a(\"p\")\n  for b in [a] {\n    \
+                 _ = ask b(r.value ?? \"\")\n  }\n  c := a\n  _ = ask c(\"again\")\n}\n";
     assert_eq!(frame_definitions(bound, support::agents()), "");
+}
+
+#[test]
+fn only_an_asked_name_is_framed_as_an_agent() {
+    // The call of a proc the fence does not show is no agent: framing one for it would make
+    // the doc sweep put `ask` in front of a proc call.
+    assert_eq!(
+        frame_definitions("_ = ask critic(p)\n", support::agents()),
+        "critic :: agent(claude)\n"
+    );
+    assert_eq!(
+        frame_definitions("x := format_plan(p)\n", support::agents()),
+        ""
+    );
+    assert_eq!(
+        frame_definitions(
+            "x := format_plan(p)\n_ = ask critic(x)\n",
+            support::agents()
+        ),
+        "critic :: agent(claude)\n"
+    );
 }
 
 #[test]
@@ -897,7 +918,7 @@ fn an_instances_form_is_framed_as_nothing() {
     // An `n`, `each` or `on` called on an `instances` line is its form, so `on({"*": n(1)})`,
     // `each(["a"])` and `n(3)` frame no agent, while an agent called beside them still does.
     let decl = "pacer :: service(interval) {\n  every 1m\n  instances on({\"*\": n(1)})\n  \
-                on_run proc(run: afkd.Run) {\n    _ = critic(\"歩調 — check it\")\n  }\n}\n\
+                on_run proc(run: afkd.Run) {\n    _ = ask critic(\"歩調 — check it\")\n  }\n}\n\
                 build :: service(manual) {\n  instances n(3)\n  \
                 on_run proc(run: afkd.Run) { }\n}\n";
     assert_eq!(
@@ -918,7 +939,7 @@ fn a_proc_declared_with_type_parameters_is_framed_as_nothing() {
                  n, s := pair[int, str](1, name)\n";
     assert_eq!(frame_definitions(steps, support::agents()), "");
     assert_eq!(
-        frame_definitions("broken[T :: 3\n_ = broken(1)\n", support::agents()),
+        frame_definitions("broken[T :: 3\n_ = ask broken(1)\n", support::agents()),
         "broken :: agent(claude)\n"
     );
 }

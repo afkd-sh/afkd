@@ -1477,6 +1477,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::SelfRef
             | ExprKind::Call { .. }
+            | ExprKind::Ask(_)
             | ExprKind::Shell(_)
             | ExprKind::If(_)
             | ExprKind::Match(_)
@@ -2176,6 +2177,8 @@ impl<'a> Builder<'a> {
                 ),
             },
             ExprKind::Paren(inner) => self.expr(cx, inner),
+            // `ask` marks where an agent runs: the operand's `Send` is what runs it.
+            ExprKind::Ask(call) => self.expr(cx, call),
             ExprKind::Unary { op, operand } => Expr::Unary {
                 op: *op,
                 operand: Box::new(self.expr(cx, operand)),
@@ -3133,8 +3136,8 @@ parse[T] :: proc(text: str) -> result[T, json.Error] {
   }
   writer :: agent(claude) { model "haiku" }
   made := claude.agent(model="haiku")
-  said := writer("read — 日本") ?? ""
-  again := made(said) ?? ""
+  said := ask writer("read — 日本") ?? ""
+  again := ask made(said) ?? ""
   json.decode[T](helper(text + again))
 }
 
@@ -3431,9 +3434,9 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 Crew :: struct { critic: claude.Agent }
 
-ask :: proc(a: claude.Agent, chat: claude.Session) -> str {
-  first := a("from a parameter — 日本")
-  again := chat("and now?")
+consult :: proc(a: claude.Agent, chat: claude.Session) -> str {
+  first := ask a("from a parameter — 日本")
+  again := ask chat("and now?")
   return "#{first ?? ""} #{again ?? ""}"
 }
 
@@ -3443,22 +3446,22 @@ label :: proc(n: str) -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    n := coder("count ✓") ?? ""
+    n := ask coder("count ✓") ?? ""
     local :: agent(claude) { model "haiku" }
-    l := local(`
+    l := ask local(`
       Read the plan.
       `
     )
     held := reviewer
-    h := held("again")
+    h := ask held("again")
     for each in [coder] {
-      _ = each("once more")
+      _ = ask each("once more")
     }
     crew := Crew{ critic: coder }
-    c := crew.critic("from a field")
+    c := ask crew.critic("from a field")
     chat := claude.session(coder)
-    said := ask(coder, chat)
-    deep := coder("go deep — 日本", model="claude-opus-5", effort=High)
+    said := consult(coder, chat)
+    deep := ask coder("go deep — 日本", model="claude-opus-5", effort=High)
     show := label
     $ echo "#{show(n)} #{l ?? ""} #{h ?? ""} #{c ?? ""} #{said} #{deep ?? ""}"
   }

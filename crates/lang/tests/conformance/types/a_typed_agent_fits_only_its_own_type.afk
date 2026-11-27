@@ -10,12 +10,12 @@ Bad_File :: struct { path: str, reason: str }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 plain :: agent(claude) { model "sonnet" }
 
-ask :: proc(a: claude.Agent) -> str {
-  a("go") ?? ""
+consult :: proc(a: claude.Agent) -> str {
+  ask a("go") ?? ""
 }
 
 read :: proc(s: claude.Session) -> str {
-  s("go") ?? ""
+  ask s("go") ?? ""
 }
 
 worked :: proc(r: result[str, claude.Error]) -> bool {
@@ -24,10 +24,10 @@ worked :: proc(r: result[str, claude.Error]) -> bool {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    a := ask(plain)
-    b := ask(finder) // error: expected claude.Agent, found claude.Agent[list[Bad_File]]
+    a := consult(plain)
+    b := consult(finder) // error: expected claude.Agent, found claude.Agent[list[Bad_File]]
     c := read(claude.session(finder)) // error: expected claude.Session, found claude.Session[list[Bad_File]]
-    d := worked(finder("go")) // error: expected result[str, claude.Error], found result[list[Bad_File], claude.Error]
+    d := worked(ask finder("go")) // error: expected result[str, claude.Error], found result[list[Bad_File], claude.Error]
     e := read(claude.session(plain))
     $ echo "#{a} #{b} #{c} #{d} #{e}"
   }

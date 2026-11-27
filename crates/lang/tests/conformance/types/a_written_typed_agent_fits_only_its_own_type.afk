@@ -16,12 +16,12 @@ yes :: agent(codex) -> bool { model "gpt-5.1-codex" }
 chatty :: agent(codex) { model "gpt-5.1-codex" }
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  n: int = a("go — 日本") // error: expected int, found result[list[Bad_File], claude.Error]
+  n: int = ask a("go — 日本") // error: expected int, found result[list[Bad_File], claude.Error]
   n
 }
 
 follow :: proc(s: claude.Session[list[Bad_File]]) -> int {
-  n: int = s("and now?") // error: expected int, found result[list[Bad_File], claude.Error]
+  n: int = ask s("and now?") // error: expected int, found result[list[Bad_File], claude.Error]
   n
 }
 
@@ -31,12 +31,12 @@ found :: proc(r: result[list[Bad_File], claude.Error]) -> int {
 }
 
 tally :: proc(a: codex.Agent[int]) -> str {
-  s: str = a("how many?") // error: expected str, found result[int, codex.Error]
+  s: str = ask a("how many?") // error: expected str, found result[int, codex.Error]
   s
 }
 
 tally_on :: proc(s: codex.Session[int]) -> str {
-  t: str = s("and now?") // error: expected str, found result[int, codex.Error]
+  t: str = ask s("and now?") // error: expected str, found result[int, codex.Error]
   t
 }
 
@@ -56,20 +56,20 @@ site :: service(manual) {
     b: claude.Agent[list[Bad_File]] = plain // error: expected claude.Agent[list[Bad_File]], found claude.Agent
     c: claude.Session[list[Bad_File]] = claude.session(number) // error: expected claude.Session[list[Bad_File]], found claude.Session[int]
     d: claude.Session[list[Bad_File]] = claude.session(plain) // error: expected claude.Session[list[Bad_File]], found claude.Session
-    e: result[list[Bad_File], claude.Error] = number("go") // error: expected result[list[Bad_File], claude.Error], found result[int, claude.Error]
-    f: result[list[Bad_File], claude.Error] = plain("go") // error: expected result[list[Bad_File], claude.Error], found result[str, claude.Error]
+    e: result[list[Bad_File], claude.Error] = ask number("go") // error: expected result[list[Bad_File], claude.Error], found result[int, claude.Error]
+    f: result[list[Bad_File], claude.Error] = ask plain("go") // error: expected result[list[Bad_File], claude.Error], found result[str, claude.Error]
     g: codex.Agent[int] = yes // error: expected codex.Agent[int], found codex.Agent[bool]
     h: codex.Agent[int] = chatty // error: expected codex.Agent[int], found codex.Agent
     i: codex.Session[int] = codex.session(yes) // error: expected codex.Session[int], found codex.Session[bool]
     j: codex.Session[int] = codex.session(chatty) // error: expected codex.Session[int], found codex.Session
-    k: result[int, codex.Error] = yes("go") // error: expected result[int, codex.Error], found result[bool, codex.Error]
-    l: result[int, codex.Error] = chatty("go") // error: expected result[int, codex.Error], found result[str, codex.Error]
+    k: result[int, codex.Error] = ask yes("go") // error: expected result[int, codex.Error], found result[bool, codex.Error]
+    l: result[int, codex.Error] = ask chatty("go") // error: expected result[int, codex.Error], found result[str, codex.Error]
     m := text_agent(count) // error: expected codex.Agent, found codex.Agent[int]
     o := text_session(codex.session(count)) // error: expected codex.Session, found codex.Session[int]
-    p := text_reply(count("go")) // error: expected result[str, codex.Error], found result[int, codex.Error]
+    p := text_reply(ask count("go")) // error: expected result[str, codex.Error], found result[int, codex.Error]
     q := numbers(count) // error: expected claude.Agent[int], found codex.Agent[int]
-    $ echo "#{review(finder)} #{follow(claude.session(finder))} #{found(finder("go"))}"
-    $ echo "#{tally(count)} #{tally_on(codex.session(count))} #{counted(count("go"))}"
+    $ echo "#{review(finder)} #{follow(claude.session(finder))} #{found(ask finder("go"))}"
+    $ echo "#{tally(count)} #{tally_on(codex.session(count))} #{counted(ask count("go"))}"
     $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{len(e ?? [])} #{len(f ?? [])}"
     $ echo "#{g == g} #{h == h} #{i == i} #{j == j} #{k ?? 0} #{l ?? 0}"
     $ echo "#{m} #{o} #{p} #{q}"

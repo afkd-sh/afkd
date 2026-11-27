@@ -3135,7 +3135,7 @@ mod tests {
                 "import \"afkd\"; import \"svc:interval\"; import \"ai:{kind}\"\n\n\
                  coder :: agent({kind}){settings}\n\n\
                  tick :: service(interval) {{\n  every 1s\n  on_run proc(run: afkd.Run) {{\n    \
-                 coder(\"hi\")\n  }}\n}}\n"
+                 ask coder(\"hi\")\n  }}\n}}\n"
             )
         };
         let two_on_one = format!(
@@ -3261,7 +3261,7 @@ mod tests {
               every    1s
               work_dir "{}"
               on_run proc(run: afkd.Run) {{
-                a("x")
+                ask a("x")
               }}
             }}
             "#,
@@ -3362,7 +3362,7 @@ mod tests {
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
              \x20 on_run proc(run: afkd.Run) {{\n\
-             \x20   bot(\"x\")\n\
+             \x20   ask bot(\"x\")\n\
              \x20 }}\n\
              }}\n",
             work_dir.display()
@@ -3461,7 +3461,7 @@ mod tests {
               every    1s
               work_dir "{}"
               on_run proc(run: afkd.Run) {{
-                a("x")
+                ask a("x")
               }}
             }}
             "#,
@@ -4504,9 +4504,9 @@ role = "worker"
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
              on_run proc(run: afkd.Run) {{\n    \
              chat := claude.session(groomer)\n    \
-             _ = chat(\"groom the board — 日本\")\n    \
+             _ = ask chat(\"groom the board — 日本\")\n    \
              keyed := claude.session((groomer), key=\"nightly «board»\")\n    \
-             _ = keyed(\"again\\nover two lines\")\n  }}\n}}\n",
+             _ = ask keyed(\"again\\nover two lines\")\n  }}\n}}\n",
             testconfig::kind_imports("daily")
         );
         let (_dir, entry) = write_tree(&[("daemon.afk", src)]);

@@ -9,7 +9,7 @@ writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier Large }
 
 draft :: proc(a: scribe.Agent, task: str) -> result[scribe.Reply, scribe.Error] {
-  a(`
+  ask a(`
     Draft the release notes — リリースノート.
     #{task}
     `
@@ -17,7 +17,7 @@ draft :: proc(a: scribe.Agent, task: str) -> result[scribe.Reply, scribe.Error] 
 }
 
 ponder :: proc(a: scribe.Deep_Agent) -> bool {
-  r: result[str, scribe.Error] = a("think it over ✓")
+  r: result[str, scribe.Error] = ask a("think it over ✓")
   (r ?? "") != ""
 }
 

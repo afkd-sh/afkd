@@ -1,7 +1,7 @@
 // 09 — Agent tool permissions
 //
-// An agent is a pre-tuned worker that code calls with a prompt, as in
-// `reviewer(prompt)`. A block declares it, `agent(claude) { … }`, and every setting is a
+// An agent is a pre-tuned worker that code asks with a prompt, as in
+// `ask reviewer(prompt)`. A block declares it, `agent(claude) { … }`, and every setting is a
 // line of it. Two tool-permission lists scope what a claude agent may do:
 //   allow   what it has and may use: a tool's name gives all of it, and a rule such
 //           as "Bash(git *)" gives the tool for what the rule matches alone
@@ -12,7 +12,7 @@
 // which takes no rule in `allow`. `deny` holds in every mode.
 // These are SCOPING, not confinement: the OS jail stays the security boundary.
 //
-// A call can set its own timeout, model and effort, as in `reviewer(prompt, timeout=10m)`,
+// A call can set its own timeout, model and effort, as in `ask reviewer(prompt, timeout=10m)`,
 // but not its permissions. A stricter set of permissions for one job is a second agent
 // with those settings, so each agent's permissions read in one place.
 
@@ -44,11 +44,11 @@ implement_and_review :: service(interval) {
   work_dir "/path/to/repo"
 
   on_run proc(run) {
-    match coder("Implement the next item in TODO.md. Keep changes minimal and tested.") {
+    match ask coder("Implement the next item in TODO.md. Keep changes minimal and tested.") {
       Ok(_) => { }
       Err(e) => fail("coder: #{e.message}")
     }
-    match reviewer("Review the diff for correctness and clarity. Do not modify anything.") {
+    match ask reviewer("Review the diff for correctness and clarity. Do not modify anything.") {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")
     }
@@ -58,7 +58,7 @@ implement_and_review :: service(interval) {
     // prompt that cannot be read stops the run here.
     match fs.read_file("prompts/summarize-release.md") {
       Ok(prompt) => {
-        match coder(prompt) {
+        match ask coder(prompt) {
           Ok(_) => { }
           Err(e) => fail("coder: #{e.message}")
         }

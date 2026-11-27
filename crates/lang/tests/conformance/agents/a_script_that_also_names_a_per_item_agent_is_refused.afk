@@ -17,7 +17,7 @@ picked :: agent(claude) {
 }
 
 relay :: proc(a: claude.Agent) {
-  _ = a("relay «this» — 日本")
+  _ = ask a("relay «this» — 日本")
 }
 
 pick :: proc(a: claude.Agent) -> claude.Agent {
@@ -26,11 +26,11 @@ pick :: proc(a: claude.Agent) -> claude.Agent {
 
 main :: proc(args: list[str]) {
   t := claude.session(talker)
-  _ = t("first, in the session")
-  _ = talker("then plainly ✓")
+  _ = ask t("first, in the session")
+  _ = ask talker("then plainly ✓")
   r := claude.session(relayed, key="relay")
-  _ = r("hi")
+  _ = ask r("hi")
   relay(relayed)
   p := claude.session(pick(picked))
-  _ = p("picked\nover two lines")
+  _ = ask p("picked\nover two lines")
 }

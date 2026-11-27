@@ -41,13 +41,13 @@ worker :: service(interval) {{
     match sh("test ! -f {DONE}") {{
       Ok(_) => {{
         chat := claude.session(coder)
-        match chat("first — 一 ✓", model="opus", effort=High) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-        match chat("second") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-        match reviewer("third", model="gpt-5.1-codex-mini", effort=Xhigh) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-        match reviewer("fourth") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask chat("first — 一 ✓", model="opus", effort=High) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask chat("second") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask reviewer("third", model="gpt-5.1-codex-mini", effort=Xhigh) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask reviewer("fourth") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
         notes := codex.session(reviewer, key="notes — メモ")
-        match notes("fifth", effort=High) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-        match notes("sixth") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask notes("fifth", effort=High) {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask notes("sixth") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
         $ touch {DONE}
       }}
       Err(_) => {{ }}

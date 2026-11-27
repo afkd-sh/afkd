@@ -54,7 +54,7 @@ run_check :: proc(target: str) -> Check {
 /// Returns the answer, or why there is none.
 ask_explorer :: proc(question: str) -> str {
   explorer := claude.agent[str](model="sonnet", allow=[ "Read", "Grep" ])
-  match explorer(question) {
+  match ask explorer(question) {
     Ok(answer) => answer
     Err(e) => "the explorer gave no answer: #{e.message}"
   }
@@ -79,7 +79,7 @@ fix_ci :: service(manual) {
       allow=[ "Read", "Edit" ],
       tools=[ run_check, ask_explorer, report_to ],
     )
-    match fixer("Make every check in the Makefile pass, and report each change you make.") {
+    match ask fixer("Make every check in the Makefile pass, and report each change you make.") {
       Ok(summary) => io.println(summary)
       Err(e) => fail("no fix: #{e.message}")
     }

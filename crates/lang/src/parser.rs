@@ -3895,7 +3895,7 @@ impl<'s> Parser<'s> {
         expr
     }
 
-    /// `agent <- prompt` after `agent`: an agent is called with its prompt (§3.7), so the
+    /// `agent <- prompt` after `agent`: an agent is asked with its prompt (§7.3), so the
     /// arrow is reported with the call it means as its hint, and the whole stands as one
     /// error. A part that runs over lines shows as `…`; a prompt that does not parse, as
     /// `prompt`, beside its own error.
@@ -3916,7 +3916,7 @@ impl<'s> Parser<'s> {
             .as_ref()
             .map_or("prompt", |prompt| shown(prompt.span));
         let diag = Diagnostic::error(arrow, "unexpected `<-`").hint(format!(
-            "an agent is called with its prompt: {}({said})",
+            "an agent is asked with its prompt: ask {}({said})",
             shown(agent.span)
         ));
         self.diags.push(diag);
@@ -4043,7 +4043,35 @@ impl<'s> Parser<'s> {
 
     /// A primary followed by any run of `.name`, `.N`, `[index]` and `(args)`.
     fn postfix(&mut self) -> PResult<Expr> {
-        let mut expr = self.primary()?;
+        let base = self.primary()?;
+        self.postfix_run(base, false)
+    }
+
+    /// `ask` and the call it stands before (§7.3): the keyword, then a primary and its
+    /// postfix run up to and including its first `( … )`, so the `.field`, `[i]`, `??` and
+    /// `|>` after the call apply to the asked result and not to the call. A run that holds
+    /// no call is read to its end, and the checker reports the `ask` before it.
+    fn ask(&mut self) -> PResult<Expr> {
+        // `ask := 1`, `ask: int = 1` and `ask = 1` name a local `ask`, which a keyword cannot be.
+        if matches!(
+            self.nth(1),
+            TokenKind::ColonEq | TokenKind::Colon | TokenKind::Eq
+        ) {
+            return Err(self.reserved("a name", Keyword::Ask));
+        }
+        let start = self.bump().start;
+        self.enter()?;
+        let base = self.primary();
+        let call = base.and_then(|base| self.postfix_run(base, true));
+        self.leave();
+        let call = call?;
+        let span = Span::new(start, call.span.end);
+        Ok(Expr::new(ExprKind::Ask(Box::new(call)), span))
+    }
+
+    /// The run of `.name`, `.N`, `[index]` and `(args)` after `expr`, which a struct literal
+    /// may join. With `stop_after_call`, the run ends after its first call's argument list.
+    fn postfix_run(&mut self, mut expr: Expr, stop_after_call: bool) -> PResult<Expr> {
         let mut folds = 0;
         let result = loop {
             let literal = self.at(&TokenKind::LBrace) && self.at_struct_lit(&expr);
@@ -4141,7 +4169,11 @@ impl<'s> Parser<'s> {
                     }
                 }
             };
+            let called = matches!(kind, ExprKind::Call { .. });
             expr = Expr::new(kind, self.since(start));
+            if stop_after_call && called {
+                break Ok(expr);
+            }
         };
         self.depth -= folds;
         result
@@ -4427,6 +4459,8 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::Proc) if self.proc_value_here() => {
                 return self.inline_proc();
             }
+            // `ask critic(p)`: the call to an agent or a session that runs it (§7.3).
+            TokenKind::Kw(Keyword::Ask) => return self.ask(),
             _ => return Err(self.expected("an expression")),
         };
         self.bump();
@@ -5139,6 +5173,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
                     | Keyword::With
                     | Keyword::Jailed
                     | Keyword::Proc
+                    | Keyword::Ask
             )
             | TokenKind::LBracket
             | TokenKind::LBrace
@@ -5150,7 +5185,9 @@ fn starts_expr(kind: &TokenKind) -> bool {
 }
 
 /// Whether `kind`, right after a key, starts that key's value rather than
-/// continuing a statement: what makes `key { IDENT … }` a nested body.
+/// continuing a statement: what makes `key { IDENT … }` a nested body. `ask` is left out:
+/// a setting's value is read at load, where no agent can be asked, so `key { name ask … }`
+/// stays a code block.
 fn starts_value(kind: &TokenKind) -> bool {
     matches!(
         kind,

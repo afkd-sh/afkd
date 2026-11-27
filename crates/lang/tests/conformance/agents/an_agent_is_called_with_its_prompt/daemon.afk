@@ -1,8 +1,8 @@
 // case: check
 // spec: 7.3, 7.5
-// An agent is called with its prompt, and returns a result: a claude, a codex and a plugin
+// An agent is asked with its prompt, and returns a result: a claude, a codex and a plugin
 // worker kind's agent, named by its definition, a local definition or a package's, or
-// held in a parameter, a local, a loop variable or a struct's field. A session is called
+// held in a parameter, a local, a loop variable or a struct's field. A session is asked
 // the same way, and continues its conversation. A typed agent's result keeps its type.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"; import "review"
@@ -16,39 +16,39 @@ Crew :: struct {
   chat: claude.Session,
 }
 
-ask :: proc(a: claude.Agent, chat: claude.Session, prompt: str) -> str {
-  first := a(prompt)
-  again := chat("and now? — 次は")
+consult :: proc(a: claude.Agent, chat: claude.Session, prompt: str) -> str {
+  first := ask a(prompt)
+  again := ask chat("and now? — 次は")
   "#{first ?? ""} #{again ?? ""}"
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    match coder("Plan #{run.id} — 計画") {
+    match ask coder("Plan #{run.id} — 計画") {
       Ok(plan) => $ echo "#{plan}"
       Err(e) => fail("coder: #{e.message}")
     }
-    n: int = reviewer("count the files") ?? 0
-    verdict := writer("judge it ✓") ?? fail("no verdict")
-    scored: int = review.critic("score it") ?? 0
+    n: int = ask reviewer("count the files") ?? 0
+    verdict := ask writer("judge it ✓") ?? fail("no verdict")
+    scored: int = ask review.critic("score it") ?? 0
     local :: agent(claude) { model "haiku" }
-    l := local(``
+    l := ask local(``
       Read the plan.
       Say what is missing.
       ``
     )
     held := coder
-    h := held("again")
+    h := ask held("again")
     for each in [coder, held] {
-      r := each("once more")
+      r := ask each("once more")
       $ echo "#{r ?? ""}"
     }
     chat := claude.session(coder)
     crew := Crew{ critic: coder, chat }
-    c := crew.critic("from a field")
-    turn := crew.chat("from a field's session")
-    more := chat("and now?")
-    said := ask(coder, chat, "from a parameter")
+    c := ask crew.critic("from a field")
+    turn := ask crew.chat("from a field's session")
+    more := ask chat("and now?")
+    said := consult(coder, chat, "from a parameter")
     $ echo "#{n} #{verdict.value} #{scored} #{l ?? ""} #{h ?? ""} #{c ?? ""}"
     $ echo "#{turn ?? ""} #{more ?? ""} #{said}"
   }

@@ -219,7 +219,7 @@ main = true
 
 A config that imports this plugin declares `reviewer :: agent(echoer)` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
-a parameter that takes such an agent, and `echoer.Reply`, the reply a call to one returns
+a parameter that takes such an agent, and `echoer.Reply`, the reply an ask of one returns
 in its `Ok`, as `result[echoer.Reply, echoer.Error]`, whose `words` field the
 `[[kind.reply]]` table above adds to `value`. A kind that declares no reply fields has no
 reply type: a call to it returns `result[str, echoer.Error]`. Each worker kind has its own
@@ -974,8 +974,8 @@ slots make.
 ## The worker protocol
 
 A worker plugin is **one child per task**: afkd writes one request line to its stdin,
-reads one outcome envelope from its stdout, and closes. A call to your kind's agent,
-`reply := reviewer(prompt)`, is one such task, and the envelope becomes `reply`.
+reads one outcome envelope from its stdout, and closes. An ask of your kind's agent,
+`reply := ask reviewer(prompt)`, is one such task, and the envelope becomes `reply`.
 
 <!-- example: worker-transcript -->
 ```text
@@ -1086,7 +1086,7 @@ nightly :: service(interval) {
   every    1h
 
   on_run proc(run) {
-    match reviewer("review the デプロイ notes") {
+    match ask reviewer("review the デプロイ notes") {
       Ok(review) => $ echo #{review.words} words: #{review.value}
       Err(e) => fail("the review did not finish: #{e.message}")
     }
@@ -2057,7 +2057,7 @@ code: hold a lock on a card while an agent works it, say. You declare it as a
 
 ```text
 with kanban.lock(card) {
-  builder("fix the card")
+  ask builder("fix the card")
 }
 ```
 

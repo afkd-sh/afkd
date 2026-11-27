@@ -54,7 +54,7 @@ morning_review :: service(daily) {
   at       "06:00"
 
   on_run proc(run) {
-    match reviewer("Review yesterday's commits and list anything risky.") {
+    match ask reviewer("Review yesterday's commits and list anything risky.") {
       Ok(_) => { }
       Err(e) => fail(e.message)
     }

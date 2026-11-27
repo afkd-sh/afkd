@@ -625,7 +625,7 @@ reviewer :: agent(claude) { model "opus" }
 
 helper :: proc() {
   jailed strict {
-    _ = reviewer("レビュー — once more")
+    _ = ask reviewer("レビュー — once more")
   }
 }
 
@@ -699,7 +699,7 @@ builder :: service(interval) {
   on_run proc(run: afkd.Run) {
     topics := ["レビュー", "once more"]
     asked := fn.map(topics, proc(t: str) -> bool {
-      _ = reviewer("go over #{t}")
+      _ = ask reviewer("go over #{t}")
       true
     })
     _ = asked

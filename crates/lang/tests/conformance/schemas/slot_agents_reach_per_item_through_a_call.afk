@@ -17,7 +17,7 @@ Target :: schema {
 staging :: Target {
   host "staging.example.com"
   on_done proc() {
-    _ = groomer("groom the deploy of #{staging.host} — 日本")
+    _ = ask groomer("groom the deploy of #{staging.host} — 日本")
   }
 }
 

@@ -1,9 +1,10 @@
 // case: check
 // spec: 7.3, 7.2, 7.5
-// A call to an agent or a session takes, after its prompt, the named-only settings it sets
-// for itself for that call alone: `timeout` on every kind, and `model` and `effort` on
-// claude and codex, each of the type the call that makes the agent gives it. An effort is
-// written as an expression writes the kind's words: a member, a constant, a parameter.
+// A call to an agent or a session, asked with `ask`, takes, after its prompt, the named-only
+// settings it sets for itself for that call alone: `timeout` on every kind, and `model` and
+// `effort` on claude and codex, each of the type the call that makes the agent gives it. An
+// effort is written as an expression writes the kind's words: a member, a constant, a
+// parameter.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/scribe"
@@ -19,31 +20,31 @@ writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier Large }
 
 review :: proc(a: claude.Agent, diff: str, model: str, ~effort: claude.Effort, ~t: duration) -> str {
-  quick := a("Review this diff:\n#{diff}")
-  deep := a("Review this diff:\n#{diff}", model=model, effort=effort, timeout=t)
+  quick := ask a("Review this diff:\n#{diff}")
+  deep := ask a("Review this diff:\n#{diff}", model=model, effort=effort, timeout=t)
   (quick ?? "") + (deep ?? "")
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    a := critic("Review this diff — 日本 ✓", model="opus", effort=High, timeout=2h)
-    b := critic("again", model="claude-opus-5 — preview")
-    c := critic("and again", effort=THOROUGH)
-    d := critic("once more", timeout=90s)
-    e := reviewer("check it", model="gpt-5.1-codex-mini", effort=Minimal, timeout=45m)
-    f := reviewer("check it hard", effort=Xhigh)
-    n := reviewer("one more pass", timeout=10m)
-    files := finder("find every invalid file", effort=claude.Effort.Max) ?? []
+    a := ask critic("Review this diff — 日本 ✓", model="opus", effort=High, timeout=2h)
+    b := ask critic("again", model="claude-opus-5 — preview")
+    c := ask critic("and again", effort=THOROUGH)
+    d := ask critic("once more", timeout=90s)
+    e := ask reviewer("check it", model="gpt-5.1-codex-mini", effort=Minimal, timeout=45m)
+    f := ask reviewer("check it hard", effort=Xhigh)
+    n := ask reviewer("one more pass", timeout=10m)
+    files := ask finder("find every invalid file", effort=claude.Effort.Max) ?? []
     local := claude.agent(model="haiku")
-    g := local("draft", model="sonnet", effort=Low)
+    g := ask local("draft", model="sonnet", effort=Low)
     chat := claude.session(critic)
-    h := chat("first", model="opus", effort=High, timeout=40m)
-    i := chat("second")
+    h := ask chat("first", model="opus", effort=High, timeout=40m)
+    i := ask chat("second")
     notes := codex.session(reviewer, key="notes — メモ ✓")
-    j := notes("first", model="gpt-5.1-codex-mini", effort=High, timeout=15m)
-    _ = writer("draft the notes", timeout=5m)
-    l := thinker("think it over", timeout=1h)
-    m := critic(`
+    j := ask notes("first", model="gpt-5.1-codex-mini", effort=High, timeout=15m)
+    _ = ask writer("draft the notes", timeout=5m)
+    l := ask thinker("think it over", timeout=1h)
+    m := ask critic(`
       Read the plan.
       `
     , model="opus")

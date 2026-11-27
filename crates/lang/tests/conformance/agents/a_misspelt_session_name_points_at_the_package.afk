@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
-ask :: proc(s: claude.Sesion) { } // error: unknown type "claude.Sesion" // hint: did you mean "claude.Session"?
+consult :: proc(s: claude.Sesion) { } // error: unknown type "claude.Sesion" // hint: did you mean "claude.Session"?
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

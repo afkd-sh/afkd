@@ -867,7 +867,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
             Some(
                 "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\n\n\
                  standup :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
-                 notes.scribe(\"write up the standup\")\n  }\n}\n",
+                 ask notes.scribe(\"write up the standup\")\n  }\n}\n",
             ),
             package.as_path(),
             3,

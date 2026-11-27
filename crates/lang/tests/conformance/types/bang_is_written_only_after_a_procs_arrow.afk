@@ -37,7 +37,7 @@ maybe :: proc() -> !? { // error: `!` is never optional // hint: drop the ?
 
 handler :: proc(on_err: proc(why: str) -> !?) { } // error: `!` is never optional // hint: drop the ?, or write (proc(…) -> !)? for a proc value that may be nil
 
-ask :: proc(a: claude.Agent -> !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+consult :: proc(a: claude.Agent -> !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

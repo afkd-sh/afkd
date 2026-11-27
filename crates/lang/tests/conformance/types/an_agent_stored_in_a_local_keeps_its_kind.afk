@@ -8,10 +8,10 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     mut a := builder
-    _ = a("go")
+    _ = ask a("go")
     $ echo #{a.cost}
     for w in [builder] {
-      _ = w("x")
+      _ = ask w("x")
       $ echo #{w.turns}
     }
     a = reviewer // error: expected claude.Agent, found codex.Agent // note: a is declared here (daemon.afk:10)
@@ -19,7 +19,7 @@ site :: service(manual) {
     m["y"] = reviewer // error: expected claude.Agent, found codex.Agent
     mut l := [builder]
     list.push(mut l, reviewer) // error: expected claude.Agent, found codex.Agent
-    _ = builder("go")
+    _ = ask builder("go")
     $ echo "#{builder.cost} #{len(m)} #{len(l)}"
   }
 }

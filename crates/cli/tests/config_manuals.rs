@@ -2820,7 +2820,7 @@ heavy :: queue { capacity 2 }
 
 ship_task :: proc(run: afkd.Run) {
   jailed repo_only {
-    scribe(`
+    ask scribe(`
       Prose, never config: do not send to nightwatch or enter
       jailed scratch_only here, though both are declared below.
       Wide, and unicode: 世界 ✓. Write to #{run.scratch_dir}/plan.md.
@@ -2955,7 +2955,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // use of each framed kind, a backtick prompt and a comment and a `$` line that name
     // other things (which the scanner must not read as code), unicode in the text, a
     // qualified name (defined by its own package), and a repeat of a name already framed.
-    let partial = "reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
+    let partial = "ask reviewer(`\n  Review the diff — 差分を確認して.\n  Then enter \
                    jailed nothing: this is prose.\n  `\n)\n\
                    // afkd.run(\"ghost\") in a comment frames nothing\n\
                    jailed repo_only {\n  $ cargo test -- jailed nothing\n}\n\
@@ -2963,7 +2963,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
                    afkd.run(\"cleanup_pass\")\n\
                    afkd.stop(self)\n\
                    afkd.run(\"shared.nightly\")\n\
-                   _ = reviewer(\"again, #{run.id}\") ?? fail(\"no review\")\n";
+                   _ = ask reviewer(\"again, #{run.id}\") ?? fail(\"no review\")\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
     // prompt's, the comment's and the command's prose never became a definition.
@@ -2985,8 +2985,9 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     );
     // A call of a parameter, a local or a loop variable frames nothing: the fence already
     // has that agent, and a second one of the same name would clash with it.
-    let bound = "ask :: proc(a: claude.Agent, prompt: str) -> str {\n  r := a(prompt) ?? \"\"\n  \
-                 for b in [ a ] {\n    _ = b(r)\n  }\n  return r\n}\n";
+    let bound =
+        "consult :: proc(a: claude.Agent, prompt: str) -> str {\n  r := ask a(prompt) ?? \"\"\n  \
+                 for b in [ a ] {\n    _ = ask b(r)\n  }\n  return r\n}\n";
     assert_eq!(frame_definitions(bound, afkd_app::agents()), "");
 
     // The qualified name is not framed, so this half validates without it.
@@ -3322,7 +3323,7 @@ coder :: agent(claude) {
 A call is a statement in a slot:
 
 ```afk fragment
-coder(`
+ask coder(`
   Implement task/README.md — keep it small, ünïcode and all.
   `
 )
@@ -3498,7 +3499,7 @@ fn an_each_fence_is_checked_one_alternative_at_a_time() {
 const FRAGMENTS_PAGE: &str = r#"# Fragments
 
 ```afk fragment
-reply := reviewer(`
+reply := ask reviewer(`
   差分を確認して ✓
   `
 )
@@ -3506,7 +3507,7 @@ if reply.error != nil{ fail("échec") }
 ```
 
 ```afk fragment
-coder(`
+ask coder(`
   Implement task/README.md — keep it small, ünïcode and all.
   `
 )
@@ -3530,7 +3531,7 @@ fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
     };
     assert!(
         statements.message.starts_with("fragments.md:3: ")
-            && statements.message.contains("reply := reviewer(`"),
+            && statements.message.contains("reply := ask reviewer(`"),
         "{}",
         statements.message
     );
@@ -3538,7 +3539,7 @@ fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
     assert_eq!((rewrite.first, rewrite.lines), (4, 5));
     assert_eq!(
         rewrite.text,
-        "reply := reviewer(`\n  差分を確認して ✓\n  `\n)\nif reply.error != nil { fail(\"échec\") }\n"
+        "reply := ask reviewer(`\n  差分を確認して ✓\n  `\n)\nif reply.error != nil { fail(\"échec\") }\n"
     );
     assert!(
         unparsed.message.starts_with("fragments.md:22: ")
@@ -6366,7 +6367,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
         "import \"afkd\"\nimport \"svc:interval\"\nimport \"ai:claude\"\n\n\
          reviewer :: agent(claude) { model \"opus\" }\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run proc(run: afkd.Run) {\n    reviewer(\"review\")\n  }\n}\n",
+         on_run proc(run: afkd.Run) {\n    ask reviewer(\"review\")\n  }\n}\n",
     );
     let empty_path = tempfile::TempDir::new().expect("tempdir");
     let out = run_subcommand_with_env(

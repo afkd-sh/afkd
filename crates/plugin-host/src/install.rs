@@ -2091,7 +2091,7 @@ scribe :: agent(claude) {
 }
 
 deep :: proc(run: afkd.Run) {
-  fast("groom the board — 看板を整理して")
+  ask fast("groom the board — 看板を整理して")
 }
 
 cards :: service(kanban) {
@@ -2104,7 +2104,7 @@ cards :: service(kanban) {
 
 quiet :: service(manual) {
   on_run proc(run: afkd.Run) {
-    scribe("記録: note it")
+    ask scribe("記録: note it")
   }
 }
 "#;
@@ -2119,7 +2119,7 @@ scribe :: agent(claude) {
 
 quiet :: service(manual) {
   on_run proc(run: afkd.Run) {
-    scribe("記録: note it")
+    ask scribe("記録: note it")
   }
 }
 "#;

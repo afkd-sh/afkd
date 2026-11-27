@@ -367,7 +367,7 @@ fn cases() -> Vec<Case> {
             rule: "unknown-model",
             tree: entry(main(&format!(
                 "critic :: agent(claude) {{ model \"claude-sonnet-6\"; allow \"Read\" }}\n\n{}",
-                manual("    _ = critic(\"レビュー — review ✓\")\n")
+                manual("    _ = ask critic(\"レビュー — review ✓\")\n")
             ))),
             headline: "daemon.afk:3:33: warning: unknown-model: unrecognized model \
                        `claude-sonnet-6` in agent `critic` — forwarded to the worker as written",
@@ -785,7 +785,7 @@ fn an_unknown_sonnet_is_hinted_no_older_generation() {
     // no hint at all, where the edit distance alone would offer `claude-sonnet-5`.
     let block = lone_finding(&main(&format!(
         "critic :: agent(claude) {{ model \"claude-sonnet-6\" }}\n\n{}",
-        manual("    _ = critic(\"レビュー — review ✓\")\n")
+        manual("    _ = ask critic(\"レビュー — review ✓\")\n")
     )));
     assert_eq!(
         block,
@@ -799,7 +799,7 @@ fn an_unknown_sonnet_is_hinted_no_older_generation() {
     // edit distance once found.
     let block = lone_finding(&main(&format!(
         "critic :: agent(claude) {{ model \"claude-sonet-5-5\" }}\n\n{}",
-        manual("    _ = critic(\"レビュー — review ✓\")\n")
+        manual("    _ = ask critic(\"レビュー — review ✓\")\n")
     )));
     assert!(
         block.ends_with("  hint: did you mean `claude-sonnet-5-5`?\n"),
@@ -812,7 +812,7 @@ fn the_newest_claude_models_lint_clean() {
     let config = main(&format!(
         "critic :: agent(claude) {{ model \"claude-sonnet-5-5\" }}\n\
          scout :: agent(claude) {{ model \"claude-haiku-5-5\" }}\n\n{}",
-        manual("    _ = critic(\"レビュー — review ✓\")\n    _ = scout(\"偵察\")\n")
+        manual("    _ = ask critic(\"レビュー — review ✓\")\n    _ = ask scout(\"偵察\")\n")
     ));
     let dir = dir_with_config(&config);
     let (stdout, stderr, code) = lint(dir.path(), &[]);

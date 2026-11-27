@@ -210,7 +210,7 @@ coder :: agent(claude) {
 }
 
 helper :: proc() {
-  match coder("go — 日本語で") {
+  match ask coder("go — 日本語で") {
     Ok(_) => { }
     Err(e) => fail("coder: #{e.message}")
   }

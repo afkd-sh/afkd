@@ -390,7 +390,7 @@ impl Canon<'_> {
                         && matches!(&field.value.kind, ExprKind::Name(value) if *value == field.name.name);
                 }
             }
-            ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Paren(inner) | ExprKind::Ask(inner) => self.expr(inner),
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);

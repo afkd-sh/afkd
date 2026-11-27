@@ -352,7 +352,7 @@ fn none_is_no_settings_word_and_password_nil_stays() {
             "manual",
             "",
             "    jailed work_jail {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
-             _ = cold(\"summarise the notes — 日本語 ✓\\nthen list the risks\") ?? fail(\"no summary\")\n",
+             _ = ask cold(\"summarise the notes — 日本語 ✓\\nthen list the risks\") ?? fail(\"no summary\")\n",
         );
         let daemon = "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n";
         main(&format!("{daemon}\n{jail}\n{cold}\n{notes}"))
@@ -918,7 +918,7 @@ fn a_bad_effort_or_permission_mode_still_fails() {
                 "review",
                 "manual",
                 "",
-                "    _ = critic(\"レビュー — review ✓\")\n"
+                "    _ = ask critic(\"レビュー — review ✓\")\n"
             )
         )));
         let (stdout, stderr, code) = validate(dir.path());
@@ -939,6 +939,33 @@ fn a_bad_effort_or_permission_mode_still_fails() {
 }
 
 #[test]
+fn an_agent_called_without_ask_is_refused_with_the_call_written_with_it() {
+    // reference §7.3: an agent is asked, `ask critic(prompt)`, and a call to one that stands
+    // bare is the one error, whose hint writes the call with `ask`, the prompt and the
+    // settings for the one call as written, wide glyphs included.
+    let dir = dir_with_config(&main(&format!(
+        "critic :: agent(claude) {{ model \"sonnet\" }}\n\n{}",
+        service(
+            "review",
+            "manual",
+            "",
+            "    _ = critic(\"review — 査読\", model=\"opus\")\n"
+        )
+    )));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("error: critic is an agent, call it with ask"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: ask critic(\"review — 査読\", model=\"opus\")"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+}
+
+#[test]
 fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
     // reference §3.7, §7.1, §7.3: a positional argument past an agent call's prompt, or any
     // positional one to `claude.agent`, is the error of the first setting that takes its
@@ -950,9 +977,9 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
         "manual",
         "",
         "    fast := claude.agent(\"opus\")\n    \
-         _ = reviewer(\"review the diff — 差分 ✓\", \"opus\")\n    \
-         _ = reviewer(\"review the diff — 差分 ✓\", 5m)\n    \
-         _ = reviewer(\"review the diff — 差分 ✓\", [ 1 ])\n",
+         _ = ask reviewer(\"review the diff — 差分 ✓\", \"opus\")\n    \
+         _ = ask reviewer(\"review the diff — 差分 ✓\", 5m)\n    \
+         _ = ask reviewer(\"review the diff — 差分 ✓\", [ 1 ])\n",
     );
     let dir = dir_with_config(&main(&format!("{reviewer}\n{review}")));
     let (stdout, stderr, code) = validate(dir.path());
@@ -994,7 +1021,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
         "    listed := claude.agent([ ])\n    \
          ping([ ])\n    \
          ping({ })\n    \
-         _ = reviewer(\"review the diff — 差分 ✓\", [ ])\n",
+         _ = ask reviewer(\"review the diff — 差分 ✓\", [ ])\n",
     );
     let dir = dir_with_config(&main(&format!("{decls}\n{review}")));
     let (stdout, stderr, code) = validate(dir.path());
@@ -1235,7 +1262,7 @@ fn a_setting_and_code_write_a_member_bare_and_no_dotted_form_is_left() {
             "",
             &format!(
                 "    critic := claude.agent(model=\"sonnet\", effort={effort})\n    \
-                 _ = critic(\"レビュー — review ✓\")\n"
+                 _ = ask critic(\"レビュー — review ✓\")\n"
             ),
         ))
     };

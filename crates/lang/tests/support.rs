@@ -692,6 +692,7 @@ fn expr(e: &Expr) -> String {
             format!("{head}{{{}}}", fields.join(", "))
         }
         ExprKind::Paren(inner) => format!("({})", expr(inner)),
+        ExprKind::Ask(call) => format!("(ask {})", expr(call)),
         ExprKind::Unary { op, operand } => format!("({}{})", op.as_str(), expr(operand)),
         ExprKind::Binary { op, lhs, rhs, .. } => {
             format!("({} {} {})", expr(lhs), op.as_str(), expr(rhs))
@@ -1160,7 +1161,9 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
                 hold_expr(&field.value, out);
             }
         }
-        ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => hold_expr(inner, out),
+        ExprKind::Paren(inner) | ExprKind::Ask(inner) | ExprKind::Unary { operand: inner, .. } => {
+            hold_expr(inner, out);
+        }
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Index {
             base: lhs,

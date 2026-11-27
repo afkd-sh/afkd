@@ -33,7 +33,7 @@ pick :: proc(model: str) -> int {
     effort=effort,
     timeout=30s,
   )
-  match ag("pick a number", timeout=2m, effort=effort) {
+  match ask ag("pick a number", timeout=2m, effort=effort) {
     Ok(n) => n
     Err(e) => fail("no number: #{e.message}")
   }
@@ -69,8 +69,8 @@ site :: service(manual) {
     key := "notes — メモ ✓"
     kept := claude.session(coder, key=key)
     model := "sonnet"
-    said := chat("again", model=model)
-    more := kept("once more", model=model, timeout=10m)
+    said := ask chat("again", model=model)
+    more := ask kept("once more", model=model, timeout=10m)
     $ echo "#{said ?? ""} #{more ?? ""}"
   }
 }

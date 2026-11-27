@@ -14,16 +14,16 @@ scout :: agent(shadow) { tools "web", "maps — 日本" }
 ///   names : The tools the scout holds.
 ///
 /// Returns the scout's answer.
-ask :: proc(names: list[str]) -> str {
+consult :: proc(names: list[str]) -> str {
   picked := shadow.agent(tools=names)
-  picked("Chart the bay.") ?? ""
+  ask picked("Chart the bay.") ?? ""
 }
 
 survey :: service(manual) {
   on_run proc(run: afkd.Run) {
     local := shadow.agent(tools=[ "web" ])
-    _ = local("Map the coast.")
-    _ = scout("Find the harbour.")
-    _ = ask([ "sonar" ])
+    _ = ask local("Map the coast.")
+    _ = ask scout("Find the harbour.")
+    _ = consult([ "sonar" ])
   }
 }

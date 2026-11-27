@@ -9,8 +9,8 @@ coder :: agent(claude) {
 }
 
 main :: proc(args: list[str]) {
-  a := coder("remember the word kiwi and answer only ok")
+  a := ask coder("remember the word kiwi and answer only ok")
   io.println("1: #{a ?? ""}")
-  b := coder("what word did i ask you to remember? answer with the word only, or none")
+  b := ask coder("what word did i ask you to remember? answer with the word only, or none")
   io.println("2: #{b ?? ""}")
 }

@@ -45,7 +45,7 @@ prep :: proc() {
 add :: proc(a: int, b: int) -> int {
   prep()
   _ = fs.write_file("notes — メモ.md", "#{a} + #{b}\n")
-  match ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
+  match ask ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
     Ok(sum) => return sum
     Err(e) => fail(e.message)
   }

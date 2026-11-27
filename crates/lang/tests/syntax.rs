@@ -540,11 +540,11 @@ fn every_statement_form() {
       sh("./deploy.sh", timeout=15m)
     }
   }
-  reply := critic(`
+  reply := ask critic(`
     Is this diff safe to ship? Answer yes or no.
     `
   )
-  coder("implement task/README.md, try #{attempt + 1} of #{tries}")
+  ask coder("implement task/README.md, try #{attempt + 1} of #{tries}")
   $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
   return reply.value == "yes""#;
     assert_body(
@@ -577,8 +577,8 @@ parallel(max=2) for check in CHECKS
 jailed repo_jail
   with env.vars({DEPLOY_ENV: target})
     sh("./deploy.sh", timeout=15m)
-reply := critic(`Is this diff safe to ship? Answer yes or no.`)
-coder("implement task/README.md, try #{(attempt + 1)} of #{tries}")
+reply := (ask critic(`Is this diff safe to ship? Answer yes or no.`))
+(ask coder("implement task/README.md, try #{(attempt + 1)} of #{tries}"))
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
 return (reply.value == "yes")"#,
     );
@@ -1022,7 +1022,7 @@ fn a_pipe_parses_to_the_call_written_out() {
 
 #[test]
 fn an_arrow_to_an_agent_is_one_error_whose_hint_writes_the_call() {
-    // An agent is called with its prompt (§3.7): `<-` is reported at the arrow with the
+    // An agent is asked with its prompt (§7.3): `<-` is reported at the arrow with the
     // call it means, copied from the source, and the whole stands as one error node, so
     // nothing more is reported. An agent through an index reaches it as a statement, a
     // part over several lines shows as `…`, and a prompt that does not parse as `prompt`.
@@ -1054,7 +1054,7 @@ fn an_arrow_to_an_agent_is_one_error_whose_hint_writes_the_call() {
         );
         assert!(
             found.contains(&format!(
-                "hint: an agent is called with its prompt: {hint}\n"
+                "hint: an agent is asked with its prompt: ask {hint}\n"
             )),
             "{body:?}: {found}"
         );
@@ -1062,10 +1062,84 @@ fn an_arrow_to_an_agent_is_one_error_whose_hint_writes_the_call() {
     }
     let found = support::parse_diagnostics("p :: proc() {\n  r := critic <- )\n}\n");
     assert!(
-        found.contains("hint: an agent is called with its prompt: critic(prompt)\n"),
+        found.contains("hint: an agent is asked with its prompt: ask critic(prompt)\n"),
         "{found}"
     );
     assert!(found.contains("error: expected an expression"), "{found}");
+}
+
+#[test]
+fn ask_binds_to_the_call_it_stands_before_and_the_rest_applies_to_the_reply() {
+    // `ask` is a level-1 primary that reads its operand's postfix run up to and including
+    // the first argument list (§3.1, §7.3): `??` and `|>` bind looser, and `.field` and `[i]`
+    // after the call read the asked result.
+    assert_expr("ask critic(p) ?? \"\"", "((ask critic(p)) ?? \"\")");
+    assert_expr("ask c.critic(p).cost", "(ask c.critic(p)).cost");
+    assert_expr(
+        "ask crew.chat(\"and now?\")[0]",
+        "(ask crew.chat(\"and now?\"))[0]",
+    );
+    assert_expr(
+        "ask critic(p, model=\"opus\", timeout=2h)",
+        "(ask critic(p, model=\"opus\", timeout=2h))",
+    );
+    assert_expr("ask critic(p) |> str.trim", "str.trim((ask critic(p)))");
+    assert_expr("[ask critic(p)]", "[(ask critic(p))]");
+    // The expression kinds: an `ask` over a call over a field, and its span from the word.
+    let src = "X :: ask c.critic(p).cost\n";
+    let parsed = parse(src, support::agents());
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Const(value) = &decl.value else {
+        panic!("a constant");
+    };
+    let ExprKind::Field { base, .. } = &value.kind else {
+        panic!("a field of the asked result: {value:?}");
+    };
+    let ExprKind::Ask(call) = &base.kind else {
+        panic!("an ask under the field: {base:?}");
+    };
+    assert!(matches!(call.kind, ExprKind::Call { .. }), "{call:?}");
+    assert_eq!(&src[base.span.start..base.span.end], "ask c.critic(p)");
+    // A `match` takes the asked reply as its subject, as a statement and as a value.
+    let src = "p :: proc() {\n  match ask critic(p) {\n    Ok(v) => stop()\n    Err(e) => stop()\n  }\n  x := match ask critic(p) {\n    Ok(v) => v\n    Err(e) => fail(e.message)\n  }\n}\nq :: proc() -> str {\n  return match ask critic(p) {\n    Ok(v) => v\n    Err(e) => fail(e.message)\n  }\n}\n";
+    assert_eq!(support::parse_diagnostics(src), "");
+    let parsed = parse(src, support::agents());
+    let [Item::Decl(p), Item::Decl(q)] = parsed.file.items.as_slice() else {
+        panic!("two procs");
+    };
+    let (DeclValue::Proc(p), DeclValue::Proc(q)) = (&p.value, &q.value) else {
+        panic!("two procs");
+    };
+    let subject_is_asked = |stmt: &afkd_lang::ast::MatchStmt| matches!(&stmt.value.kind, ExprKind::Ask(call) if matches!(call.kind, ExprKind::Call { .. }));
+    let StmtKind::Match(stmt) = &p.body.stmts[0].kind else {
+        panic!("a match statement");
+    };
+    assert!(subject_is_asked(stmt));
+    let StmtKind::Let { value, .. } = &p.body.stmts[1].kind else {
+        panic!("a local");
+    };
+    let ExprKind::Match(stmt) = &value.kind else {
+        panic!("a match value: {value:?}");
+    };
+    assert!(subject_is_asked(stmt));
+    let StmtKind::Return(values) = &q.body.stmts[0].kind else {
+        panic!("a return");
+    };
+    let ExprKind::Match(stmt) = &values[0].kind else {
+        panic!("a match value: {:?}", values[0]);
+    };
+    assert!(subject_is_asked(stmt));
+}
+
+#[test]
+fn a_missing_comma_before_an_ask_is_the_arguments_missing_comma() {
+    // `ask` starts an expression, so an argument item that follows another with no `,` is
+    // read as one and reported, not skipped.
+    let found = support::parse_diagnostics("p :: proc() {\n  f(a ask critic(p))\n}\n");
+    assert!(found.contains("error:"), "{found}");
+    assert!(found.contains("`,`"), "{found}");
 }
 
 #[test]
@@ -1284,7 +1358,7 @@ proptest! {
 fn a_typed_local_names_its_type_and_its_braces_are_a_block() {
     // `IDENT :` reaching a bare `=` on its line is a typed local, so the braces around it
     // are a block; a struct literal and a map keep their meaning.
-    let body = r#"reply: claude.Reply = coder(`
+    let body = r#"reply: claude.Reply = ask coder(`
     Review the café diff — 差分を確認.
     `
 )
@@ -1301,7 +1375,7 @@ m := Repo{
 }"#;
     assert_body(
         body,
-        r#"reply: claude.Reply = coder(`Review the café diff — 差分を確認.`)
+        r#"reply: claude.Reply = (ask coder(`Review the café diff — 差分を確認.`))
 home: str? = nil
 status: afkd.Process_Result = $ git status --short
 if ok

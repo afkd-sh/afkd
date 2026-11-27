@@ -4,7 +4,7 @@ review :: proc(diff: str) -> bool {
   critic :: agent(claude) { model "opus" }
   MAX_TRIES :: 3
   for _ in 0..<MAX_TRIES {
-    match critic("is this safe? #{diff}") {
+    match ask critic("is this safe? #{diff}") {
       Ok(_) => return true
       Err(_) => { }
     }
@@ -13,13 +13,13 @@ review :: proc(diff: str) -> bool {
 }
 
 other :: proc() {
-  r := critic("hi — 日本") // error: unknown name "critic"
+  r := ask critic("hi — 日本") // error: unknown name "critic"
   n := MAX_TRIES // error: unknown name "MAX_TRIES"
 }
 
 site :: service(interval) {
   every 30m
   on_run proc(run: afkd.Run) {
-    critic("from a slot") // error: unknown name "critic"
+    ask critic("from a slot") // error: unknown name "critic"
   }
 }

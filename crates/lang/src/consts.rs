@@ -1506,6 +1506,8 @@ impl<'p> Resolver<'p, '_> {
                 None if self.is_inspect(cx, callee) => None,
                 None => self.not_load_time(cx, span, "a call"),
             },
+            // An agent is asked while a run goes on, never at load: the call is not known.
+            ExprKind::Ask(_) => self.not_load_time(cx, span, "a call"),
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
             ExprKind::If(_)
             | ExprKind::Match(_)
@@ -1914,7 +1916,7 @@ impl<'p> Resolver<'p, '_> {
             }
             // The checker's: `inspect` is only for tests.
             ExprKind::Call { callee, .. } if self.is_inspect(cx, callee) => {}
-            ExprKind::Call { .. } => {
+            ExprKind::Call { .. } | ExprKind::Ask(_) => {
                 self.not_load_time(cx, expr.span, "a call");
             }
             ExprKind::Shell(_) => {

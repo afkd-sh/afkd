@@ -20,7 +20,9 @@ reindex_search :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run proc(run) {
-    match maintainer("Rebuild the search index from scratch and report the new document count.") {
+    match ask maintainer(
+      "Rebuild the search index from scratch and report the new document count.",
+    ) {
       Ok(_) => { }
       Err(e) => fail("maintainer: #{e.message}")
     }

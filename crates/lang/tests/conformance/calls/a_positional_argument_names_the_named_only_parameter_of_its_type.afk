@@ -15,12 +15,12 @@ ping :: proc(~at := 0) { }
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     fast := claude.agent("opus") // error: model is named-only // hint: pass it by name: model="opus"
-    _ = reviewer("x", "opus") // error: model is named-only // hint: pass it by name: model="opus"
-    _ = reviewer("x", 5m) // error: timeout is named-only // hint: pass it by name: timeout=5m
-    _ = reviewer("x", High) // error: effort is named-only // hint: pass it by name: effort=High
-    _ = reviewer("x", [ 1 ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a list[int]
+    _ = ask reviewer("x", "opus") // error: model is named-only // hint: pass it by name: model="opus"
+    _ = ask reviewer("x", 5m) // error: timeout is named-only // hint: pass it by name: timeout=5m
+    _ = ask reviewer("x", High) // error: effort is named-only // hint: pass it by name: effort=High
+    _ = ask reviewer("x", [ 1 ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a list[int]
     chat := claude.session(reviewer)
-    _ = chat("x", "opus — 作品") // error: model is named-only // hint: pass it by name: model="opus — 作品"
+    _ = ask chat("x", "opus — 作品") // error: model is named-only // hint: pass it by name: model="opus — 作品"
     notify("deploy — 配備 ✓", 3) // error: retries is named-only // hint: pass it by name: retries=3
     retries := 5
     notify("deploy — 配備 ✓", retries) // error: retries is named-only // hint: pass it by name: retries=retries

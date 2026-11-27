@@ -56,12 +56,12 @@ daily :: service(manual) {
     again := twice
     typed: proc(y: int) -> int = fn.partial(add, x=3)
     local := claude.agent(tools=[ add_two, TENFOLD, again ])
-    _ = local("Add — 足して.")
-    _ = adder("Add.", tools=[ typed ])
+    _ = ask local("Add — 足して.")
+    _ = ask adder("Add.", tools=[ typed ])
     if run.id != "" {
-      _ = local("Add in a block — ブロック.", tools=[ add_two ])
+      _ = ask local("Add in a block — ブロック.", tools=[ add_two ])
       step := double
-      _ = local("Double.", tools=[ step ])
+      _ = ask local("Double.", tools=[ step ])
     } else {
       mut step := fn.partial(scale, by=2)
       step = fn.partial(scale, by=3)

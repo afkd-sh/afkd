@@ -9,7 +9,7 @@ develop :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ notify "#{self.name} as #{develop.1.name}"
     code := (sh("cargo test") ?? fail("no tests")).exit // error: afkd.Process_Result has no field "exit" // hint: its fields are stdout, stderr and duration
-    reply := reviewer("review the diff")
+    reply := ask reviewer("review the diff")
     cost := reviewer.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
     turns := reviewer.turns + 1
     spent := reply.turns // error: result[str, codex.Error] has no field "turns" // hint: read turns off the agent, which sums its sends this run: <agent>.turns
@@ -20,8 +20,8 @@ develop :: service(manual) {
   }
 }
 
-ask :: proc(a: codex.Agent, prompt: str, m: map[str, str]) -> str {
-  r := a(prompt)
+consult :: proc(a: codex.Agent, prompt: str, m: map[str, str]) -> str {
+  r := ask a(prompt)
   s := a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
   x := m.1 // error: .1 selects a service's instance copy // note: this is a map[str, str] // hint: drop .1
   r ?? ""

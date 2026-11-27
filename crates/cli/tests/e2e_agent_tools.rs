@@ -42,11 +42,11 @@ worker :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{
       Ok(_) => {{
-        match named("names") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-        match ruled("a rule") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-        match two_rules("two rules") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-        match denied("denied") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
-        match unbounded("no allow") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask named("names") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask ruled("a rule") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask two_rules("two rules") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask denied("denied") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
+        match ask unbounded("no allow") {{ Ok(_) => {{ }}; Err(e) => fail(e.message) }}
         $ touch {DONE}
       }}
       Err(_) => {{ }}

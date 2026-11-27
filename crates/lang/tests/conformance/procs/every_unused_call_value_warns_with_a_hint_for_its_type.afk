@@ -33,8 +33,8 @@ checks :: proc(xs: list[str], path: str, card: kanban.Card, ~web: afkd.Service) 
   "literal" // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it
   sh("cargo test") // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)
   git.fetch("origin", "master") // warning: the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used // hint: match it, as in match git.fetch(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
-  // warning-next: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = critic(…)
-  critic(`
+  // warning-next: the result[str, claude.Error] that ask critic(…) returns is never used // hint: match it, as in match ask critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask critic(…)
+  ask critic(`
     Review the tree. 日本語でも可。
     `
   )

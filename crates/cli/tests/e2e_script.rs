@@ -1132,7 +1132,7 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
     );
     let script = place.write(
         "review.afk",
-        "import \"ai:claude\"\n\nreviewer :: agent(claude)\n\nmain :: proc(args: list[str]) {\n  r := reviewer(\"go\")\n  $ echo said #{r ?? \"nothing\"}\n}\n",
+        "import \"ai:claude\"\n\nreviewer :: agent(claude)\n\nmain :: proc(args: list[str]) {\n  r := ask reviewer(\"go\")\n  $ echo said #{r ?? \"nothing\"}\n}\n",
     );
     let path = format!(
         "{}:{}",
@@ -1179,7 +1179,7 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let script = place.write(
         "ask.afk",
         &format!(
-            "import \"ai:{kind}\"\n\nbot :: agent({kind})\n\nmain :: proc(args: list[str]) {{\n  match bot(\"List the first three primes.\") {{\n    Ok(_) => $ echo finished\n    Err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
+            "import \"ai:{kind}\"\n\nbot :: agent({kind})\n\nmain :: proc(args: list[str]) {{\n  match ask bot(\"List the first three primes.\") {{\n    Ok(_) => $ echo finished\n    Err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
         ),
     );
     let path = format!(
@@ -1272,7 +1272,7 @@ import "std:io"
 adder :: agent(claude) -> int {{ timeout {timeout} }}
 
 main :: proc() {{
-  match adder("What is 5 + 6? — 合計") {{
+  match ask adder("What is 5 + 6? — 合計") {{
     Ok(sum) => io.println("#{{sum}}")
     Err(e) => fail("no sum: #{{e.message}}")
   }}
@@ -1383,7 +1383,7 @@ import "std:io"
 ag :: agent(claude) -> int
 
 add :: proc(a: int, b: int) -> int {
-  match ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
+  match ask ag("Respond with the sum of #{a} + #{b}\nReply with the number alone.") {
     Ok(sum) => return sum
     Err(e) => fail(e.message)
   }
@@ -4326,7 +4326,7 @@ fn a_scripts_per_item_agent_is_refused_before_it_runs() {
     let place = Place::new();
     let file = place.write(
         "kiwi.afk",
-        "import \"ai:claude\"\nimport \"std:io\"\n\ncoder :: agent(claude) {\n  model   \"haiku\"\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
+        "import \"ai:claude\"\nimport \"std:io\"\n\ncoder :: agent(claude) {\n  model   \"haiku\"\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  a := ask coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := ask coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path], vec!["validate", path]] {

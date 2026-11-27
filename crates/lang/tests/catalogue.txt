@@ -261,7 +261,7 @@ daemon.afk:2:14: error: unexpected `|`
 daemon.afk:5:21: error: unexpected `<-`
   reply := reviewer <- "review the diff — 差分"
                     ^^
-  hint: an agent is called with its prompt: reviewer("review the diff — 差分")
+  hint: an agent is asked with its prompt: ask reviewer("review the diff — 差分")
 == parser/pipe_into_no_call ==
 daemon.afk:1:11: error: right side of |> is not a call
 X :: 1 |> 2
@@ -992,9 +992,9 @@ reviewer :: claude.agent()
             ^^^^^^^^^^^^
   hint: this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)
 == resolve/kind_neutral_agent_type ==
-daemon.afk:3:16: error: unknown type "afkd.Agent"
-ask :: proc(a: afkd.Agent) { }
-               ^^^^^^^^^^
+daemon.afk:3:20: error: unknown type "afkd.Agent"
+consult :: proc(a: afkd.Agent) { }
+                   ^^^^^^^^^^
   hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Jail, afkd.Queue, afkd.Priority, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 == resolve/plugin_named_like_a_package ==
 daemon.afk:2:8: error: plugin name "tools" is also a package imported in this file
@@ -1592,9 +1592,9 @@ stamp :: proc(~at := fail("no stamp — 日本")) {
                      ^^^^^^^^^^^^^^^^^^^^^^^
   hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
 == check/default_names_a_definition ==
-daemon.afk:4:31: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
-ask :: proc(a: claude.Agent = builder) {
-                              ^^^^^^^
+daemon.afk:4:35: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
+consult :: proc(a: claude.Agent = builder) {
+                                  ^^^^^^^
   hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
 == check/inline_proc_param_untyped ==
 daemon.afk:2:16: error: cannot tell the type of n
@@ -1953,6 +1953,21 @@ daemon.afk:6:21: error: codex.Agent has no field "cost"
   $ echo #{reviewer.cost}
                     ^^^^
   hint: its fields are turns and duration
+== check/agent_called_without_ask ==
+daemon.afk:5:7: error: reviewer is an agent, call it with ask
+  _ = reviewer("review the diff — 差分", timeout=1h)
+      ^^^^^^^^
+  hint: ask reviewer("review the diff — 差分", timeout=1h)
+== check/session_called_without_ask ==
+daemon.afk:6:7: error: chat is a session, call it with ask
+  _ = chat("and now? — 次は")
+      ^^^^
+  hint: ask chat("and now? — 次は")
+== check/ask_before_no_agent_call ==
+daemon.afk:6:15: error: ask takes a call to an agent or a session
+  plan := ask format_plan("plan")
+              ^^^^^^^^^^^^^^^^^^^
+  hint: drop the ask: format_plan("plan")
 == check/unknown_bare_word ==
 daemon.afk:3:41: error: unknown name "yes"
   _ = fs.make_dir("/srv/キャッシュ", parents=yes)
@@ -2629,9 +2644,9 @@ daemon.afk:5:17: error: Slot takes 1 type: write Slot[…]
 open :: proc(s: Slot) -> int {
                 ^^^^
 == check/agent_takes_one_reply_type ==
-daemon.afk:3:16: error: claude.Agent takes one reply type in its brackets
-ask :: proc(a: claude.Agent[int, str]) -> int {
-               ^^^^^^^^^^^^^^^^^^^^^^
+daemon.afk:3:20: error: claude.Agent takes one reply type in its brackets
+consult :: proc(a: claude.Agent[int, str]) -> int {
+                   ^^^^^^^^^^^^^^^^^^^^^^
   hint: write the type its replies have: claude.Agent[T]
 == check/generic_decode_not_data ==
 daemon.afk:8:3: error: json.decode in parse reads JSON data, not a duration

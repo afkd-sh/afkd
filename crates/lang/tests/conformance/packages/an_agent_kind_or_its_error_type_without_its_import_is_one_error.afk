@@ -4,9 +4,9 @@ builder :: claude.agent(model="opus") // error: agent kind claude is not importe
 reviewer :: codex.agent(model="gpt-5.1-codex") // error: agent kind codex is not imported in this file // hint: add import "ai:codex" at the top of the file // note: a name from a std collection needs its import in each file that uses it
 
 draft :: proc(task: str) -> result[str, claude.Error] {
-  builder(task)
+  ask builder(task)
 }
 
 again :: proc(task: str) -> result[str, claude.Error] {
-  builder("again: #{task}")
+  ask builder("again: #{task}")
 }

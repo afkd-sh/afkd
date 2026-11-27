@@ -188,14 +188,18 @@ mod tests {
             let _ = writeln!(text, "    行 {i}: #{{1 + 1}}");
             text
         });
-        let ask = |count: usize| {
+        let consult = |count: usize| {
             format!(
-                "ask :: proc() -> str {{\n{}  `\n{prompt}    `\n}}\n",
+                "consult :: proc() -> str {{\n{}  `\n{prompt}    `\n}}\n",
                 steps(count, "  ")
             )
         };
-        assert_eq!(findings(&ask(99)), vec![], "99 steps and the opener: 100");
-        assert_eq!(findings(&ask(100)), vec![(1, long("ask", 101))]);
+        assert_eq!(
+            findings(&consult(99)),
+            vec![],
+            "99 steps and the opener: 100"
+        );
+        assert_eq!(findings(&consult(100)), vec![(1, long("consult", 101))]);
     }
 
     #[test]

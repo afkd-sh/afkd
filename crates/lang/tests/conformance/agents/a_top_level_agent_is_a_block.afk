@@ -40,10 +40,10 @@ writer :: claude.agent( // error: an agent declared with :: is a block: agent(cl
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    verdict: Verdict = critic("review this") ?? Verdict{ pass: false, notes: "" }
-    $ echo "#{verdict.pass} #{reader("r") ?? ""} #{checker("c") ?? ""} #{quick("q") ?? ""}"
-    $ echo "#{fast("f") ?? ""} #{writer("w") ?? ""}"
-    words: list[str] = lister("name three") ?? []
+    verdict: Verdict = ask critic("review this") ?? Verdict{ pass: false, notes: "" }
+    $ echo "#{verdict.pass} #{ask reader("r") ?? ""} #{ask checker("c") ?? ""} #{ask quick("q") ?? ""}"
+    $ echo "#{ask fast("f") ?? ""} #{ask writer("w") ?? ""}"
+    words: list[str] = ask lister("name three") ?? []
     $ echo "#{len(words)}"
   }
 }

@@ -37,7 +37,7 @@ standup_digest :: service(daily) {
       since = "Friday"
     }
     // A call returns a result; `match` reads it here, so a failed one fails the run.
-    match reviewer("Summarize what changed since #{since} and flag anything urgent.") {
+    match ask reviewer("Summarize what changed since #{since} and flag anything urgent.") {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")
     }

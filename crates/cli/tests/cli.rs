@@ -672,7 +672,7 @@ bot :: agent(claude) {
 s :: service(interval) {
   every 1s
   on_run proc(run: afkd.Run) {
-    _ = bot("x")
+    _ = ask bot("x")
   }
 }
 "#,
@@ -988,7 +988,7 @@ discuss :: service(interval) {{
   work_dir "{root}"
 
   on_run proc(run: afkd.Run) {{
-    _ = bot("x")
+    _ = ask bot("x")
   }}
 }}
 "#,

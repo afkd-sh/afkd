@@ -44,18 +44,18 @@ picked :: proc() -> list[proc(worktree_dir: str) -> Build_Run] {
 reviewer :: agent(claude) { tools KIT }
 
 implement :: proc(chat: claude.Session, p: str, project: Project) {
-  r := chat(p, tools=project.tools)
+  r := ask chat(p, tools=project.tools)
   _ = r
 }
 
 others :: proc(chat: claude.Session) {
   xs := [ build, fn.partial(lint, target="docs") ]
-  _ = chat("From a local.", tools=xs)
-  _ = chat("From a call.", tools=picked())
-  _ = chat("From a constant.", tools=KIT)
+  _ = ask chat("From a local.", tools=xs)
+  _ = ask chat("From a call.", tools=picked())
+  _ = ask chat("From a constant.", tools=KIT)
   local := claude.agent(tools=xs)
-  _ = local("A local agent's own.")
-  _ = local("A list from a call.", tools=picked())
+  _ = ask local("A local agent's own.")
+  _ = ask local("A list from a call.", tools=picked())
   builder := claude.agent(tools=KIT)
-  _ = builder("A constant in a local agent's call.")
+  _ = ask builder("A constant in a local agent's call.")
 }

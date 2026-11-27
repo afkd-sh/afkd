@@ -28,7 +28,7 @@ catalog :: service(manual) {
       Ok(found) => {
         for row in found.items {
           if afkd.is_stopping() { break }
-          match researcher("Fill catalog row #{row.id}.") {
+          match ask researcher("Fill catalog row #{row.id}.") {
             Ok(_) => { }
             Err(e) => fail("researcher: #{e.message}")
           }

@@ -6,7 +6,7 @@
 import "ai:claude"
 
 count :: proc(a: claude.Agent) -> int {
-  len(a("count the files") ?? "")
+  len(ask a("count the files") ?? "")
 }
 
 make :: proc() -> claude.Agent {
@@ -20,5 +20,5 @@ use :: proc(model: str) {
   all := [ claude.agent() ] // error: claude.agent(…) makes an agent only as the value of a := local // hint: make it on a line of its own: a := claude.agent(…)
   _ = n
   _ = all
-  _ = writer("go")
+  _ = ask writer("go")
 }

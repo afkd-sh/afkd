@@ -348,7 +348,7 @@ fn a_kind_without_a_reply_refuses_brackets() {
         )
     };
     let steps = |value: &str, kind: &str| {
-        format!("    t: result[{value}, {kind}.Error] = b(\"go\")\n    _ = t\n")
+        format!("    t: result[{value}, {kind}.Error] = ask b(\"go\")\n    _ = t\n")
     };
     // The call's value is text: nothing on the `t` line is reported.
     let errors = errors(&config(&decls("stub"), &steps("str", "stub")));

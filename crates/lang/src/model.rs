@@ -722,7 +722,7 @@ strict :: jail { network [] }
 reviewer :: agent(claude) { model "opus" }
 
 helper :: proc() {
-  _ = reviewer("レビュー — look again")
+  _ = ask reviewer("レビュー — look again")
 }
 
 builder :: service(interval) {

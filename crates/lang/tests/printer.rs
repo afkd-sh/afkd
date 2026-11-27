@@ -873,7 +873,7 @@ quick :: agent(claude)
 
 go :: proc() -> str {
   writer := agent(claude) { model "haiku" }
-  writer("draft") ?? ""
+  ask writer("draft") ?? ""
 }
 "#,
         r#"import "ai:claude"
@@ -891,7 +891,7 @@ quick :: agent(claude)
 
 go :: proc() -> str {
   writer := agent(claude) { model "haiku" }
-  writer("draft") ?? ""
+  ask writer("draft") ?? ""
 }
 "#,
     );
@@ -1188,7 +1188,7 @@ review :: proc(diff: str) -> bool {
   }
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
-    r := critic("is this safe? #{diff}") // asked each time
+    r := ask critic("is this safe? #{diff}") // asked each time
     if (r ?? "") == "yes" { return true }
   }
   false
@@ -1213,7 +1213,7 @@ review :: proc(diff: str) -> bool {
   }
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
-    r := critic("is this safe? #{diff}") // asked each time
+    r := ask critic("is this safe? #{diff}") // asked each time
     if (r ?? "") == "yes" { return true }
   }
   false
@@ -1321,8 +1321,8 @@ fn misaligned_sends_are_unaligned() {
 }
 
 review :: proc() {
-  builder("Build the card.")
-  critic("Review the tree.")
+  ask builder("Build the card.")
+  ask critic("Review the tree.")
   env      :=   { HOME:    "/home/user", LANG: "C" }
 }
 "#;
@@ -1332,8 +1332,8 @@ review :: proc() {
 }
 
 review :: proc() {
-  builder("Build the card.")
-  critic("Review the tree.")
+  ask builder("Build the card.")
+  ask critic("Review the tree.")
   env := { HOME: "/home/user", LANG: "C" }
 }
 "#;
@@ -1349,8 +1349,8 @@ add :: proc(a:int,b:int)->int {
   mut x:=a+b*2
   x=x-1
   x=x+1
-  y := reviewer("Look again.")
-  reviewer("Done?")
+  y := ask reviewer("Look again.")
+  ask reviewer("Done?")
   if a==b&&!ok||(d??e)!=f { break }
   for i in 0..<n { x=x-i }
   add(a,b)
@@ -1362,8 +1362,8 @@ add :: proc(a: int, b: int) -> int {
   mut x := a + b * 2
   x = x - 1
   x = x + 1
-  y := reviewer("Look again.")
-  reviewer("Done?")
+  y := ask reviewer("Look again.")
+  ask reviewer("Done?")
   if a == b && !ok || (d ?? e) != f { break }
   for i in 0..<n { x = x - i }
   add(a, b)
@@ -3731,7 +3731,7 @@ fn an_agent_call_keeps_its_backtick_prompt_inside_the_parentheses() {
 critic :: claude.agent(model="opus")
 
 review :: proc(diff: str) -> str {
-      reply := critic(``
+      reply := ask critic(``
           Is this plan safe to ship? — 出荷できる?
             `#{diff}` is the diff.
           ``
@@ -3744,12 +3744,35 @@ review :: proc(diff: str) -> str {
 critic :: claude.agent(model="opus")
 
 review :: proc(diff: str) -> str {
-  reply := critic(``
+  reply := ask critic(``
       Is this plan safe to ship? — 出荷できる?
         `#{diff}` is the diff.
       ``
   )
   reply ?? fail("critic: no reply")
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn an_ask_prints_before_its_call_and_round_trips() {
+    // `ask` stays in front of the call it marks, whatever sits around it: a field read off
+    // the agent, settings for the one call, a `??` fallback and a `match` over the reply.
+    let before = r#"review :: proc(c: Crew, p: str) -> str {
+  said :=   ask   c.critic( p,model="opus",timeout=2h )   ??   ""
+  match   ask   chat( "and now?" )   {
+    Ok(v) => said + v
+    Err(e) => fail(e.message)
+  }
+}
+"#;
+    let after = r#"review :: proc(c: Crew, p: str) -> str {
+  said := ask c.critic(p, model="opus", timeout=2h) ?? ""
+  match ask chat("and now?") {
+    Ok(v) => said + v
+    Err(e) => fail(e.message)
+  }
 }
 "#;
     assert_format_keeps_values(before, after);

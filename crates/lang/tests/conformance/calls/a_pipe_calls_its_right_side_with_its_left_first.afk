@@ -1,10 +1,10 @@
 // case: check
 // spec: 3.8, 7.3
 // `x |> f` is the call `f(x)` and `x |> f(a, b=c)` the call `f(x, a, b=c)`: the right side is
-// a proc, a std proc, a prelude conversion, a proc-typed parameter, an agent or a session, or
-// a call of one, and the pipe has that call's type, so each local takes the type it is
-// annotated with. `|>` sits between `+ -` and `??`, and `!` binds tighter, and a chain trims
-// and then parses as the `match` subject it reads as.
+// a proc, a std proc, a prelude conversion, a proc-typed parameter, or a call of one, and the
+// pipe has that call's type, so each local takes the type it is annotated with. An agent or
+// a session is asked with `ask`, so it is no right side. `|>` sits between `+ -` and `??`,
+// and `!` binds tighter, and a chain trims and then parses as the `match` subject it reads as.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:int"; import "std:list"; import "std:str"
 
 critic :: agent(claude) { model "opus" }
@@ -30,9 +30,7 @@ site :: service(manual) {
     whole: int = 2.5 |> int
     stepped: str = "naïve" |> apply(shout)
     p := "review the diff — レビュー"
-    reply: str = p |> critic ?? ""
-    chat := claude.session(critic)
-    _ = "go on — 続けて" |> chat
+    reply: str = ask critic(p) ?? ""
     chained: str = " x " |> str.trim |> shout
     xs := [ 3, 1 ]
     ys := [ 2 ]

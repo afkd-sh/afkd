@@ -6,16 +6,16 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
-ask :: proc(a: codex.Agent) -> float {
-  _ = a("go")
+consult :: proc(a: codex.Agent) -> float {
+  _ = ask a("go")
   a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = builder("build it")
-    $ echo "#{builder.cost} #{builder.turns} #{ask(reviewer)}"
-    _ = reviewer("review it — レビュー")
+    _ = ask builder("build it")
+    $ echo "#{builder.cost} #{builder.turns} #{consult(reviewer)}"
+    _ = ask reviewer("review it — レビュー")
     // error-next: codex.Agent has no field "cost" // hint: its fields are turns and duration
     $ echo "#{reviewer.turns} #{reviewer.cost}"
   }

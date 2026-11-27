@@ -6,7 +6,7 @@ critic :: agent(claude) { model "opus" }
 
 check :: proc(name: str, xs: list[str]) {
   if sh("cargo test") { return } // error: a condition is a bool, found result[afkd.Process_Result, afkd.Process_Error] // hint: read it with match, or give a fallback: sh("cargo test") ?? …
-  reply := critic(`
+  reply := ask critic(`
     Is this diff safe to ship? Answer yes or no.
     `
   )

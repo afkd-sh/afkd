@@ -16,11 +16,11 @@ go :: service(manual) {
   }
 }
 
-q :: proc(a: claude.Agent = builder) { _ = a("hi — こんにちは") } // error: a default is a load-time value // hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
+q :: proc(a: claude.Agent = builder) { _ = ask a("hi — こんにちは") } // error: a default is a load-time value // hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
 
 r :: proc(j: afkd.Jail = work_jail) { } // error: a default is a load-time value // hint: jail "work_jail" is not known at load; drop the default and pass it, or name it in the body
 
-u :: proc(a := builder) { _ = a("hi") } // error: a default is a load-time value // hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
+u :: proc(a := builder) { _ = ask a("hi") } // error: a default is a load-time value // hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
 
 w :: proc(s: afkd.Service = go) { } // error: a default is a load-time value // hint: service "go" is not known at load; drop the default and pass it, or name it in the body
 

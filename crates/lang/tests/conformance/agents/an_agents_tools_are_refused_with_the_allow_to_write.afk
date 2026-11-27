@@ -57,7 +57,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     writer := claude.agent(tools=[ "Edit" ]) // error: an agent's own tools go in allow // hint: write allow=[ "Edit" ]
     reader := claude.agent(permission_mode=Bypass_Permissions, allow=[ "Read(docs/**)" ]) // error: under Bypass_Permissions the rule "Read(docs/**)" refuses nothing // hint: drop permission_mode=Bypass_Permissions, write "Read" alone, or put what is refused in deny
-    _ = writer("write it")
-    _ = reader("read it")
+    _ = ask writer("write it")
+    _ = ask reader("read it")
   }
 }

@@ -55,8 +55,8 @@ named :: proc(dir: str) -> bool {
   dir != ""
 }
 
-ask :: proc(a: claude.Agent[str]) -> str {
-  a("summarise the diff — 差分 ✓") ?? ""
+consult :: proc(a: claude.Agent[str]) -> str {
+  ask a("summarise the diff — 差分 ✓") ?? ""
 }
 
 site :: service(manual) {
@@ -70,10 +70,10 @@ site :: service(manual) {
     names: result[list[str], json.Error] = json.decode[list[str]](text ?? "[]")
     check: proc(dir: str) -> bool = named
     kept := keep(names ?? [], check)
-    match reviewer("review the café diff — 差分") {
+    match ask reviewer("review the café diff — 差分") {
       Ok(r) => $ echo "#{r.summary} #{len(r.files)} #{r.owner ?? "–"}"
       Err(e) => fail(e.message)
     }
-    staging.on_done("#{note.title} #{lane ?? 0} #{len(kept)} #{ask(summarise)}")
+    staging.on_done("#{note.title} #{lane ?? 0} #{len(kept)} #{consult(summarise)}")
   }
 }

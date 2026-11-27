@@ -1365,7 +1365,7 @@ fn a_tools_partial_values_are_evaluated_in_its_place_among_the_settings() {
     // there, as every argument list reads: after what precedes it, before what follows,
     // at a send and at the call that makes a local agent alike.
     let h = Harness::new(
-        "fixer(\"one\", model=note(\"model\"), tools=[ fn.partial(say, card=note(\"card — 日本\")) ], timeout=wait(\"timeout\"))\nlocal := claude.agent(model=note(\"made model\"), tools=[ fn.partial(say, card=note(\"made card\")) ], timeout=wait(\"made timeout\"))\nlocal(\"two\")",
+        "ask fixer(\"one\", model=note(\"model\"), tools=[ fn.partial(say, card=note(\"card — 日本\")) ], timeout=wait(\"timeout\"))\nlocal := claude.agent(model=note(\"made model\"), tools=[ fn.partial(say, card=note(\"made card\")) ], timeout=wait(\"made timeout\"))\nask local(\"two\")",
         NOTED,
     );
     for _ in 0..2 {
@@ -1742,7 +1742,7 @@ fn a_tool_proc_runs_in_the_callers_work_dir_env_and_sandbox() {
     let h = Harness::new(
         r#"jailed work_jail {
   with env.vars({ TOOL_ENV: "東京" }) {
-    match locator("where are you?") {
+    match ask locator("where are you?") {
       Ok(v) => $ echo #{v}
       Err(e) => fail(e.message)
     }
@@ -1801,7 +1801,7 @@ fn the_agents_timeout_stops_its_tool_calls() {
     // before the send returns. The tool call is terminated even if it returns on the stop
     // before the send ends.
     let h = Harness::new(
-        r#"match waiter("wait") {
+        r#"match ask waiter("wait") {
   Ok(v) => $ echo #{v}
   Err(e) => $ echo #{e.message}
 }"#,
@@ -1844,7 +1844,7 @@ fn a_failing_tool_proc_leaves_the_agents_call_going() {
     // The proc's fault answers the agent's call with `isError` and its reason, and the
     // agent goes on to finish: the send is `Ok`, and the run is not failed.
     let h = Harness::new(
-        r#"match refuser("make it pass") {
+        r#"match ask refuser("make it pass") {
   Ok(v) => $ echo #{v}
   Err(e) => fail(e.message)
 }"#,
@@ -1904,7 +1904,7 @@ fn a_call_waiting_in_a_queue_past_the_clients_idle_timeout_gets_progress_and_its
     // the queue, under the token the call asked for, and once the lane frees it builds and
     // is answered, after its last progress.
     let mut h = Harness::new(
-        r#"match builder("build it") {
+        r#"match ask builder("build it") {
   Ok(v) => $ echo #{v}
   Err(e) => fail(e.message)
 }"#,
@@ -2022,7 +2022,7 @@ fn a_call_cancelled_while_it_waits_never_runs_its_command() {
     // The CLI gives up on a call that waits on a queue held elsewhere: it leaves the line
     // without taking a place, its command never runs, and it is not answered.
     let h = Harness::new(
-        r#"match builder("build it") {
+        r#"match ask builder("build it") {
   Ok(v) => $ echo #{v}
   Err(e) => fail(e.message)
 }"#,
@@ -2068,7 +2068,7 @@ fn a_call_cancelled_while_it_runs_is_terminated_and_unanswered() {
     // the cancel and not again by the agent's end, it is not answered, and a call after it
     // on the same connection runs and is answered.
     let h = Harness::new(
-        r#"match holder("wait") {
+        r#"match ask holder("wait") {
   Ok(v) => $ echo #{v}
   Err(e) => fail(e.message)
 }"#,
@@ -2117,9 +2117,9 @@ fn a_calls_tools_replace_the_agents() {
     // A call's `~tools` stand in for the agent's in that call alone, and `tools=[ ]` takes
     // them away: no server is opened for it.
     let h = Harness::new(
-        r#"checker("one", tools=[ verify ])
-checker("two")
-checker("three", tools=[ ])"#,
+        r#"ask checker("one", tools=[ verify ])
+ask checker("two")
+ask checker("three", tools=[ ])"#,
         SERVED,
     );
     let host = Arc::new(FakeToolHost::new([
@@ -2197,12 +2197,12 @@ picked :: proc() -> list[proc(target: str) -> str] {
 }
 
 implement :: proc(project: Project, step: proc(target: str) -> str) {
-  _ = kit("From a field.", tools=project.tools)
+  _ = ask kit("From a field.", tools=project.tools)
   mut xs := [ lint ]
   list.push(mut xs, fn.partial(build, jobs=2))
-  _ = kit("From a local.", tools=xs)
-  _ = kit("From a parameter.", tools=[ step ])
-  _ = kit("From a call.", tools=picked())
+  _ = ask kit("From a local.", tools=xs)
+  _ = ask kit("From a parameter.", tools=[ step ])
+  _ = ask kit("From a call.", tools=picked())
 }
 "#;
 
@@ -2314,7 +2314,7 @@ fn a_tool_the_run_finds_wanting_fails_the_call() {
     // two procs of one name.
     let send = |prompt: &str, kind: &str| {
         format!(
-            "\nkit :: agent(claude) {{ model \"haiku\" }}\n\ntry :: proc(tools: list[{kind}]) {{\n  _ = kit(\"{prompt}\", tools=tools)\n}}\n"
+            "\nkit :: agent(claude) {{ model \"haiku\" }}\n\ntry :: proc(tools: list[{kind}]) {{\n  _ = ask kit(\"{prompt}\", tools=tools)\n}}\n"
         )
     };
     let procs = r#"
@@ -2388,7 +2388,7 @@ scale :: proc(by: int, n: int) -> int {
 fn a_send_whose_tools_cannot_be_served_answers_why() {
     // A process that serves no tools runs no agent that has some: the send is `Err`.
     let h = Harness::new(
-        r#"match checker("one") {
+        r#"match ask checker("one") {
   Ok(v) => $ echo #{v}
   Err(e) => $ echo #{e.message}
 }"#,
@@ -3399,7 +3399,7 @@ fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
 #[test]
 fn a_sandbox_scope_confines_sends_too() {
     let h = Harness::new(
-        "jailed box {\n  builder(\"fix the ünï 日本 test\")\n}\n$ echo after",
+        "jailed box {\n  ask builder(\"fix the ünï 日本 test\")\n}\n$ echo after",
         &format!("box :: jail {{\n  network []\n}}\n{AGENTS}"),
     );
     h.worker.push(RunOutcome::finished());
@@ -3801,7 +3801,7 @@ fn a_bare_failed_sh_in_a_branch_fails_its_node_alone() {
 #[test]
 fn a_branch_send_runs_under_the_branch_token() {
     let h = Harness::new(
-        "parallel {\n  builder(\"review the ünï 日本 diff\")\n  $ echo b\n}",
+        "parallel {\n  ask builder(\"review the ünï 日本 diff\")\n  $ echo b\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -4008,7 +4008,7 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
     // record did not yet name is its `Failed`, and the node closes failed with the send's
     // usage.
     let h = Harness::new(
-        "builder(\"fix the ünï 日本 test\")\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
+        "ask builder(\"fix the ünï 日本 test\")\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
         &format!("work_jail :: jail {{\n  network []\n}}\n{AGENTS}"),
     );
     h.worker.push(finished(Some(2), Some(0.25), "done ✓", None));
@@ -5463,7 +5463,7 @@ fn finished(
 #[test]
 fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     let h = Harness::new(
-        "attempt := 2\nmatch builder(\"implement task/README.md\\ntry #{attempt} — it's ünï 日本\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo #{e.message}\n}",
+        "attempt := 2\nmatch ask builder(\"implement task/README.md\\ntry #{attempt} — it's ünï 日本\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo #{e.message}\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -5495,7 +5495,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
   MAX_TRIES :: 3
 
   for _ in 0..<MAX_TRIES {
-    r := critic("is this diff safe to ship? #{diff}") ?? ""
+    r := ask critic("is this diff safe to ship? #{diff}") ?? ""
     if r == "yes" { return true }
   }
   return false
@@ -5541,7 +5541,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
     // on) is what the agent has spent; its node closes at that span. A failed send gives
     // the fallback.
     let mut h = Harness::new(
-        "r := builder(\"is it safe?\")\n$ printf %s #{r ?? \"\"}\n$ echo #{builder.duration}\nf := builder(\"again\")\n$ printf %s #{f ?? \"(nil)\"}",
+        "r := ask builder(\"is it safe?\")\n$ printf %s #{r ?? \"\"}\n$ echo #{builder.duration}\nf := ask builder(\"again\")\n$ printf %s #{f ?? \"(nil)\"}",
         AGENTS,
     );
     h.clock = SteppingClock::new([], Duration::from_secs(2));
@@ -5569,7 +5569,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
     // The task carries the shape, the reply decodes whole, and `match` reads its value: an
     // absent or `null` optional is nil, a map key keeps its wide text.
     let h = Harness::new(
-        "match finder(\"find the invalid files\") {\n  Ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n    }\n    $ echo #{finder.turns} #{len(files)}\n  }\n  Err(e) => fail(e.message)\n}",
+        "match ask finder(\"find the invalid files\") {\n  Ok(files) => {\n    for bad in files {\n      $ echo #{bad.path} #{bad.level} #{bad.lines[\"日本\"] ?? -1} #{bad.note ?? \"none\"}\n    }\n    $ echo #{finder.turns} #{len(files)}\n  }\n  Err(e) => fail(e.message)\n}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"High","lines":{"日本":7,"a":1},"note":null},{"path":"docs/a b.md","level":"Low","lines":{},"note":"line one\nline two ✓"},{"path":"x","level":"Low","lines":{"日本":-3}}]}"#;
@@ -5597,7 +5597,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: agent(codex) -> map[str, int] {\n  timeout 5m\n}\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: agent(codex) -> map[str, int] {\n  timeout 5m\n}\nr := ask counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
         "",
     );
     h.worker.push(finished(
@@ -5700,7 +5700,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
     ];
     for (outcome, message) in rows {
         let h = Harness::new(
-            "match finder(\"find the invalid files\") {\n  Ok(_) => $ echo fits\n  Err(e) => $ echo #{e.message}\n}\n$ echo #{finder.turns} #{finder.cost}",
+            "match ask finder(\"find the invalid files\") {\n  Ok(_) => $ echo fits\n  Err(e) => $ echo #{e.message}\n}\n$ echo #{finder.turns} #{finder.cost}",
             FINDER,
         );
         h.worker.push(outcome);
@@ -5745,7 +5745,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
 #[test]
 fn a_failed_send_reaches_err_with_its_message() {
     let h = Harness::new(
-        "for _ in 0..<7 {\n  match builder(\"go\") {\n    Ok(_) => $ echo worked\n    Err(e) => $ echo #{e.message}\n  }\n}",
+        "for _ in 0..<7 {\n  match ask builder(\"go\") {\n    Ok(_) => $ echo worked\n    Err(e) => $ echo #{e.message}\n  }\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -5777,7 +5777,7 @@ fn a_failed_send_reaches_err_with_its_message() {
     assert_eq!(h.worker.tasks().len(), 7);
 
     let h = Harness::new(
-        "match finder(\"find the invalid files — 日本\") {\n  Ok(files) => $ echo #{len(files)}\n  Err(e) => $ echo #{e.message}\n}",
+        "match ask finder(\"find the invalid files — 日本\") {\n  Ok(files) => $ echo #{len(files)}\n  Err(e) => $ echo #{e.message}\n}",
         FINDER,
     );
     let text = r#"{"value":[{"path":"src/ünï.rs","level":"Urgent","lines":{}}]}"#;
@@ -5798,7 +5798,7 @@ fn a_typed_reply_decodes_into_the_member_it_names() {
     // Each reply reaches the arm of the member it names, which reads the values it carries;
     // one that names no member is an `Err` that says where it falls short.
     let h = Harness::new(
-        "for _ in 0..<5 {\n  match reviewer(\"review the diff — 日本\") {\n    Ok(verdict) => {\n      match verdict {\n        Approve => $ echo approve\n        Change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        Reject(why) => $ echo reject #{why}\n      }\n    }\n    Err(e) => $ echo #{e.message}\n  }\n}",
+        "for _ in 0..<5 {\n  match ask reviewer(\"review the diff — 日本\") {\n    Ok(verdict) => {\n      match verdict {\n        Approve => $ echo approve\n        Change(items) => {\n          for item in items {\n            $ echo change #{item}\n          }\n        }\n        Reject(why) => $ echo reject #{why}\n      }\n    }\n    Err(e) => $ echo #{e.message}\n  }\n}",
         VERDICTS,
     );
     for text in [
@@ -5824,7 +5824,7 @@ fn a_typed_reply_decodes_into_the_member_it_names() {
     );
 
     let h = Harness::new(
-        "for _ in 0..<5 {\n  b := builder(\"build it\") ?? Build.Queued\n  match b {\n    Queued => $ echo queued\n    Running(lane) => $ echo running #{lane}\n    Failed(why, code) => $ echo failed #{why} #{code}\n    Done(ran) => $ echo done #{ran.sha} #{ran.took}\n  }\n}",
+        "for _ in 0..<5 {\n  b := ask builder(\"build it\") ?? Build.Queued\n  match b {\n    Queued => $ echo queued\n    Running(lane) => $ echo running #{lane}\n    Failed(why, code) => $ echo failed #{why} #{code}\n    Done(ran) => $ echo done #{ran.sha} #{ran.took}\n  }\n}",
         VERDICTS,
     );
     for text in [
@@ -5865,28 +5865,28 @@ fn a_failed_send_never_fails_the_run() {
     }
     let rows = [
         Row {
-            body: "builder(\"fix the build ✓\")\n$ echo next",
+            body: "ask builder(\"fix the build ✓\")\n$ echo next",
             rest: AGENTS,
             replies: &[RunOutcome::no_reply],
             seen: &["echo next"],
             check: |h| assert_eq!(h.closed("builder").0, NodeStatus::Failed),
         },
         Row {
-            body: "r := builder(\"fix it\")\nmatch r {\n  Ok(_) => $ echo fixed\n  Err(e) => $ echo #{e.message}\n}",
+            body: "r := ask builder(\"fix it\")\nmatch r {\n  Ok(_) => $ echo fixed\n  Err(e) => $ echo #{e.message}\n}",
             rest: AGENTS,
             replies: &[|| RunOutcome::CutShort],
             seen: &["echo 'timed out after 20m'"],
             check: |_| {},
         },
         Row {
-            body: "if (builder(\"fix it\") ?? \"\") != \"\" {\n  $ echo yes\n} else {\n  $ echo no\n}",
+            body: "if (ask builder(\"fix it\") ?? \"\") != \"\" {\n  $ echo yes\n} else {\n  $ echo no\n}",
             rest: AGENTS,
             replies: &[|| RunOutcome::Unfinished],
             seen: &["echo no"],
             check: |_| {},
         },
         Row {
-            body: "chat := codex.session(reviewer, key=\"review ✓\")\nmatch chat(\"assigned\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo failed #{e.message}\n}\nchat(\"unused\")\n$ echo after",
+            body: "chat := codex.session(reviewer, key=\"review ✓\")\nmatch ask chat(\"assigned\") {\n  Ok(_) => $ echo worked\n  Err(e) => $ echo failed #{e.message}\n}\nask chat(\"unused\")\n$ echo after",
             rest: CODERS,
             replies: &[|| RunOutcome::Unfinished, RunOutcome::no_reply],
             seen: &["echo failed 'stopped at its turn limit'", "echo after"],
@@ -5916,7 +5916,7 @@ fn a_failed_send_never_fails_the_run() {
 #[test]
 fn session_fresh_per_item_and_shared_key_by_service_and_agent() {
     let src = service(
-        "a := cold(\"one\")\nb := groomer(\"two\")\nc := keeper(\"three\")\n$ echo #{a ?? \"\"} #{b ?? \"\"} #{c ?? \"\"}",
+        "a := ask cold(\"one\")\nb := ask groomer(\"two\")\nc := ask keeper(\"three\")\n$ echo #{a ?? \"\"} #{b ?? \"\"} #{c ?? \"\"}",
         "",
     )
     .replacen(
@@ -6005,8 +6005,8 @@ coder :: agent(claude) {
 site :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     chat := claude.session(coder)                 // a new conversation
-    chat("read task/README.md and plan the change")
-    chat(`
+    ask chat("read task/README.md and plan the change")
+    ask chat(`
       now implement the plan — 計画を実装する
       and run the tests
       `
@@ -6014,9 +6014,9 @@ site :: service(kanban) {
     review(chat)
 
     memory := claude.session(coder, key=card.key)     // resume the card's conversation across runs
-    memory("the reviewer asked for changes, apply them")
+    ask memory("the reviewer asked for changes, apply them")
 
-    coder("summarise the repo")                      // a call to the agent is unchanged
+    ask coder("summarise the repo")                  // a call to the agent is unchanged
   }
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ true
@@ -6024,7 +6024,7 @@ site :: service(kanban) {
 }
 
 review :: proc(chat: claude.Session) {
-  match chat("list the risks in what you just wrote") {
+  match ask chat("list the risks in what you just wrote") {
     Ok(_) => { }
     Err(e) => fail(e.message)
   }
@@ -6069,7 +6069,7 @@ review :: proc(chat: claude.Session) {
 #[test]
 fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
     let h = Harness::new(
-        "chat := claude.session(coder)\nagain := claude.session(coder)\nmemory := claude.session(coder, key=\"notes — メモ ✓\")\nnone := claude.session(coder, key=nil)\npassed := open_with()\nchat(\"one\")\nagain(\"two\")\nmemory(\"three\")\nnone(\"four\")\npassed(\"five\")",
+        "chat := claude.session(coder)\nagain := claude.session(coder)\nmemory := claude.session(coder, key=\"notes — メモ ✓\")\nnone := claude.session(coder, key=nil)\npassed := open_with()\nask chat(\"one\")\nask again(\"two\")\nask memory(\"three\")\nask none(\"four\")\nask passed(\"five\")",
         &format!("{CODERS}\nopen_with :: proc(key: str? = nil) -> claude.Session {{\n  return claude.session(coder, key=key)\n}}\n"),
     );
     for run in ["run1", "run2"] {
@@ -6103,7 +6103,7 @@ fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
 #[test]
 fn session_keys_are_unique_across_slots_procs_and_branches() {
     let h = Harness::new(
-        "a := claude.session(coder)\nparallel {\n  open()(\"in a branch\")\n  open()(\"in another\")\n}\na(\"after\")\nopen()(\"from a proc\")",
+        "a := claude.session(coder)\nparallel {\n  ask (open())(\"in a branch\")\n  ask (open())(\"in another\")\n}\nask a(\"after\")\nask (open())(\"from a proc\")",
         &format!("{CODERS}\nopen :: proc() -> claude.Session {{\n  return claude.session(coder)\n}}\n"),
     );
     h.worker.set_dwell(Duration::from_millis(1));
@@ -6130,7 +6130,7 @@ fn session_keys_are_unique_across_slots_procs_and_branches() {
 #[test]
 fn an_empty_session_key_fails_the_run() {
     let h = Harness::new(
-        "key := \"\"\nnotes := claude.session(coder, key=key)\nnotes(\"never sent\")",
+        "key := \"\"\nnotes := claude.session(coder, key=key)\nask notes(\"never sent\")",
         CODERS,
     );
     assert_eq!(
@@ -6149,7 +6149,7 @@ fn an_empty_session_key_fails_the_run() {
 #[test]
 fn a_session_opens_for_any_declared_kind_that_has_one() {
     let h = Harness::new(
-        "chat := quill.session(scribe, key=\"notes — メモ ✓\")\nchat(\"one\")\nchat(\"two\")\nfresh := quill.session(scribe)\nfresh(\"three\")\nlocal := quill.agent(timeout=1m)\nquill.session(local)(\"four\")\nscribe(\"five\")",
+        "chat := quill.session(scribe, key=\"notes — メモ ✓\")\nask chat(\"one\")\nask chat(\"two\")\nfresh := quill.session(scribe)\nask fresh(\"three\")\nlocal := quill.agent(timeout=1m)\nask (quill.session(local))(\"four\")\nask scribe(\"five\")",
         "\nscribe :: agent(quill) { timeout 5m }\n",
     );
     for _ in 0..5 {
@@ -6179,7 +6179,7 @@ fn a_session_opens_for_any_declared_kind_that_has_one() {
     );
 
     let h = Harness::new(
-        "key := \"\"\nnotes := quill.session(scribe, key=key)\nnotes(\"never sent\")",
+        "key := \"\"\nnotes := quill.session(scribe, key=key)\nask notes(\"never sent\")",
         "\nscribe :: agent(quill) { timeout 5m }\n",
     );
     assert_eq!(
@@ -6199,7 +6199,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // two agents. Held in a map or a struct field, a session sends on the same
     // conversation.
     let h = Harness::new(
-        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na(\"one\")\n(by_name[\"first\"] ?? a)(\"two\")\npair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
+        "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\nask a(\"one\")\nask (by_name[\"first\"] ?? a)(\"two\")\nask pair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
         &format!("{CODERS}\ncritic :: agent(claude) {{ timeout 5m }}\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
     );
     for _ in 0..3 {
@@ -6224,8 +6224,8 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
     // through a parameter and a session as well. A local of values known at load is the
     // agent the load declared, as a `::` one is.
     let h = Harness::new(
-        "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\nplain(\"hi\")",
-        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.High\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  ask(writer)\n  chat := claude.session(writer)\n  chat(\"again\")\n  return writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\")\n}\n",
+        "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\nask plain(\"hi\")",
+        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.High\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  consult(writer)\n  chat := claude.session(writer)\n  ask chat(\"again\")\n  return ask writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nconsult :: proc(a: claude.Agent) {\n  ask a(\"through a parameter\")\n}\n",
     );
     for _ in 0..7 {
         h.worker.push(RunOutcome::finished());
@@ -6290,7 +6290,7 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
 #[test]
 fn a_local_agent_whose_timeout_is_no_time_fails_the_run_when_it_is_made() {
     let h = Harness::new(
-        "t := 0s\nwriter := claude.agent(model=\"opus\", timeout=t)\nwriter(\"never sent\")",
+        "t := 0s\nwriter := claude.agent(model=\"opus\", timeout=t)\nask writer(\"never sent\")",
         "",
     );
     assert_eq!(
@@ -6305,7 +6305,7 @@ fn a_local_agent_whose_allow_rule_refuses_nothing_fails_the_run_when_it_is_made(
     // The rule is known only when the run makes the agent, so the checker cannot see it;
     // the made agent fails with the words the checker would have used.
     let h = Harness::new(
-        "rules := [ \"Read\", \"Bash(make — 日本 *)\" ]\nwriter := claude.agent(permission_mode=Bypass_Permissions, allow=rules)\nwriter(\"never sent\")",
+        "rules := [ \"Read\", \"Bash(make — 日本 *)\" ]\nwriter := claude.agent(permission_mode=Bypass_Permissions, allow=rules)\nask writer(\"never sent\")",
         "",
     );
     assert_eq!(
@@ -6319,8 +6319,8 @@ fn a_local_agent_whose_allow_rule_refuses_nothing_fails_the_run_when_it_is_made(
 }
 
 /// The claude agent `coder` and the codex agent `reviewer` with a model and an effort each,
-/// and `ask`, which calls an agent it is passed with settings of its own, then without.
-const TUNED: &str = "\ncoder :: agent(claude) { model \"sonnet\"; effort Medium; timeout 20m }\n\nreviewer :: agent(codex) { model \"gpt-5.1-codex\"; effort Low }\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=Max)\n  a(\"again\")\n}\n";
+/// and `consult`, which asks an agent it is passed with settings of its own, then without.
+const TUNED: &str = "\ncoder :: agent(claude) { model \"sonnet\"; effort Medium; timeout 20m }\n\nreviewer :: agent(codex) { model \"gpt-5.1-codex\"; effort Low }\n\nconsult :: proc(a: claude.Agent) {\n  ask a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=Max)\n  ask a(\"again\")\n}\n";
 
 #[test]
 fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
@@ -6328,7 +6328,7 @@ fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
     // next call without them runs it as declared, or as a local's call made it. On a
     // session, the conversation is the same either way.
     let h = Harness::new(
-        "coder(\"one\", model=\"opus\", effort=High)\ncoder(\"two\")\nreviewer(\"three\", model=\"gpt-5.1-codex-mini\", effort=Xhigh)\nreviewer(\"four\")\nask(coder)\nchat := claude.session(coder, key=\"notes — メモ\")\nchat(\"five\", effort=Low)\nchat(\"six\")\ne := claude.Effort.Low\nlocal := claude.agent(model=\"haiku\", effort=e)\nlocal(\"seven\", effort=High)\nlocal(\"eight\")",
+        "ask coder(\"one\", model=\"opus\", effort=High)\nask coder(\"two\")\nask reviewer(\"three\", model=\"gpt-5.1-codex-mini\", effort=Xhigh)\nask reviewer(\"four\")\nconsult(coder)\nchat := claude.session(coder, key=\"notes — メモ\")\nask chat(\"five\", effort=Low)\nask chat(\"six\")\ne := claude.Effort.Low\nlocal := claude.agent(model=\"haiku\", effort=e)\nask local(\"seven\", effort=High)\nask local(\"eight\")",
         TUNED,
     );
     for _ in 0..10 {
@@ -6395,7 +6395,7 @@ fn a_call_with_a_timeout_times_out_at_it() {
     // `coder` is given 20m; a call that sets 50ms times out at it, and the next call has
     // the agent's own deadline again.
     let h = Harness::new(
-        "r := coder(\"slow\", timeout=50ms)\nagain := coder(\"again\")\nmatch r {\n  Ok(_) => $ echo finished\n  Err(e) => $ echo #{e.message}\n}\nmatch again {\n  Ok(_) => $ echo finished\n  Err(e) => $ echo #{e.message}\n}",
+        "r := ask coder(\"slow\", timeout=50ms)\nagain := ask coder(\"again\")\nmatch r {\n  Ok(_) => $ echo finished\n  Err(e) => $ echo #{e.message}\n}\nmatch again {\n  Ok(_) => $ echo finished\n  Err(e) => $ echo #{e.message}\n}",
         TUNED,
     );
     h.worker.set_dwell(Duration::from_millis(300));
@@ -6416,7 +6416,7 @@ fn a_call_with_a_timeout_times_out_at_it() {
 
 #[test]
 fn a_call_timeout_known_when_it_runs_must_be_above_0s() {
-    let h = Harness::new("t := 0s\ncoder(\"never sent\", timeout=t)", TUNED);
+    let h = Harness::new("t := 0s\nask coder(\"never sent\", timeout=t)", TUNED);
     assert_eq!(
         h.run(),
         h.fault("coder(\"never sent\"", "timeout must be longer than 0s")
@@ -6431,8 +6431,8 @@ fn sends_on_one_conversation_run_one_at_a_time() {
     // another agent, is another conversation.)
     let critic = format!("{CODERS}\ncritic :: agent(claude) {{ timeout 5m }}\n");
     let rows = [
-        "chat := claude.session(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
-        "x := claude.session(coder, key=\"notes\")\ny := claude.session(coder, key=\"notes\")\nz := claude.session(critic, key=\"notes\")\nparallel {\n  x(\"a\")\n  y(\"b\")\n}",
+        "chat := claude.session(coder)\nparallel {\n  ask chat(\"a ✓\")\n  ask chat(\"b ✓\")\n}",
+        "x := claude.session(coder, key=\"notes\")\ny := claude.session(coder, key=\"notes\")\nz := claude.session(critic, key=\"notes\")\nparallel {\n  ask x(\"a\")\n  ask y(\"b\")\n}",
     ];
     for body in rows {
         let h = Harness::new(body, &critic);
@@ -6453,7 +6453,7 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
     // waits its turn; the run is stopped then. The waiting send ends `stopped` and the
     // worker never sees it, though it got the conversation once the first was done.
     let h = Harness::new(
-        "chat := claude.session(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
+        "chat := claude.session(coder)\nparallel {\n  ask chat(\"a ✓\")\n  ask chat(\"b ✓\")\n}",
         CODERS,
     );
     h.worker.set_dwell(Duration::from_millis(300));
@@ -6484,8 +6484,8 @@ fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
 #[test]
 fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     let h = Harness::new(
-        "builder(\"top\")\nask()",
-        &format!("{AGENTS}\nask :: proc() {{\n  _ = reviewer(\"from a proc\")\n  $ echo #{{reviewer.turns}}\n}}\n"),
+        "ask builder(\"top\")\nconsult()",
+        &format!("{AGENTS}\nconsult :: proc() {{\n  _ = ask reviewer(\"from a proc\")\n  $ echo #{{reviewer.turns}}\n}}\n"),
     );
     h.worker.push(RunOutcome::Finished {
         turns: Some(3),
@@ -6518,7 +6518,7 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
         labels,
         [
             (NodeKind::Agent, "builder"),
-            (NodeKind::Workflow, "ask()"),
+            (NodeKind::Workflow, "consult()"),
             (NodeKind::Agent, "reviewer"),
             (NodeKind::Cmd, "echo '1'"),
         ]
@@ -6569,7 +6569,7 @@ fn an_agents_cost_and_turns_read_as_the_runs_cost_and_turns() {
         let label = format!("{reply:?}");
         let failed = matches!(reply, RunOutcome::NoReply { .. });
         let h = Harness::new(
-            "_ = builder(\"go\")\n$ echo #{builder.cost} #{builder.turns}",
+            "_ = ask builder(\"go\")\n$ echo #{builder.cost} #{builder.turns}",
             AGENTS,
         );
         h.worker.push(reply);
@@ -6590,7 +6590,7 @@ fn an_agent_and_its_session_sum_what_their_sends_spent() {
     // copy of it reads the same. Before the first send each reads zero, a duration `0s`,
     // which `#{…}` writes `0ms`.
     let mut h = Harness::new(
-        "chat := claude.session(builder, key=\"notes — メモ ✓\")\n$ echo #{builder.cost} #{builder.turns} #{builder.duration == 0s} #{chat.cost} #{chat.turns} #{chat.duration == 0s}\n_ = builder(\"one\")\n_ = chat(\"two — 二\")\ncopy := chat\n$ echo #{builder.cost} #{builder.turns} #{builder.duration} #{chat.cost} #{chat.turns} #{chat.duration} #{copy.cost} #{copy.turns}\n$ echo #{reviewer.turns} #{reviewer.duration}",
+        "chat := claude.session(builder, key=\"notes — メモ ✓\")\n$ echo #{builder.cost} #{builder.turns} #{builder.duration == 0s} #{chat.cost} #{chat.turns} #{chat.duration == 0s}\n_ = ask builder(\"one\")\n_ = ask chat(\"two — 二\")\ncopy := chat\n$ echo #{builder.cost} #{builder.turns} #{builder.duration} #{chat.cost} #{chat.turns} #{chat.duration} #{copy.cost} #{copy.turns}\n$ echo #{reviewer.turns} #{reviewer.duration}",
         AGENTS,
     );
     h.clock = SteppingClock::new([], Duration::from_secs(2));
@@ -6613,7 +6613,7 @@ fn a_local_agent_sums_its_own_sends() {
     // A made agent's sums are its own, apart from the declared agent's, and a failed send
     // adds no usage.
     let h = Harness::new(
-        "w := claude.agent(timeout=5m)\n_ = w(\"one\")\n_ = w(\"two\")\n_ = builder(\"three\")\n_ = w(\"four\")\n$ echo #{w.cost} #{w.turns} #{builder.cost} #{builder.turns}",
+        "w := claude.agent(timeout=5m)\n_ = ask w(\"one\")\n_ = ask w(\"two\")\n_ = ask builder(\"three\")\n_ = ask w(\"four\")\n$ echo #{w.cost} #{w.turns} #{builder.cost} #{builder.turns}",
         AGENTS,
     );
     h.worker.push(finished(Some(2), Some(0.125), "", None));
@@ -6652,7 +6652,7 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
     let h = Harness::files(&[(
         "daemon.afk",
         &scorer_program(
-            "match scorer(\"score it\") {\n  Ok(r) => $ echo #{r.value} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}\n  Err(e) => fail(e.message)\n}",
+            "match ask scorer(\"score it\") {\n  Ok(r) => $ echo #{r.value} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]}\n  Err(e) => fail(e.message)\n}",
         ),
     )]);
     h.worker
@@ -6681,7 +6681,7 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
     );
 
     let program = scorer_program(
-        "match scorer(\"score it\") {\n  Ok(r) => $ echo #{r.verdict}\n  Err(e) => $ echo #{e.message}\n}",
+        "match ask scorer(\"score it\") {\n  Ok(r) => $ echo #{r.verdict}\n  Err(e) => $ echo #{e.message}\n}",
     );
     let ends: [(Result<RunOutcome, WorkerError>, &str); 4] = [
         (Ok(RunOutcome::no_reply()), "no reply"),
@@ -8729,7 +8729,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 /// sandbox.
 const NAMED_WITHIN: [&str; 2] = [
     "afkd.start(\"builder\")\nother := \"ops/builder\"\nafkd.stop(other)\nafkd.set_capacity(\"heavy\", 3)\nn := afkd.get_capacity(\"heavy\") ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\nafkd.restart(self)\n$ echo #{n} #{worked(r)}",
-    "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: jail {\n  network []\n}\n\nreviewer :: agent(claude) {\n  timeout 5m\n}\n\nhelper :: proc() {\n  jailed strict {\n    _ = reviewer(\"レビュー — 見直し\")\n  }\n}\n",
+    "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: jail {\n  network []\n}\n\nreviewer :: agent(claude) {\n  timeout 5m\n}\n\nhelper :: proc() {\n  jailed strict {\n    _ = ask reviewer(\"レビュー — 見直し\")\n  }\n}\n",
 ];
 
 /// Runs `h`'s service `service` with a control handle: its signal, and every control request
@@ -12390,7 +12390,7 @@ caller :: agent(claude) { tools away }
 /// the run goes on only once it holds the place again.
 fn a_retake_in_a_tool_call_waits_for_the_place(cancel: bool) {
     let h = Harness::new(
-        "match caller(\"go\") {\n  Ok(_) => $ echo done\n  Err(e) => fail(e.message)\n}",
+        "match ask caller(\"go\") {\n  Ok(_) => $ echo done\n  Err(e) => fail(e.message)\n}",
         AWAY,
     );
     let lane = h.lane("heavy");
@@ -13271,7 +13271,7 @@ fn branch_tokens_and_session_keys_stay_unique_across_a_jail() {
     // A key-less session and a `parallel` in the jail, and the same after it, draw from the
     // run's one pair of counters, however far the jail's own snapshot of them had got.
     let h = Harness::new(
-        "jailed box {\n  one := claude.session(coder)\n  one(\"in the jail — 中\")\n  parallel {\n    $ echo a\n    $ echo b\n  }\n}\ntwo := claude.session(coder)\ntwo(\"after the jail\")\nparallel {\n  $ echo c\n  $ echo d\n}",
+        "jailed box {\n  one := claude.session(coder)\n  ask one(\"in the jail — 中\")\n  parallel {\n    $ echo a\n    $ echo b\n  }\n}\ntwo := claude.session(coder)\nask two(\"after the jail\")\nparallel {\n  $ echo c\n  $ echo d\n}",
         &format!("{CODERS}\nbox :: jail {{\n  network []\n}}\n"),
     );
     for _ in 0..2 {
@@ -13299,7 +13299,7 @@ fn branch_tokens_and_session_keys_stay_unique_across_a_jail() {
 #[test]
 fn a_jails_spending_and_usage_fold_into_the_run() {
     let h = Harness::new(
-        "builder(\"before\")\njailed box {\n  builder(\"inside\")\n  $ echo #{builder.turns}\n}\n$ echo #{builder.turns}",
+        "ask builder(\"before\")\njailed box {\n  ask builder(\"inside\")\n  $ echo #{builder.turns}\n}\n$ echo #{builder.turns}",
         &format!("{AGENTS}\nbox :: jail {{\n  network []\n}}\n"),
     );
     h.worker.push(finished(Some(3), Some(0.25), "", None));
@@ -13413,7 +13413,7 @@ impl Worker for PanickingWorker {
 #[test]
 fn a_panic_in_a_jails_request_is_raised_in_the_run() {
     let h = Harness::new(
-        "_ = true\njailed box {\n  builder(\"go — 行\")\n}",
+        "_ = true\njailed box {\n  ask builder(\"go — 行\")\n}",
         &format!("{AGENTS}\nbox :: jail {{\n  network []\n}}\n"),
     );
     let body = Harness::slot(h.service("site").on_trigger.as_ref());

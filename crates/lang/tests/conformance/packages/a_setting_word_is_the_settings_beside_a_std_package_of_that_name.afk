@@ -19,8 +19,8 @@ confused :: agent(claude) {
 
 deploy :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := careful("デプロイを確認 — check the deploy ✓")
-    s := confused("again")
+    r := ask careful("デプロイを確認 — check the deploy ✓")
+    s := ask confused("again")
     $ echo #{r ?? ""} #{s ?? ""}
   }
 }

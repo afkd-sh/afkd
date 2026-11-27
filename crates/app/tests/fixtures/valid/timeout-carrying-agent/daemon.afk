@@ -22,6 +22,6 @@ deadline_job :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     sh("./scripts/long-build.sh", timeout=20m)
-    slow_worker("Analyze the build artifacts and write up anything unusual.")
+    ask slow_worker("Analyze the build artifacts and write up anything unusual.")
   }
 }

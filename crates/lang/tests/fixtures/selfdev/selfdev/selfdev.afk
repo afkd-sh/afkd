@@ -110,13 +110,13 @@ prompt :: proc(name: str) -> str {
 // Builds, then critiques, up to three times.
 gate :: proc(run: afkd.Run, phase: str, ~build: str, ~critique: str) -> Verdict {
   for _ in 0..<3 {
-    match builder(prompt(build)) {
+    match ask builder(prompt(build)) {
       Ok(_) => { }
       Err(e) => fail("builder: #{e.message}")
     }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return Blocked }
 
-    match critic(prompt(critique)) {
+    match ask critic(prompt(critique)) {
       Ok(_) => { }
       Err(e) => fail("critic: #{e.message}")
     }
@@ -145,7 +145,7 @@ implement :: proc(run: afkd.Run) {
 
 // Commits the approved work, then checks the fact rather than the agent's word.
 commit :: proc(run: afkd.Run) {
-  match builder(prompt("40-commit.md")) {
+  match ask builder(prompt("40-commit.md")) {
     Ok(_) => { }
     Err(e) => fail("builder: #{e.message}")
   }
@@ -255,7 +255,7 @@ discuss_task :: proc() {
     Err(fetched) => fail("git fetch: #{fetched.message}")
   }
   with git.worktree("origin/master") {
-    match discusser(DISCUSS_PROMPT) {
+    match ask discusser(DISCUSS_PROMPT) {
       Ok(_) => { }
       Err(e) => fail("discusser: #{e.message}")
     }

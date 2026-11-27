@@ -22,7 +22,7 @@ site :: service(manual) {
     long := claude.session_open(finder, [ // error: std package claude has no value "session_open" // hint: write claude.session(finder, key=…)
       "a",
     ][0])
-    found := chat("find") ?? []
-    $ echo "#{len(found)} #{len(notes("again") ?? [])} #{review("go") ?? ""} #{again("go") ?? ""} #{long == notes}"
+    found := ask chat("find") ?? []
+    $ echo "#{len(found)} #{len(ask notes("again") ?? [])} #{ask review("go") ?? ""} #{ask again("go") ?? ""} #{long == notes}"
   }
 }

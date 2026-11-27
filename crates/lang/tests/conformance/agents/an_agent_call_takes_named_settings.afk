@@ -6,7 +6,7 @@
 // no member for and the other kind's effort are each an error.
 import "ai:claude"; import "ai:codex"
 
-ask :: proc() {
+consult :: proc() {
   positional := claude.agent("sonnet") // error: model is named-only // hint: pass it by name: model="sonnet"
   misspelt := claude.agent(modle="sonnet") // error: claude.agent has no parameter "modle" // hint: did you mean "model"?
   other := codex.agent(allow=[ "Bash" ]) // error: codex.agent has no parameter "allow" // note: allow is a parameter of claude.agent // hint: remove it, or call claude.agent(…)

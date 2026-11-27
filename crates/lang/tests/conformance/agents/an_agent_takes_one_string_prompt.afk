@@ -1,6 +1,6 @@
 // case: fail
 // spec: 3.7, 7.3
-// An agent or a session is called with one prompt, a string, passed by position: no
+// An agent or a session is asked with one prompt, a string, passed by position: no
 // prompt, a named one or one of another type is an argument error naming the callee as
 // written, and a second positional argument is one for a setting the call takes by name.
 import "afkd"; import "svc:manual"; import "ai:claude"
@@ -8,17 +8,17 @@ import "afkd"; import "svc:manual"; import "ai:claude"
 critic :: agent(claude) { model "opus" }
 
 check :: proc(a: claude.Agent) {
-  _ = a() // error: missing argument prompt of a
+  _ = ask a() // error: missing argument prompt of a
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = critic() // error: missing argument prompt of critic
-    _ = critic("a", "b") // error: model is named-only // hint: pass it by name: model="b"
-    _ = critic(prompt="x") // error: prompt is positional // hint: pass it in its place
-    _ = critic(timeout=5m) // error: missing argument prompt of critic
-    _ = critic(3) // error: expected str, found int // note: parameter prompt of critic takes a str // hint: write "3"
+    _ = ask critic() // error: missing argument prompt of critic
+    _ = ask critic("a", "b") // error: model is named-only // hint: pass it by name: model="b"
+    _ = ask critic(prompt="x") // error: prompt is positional // hint: pass it in its place
+    _ = ask critic(timeout=5m) // error: missing argument prompt of critic
+    _ = ask critic(3) // error: expected str, found int // note: parameter prompt of critic takes a str // hint: write "3"
     chat := claude.session(critic)
-    _ = chat(1, 2) // error: expected str, found int // note: parameter prompt of chat takes a str // hint: write "1" // error: chat takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes an int
+    _ = ask chat(1, 2) // error: expected str, found int // note: parameter prompt of chat takes a str // hint: write "1" // error: chat takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes an int
   }
 }

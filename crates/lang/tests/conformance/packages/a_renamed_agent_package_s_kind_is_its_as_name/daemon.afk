@@ -8,12 +8,12 @@ reviewer :: claude.agent( // error: unknown agent kind "claude.agent" // hint: t
   allow=[ "Read" ],
 )
 
-ask :: proc(a: claude_agent.Agent) -> result[str, claude_agent.Error] {
-  reply: result[str, claude_agent.Error] = a(claude.PROMPT)
+consult :: proc(a: claude_agent.Agent) -> result[str, claude_agent.Error] {
+  reply: result[str, claude_agent.Error] = ask a(claude.PROMPT)
   reply
 }
 
 again :: proc() -> float {
-  _ = ask(reviewer)
+  _ = consult(reviewer)
   reviewer.cost
 }

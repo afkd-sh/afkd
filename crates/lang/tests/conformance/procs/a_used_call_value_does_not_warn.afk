@@ -16,12 +16,12 @@ report :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) {
 
 uses :: proc(p: str, card: kanban.Card) -> result[afkd.Process_Result, afkd.Process_Error] {
   _ = sh("make lint — 日本")
-  _ = critic("review ✓")
+  _ = ask critic("review ✓")
   _ = git.is_merged("HEAD", into="origin/master")
   _ = kanban.comment(card, "done")
   r := sh("cargo test --workspace")
   err := fs.make_dir("#{p}/ünï")
-  reply := critic(`
+  reply := ask critic(`
     Review the tree. 日本語でも可。
     `
   )

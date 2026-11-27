@@ -1293,7 +1293,7 @@ mod tests {
 
     #[test]
     fn a_call_sets_its_own_settings_in_place_of_the_agents() {
-        // `critic("p", model=m, effort=e, timeout=t)` with `m`, `e` and `t` known when it
+        // `ask critic("p", model=m, effort=e, timeout=t)` with `m`, `e` and `t` known when it
         // runs: each lowered as the agent's own, in its place, the rest kept as lowered.
         use ir::SettingValue::{Value as Val, Word};
         let text = |t: &str| Value::Str(t.into());

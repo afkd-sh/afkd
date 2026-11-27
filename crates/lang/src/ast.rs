@@ -1381,6 +1381,7 @@ impl Expr {
             ExprKind::Map(entries) => entries.iter().map(|entry| &entry.value).collect(),
             ExprKind::StructLit { fields, .. } => fields.iter().map(|field| &field.value).collect(),
             ExprKind::Paren(inner)
+            | ExprKind::Ask(inner)
             | ExprKind::Unary { operand: inner, .. }
             | ExprKind::Field { base: inner, .. } => vec![inner],
             ExprKind::Binary { lhs, rhs, .. }
@@ -1428,6 +1429,7 @@ impl Expr {
                 fields.iter_mut().map(|field| &mut field.value).collect()
             }
             ExprKind::Paren(inner)
+            | ExprKind::Ask(inner)
             | ExprKind::Unary { operand: inner, .. }
             | ExprKind::Field { base: inner, .. } => vec![inner],
             ExprKind::Binary { lhs, rhs, .. }
@@ -1586,6 +1588,11 @@ pub enum ExprKind {
         /// The arguments, in order.
         args: Vec<Arg>,
     },
+    /// `ask call` (reference §7.3): the call to an agent or a session that runs it. The
+    /// span runs from the keyword to the operand's end. The operand is the call read as
+    /// far as its first argument list; the checker reports one that is no call to an agent
+    /// or a session.
+    Ask(Box<Expr>),
     /// A `$` command as a value (reference §4.10): the whole right side of a `:=`, `=`
     /// or `return`; an `afkd.Process_Result`.
     Shell(ShellLine),

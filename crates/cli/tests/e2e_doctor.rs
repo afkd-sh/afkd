@@ -49,7 +49,7 @@ develop :: service(interval) {
   every 1h
 
   on_run proc(run: afkd.Run) {
-    poster("post it")
+    ask poster("post it")
   }
 }
 "#;

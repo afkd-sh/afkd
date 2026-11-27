@@ -8,9 +8,9 @@ critic :: agent(claude) { model "opus" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    // error-next: result[str, claude.Error] has no field "value" // hint: read the value with ?? or match: critic("x — 日本") ?? …, or match critic("x — 日本") { Ok(v) => …; Err(e) => … }
-    $ echo "#{critic("x — 日本").value}"
-    r := critic("review the diff ✓")
+    // error-next: result[str, claude.Error] has no field "value" // hint: read the value with ?? or match: ask critic("x — 日本") ?? …, or match ask critic("x — 日本") { Ok(v) => …; Err(e) => … }
+    $ echo "#{ask critic("x — 日本").value}"
+    r := ask critic("review the diff ✓")
     // error-next: result[str, claude.Error] has no field "error" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }
     $ echo "#{r.error.message}"
     // error-next: result[str, claude.Error] has no field "cost" // hint: read cost off the agent, which sums its sends this run: <agent>.cost

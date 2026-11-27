@@ -88,7 +88,7 @@ pub struct Checked {
     /// what tells the IR builder, which has no types, `c.run()` from a schema slot's call.
     pub(crate) value_calls: HashSet<(FileId, Span)>,
     /// The callee of each call of an agent or a session with its prompt (§9.3), by file and
-    /// span: what tells the IR builder, which has no types, `critic(p)` from a proc's call.
+    /// span: what tells the IR builder, which has no types, `ask critic(p)` from a proc's call.
     pub(crate) agent_calls: HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]` (§14.15), by file and span: an
     /// empty list sums to `0.0` there, not `0`.
@@ -380,6 +380,9 @@ struct Checker<'a> {
     value_calls: HashSet<(FileId, Span)>,
     /// The callee of each call of an agent or a session, by file and span.
     agent_calls: HashSet<(FileId, Span)>,
+    /// Each call that stands under an `ask` (§7.3), by file and span: set by the `ask`
+    /// before its operand is checked, so the call sees it.
+    asked: HashSet<(FileId, Span)>,
     /// Each call typed `!`, `fail(…)` or a call of a proc that returns `!` (§8.1), by file
     /// and span, so a statement that is one ends its path.
     never_calls: HashSet<(FileId, Span)>,
@@ -868,6 +871,23 @@ enum Use {
     Value,
 }
 
+/// What an agent callee is, for the error of a call that is not asked (§7.3).
+#[derive(Clone, Copy)]
+enum Askable {
+    Agent,
+    Session,
+}
+
+impl Askable {
+    /// The noun an error calls it by.
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Agent => "an agent",
+            Self::Session => "a session",
+        }
+    }
+}
+
 /// What a call calls.
 enum Callee<'a> {
     Proc(&'a ast::Decl),
@@ -884,8 +904,8 @@ enum Callee<'a> {
     /// that count.
     Value(Arc<ProcSig>),
     /// An agent or a session (§9.3): the signature its prompt and the settings the call
-    /// sets for itself bind against, and the agent's kind.
-    Agent(Rc<Signature>, Option<FoundKind>),
+    /// sets for itself bind against, the agent's kind, and what it is.
+    Agent(Rc<Signature>, Option<FoundKind>, Askable),
     /// A member of a plugin with no schema, or a callee already reported: its arguments
     /// are only typed.
     Open,
@@ -1002,6 +1022,7 @@ impl<'a> Checker<'a> {
             composed: Vec::new(),
             value_calls: HashSet::new(),
             agent_calls: HashSet::new(),
+            asked: HashSet::new(),
             never_calls: HashSet::new(),
             float_sums: HashSet::new(),
             inspected: Inspected::default(),
@@ -3627,12 +3648,22 @@ impl<'a> Checker<'a> {
     /// §7.9: an expression statement is a call, and a value it never uses is a warning
     /// (§18.3).
     fn expr_stmt(&mut self, sc: &mut Scope<'a>, value: &'a Expr) {
-        let inner = strip_parens(value);
+        let mut inner = strip_parens(value);
+        // An `ask` of a call is that call, which the warning names with its `ask`.
+        let mut ask = "";
+        if let ExprKind::Ask(operand) = &inner.kind {
+            let call = strip_parens(operand);
+            if matches!(call.kind, ExprKind::Call { .. }) {
+                self.asked.insert((sc.file, call.span));
+                inner = call;
+                ask = "ask ";
+            }
+        }
         let (rets, who, form) = match &inner.kind {
             ExprKind::Call { callee, args } => {
                 let rets = self.call(sc, inner, callee, args, VALUE, None);
                 let shown = self.text(sc.file, callee.span);
-                let form = format!("{shown}(…)");
+                let form = format!("{ask}{shown}(…)");
                 // An agent's reply is what its call gives, so the call names it.
                 let who = if self.agent_calls.contains(&(sc.file, callee.span)) {
                     form.clone()
@@ -3643,6 +3674,11 @@ impl<'a> Checker<'a> {
             }
             // Already reported.
             ExprKind::Error => return,
+            // An `ask` of no call is reported by the `ask`.
+            ExprKind::Ask(_) => {
+                self.expr(sc, value, None, VALUE);
+                return;
+            }
             _ => {
                 self.expr(sc, value, None, VALUE);
                 self.push(
@@ -4322,6 +4358,34 @@ impl<'a> Checker<'a> {
                     ..pos
                 },
             ),
+            // The call under it is marked before it is checked, so it knows it is asked.
+            // Parentheses around the call are seen through: `ask (critic(p))` asks it.
+            ExprKind::Ask(operand)
+                if matches!(strip_parens(operand).kind, ExprKind::Call { .. }) =>
+            {
+                let call = strip_parens(operand);
+                // A result or a member built is no call to an agent, and never reaches
+                // `call`, so it is reported here.
+                if let ExprKind::Call { callee, .. } = &call.kind {
+                    if Self::result_callee(callee, expected).is_some()
+                        || self
+                            .member_callee(sc, callee, expected.map(Type::non_nil))
+                            .is_some()
+                    {
+                        let shown = as_written(self.text(sc.file, call.span));
+                        self.push(sc.file, ask_takes_a_call(call.span, shown));
+                        return self.expr(sc, operand, expected, pos);
+                    }
+                }
+                self.asked.insert((sc.file, call.span));
+                self.expr(sc, operand, expected, pos)
+            }
+            ExprKind::Ask(operand) => {
+                let shown = as_written(self.text(sc.file, operand.span));
+                self.push(sc.file, ask_takes_a_call(operand.span, shown));
+                self.expr(sc, operand, None, VALUE);
+                Type::Unknown
+            }
             ExprKind::Unary { op, operand } => match op {
                 UnaryOp::Not => {
                     // `!(x in xs)`: one error over the whole negation, whose hint negates
@@ -6901,9 +6965,11 @@ impl<'a> Checker<'a> {
             Site::Code | Site::Setting => {}
         }
         if self.is_partial(sc, callee) {
+            self.ask_of_no_agent(sc, expr);
             return vec![self.partial_call(sc, expr, args)];
         }
         if let Some(made) = self.made_agent(sc, expr) {
+            self.ask_of_no_agent(sc, expr);
             self.stray_muts(sc, args);
             return self.misplaced_agent(sc, expr, made);
         }
@@ -6911,7 +6977,17 @@ impl<'a> Checker<'a> {
         let mut agent = None;
         // A proc that takes type parameters, whose types the call gives it (§8.7).
         let mut generic = None;
-        let (sig, std, words) = match self.callee(sc, callee) {
+        let found = self.callee(sc, callee);
+        // An agent or a session runs only under an `ask`, and an `ask` stands only before
+        // one (§7.3). The call is still bound and typed, so it raises the one error.
+        match &found {
+            Callee::Agent(_, _, what) if !self.asked.contains(&(sc.file, expr.span)) => {
+                self.not_asked(sc, callee, args, *what);
+            }
+            Callee::Agent(..) | Callee::Open => {}
+            _ => self.ask_of_no_agent(sc, expr),
+        }
+        let (sig, std, words) = match found {
             Callee::Proc(decl) => {
                 self.called(sc, To::Node(Node::Proc(key(decl))));
                 let mut sig = self.proc_sig(decl);
@@ -6986,7 +7062,7 @@ impl<'a> Checker<'a> {
                 self.called(sc, To::AnyProc(Arc::clone(&sig)));
                 (Rc::new(value_sig(&sig)), None, Words::Resolver)
             }
-            Callee::Agent(sig, found) => {
+            Callee::Agent(sig, found, _) => {
                 self.agent_calls.insert((sc.file, callee.span));
                 agent = found;
                 (sig, None, Words::Send)
@@ -7363,9 +7439,8 @@ impl<'a> Checker<'a> {
         let shown = self.text(sc.file, callee.span);
         match ty {
             Type::Unknown | Type::Never => Callee::Open,
-            Type::Agent(kind, reply) | Type::Session(kind, reply) => {
-                self.agent_callee(&kind, *reply)
-            }
+            Type::Agent(kind, reply) => self.agent_callee(&kind, *reply, Askable::Agent),
+            Type::Session(kind, reply) => self.agent_callee(&kind, *reply, Askable::Session),
             Type::Proc(sig) => {
                 self.value_calls.insert((sc.file, callee.span));
                 Callee::Value(sig)
@@ -7822,13 +7897,65 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
+    /// Reports a call to an agent or a session, with `callee` and `args`, that stands under no
+    /// `ask` (§7.3). The hint writes the call with `ask`, each part as written and settings as
+    /// `name=value`, a piped first argument in first place, and a part over several lines as
+    /// `…`.
+    fn not_asked(&mut self, sc: &Scope<'a>, callee: &Expr, args: &[Arg], what: Askable) {
+        let shown = self.text(sc.file, callee.span);
+        let kind = what.noun();
+        let parts: Vec<String> = args
+            .iter()
+            .map(|arg| {
+                let value = as_written(self.text(sc.file, arg.value.span));
+                match &arg.name {
+                    Some(name) => format!("{}={value}", name.name),
+                    None => value.to_owned(),
+                }
+            })
+            .collect();
+        // A callee with a call in its field or index chain, `pick()("go")` or
+        // `crew().critic(p)`, is parenthesised, as `ask` binds to the first argument list it
+        // reads.
+        let mut base = callee;
+        let has_call = loop {
+            match &base.kind {
+                ExprKind::Call { .. } => break true,
+                ExprKind::Field { base: next, .. } | ExprKind::Index { base: next, .. } => {
+                    base = next;
+                }
+                _ => break false,
+            }
+        };
+        let head = if has_call {
+            format!("({})", as_written(shown))
+        } else {
+            as_written(shown).to_owned()
+        };
+        let hint = format!("ask {head}({})", parts.join(", "));
+        self.push(
+            sc.file,
+            Diagnostic::error(callee.span, format!("{shown} is {kind}, call it with ask"))
+                .hint(hint),
+        );
+    }
+
+    /// Reports `call`, an `ask`'s operand that is a call to no agent and no session (§7.3):
+    /// its hint writes the call without the `ask`. A call under no `ask` is no concern of it.
+    fn ask_of_no_agent(&mut self, sc: &Scope<'a>, call: &Expr) {
+        if self.asked.contains(&(sc.file, call.span)) {
+            let shown = as_written(self.text(sc.file, call.span));
+            self.push(sc.file, ask_takes_a_call(call.span, shown));
+        }
+    }
+
     /// The callee of a call to an agent or a session of `kind` that replies with `reply`
     /// (§9.3).
-    fn agent_callee(&self, kind: &AgentKind, reply: Type) -> Callee<'a> {
+    fn agent_callee(&self, kind: &AgentKind, reply: Type, what: Askable) -> Callee<'a> {
         let found = self.agent_kind_found(kind);
         let reply = agent_result(kind, reply, found.as_ref());
         let sig = call_sig(found.as_ref(), reply, self.program.agents);
-        Callee::Agent(Rc::new(sig), found)
+        Callee::Agent(Rc::new(sig), found, what)
     }
 
     fn decl_callee(
@@ -7843,7 +7970,7 @@ impl<'a> Checker<'a> {
             // Typed as the value it is, so the call counts as a use of the agent (§9.6).
             DeclValue::Def(def) if def.kind == DefKind::Agent => {
                 match self.expr(sc, callee, None, VALUE) {
-                    Type::Agent(kind, reply) => self.agent_callee(&kind, *reply),
+                    Type::Agent(kind, reply) => self.agent_callee(&kind, *reply, Askable::Agent),
                     _ => Callee::Open,
                 }
             }
@@ -9666,6 +9793,21 @@ pub(crate) fn lane_of(expr: &Expr) -> &Expr {
     }
 }
 
+/// Source `text` a hint quotes back as written when it is one line, else `…`.
+fn as_written(text: &str) -> &str {
+    if text.contains('\n') {
+        "…"
+    } else {
+        text
+    }
+}
+
+/// `ask` in front of `shown`, which is no call to an agent or a session (§7.3), at `span`.
+fn ask_takes_a_call(span: Span, shown: &str) -> Diagnostic {
+    Diagnostic::error(span, "ask takes a call to an agent or a session")
+        .hint(format!("drop the ask: {shown}"))
+}
+
 pub(crate) fn strip_parens(mut expr: &Expr) -> &Expr {
     while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
@@ -10483,7 +10625,7 @@ fn same_expr(a: &Expr, b: &Expr) -> bool {
                     .zip(b)
                     .all(|(a, b)| a.name.name == b.name.name && same_expr(&a.value, &b.value))
         }
-        (K::Paren(a), K::Paren(b)) => same_expr(a, b),
+        (K::Paren(a), K::Paren(b)) | (K::Ask(a), K::Ask(b)) => same_expr(a, b),
         (K::Unary { op: p, operand: a }, K::Unary { op: q, operand: b }) => {
             p == q && same_expr(a, b)
         }

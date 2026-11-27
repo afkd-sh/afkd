@@ -30,6 +30,6 @@ go :: service(manual) {
     nothing := NOTHING
     listed := LISTED
     $ echo #{nothing} #{listed[0]} #{FIRST} #{site.name}
-    _ = writer("one line — 日本") ?? ""
+    _ = ask writer("one line — 日本") ?? ""
   }
 }

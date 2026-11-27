@@ -569,7 +569,7 @@ nightly :: service(daily) {
 
 ## 4. A first agent
 
-An agent is a coding agent you call with a prompt, such as Claude Code, declared once with its settings and a deadline. This chapter gives the nightly build a `fixer` that repairs failing tests.
+An agent is a coding agent you ask with a prompt, such as Claude Code, declared once with its settings and a deadline. This chapter gives the nightly build a `fixer` that repairs failing tests.
 
 ### 4.1 Making an agent
 
@@ -592,7 +592,7 @@ Made with `:=` inside code instead, an agent is a local, made each time that cod
 pick :: proc(model: str) -> str {
   writer := claude.agent(model=model)
 
-  writer("write one line about #{model}") ?? fail("no line")
+  ask writer("write one line about #{model}") ?? fail("no line")
 }
 ```
 
@@ -612,11 +612,11 @@ Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings]
 
 ### 4.2 Calling an agent
 
-`fixer(prompt)` calls the agent with a prompt, runs it once, and returns a result, `Ok` of its reply or `Err` of why it failed:
+`ask fixer(prompt)` asks the agent with a prompt, runs it once, and returns a result, `Ok` of its reply or `Err` of why it failed. `ask` stands in front of every call to an agent or a session, so a call that runs an agent at a cost reads differently from a proc call; the call without it is a load error that writes it with `ask`:
 
 <!-- validate: steps -->
 ```afk
-match fixer("Make cargo test pass, then stop — テストを直して") {
+match ask fixer("Make cargo test pass, then stop — テストを直して") {
   Ok(_) => { }
   Err(e) => fail("fixer: #{e.message}")
 }
@@ -624,7 +624,7 @@ match fixer("Make cargo test pass, then stop — テストを直して") {
 
 - **A call never fails the run by itself.** A failed or timed-out call is an `Err`: `match` it, as above, or drop it on purpose with `_ =`.
 - **The agent works where the run is.** It starts in the current directory, the service's `work_dir`, with the same environment as the run's commands.
-- **The prompt is the first argument**, a `str`. A call may pass `timeout`, `model` and `effort` for itself: `fixer(prompt, model="opus")`. The next call uses the agent's own again.
+- **The prompt is the first argument**, a `str`. A call may pass `timeout`, `model` and `effort` for itself: `ask fixer(prompt, model="opus")`. The next call uses the agent's own again.
 
 A longer prompt is a backtick string inside the parentheses. It spans lines, its indentation up to the closing backtick is stripped, and `#{…}` interpolates. The closing backtick stands alone on its line, so the `)` goes on the next:
 
@@ -635,7 +635,7 @@ output := match tests {
   Ok(_) => return
   Err(e) => e.stdout
 }
-match fixer(`
+match ask fixer(`
   The workspace tests fail. Their output:
 
   #{output}
@@ -656,14 +656,14 @@ Full rules: [calling an agent](reference.md#73-calling-an-agent), [strings](refe
 
 <!-- validate: steps -->
 ```afk
-match fixer("Summarise the last commit in one line.") {
+match ask fixer("Summarise the last commit in one line.") {
   Ok(summary) => $ echo #{summary} >> #{run.scratch_dir}/summary.txt
   Err(e) => fail("fixer: #{e.message} after #{fixer.duration}")
 }
 $ echo #{fixer.turns} turns, #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
 ```
 
-`fixer("…") ?? ""` takes the message with a fallback instead. The agent's fields sum every call to it in the run. Reading one the kind does not have, such as `cost` on a codex agent, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
+`ask fixer("…") ?? ""` takes the message with a fallback instead. The agent's fields sum every call to it in the run. Reading one the kind does not have, such as `cost` on a codex agent, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
 
 An agent can say what type its answer has, in brackets after the call's name, as a list says its item's. afkd hands the agent's CLI a JSON schema of the type, and the `Ok` holds that type:
 
@@ -674,7 +674,7 @@ Bad_File :: struct { path: str, reason: str }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc(run: afkd.Run) {
-  match finder("Find every invalid file in the dir — 無効なファイル.") {
+  match ask finder("Find every invalid file in the dir — 無効なファイル.") {
     Ok(files) => {
       for bad in files {
         $ echo #{bad.path}: #{bad.reason} >> #{run.scratch_dir}/bad-files.txt
@@ -696,7 +696,7 @@ Bad_File :: struct { path: str, reason: str }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: str) -> int {
-  files := a("Find every invalid file in #{dir} — 無効なファイル.") ?? [ ]
+  files := ask a("Find every invalid file in #{dir} — 無効なファイル.") ?? [ ]
   len(files)
 }
 
@@ -735,7 +735,7 @@ nightly :: service(daily) {
       Ok(_) => return
       Err(e) => e.stdout
     }
-    match fixer(`
+    match ask fixer(`
       The workspace tests fail. Their output:
 
       #{output}
@@ -861,7 +861,7 @@ for _ in 0..<50 {
   if afkd.is_stopping() || time.since(start) > 30m {
     break
   }
-  match researcher(
+  match ask researcher(
     "Research the next row of the catalogue — カタログ, or answer done when every row is done.",
   ) {
     Ok(said) => {
@@ -1103,7 +1103,7 @@ repair :: service(manual) {
   work_dir REPO
 
   on_run proc(run) {
-    match fixer("Make cargo test and cargo clippy pass. Run each check with run_check.") {
+    match ask fixer("Make cargo test and cargo clippy pass. Run each check with run_check.") {
       Ok(_) => { }
       Err(e) => fail("fixer: #{e.message}")
     }
@@ -1138,7 +1138,7 @@ build :: proc(worktree_dir: str) -> Build_Run {
 DEMO :: Project{ name: "demo — デモ", tools: [ build ] }
 
 implement :: proc(chat: claude.Session, p: str, project: Project) {
-  match chat(p, tools=project.tools) {
+  match ask chat(p, tools=project.tools) {
     Ok(_) => { }
     Err(e) => fail("no change: #{e.message}")
   }
@@ -1219,7 +1219,7 @@ run_tests :: proc(run: afkd.Run) -> bool {
 }
 
 ask_fixer :: proc(run: afkd.Run) {
-  match fixer(`
+  match ask fixer(`
     The workspace tests fail. Their output is in #{run.scratch_dir}/tests.log.
 
     Fix the code, not the tests, and run them again before you stop.
@@ -1456,7 +1456,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 }
 
 fix :: proc(check: Check, run: afkd.Run) {
-  match fixer(`
+  match ask fixer(`
     The #{check.name} check fails. Its output is in #{run.scratch_dir}/#{check.name}.log.
 
     #{check.hint ?? ""}
@@ -1620,7 +1620,7 @@ jailed build_jail {
   }
 }
 if fs.is_file("#{run.scratch_dir}/tests.failed") {
-  match fixer("The workspace tests fail. Fix the code, not the tests.") {
+  match ask fixer("The workspace tests fail. Fix the code, not the tests.") {
     Ok(_) => { }
     Err(e) => fail("fixer: #{e.message}")
   }
@@ -1692,7 +1692,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 }
 
 fix :: proc(check: Check, run: afkd.Run) {
-  match fixer(`
+  match ask fixer(`
     The #{check.name} check fails. Its output is in #{run.scratch_dir}/#{check.name}.log.
 
     #{check.hint ?? ""}
@@ -1751,7 +1751,9 @@ verify :: service(manual) {
 <!-- validate: steps -->
 ```afk
 with git.worktree("HEAD") {
-  match fixer("The workspace tests fail. Fix the code, not the tests, and commit your fix.") {
+  match ask fixer(
+    "The workspace tests fail. Fix the code, not the tests, and commit your fix.",
+  ) {
     Ok(_) => { }
     Err(e) => fail("fixer: #{e.message}")
   }
@@ -1808,7 +1810,9 @@ Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#
 <!-- validate: steps -->
 ```afk
 with git.worktree("HEAD") {
-  match fixer("The workspace tests fail. Fix the code, not the tests, and commit your fix.") {
+  match ask fixer(
+    "The workspace tests fail. Fix the code, not the tests, and commit your fix.",
+  ) {
     Ok(_) => { }
     Err(e) => fail("fixer: #{e.message}")
   }
@@ -1886,7 +1890,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 }
 
 fix :: proc(check: Check, run: afkd.Run) {
-  match fixer(`
+  match ask fixer(`
     The #{check.name} check fails. Its output is in #{run.scratch_dir}/#{check.name}.log.
 
     #{check.hint ?? ""}
@@ -2128,7 +2132,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 }
 
 fix :: proc(check: Check, run: afkd.Run) {
-  match fixer(`
+  match ask fixer(`
     The #{check.name} check fails. Its output is in #{run.scratch_dir}/#{check.name}.log.
 
     #{check.hint ?? ""}
@@ -2350,7 +2354,7 @@ for row in rows {
   if afkd.is_stopping() {
     break
   }
-  match researcher("Fill catalog row #{row.id} — 日本語の行も.") {
+  match ask researcher("Fill catalog row #{row.id} — 日本語の行も.") {
     Ok(_) => { }
     Err(e) => fail("researcher: #{e.message}")
   }
@@ -2454,7 +2458,7 @@ fix :: proc(check: Check, run: afkd.Run) {
   if len(output) > 20_000 {
     output = "(too long to quote: read #{log_path})"
   }
-  match fixer(`
+  match ask fixer(`
     The #{check.name} check fails. Its output:
 
     #{output}
@@ -2716,7 +2720,7 @@ fix :: proc(check: Check, run: afkd.Run) {
   if len(output) > 20_000 {
     output = "(too long to quote: read #{log_path})"
   }
-  match fixer(`
+  match ask fixer(`
     The #{check.name} check fails. Its output:
 
     #{output}
@@ -2926,13 +2930,13 @@ build_and_review :: proc(run: afkd.Run) {
     if afkd.is_stopping() {
       fail("stopped before round #{round + 1}")
     }
-    match builder(
+    match ask builder(
       "Implement the card in $AFKD_SCRATCH_DIR/task/README.md, and address review.md there if it exists.",
     ) {
       Ok(_) => { }
       Err(e) => fail("builder, round #{round + 1}: #{e.message}")
     }
-    match critic(
+    match ask critic(
       "Review the work. Create $AFKD_SCRATCH_DIR/review.ok if it is sound, or write review.md there.",
     ) {
       Ok(_) => { }
@@ -3032,7 +3036,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
     if afkd.is_stopping() {
       fail("stopped before round #{round + 1}")
     }
-    match builder(`
+    match ask builder(`
       Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.
       If $AFKD_SCRATCH_DIR/review.md exists, address every point in it first.
       Build and test as you go, and leave the tree green.
@@ -3041,7 +3045,7 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
       Ok(_) => { }
       Err(e) => fail("builder, round #{round + 1}: #{e.message}")
     }
-    match critic(`
+    match ask critic(`
       Review the working tree against the card in $AFKD_SCRATCH_DIR/task/README.md.
       If it is sound, create $AFKD_SCRATCH_DIR/review.ok.
       If not, write what to fix to $AFKD_SCRATCH_DIR/review.md.
@@ -3327,7 +3331,7 @@ publish :: service(manual) {
   on_run proc(run) {
     status := sh("git status --porcelain")
     match status { Ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }; Err(e) => fail(e.message) }
-    match reviewer("Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.") {
+    match ask reviewer("Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.") {
       Ok(_) => { }
       Err(e) => fail(e.message)
     }
@@ -3361,7 +3365,7 @@ publish :: service(manual) {
       }
       Err(e) => fail(e.message)
     }
-    match reviewer(
+    match ask reviewer(
       "Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.",
     ) {
       Ok(_) => { }
@@ -3545,7 +3549,7 @@ reviewer :: agent(claude) { model "opus" }
 main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
-    match reviewer("Review this branch and summarise the risks.") {
+    match ask reviewer("Review this branch and summarise the risks.") {
       Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
       Err(e) => fail("reviewer: #{e.message}")
     }

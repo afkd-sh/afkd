@@ -80,14 +80,14 @@ worker :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       Ok(_) => {{
-        for ask in [ {prompts} ] {{
-          match finder(ask) {{
+        for question in [ {prompts} ] {{
+          match ask finder(question) {{
             Ok(found) => {{
               for bad in found {{
-                $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+                $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
               }}
             }}
-            Err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
+            Err(e) => $ echo #{{question}} #{{e.message}} >> {ERRORS}
           }}
         }}
         $ touch done.marker
@@ -294,8 +294,8 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
 
 finder :: agent(claude) -> list[Bad_File] {{ timeout 5m }}
 
-relay :: proc(a: claude.Agent[list[Bad_File]], ask: str) -> result[list[Bad_File], claude.Error] {{
-  return a(ask)
+relay :: proc(a: claude.Agent[list[Bad_File]], question: str) -> result[list[Bad_File], claude.Error] {{
+  return ask a(question)
 }}
 
 worker :: service(interval) {{
@@ -306,14 +306,14 @@ worker :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f done.marker") {{
       Ok(_) => {{
-        ask := "right"
-        match relay(finder, ask) {{
+        question := "right"
+        match relay(finder, question) {{
           Ok(found) => {{
             for bad in found {{
-              $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+              $ echo #{{question}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
             }}
           }}
-          Err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
+          Err(e) => $ echo #{{question}} #{{e.message}} >> {ERRORS}
         }}
         $ touch done.marker
       }}

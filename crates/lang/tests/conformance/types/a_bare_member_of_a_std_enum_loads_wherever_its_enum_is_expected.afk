@@ -54,6 +54,6 @@ site :: service(manual) {
     writer := claude.agent(effort=High, model="sonnet")
     $ echo #{next_day(Sat)} #{next_day(Sun, level=High)} #{is_weekend(Sun)} #{day} #{level}
     $ echo #{shift.day} #{shift.effort} #{rank()[Mon] ?? Low} #{len(days)} #{monday.effort}
-    _ = writer("go")
+    _ = ask writer("go")
   }
 }

@@ -118,7 +118,7 @@ title :: proc(card: Card_Of) -> str {
 }
 
 asked :: proc(critic: Critic) -> Mood {
-  critic("is it ready?") ?? Mood.No
+  ask critic("is it ready?") ?? Mood.No
 }
 
 dirs_of :: proc(place: Place) -> list[str] {

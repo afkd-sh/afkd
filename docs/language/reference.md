@@ -313,11 +313,11 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 | Group | Words |
 | --- | --- |
-| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `jailed` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `test` |
+| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `jailed` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` `mut` `ask` `test` |
 | Definition kinds | `agent` `jail` `queue` `service` |
 | Prelude | `sh` `exec` `unqueue` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `inspect` |
 
-`jail` is a definition kind only: a block is confined by the keyword `jailed` (§8.2). `queue` is both a definition kind and a prelude withable, `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `Ok(…)` and `Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
+`jail` is a definition kind only: a block is confined by the keyword `jailed` (§8.2). `queue` is both a definition kind and a prelude withable, `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). `mut` stands before the name it marks where that name is declared: a local (§4.3), a name a `match` arm binds (§4.14) or a parameter (§6.2). A name is immutable unless it is declared `mut`. `mut` also stands before a call's argument, which passes that variable to a `mut` parameter (§3.7). `ask` stands only in front of a call to an agent or a session, `ask critic(prompt)`, and binds to that call alone (§3.1, §7.3). `test` starts a test block (§19) only at the top level and only before a string literal, `test "rejects a full stop" { … }`, so it still names a member after a dot, as `x.test` does, a map key, as `{ test: 1 }` does, and a call's argument, as `f(test=1)` does; elsewhere it is a keyword, and `test :: proc() { … }` is the error below. A result's members, `Ok(…)` and `Err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -996,7 +996,7 @@ Bad_File :: struct { path: str, reason: str }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  len(a("Find every invalid file in the dir — 無効なファイル") ?? [ ])
+  len(ask a("Find every invalid file in the dir — 無効なファイル") ?? [ ])
 }
 
 follow_up :: proc() -> claude.Session[list[Bad_File]] {
@@ -1182,7 +1182,7 @@ ratio: float = 1.5
 items: list[str] = [ ]
 seen: map[str, int] = { }
 maybe: str? = nil
-reply: result[str, claude.Error] = reviewer("Review the diff — 差分を確認して")
+reply: result[str, claude.Error] = ask reviewer("Review the diff — 差分を確認して")
 match reply {
   Ok(_) => { }
   Err(e) => fail(e.message)
@@ -1377,7 +1377,7 @@ From tightest to loosest:
 
 | Level | Operators | Operands |
 | --- | --- | --- |
-| 1 | literals, names, `( … )`, a call `f(…)`, a field `a.b`, an index `a[i]`, a struct literal `Name{ … }`, an `if … else`, a `match`, a `with` | |
+| 1 | literals, names, `( … )`, a call `f(…)`, `ask f(…)`, a field `a.b`, an index `a[i]`, a struct literal `Name{ … }`, an `if … else`, a `match`, a `with` | `ask` takes a call to an agent or a session (§7.3) |
 | 2 | unary `-`, unary `!` | `-` on an `int`, `float` or `duration`; `!` on a `bool` |
 | 3 | `*` `/` | two `int`s, or two `float`s |
 | 4 | `+` `-` | §3.2 |
@@ -1399,6 +1399,7 @@ product    = unary { ( '*' | '/' ) unary }
 unary      = ( '-' | '!' ) unary | postfix
 postfix    = primary { '.' identifier | '[' expr ']' | '(' [ args ] ')' | '{' [ inits ] '}' }   (§3.6, §3.7, §2.5)
 primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_stmt | with_stmt
+           | 'ask' postfix   (through its first call, §7.3)
            | jailed_stmt   (§8.2)
            | inline_proc   (§6.4)
 ```
@@ -1409,6 +1410,7 @@ primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_st
 - `+` binds tighter than `??`, and `??` tighter than comparison: `n ?? 0 + 1` is `n ?? (0 + 1)`, and `n ?? 0 > 3` is `(n ?? 0) > 3`.
 - `|>` sits between `+ -` and `??`: `a |> f |> g` is `g(f(a))`, `n + 1 |> int.to_str` pipes the sum, `s |> int.from_str ?? 0` falls back on the parse, and `xs |> len == 0` compares the length. `!` binds tighter, so a negated pipe is written `!(xs |> contains(x))`.
 - `&&` and `||` inside the text of a `$` line or an `sh("…")` string are the shell's.
+- `ask` binds to the postfix run that follows it up to and including its first argument list, and no further: `ask critic(p) ?? ""` falls back on the reply, `match ask critic(p) { … }` matches it, and `ask c.critic(p).cost` reads the field off the result, where the `.cost` after the call belongs to the asked result. A parenthesised callee, `ask (pick())(p)`, is read to its first argument list too.
 - An `if … else`, a `match` and a `with` where a value stands are values: the value of the block that runs (§4.5, §4.14, §4.12). `x := if ok { 1 } else { 0 }` is the local `x` the chosen branch gives.
 
 **Errors**
@@ -1418,7 +1420,7 @@ primary    = literal | identifier | enum_lit | '(' expr ')' | if_stmt | match_st
 - `` unexpected `?` ``, for a `?:` conditional. Hint: ``` `??` gives a fallback for nil; `T?` is an optional type ```.
 - `` unexpected character `%` ``. Hint: `delete it`. There is no `%`, no `++` and no bit operator.
 - `` unexpected `..<` ``, outside a `for` head. Hint: ``` `..<` makes a range only in a `for` head: `for i in 0..<n` ```.
-- `` unexpected `<-` ``, for an arrow from a prompt to an agent or a session. Hint: `an agent is called with its prompt: critic("Review it")`, the agent and the prompt copied from the source, either one shown as `…` when it runs over several lines (§3.7).
+- `` unexpected `<-` ``, for an arrow from a prompt to an agent or a session. Hint: `an agent is asked with its prompt: ask critic("Review it")`, the agent and the prompt copied from the source, either one shown as `…` when it runs over several lines (§3.7).
 - `` expected an expression, found `<token>` ``.
 
 ### 3.2 Arithmetic and joining
@@ -1592,7 +1594,7 @@ args = arg { ',' arg } [ ',' ]
 arg  = [ identifier '=' ] [ 'mut' ] ( expr | type )
 ```
 
-- Procs, values of a proc type, agents, sessions, the prelude's functions, the std packages' functions and plugins' actions are callable. An agent or a session is called with its prompt, `critic(prompt)` (§7.3).
+- Procs, values of a proc type, agents, sessions, the prelude's functions, the std packages' functions and plugins' actions are callable. An agent or a session is called with its prompt, with `ask` in front of the call, `ask critic(prompt)` (§7.3); the same call without it is a load error.
 - Arguments bind positionally, in order. A parameter declared with `~` is named-only, and a call passes it as `name=value`, without the `~`: `sh("make", timeout=5m)`. The `~` is the signature's; the `=` already says the argument is named. A named argument follows every positional one.
 - **No short form.** A local passed to the parameter of its own name is written whole, `timeout=timeout`, and `afkd fmt` keeps it so.
 - **A `mut` argument.** A parameter declared `mut` is the caller's variable (§6.2), so the call writes `mut` before its argument: `push(mut problems, "x")`, or after a name, `xs=mut problems`. The argument is a name declared `mut`, or a field or an item reached through one, `mut card.labels` or `mut runs[i]`: the places an assignment may change (§4.4). The call resolves the place once, passes a copy of its value in as the parameter, and when the proc returns writes the parameter's final value back to the place, so the caller sees the change at once (§2.12). A proc that fails writes nothing back, and the failure ends the run (§4.13). A `mut` parameter is positional, so `xs=mut problems` binds as any positional parameter passed by name does, and reports it.
@@ -1675,7 +1677,7 @@ pipe = sum { '|>' sum }
 ```
 
 - `x |> f` is the call `f(x)`, and `x |> f(a, b=c)` is the call `f(x, a, b=c)`: the left side goes in as the first positional argument, in front of any the call writes. The std packages take the value a call works on first, `str.trim(s)`, `int.from_str(s)`, `str.split(s, "-")`, `fs.stat(p)`, so a chain of calls reads in the order it runs.
-- The right side is a name of anything callable, as a call's callee is (§3.7): a proc, a package's or a std package's function (`str.trim`), a prelude conversion (`int`), a local or parameter of a proc type, an agent or a session, so `p |> critic` is `critic(p)`. Or it is a call of one, whose arguments follow the piped one. Empty parentheses add nothing, `x |> f()` is `x |> f`, and a call with a type in brackets keeps them: `text |> json.decode[Row]()`.
+- The right side is a name of anything callable, as a call's callee is (§3.7): a proc, a package's or a std package's function (`str.trim`), a prelude conversion (`int`), or a local or parameter of a proc type. An agent or a session is no right side: it is asked with `ask`, so `p |> critic` is the load error `critic is an agent, call it with ask`, whose hint writes `ask critic(p)`, and `p |> ask critic` is no syntax. Or it is a call of one, whose arguments follow the piped one. Empty parentheses add nothing, `x |> f()` is `x |> f`, and a call with a type in brackets keeps them: `text |> json.decode[Row]()`.
 - Everything after that is the call written out: how its arguments bind, defaults, named-only parameters, types, the value it gives, and every error, which names the callee as §3.7's do. An error about one argument is at that argument; one about the call as a whole spans the pipe from its left side.
 - `afkd fmt` writes one space on each side of `|>`. A chain too long for its line is broken before each `|>`, one step a line, each one indent in from the line the chain starts on; a line that starts with `|>` continues the line before (§1.3).
 
@@ -1752,24 +1754,24 @@ mut cache := { stale: "v1", fresh: "v2 — 新" }
 delete_key(cache, "stale")
 _ = $ make lint
 $(timeout=30m) cargo test --workspace
-_ = reviewer("Review the diff in #{run.scratch_dir}")
+_ = ask reviewer("Review the diff in #{run.scratch_dir}")
 ```
 
 Without its `_ =`, the last line is the warning. `afkd validate` passes the config, and `afkd lint` reports it as `unused-value`:
 
 ```text
-daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that reviewer(…) returns is never used
-    reviewer("Review the diff in #{run.scratch_dir}")
-    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: match it, as in match reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
+daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that ask reviewer(…) returns is never used
+    ask reviewer("Review the diff in #{run.scratch_dir}")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: match it, as in match ask reviewer(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask reviewer(…)
 ✗ /home/you/.config/afkd/daemon.afk: 1 finding — 26 rules over 1 file
 ```
 
 **Errors**
 
 - `an expression statement must be a call`. Hint: `assign it to a local with :=, or remove it`.
-- Warning: `the <type> that <callee> returns is never used`, the callee of an agent call written `critic(…)`. Hint: `match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)` for a result, `Ok(_) => { }` for a `result[nil, E]`, `check it, as in err := last_error(…) then if err != nil { fail(err.message) }, or drop it with _ = last_error(…)` for a proc of a config's own that returns an `E?`, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
-- Warning: `the result[bool, git.Error] that git.is_merged returns is never used`, and `the result[str, claude.Error] that critic(…) returns is never used`. Hint: `match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)`.
+- Warning: `the <type> that <callee> returns is never used`, the callee of an agent call written with its `ask`, `ask critic(…)`. Hint: `match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)` for a result, `Ok(_) => { }` for a `result[nil, E]`, `check it, as in err := last_error(…) then if err != nil { fail(err.message) }, or drop it with _ = last_error(…)` for a proc of a config's own that returns an `E?`, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
+- Warning: `the result[bool, git.Error] that git.is_merged returns is never used`, and `the result[str, claude.Error] that ask critic(…) returns is never used`. Hint: `match it, as in match git.is_merged(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = git.is_merged(…)`, and `match it, as in match ask critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = ask critic(…)` for the agent's.
 - Warning: `the 2 values that split returns are never used`. Hint: `use them: a, b := split(…), or drop them with _ = split(…)`.
 
 ### 4.3 Locals
@@ -1785,7 +1787,7 @@ value  = expr | shell_value                                (§4.10)
 - A name is immutable unless it is declared `mut`, which stands before the name it marks: `mut n := 0`, `mut hint: str? = nil`, `a, mut b := f()`. A name that is not `mut` holds what it was given to the end of its block, and whatever changes it, an assignment or a change to one of its fields or items (§4.4), needs the `mut`. `mut` covers the whole value: through a `mut` name its fields and items change too, at any depth. The same holds for a name a `match` arm binds (§4.14) and for a parameter (§6.2).
 - `name := value` declares a local, typed by its value (§2.11). A local may hold an agent its value's call makes, `writer := claude.agent(model=model)` (§7.1). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: str? = nil` is a local where `hint := nil` is an error. A `json.decode` without brackets on the left of a `??` in the value reads `T`, so `rows: list[Row] = json.decode(raw) ?? [ ]` decodes a `list[Row]` (§14.10). Either may take a `$` command as its value (§4.10).
 - `name: T` with no value is an error: a local needs a value. Only a plain name takes a type, so there is no typed destructuring.
-- Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if ok { said: str = critic(task) ?? "" }`.
+- Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if ok { said: str = ask critic(task) ?? "" }`.
 - A local's name is new in its proc or slot: not declared earlier in the same block or an enclosing one, and not a parameter, a loop variable or a local definition in scope. It may be a top-level name of the package, a name the file imports or a prelude function's name, which it shadows to the end of its block (§12.6).
 - `a, b := f()` takes a multi-value call apart, one new local per value, in order. There are exactly as many names as values. `_` drops its value and declares nothing, and a destructuring of only `_` is an error: write `_ = f()`. A call that returns a `result[T, E]` gives one value, which a `match` takes apart (§4.14), never a destructuring.
 
@@ -1793,7 +1795,7 @@ value  = expr | shell_value                                (§4.10)
 ```afk
 verdict := "pending — 保留"
 attempts: int = 0
-reply: result[str, claude.Error] = critic("Is the plan sound? Answer yes or no.")
+reply: result[str, claude.Error] = ask critic("Is the plan sound? Answer yes or no.")
 plan := fs.read_file("#{run.scratch_dir}/plan.md") ?? fail("no plan to review")
 readme := fs.read_file("README.md") ?? ""
 $ echo #{verdict} #{attempts} #{reply ?? "no answer"} #{len(plan)} #{len(readme)}
@@ -2288,7 +2290,7 @@ deploy :: service(manual) {
 | Assigned: `r := sh("cargo test")`, `r := $ cargo test`, `made := fs.make_dir(p)` | read the result later with `match` or `??` |
 | Dropped: `_ = $ make lint`, `_ = afkd.stop("develop", wait=true)` | the value and its failure are dropped |
 | Passed, returned or stored: `report(sh("cargo test"))`, `return $ cargo test`, `[ sh("make") ]` | the receiver decides |
-| On its own: `sh("make lint")`, `builder(task)`, `afkd.stop("develop", wait=true)` | the value and its failure are dropped, and `afkd lint` reports it (§4.2) |
+| On its own: `sh("make lint")`, `ask builder(task)`, `afkd.stop("develop", wait=true)` | the value and its failure are dropped, and `afkd lint` reports it (§4.2) |
 
 **What fails the run:**
 
@@ -2330,7 +2332,7 @@ match fs.make_dir("cache/日本", parents=true) {
   Ok(_) => { }
   Err(err) => fail(err.message)
 }
-match builder("Implement task/README.md — 実装して") {
+match ask builder("Implement task/README.md — 実装して") {
   Ok(_) => { }
   Err(e) => fail("builder: #{e.message}")
 }
@@ -2514,7 +2516,7 @@ nightly :: service(daily) {
 }
 
 review :: proc(run: afkd.Run) -> Verdict {
-  reply := reviewer("Review the diff in #{run.scratch_dir}. Answer approved or rejected.") ?? ""
+  reply := ask reviewer("Review the diff in #{run.scratch_dir}. Answer approved or rejected.") ?? ""
   if reply == "approved" { return Approved }
   Rejected
 }
@@ -2966,14 +2968,14 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
   MAX_TRIES :: 3
   Verdict :: enum { Yes, No }
 
-  ask :: proc(question: str) -> Verdict {
-    reply := critic(question) ?? ""
+  consult :: proc(question: str) -> Verdict {
+    reply := ask critic(question) ?? ""
     if reply == "yes" { return Yes }
     No
   }
 
   for _ in 0..<MAX_TRIES {
-    if ask("Is this diff safe to ship? Answer yes or no.\n#{diff}") == Yes { return true }
+    if consult("Is this diff safe to ship? Answer yes or no.\n#{diff}") == Yes { return true }
   }
   $ echo "not approved after #{MAX_TRIES} tries — #{run.id}"
   false
@@ -3024,7 +3026,7 @@ prompt :: proc(name: str) -> str {
 
 gate :: proc(run: afkd.Run, phase: str) -> Verdict {
   for _ in 0..<3 {
-    match builder(prompt("#{phase}-build.md")) {
+    match ask builder(prompt("#{phase}-build.md")) {
       Ok(_) => { }
       Err(e) => fail("builder: #{e.message}")
     }
@@ -3512,7 +3514,7 @@ agent_call = identifier '.' agent_member [ '[' type ']' ] '(' [ named_args ] ')'
 agent_member = 'agent' | identifier '_agent'
 ```
 
-An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads the result: its reply, or why it failed (§7.3). `::` declares an agent as a block, `name :: agent(claude) -> T { … }`, its kind in parentheses and its settings its lines, at the top level and in any block alike (§5.6); a local is made by the call alone, `name := claude.agent(…)`.
+An agent is a named, pre-tuned AI worker with a deadline. Code asks it with a prompt, `ask critic(prompt)`, and reads the result: its reply, or why it failed (§7.3). `::` declares an agent as a block, `name :: agent(claude) -> T { … }`, its kind in parentheses and its settings its lines, at the top level and in any block alike (§5.6); a local is made by the call alone, `name := claude.agent(…)`.
 
 - `name :: agent(claude) { model "opus" }`. The block names the worker kind in parentheses, and its lines are the agent's settings (§5.3). A block with none makes an agent of every default: `reviewer :: agent(claude)`.
 - `name :: agent(claude) -> T { … }` declares the type of the agent's reply, which a call returns in its `Ok` (§7.4). Without it the agent replies with text, as `-> str` does.
@@ -3553,7 +3555,7 @@ quick :: agent(claude)
 pick :: proc(model: str) -> str {
   writer := claude.agent(model=model, timeout=20m)
 
-  writer("write one line about #{model}") ?? fail("no line")
+  ask writer("write one line about #{model}") ?? fail("no line")
 }
 ```
 
@@ -3641,24 +3643,29 @@ critic :: agent(claude) {
 ### 7.3 Calling an agent
 
 ```text
+ask  = 'ask' call
 call = postfix '(' expr { ',' identifier '=' expr } [ ',' ] ')'   (§3.7)
 ```
 
-`critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `result[T, claude.Error]`, `result[T, codex.Error]` for codex: `Ok` of its reply, a `T` for an agent made `claude.agent[T](…)` and the final message as a `str` otherwise, or `Err` of why it failed (§7.4).
+`ask` is a reserved word (§1.6) that stands only in front of a call to an agent or a session, and binds to that call alone (§3.1). A call that runs an agent for minutes at a cost is marked where it is written, so it reads differently from a proc call that builds a string.
+
+`ask critic(prompt)` runs the agent once on `prompt`, a `str`, and returns a `result[T, claude.Error]`, `result[T, codex.Error]` for codex: `Ok` of its reply, a `T` for an agent made `claude.agent[T](…)` and the final message as a `str` otherwise, or `Err` of why it failed (§7.4).
 
 - **The prompt** is the first argument, passed by position. No prompt, a named one or a prompt of another type is §3.7's argument error, naming the agent as the call writes it.
-- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `critic(prompt, model="opus", effort=High, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
+- **Settings for one call.** After the prompt a call takes the named-only `timeout`, on every kind, and `model`, `effort` and `tools`, on `claude` and `codex`, each typed as its setting is (§7.2): `ask critic(prompt, model="opus", effort=High, timeout=2h)`. Each wins over the agent's setting for that call alone, and the next call uses the setting again, so `tools=[ ]` takes the agent's tools away for one call (§7.6). Every other setting stays the agent's. A call on a session (§7.5) keeps its conversation with them.
 - **Known when it runs.** A setting's value may be any expression of its type, a parameter or a local included. One §7.2 refuses is an error where load knows it, as a `timeout` of `0s` written in, and fails the run when the call runs otherwise, as a local agent's does (§7.1).
-- The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`c.critic(prompt)`), or a session (§7.5).
-- `prompt |> critic` is `critic(prompt)` (§3.8), and gives what that call gives.
+- The callee is an agent, as a definition or as a parameter, local, loop variable or field of its agent type (`ask c.critic(prompt)`), or a session (§7.5), `ask chat(prompt)`.
+- **`ask` and its call.** `ask critic(p) ?? ""` falls back on the reply, `match ask critic(p) { … }` matches it as a statement or as a value, and `ask c.critic(p).cost` reads the field off the result (§3.1). A callee that is itself a call, or has one in its field or index chain, is written in parentheses, `ask (pick())(prompt)` or `ask (crew().critic)(prompt)`.
+- **A call without `ask`** is a load error, `critic is an agent, call it with ask` (`chat is a session, …`), at the callee, and **`ask` before anything else** is `ask takes a call to an agent or a session`: a proc's call, a std function's, an action's, a proc value's or a literal. Either way the call is still bound and typed, so it raises that one error.
+- A piped prompt, `prompt |> critic`, is a call without `ask` (§3.8): the error's hint writes `ask critic(prompt)`. `ask` stands in front of a call only, so there is no `prompt |> ask critic`.
 - A prompt over several lines is a backtick string inside the parentheses (§1.8). Its closing fence stands alone on its line, so the `)` follows on the next, at the statement's indent, and `afkd fmt` prints it so.
-- **A call never fails the run by itself** (§4.13). A failed or timed-out agent is an `Err`: read it with `match critic(prompt) { Ok(v) => …; Err(e) => fail(e.message) }`, take the reply with a fallback, `critic(prompt) ?? ""`, or drop it on purpose with `_ =`. A call alone as a statement is a warning (§4.2).
+- **A call never fails the run by itself** (§4.13). A failed or timed-out agent is an `Err`: read it with `match ask critic(prompt) { Ok(v) => …; Err(e) => fail(e.message) }`, take the reply with a fallback, `ask critic(prompt) ?? ""`, or drop it on purpose with `_ =`. A call alone as a statement is a warning (§4.2).
 - A prompt read from a file is the text `fs.read_file(path)`'s result holds, read with `match` or `??` (§4.13).
 - A call runs in its caller's context: the current directory, the `env` overlays and the jail around it (§6.5). The agent starts in that directory.
 
 <!-- validate: steps -->
 ```afk
-match builder("Implement task/README.md, try 1 of 3 — 実装して") {
+match ask builder("Implement task/README.md, try 1 of 3 — 実装して") {
   Ok(_) => { }
   Err(e) => fail("builder: #{e.message}")
 }
@@ -3667,7 +3674,7 @@ match fs.read_file("#{run.scratch_dir}/plan.md") {
   Ok(text) => plan = text
   Err(err) => fail(err.message)
 }
-reply := critic(``
+reply := ask critic(``
   Is this plan safe to ship? Answer yes or no, then one line why.
 
   #{plan}
@@ -3676,29 +3683,31 @@ reply := critic(``
 if reply == "yes" {
   $ echo approved in #{critic.duration}
 }
-match critic("Review it again — 再確認", model="opus", effort=High, timeout=2h) {
+match ask critic("Review it again — 再確認", model="opus", effort=High, timeout=2h) {
   Ok(_) => { }
   Err(e) => fail("critic: #{e.message}")
 }
-_ = builder("Summarise what changed for the changelog")
+_ = ask builder("Summarise what changed for the changelog")
 ```
 
 **Errors**
 
-- `` unexpected `<-` ``, for an arrow from a prompt to an agent or a session. Hint: `an agent is called with its prompt: critic("Review it")`, with the agent and the prompt as the source writes them, either one shown as `…` when it runs over several lines (§3.1).
+- `critic is an agent, call it with ask`, for a call to an agent that stands without `ask`, at the callee: `chat is a session, call it with ask` for a session. Hint: the call written with `ask`, the callee and each argument as written, `name=value` for a setting, a piped first argument in first place and a part over several lines as `…`: `ask critic("Review it", model="opus")`.
+- `ask takes a call to an agent or a session`, for `ask` before a call of a proc, a std function, an action, a slot or a value of a proc type, or before anything that is no call. Hint: `drop the ask: format_plan(p)`, or `drop the ask: 3`.
+- `` unexpected `<-` ``, for an arrow from a prompt to an agent or a session. Hint: `an agent is asked with its prompt: ask critic("Review it")`, with the agent and the prompt as the source writes them, either one shown as `…` when it runs over several lines (§3.1).
 - `missing argument prompt of critic`, for a call with no prompt.
-- `prompt is positional`, for `critic(prompt="…")`. Hint: `pass it in its place`.
+- `prompt is positional`, for `ask critic(prompt="…")`. Hint: `pass it in its place`.
 - `expected str, found int`, for a prompt of another type, with the note `parameter prompt of critic takes a str`. Hint: `write "3"`.
 - `critic has no parameter "modle"`, for a name the call does not take. Hint: `did you mean "model"?`, or `its parameters are prompt, timeout, model, effort and tools` when nothing is near, as for `allow` or `skills`. For an agent of a plugin kind the hint is `its parameters are prompt and timeout`, and `effort` gets the note `effort is a setting of claude and codex`.
-- `model is named-only`, for a second positional argument of a setting's type, as in `critic("a", "b")`. Hint: `pass it by name: model="b"`, or `timeout=5m` for `critic("a", 5m)`. One no setting takes, `critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model, effort and tools, and none takes a list[int]` (§3.7).
+- `model is named-only`, for a second positional argument of a setting's type, as in `ask critic("a", "b")`. Hint: `pass it by name: model="b"`, or `timeout=5m` for `ask critic("a", 5m)`. One no setting takes, `ask critic("a", [ 1 ])`, is `critic takes 1 positional argument`, with the hint `its named-only parameters are timeout, model, effort and tools, and none takes a list[int]` (§3.7).
 - `codex.Effort has no member "Max"`. Hint: `its members are Minimal, Low, Medium, High and Xhigh` (§7.2).
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of critic takes a claude.Effort`.
 - `writer takes no tools`, for `tools` at a call to an agent of a plugin kind (§7.6).
 - `timeout must be longer than 0s`, for a `timeout` of `0s` or below known at load. Hint: `write a duration above 0s, such as 30m`.
 - Fails the run, for a `timeout` known only when the call runs: `timeout must be longer than 0s`.
 - `local "notes" is not callable`, for a value that is neither an agent nor a session, with §3.7's note. For a `T?`, `cannot call maybe, a claude.Session?, which may be nil`, with the check-or-fallback hint of §2.6.
-- Warning: `the result[str, claude.Error] that critic(…) returns is never used` (§4.2).
-- `result[str, claude.Error] has no field "value"`, for a reply read as a field, as in `critic("x").value`. Hint: `read the value with ?? or match: critic("x") ?? …, or match critic("x") { Ok(v) => …; Err(e) => … }`. `error`, `session` and `ok` take the hint `read the error with match: …`, and `cost`, `turns` and `duration` §7.4's (§2.13).
+- Warning: `the result[str, claude.Error] that ask critic(…) returns is never used` (§4.2).
+- `result[str, claude.Error] has no field "value"`, for a reply read as a field, as in `ask critic("x").value`. Hint: `read the value with ?? or match: ask critic("x") ?? …, or match ask critic("x") { Ok(v) => …; Err(e) => … }`. `error`, `session` and `ok` take the hint `read the error with match: …`, and `cost`, `turns` and `duration` §7.4's (§2.13).
 - `a constant must be known at load: a call is not` (§5.2).
 
 ### 7.4 Results and spend
@@ -3726,7 +3735,7 @@ A call returns a result of its agent kind (§2.13): `result[T, claude.Error]` fo
 <!-- validate: decl -->
 ```afk
 review :: proc(a: claude.Agent, diff: str) -> float {
-  match a("Review this diff — 差分を確認して:\n#{diff}") {
+  match ask a("Review this diff — 差分を確認して:\n#{diff}") {
     Ok(said) => $ echo #{said}
     Err(e) => fail("#{e.message} after #{a.turns} turns")
   }
@@ -3734,7 +3743,7 @@ review :: proc(a: claude.Agent, diff: str) -> float {
 }
 
 second_opinion :: proc(a: codex.Agent, diff: str) -> bool {
-  (a("Is this diff correct? Answer yes or no.\n#{diff}") ?? "") == "yes"
+  (ask a("Is this diff correct? Answer yes or no.\n#{diff}") ?? "") == "yes"
 }
 ```
 
@@ -3761,7 +3770,7 @@ Bad_File :: struct {
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc() -> int {
-  match finder("Find every invalid file in the dir — 無効なファイル") {
+  match ask finder("Find every invalid file in the dir — 無効なファイル") {
     Ok(files) => {
       for bad in files {
         $ echo #{bad.path} #{bad.level}: #{bad.reason} #{bad.lines["日本"] ?? 0}
@@ -3795,7 +3804,7 @@ Verdict :: enum {
 reviewer :: agent(claude) -> Verdict { model "sonnet" }
 
 review :: proc(diff: str) {
-  verdict := reviewer("Review this diff — 差分:\n#{diff}") ?? fail("no verdict")
+  verdict := ask reviewer("Review this diff — 差分:\n#{diff}") ?? fail("no verdict")
   match verdict {
     Approve => $ gh pr merge --squash
     Change(items) => {
@@ -3853,7 +3862,7 @@ The `session` setting says which conversation a call to the agent continues:
 - **No key** makes a new conversation that lasts as long as the run. Nothing else can name it.
 - **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `Per_Item` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
 - **A local agent** (§7.1) keeps no conversation across runs, so a session made on one takes no key; with none it is a conversation that lasts the run, as any keyless session is.
-- **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, effort=High)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
+- **Calling.** `ask chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `ask chat(prompt, effort=High)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
 - **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). Its fields are its kind's spend, summed over the calls on its conversation this run (§7.4), and it does not interpolate. `==` is true when two name the same conversation, so two `claude.session(coder)` are never equal.
 - **Turns.** Within a run, calls on one conversation run one at a time, whichever handle each goes through, in the order they start. A `parallel` branch cancelled while it waits its turn ends without calling the agent.
 - **Plugin kinds** have no sessions: `<leaf>.session(…)` on a plugin with worker kinds is an error, and a manifest may not name an action `session` (§13.5).
@@ -3874,22 +3883,22 @@ develop :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_run proc(run, card) {
-    match coder("Plan #{card.title}") {
+    match ask coder("Plan #{card.title}") {
       Ok(_) => { }
       Err(e) => fail(e.message)
     }
 
     chat := claude.session(coder)
-    _ = chat("Read task/README.md and list the risks")
+    _ = ask chat("Read task/README.md and list the risks")
     review(chat)
 
     memory := claude.session(coder, key="#{card.key}/review")
-    _ = memory("The reviewer asked for changes: apply them")
+    _ = ask memory("The reviewer asked for changes: apply them")
   }
 }
 
 review :: proc(chat: claude.Session) {
-  match chat("Now write the tests for those risks") {
+  match ask chat("Now write the tests for those risks") {
     Ok(_) => { }
     Err(e) => fail(e.message)
   }
@@ -3954,7 +3963,7 @@ fixer :: agent(claude) {
 
 fix_ci :: service(manual) {
   on_run proc(run) {
-    match fixer("Make every check in the Makefile pass, and say what you changed.") {
+    match ask fixer("Make every check in the Makefile pass, and say what you changed.") {
       Ok(changes) => io.println(changes)
       Err(e) => fail("no fix: #{e.message}")
     }
@@ -3970,7 +3979,7 @@ fix_ci :: service(manual) {
 - **A tool is described.** A proc in `tools` has a summary, an item of its `Parameters:` block for each parameter the agent sets and a `Returns` paragraph when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them. A proc that returns several values has no JSON form. A parameter an `fn.partial` sets needs neither an item for the tool nor a JSON form, though the `proc-description` lint (§16.4) asks for one, so `fn.partial(comment, card=card)` hands the agent a tool of `text` alone, whatever type `card` has.
 - **No `mut` parameter.** The agent calls a tool with values it picks and holds no variable of its own for the tool to change, so a proc with a `mut` parameter (§6.2) is no tool: `a tool's proc takes no mut parameter, and push has xs`. Hint: `drop the mut, and return what the proc changes`. A local that a call passes `mut` (§3.7) is assigned again, so a name that holds a proc is followed no further and its proc is found as the run goes.
 - **Naming a proc there is no call.** The agent decides whether to call it, so naming it in `tools` is neither a call of the proc nor a use of it as a value in the call graph (§6.3). A tool may make an agent with itself among its tools, and a tool's call counts toward §6.3's depth limit on from the calls open where the agent was called.
-- **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6), a list given as a value among them, `tools KIT`, once every proc is built. A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. An `fn.partial` a name holds bound its values when its constant or local was set, so they are the values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
+- **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6), a list given as a value among them, `tools KIT`, once every proc is built. A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. An `fn.partial` a name holds bound its values when its constant or local was set, so they are the values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `ask creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
 - **What the load checks.** Each item of a list written in place whose proc the load knows gets every check below, and a list written in place keeps each of them, so nothing checked now is checked later. Any other item of a proc type, and every list given as a value, is checked by its type alone: a list of procs whose parameters and returns are JSON data. Which proc it holds, and whether it is a tool, is found as the run goes.
 
 ```afk
@@ -4002,7 +4011,7 @@ groom :: service(kanban) {
   pick_from "Up for Grabs"
 
   on_run proc(run, card) {
-    _ = creator(
+    _ = ask creator(
       "Groom «#{card.title}», and comment what is missing.",
       tools=[ fn.partial(comment, card=card) ],
     )
@@ -4050,7 +4059,7 @@ coder :: agent(claude) {
 }
 
 implement :: proc(chat: claude.Session, p: str, project: Project) {
-  match chat(p, tools=project.tools) {
+  match ask chat(p, tools=project.tools) {
     Ok(changes) => io.println(changes)
     Err(e) => fail("no change: #{e.message}")
   }
@@ -4086,7 +4095,7 @@ At run time:
 - `tool run_check has no /// description`. Hint: `describe it in /// lines directly above run_check :: proc(…)`.
 - `tool run_check has no Parameters item for name`. Hint: `add ///   name : <what it is> under /// Parameters: above run_check`.
 - `tool run_check returns Check and has no Returns paragraph`. Hint: `end the /// lines above run_check with /// Returns <what it gives>.`
-- `tool ask takes critic, a claude.Agent, which has no JSON form`, and `tool file_row takes row, and Row.when is a duration, which has no JSON form`. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(ask, critic=critic) sets it for the agent`.
+- `tool consult takes critic, a claude.Agent, which has no JSON form`, and `tool file_row takes row, and Row.when is a duration, which has no JSON form`. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(consult, critic=critic) sets it for the agent`.
 - `tool helper returns a claude.Agent, which has no JSON form`, and `tool split returns (str, str), which has no JSON form`. Hint: `a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - Each `tool …` error of a name that holds the proc is at the name, with the note `add_one holds add, declared here (daemon.afk:7)`.
 - `scribe.deep_agent takes no tools`, for an agent of a plugin kind whose manifest declares no setting `tools`, and `writer takes no tools` for a call to one, with the note `only a claude or codex agent calls procs as tools`. Hint: `drop tools, or make the agent with claude.agent(…) or codex.agent(…)`, or for a block, `agent(scribe.deep) takes no tools` with the hint `drop tools, or declare the agent as agent(claude) or agent(codex)`.
@@ -4435,7 +4444,7 @@ implement :: service(manual) {
   queue agents
 
   on_run proc(run) {
-    match implementer("Make the change, and build it with the tool — 完了したら教えて") {
+    match ask implementer("Make the change, and build it with the tool — 完了したら教えて") {
       Ok(_) => $ ./report.sh "完了 ✓"
       Err(e) => fail("no change: #{e.message}")
     }
@@ -4751,7 +4760,7 @@ bosse :: service(manual) {
   on_run proc(run) {
     dir := ACCOUNTS[run.instance] ?? fail("no account #{run.instance}")
     with env.vars({ CLAUDE_CONFIG_DIR: dir }) {
-      match builder("Take the next task in the queue, in English or 日本語.") {
+      match ask builder("Take the next task in the queue, in English or 日本語.") {
         Ok(_) => { }
         Err(e) => fail("builder: #{e.message}")
       }
@@ -5491,7 +5500,7 @@ triage :: service(hook) {
     if !ready(run) { return }
     count := int.from_str(request.headers["x-retry-count"] ?? "0") ?? 99
     if count > 3 { return }
-    reply: result[str, claude_agent.Error] = reviewer(request.body)
+    reply: result[str, claude_agent.Error] = ask reviewer(request.body)
     match reply {
       Ok(_) => { }
       Err(e) => fail(e.message)
@@ -5695,7 +5704,7 @@ counter :: agent(echoer) {
 }
 
 count_words :: proc(text: str) -> int {
-  match counter(text) {
+  match ask counter(text) {
     Ok(reply) => reply.words
     Err(e) => fail("echoer: #{e.message}")
   }
@@ -6587,7 +6596,7 @@ for round in 0..<12 {
   if time.since(start) > 10m {
     break
   }
-  match writer("Draft section #{round + 1} of the café guide — カフェ ✓") {
+  match ask writer("Draft section #{round + 1} of the café guide — カフェ ✓") {
     Ok(_) => { }
     Err(e) => fail("writer: #{e.message}")
   }
@@ -6869,7 +6878,7 @@ catalog :: service(manual) {
     }
     for row in rows {
       if row.level == High {
-        match researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
+        match ask researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
           Ok(_) => { }
           Err(e) => fail("researcher: #{e.message}")
         }
@@ -7994,7 +8003,7 @@ reviewer :: agent(claude) { model "opus" }
 main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
-    match reviewer("Review this branch and summarise the risks.") {
+    match ask reviewer("Review this branch and summarise the risks.") {
       Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
       Err(e) => fail("reviewer: #{e.message}")
     }

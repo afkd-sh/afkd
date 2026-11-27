@@ -33,8 +33,8 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     writer := claude.agent(allow=[ "Edit", "Bash(make *)" ], deny=[ "Bash(make deploy)" ])
     for a in [ named, ruled, both, denied, denied_rules, bypassed, bounded, asking, none ] {
-      _ = a("look around — 日本 ✓")
+      _ = ask a("look around — 日本 ✓")
     }
-    _ = writer("write it")
+    _ = ask writer("write it")
   }
 }

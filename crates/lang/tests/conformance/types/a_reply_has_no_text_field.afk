@@ -18,9 +18,9 @@ keep :: proc(files: list[Bad_File]) -> int {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := finder("find them")
-    s := reviewer("review it")
-    w := writer("draft it") ?? fail("no draft")
+    r := ask finder("find them")
+    s := ask reviewer("review it")
+    w := ask writer("draft it") ?? fail("no draft")
     // error-next: result[list[Bad_File], claude.Error] has no field "text" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }
     $ echo "#{r.text}"
     // error-next: result[str, codex.Error] has no field "text" // hint: read the error with match: match s { Ok(v) => …; Err(e) => … }

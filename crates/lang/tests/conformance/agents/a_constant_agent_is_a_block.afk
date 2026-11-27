@@ -64,18 +64,18 @@ site :: service(manual) {
     critic :: agent(claude) { model "opus" }
     judge :: agent(claude) -> Bad_File? { model "opus"; effort High }
     writer := claude.agent(model="haiku")
-    files: list[Bad_File] = finder("find every invalid file — 無効なファイル") ?? []
-    match finder("again", model="opus", effort=High, timeout=2h) {
+    files: list[Bad_File] = ask finder("find every invalid file — 無効なファイル") ?? []
+    match ask finder("again", model="opus", effort=High, timeout=2h) {
       Ok(found) => {
         again: list[Bad_File] = found
         $ echo "#{len(again)}"
       }
       Err(e) => fail("finder: #{e.message}")
     }
-    $ echo "#{len(files)} #{notes("n") ?? ""} #{quick("q") ?? ""} #{careful("c") ?? ""}"
-    _ = scribe_agent("draft the notes — メモ")
-    $ echo "#{steady("s") ?? ""} #{reviewer("r") ?? ""}"
-    verdict := judge("judge it") ?? nil
-    $ echo "#{fast("f") ?? ""} #{critic("c") ?? ""} #{verdict == nil} #{writer("w") ?? ""}"
+    $ echo "#{len(files)} #{ask notes("n") ?? ""} #{ask quick("q") ?? ""} #{ask careful("c") ?? ""}"
+    _ = ask scribe_agent("draft the notes — メモ")
+    $ echo "#{ask steady("s") ?? ""} #{ask reviewer("r") ?? ""}"
+    verdict := ask judge("judge it") ?? nil
+    $ echo "#{ask fast("f") ?? ""} #{ask critic("c") ?? ""} #{verdict == nil} #{ask writer("w") ?? ""}"
   }
 }

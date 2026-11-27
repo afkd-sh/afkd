@@ -42,7 +42,7 @@ docs_audit :: service(interval) {
   jail     repo_only
 
   on_run proc(run) {
-    match reviewer("Scan the docs for anything stale and list the fixes.") {
+    match ask reviewer("Scan the docs for anything stale and list the fixes.") {
       Ok(_) => { }
       Err(e) => fail("reviewer: #{e.message}")
     }

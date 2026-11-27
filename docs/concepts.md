@@ -95,7 +95,7 @@ directory, its own `run.log`, and a `trace.jsonl` you can re-render later with
 `afkd trace`. Each time the trigger goes off, one run starts.
 
 A **step** is one node of the run: a `$` line (a shell command), an agent call
-(`reviewer("…")`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
+(`ask reviewer("…")`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
 a proc call, and the blocks — `jailed repo_only { … }`, `with git.worktree(…)` and
 `parallel { }`, each of whose branches is a node too — which wrap a block of other
 steps. Control flow (`if`, `for`, `break`, `continue`) and `with env.vars(…)` open no node of
@@ -130,8 +130,8 @@ on_run
 ## Agent and worker — who does the thinking
 
 An **agent** is a configured AI persona: which model, how much effort, what it is
-allowed to touch, how long it may take. You make one by name and call it from a
-step.
+allowed to touch, how long it may take. You make one by name and ask it from a
+step, `ask reviewer("…")`.
 
 A **worker** is the mechanism that turns that persona plus a prompt into a real
 subprocess — today `claude` or `codex`. The split matters because the config layer
@@ -226,7 +226,7 @@ upgrader :: agent(claude) { permission_mode Auto }
 
 bump :: proc() {
   with git.worktree("origin/main") {
-    match upgrader(`
+    match ask upgrader(`
       Bump each dependency: read its
       migration guide, then migrate.
     `

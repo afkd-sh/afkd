@@ -23,21 +23,21 @@ review :: proc(diff: str, deep: bool) -> str {
   )
   if deep {
     nested :: claude.agent(model="haiku — 日本") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write nested :: agent(claude) { model "haiku — 日本" }
-    _ = nested("look again") ?? ""
+    _ = ask nested("look again") ?? ""
   }
   inner :: proc(text: str) -> str {
     helper :: claude.agent(effort=Low) // error: an agent declared with :: is a block: agent(claude) { … } // hint: write helper :: agent(claude) { effort Low }
-    helper(text) ?? ""
+    ask helper(text) ?? ""
   }
-  verdict: Verdict = critic("review #{diff}") ?? Verdict{ pass: false, notes: "" }
-  said := "#{quick("q") ?? ""} #{fast("f") ?? ""} #{reader("r") ?? ""} #{writer("w") ?? ""}"
+  verdict: Verdict = ask critic("review #{diff}") ?? Verdict{ pass: false, notes: "" }
+  said := "#{ask quick("q") ?? ""} #{ask fast("f") ?? ""} #{ask reader("r") ?? ""} #{ask writer("w") ?? ""}"
   "#{verdict.notes} #{said} #{inner(diff)}"
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     slotted :: claude.agent[Verdict](model="sonnet") // error: an agent declared with :: is a block: agent(claude) { … } // hint: write slotted :: agent(claude) -> Verdict { model "sonnet" }
-    verdict: Verdict = slotted("review") ?? Verdict{ pass: false, notes: "" }
+    verdict: Verdict = ask slotted("review") ?? Verdict{ pass: false, notes: "" }
     $ echo "#{verdict.pass} #{review("diff", true)}"
   }
 }

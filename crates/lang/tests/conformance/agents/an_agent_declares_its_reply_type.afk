@@ -29,26 +29,26 @@ deep :: agent(claude) -> map[str, list[Bad_File?]]
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    label: str = plain("hi ✓") ?? ""
-    same: str = writer("hi") ?? ""
-    n: int = count("how many?") ?? 0
-    x: float = ratio("what share?") ?? 0.5
-    ok: bool = yes("safe to ship?") ?? false
-    l: Level = grader("how bad?") ?? Low
-    found := finder("find all invalid files in the dir — 日本")
+    label: str = ask plain("hi ✓") ?? ""
+    same: str = ask writer("hi") ?? ""
+    n: int = ask count("how many?") ?? 0
+    x: float = ask ratio("what share?") ?? 0.5
+    ok: bool = ask yes("safe to ship?") ?? false
+    l: Level = ask grader("how bad?") ?? Low
+    found := ask finder("find all invalid files in the dir — 日本")
     files: list[Bad_File] = found ?? []
-    m: map[str, int] = counts("count them") ?? {}
-    d := deep("group them") ?? {}
+    m: map[str, int] = ask counts("count them") ?? {}
+    d := ask deep("group them") ?? {}
     $ echo "#{label} #{same} #{n} #{x} #{ok} #{l} #{len(files)} #{len(m)} #{len(d)}"
-    match one("the worst one") {
+    match ask one("the worst one") {
       Ok(worst) => $ echo "#{worst.path} #{worst.level}"
       Err(e) => fail(e.message)
     }
-    match mapper("the tree") {
+    match ask mapper("the tree") {
       Ok(tree) => $ echo "#{tree.name} #{len(tree.kids)}"
       Err(e) => fail(e.message)
     }
-    match reporter("report") {
+    match ask reporter("report") {
       Ok(rep) => {
         if rep != nil {
           $ echo "#{rep.note ?? ""} #{len(rep.files)}"
@@ -58,15 +58,15 @@ site :: service(manual) {
     }
     a := finder
     for each in [ finder, a ] {
-      for bad in each("again") ?? [] {
+      for bad in ask each("again") ?? [] {
         $ echo "#{bad.path} #{bad.reason} #{bad.level} #{bad.lines["日本"] ?? 0}"
       }
     }
     chat := claude.session(finder, key="files")
-    turn := chat("and now?")
+    turn := ask chat("and now?")
     more: list[Bad_File] = turn ?? []
     tally := codex.session(count)
-    total: int = tally("and now?") ?? 0
+    total: int = ask tally("and now?") ?? 0
     $ echo "#{len(more)} #{total}"
   }
 }

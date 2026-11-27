@@ -8,5 +8,5 @@ picked :: agent(claude) { model fs.read_file("model.txt") ?? "opus" } // error: 
 
 write :: proc(model: str) -> str {
   writer :: agent(claude) { model model } // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
-  writer("write one line about #{model}") ?? ""
+  ask writer("write one line about #{model}") ?? ""
 }

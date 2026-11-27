@@ -12,6 +12,6 @@ coder :: agent(claude) {
 
 main :: proc(args: list[str]) {
   s := claude.session(coder)
-  a := s("hi")
+  a := ask s("hi")
   io.println(a ?? "")
 }

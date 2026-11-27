@@ -12,6 +12,6 @@ careful :: agent(claude) {
 
 deploy :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = careful("デプロイを確認 — check the deploy ✓")
+    _ = ask careful("デプロイを確認 — check the deploy ✓")
   }
 }

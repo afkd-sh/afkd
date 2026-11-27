@@ -25,7 +25,7 @@ catalog :: service(manual) {
     }
     for row in rows {
       if row.level == High {
-        match researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
+        match ask researcher("Fill row #{row.id}, #{row.title}: #{row.seats ?? 0} seats.") {
           Ok(_) => { }
           Err(e) => fail("researcher: #{e.message}")
         }

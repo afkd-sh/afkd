@@ -347,16 +347,16 @@ mod tests {
              sent :: agent(claude) {{ model \"haiku\" }}\n\
              passed :: agent(claude) {{ model \"haiku\" }}\n\
              picked :: agent(claude) {{ model \"haiku\" }}\n\n\
-             relay :: proc(a: claude.Agent) {{\n  _ = a(\"relay «this» — 日本\")\n}}\n\n\
+             relay :: proc(a: claude.Agent) {{\n  _ = ask a(\"relay «this» — 日本\")\n}}\n\n\
              pick :: proc(a: claude.Agent) -> claude.Agent {{\n  return a\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
-             o := claude.session(opened)\n    _ = o(\"hi\")\n    \
-             k := claude.session(opened, key=\"board ✓\")\n    _ = k(\"hi\")\n    \
-             s := claude.session(sent)\n    _ = s(\"in the session\")\n    \
-             _ = sent(\"then plainly\")\n    \
+             o := claude.session(opened)\n    _ = ask o(\"hi\")\n    \
+             k := claude.session(opened, key=\"board ✓\")\n    _ = ask k(\"hi\")\n    \
+             s := claude.session(sent)\n    _ = ask s(\"in the session\")\n    \
+             _ = ask sent(\"then plainly\")\n    \
              relay(passed)\n    \
-             p := claude.session(pick(picked))\n    _ = p(\"picked\")\n  }}\n}}\n",
+             p := claude.session(pick(picked))\n    _ = ask p(\"picked\")\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
         let service = &config.services[0];
@@ -389,7 +389,7 @@ mod tests {
              model := \"claude-sonnet-5 — 日本\"\n    \
              writer := claude.agent(model=model)\n    \
              plain := claude.agent(model=\"haiku\")\n    \
-             _ = writer(\"one line\")\n    _ = plain(\"another\")\n  }}\n}}\n",
+             _ = ask writer(\"one line\")\n    _ = ask plain(\"another\")\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
         let service = &config.services[0];
@@ -431,9 +431,9 @@ mod tests {
              coder :: agent(claude) {{ tools lint }}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
-             _ = coder(\"one line\")\n    \
+             _ = ask coder(\"one line\")\n    \
              local := claude.agent(tools=[ verify ])\n    \
-             _ = local(\"another\", tools=[ fn.partial(say, card=\"c-1\") ])\n  }}\n}}\n",
+             _ = ask local(\"another\", tools=[ fn.partial(say, card=\"c-1\") ])\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
         let service = &config.services[0];
@@ -453,7 +453,7 @@ mod tests {
              slow :: proc() -> duration {{\n  return 2h\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
-             _ = coder(\"one line\", model=pick(), timeout=slow())\n  }}\n}}\n",
+             _ = ask coder(\"one line\", model=pick(), timeout=slow())\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
         let service = &config.services[0];

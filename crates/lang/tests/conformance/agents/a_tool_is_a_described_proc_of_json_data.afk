@@ -33,8 +33,8 @@ run_check :: proc(name: str) -> bool {
 ///   question : What to ask it.
 ///
 /// Returns its answer.
-ask :: proc(critic: claude.Agent, question: str) -> str {
-  critic(question) ?? ""
+consult :: proc(critic: claude.Agent, question: str) -> str {
+  ask critic(question) ?? ""
 }
 
 /// Files a row.
@@ -110,7 +110,7 @@ TOOLS :: [ "Read" ]
 strings :: agent(codex) { tools run_check, "Read" } // error: tools takes procs, and "Read" is a str // hint: name a proc, as in tools run_check, or fn.partial(…) one
 shapes :: agent(claude) {
   tools [
-    ask, // error: tool ask takes critic, a claude.Agent, which has no JSON form // hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(ask, critic=critic) sets it for the agent
+    consult, // error: tool consult takes critic, a claude.Agent, which has no JSON form // hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(consult, critic=critic) sets it for the agent
     file_row, // error: tool file_row takes row, and Row.when is a duration, which has no JSON form // hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(file_row, row=row) sets it for the agent
     helper, // error: tool helper returns a claude.Agent, which has no JSON form // hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
     split, // error: tool split returns (str, str), which has no JSON form // hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
@@ -137,8 +137,8 @@ ci :: service(manual) {
     )
     check := pick()
     local := claude.agent(tools=[ check ])
-    _ = local("Go.", tools=[ run_check, "Edit" ]) // error: tools takes procs, and "Edit" is a str // hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
-    _ = local("Go.", tools=check) // error: tools is a list of procs, and check is a proc(name: str) -> bool // hint: write tools=[ check ]
+    _ = ask local("Go.", tools=[ run_check, "Edit" ]) // error: tools takes procs, and "Edit" is a str // hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
+    _ = ask local("Go.", tools=check) // error: tools is a list of procs, and check is a proc(name: str) -> bool // hint: write tools=[ check ]
     // A local a call passes `mut` may hold another proc by then, which the run finds.
     mut first := undescribed
     mut second := undescribed

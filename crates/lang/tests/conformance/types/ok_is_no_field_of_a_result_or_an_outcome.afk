@@ -32,13 +32,13 @@ fetched_too :: proc() -> bool {
 }
 
 asked :: proc(fast: kanban.Fast_Agent) {
-  w := writer("summarise the diff ✓")
+  w := ask writer("summarise the diff ✓")
   if w.ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match w { Ok(v) => …; Err(e) => … }
-  c := reviewer("review it")
+  c := ask reviewer("review it")
   if c.ok { return } // error: result[str, codex.Error] has no field "ok" // hint: read the error with match: match c { Ok(v) => …; Err(e) => … }
-  k := fast("triage — トリアージ")
+  k := ask fast("triage — トリアージ")
   if k.ok { return } // error: result[str, kanban.Error] has no field "ok" // hint: read the error with match: match k { Ok(v) => …; Err(e) => … }
-  if writer("again").ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match writer("again") { Ok(v) => …; Err(e) => … }
+  if ask writer("again").ok { return } // error: result[str, claude.Error] has no field "ok" // hint: read the error with match: match ask writer("again") { Ok(v) => …; Err(e) => … }
   match k {
     Ok(_) => { }
     Err(e) => fail(e.message)

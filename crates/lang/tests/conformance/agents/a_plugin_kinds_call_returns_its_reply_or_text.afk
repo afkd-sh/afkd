@@ -14,7 +14,7 @@ kept :: proc(r: scribe.Reply) -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r: result[scribe.Reply, scribe.Error] = writer(`
+    r: result[scribe.Reply, scribe.Error] = ask writer(`
       Draft the release notes for #{run.id} — リリースノート ✓
         - keep it under 40 words
       `
@@ -23,12 +23,12 @@ site :: service(manual) {
       Ok(reply) => $ echo "#{reply.value} #{reply.verdict} #{reply.score} #{len(reply.tags)} #{kept(reply)}"
       Err(e) => fail(e.message)
     }
-    t: result[str, scribe.Error] = thinker("think it over ✓")
+    t: result[str, scribe.Error] = ask thinker("think it over ✓")
     match t {
       Ok(text) => $ echo "#{text}"
       Err(e) => fail(e.message)
     }
-    said: str = thinker("once more") ?? ""
+    said: str = ask thinker("once more") ?? ""
     $ echo "#{said}"
   }
 }

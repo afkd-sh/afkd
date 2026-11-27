@@ -12,21 +12,21 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 rev :: agent(codex) { model "gpt-5.1-codex" }
 
 add :: proc(x: int, y: int) -> int {
-  match adder("add the two numbers #{x} + #{y}") {
+  match ask adder("add the two numbers #{x} + #{y}") {
     Ok(v) => v
     Err(e) => fail("adder: #{e.message}")
   }
 }
 
 double :: proc(x: int) -> int {
-  sum := adder("add #{x} and #{x}") ?? fail("no sum")
+  sum := ask adder("add #{x} and #{x}") ?? fail("no sum")
   io.println("adder has cost $#{adder.cost} in #{adder.turns} turns this run")
   sum
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r: result[list[Bad_File], claude.Error] = finder("find every invalid file — 日本 ✓")
+    r: result[list[Bad_File], claude.Error] = ask finder("find every invalid file — 日本 ✓")
     match r {
       Ok(files) => {
         for bad in files {
@@ -35,15 +35,15 @@ site :: service(manual) {
       }
       Err(e) => fail("finder: #{e.message}")
     }
-    t: result[str, codex.Error] = rev("review the diff — レビュー")
+    t: result[str, codex.Error] = ask rev("review the diff — レビュー")
     match t {
       Ok(said) => $ echo "#{said}"
       Err(e) => fail("rev: #{e.message}")
     }
     chat := claude.session(finder, key="files — ファイル")
-    again: list[Bad_File] = chat("and the ones you missed?") ?? []
+    again: list[Bad_File] = ask chat("and the ones you missed?") ?? []
     pair := codex.session(rev)
-    noted: str = pair("and now?") ?? ""
+    noted: str = ask pair("and now?") ?? ""
     $ echo "#{add(2, 3)} #{double(4)} #{len(again)} #{noted}"
   }
 }

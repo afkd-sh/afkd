@@ -1887,7 +1887,7 @@ pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
         "services.afk",
         "import \"afkd\"; import \"svc:manual\"\n\nmeeting_notes :: service(manual) {\n  \
-         description \"会議ノート — minutes\"\n\n  on_run proc(run: afkd.Run) {\n    scribe(\"記録: note it\")\n  }\n}\n",
+         description \"会議ノート — minutes\"\n\n  on_run proc(run: afkd.Run) {\n    ask scribe(\"記録: note it\")\n  }\n}\n",
     ),
 ];
 

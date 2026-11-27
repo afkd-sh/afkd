@@ -24,6 +24,6 @@ summarize_logs :: service(fswatch) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: afkd.Run, changes: list[str]) {
-    summarizer("Summarize the new log entries and flag any errors or warnings.")
+    ask summarizer("Summarize the new log entries and flag any errors or warnings.")
   }
 }

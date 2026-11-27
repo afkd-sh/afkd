@@ -20,12 +20,12 @@ site :: service(manual) {
     }
     fast := agent(kanban.fast) { tier Large } // error: a local agent is made by a call: kanban.fast_agent(…) // hint: write fast := kanban.fast_agent(tier=Large)
     quick := agent(claude) // error: a local agent is made by a call: claude.agent(…) // hint: write quick := claude.agent()
-    files: list[Bad_File] = finder("find every invalid file") ?? []
-    $ echo "#{len(files)} #{writer("w") ?? ""} #{fast("f") ?? ""} #{quick("q") ?? ""}"
+    files: list[Bad_File] = ask finder("find every invalid file") ?? []
+    $ echo "#{len(files)} #{ask writer("w") ?? ""} #{ask fast("f") ?? ""} #{ask quick("q") ?? ""}"
   }
 }
 
 pick :: proc(model: str) -> str {
   named := agent(claude) { model model } // error: a local agent is made by a call: claude.agent(…) // hint: write named := claude.agent(model=model)
-  named("write one line — 一行") ?? ""
+  ask named("write one line — 一行") ?? ""
 }

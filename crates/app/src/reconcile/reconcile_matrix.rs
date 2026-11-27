@@ -125,7 +125,7 @@ fn names(v: &[&str]) -> Vec<String> {
 
 /// The Axis 3/4 fixture, where a service reaches its agents,
 /// sandboxes and procs only through its code. `reacher` reaches `aa` and `sa` through
-/// the proc `wa`, `al` through a local and `ap` as an argument to `ask`; `bystander`
+/// the proc `wa`, `al` through a local and `ap` as an argument to `consult`; `bystander`
 /// reaches `sb` by its `jail` key, `ab` by a send and `wb` by a call; nothing reaches
 /// `au`.
 const A3_V2: &str = r#"import "afkd"; import "svc:manual"; import "ai:claude"
@@ -141,7 +141,7 @@ au :: agent(claude) { model "sonnet" }
 
 wa :: proc() {
   jailed sa {
-    _ = aa("review the diff — 日本語のコメントも")
+    _ = ask aa("review the diff — 日本語のコメントも")
   }
 }
 
@@ -149,16 +149,16 @@ wb :: proc() {
   $ echo b
 }
 
-ask :: proc(a: claude.Agent) {
-  _ = a("plan the next step")
+consult :: proc(a: claude.Agent) {
+  _ = ask a("plan the next step")
 }
 
 reacher :: service(manual) {
   on_run proc(run: afkd.Run) {
     wa()
     l := al
-    _ = l("summarise\nthe thread")
-    ask(ap)
+    _ = ask l("summarise\nthe thread")
+    consult(ap)
   }
 }
 
@@ -166,7 +166,7 @@ bystander :: service(manual) {
   jail sb
   on_run proc(run: afkd.Run) {
     wb()
-    _ = ab("triage")
+    _ = ask ab("triage")
   }
 }
 "#;
@@ -195,7 +195,7 @@ g :: agent(claude) { model "opus" }
 o :: agent(claude) { model "opus" }
 
 groom :: proc() {
-  _ = g("groom")
+  _ = ask g("groom")
 }
 
 HOOKS :: [ groom ]
@@ -210,7 +210,7 @@ nightly :: service(manual) {
 
 other :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = o("x")
+    _ = ask o("x")
   }
 }
 "#;
@@ -229,7 +229,7 @@ Target :: schema {
 staging :: Target {
   host "staging.example.com"
   on_done proc() {
-    _ = s("groom the deploy of #{staging.host} — 日本")
+    _ = ask s("groom the deploy of #{staging.host} — 日本")
   }
 }
 
@@ -241,7 +241,7 @@ deployer :: service(manual) {
 
 other :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = o("x")
+    _ = ask o("x")
   }
 }
 "#;
@@ -252,7 +252,7 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
     // (the live miss: `aa`'s timeout doubled), one sent to by a service's own slot, one
     // held in a local and one passed as an argument; a sandbox entered by a `with` inside a
     // called proc and one named by the `jail` key; a proc a service calls, directly or
-    // as `ask`. Then a proc value called through a loop variable, and a schema instance's
+    // as `consult`. Then a proc value called through a loop variable, and a schema instance's
     // slot called through the instance. An agent nothing reaches drifts nothing.
     let model = |agent: &str, from: &str, to: &str| {
         (
@@ -292,8 +292,9 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
         (
             A3_V2,
             (
-                "    _ = aa(\"review the diff — 日本語のコメントも\")\n".into(),
-                "    _ = aa(\"review the diff — 日本語のコメントも\")\n    $ echo more\n".into(),
+                "    _ = ask aa(\"review the diff — 日本語のコメントも\")\n".into(),
+                "    _ = ask aa(\"review the diff — 日本語のコメントも\")\n    $ echo more\n"
+                    .into(),
             ),
             &["reacher"],
         ),
@@ -305,8 +306,8 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
         (
             A3_V2,
             (
-                "  _ = a(\"plan the next step\")\n".into(),
-                "  _ = a(\"plan the next two steps\")\n".into(),
+                "  _ = ask a(\"plan the next step\")\n".into(),
+                "  _ = ask a(\"plan the next two steps\")\n".into(),
             ),
             &["reacher"],
         ),
@@ -330,7 +331,7 @@ g :: agent(claude) { model "opus" }
 ///   run : The run it builds for.
 build :: proc(run: afkd.Run) {
   $ cargo build --release
-  _ = g("review the build — 日本語 ✓")
+  _ = ask g("review the build — 日本語 ✓")
 }
 
 other :: proc(run: afkd.Run) {
@@ -415,7 +416,7 @@ fn a_v2_proc_cycle_terminates_and_still_drifts() {
 c :: agent(claude) { model "opus" }
 
 p :: proc(n: int) {
-  _ = c("x — 日本")
+  _ = ask c("x — 日本")
   q(n)
 }
 

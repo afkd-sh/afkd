@@ -25,7 +25,7 @@ reads_file :: proc() -> str {
   fs.read_file("/etc/hostname") ?? ""
 }
 asks :: proc() -> str {
-  reply := builder("name this host") ?? "日本 ✓"
+  reply := ask builder("name this host") ?? "日本 ✓"
   reply
 }
 dollar :: proc() -> str {

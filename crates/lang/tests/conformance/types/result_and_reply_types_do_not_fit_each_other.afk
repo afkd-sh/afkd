@@ -25,7 +25,7 @@ stopped :: proc() -> afkd.Daemon_Error? {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     // error-next: expected result[str, codex.Error], found result[str, claude.Error] // note: parameter r of said is declared here (daemon.afk:9)
-    $ echo #{said(builder("plan the release"))}
+    $ echo #{said(ask builder("plan the release"))}
     // error-next: expected afkd.Process_Result, found result[nil, fs.Error] // note: parameter r of exited is declared here (daemon.afk:13)
     $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}
     a := Ran{ result: sh("make") }

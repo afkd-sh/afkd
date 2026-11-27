@@ -1918,7 +1918,7 @@ fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
 fn written_nil(expr: &Expr) -> Option<&Expr> {
     match &expr.kind {
         ExprKind::Nil => Some(expr),
-        ExprKind::Paren(inner) => written_nil(inner),
+        ExprKind::Paren(inner) | ExprKind::Ask(inner) => written_nil(inner),
         ExprKind::Binary {
             op: ast::BinaryOp::Coalesce,
             lhs,
@@ -1934,7 +1934,7 @@ fn written_nil(expr: &Expr) -> Option<&Expr> {
 fn operands<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &'a Expr) {
     match &expr.kind {
         ExprKind::Nil => {}
-        ExprKind::Paren(inner) => operands(cx, inner),
+        ExprKind::Paren(inner) | ExprKind::Ask(inner) => operands(cx, inner),
         ExprKind::Binary {
             op: ast::BinaryOp::Coalesce,
             lhs,
@@ -2594,7 +2594,7 @@ impl FileCx<'_> {
                 }
                 Type::String
             }
-            ExprKind::Paren(inner) => self.typed(inner, expected),
+            ExprKind::Paren(inner) | ExprKind::Ask(inner) => self.typed(inner, expected),
             ExprKind::Unary {
                 op: ast::UnaryOp::Neg,
                 operand,

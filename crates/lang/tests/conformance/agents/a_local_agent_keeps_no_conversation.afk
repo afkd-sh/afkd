@@ -12,9 +12,9 @@ talk :: proc(model: str) {
   writer := claude.agent(model=model)
   kept := claude.session(writer, key="notes") // error: a local agent cannot keep a conversation // hint: declare it with ::, as in writer :: agent(claude) { model model }
   run_long := claude.session(writer)
-  _ = shared("a")
-  _ = claimed("b")
-  _ = fresh("c")
-  _ = kept("d")
-  _ = run_long("e")
+  _ = ask shared("a")
+  _ = ask claimed("b")
+  _ = ask fresh("c")
+  _ = ask kept("d")
+  _ = ask run_long("e")
 }

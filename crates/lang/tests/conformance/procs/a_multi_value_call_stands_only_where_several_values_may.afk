@@ -20,7 +20,7 @@ go :: proc(x: str) {
   $ echo #{split(x)}
   if split(x) { // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   }
-  r := critic(split(x)) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
+  r := ask critic(split(x)) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   xs := [ split(x) ] // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   p := Pair{ head: split(x) } // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   z := split(x) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)

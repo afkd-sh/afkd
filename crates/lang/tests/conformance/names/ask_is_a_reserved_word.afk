@@ -1,0 +1,13 @@
+// case: fail
+// spec: 1.6, 7.3
+// `ask` is a keyword, as `agent` is a definition kind, so it names no proc, constant, local,
+// parameter or loop variable. A field may take the word, and a member after a `.` is no
+// declared name.
+ask :: proc() { } // error: expected a declaration, found `ask` // hint: `ask` is a reserved word; pick another name
+
+use :: proc(ask: int) { } // error: expected a parameter name, found `ask` // hint: `ask` is a reserved word; pick another name
+
+tally :: proc() -> int {
+  ask := 1 // error: expected a name, found `ask` // hint: `ask` is a reserved word; pick another name
+  1
+}

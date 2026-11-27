@@ -66,7 +66,7 @@ nightly :: service(kanban.board) {
   every 30m~45m
   queue heavy
   on_run proc(run: afkd.Run) {
-    reply := builder(`
+    reply := ask builder(`
       Build #{run.id} — 日本語 ✓ and say "#{fs.read_file("notes.md") ?? "none"}"
       `
     )
@@ -132,6 +132,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("afkd", 1, Identity),
         ("Run", 0, Identity),
         (":=", 0, Operator),
+        ("ask", 0, Structure),
         ("Build ", 0, String),
         ("日本語 ✓", 0, String),
         ("#{run.id}", 0, Deferred),
@@ -418,7 +419,7 @@ fn a_word_before_a_dot_paints_as_a_package() {
     use Role::*;
     let src = "import \"ai:mock\"\n\nreviewer :: mock.agent(model=\"m — 日本\")\n\n\
                ship :: service(manual) {\n  on_run proc() {\n    sess := mock.session(reviewer)\n    \
-               reply := sess.ask(\"日本 ✓ — review\")\n    tracker.move_to(card, \"Done\")\n    \
+               reply := sess.consult(\"日本 ✓ — review\")\n    tracker.move_to(card, \"Done\")\n    \
                _ = deploy.claim\n    port := svc.0.port\n    why := reply.error.message\n    \
                when := run.time.unix\n    for i in first..<last {\n      n := int.from_str(\"4#{i}\")\n    }\n    \
                t := str.trim(_pad.text)\n    u := service.x + self.name\n  }\n}\n";
@@ -430,7 +431,7 @@ fn a_word_before_a_dot_paints_as_a_package() {
             ("mock", 2, Identity),
             ("session", 0, Plain),
             ("sess", 2, Identity),
-            ("ask", 0, Plain),
+            ("consult", 0, Plain),
             ("tracker", 0, Identity),
             ("move_to", 0, Plain),
             ("deploy", 0, Identity),
@@ -504,7 +505,7 @@ fn json_is_a_namespace_only_before_a_dot() {
 #[test]
 fn io_is_a_namespace_only_before_a_dot() {
     // Like `json`, `io` paints as the std package only when a `.` follows it.
-    let src = "ask :: proc(io: str) -> str {\n  line := io.read_line(io) ?? io\n  return line // 日本 ✓\n}\n";
+    let src = "consult :: proc(io: str) -> str {\n  line := io.read_line(io) ?? io\n  return line // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "io", 0), Role::Plain);
     assert_eq!(role_of(src, "io", 1), Role::Identity);
     assert_eq!(role_of(src, "read_line", 0), Role::Plain);

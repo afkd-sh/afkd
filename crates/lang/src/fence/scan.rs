@@ -202,10 +202,10 @@ pub fn frame_imports(block: &str, agents: &'static [AgentDecl]) -> String {
 }
 
 /// The definitions a **partial** block's frame must bring: one minimal definition per name
-/// the block calls as an agent, a jail it enters or sets, a lane it joins, or a lane it
-/// resizes or a service it starts, stops, restarts or runs by a literal name, the base of
-/// a copy's (`"develop.1"`) — deduplicated in first-seen order, and never for a name the
-/// block declares or `bound_names` binds itself.
+/// the block asks as an agent (`ask critic(…)`), a jail it enters or sets, a lane it joins,
+/// or a lane it resizes or a service it starts, stops, restarts or runs by a literal name,
+/// the base of a copy's (`"develop.1"`) — deduplicated in first-seen order, and never for
+/// a name the block declares or `bound_names` binds itself.
 ///
 /// A partial fence is explicitly a fragment — the harness already synthesizes the
 /// service around a `steps` block — so the definitions that frame would have to
@@ -213,8 +213,9 @@ pub fn frame_imports(block: &str, agents: &'static [AgentDecl]) -> String {
 /// undefined name there is the fence's own bug (pinned by the manuals test's
 /// `a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not`). A proc is never
 /// synthesized, since its signature cannot be guessed: a fence that calls one declares it,
-/// so a plain name called that is neither a reserved word nor a prelude function is an
-/// agent, of the first kind `agents` declares, and is left undefined when it declares none.
+/// so a plain name with `ask` before it and `(` after it is an agent, of the first kind
+/// `agents` declares, and is left undefined when it declares none; a plain name called
+/// without `ask` is a proc's, or an error the fence shows, and frames nothing.
 /// An `n` or `on` called on an `instances` line is a form, `n(3)` or `on({"*": n(1)})`, and
 /// frames nothing.
 ///
@@ -306,10 +307,13 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                     _ => continue,
                 }
             }
-            // An agent is `lower_snake`, so a name written as a type's before its `(` is an
-            // enum member that carries values, `Failed(str, int)`, not a call.
+            // An agent is asked (§7.3), so a name with `ask` before it and `(` after it is
+            // one; any other name called is a proc's, which a fence declares. An agent is
+            // `lower_snake`, so a name written as a type's before its `(` is an enum member
+            // that carries values, `Failed(str, int)`, not a call.
             (name, "(")
-                if name != "queue"
+                if text(index.wrapping_sub(1)) == "ask"
+                    && name != "queue"
                     && !name.starts_with(|c: char| c.is_ascii_uppercase())
                     && !is_reserved_word(name)
                     && stdlib::lookup(None, name).is_none() =>

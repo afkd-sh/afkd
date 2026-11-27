@@ -71,7 +71,7 @@ welcome :: service(interval) {
 // ===========================================================================
 
 // ===========================================================================
-// AGENTS - named, pre-tuned workers that code calls with a prompt: `planner(prompt)`.
+// AGENTS - named, pre-tuned workers that code asks with a prompt: `ask planner(prompt)`.
 // ===========================================================================
 // A block declares one, `agent(claude) { … }` or `agent(codex) { … }`, its kind
 // imported from "ai:claude" or "ai:codex", and every setting is one line of it.
@@ -138,12 +138,12 @@ welcome :: service(interval) {
 //   // confined to `repo_only`.
 //   jailed repo_only {
 //     // 1) Plan the work. `#{...}` interpolates a value into a string.
-//     planner("Read #{task} and write a plan to plan.md. Do not write code yet.")
+//     ask planner("Read #{task} and write a plan to plan.md. Do not write code yet.")
 //
 //     // 2) Implement inside a throwaway git worktree cut from origin/main, up to 3 tries.
 //     with git.worktree("origin/main") {
 //       for _ in 0..<3 {
-//         coder("Implement the plan in plan.md. Keep changes minimal and tested.")
+//         ask coder("Implement the plan in plan.md. Keep changes minimal and tested.")
 //         // `sh` returns a result, `Ok` on exit 0; matching it never fails the run.
 //         match sh("cargo test") {
 //           Ok(_) => break
@@ -151,7 +151,7 @@ welcome :: service(interval) {
 //         }
 //       }
 //       // 3) A read-only review before handing the work off.
-//       reviewer("Review the diff for correctness and clarity. Do not modify anything.")
+//       ask reviewer("Review the diff for correctness and clarity. Do not modify anything.")
 //     }
 //   }
 // }
@@ -200,7 +200,7 @@ welcome :: service(interval) {
 //   work_dir "/REPLACE_ME/project"
 //
 //   on_run proc(run) {
-//     reviewer("Summarize what changed since the last run and flag anything urgent.")
+//     ask reviewer("Summarize what changed since the last run and flag anything urgent.")
 //   }
 // }
 

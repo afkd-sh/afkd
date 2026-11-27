@@ -350,7 +350,7 @@ stepped :: agent(codex) { tools NIGHTLY.step }
 
 go :: proc() {
   local :: agent(codex) { tools KIT }
-  _ = local("Go.")
+  _ = ask local("Go.")
 }
 "#;
         let written = tools(src, "in_place");

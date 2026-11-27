@@ -44,12 +44,12 @@ site :: service(manual) {
       Err(err) => tests = err
     }
     mut review: claude.Error? = nil
-    match writer("summarise") {
+    match ask writer("summarise") {
       Ok(_) => { }
       Err(err) => review = err
     }
     mut second: codex.Error? = nil
-    match reviewer("review") {
+    match ask reviewer("review") {
       Ok(_) => { }
       Err(err) => second = err
     }

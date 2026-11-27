@@ -17,9 +17,9 @@ Ran :: struct { result: result[afkd.Process_Result, afkd.Process_Error] }
 
 typed :: proc(fast: kanban.Fast_Agent, outcome: afkd.Outcome) {
   r := sh("cargo test — 日本")
-  reply: result[str, claude.Error] = writer("summarise ✓")
-  codex_reply: result[str, codex.Error] = reviewer("review")
-  k: result[str, kanban.Error] = fast("triage")
+  reply: result[str, claude.Error] = ask writer("summarise ✓")
+  codex_reply: result[str, codex.Error] = ask reviewer("review")
+  k: result[str, kanban.Error] = ask fast("triage")
   o: afkd.Error? = outcome.error
   match r {
     Ok(p) => $ echo "#{p.stdout}#{p.stderr} #{p.duration}"
@@ -65,7 +65,7 @@ checked :: proc() {
       if e.code > 1 { fail("exit #{e.code}: #{e.message}") }
     }
   }
-  match writer("go") {
+  match ask writer("go") {
     Ok(_) => { }
     Err(err) => fail(err.message)
   }
@@ -83,7 +83,7 @@ after_a_fail :: proc(outcome: afkd.Outcome) {
 }
 
 codex_fields :: proc() {
-  match reviewer("review") {
+  match ask reviewer("review") {
     Ok(_) => { }
     Err(err) => {
       // error-next: codex.Error has no field "code" // hint: its fields are message

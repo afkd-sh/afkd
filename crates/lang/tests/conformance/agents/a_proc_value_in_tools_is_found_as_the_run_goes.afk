@@ -69,54 +69,54 @@ size :: proc(text: str) -> int {
 helper :: agent(claude) { model "haiku" }
 
 run_step :: proc(step: proc(n: int) -> int, job: Job) {
-  _ = helper("Step — 歩.", tools=[ step ])
-  _ = helper("Job.", tools=[ job.step ])
+  _ = ask helper("Step — 歩.", tools=[ step ])
+  _ = ask helper("Job.", tools=[ job.step ])
   passed := step
-  _ = helper("Passed.", tools=[ passed ])
+  _ = ask helper("Passed.", tools=[ passed ])
 }
 
 run_steps :: proc(steps: list[proc(n: int) -> int], named: map[str, proc(n: int) -> int]) {
-  _ = helper("First.", tools=[ steps[0] ])
-  _ = helper("Double.", tools=[ named["double"] ])
-  _ = helper("All.", tools=steps)
+  _ = ask helper("First.", tools=[ steps[0] ])
+  _ = ask helper("Double.", tools=[ named["double"] ])
+  _ = ask helper("All.", tools=steps)
   for each in steps {
-    _ = helper("Each.", tools=[ each ])
+    _ = ask helper("Each.", tools=[ each ])
   }
 }
 
 matched :: proc(pick: Pick) {
   match pick {
     One(chosen) => {
-      _ = helper("Chosen.", tools=[ chosen ])
+      _ = ask helper("Chosen.", tools=[ chosen ])
     }
     None => { }
   }
 }
 
 at_load :: proc() {
-  _ = helper("Job.", tools=[ NIGHTLY.step ])
-  _ = helper("Table.", tools=[ TABLE["double"] ])
+  _ = ask helper("Job.", tools=[ NIGHTLY.step ])
+  _ = ask helper("Table.", tools=[ TABLE["double"] ])
   first_of, _ := pick_two()
-  _ = helper("First.", tools=[ first_of ])
+  _ = ask helper("First.", tools=[ first_of ])
 }
 
 branches :: proc() {
   parallel {
     mut picked := fn.partial(scale, by=2)
     picked = fn.partial(scale, by=3)
-    _ = helper("Picked.", tools=[ picked ])
+    _ = ask helper("Picked.", tools=[ picked ])
   }
 }
 
 composed :: proc() {
   both := fn.compose(title, size)
-  _ = helper("Both.", tools=[ both ]) // error: tools takes procs by name, and both is a proc(x: int) -> int value // hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
-  _ = helper("Inline.", tools=[ fn.compose(title, size) ]) // error: tools takes procs by name, and fn.compose(title, size) is a proc(x: int) -> int value // hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
+  _ = ask helper("Both.", tools=[ both ]) // error: tools takes procs by name, and both is a proc(x: int) -> int value // hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
+  _ = ask helper("Inline.", tools=[ fn.compose(title, size) ]) // error: tools takes procs by name, and fn.compose(title, size) is a proc(x: int) -> int value // hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
 }
 
 not_json :: proc(timed: proc(pause: duration), rows: list[proc(n: int) -> Row]) {
-  _ = helper("Timed.", tools=[ timed ]) // error: a tool of timed takes pause, a duration, which has no JSON form // hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
-  _ = helper("Rows.", tools=rows) // error: a tool of rows returns Row, and Row.when is a duration, which has no JSON form // hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = ask helper("Timed.", tools=[ timed ]) // error: a tool of timed takes pause, a duration, which has no JSON form // hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = ask helper("Rows.", tools=rows) // error: a tool of rows returns Row, and Row.when is a duration, which has no JSON form // hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
 }
 
 kept :: proc(big: bool) {
@@ -124,14 +124,14 @@ kept :: proc(big: bool) {
   if big {
     tenfold = fn.partial(scale, by=100)
   }
-  _ = helper("Ten.", tools=[ tenfold ])
+  _ = ask helper("Ten.", tools=[ tenfold ])
   add_two := fn.partial(add, x=2)
-  _ = helper("Two.", tools=[ add_two ]) // error: tool add has no Parameters item for y // note: add_two holds add, declared here // hint: add ///   y : <what it is> under /// Parameters: above add
-  _ = helper("One.", tools=[ ADD_ONE ]) // error: tool add has no Parameters item for y // note: ADD_ONE holds add, declared here // hint: add ///   y : <what it is> under /// Parameters: above add
+  _ = ask helper("Two.", tools=[ add_two ]) // error: tool add has no Parameters item for y // note: add_two holds add, declared here // hint: add ///   y : <what it is> under /// Parameters: above add
+  _ = ask helper("One.", tools=[ ADD_ONE ]) // error: tool add has no Parameters item for y // note: ADD_ONE holds add, declared here // hint: add ///   y : <what it is> under /// Parameters: above add
   waiting := fn.partial(wait_on, tag="build")
-  _ = helper("Wait.", tools=[ waiting ]) // error: tool wait_on takes pause, a duration, which has no JSON form // note: waiting holds wait_on, declared here // hint: a tool's parameters are JSON data
+  _ = ask helper("Wait.", tools=[ waiting ]) // error: tool wait_on takes pause, a duration, which has no JSON form // note: waiting holds wait_on, declared here // hint: a tool's parameters are JSON data
   twice := scale
-  _ = helper("Twice.", tools=[ twice, fn.partial(scale, by=2) ]) // error: tools holds two tools named scale // hint: a tool is known by its proc's name: keep one
+  _ = ask helper("Twice.", tools=[ twice, fn.partial(scale, by=2) ]) // error: tools holds two tools named scale // hint: a tool is known by its proc's name: keep one
   to_text := int.to_str
-  _ = helper("Text.", tools=[ to_text ]) // error: tools takes procs, and to_text holds int.to_str, a std function // hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
+  _ = ask helper("Text.", tools=[ to_text ]) // error: tools takes procs, and to_text holds int.to_str, a std function // hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
 }

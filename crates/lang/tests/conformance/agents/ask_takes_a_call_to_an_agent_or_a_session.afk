@@ -1,0 +1,48 @@
+// case: fail
+// spec: 7.3, 3.1
+// `ask` stands only in front of a call to an agent or a session: before a proc's call, a std
+// function's or a literal it is an error whose hint writes what stands there without the
+// `ask`.
+import "afkd"; import "std:fs"; import "svc:manual"
+
+Verdict :: enum {
+  Accept,
+  Change(list[str]),
+}
+
+format_plan :: proc(p: str) -> str {
+  p
+}
+
+// A result or a member built is no call to an agent either.
+wrap :: proc(v: str) -> result[str, str] {
+  if v == "" {
+    return ask Ok(v) // error: ask takes a call to an agent or a session // hint: drop the ask: Ok(v)
+  }
+  Ok(v)
+}
+
+judged :: proc(x: str) -> Verdict {
+  v: Verdict = ask Change([x]) // error: ask takes a call to an agent or a session // hint: drop the ask: Change([x])
+  v
+}
+
+tail :: proc(x: str) -> Verdict {
+  if x == "" {
+    ask Change([x]) // error: ask takes a call to an agent or a session // hint: drop the ask: Change([x])
+  } else {
+    Accept
+  }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    p := "plan — 計画"
+    a := ask format_plan(p) // error: ask takes a call to an agent or a session // hint: drop the ask: format_plan(p)
+    b := ask fs.read_file(p) // error: ask takes a call to an agent or a session // hint: drop the ask: fs.read_file(p)
+    c := ask 3 // error: ask takes a call to an agent or a session // hint: drop the ask: 3
+    // Parentheses are seen through, so the hint is the call alone.
+    d := ask (format_plan(p)) // error: ask takes a call to an agent or a session // hint: drop the ask: format_plan(p)
+    $ echo "#{a} #{b ?? ""} #{c} #{d}"
+  }
+}

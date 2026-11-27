@@ -26,11 +26,11 @@ critic :: agent(claude) {
 
 task :: proc(run: afkd.Run) {
   for _ in 0..<3 {
-    match builder("Implement the next item in TODO.md.") {
+    match ask builder("Implement the next item in TODO.md.") {
       Ok(_) => { }
       Err(e) => fail("builder: #{e.message}")
     }
-    match critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.") {
+    match ask critic("Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.") {
       Ok(_) => { }
       Err(e) => fail("critic: #{e.message}")
     }

@@ -3,11 +3,9 @@
 // A pipe is the call written out, so it reports what that call reports, naming the callee as
 // 6.6 does. Each pair is the piped call, then the call written out, and both lines claim the
 // same diagnostic: a piped value of the wrong type, a wrong argument after `|>`, a missing
-// argument, a named-only parameter passed in its place, a prompt that is no string, and an
-// agent's reply left unused.
-import "afkd"; import "svc:manual"; import "ai:claude"; import "std:str"
-
-critic :: agent(claude) { model "opus" }
+// argument and a named-only parameter passed in its place. An agent or a session is asked
+// with `ask`, so it takes no pipe.
+import "afkd"; import "svc:manual"; import "std:str"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -20,11 +18,6 @@ site :: service(manual) {
     f := str.split("a,b") // error: missing argument sep of str.split
     _ = names |> slice(0, 2) // error: to is named-only // hint: pass it by name: to=2
     _ = slice(names, 0, 2) // error: to is named-only // hint: pass it by name: to=2
-    _ = 5 |> critic // error: expected str, found int // note: parameter prompt of critic takes a str // hint: write "5"
-    _ = critic(5) // error: expected str, found int // note: parameter prompt of critic takes a str // hint: write "5"
-    p := "review the diff — レビュー"
-    p |> critic // warning: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = critic(…)
-    critic(p) // warning: the result[str, claude.Error] that critic(…) returns is never used // hint: match it, as in match critic(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = critic(…)
     $ echo #{len(a)} #{len(b)} #{len(c)} #{len(d)} #{len(e)} #{len(f)}
   }
 }

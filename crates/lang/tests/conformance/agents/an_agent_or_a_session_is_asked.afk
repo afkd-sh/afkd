@@ -1,0 +1,38 @@
+// case: fail
+// spec: 7.3, 3.1
+// An agent or a session is asked, never called like a proc: a call to one with no `ask` is
+// an error whose hint writes the call with `ask`, each argument and setting as written and a
+// part over several lines as `…`, and a piped prompt takes the same hint. The call is still
+// bound, so the one error is all it raises.
+import "afkd"; import "svc:manual"; import "ai:claude"
+
+critic :: agent(claude) { model "opus" }
+
+Team :: struct { critic: claude.Agent }
+
+crew :: proc() -> Team {
+  Team{ critic: critic }
+}
+
+review :: proc(a: claude.Agent, p: str) -> str {
+  r := a(p) // error: a is an agent, call it with ask // hint: ask a(p)
+  r ?? ""
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    p := "review the diff — 差分 ✓"
+    a := critic(p) // error: critic is an agent, call it with ask // hint: ask critic(p)
+    b := critic("again", model="opus", timeout=2h) // error: critic is an agent, call it with ask // hint: ask critic("again", model="opus", timeout=2h)
+    // error-next: critic is an agent, call it with ask // hint: ask critic(…)
+    c := critic(`
+      Is this diff safe to ship?
+      `
+    )
+    d := p |> critic // error: critic is an agent, call it with ask // hint: ask critic(p)
+    f := crew().critic(p) // error: crew().critic is an agent, call it with ask // hint: ask (crew().critic)(p)
+    chat := claude.session(critic)
+    e := chat("and now?") // error: chat is a session, call it with ask // hint: ask chat("and now?")
+    $ echo "#{review(critic, p)} #{a ?? ""} #{b ?? ""} #{c ?? ""} #{d ?? ""} #{e ?? ""} #{f ?? ""}"
+  }
+}

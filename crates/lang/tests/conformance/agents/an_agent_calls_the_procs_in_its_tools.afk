@@ -113,13 +113,13 @@ ci :: service(manual) {
       [ dir ]
     }
     local := codex.agent(model="gpt-5.1-codex", tools=[ run_check, list_dir ])
-    _ = local("Run the checks.")
-    _ = fixer("Make every check pass.", tools=[ list_dir ])
-    _ = fixer("Say what you changed.", tools=[ ])
-    _ = bare("Summarise the repo.")
+    _ = ask local("Run the checks.")
+    _ = ask fixer("Make every check pass.", tools=[ list_dir ])
+    _ = ask fixer("Say what you changed.", tools=[ ])
+    _ = ask bare("Summarise the repo.")
     chat := claude.session(fixer)
-    _ = chat("Go on.", tools=[ run_check ])
-    _ = greeter("Greet the team.")
+    _ = ask chat("Go on.", tools=[ run_check ])
+    _ = ask greeter("Greet the team.")
   }
 }
 
@@ -127,6 +127,6 @@ cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
     creator := claude.agent(allow=[ "Read" ])
-    _ = creator("Groom «#{card.title}».", tools=[ fn.partial(comment, card=card) ])
+    _ = ask creator("Groom «#{card.title}».", tools=[ fn.partial(comment, card=card) ])
   }
 }

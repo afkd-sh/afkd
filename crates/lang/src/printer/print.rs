@@ -1380,6 +1380,7 @@ impl<'s> Printer<'s> {
             ExprKind::Unary { op, operand } => {
                 Doc::Concat(vec![Doc::text(op.as_str()), self.expr(operand)])
             }
+            ExprKind::Ask(call) => Doc::Concat(vec![Doc::text("ask "), self.expr(call)]),
             ExprKind::Binary { op, lhs, rhs, .. } => Doc::Concat(vec![
                 self.expr(lhs),
                 Doc::text(format!(" {} ", op.as_str())),

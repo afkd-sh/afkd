@@ -170,7 +170,8 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
             | Keyword::Enum
             | Keyword::Schema
             | Keyword::SelfKw
-            | Keyword::Mut,
+            | Keyword::Mut
+            | Keyword::Ask,
         )
         | TokenKind::ColonColon
         | TokenKind::QuestionQuestion

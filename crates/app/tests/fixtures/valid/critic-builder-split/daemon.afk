@@ -31,7 +31,7 @@ build_and_critique :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: afkd.Run) {
-    builder("Implement the next item in TODO.md. Keep changes minimal and tested.")
-    critic("Review the diff for correctness and clarity. Do not modify anything.")
+    ask builder("Implement the next item in TODO.md. Keep changes minimal and tested.")
+    ask critic("Review the diff for correctness and clarity. Do not modify anything.")
   }
 }

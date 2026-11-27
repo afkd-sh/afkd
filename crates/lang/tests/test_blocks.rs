@@ -134,7 +134,7 @@ fn a_package_file_naming_a_test_files_proc_gets_an_unknown_name() {
     let dir = config_dir(&[
         (
             "daemon.afk",
-            "import \"shared\"\n\nX :: shared.MULTILINE\n\nask :: proc() -> str {\n  return shared.fixture_message()\n}\n",
+            "import \"shared\"\n\nX :: shared.MULTILINE\n\nconsult :: proc() -> str {\n  return shared.fixture_message()\n}\n",
         ),
         (
             "shared/commits.afk",
@@ -260,7 +260,7 @@ test "within a scope" {
 }
 
 test "asks an agent" {
-  _ = builder("review it")
+  _ = ask builder("review it")
 }
 
 test "computes" {

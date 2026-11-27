@@ -173,7 +173,7 @@ fn hook_config(hook: &str) -> String {
         "import \"afkd\"; import \"ai:claude\"\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude)\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
-         on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
+         on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    ask coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
          on_done proc(run: afkd.Run, issue: linear.Issue, outcome: afkd.Outcome) {{\n    {hook}\n  }}\n}}\n"
     )
 }
@@ -384,7 +384,7 @@ cards :: service(interval) {{
     match sh("test ! -f ran.marker") {{
       Ok(_) => {{
         $ touch ran.marker
-        r := reviewer(``
+        r := ask reviewer(``
           review the デプロイ notes
             - touched `src/{{a,b}}.rs`
           ``

@@ -517,8 +517,8 @@ docs :: service(fswatch) {
 s :: service(interval) {
   every 1m
   on_run proc(run: afkd.Run) {
-    _ = agents.critic("x")
-    _ = agents.reviewer("y")
+    _ = ask agents.critic("x")
+    _ = ask agents.reviewer("y")
   }
 }
 "#,

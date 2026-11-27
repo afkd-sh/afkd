@@ -56,7 +56,7 @@ deepest :: proc(rows: list[map[str, list[int]]], extra: list[str]?, seen: map[st
 }
 
 count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  match a("find the files the café diff — 差分 ✓ — breaks") {
+  match ask a("find the files the café diff — 差分 ✓ — breaks") {
     Ok(files) => len(files)
     Err(_) => 0
   }

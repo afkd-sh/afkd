@@ -42,7 +42,7 @@ worker :: service(interval) {{
       Ok(_) => {{
         m := fs.read_file("model.txt") ?? fail("cannot read model.txt")
         writer := claude.agent(model=str.trim(m), timeout=5m)
-        match writer("write one line about the repo — 一行 ✓") {{
+        match ask writer("write one line about the repo — 一行 ✓") {{
           Ok(_) => {{ }}
           Err(e) => fail(e.message)
         }}

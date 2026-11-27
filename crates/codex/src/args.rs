@@ -275,7 +275,7 @@ mod tests {
             "import \"afkd\"; import \"svc:manual\"; import \"ai:codex\"\n\n\
              go :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
              writer := codex.agent(effort=High)\n    \
-             _ = writer(\"ship it\")\n  }\n}\n",
+             _ = ask writer(\"ship it\")\n  }\n}\n",
         )
         .expect("write the config");
         let env = |_: &str| None;

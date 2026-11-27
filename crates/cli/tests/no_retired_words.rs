@@ -1049,15 +1049,15 @@ fn no_afk_file_writes_a_send_arrow() {
     );
     assert!(
         found.is_empty(),
-        "an agent is called with its prompt, `critic(prompt)`, not sent to with `<-` \
-         (§3.7):\n{}",
+        "an agent is asked with its prompt, `ask critic(prompt)`, not sent to with `<-` \
+         (§7.3):\n{}",
         found.join("\n")
     );
 }
 
 #[test]
 fn an_arrow_is_found_in_code_and_comments_and_allowed_only_where_the_case_expects_it() {
-    let text = "r := critic <- \"go — 行け\"\n// code sends with `<-`\n_ = critic(\"ok\")\n";
+    let text = "r := critic <- \"go — 行け\"\n// code sends with `<-`\n_ = ask critic(\"ok\")\n";
     let (found, pinned) = arrows("examples/x/daemon.afk", text);
     assert_eq!(
         found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
@@ -2792,7 +2792,7 @@ const FAILURE_READ_LINES: &[(&str, &str)] = &[
     ),
     (
         SPEC,
-        "so `critic(p).value`, `r.error`, `r.session` and `r.ok` are load errors",
+        "so `ask critic(p).value`, `r.error`, `r.session` and `r.ok` are load errors",
     ),
     (
         "docs/language/reference.md",

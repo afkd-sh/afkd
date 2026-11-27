@@ -11,7 +11,7 @@ count :: proc(n: int) -> int {
 }
 
 through :: proc(a: claude.Agent) -> int {
-  count(a("via the parameter — 経由")) // error: expected int, found result[str, claude.Error] // note: parameter n of count is declared here (daemon.afk:9)
+  count(ask a("via the parameter — 経由")) // error: expected int, found result[str, claude.Error] // note: parameter n of count is declared here (daemon.afk:9)
 }
 
 site :: service(manual) {
@@ -20,6 +20,6 @@ site :: service(manual) {
       Straight to the definition — 定義へ直接.
       `
     // error-next: expected int, found result[str, claude.Error] // note: parameter n of count is declared here (daemon.afk:9)
-    $ echo "#{count(builder(prompt))} #{through(builder)}"
+    $ echo "#{count(ask builder(prompt))} #{through(builder)}"
   }
 }

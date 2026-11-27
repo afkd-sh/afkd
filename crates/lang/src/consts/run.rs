@@ -2071,6 +2071,7 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::Match(stmt) => self.run_match(frame, stmt, true)?.ok_or(Stop::Stuck),
             // `self` is the checker's, and the scan refused the rest.
             ExprKind::SelfRef
+            | ExprKind::Ask(_)
             | ExprKind::Shell(_)
             | ExprKind::With(_)
             | ExprKind::Jailed(_)

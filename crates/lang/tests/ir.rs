@@ -179,8 +179,8 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
-    // for _ in 0..<3 { match builder(…) { Ok(_) => { }; Err(e) => fail(…) };
-    // match critic(…) { … }; if fs.is_file("#{run.scratch_dir}/…") { break } }
+    // for _ in 0..<3 { match ask builder(…) { Ok(_) => { }; Err(e) => fail(…) };
+    // match ask critic(…) { … }; if fs.is_file("#{run.scratch_dir}/…") { break } }
     let StmtKind::For(repeat) = &stmts[0].kind else {
         panic!("a for: {:?}", stmts[0]);
     };
@@ -1046,9 +1046,7 @@ fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
 fn a_pipe_builds_the_code_of_the_call_written_out() {
     // A pipe is the call written out (§6.8), so a tree that pipes builds every proc's code
     // as the tree that writes the calls out does, each form on the same line in both.
-    const TREE: &str = r##"import "ai:claude"; import "std:int"; import "std:str"
-
-critic :: agent(claude) { model "opus" }
+    const TREE: &str = r##"import "std:int"; import "std:str"
 
 label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
   "#{name}#{sep}#{n}"
@@ -1057,7 +1055,7 @@ label :: proc(name: str, n: int, ~sep: str = ": ") -> str {
 go :: proc(x: str, lines: list[str]) -> str {
   a := FORM0
   b := FORM1
-  c := FORM2 ?? ""
+  c := FORM2
   n := match FORM3 {
     Ok(kib) => kib
     Err(_) => 0
@@ -1085,13 +1083,13 @@ go :: proc(x: str, lines: list[str]) -> str {
         procs([
             "x |> str.trim",
             "x |> label(3, sep=\" — 日本\")",
-            "x |> critic",
+            "x |> str.upper",
             "lines[1] |> str.trim |> int.from_str",
         ]),
         procs([
             "str.trim(x)",
             "label(x, 3, sep=\" — 日本\")",
-            "critic(x)",
+            "str.upper(x)",
             "int.from_str(str.trim(lines[1]))",
         ])
     );
@@ -3058,13 +3056,13 @@ fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
     let local = &slot(service(&program, "survey"), "on_run")[0];
     let list = Expr::List(vec![Expr::Value(text("web"))]);
     assert_eq!(made_args(local), [("tools", &list)]);
-    let ask = program
+    let consult = program
         .procs
         .iter()
-        .find(|p| p.origin.identity == "ask")
-        .expect("the ask proc");
+        .find(|p| p.origin.identity == "consult")
+        .expect("the consult proc");
     let names = Expr::Local("names".into());
-    assert_eq!(made_args(&ask.code.body.stmts[0]), [("tools", &names)]);
+    assert_eq!(made_args(&consult.code.body.stmts[0]), [("tools", &names)]);
 }
 
 #[test]
@@ -3093,11 +3091,11 @@ EFFORT :: claude.Effort.High
 site :: service(manual) {{
   on_run proc(run: afkd.Run) {{
 {inner}
-    match critic("review the diff — 差分") {{
+    match ask critic("review the diff — 差分") {{
       Ok(verdict) => $ echo "#{{verdict.notes}}"
       Err(e) => fail("critic: #{{e.message}}")
     }}
-    $ echo "#{{helper("help") ?? ""}}"
+    $ echo "#{{ask helper("help") ?? ""}}"
   }}
 }}
 "##

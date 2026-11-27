@@ -474,7 +474,7 @@ demo :: service(interval) {
   keep_runs Always
 
   on_run proc(run: afkd.Run) {
-    fixer("fix the bug")
+    ask fixer("fix the bug")
     $ touch ran.marker
   }
 }

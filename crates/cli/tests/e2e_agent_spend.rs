@@ -26,7 +26,7 @@ fn config(work: &Path) -> String {
 adder :: agent(claude) -> int {{ timeout 5m }}
 
 double :: proc(x: int) -> int {{
-  sum := adder("add #{{x}} and #{{x}}") ?? fail("no sum")
+  sum := ask adder("add #{{x}} and #{{x}}") ?? fail("no sum")
   io.println("adder has cost $#{{adder.cost}} in #{{adder.turns}} turns this run")
   return sum
 }}

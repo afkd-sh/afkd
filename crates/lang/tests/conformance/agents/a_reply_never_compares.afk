@@ -10,15 +10,15 @@ critic :: agent(claude)
 writer :: agent(scribe) { model "scribe-2" }
 
 same :: proc(diff: str) -> bool {
-  a := critic("Review #{diff}")
-  b := critic("Review it again — もう一度: #{diff}")
+  a := ask critic("Review #{diff}")
+  b := ask critic("Review it again — もう一度: #{diff}")
   if (a ?? "") == (b ?? "") { return true }
   a == b // error: result[str, claude.Error] values cannot be compared // hint: read a result with match or ??
 }
 
 drafted :: proc() -> bool {
-  x := writer("draft the notes — 下書き") ?? fail("no draft")
-  y := writer("draft them again") ?? fail("no draft")
+  x := ask writer("draft the notes — 下書き") ?? fail("no draft")
+  y := ask writer("draft them again") ?? fail("no draft")
   if x.value == y.value { return true }
   x == y // error: scribe.Reply values cannot be compared // hint: compare their fields one by one
 }

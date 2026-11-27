@@ -618,12 +618,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/agent_reply_brackets_hold_no_type",
             "the brackets after claude.agent hold its reply type",
-            "import \"ai:claude\"\n\ngo :: proc() {\n  finder := claude.agent[1 + 2](model=\"sonnet\")\n  _ = finder(\"find — 探す\")\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc() {\n  finder := claude.agent[1 + 2](model=\"sonnet\")\n  _ = ask finder(\"find — 探す\")\n}\n",
         ),
         main_case(
             "parser/reply_type_after_an_arrow",
             "a reply type is written in brackets",
-            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(a(\"find every invalid file — 日本 ✓\")?? [])\n}\n",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(ask a(\"find every invalid file — 日本 ✓\")?? [])\n}\n",
         ),
         main_case(
             "parser/bang_written_as_a_type",
@@ -1248,7 +1248,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/kind_neutral_agent_type",
             "unknown type \"afkd.Agent\"",
-            "import \"afkd\"\n\nask :: proc(a: afkd.Agent) { }\n",
+            "import \"afkd\"\n\nconsult :: proc(a: afkd.Agent) { }\n",
         ),
         case(
             "resolve/plugin_named_like_a_package",
@@ -1859,7 +1859,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/default_names_a_definition",
             "a default is a load-time value",
-            "import \"ai:claude\"\nbuilder :: agent(claude) { model \"opus\" }\n\nask :: proc(a: claude.Agent = builder) {\n  _ = a(\"日本 — レビュー\")\n}\n",
+            "import \"ai:claude\"\nbuilder :: agent(claude) { model \"opus\" }\n\nconsult :: proc(a: claude.Agent = builder) {\n  _ = ask a(\"日本 — レビュー\")\n}\n",
         ),
         main_case(
             "check/inline_proc_param_untyped",
@@ -2213,7 +2213,22 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/agent_field_its_kind_lacks",
             "codex.Agent has no field \"cost\"",
-            "import \"ai:codex\"\nreviewer :: agent(codex)\n\ngo :: proc() {\n  _ = reviewer(\"review the diff — 差分\")\n  $ echo #{reviewer.cost}\n}\n",
+            "import \"ai:codex\"\nreviewer :: agent(codex)\n\ngo :: proc() {\n  _ = ask reviewer(\"review the diff — 差分\")\n  $ echo #{reviewer.cost}\n}\n",
+        ),
+        main_case(
+            "check/agent_called_without_ask",
+            "reviewer is an agent, call it with ask",
+            "import \"ai:codex\"\nreviewer :: agent(codex)\n\ngo :: proc() {\n  _ = reviewer(\"review the diff — 差分\", timeout=1h)\n}\n",
+        ),
+        main_case(
+            "check/session_called_without_ask",
+            "chat is a session, call it with ask",
+            "import \"ai:claude\"\ncritic :: agent(claude)\n\ngo :: proc() {\n  chat := claude.session(critic)\n  _ = chat(\"and now? — 次は\")\n}\n",
+        ),
+        main_case(
+            "check/ask_before_no_agent_call",
+            "ask takes a call to an agent or a session",
+            "format_plan :: proc(p: str) -> str {\n  p\n}\n\ngo :: proc() {\n  plan := ask format_plan(\"plan\")\n  _ = plan\n}\n",
         ),
         main_case(
             "check/unknown_bare_word",
@@ -2588,7 +2603,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tools_is_a_list_of_procs",
             "tools is a list of procs, and 5 is an int",
-            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  fixer := claude.agent(tools=5)\n  return fixer(\"fix it — 直す\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  fixer := claude.agent(tools=5)\n  return ask fixer(\"fix it — 直す\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/tools_listed_strings_go_in_allow",
@@ -2613,17 +2628,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tools_take_procs_by_name",
             "tools takes procs by name, and check is a proc(x: int) -> int value",
-            "import \"ai:claude\"\nimport \"std:fn\"\n\ntitle :: proc(n: int) -> str { \"#{n}\" }\n\nsize :: proc(text: str) -> int { len(text) }\n\ngo :: proc() {\n  check := fn.compose(title, size)\n  fixer := claude.agent(tools=[ check ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
+            "import \"ai:claude\"\nimport \"std:fn\"\n\ntitle :: proc(n: int) -> str { \"#{n}\" }\n\nsize :: proc(text: str) -> int { len(text) }\n\ngo :: proc() {\n  check := fn.compose(title, size)\n  fixer := claude.agent(tools=[ check ])\n  _ = ask fixer(\"fix it — 直して\")\n}\n",
         ),
         main_case(
             "check/tool_of_a_type_takes_json_data",
             "a tool of steps takes pause, a duration, which has no JSON form",
-            "import \"ai:claude\"\n\ngo :: proc(steps: list[proc(pause: duration)]) {\n  fixer := claude.agent(tools=steps)\n  _ = fixer(\"fix it — 直して\")\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc(steps: list[proc(pause: duration)]) {\n  fixer := claude.agent(tools=steps)\n  _ = ask fixer(\"fix it — 直して\")\n}\n",
         ),
         main_case(
             "check/tool_of_a_type_returns_json_data",
             "a tool of step returns Row, and Row.when is a duration, which has no JSON form",
-            "import \"ai:claude\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(step: proc(n: int) -> Row) {\n  fixer := claude.agent(tools=[ step ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
+            "import \"ai:claude\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(step: proc(n: int) -> Row) {\n  fixer := claude.agent(tools=[ step ])\n  _ = ask fixer(\"fix it — 直して\")\n}\n",
         ),
         main_case(
             "build/a_declared_agents_tool_is_described",
@@ -2665,7 +2680,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_kind_takes_no_tools",
             "scribe.agent takes no tools",
-            "import \"@test/scribe\"\n\n/// Runs one make target.\n///\n/// Parameters:\n///   name : The make target — lint or test.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\ngo :: proc() {\n  writer := scribe.agent(model=\"scribe-2\", tools=[ run_check ])\n  _ = writer(\"draft — 下書き\")\n}\n",
+            "import \"@test/scribe\"\n\n/// Runs one make target.\n///\n/// Parameters:\n///   name : The make target — lint or test.\n///\n/// Returns whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\ngo :: proc() {\n  writer := scribe.agent(model=\"scribe-2\", tools=[ run_check ])\n  _ = ask writer(\"draft — 下書き\")\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -2881,7 +2896,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/agent_takes_one_reply_type",
             "claude.Agent takes one reply type in its brackets",
-            "import \"ai:claude\"\n\nask :: proc(a: claude.Agent[int, str]) -> int {\n  0\n}\n",
+            "import \"ai:claude\"\n\nconsult :: proc(a: claude.Agent[int, str]) -> int {\n  0\n}\n",
         ),
         main_case(
             "check/generic_decode_not_data",
@@ -2933,13 +2948,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_has_no_sessions",
             "plugin scribe has no sessions",
-            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> str {\n  chat := scribe.session(writer, key=\"notes — メモ\")\n  return chat(\"draft\") ?? \"\"\n}\n",
+            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> str {\n  chat := scribe.session(writer, key=\"notes — メモ\")\n  return ask chat(\"draft\") ?? \"\"\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
             "check/session_open_is_no_value_of_an_agent_package",
             "std package claude has no value \"session_open\"",
-            "import \"ai:claude\"\n\ncoder :: agent(claude) { model \"opus\" }\n\ngo :: proc(card: str) -> str {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ncoder :: agent(claude) { model \"opus\" }\n\ngo :: proc(card: str) -> str {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return ask notes(\"draft\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/plugin_block_tools_go_in_allow",
@@ -2955,17 +2970,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/local_agent_block",
             "a local agent is made by a call: claude.agent(…)",
-            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) -> list[Bad_File] {\n    model \"sonnet\"\n    effort High\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = finder(\"find every invalid file\") ?? [ ]\n  return len(files)\n}\n",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) -> list[Bad_File] {\n    model \"sonnet\"\n    effort High\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = ask finder(\"find every invalid file\") ?? [ ]\n  return len(files)\n}\n",
         ),
         main_case(
             "check/agent_call_outside_a_local",
             "claude.agent(…) makes an agent only as the value of a := local",
-            "import \"ai:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(a(\"count — 数える\")?? \"\")\n}\n\ngo :: proc(model: str) -> int {\n  return count(claude.agent(model=model))\n}\n",
+            "import \"ai:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(ask a(\"count — 数える\")?? \"\")\n}\n\ngo :: proc(model: str) -> int {\n  return count(claude.agent(model=model))\n}\n",
         ),
         main_case(
             "check/local_agent_keeps_no_conversation",
             "a local agent cannot keep a conversation",
-            "import \"ai:claude\"\n\ngo :: proc(model: str, card: str) -> str {\n  writer := claude.agent(model=model)\n  notes := claude.session(writer, key=\"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc(model: str, card: str) -> str {\n  writer := claude.agent(model=model)\n  notes := claude.session(writer, key=\"#{card}/notes — メモ\")\n  return ask notes(\"draft\") ?? \"\"\n}\n",
         ),
         main_case(
             "check/local_enum_member_names_its_enum",
@@ -3170,7 +3185,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/setting_of_the_other_kind",
             "codex.agent has no parameter \"allow\"",
-            "import \"ai:codex\"\n\ngo :: proc() -> str {\n  reviewer := codex.agent(model=\"gpt-5.1-codex\", allow=[ \"Bash\" ])\n  return reviewer(\"review — 見直す\") ?? \"\"\n}\n",
+            "import \"ai:codex\"\n\ngo :: proc() -> str {\n  reviewer := codex.agent(model=\"gpt-5.1-codex\", allow=[ \"Bash\" ])\n  return ask reviewer(\"review — 見直す\") ?? \"\"\n}\n",
         ),
         main_case(
             "settings/tools_go_in_allow",
@@ -3180,7 +3195,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/disallowed_tools_go_in_deny",
             "claude.agent has no parameter \"disallowed_tools\"",
-            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  reviewer := claude.agent(\n    disallowed_tools=[ \"Bash(git push *)\", \"WebFetch\" ],\n  )\n  return reviewer(\"review — 見直す\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  reviewer := claude.agent(\n    disallowed_tools=[ \"Bash(git push *)\", \"WebFetch\" ],\n  )\n  return ask reviewer(\"review — 見直す\") ?? \"\"\n}\n",
         ),
         main_case(
             "settings/allow_rule_under_bypass",
@@ -3568,12 +3583,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/session_per_item",
             "session=Per_Item needs a trigger that claims work",
-            "import \"afkd\"; import \"svc:daily\"; import \"ai:claude\"\ngroomer :: agent(claude) {\n  session Per_Item\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"; import \"ai:claude\"\ngroomer :: agent(claude) {\n  session Per_Item\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = ask groomer(\"groom the backlog — 整理\")\n  }\n}\n",
         ),
         main_case(
             "settings/session_per_item_in_a_script",
             "session=Per_Item needs a trigger that claims work",
-            "import \"ai:claude\"\ncoder :: agent(claude) {\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
+            "import \"ai:claude\"\ncoder :: agent(claude) {\n  session Per_Item\n}\n\nmain :: proc(args: list[str]) {\n  _ = ask coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
         ),
         main_case(
             "settings/plugin_setting_without_a_file",
@@ -4091,7 +4106,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 513;
+const SITES: usize = 515;
 
 #[test]
 fn the_catalogue_covers_every_site() {

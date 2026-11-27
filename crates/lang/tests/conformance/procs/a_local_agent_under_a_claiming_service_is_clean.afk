@@ -10,6 +10,6 @@ cards :: service(kanban) {
     groomer :: agent(claude) {
       session Per_Item
     }
-    _ = groomer("groom #{run.id}")
+    _ = ask groomer("groom #{run.id}")
   }
 }

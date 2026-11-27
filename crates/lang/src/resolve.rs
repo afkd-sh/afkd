@@ -68,7 +68,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 44] = [
+const RESERVED: [&str; 45] = [
     "package",
     "import",
     "proc",
@@ -91,6 +91,7 @@ const RESERVED: [&str; 44] = [
     "nil",
     "self",
     "mut",
+    "ask",
     "test",
     "agent",
     "jail",
@@ -3155,6 +3156,8 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             ExprKind::Paren(inner) => self.walk_expr(w, inner, VALUE),
+            // The asked call is walked as a call is, so its agent's use counts.
+            ExprKind::Ask(call) => self.walk_expr(w, call, VALUE),
             ExprKind::Unary { operand, .. } => self.walk_expr(w, operand, VALUE),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.walk_expr(w, lhs, VALUE);
@@ -4988,7 +4991,7 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
             }
         }
         ExprKind::Call { args, .. } => args.iter().for_each(|arg| reads(&arg.value, out)),
-        ExprKind::Paren(inner) => reads(inner, out),
+        ExprKind::Paren(inner) | ExprKind::Ask(inner) => reads(inner, out),
         ExprKind::Unary { operand, .. } => reads(operand, out),
         ExprKind::Binary { lhs, rhs, .. } => {
             reads(lhs, out);

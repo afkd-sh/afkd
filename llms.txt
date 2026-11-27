@@ -348,7 +348,7 @@ reviewer :: agent(claude) { model "opus" }
 main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
-    match reviewer("Review this branch and summarise the risks.") {
+    match ask reviewer("Review this branch and summarise the risks.") {
       Ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
       Err(e) => fail("reviewer: #{e.message}")
     }
@@ -415,21 +415,26 @@ fails the run there. A local agent keeps no conversation: a `session` other than
 or a session key on it, is a load error whose hint writes the block that declares it with
 `::`, as in `writer :: agent(claude) { model model }`.
 
-**Calls.** `reviewer(prompt)` runs the agent once with a `str` prompt, its first argument;
-a prompt over several lines is a backtick string inside the parentheses, the `)` on the
+**Calls.** An agent or a session is called with `ask` in front of the call:
+`ask reviewer(prompt)` runs the agent once with a `str` prompt, its first argument. `ask`
+is a reserved word that stands only before a call to an agent or a session, and binds to
+that call alone: `ask reviewer(p) ?? ""` falls back on the reply. A call without it is a
+load error, `reviewer is an agent, call it with ask`, whose hint writes the call with
+`ask`, and `ask` before any other call is `ask takes a call to an agent or a session`.
+A prompt over several lines is a backtick string inside the parentheses, the `)` on the
 line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file at run
 time, as a result read with `??` or `match`. `reviewer <- prompt` is a load error,
 `` unexpected `<-` ``, whose hint writes the call. A call may pass `timeout`, `model` and
-`effort` for itself: `reviewer(prompt, model="opus")`. It returns a result of its kind,
-`result[str, claude.Error]` or `result[str, codex.Error]`, through a `claude.Agent`
+`effort` for itself: `ask reviewer(prompt, model="opus")`. It returns a result of its
+kind, `result[str, claude.Error]` or `result[str, codex.Error]`, through a `claude.Agent`
 parameter as much as straight to the definition, and never fails the run by itself
-(reference §4.13): `match reviewer(p) { Ok(said) => …; Err(e) => fail(e.message) }`,
-`reviewer(p) ?? ""`, or `_ =` to drop it. `Ok` holds the final message, and `Err` a
+(reference §4.13): `match ask reviewer(p) { Ok(said) => …; Err(e) => fail(e.message) }`,
+`ask reviewer(p) ?? ""`, or `_ =` to drop it. `Ok` holds the final message, and `Err` a
 `claude.Error` whose `message` says why, such as `timed out after 20m`, or `no reply`.
 A plugin worker kind returns `result[acme.Reply, acme.Error]`, the reply holding `value`
 and the fields its manifest declares, or `result[str, acme.Error]` when it declares
-none. A result has no fields: `reviewer(p).value` is a load error whose hint writes the
-`??` or the `match`, and there is no `claude.Reply`. Passing a codex agent where a
+none. A result has no fields: `ask reviewer(p).value` is a load error whose hint writes
+the `??` or the `match`, and there is no `claude.Reply`. Passing a codex agent where a
 `claude.Agent` is wanted is a load error naming both kinds.
 
 **Spend.** An agent and a session read what their calls spent this run: `cost` (a `float`
@@ -444,8 +449,8 @@ and a field the kind lacks is a load error naming the ones it has.
 `claude.agent[list[Bad_File]](…)`, where the type is JSON data: a
 struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
 schema of it, and a call returns `result[list[Bad_File], claude.Error]`:
-`match finder(p) { Ok(files) => for bad in files { … }; Err(e) => … }`, or
-`finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `Err` whose
+`match ask finder(p) { Ok(files) => for bad in files { … }; Err(e) => … }`, or
+`ask finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `Err` whose
 `message` says where: `the reply does not fit list[Bad_File]: value[1].reason
 is missing, not a string`. A proc takes or returns a typed agent as messages print it,
 `a: claude.Agent[list[Bad_File]]`, and its session as `claude.Session[T]`, codex alike;
@@ -468,7 +473,7 @@ makes one as a value: `chat := claude.session(coder)`, or
 `claude.session(coder, key=nil)` (`~key: str? = nil`, named-only), starts a conversation
 that lives as long as the run, and `claude.session(coder, key=card.key)` resumes the one kept
 under that key for this service and agent, across runs, the key space of the setting.
-`chat(prompt)` is a call like `coder(prompt)`, same result and failure rules, that
+`ask chat(prompt)` is a call like `ask coder(prompt)`, same result and failure rules, that
 continues the conversation, and `chat.cost`, `chat.turns` and `chat.duration` sum its calls.
  A `claude.Session` (or `codex.Session`) is a handle: pass it
 to a proc, store it, compare it with `==`; it does not interpolate. Calls on one
@@ -529,13 +534,13 @@ nightly_review :: service(daily) {
   work_dir "/srv/repo"
 
   on_run proc(run) {
-    found := reviewer(`
+    found := ask reviewer(`
       Review everything that landed today.
       Flag anything that looks unsafe; answer "clean" if nothing does.
       `
     ) ?? "clean"
     if found != "clean" {
-      match nightly_codex("Fix what the review found: #{found}") {
+      match ask nightly_codex("Fix what the review found: #{found}") {
         Ok(_) => { }
         Err(e) => fail("nightly_codex: #{e.message}")
       }
@@ -666,7 +671,7 @@ fix_flaky :: service(interval) {
 
   on_run proc(run) {
     for _ in 0..<3 {
-      _ = fixer("Make `cargo test` pass. Keep changes minimal.")
+      _ = ask fixer("Make `cargo test` pass. Keep changes minimal.")
       match sh("cargo test", timeout=20m) {
         Ok(_) => break
         Err(_) => { }
@@ -1011,7 +1016,7 @@ architect :: agent(claude) { model "opus" }
 Target :: enum { Staging, Production }
 
 ship :: proc(run: afkd.Run, target: Target) {
-  match architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
+  match ask architect("Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md.") {
     Ok(_) => { }
     Err(e) => fail("architect: #{e.message}")
   }
@@ -1288,7 +1293,7 @@ coder :: agent(claude) {
 }
 
 task :: proc(run: afkd.Run, card: trello.Card) {
-  match coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
+  match ask coder("Implement the card in $AFKD_SCRATCH_DIR/task/README.md: #{card.title}.") {
     Ok(_) => { }
     Err(e) => fail("coder: #{e.message}")
   }
@@ -1678,7 +1683,7 @@ import "svc:interval"
 // Builds, then critiques, up to three times.
 task :: proc(run: afkd.Run) {
   for _ in 0..<3 {
-    match builder(`
+    match ask builder(`
       Implement the next item in TODO.md, and send a Telegram message when done.
       Build and test as you go.
       `
@@ -1686,7 +1691,7 @@ task :: proc(run: afkd.Run) {
       Ok(_) => { }
       Err(e) => fail("builder: #{e.message}")
     }
-    match critic(`
+    match ask critic(`
       Review the working tree against the task.
       Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       `
