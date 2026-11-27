@@ -14,7 +14,7 @@ use afkd_engine::action::{NoPluginCalls, PluginCalls};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
-use afkd_engine::eval::Interpreter;
+use afkd_engine::eval::{InProcessJail, Interpreter, JailHost};
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::log::{JsonlTraceSink, MaskedSink, RunFileLog, RunFileTee};
 use afkd_engine::logclock::LogClock;
@@ -33,6 +33,7 @@ use crate::command::ShellCommandRunner;
 use crate::fs::{dispose_run_dir, RealFileSystem};
 use crate::host::SystemHost;
 use crate::http::UreqHttp;
+use crate::jail::ProcessJails;
 use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::random::SystemRandom;
@@ -144,6 +145,10 @@ pub struct ServiceRunner {
     /// The text of each plugin struct's `secret` field the config's values known at load
     /// hold, which every run masks from its start (reference §13.3).
     secrets: Secrets,
+    /// Runs every jail's body in a child `afkd jail-eval` process, once
+    /// [`with_process_jails`](Self::with_process_jails) has been called; `None` runs them on a
+    /// thread of this process, as a unit test of this crate does, whose executable is no afkd.
+    process_jails: Option<ProcessJails>,
 }
 
 // Prints `service_env`'s names without their values, which may carry a credential.
@@ -177,6 +182,7 @@ impl std::fmt::Debug for ServiceRunner {
             .field("trace_sink", &self.trace_sink)
             .field("active_runs", &self.active_runs)
             .field("secrets", &self.secrets)
+            .field("process_jails", &self.process_jails)
             .finish_non_exhaustive()
     }
 }
@@ -234,7 +240,18 @@ impl ServiceRunner {
             trace_sink: None,
             active_runs: None,
             secrets: Secrets::default(),
+            process_jails: None,
         }
+    }
+
+    /// Runs the body of every jail of this runner in a child `afkd jail-eval` process under the
+    /// scope's confinement, in place of a thread of this process; the child's own spawns are
+    /// confined with `bwrap`, the daemon's, if it has one. The daemon and a script turn it on,
+    /// since their executable is afkd.
+    #[must_use]
+    pub fn with_process_jails(mut self, bwrap: Option<PathBuf>) -> Self {
+        self.process_jails = Some(ProcessJails::new(bwrap));
+        self
     }
 
     /// Sets the secrets the config's values known at load hold, which every run masks.
@@ -517,6 +534,14 @@ impl ServiceRunner {
         let ctx = &narrated;
         let started = self.clock.now();
         let declared = self.queues.declared();
+        let process_jail = self
+            .process_jails
+            .as_ref()
+            .map(|jails| jails.host(&self.process_groups, &self.commands, &self.worktrees));
+        let jails: &dyn JailHost = match &process_jail {
+            Some(process_jail) => process_jail,
+            None => &InProcessJail,
+        };
         let mut facts = afkd_engine::recover::recovered(|| {
             panic_on_request(ctx, on_lane);
             Interpreter::new(
@@ -540,6 +565,7 @@ impl ServiceRunner {
             .with_plugin_calls(&*self.plugin_calls)
             .with_tools(&self.tools)
             .with_secrets(&self.secrets)
+            .with_jails(jails)
             .run(body, ctx)
         })
         .unwrap_or_else(|reason| {
@@ -2732,5 +2758,237 @@ $ touch never"#;
                 "no {kind} node: {written}"
             );
         }
+    }
+
+    // ---- a jail's body in a process of its own -------------------------------------------
+
+    /// A confiner that plans nothing: the jail child runs as the program the test names.
+    struct Identity;
+
+    impl afkd_sandbox::Confiner for Identity {
+        fn confine(
+            &self,
+            _policy: &afkd_sandbox::ResolvedPolicy,
+        ) -> Result<afkd_engine::sandbox::LaunchPlan, afkd_sandbox::ConfinementError> {
+            Ok(afkd_engine::sandbox::LaunchPlan::identity())
+        }
+    }
+
+    /// A runner of `body` confined in the jail `box`, whose jails run in processes: the program
+    /// is `/bin/sh -c script`, since the test binary is no afkd, and an abandoned child has
+    /// `grace`.
+    fn jailed_runner(
+        dir: &TempDir,
+        groups: &Arc<ChildProcessGroups>,
+        body: Body,
+        script: &str,
+        grace: Duration,
+    ) -> ServiceRunner {
+        jailed_runner_under(dir, groups, body, script, grace, SettingsTree::default())
+    }
+
+    /// [`jailed_runner`] with the jail `box` set by `settings`.
+    fn jailed_runner_under(
+        dir: &TempDir,
+        groups: &Arc<ChildProcessGroups>,
+        body: Body,
+        script: &str,
+        grace: Duration,
+        settings: SettingsTree,
+    ) -> ServiceRunner {
+        let mut runner = ServiceRunner::new(
+            Arc::new(RecordingWorker::new()),
+            Arc::clone(groups),
+            dir.path(),
+            ServiceDef {
+                on_trigger: body.confined(Some("box")),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::PerRunSubdir { manual: false },
+            LinePrefix::plain("probe"),
+        )
+        .with_naming_clock(fixed_clock())
+        .with_sandboxes(vec![(
+            "box".to_owned(),
+            SandboxPolicy::new(settings).named("box"),
+        )])
+        .with_process_jails(None);
+        let jails = runner.process_jails.as_mut().expect("process jails are on");
+        jails.program = Some((PathBuf::from("/bin/sh"), vec!["-c".into(), script.into()]));
+        jails.grace = Some(grace);
+        runner
+    }
+
+    /// A jail with no backend fails its whole block closed: nothing of the block runs, and the
+    /// failure is the chokepoint's, as for any spawn that needs confinement.
+    #[test]
+    fn a_process_jail_with_no_backend_fails_its_whole_block_closed() {
+        let dir = TempDir::new().unwrap();
+        let groups = ChildProcessGroups::new();
+        let runner = jailed_runner(
+            &dir,
+            &groups,
+            shell_body("touch ran"),
+            "exit 0",
+            Duration::from_secs(5),
+        );
+        let Signal::Fault(reason) = runner.run_once(&base_in(&dir)) else {
+            panic!("a jail that cannot be confined must fail its block");
+        };
+        assert!(
+            reason.contains(
+                "the jail cannot be started: jail confinement required but no backend is \
+                 installed"
+            ),
+            "{reason}"
+        );
+        assert!(!dir.path().join("ran").exists(), "its touch never ran");
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// The jail `box`'s settings with a 64M memory ceiling.
+    fn memory_capped() -> SettingsTree {
+        SettingsTree::from_entries(vec![afkd_lang::SettingsEntry {
+            key: "memory".into(),
+            line: 2,
+            value: Some(afkd_lang::SettingsValue::Scalar("64M".into())),
+            block: None,
+        }])
+    }
+
+    /// The words the chokepoint refuses a spawn under a ceiling with on a host with no cgroups.
+    const CEILING_REFUSAL: &str =
+        "a jail here sets a memory ceiling, but afkd cannot make cgroups: \
+         afkd makes cgroups only when its service unit starts it with --managed; refusing to \
+         spawn uncapped";
+
+    /// A jail with a memory ceiling on a chokepoint that cannot make cgroups starts no child,
+    /// and its block runs in the daemon: its `$` line is refused by the chokepoint, as any spawn
+    /// under the ceiling is, and nothing else of it reaches the machine.
+    #[test]
+    fn a_capped_process_jail_on_an_uncapped_host_starts_no_child_and_refuses_its_spawn() {
+        let dir = TempDir::new().unwrap();
+        let groups = ChildProcessGroups::with_confiner(Box::new(Identity));
+        // A child would leave this behind, were one started.
+        let runner = jailed_runner_under(
+            &dir,
+            &groups,
+            shell_body("touch ran"),
+            "touch child-started",
+            Duration::from_secs(5),
+            memory_capped(),
+        );
+        let Signal::Fault(reason) = runner.run_once(&base_in(&dir)) else {
+            panic!("a jail that cannot be held to its ceiling must refuse its spawn");
+        };
+        assert!(reason.contains("could not launch /bin/sh"), "{reason}");
+        assert!(reason.contains(CEILING_REFUSAL), "{reason}");
+        assert!(!dir.path().join("ran").exists(), "its touch never ran");
+        assert!(!dir.path().join("child-started").exists(), "no child ran");
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// The same jail refuses its first file call with the same words, and writes nothing.
+    #[test]
+    fn a_capped_process_jail_on_an_uncapped_host_refuses_its_first_file_call() {
+        let arg = |text: &str| afkd_lang::ir::Arg {
+            name: None,
+            mutable: false,
+            value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Str(text.into())),
+        };
+        let dir = TempDir::new().unwrap();
+        let groups = ChildProcessGroups::with_confiner(Box::new(Identity));
+        let runner = jailed_runner_under(
+            &dir,
+            &groups,
+            code_body(vec![call_stmt(
+                "fs",
+                "write_file",
+                vec![arg("written"), arg("x")],
+            )]),
+            "touch child-started",
+            Duration::from_secs(5),
+            memory_capped(),
+        )
+        .with_naming_clock(fixed_clock());
+        let trace = Arc::new(JsonlTraceSink::new());
+        let runner = runner.with_trace_sink(Some(Arc::clone(&trace)));
+        let base = base_in(&dir).with_trace(afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "probe",
+            fixed_clock(),
+        ));
+        runner.run_once(&base);
+        let written = std::fs::read_to_string(
+            dir.path()
+                .join(format!("scratch/{FIXED_NAME}/{TRACE_FILE}")),
+        )
+        .unwrap();
+        assert!(written.contains(CEILING_REFUSAL), "{written}");
+        assert!(!dir.path().join("written").exists(), "nothing was written");
+        assert!(!dir.path().join("child-started").exists(), "no child ran");
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// A child that ends without being done fails the scope with the link that ended, and the
+    /// group it ran in is deregistered.
+    #[test]
+    fn a_child_that_ends_before_it_is_done_fails_the_scope_and_leaves_no_group() {
+        let dir = TempDir::new().unwrap();
+        let groups = ChildProcessGroups::with_confiner(Box::new(Identity));
+        // It lives long enough to be sent its start, then ends with the start unread.
+        let runner = jailed_runner(
+            &dir,
+            &groups,
+            shell_body("touch ran"),
+            "sleep 0.3",
+            Duration::from_secs(5),
+        );
+        let Signal::Fault(reason) = runner.run_once(&base_in(&dir)) else {
+            panic!("a child that never says done must fail its block");
+        };
+        assert!(
+            reason.contains("the jail's link ended before it was done"),
+            "{reason}"
+        );
+        assert!(!dir.path().join("ran").exists());
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// A child that does not end when its scope is cancelled is killed once the grace is up, and
+    /// the run fails with its group gone.
+    #[test]
+    fn a_child_that_outlives_a_cancelled_scope_is_killed_after_the_grace() {
+        let dir = TempDir::new().unwrap();
+        let groups = ChildProcessGroups::with_confiner(Box::new(Identity));
+        let runner = jailed_runner(
+            &dir,
+            &groups,
+            shell_body("touch ran"),
+            "sleep 60",
+            Duration::from_millis(200),
+        );
+        let base = base_in(&dir);
+        let started = std::time::Instant::now();
+        let signal = std::thread::scope(|scope| {
+            let run = scope.spawn(|| runner.run_once(&base));
+            // Cancel once the child is there to be abandoned, bounded so a regression reds.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while groups.tracked_groups() == 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            base.stop.stop();
+            run.join().unwrap()
+        });
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the child was waited out: {:?}",
+            started.elapsed()
+        );
+        assert!(matches!(signal, Signal::Fault(_)), "{signal:?}");
+        assert!(!dir.path().join("ran").exists());
+        assert_eq!(groups.tracked_groups(), 0, "the child's group is gone");
     }
 }

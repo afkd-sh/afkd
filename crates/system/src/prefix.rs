@@ -46,10 +46,25 @@ impl LinePrefix {
         }
     }
 
+    /// A prefix that is already rendered, as [`as_str`](Self::as_str) gave it: a jail's child
+    /// process is handed its daemon's.
+    #[must_use]
+    pub fn from_rendered(rendered: impl Into<String>) -> Self {
+        Self {
+            rendered: rendered.into(),
+        }
+    }
+
     /// The rendered prefix bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         self.rendered.as_bytes()
+    }
+
+    /// The rendered prefix.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.rendered
     }
 }
 

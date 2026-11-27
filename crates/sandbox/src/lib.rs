@@ -299,6 +299,19 @@ pub trait Confiner: Send + Sync {
     /// Returns a [`ConfinementError`] when this backend cannot honour `policy`.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError>;
 
+    /// The plan for a jail child, the `afkd jail-eval` process a jail's whole block runs in: as
+    /// [`Confiner::confine`], except that a backend whose confinement starts a network launcher
+    /// has it give the child a control socket, so the child's own spawns nest under the
+    /// jail's filter (ADR-0084 §4). A backend with no such launcher plans as `confine` does,
+    /// which the default is.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfinementError`] when this backend cannot honour `policy`.
+    fn confine_jail_child(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+        self.confine(policy)
+    }
+
     /// The files a jail child, and only a jail child, must be bound read-only at their exact
     /// paths: the program it runs and the shared objects that program and this backend's
     /// launcher need to start inside the confinement. A backend whose confinement needs none

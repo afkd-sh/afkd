@@ -270,6 +270,19 @@ fn usage_refusals_exit_2() {
 }
 
 #[test]
+fn jail_eval_without_its_channel_exits_1_naming_the_variable() {
+    // The process a jail's code runs in is started by the daemon, which hands it a descriptor
+    // named by `AFKD_JAIL_CHANNEL`; started by hand it has none, and says so before it reads
+    // anything else.
+    cmd_with_home(&empty_home())
+        .env_remove("AFKD_JAIL_CHANNEL")
+        .arg("jail-eval")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("AFKD_JAIL_CHANNEL"));
+}
+
+#[test]
 fn a_missing_main_config_is_a_finding_on_every_path() {
     // `./run` is a real file the load refuses by its name, which is what proves the word
     // was taken as a path and not as the verb.

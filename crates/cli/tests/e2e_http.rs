@@ -4,11 +4,12 @@
 //! it does, and outside any jail, the request is answered. Each call is an `http` node of
 //! the run's `trace.jsonl`.
 //!
-//! Gated on `bwrap` on `PATH`: the daemon fails closed on a config that applies a jail
-//! policy where it cannot confine, whether or not anything spawns inside it. Nothing does
-//! here, so usable user namespaces are not needed. The always-on proof of the network rule
-//! is `afkd_system::http`'s adapter tests and the run case
-//! `conformance/run/http_goes_only_where_the_jail_lists`.
+//! Gated on a host that confines (`bwrap` and usable unprivileged user namespaces): every
+//! jailed block here runs in a confined `afkd jail-eval` process (ADR-0086), which a host
+//! without them cannot start, so its whole block fails closed. The call's list is checked
+//! first, naming the jail that refuses, and a call that passes is then sent from the jail's own
+//! process. The always-on proof of the network rule is `afkd_system::http`'s adapter tests and
+//! the run case `conformance/run/http_goes_only_where_the_jail_lists`.
 
 use crate::common::loopback::Loopback;
 use crate::common::*;
@@ -20,26 +21,24 @@ const NO_PROXY: [(&str, &str); 2] = [("NO_PROXY", "127.0.0.1"), ("no_proxy", "12
 /// What the loopback answers `GET /ping` with.
 const PONG: &str = "{\"ok\":\"日本 ✓\"}";
 
-/// Whether `bwrap` is on `PATH`, which the daemon needs to boot a config that applies a
-/// jail; skips loudly when it is not.
-fn bwrap_on_path() -> bool {
-    let ok = cfg!(target_os = "linux")
-        && std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file())
-        });
-    if !ok {
+/// Whether this host confines, which a jailed block needs to start its process; skips loudly
+/// when it does not.
+fn confines() -> bool {
+    let usable = sandbox_confinement_usable();
+    if !usable {
         eprintln!(
-            "SKIP e2e_http: no `bwrap` on PATH, so a config applying a jail policy will \
-             not boot here. The always-on proof is afkd_system::http's adapter tests and \
+            "SKIP e2e_http: `bwrap` and unprivileged user namespaces are not usable here, so \
+             no jailed block can start its process. The always-on proof is \
+             afkd_system::http's adapter tests and \
              conformance/run/http_goes_only_where_the_jail_lists."
         );
     }
-    ok
+    usable
 }
 
 #[test]
 fn an_http_call_sends_only_where_the_jail_network_lets_it() {
-    if !bwrap_on_path() {
+    if !confines() {
         return;
     }
     let server = Loopback::builder().route("GET", "/ping", 200, PONG).start();

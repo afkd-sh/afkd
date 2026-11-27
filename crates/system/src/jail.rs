@@ -1,0 +1,763 @@
+//! A jail's body in a process of its own. [`ProcessJail`] is the [`JailHost`] that runs the whole
+//! of a `jailed` block, or of a service's slot with a `jail` setting, in a child `afkd jail-eval`
+//! process under the composed confinement of the scope, so the kernel confines every std call
+//! and not only the `$` lines and agents. The daemon serves the child over a Unix socket with the
+//! engine's jail server: what the child cannot do for itself it asks for, and a cgroup leaf it
+//! spawns under is made by the daemon.
+//!
+//! The child is told what it must build its seams from as [`JailSetup`] on its command line: the
+//! rendered line prefix, the untagged flag, the worktree repo and namespace and the `bwrap` path.
+//! Nothing goes through its environment, which `env.get` reads: it has only the variables its jail
+//! lists, its own `TMPDIR` and the channel's descriptor, which `jail-eval` removes at once. Its
+//! `TMPDIR` is a short directory in the daemon's own temp dir, not in the run's scratch dir: the
+//! tool servers its agents are given are sockets in it, and a socket path holds 107 bytes.
+
+use std::ffi::{OsStr, OsString};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
+use afkd_engine::eval::{ClosedSeams, Jail, JailHost, Jailed};
+use afkd_engine::filesystem::{DirEntry, FileLock, FileStat, FileSystem, TransferError};
+use afkd_engine::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
+use afkd_engine::log::LogSink;
+use afkd_engine::sandbox::SandboxStack;
+use afkd_engine::sync::{lock, StopToken, STOP_POLL};
+use afkd_engine::tools::{ToolHost, ToolListener};
+use afkd_engine::worktree::{Worktree, WorktreeError, Worktrees};
+
+use crate::cgroup::JailLeaves;
+use crate::command::ShellCommandRunner;
+use crate::jailchannel::SocketLink;
+use crate::prefix::LinePrefix;
+use crate::subprocess::{ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
+use crate::tools::afkd_binary;
+use crate::worktree::GitWorktrees;
+
+/// The command a jail's child process is started with: `afkd jail-eval`, then its [`JailSetup`].
+pub const JAIL_EVAL: &str = "jail-eval";
+
+/// The variable that tells a jail's child the number of its channel's descriptor.
+pub const CHANNEL_VAR: &str = "AFKD_JAIL_CHANNEL";
+
+/// How long a child whose scope has been abandoned has to end before its group is killed.
+const ABANDON_GRACE: Duration = Duration::from_secs(5);
+
+const PREFIX_FLAG: &str = "--prefix";
+const UNTAGGED_FLAG: &str = "--untagged";
+const REPO_FLAG: &str = "--repo";
+const NAMESPACE_FLAG: &str = "--namespace";
+const BWRAP_FLAG: &str = "--bwrap";
+
+/// What a jail's child process builds its seams from, which the daemon's runner holds and the
+/// child cannot be sent over its channel before it has seams to read it with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JailSetup {
+    /// The rendered `[name]` prefix its command runner stamps on each output line.
+    pub prefix: String,
+    /// Whether its command runner writes its child's lines bare.
+    pub untagged: bool,
+    /// The repository its worktrees are cut in.
+    pub repo: PathBuf,
+    /// The namespace its worktrees' branches and directories carry, folded, if any.
+    pub namespace: Option<String>,
+    /// The `bwrap` its own spawns are confined with, if the daemon has one.
+    pub bwrap: Option<PathBuf>,
+}
+
+impl JailSetup {
+    /// The setup of the runner whose seams are `commands` and `worktrees`, with the `bwrap` the
+    /// daemon confines with.
+    #[must_use]
+    pub fn of(
+        commands: &ShellCommandRunner,
+        worktrees: &GitWorktrees,
+        bwrap: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            prefix: commands.prefix().as_str().to_owned(),
+            untagged: commands.untagged(),
+            repo: worktrees.repo().to_path_buf(),
+            namespace: worktrees.namespace().map(str::to_owned),
+            bwrap,
+        }
+    }
+
+    /// The prefix as a [`LinePrefix`].
+    #[must_use]
+    pub fn line_prefix(&self) -> LinePrefix {
+        LinePrefix::from_rendered(self.prefix.clone())
+    }
+
+    /// The arguments that carry this setup, after [`JAIL_EVAL`].
+    #[must_use]
+    pub fn to_args(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec![PREFIX_FLAG.into(), (&self.prefix).into()];
+        if self.untagged {
+            args.push(UNTAGGED_FLAG.into());
+        }
+        args.push(REPO_FLAG.into());
+        args.push(self.repo.clone().into());
+        if let Some(namespace) = &self.namespace {
+            args.push(NAMESPACE_FLAG.into());
+            args.push(namespace.into());
+        }
+        if let Some(bwrap) = &self.bwrap {
+            args.push(BWRAP_FLAG.into());
+            args.push(bwrap.clone().into());
+        }
+        args
+    }
+
+    /// The setup `args` carry, as [`to_args`](Self::to_args) wrote them.
+    ///
+    /// # Errors
+    ///
+    /// `Err` names what is wrong: a flag that is not one of the setup's, a flag with no value,
+    /// a value that is no text where text is wanted, or the repo missing.
+    pub fn from_args(args: &[OsString]) -> Result<Self, String> {
+        let mut prefix = String::new();
+        let mut untagged = false;
+        let mut repo = None;
+        let mut namespace = None;
+        let mut bwrap = None;
+        let mut args = args.iter();
+        while let Some(flag) = args.next() {
+            let mut value = |flag: &str| {
+                args.next()
+                    .ok_or_else(|| format!("the jail's setup has {flag} with no value"))
+            };
+            match flag.to_str() {
+                Some(PREFIX_FLAG) => {
+                    prefix = text(value(PREFIX_FLAG)?, PREFIX_FLAG)?;
+                }
+                Some(UNTAGGED_FLAG) => untagged = true,
+                Some(REPO_FLAG) => repo = Some(PathBuf::from(value(REPO_FLAG)?)),
+                Some(NAMESPACE_FLAG) => {
+                    namespace = Some(text(value(NAMESPACE_FLAG)?, NAMESPACE_FLAG)?);
+                }
+                Some(BWRAP_FLAG) => bwrap = Some(PathBuf::from(value(BWRAP_FLAG)?)),
+                _ => {
+                    return Err(format!(
+                        "the jail's setup has a flag it does not know: {}",
+                        flag.to_string_lossy()
+                    ))
+                }
+            }
+        }
+        Ok(Self {
+            prefix,
+            untagged,
+            repo: repo.ok_or_else(|| format!("the jail's setup has no {REPO_FLAG}"))?,
+            namespace,
+            bwrap,
+        })
+    }
+}
+
+/// `value` as text, or why `flag`'s is not.
+fn text(value: &OsStr, flag: &str) -> Result<String, String> {
+    value
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("the jail's setup has {flag} with a value that is not text"))
+}
+
+/// What a service runner holds to run its jails in processes: the `bwrap` the children's own
+/// spawns are confined with. The program a test starts in place of `afkd` is carried here too.
+#[derive(Debug, Clone, Default)]
+pub struct ProcessJails {
+    bwrap: Option<PathBuf>,
+    /// The program and arguments a test starts in place of `afkd jail-eval`: a system-crate unit
+    /// test's executable is the test binary.
+    #[cfg(test)]
+    pub(crate) program: Option<(PathBuf, Vec<OsString>)>,
+    /// The abandon grace a test shortens.
+    #[cfg(test)]
+    pub(crate) grace: Option<Duration>,
+}
+
+impl ProcessJails {
+    /// Jails run in processes whose own spawns are confined with `bwrap`.
+    #[must_use]
+    pub fn new(bwrap: Option<PathBuf>) -> Self {
+        Self {
+            bwrap,
+            #[cfg(test)]
+            program: None,
+            #[cfg(test)]
+            grace: None,
+        }
+    }
+
+    /// The host that runs a runner's jails: the runner's `commands` and `worktrees` are what its
+    /// children rebuild theirs from, its `process_groups` start them and its output sink is
+    /// where the lines of their commands go.
+    #[must_use]
+    pub fn host(
+        &self,
+        process_groups: &Arc<ChildProcessGroups>,
+        commands: &ShellCommandRunner,
+        worktrees: &GitWorktrees,
+    ) -> ProcessJail {
+        let host = ProcessJail::new(
+            Arc::clone(process_groups),
+            JailSetup::of(commands, worktrees, self.bwrap.clone()),
+            Arc::clone(commands.output_sink()),
+        );
+        self.overridden(host)
+    }
+
+    /// `host`, started in a test with the program and grace the test set.
+    #[cfg(test)]
+    fn overridden(&self, mut host: ProcessJail) -> ProcessJail {
+        host.program.clone_from(&self.program);
+        if let Some(grace) = self.grace {
+            host.grace = grace;
+        }
+        host
+    }
+
+    /// `host`, as it is outside a test.
+    #[cfg(not(test))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the test build's overrides are read off self"
+    )]
+    fn overridden(&self, host: ProcessJail) -> ProcessJail {
+        host
+    }
+}
+
+/// The [`JailHost`] that runs a jail's whole block in a child `afkd jail-eval` process.
+pub struct ProcessJail {
+    process_groups: Arc<ChildProcessGroups>,
+    setup: JailSetup,
+    /// Where the lines of the child's commands go, which are the daemon's runner's.
+    output: Arc<dyn LogSink>,
+    /// How long an abandoned child has to end.
+    grace: Duration,
+    /// Where each child's `TMPDIR` is made: the daemon's own temp dir unless this is set.
+    tmp_root: Option<PathBuf>,
+    /// The program and arguments a test starts in place of `afkd jail-eval`.
+    #[cfg(test)]
+    program: Option<(PathBuf, Vec<OsString>)>,
+}
+
+impl std::fmt::Debug for ProcessJail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessJail")
+            .field("process_groups", &self.process_groups)
+            .field("setup", &self.setup)
+            .field("grace", &self.grace)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProcessJail {
+    /// A host that starts each jail's child through `process_groups`, told `setup`, and writes
+    /// the lines of its commands to `output`.
+    #[must_use]
+    pub fn new(
+        process_groups: Arc<ChildProcessGroups>,
+        setup: JailSetup,
+        output: Arc<dyn LogSink>,
+    ) -> Self {
+        Self {
+            process_groups,
+            setup,
+            output,
+            grace: ABANDON_GRACE,
+            tmp_root: None,
+            #[cfg(test)]
+            program: None,
+        }
+    }
+
+    /// This host making each child's `TMPDIR` in `root` and not in the daemon's temp dir: the
+    /// host of a jail inside a jail makes it in the `TMPDIR` of the jail it is in.
+    #[must_use]
+    pub fn with_tmp_root(mut self, root: PathBuf) -> Self {
+        self.tmp_root = Some(root);
+        self
+    }
+
+    /// The program and arguments that start a child: `afkd jail-eval` and the setup.
+    fn command(&self) -> Result<(PathBuf, Vec<OsString>), String> {
+        if let Some(program) = self.program_override() {
+            return Ok(program);
+        }
+        let program = afkd_binary().ok_or("afkd cannot find its own binary")?;
+        let mut args = vec![OsString::from(JAIL_EVAL)];
+        args.extend(self.setup.to_args());
+        Ok((program, args))
+    }
+
+    /// The memory and swap ceilings, in bytes, the scope of `ctx` composes to, which a child
+    /// spawned for it is held to by the leaves it asks for.
+    fn ceilings(ctx: &RunContext) -> std::io::Result<(Option<u64>, Option<u64>)> {
+        SpawnSpec::new(JAIL_EVAL)
+            .current_dir(&ctx.working_dir)
+            .granted_dirs(ctx.backing_store.read_write.clone())
+            .read_only_carveouts(ctx.backing_store.read_only.clone())
+            .sandbox_context(ctx.run_context_map())
+            .ceilings(&ctx.sandbox)
+    }
+
+    /// Runs a jail whose policy this host cannot keep, for `why`, with no child: in the daemon,
+    /// over seams that refuse every file, worktree, request and tool server with `why`, and
+    /// over the daemon's command runner and workers, whose spawns the chokepoint refuses with
+    /// the same words. Nothing the block does reaches the machine unconfined: a call of a remote
+    /// daemon is refused too, and what the block reads of the daemon's own process (`env.get`,
+    /// the clocks, the host's name) it only reads.
+    fn run_refusing(jail: &Jail<'_, '_>, why: String) -> Jailed {
+        let refusing = Refusing { why };
+        let dialer = Arc::new(Refusing {
+            why: refusing.why.clone(),
+        });
+        jail.run_closed(ClosedSeams {
+            fs: &refusing,
+            worktrees: &refusing,
+            http: &refusing,
+            tools: &refusing,
+            dialer,
+        })
+    }
+
+    /// The program a test starts in place of `afkd jail-eval`.
+    #[cfg(test)]
+    fn program_override(&self) -> Option<(PathBuf, Vec<OsString>)> {
+        self.program.clone()
+    }
+
+    /// No program replaces `afkd jail-eval` outside a test.
+    #[cfg(not(test))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the test build's override is read off self"
+    )]
+    fn program_override(&self) -> Option<(PathBuf, Vec<OsString>)> {
+        None
+    }
+}
+
+/// The prefix of a child's `TMPDIR`, which is short: the tool servers in it are sockets.
+const TMP_PREFIX: &str = "afkd-jail-";
+
+/// A new directory for a child's `TMPDIR` directly inside `root`, or the daemon's temp dir.
+fn make_tmp(root: Option<&Path>) -> std::io::Result<tempfile::TempDir> {
+    let root = root.map_or_else(std::env::temp_dir, Path::to_path_buf);
+    tempfile::Builder::new().prefix(TMP_PREFIX).tempdir_in(root)
+}
+
+/// The tool host of a jail whose child opens its own tool servers: it holds a directory that is
+/// directly inside the child's `TMPDIR`, where the child makes them, and opens none itself.
+struct JailTools {
+    tmp: PathBuf,
+}
+
+impl ToolHost for JailTools {
+    fn open(&self) -> Result<Box<dyn ToolListener>, String> {
+        Err("a jail's tool servers are opened in the jail".to_owned())
+    }
+
+    fn holds(&self, dir: &Path) -> bool {
+        dir.file_name().is_some() && dir.parent() == Some(self.tmp.as_path())
+    }
+}
+
+/// The seams of a jail whose policy cannot be kept here, which refuse everything with `why`: a
+/// block that cannot run confined runs over them, so what reaches the machine is only what the
+/// daemon's command runner and workers spawn, and the chokepoint refuses those with the same
+/// words.
+struct Refusing {
+    why: String,
+}
+
+impl Refusing {
+    fn error(&self) -> std::io::Error {
+        std::io::Error::other(self.why.clone())
+    }
+}
+
+impl FileSystem for Refusing {
+    fn exists(&self, _: &Path) -> bool {
+        false
+    }
+    fn is_dir(&self, _: &Path) -> bool {
+        false
+    }
+    fn is_file(&self, _: &Path) -> bool {
+        false
+    }
+    fn delete(&self, _: &Path) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn remove_dir(&self, _: &Path) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn remove_dir_all(&self, _: &Path) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn read(&self, _: &Path) -> std::io::Result<String> {
+        Err(self.error())
+    }
+    fn open(&self, _: &Path) -> std::io::Result<Box<dyn std::io::Read>> {
+        Err(self.error())
+    }
+    fn write(&self, _: &Path, _: &str) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn create_dir(&self, _: &Path) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn link_skill(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn read_dir(&self, _: &Path) -> std::io::Result<Vec<DirEntry>> {
+        Err(self.error())
+    }
+    fn stat(&self, _: &Path) -> std::io::Result<FileStat> {
+        Err(self.error())
+    }
+    fn copy_path(&self, _: &Path, _: &Path) -> Result<(), TransferError> {
+        Err(TransferError::From(self.error()))
+    }
+    fn move_path(&self, _: &Path, _: &Path) -> Result<(), TransferError> {
+        Err(TransferError::From(self.error()))
+    }
+    fn append(&self, _: &Path, _: &str) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn symlink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+        Err(self.error())
+    }
+    fn try_lock(&self, _: &Path) -> std::io::Result<Option<FileLock>> {
+        Err(self.error())
+    }
+}
+
+impl Worktrees for Refusing {
+    fn create(
+        &self,
+        from: &str,
+        _: Option<&Path>,
+        _: &RunToken,
+        _: &[Worktree],
+    ) -> Result<Worktree, WorktreeError> {
+        Err(WorktreeError::new(from, self.why.clone()))
+    }
+
+    fn teardown(&self, _: Worktree) {}
+}
+
+impl HttpClient for Refusing {
+    fn send(&self, _: &HttpRequest, _: &SandboxStack) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::Failed(self.why.clone()))
+    }
+}
+
+impl ToolHost for Refusing {
+    fn open(&self) -> Result<Box<dyn ToolListener>, String> {
+        Err(self.why.clone())
+    }
+}
+
+impl DaemonDialer for Refusing {
+    fn call(&self, _: DaemonTarget<'_>, request: &DaemonRequest, _: &StopToken) -> DaemonReply {
+        Err(format!("{}: {}", request.call_name(), self.why))
+    }
+
+    fn quit_local(&self) -> Result<(), String> {
+        Err(self.why.clone())
+    }
+
+    fn reload_local(&self) -> Result<(), String> {
+        Err(self.why.clone())
+    }
+}
+
+/// The child of a jail, which is killed, reaped and deregistered when this drops, a panic
+/// included.
+struct ChildGuard<'a> {
+    process_groups: &'a ChildProcessGroups,
+    child: Child,
+    pgid: Pid,
+    /// The group, while it is not reaped: the watcher kills it only while this holds it.
+    live: Arc<Mutex<Option<Pid>>>,
+    /// Dropped last, which tells the watcher that the child has ended.
+    _ended: Sender<()>,
+}
+
+impl Drop for ChildGuard<'_> {
+    fn drop(&mut self) {
+        {
+            let mut live = lock(&self.live);
+            ChildProcessGroups::kill_pgid_now(self.pgid);
+            let _ = self.child.wait();
+            *live = None;
+        }
+        self.process_groups.deregister(self.pgid);
+    }
+}
+
+/// Kills the child's group once `stop` is cancelled and `ended` has not told that the child ended
+/// within `grace`. Returns when the child has ended.
+fn watch(stop: &StopToken, live: &Mutex<Option<Pid>>, grace: Duration, ended: &Receiver<()>) {
+    loop {
+        if let Err(RecvTimeoutError::Disconnected) = ended.recv_timeout(STOP_POLL) {
+            return;
+        }
+        if stop.is_cancelled() {
+            if let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(grace) {
+                if let Some(pgid) = *lock(live) {
+                    ChildProcessGroups::kill_pgid_now(pgid);
+                }
+            }
+            return;
+        }
+    }
+}
+
+impl JailHost for ProcessJail {
+    /// Starts the child and serves it, in the order a jail fails closed: nothing runs of the block
+    /// unless the child started, and the child never outlives the call.
+    fn run(&self, jail: &Jail<'_, '_>) -> Jailed {
+        let ctx = jail.context();
+        let cannot = |why: &dyn std::fmt::Display| {
+            jail.cannot_start(format!("the jail cannot be started: {why}"))
+        };
+        // First of all, before any socket, directory or process: a jail whose memory or swap
+        // ceiling this host cannot hold its children to starts no child, since no child of it
+        // could be started without its ceiling.
+        let ceilings = match Self::ceilings(ctx) {
+            Ok(ceilings) => ceilings,
+            Err(why) => return cannot(&why),
+        };
+        if let Some(why) = self.process_groups.ceilings().refusal(ceilings) {
+            return Self::run_refusing(jail, why);
+        }
+        let (ours, theirs) = match UnixStream::pair() {
+            Ok(pair) => pair,
+            Err(why) => return cannot(&why),
+        };
+        let tmp = match make_tmp(self.tmp_root.as_deref()) {
+            Ok(tmp) => tmp,
+            Err(why) => return cannot(&why),
+        };
+        let tmp_dir = match std::path::absolute(tmp.path()) {
+            Ok(dir) => dir,
+            Err(why) => return cannot(&why),
+        };
+        let (program, args) = match self.command() {
+            Ok(command) => command,
+            Err(why) => return cannot(&why),
+        };
+        let images = match self.process_groups.jail_images() {
+            Ok(images) => images,
+            Err(why) => return cannot(&why),
+        };
+        let theirs = OwnedFd::from(theirs);
+        let mut granted = ctx.backing_store.read_write.clone();
+        granted.push(tmp_dir.clone());
+        let spec = SpawnSpec::new(program)
+            .args(args)
+            .current_dir(&ctx.working_dir)
+            .granted_dirs(granted)
+            .read_only_carveouts(ctx.backing_store.read_only.clone())
+            .read_only_paths(images)
+            .sandbox_context(ctx.run_context_map())
+            .envs([
+                ("TMPDIR".to_owned(), tmp_dir.to_string_lossy().into_owned()),
+                (CHANNEL_VAR.to_owned(), theirs.as_raw_fd().to_string()),
+            ])
+            .stdio(SpawnStdio::Quiet)
+            .inherit_fd(theirs)
+            .jail_child();
+        let leaves = JailLeaves::new(Arc::clone(self.process_groups.ceilings()), ceilings);
+        let link = SocketLink::new(ours);
+        let tools = JailTools { tmp: tmp_dir };
+        let token = ctx.run_token.as_str();
+        let (child, pgid) = match self
+            .process_groups
+            .spawn_in_group(token, &spec, &ctx.sandbox)
+        {
+            Ok(spawned) => spawned,
+            Err(why) => return cannot(&why),
+        };
+        // The child has its own copy of the descriptor now.
+        drop(spec);
+
+        std::thread::scope(|scope| {
+            let (ended, ending) = mpsc::channel();
+            let live = Arc::new(Mutex::new(Some(pgid)));
+            // Before anything that can panic: the guard ends the child on every way out.
+            let _child = ChildGuard {
+                process_groups: &self.process_groups,
+                child,
+                pgid,
+                live: Arc::clone(&live),
+                _ended: ended,
+            };
+            scope.spawn(move || watch(&ctx.stop, &live, self.grace, &ending));
+            jail.serve_child(&link, &leaves, &*self.output, &tools)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> JailSetup {
+        JailSetup {
+            prefix: "[日本]    ".to_owned(),
+            untagged: true,
+            repo: PathBuf::from("/work/my repo/日本"),
+            namespace: None,
+            bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
+        }
+    }
+
+    #[test]
+    fn a_setup_round_trips_through_its_arguments() {
+        let wide = JailSetup {
+            prefix: "[tg]      ".to_owned(),
+            ..setup()
+        };
+        for original in [
+            setup(),
+            wide,
+            JailSetup {
+                prefix: String::new(),
+                untagged: false,
+                namespace: Some("selfdev.develop".to_owned()),
+                bwrap: None,
+                ..setup()
+            },
+            JailSetup {
+                prefix: "[a] ]b[ ".to_owned(),
+                ..setup()
+            },
+        ] {
+            let args = original.to_args();
+            assert_eq!(JailSetup::from_args(&args).unwrap(), original, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_with_padding_brackets_and_wide_characters_is_one_argument() {
+        let args = setup().to_args();
+        assert_eq!(args[0], PREFIX_FLAG);
+        assert_eq!(args[1], "[日本]    ");
+        assert_eq!(
+            JailSetup::from_args(&args).unwrap().line_prefix().as_str(),
+            "[日本]    "
+        );
+    }
+
+    #[test]
+    fn a_setup_refuses_a_missing_repo_a_missing_value_and_a_flag_it_does_not_know() {
+        let args = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            JailSetup::from_args(&args(&["--prefix", "[x] "])).unwrap_err(),
+            "the jail's setup has no --repo"
+        );
+        assert_eq!(
+            JailSetup::from_args(&args(&["--repo"])).unwrap_err(),
+            "the jail's setup has --repo with no value"
+        );
+        assert_eq!(
+            JailSetup::from_args(&args(&["--repo", "/r", "--frobnicate"])).unwrap_err(),
+            "the jail's setup has a flag it does not know: --frobnicate"
+        );
+        assert_eq!(
+            JailSetup::from_args(&args(&["/r"])).unwrap_err(),
+            "the jail's setup has a flag it does not know: /r"
+        );
+    }
+
+    #[test]
+    fn a_childs_tmpdir_is_short_and_holds_a_tool_servers_socket_wherever_the_scratch_dir_is() {
+        // The socket of a tool server: `<tmpdir>/afkd-tools-XXXXXX/s`.
+        let tools = "/afkd-tools-XXXXXX/s".len();
+        let made = make_tmp(Some(Path::new("/tmp"))).unwrap();
+        assert_eq!(made.path().parent(), Some(Path::new("/tmp")));
+        assert!(made.path().as_os_str().len() + tools <= 107, "{made:?}");
+        // The scratch dir does not enter into it: the dir is made in the daemon's temp dir.
+        let by_default = make_tmp(None).unwrap();
+        assert_eq!(
+            by_default.path().parent(),
+            Some(std::env::temp_dir().as_path())
+        );
+        let name = by_default.path().file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with(TMP_PREFIX), "{name}");
+        assert_eq!(name.len(), TMP_PREFIX.len() + 6);
+    }
+
+    #[test]
+    fn a_tool_host_holds_only_a_directory_directly_inside_the_tmpdir() {
+        let tools = JailTools {
+            tmp: PathBuf::from("/tmp/afkd-jail-x"),
+        };
+        assert!(tools.holds(Path::new("/tmp/afkd-jail-x/tools-1")));
+        assert!(!tools.holds(Path::new("/tmp/afkd-jail-x")));
+        assert!(!tools.holds(Path::new("/tmp/afkd-jail-x/tools-1/deeper")));
+        assert!(!tools.holds(Path::new("/tmp/afkd-jail-x/..")));
+        assert!(!tools.holds(Path::new("/tmp/other/tools-1")));
+        assert!(tools.open().is_err());
+    }
+
+    /// The seams a jail that cannot be held to its ceiling runs over answer with its words and
+    /// do nothing.
+    #[test]
+    fn the_seams_of_a_jail_that_cannot_be_held_refuse_with_its_words() {
+        let refusing = Refusing {
+            why: "refused: 日本".to_owned(),
+        };
+        let path = Path::new("/work/x");
+        assert!(!refusing.exists(path) && !refusing.is_dir(path) && !refusing.is_file(path));
+        let write = refusing.write(path, "x").unwrap_err();
+        assert_eq!(write.to_string(), refusing.why);
+        let read = refusing.read(path).unwrap_err();
+        assert_eq!(read.to_string(), refusing.why);
+        assert!(refusing.try_lock(path).is_err());
+        let made = refusing
+            .create("main", None, &RunToken::new("t"), &[])
+            .unwrap_err();
+        assert_eq!(made.reason, refusing.why);
+        assert_eq!(ToolHost::open(&refusing).err(), Some(refusing.why.clone()));
+        let request = HttpRequest {
+            method: "GET".to_owned(),
+            url: "http://example.test/".to_owned(),
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(1),
+        };
+        let sent = refusing.send(&request, &SandboxStack::default());
+        assert_eq!(sent.unwrap_err(), HttpError::Failed(refusing.why.clone()));
+        // A call of a remote daemon is not dialled from the daemon either.
+        let dialed = refusing.call(
+            DaemonTarget::Remote {
+                addr: "example.test:1",
+                password: None,
+            },
+            &DaemonRequest::GetCapacity("heavy".to_owned()),
+            &StopToken::new(),
+        );
+        assert_eq!(
+            dialed.unwrap_err(),
+            format!("afkd.get_capacity: {}", refusing.why)
+        );
+        assert_eq!(refusing.quit_local().unwrap_err(), refusing.why);
+    }
+}

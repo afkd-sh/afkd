@@ -39,6 +39,7 @@ pub mod fswatch;
 pub mod host;
 pub mod hostload;
 pub mod http;
+pub mod jail;
 pub mod jailchannel;
 pub mod logclock;
 pub mod prefix;

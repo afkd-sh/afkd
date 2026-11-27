@@ -2,7 +2,7 @@
 //! real [`JailServer`](crate::jail::server::JailServer) over a memory link, and a call through
 //! it reaches the handle of the daemon and comes back with that handle's reply.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,7 @@ use crate::action::{PluginActions, PluginCalls};
 use crate::context::{RunContext, RunToken};
 use crate::control::{ControlHandle, ControlPort, LifecycleOutcome};
 use crate::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
-use crate::eval::Val;
+use crate::eval::{ChildParts, JailChannel, Val};
 use crate::inbox::{Inbox, InboxPort};
 use crate::jail::client::{JailClient, StopMirror, LOST};
 use crate::jail::leaf::RemoteLeaves;
@@ -24,14 +24,14 @@ use crate::jail::proxy::{
     channel_mask, ChannelActions, ChannelControl, ChannelInbox, ChannelLanes, ChannelLeaves,
     ChannelLog, ChannelPluginCalls, ChannelReporter, ChannelTrace, ChannelWorker, RemotePlace,
 };
-use crate::jail::wire::{Ask, Down, Reply, StopKind, Up};
+use crate::jail::wire::{Ask, Down, Program, Reply, StopKind, Up};
 use crate::log::{CapturedOutput, LogSink, LogStream};
 use crate::logclock::EpochLogClock;
 use crate::queue::{HeldPlace, LaneHost, Place};
 use crate::report::{ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::sync::{lock, StopToken};
-use crate::testutil::{FakeClock, Recorded};
+use crate::testutil::{FakeClock, Recorded, RecordingSink};
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceNode};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 
@@ -94,8 +94,8 @@ impl Worker for LocalWorker {
         Ok(RunOutcome::Unfinished)
     }
 
-    fn blank_reply_fields(&self, worker_kind: &str) -> std::collections::BTreeMap<String, Value> {
-        std::collections::BTreeMap::from([(
+    fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, Value> {
+        BTreeMap::from([(
             format!("{worker_kind}-Feld"),
             Value::Str("leer — 空".to_owned()),
         )])
@@ -905,6 +905,7 @@ fn a_task_of_a_kind_that_runs_in_the_daemon_goes_up_and_every_other_runs_locally
         let worker = ChannelWorker::new(
             Arc::clone(&local) as Arc<dyn Worker + Send + Sync>,
             Arc::clone(client),
+            BTreeMap::new(),
         );
         let trace = jail_trace(client);
         let parent = trace.opened(Some(0), NodeKind::Agent, "写手".to_owned(), String::new());
@@ -1070,7 +1071,7 @@ fn with_the_link_lost_each_proxy_gives_its_answer_for_a_daemon_not_reached() {
 
     // A task that has to run in the daemon is unavailable; any other runs locally.
     let local = Arc::new(LocalWorker::default());
-    let worker = ChannelWorker::new(local, Arc::clone(&client));
+    let worker = ChannelWorker::new(local, Arc::clone(&client), BTreeMap::new());
     let up = WorkerTask::new("写手", DAEMON_KIND, "prüfen", "/work/プロジェクト");
     assert!(
         matches!(worker.run(&up), Err(WorkerError::Unavailable(ref why)) if why.contains(LOST)),
@@ -1210,4 +1211,326 @@ fn leaves_of_a_daemon_that_goes_away_fail_with_the_lost_link() {
     let leaves = ChannelLeaves::new(lost(&rig));
     assert_eq!(leaves.enter("run1", (None, None)).unwrap_err(), LOST);
     assert_eq!(leaves.left(1).unwrap_err(), LOST);
+}
+
+// ---- daemon kinds ---------------------------------------------------------------------
+
+/// A worker that knows no plugin kind: it records what it is asked to run, and runs nothing in
+/// the daemon.
+#[derive(Default)]
+struct BareWorker {
+    seen: Mutex<Vec<String>>,
+}
+
+impl Worker for BareWorker {
+    fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        lock(&self.seen).push(task.agent_name.clone());
+        Ok(RunOutcome::Unfinished)
+    }
+}
+
+/// The reply fields the daemon declares for [`DAEMON_KIND`].
+fn declared() -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("ünï".to_owned(), Value::Str(String::new())),
+        ("日本".to_owned(), Value::Int(0)),
+    ])
+}
+
+#[test]
+fn a_child_whose_worker_lacks_a_plugin_kind_sends_its_task_up_and_gets_the_declared_blanks() {
+    let rig = Rig::new(Some(40));
+    let bare = Arc::new(BareWorker::default());
+    rig.run_child(false, &slot_start(&rig.ctx), |client| {
+        let worker = ChannelWorker::new(
+            Arc::clone(&bare) as Arc<dyn Worker + Send + Sync>,
+            Arc::clone(client),
+            BTreeMap::from([(DAEMON_KIND.to_owned(), declared())]),
+        );
+        assert!(worker.runs_in_daemon(DAEMON_KIND));
+        assert!(!worker.runs_in_daemon("claude"));
+        assert_eq!(worker.blank_reply_fields(DAEMON_KIND), declared());
+        assert!(worker.blank_reply_fields("claude").is_empty());
+        let up = WorkerTask::new("写手", DAEMON_KIND, "prüfen", "/work/プロジェクト");
+        assert_eq!(worker.run(&up).unwrap(), RunOutcome::finished());
+        let here = WorkerTask::new("写手2", "claude", "prüfen", "/work/プロジェクト");
+        assert_eq!(worker.run(&here).unwrap(), RunOutcome::Unfinished);
+    });
+    assert_eq!(
+        *lock(&bare.seen),
+        ["写手2"],
+        "only the built-in kind ran here"
+    );
+    let tasks = lock(&rig.worker.seen);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].worker_kind, DAEMON_KIND);
+}
+
+// ---- a jail channel in a process of its own -------------------------------------------
+
+/// The seams of a jail process that has no parent: a command runner that streams each `$`
+/// line's text to the sink it was given, the way a process's own runner streams its child's
+/// output, and doubles for the rest.
+struct FreshSeams {
+    worker: BareWorker,
+    commands: StreamingCommands,
+    fs: crate::testutil::MockFs,
+    worktrees: crate::testutil::MockWorktrees,
+    process: crate::testutil::MockProcessGroups,
+    clock: FakeClock,
+    unix: crate::testutil::FakeUnixClock,
+    host: crate::testutil::FakeHost,
+    random: crate::testutil::FakeRandom,
+    http: crate::testutil::FakeHttp,
+    skill_prep: crate::skills::SkillPrep,
+}
+
+impl FreshSeams {
+    fn new(output: Arc<dyn LogSink>) -> Self {
+        Self {
+            worker: BareWorker::default(),
+            commands: StreamingCommands {
+                output,
+                ran: Mutex::default(),
+                waiting: Arc::default(),
+            },
+            fs: crate::testutil::MockFs::new(),
+            worktrees: crate::testutil::MockWorktrees::new(),
+            process: crate::testutil::MockProcessGroups::new(),
+            clock: FakeClock::new([]),
+            unix: crate::testutil::FakeUnixClock::default(),
+            host: crate::testutil::FakeHost::default(),
+            random: crate::testutil::FakeRandom::default(),
+            http: crate::testutil::FakeHttp::default(),
+            skill_prep: crate::skills::SkillPrep::default(),
+        }
+    }
+
+    fn interp(&self) -> crate::eval::Interpreter<'_> {
+        crate::eval::Interpreter::new(
+            &self.worker,
+            &self.commands,
+            &self.fs,
+            &self.worktrees,
+            &[],
+            &[],
+            &self.process,
+            &self.clock,
+            &self.unix,
+            &self.host,
+            &self.random,
+            &self.http,
+            &[],
+            &self.skill_prep,
+        )
+    }
+}
+
+/// A command runner whose `$` line `wait` blocks until its run's stop flips, and whose every
+/// line is written to `output` as `[svc] <line> ✓`, tagged with the node it runs under.
+struct StreamingCommands {
+    output: Arc<dyn LogSink>,
+    ran: Mutex<Vec<String>>,
+    waiting: Arc<AtomicBool>,
+}
+
+impl crate::command::CommandRunner for StreamingCommands {
+    fn run(
+        &self,
+        cmd: &str,
+        _timeout: Option<Duration>,
+        ctx: &RunContext,
+    ) -> crate::command::CommandOutcome {
+        lock(&self.ran).push(cmd.to_owned());
+        self.output.write_line_tagged(
+            LogStream::Stdout,
+            format!("[svc] {cmd} ✓\n").as_bytes(),
+            ctx.trace_node,
+        );
+        if cmd == "wait" {
+            self.waiting.store(true, Ordering::SeqCst);
+            while !ctx.stop.is_stopped() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        crate::command::CommandOutcome::ok()
+    }
+
+    fn run_shell(
+        &self,
+        _req: &crate::command::ShellRequest,
+        _ctx: &RunContext,
+    ) -> crate::command::ShellOutcome {
+        crate::command::ShellOutcome::ok()
+    }
+
+    fn print(&self, _stream: LogStream, _text: &str, _ctx: &RunContext) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A start of the block of `stmts` in the scope of `rig`.
+fn block_start(rig: &Rig, stmts: Vec<afkd_lang::ir::Stmt>, value_used: bool) -> super::Start {
+    super::Start {
+        body: super::StartBody::Block {
+            block: afkd_lang::ir::Block { stmts },
+            frame: crate::eval::Frame::slot(
+                std::path::PathBuf::from("daemon.afk"),
+                1,
+                &[],
+                Vec::new(),
+            ),
+            value_used,
+        },
+        ..slot_start(&rig.ctx)
+    }
+}
+
+/// Serves `start` to a [`JailChannel`] running over fresh seams, as the `jail-eval` process of
+/// the daemon does, over a memory link. The server writes the output of the jail's commands to
+/// `output`. With `abandon`, the scope's stop is cancelled once the jail's `wait` line waits.
+/// Gives how the serve ended and the lines the jail's commands ran.
+fn serve_a_channel(
+    rig: &Rig,
+    start: &super::Start,
+    output: &RecordingSink,
+    abandon: bool,
+) -> (Result<super::Done, String>, Vec<String>) {
+    let (daemon_end, jail_end) = MemoryLink::pair();
+    let server = rig.server(false).with_output(output);
+    std::thread::scope(|scope| {
+        let serving = scope.spawn(|| server.serve(&daemon_end, start, &rig.ctx));
+        let jail_end: Arc<dyn JailLink> = Arc::new(jail_end);
+        let _closing = CloseOnDrop(Arc::clone(&jail_end));
+        let channel = JailChannel::connect(jail_end).expect("the daemon sent the start");
+        let seams = FreshSeams::new(channel.output());
+        let parts = ChildParts {
+            dialer: Arc::new(RecordingDialer::default()),
+            log_clock: Arc::new(EpochLogClock),
+        };
+        let waiting = Arc::clone(&seams.commands.waiting);
+        let canceller = abandon.then(|| {
+            scope.spawn(move || {
+                eventually("the wait line waits", || waiting.load(Ordering::SeqCst));
+                rig.ctx.stop.stop();
+            })
+        });
+        channel
+            .run(&seams.interp(), parts)
+            .expect("the daemon took the done");
+        if let Some(canceller) = canceller {
+            canceller.join().expect("the canceller did not panic");
+        }
+        let ended = serving.join().expect("the serve did not panic");
+        let ran = lock(&seams.commands.ran).clone();
+        (ended, ran)
+    })
+}
+
+#[test]
+fn a_channel_in_a_fresh_process_gives_its_blocks_value_and_streams_its_lines_to_the_servers_output()
+{
+    use afkd_lang::ir::{Expr, Stmt, StmtKind};
+    let rig = Rig::new(Some(40));
+    let output = RecordingSink::new();
+    let start = block_start(
+        &rig,
+        vec![
+            crate::testutil::shell_stmt("echo 日本"),
+            Stmt {
+                kind: StmtKind::Expr(Expr::Value(Value::Int(42))),
+                line: 2,
+            },
+        ],
+        true,
+    );
+    let (served, ran) = serve_a_channel(&rig, &start, &output, false);
+    let done = served.expect("the serve took the done");
+    assert!(
+        matches!(done.ended, Ok(super::Ended::Value(Val::Int(42)))),
+        "{:?}",
+        done.ended
+    );
+    assert_eq!(ran, ["echo 日本"]);
+
+    // The line reached the server's output sink under the real node the command ran under.
+    let command = lock(&rig.trace.0)
+        .iter()
+        .find_map(|event| match event {
+            TraceEvent::Opened { node, .. } if node.kind == NodeKind::Cmd => Some(node.id),
+            _ => None,
+        })
+        .expect("the command opened a node");
+    assert_eq!(
+        output.records(),
+        [Recorded {
+            stream: LogStream::Stdout,
+            line: "[svc] echo 日本 ✓\n".as_bytes().to_vec(),
+            node: Some(command),
+        }]
+    );
+    assert!(rig.log.records().is_empty(), "not the run's own log");
+}
+
+#[test]
+fn an_abandon_from_the_daemon_stops_the_body_of_a_channel_in_a_fresh_process() {
+    let rig = Rig::new(Some(40));
+    let output = RecordingSink::new();
+    let start = block_start(
+        &rig,
+        vec![
+            crate::testutil::shell_stmt("wait"),
+            crate::testutil::shell_stmt("after"),
+        ],
+        false,
+    );
+    let (served, ran) = serve_a_channel(&rig, &start, &output, true);
+    served.expect("the serve took the done");
+    assert_eq!(ran, ["wait"], "the statement after the abandon never ran");
+}
+
+#[test]
+fn a_program_lists_the_plugin_kinds_that_run_in_the_daemon_with_their_blanks_and_no_built_in_kind()
+{
+    use crate::testutil::agent;
+    let seams = FreshSeams::new(RecordingSink::shared());
+    let worker = LocalWorker::default();
+    let agents = [
+        afkd_lang::Agent {
+            worker_kind: DAEMON_KIND.to_owned(),
+            ..agent("写手")
+        },
+        afkd_lang::Agent {
+            worker_kind: "claude".to_owned(),
+            ..agent("reviewer")
+        },
+    ];
+    let interp = crate::eval::Interpreter::new(
+        &worker,
+        &seams.commands,
+        &seams.fs,
+        &seams.worktrees,
+        &[],
+        &agents,
+        &seams.process,
+        &seams.clock,
+        &seams.unix,
+        &seams.host,
+        &seams.random,
+        &seams.http,
+        &[],
+        &seams.skill_prep,
+    );
+    let program = Program::of(&interp);
+    assert_eq!(
+        program.daemon_kinds,
+        BTreeMap::from([(
+            DAEMON_KIND.to_owned(),
+            worker.blank_reply_fields(DAEMON_KIND)
+        )])
+    );
+    assert!(
+        !program.lanes,
+        "an interpreter with no lanes has none to send"
+    );
 }

@@ -30,13 +30,6 @@ pub(crate) struct StopMirror {
 
 impl StopMirror {
     /// A mirror that only the daemon's stop flips.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a jail's mirror is born of its scope's stop; only tests mirror the daemon's alone"
-        )
-    )]
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()

@@ -90,7 +90,7 @@ fn readiness_outcome(readiness: &afkd_app::ReadinessReport) -> Outcome {
 
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if let Some(code) = network_mode(&words) {
+    if let Some(code) = network_mode(&words).or_else(|| jail_mode(&words)) {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
     let outcome = match run() {
@@ -127,6 +127,15 @@ fn network_mode(words: &[OsString]) -> Option<i32> {
     } else {
         None
     }
+}
+
+/// `afkd jail-eval`, the process a jail's whole block runs in (ADR-0086), when `words` names
+/// it: the daemon starts it, never a person, with the setup its words carry and the channel its
+/// environment names, and it ends with its exit code. `None` for any other command.
+fn jail_mode(words: &[OsString]) -> Option<i32> {
+    let (first, rest) = words.split_first()?;
+    (first == afkd_app::jaileval::JAIL_EVAL)
+        .then(|| afkd_app::jaileval::run(rest, Arc::new(Dialer)))
 }
 
 /// Parses arguments and dispatches: a file named first that declares a `main` proc runs once

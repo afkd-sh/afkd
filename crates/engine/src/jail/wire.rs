@@ -121,6 +121,16 @@ pub(crate) enum Event {
         /// The trace node the child ran under.
         node: Option<u64>,
     },
+    /// One line of a `$` line's or `sh(…)` call's output, for the sink the daemon's command
+    /// runner writes its own to.
+    Output {
+        /// The stream it belongs to.
+        stream: LogStream,
+        /// The line, as raw bytes, framed with the runner's prefix.
+        line: Vec<u8>,
+        /// The trace node the command ran under.
+        node: Option<u64>,
+    },
     /// Secrets the run met, which the daemon's mask learns.
     Mask(Secrets),
     /// The jail gave back its place on a lane for an `unqueue` block.
@@ -611,6 +621,12 @@ pub(crate) struct Program {
     pub(crate) secrets: Secrets,
     /// The skill-preparation config a send stages an agent's skills through.
     pub(crate) skill_prep: SkillPrep,
+    /// Each agent kind whose worker runs in the daemon, a plugin's, with the reply fields it
+    /// declares at their zero: a jail whose own workers lack the kind still sends its tasks up,
+    /// and starts a reply from these.
+    pub(crate) daemon_kinds: BTreeMap<String, BTreeMap<String, Value>>,
+    /// Whether the scope the jail runs for has lanes to take a place on.
+    pub(crate) lanes: bool,
 }
 
 /// The code a jail runs.
@@ -675,8 +691,9 @@ pub(crate) struct ContextSnapshot {
     pub(crate) control: bool,
     /// Whether the context's inbox is attached.
     pub(crate) inbox: bool,
-    /// Whether the context has captured output attached.
-    pub(crate) capture: bool,
+    /// The prefix [`RunContext::captured_output`] frames each line with, when the context has
+    /// captured output attached; its sink is the daemon's.
+    pub(crate) capture: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for ContextSnapshot {
@@ -736,7 +753,10 @@ impl ContextSnapshot {
             session_seq: ctx.counts.sessions(),
             control: ctx.control.is_attached(),
             inbox: ctx.inbox.is_attached(),
-            capture: ctx.captured_output.is_some(),
+            capture: ctx
+                .captured_output
+                .as_ref()
+                .map(|capture| capture.prefix.to_vec()),
         }
     }
 }

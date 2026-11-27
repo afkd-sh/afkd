@@ -239,6 +239,8 @@ enum LogKind {
     Log,
     /// The run's capture sink, for a child's output.
     Captured,
+    /// The sink the daemon's command runner writes a `$` line's output to.
+    Output,
 }
 
 /// A [`LogSink`] that sends each line to one of the daemon's sinks, tagged with the jail's id of
@@ -267,6 +269,16 @@ impl ChannelLog {
             kind: LogKind::Captured,
         }
     }
+
+    /// A sink for the sink the daemon's command runner writes to, over `client`: what a jail's
+    /// own command runner streams a `$` line's output through.
+    #[must_use]
+    pub(crate) fn output(client: Arc<JailClient>) -> Self {
+        Self {
+            client,
+            kind: LogKind::Output,
+        }
+    }
 }
 
 impl LogSink for ChannelLog {
@@ -279,6 +291,7 @@ impl LogSink for ChannelLog {
         self.client.event(match self.kind {
             LogKind::Log => Event::Log { stream, line, node },
             LogKind::Captured => Event::Captured { stream, line, node },
+            LogKind::Output => Event::Output { stream, line, node },
         });
     }
 
@@ -288,7 +301,7 @@ impl LogSink for ChannelLog {
         line: &[u8],
         node: Option<u64>,
     ) -> std::io::Result<()> {
-        if let LogKind::Captured = self.kind {
+        if let LogKind::Captured | LogKind::Output = self.kind {
             self.write_line_tagged(stream, line, node);
             return Ok(());
         }
@@ -755,6 +768,8 @@ where
     /// The worker that runs the tasks that need not go up.
     local: L,
     client: Arc<JailClient>,
+    /// The kinds the daemon runs whatever `local` says, each with its blank reply fields.
+    daemon_kinds: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
 impl<L> std::fmt::Debug for ChannelWorker<L>
@@ -774,11 +789,20 @@ where
     L: Deref + Send + Sync,
     L::Target: Worker,
 {
-    /// A worker that runs its tasks on `local`, except the kinds `local` says run in the daemon,
-    /// which it sends over `client`.
+    /// A worker that runs its tasks on `local`, except the kinds `local` says run in the daemon
+    /// and those in `daemon_kinds`, which it sends over `client`. A kind in `daemon_kinds` has
+    /// the blank reply fields the map gives, as `local` may not know it.
     #[must_use]
-    pub(crate) fn new(local: L, client: Arc<JailClient>) -> Self {
-        Self { local, client }
+    pub(crate) fn new(
+        local: L,
+        client: Arc<JailClient>,
+        daemon_kinds: BTreeMap<String, BTreeMap<String, Value>>,
+    ) -> Self {
+        Self {
+            local,
+            client,
+            daemon_kinds,
+        }
     }
 }
 
@@ -788,7 +812,7 @@ where
     L::Target: Worker,
 {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
-        if !self.local.runs_in_daemon(&task.worker_kind) {
+        if !self.runs_in_daemon(&task.worker_kind) {
             return self.local.run(task);
         }
         match self.client.ask(Ask::Worker(Box::new(WireTask::of(task)))) {
@@ -805,11 +829,14 @@ where
     }
 
     fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, Value> {
-        self.local.blank_reply_fields(worker_kind)
+        self.daemon_kinds
+            .get(worker_kind)
+            .cloned()
+            .unwrap_or_else(|| self.local.blank_reply_fields(worker_kind))
     }
 
     fn runs_in_daemon(&self, worker_kind: &str) -> bool {
-        self.local.runs_in_daemon(worker_kind)
+        self.daemon_kinds.contains_key(worker_kind) || self.local.runs_in_daemon(worker_kind)
     }
 }
 
@@ -817,13 +844,6 @@ where
 
 /// A [`RemoteLeaves`] that asks the daemon for each leaf over a [`JailClient`]: the daemon makes
 /// it and hands back its open `cgroup.procs`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no jail child is started yet; only tests ask the daemon for a leaf"
-    )
-)]
 #[derive(Debug)]
 pub(crate) struct ChannelLeaves {
     client: Arc<JailClient>,
@@ -831,13 +851,6 @@ pub(crate) struct ChannelLeaves {
 
 impl ChannelLeaves {
     /// A source of leaves that asks over `client`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no jail child is started yet; only tests ask the daemon for a leaf"
-        )
-    )]
     #[must_use]
     pub(crate) fn new(client: Arc<JailClient>) -> Self {
         Self { client }

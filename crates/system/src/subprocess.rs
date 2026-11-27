@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -52,6 +52,9 @@ pub enum SpawnStdio {
     /// carries an inbox. The caller must close stdin, since the child waits on EOF and would
     /// otherwise hang past the run.
     PipedDuplex,
+    /// Null stdin and stdout, stderr inherited: a jail's child, which talks over its channel
+    /// and whose own diagnostics reach the daemon's log.
+    Quiet,
 }
 
 /// A spawn request handed to the chokepoint: everything needed to build the `Command`
@@ -80,6 +83,11 @@ pub struct SpawnSpec {
     context: BTreeMap<String, String>,
     /// How the child wires its standard streams.
     stdio: SpawnStdio,
+    /// Descriptors the child inherits open, each close-on-exec here and cleared of it in that
+    /// child only; the spec's copy closes when the spec drops.
+    inherited_fds: Vec<OwnedFd>,
+    /// Whether the child is a jail's `afkd jail-eval` process (see [`Self::jail_child`]).
+    jail_child: bool,
 }
 
 // Leaves out the environment, which may carry a credential.
@@ -94,6 +102,7 @@ impl std::fmt::Debug for SpawnSpec {
             .field("read_only_paths", &self.read_only_paths)
             .field("context", &self.context)
             .field("stdio", &self.stdio)
+            .field("jail_child", &self.jail_child)
             .finish_non_exhaustive()
     }
 }
@@ -113,6 +122,8 @@ impl SpawnSpec {
             env: BTreeMap::new(),
             context: BTreeMap::new(),
             stdio: SpawnStdio::Inherit,
+            inherited_fds: Vec::new(),
+            jail_child: false,
         }
     }
 
@@ -188,6 +199,40 @@ impl SpawnSpec {
     pub fn sandbox_context(mut self, context: BTreeMap<String, String>) -> Self {
         self.context = context;
         self
+    }
+
+    /// Has the child inherit `fd` open at the number it has here. The fd stays close-on-exec in
+    /// this process, and only the forked child clears the flag before it execs, so a spawn
+    /// running at the same time never inherits it. The spec closes its copy when it drops.
+    #[must_use]
+    pub fn inherit_fd(mut self, fd: OwnedFd) -> Self {
+        self.inherited_fds.push(fd);
+        self
+    }
+
+    /// Marks the child as a jail's `afkd jail-eval` process, the one process the jail's whole
+    /// block runs in. The leaves it asks for its own spawns lower their ceilings to the jail's,
+    /// so the chokepoint gives it a leaf at the default ceiling, does not require the child to
+    /// join it, and does not refuse the spawn for the jail's memory or swap ceiling on a host
+    /// that cannot make cgroups. It plans through [`Confiner::confine_jail_child`], so a listed
+    /// network reaches the child's own spawns.
+    #[must_use]
+    pub fn jail_child(mut self) -> Self {
+        self.jail_child = true;
+        self
+    }
+
+    /// The memory and swap ceilings, in bytes, `sandbox` composes to for this spec: `None` on
+    /// an axis it sets none on, and both none for an unconfined stack.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] [`ChildProcessGroups::spawn_in_group`] would fail closed
+    /// with before confining.
+    pub fn ceilings(&self, sandbox: &SandboxStack) -> std::io::Result<(Option<u64>, Option<u64>)> {
+        Ok(self
+            .composed(sandbox)?
+            .map_or((None, None), |policy| (policy.memory, policy.swap)))
     }
 
     /// The spec's structural spawn dirs for the confiner, each made absolute against this
@@ -307,6 +352,26 @@ impl SpawnSpec {
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
+            }
+            SpawnStdio::Quiet => {
+                command.stdin(Stdio::null()).stdout(Stdio::null());
+            }
+        }
+        if !self.inherited_fds.is_empty() {
+            let raw: Vec<i32> = self.inherited_fds.iter().map(AsRawFd::as_raw_fd).collect();
+            // SAFETY: the hook runs in the forked child before it execs, and does one
+            // `fcntl(2)` per descriptor on fds the parent holds open, which is
+            // async-signal-safe: no allocation, no lock. The fds stay close-on-exec in the
+            // parent, so a concurrent spawn never inherits them.
+            unsafe {
+                command.pre_exec(move || {
+                    for fd in &raw {
+                        if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
             }
         }
         command
@@ -520,21 +585,23 @@ impl ChildProcessGroups {
         let explicit = resolved
             .as_ref()
             .map_or((None, None), |policy| (policy.memory, policy.swap));
-        if let MemoryCeilings::Uncapped { reason, .. } = &*self.ceilings {
-            if explicit != (None, None) {
-                return Err(std::io::Error::other(format!(
-                    "a jail here sets a memory ceiling, but afkd cannot make cgroups: \
-                     {reason}; refusing to spawn uncapped"
-                )));
-            }
+        // A jail child holds the default ceiling: the jail's own is enforced on the leaves of
+        // the spawns it asks the daemon for, which a request can only lower.
+        let jail_child = spec.jail_child;
+        let explicit = if jail_child { (None, None) } else { explicit };
+        if let Some(refusal) = self.ceilings.refusal(explicit) {
+            return Err(std::io::Error::other(refusal));
         }
         let passed = resolved.as_ref().map(|policy| inherited(&policy.env));
         let plan = match resolved {
             None => LaunchPlan::identity(),
             Some(resolved) => match &self.confiner {
-                Some(confiner) => confiner
-                    .confine(&resolved)
-                    .map_err(|err| std::io::Error::other(err.to_string()))?,
+                Some(confiner) => if jail_child {
+                    confiner.confine_jail_child(&resolved)
+                } else {
+                    confiner.confine(&resolved)
+                }
+                .map_err(|err| std::io::Error::other(err.to_string()))?,
                 // No backend, but the policy needs confinement: fail closed.
                 None => {
                     return Err(std::io::Error::other(
@@ -551,7 +618,7 @@ impl ChildProcessGroups {
         let leaf = match &*self.ceilings {
             MemoryCeilings::Capped(tree) => {
                 let (leaf, procs) = tree.enter(token, explicit)?;
-                join_on_exec(&mut command, OwnedFd::from(procs), true);
+                join_on_exec(&mut command, OwnedFd::from(procs), !jail_child);
                 Some(OpenLeaf::Local(leaf))
             }
             MemoryCeilings::Uncapped { .. } => None,
@@ -1421,6 +1488,178 @@ mod tests {
             .unwrap();
         assert!(ran.exists(), "a default-capped child runs without the leaf");
         assert_eq!(*outer.left.lock().unwrap(), [7, 7]);
+    }
+
+    /// A [`Confiner`] that records which of its two plans each spawn asked for.
+    struct Planning(Arc<StdMutex<Vec<&'static str>>>);
+
+    impl Confiner for Planning {
+        fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push("confine");
+            Ok(LaunchPlan::identity())
+        }
+
+        fn confine_jail_child(
+            &self,
+            _policy: &ResolvedPolicy,
+        ) -> Result<LaunchPlan, ConfinementError> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push("jail child");
+            Ok(LaunchPlan::identity())
+        }
+    }
+
+    /// A descriptor the child inherits is open in it, and closed in a sibling spawned at the same
+    /// time, which never asked for it.
+    #[test]
+    fn an_inherited_fd_is_open_in_its_child_only() {
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fd = OwnedFd::from(ours);
+        let number = fd.as_raw_fd();
+        let groups = ChildProcessGroups::new();
+        let check = format!("test -e /proc/self/fd/{number}");
+        let inheriting = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg(&check)
+            .stdio(SpawnStdio::PipedCapture)
+            .inherit_fd(fd);
+        let sibling = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg(&check)
+            .stdio(SpawnStdio::PipedCapture);
+        let stack = SandboxStack::default();
+        let (mut with, with_pgid) = groups
+            .spawn_in_group("run-fd", &inheriting, &stack)
+            .unwrap();
+        let (mut without, without_pgid) =
+            groups.spawn_in_group("run-fd", &sibling, &stack).unwrap();
+        assert!(with.wait().unwrap().success(), "the child holds the fd");
+        assert!(!without.wait().unwrap().success(), "its sibling does not");
+        groups.deregister(with_pgid);
+        groups.deregister(without_pgid);
+        // The spec still holds the descriptor, close-on-exec, until it drops.
+        // SAFETY: `fcntl(F_GETFD)` only reads the flags of a descriptor number, open or not.
+        let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
+        drop(inheriting);
+        // SAFETY: as above, now for a number that should no longer name a descriptor.
+        let closed = unsafe { libc::fcntl(number, libc::F_GETFD) } < 0;
+        assert!(closed, "closed with the spec");
+    }
+
+    /// A jail child is planned by [`Confiner::confine_jail_child`], and an ordinary spawn is not.
+    /// On a chokepoint that cannot make cgroups the jail's 64M ceiling does not refuse the child,
+    /// which holds the default ceiling, while an ordinary spawn under it still is refused.
+    #[test]
+    fn a_jail_child_is_not_refused_for_the_jails_ceiling_and_plans_as_one() {
+        let planned = Arc::new(StdMutex::default());
+        let groups = ChildProcessGroups::build(
+            Some(Box::new(Planning(Arc::clone(&planned)))),
+            MemoryCeilings::unmanaged(),
+        );
+        let stack = ceiling_stack("memory", "64M");
+        let child = SpawnSpec::new("true")
+            .stdio(SpawnStdio::PipedCapture)
+            .jail_child();
+        assert_eq!(
+            child.ceilings(&stack).unwrap(),
+            (Some(64 << 20), None),
+            "the composed ceiling is still the jail's"
+        );
+        let (mut jail, pgid) = groups.spawn_in_group("run-j", &child, &stack).unwrap();
+        jail.wait().unwrap();
+        groups.deregister(pgid);
+        assert_eq!(*planned.lock().unwrap(), ["jail child"]);
+
+        let ordinary = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
+        groups
+            .spawn_in_group("run-j", &ordinary, &stack)
+            .expect_err("an ordinary spawn under the ceiling is refused");
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// Under a capped tree a jail child's leaf is at the default ceiling, whatever the jail's.
+    #[test]
+    fn a_jail_child_joins_a_leaf_at_the_default_ceiling() {
+        use crate::cgroup::{fake, Ceiling};
+        let dir = tempfile::TempDir::new().unwrap();
+        let (tree, runs, _steer) = fake::capped(
+            dir.path(),
+            Ceiling {
+                memory: 2 << 30,
+                swap: 256 << 20,
+            },
+        )
+        .unwrap();
+        let groups = ChildProcessGroups::build(
+            Some(Box::new(Passing(Arc::default()))),
+            Arc::new(MemoryCeilings::Capped(tree)),
+        );
+        let child = SpawnSpec::new("true")
+            .stdio(SpawnStdio::PipedCapture)
+            .jail_child();
+        let (mut jail, pgid) = groups
+            .spawn_in_group("run-j", &child, &ceiling_stack("memory", "64M"))
+            .unwrap();
+        let read = |name: &str| std::fs::read_to_string(runs.join("run-j.1").join(name)).unwrap();
+        assert_eq!(read("memory.max"), (2u64 << 30).to_string());
+        assert_eq!(read("memory.swap.max"), (256u64 << 20).to_string());
+        jail.wait().unwrap();
+        groups.deregister(pgid);
+        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
+    }
+
+    /// A [`RemoteLeaves`] that records the ceilings each leaf was asked for and grants none.
+    #[derive(Debug, Default)]
+    struct Asked(StdMutex<Vec<(Option<u64>, Option<u64>)>>);
+
+    impl afkd_engine::jail::leaf::RemoteLeaves for Asked {
+        fn enter(
+            &self,
+            _token: &str,
+            ceiling: (Option<u64>, Option<u64>),
+        ) -> Result<Option<afkd_engine::jail::leaf::LeafGrant>, String> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(ceiling);
+            Ok(None)
+        }
+
+        fn left(&self, _leaf: u64) -> Result<Option<u64>, String> {
+            Ok(None)
+        }
+    }
+
+    /// Under a remote leaf source a jail child's leaf is asked for with no ceiling, and an
+    /// ordinary spawn's with the stack's.
+    #[test]
+    fn a_jail_child_asks_the_daemon_for_a_leaf_with_no_ceiling() {
+        let asked = Arc::new(Asked::default());
+        let groups = ChildProcessGroups::build(
+            Some(Box::new(Passing(Arc::default()))),
+            Arc::new(MemoryCeilings::Remote(Arc::clone(&asked) as _)),
+        );
+        let stack = ceiling_stack("memory", "64M");
+        for spec in [
+            SpawnSpec::new("true")
+                .stdio(SpawnStdio::PipedCapture)
+                .jail_child(),
+            SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture),
+        ] {
+            let (mut child, pgid) = groups.spawn_in_group("run-j", &spec, &stack).unwrap();
+            child.wait().unwrap();
+            groups.deregister(pgid);
+        }
+        assert_eq!(
+            *asked.0.lock().unwrap(),
+            [(None, None), (Some(64 << 20), None)]
+        );
     }
 
     /// The files a jail child is bound are the confiner's, none with no confiner, and a

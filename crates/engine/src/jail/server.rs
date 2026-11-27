@@ -20,6 +20,7 @@ use crate::clock::Clock;
 use crate::context::{RunContext, RunToken};
 use crate::daemoncall::DaemonTarget;
 use crate::eval::send_deferred;
+use crate::log::LogSink;
 use crate::queue::{HeldPlace, LaneHost, Place};
 use crate::signal::Signal;
 use crate::sync::{lock, StopToken, STOP_POLL};
@@ -45,6 +46,8 @@ pub(crate) struct JailServer<'a> {
     tools: &'a (dyn ToolHost + Sync),
     /// Where the cgroup leaves a jail asks for come from; the default makes none.
     leaves: &'a dyn RemoteLeaves,
+    /// Where the lines of a jail's command runner go; `None` drops them.
+    output: Option<&'a dyn LogSink>,
 }
 
 impl std::fmt::Debug for JailServer<'_> {
@@ -176,20 +179,23 @@ impl<'a> JailServer<'a> {
             clock,
             tools: &NoToolHost,
             leaves: &NoLeaves,
+            output: None,
         }
     }
 
     /// This server making the cgroup leaves a jail asks for through `leaves`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no jail child is started yet; only tests serve a jail's leaves"
-        )
-    )]
     #[must_use]
     pub(crate) fn with_leaves(mut self, leaves: &'a dyn RemoteLeaves) -> Self {
         self.leaves = leaves;
+        self
+    }
+
+    /// This server writing the lines a jail's command runner streams, which a jail sends as
+    /// [`Event::Output`], to `output`: the sink the daemon's own command runner writes to. With
+    /// none, such a line is dropped.
+    #[must_use]
+    pub(crate) fn with_output(mut self, output: &'a dyn LogSink) -> Self {
+        self.output = Some(output);
         self
     }
 
@@ -407,6 +413,12 @@ impl Serving<'_> {
                 let node = tables.real(ctx.trace_node, node)?;
                 if let Some(capture) = &ctx.captured_output {
                     capture.sink.write_line_tagged(stream, &line, node);
+                }
+            }
+            Event::Output { stream, line, node } => {
+                let node = tables.real(ctx.trace_node, node)?;
+                if let Some(output) = self.server.output {
+                    output.write_line_tagged(stream, &line, node);
                 }
             }
             Event::Mask(texts) => {

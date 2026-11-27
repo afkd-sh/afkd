@@ -192,6 +192,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "The bridge a confined ssh reaches a listed name through, as its ProxyCommand.",
         ),
         (
+            "jail-eval SETUP",
+            "The process a jail's code runs in, which afkd starts; not run by hand.",
+        ),
+        (
             "fmt [PATH...]",
             "Format .afk files in place (a directory recursively; - for stdin).",
         ),

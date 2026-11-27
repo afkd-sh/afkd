@@ -60,6 +60,26 @@ impl GitWorktrees {
         }
     }
 
+    /// The repository a worktree is cut in when the run names none.
+    #[must_use]
+    pub fn repo(&self) -> &Path {
+        &self.repo
+    }
+
+    /// The namespace this adapter's branch and dir are qualified with, folded, if any.
+    #[must_use]
+    pub fn namespace(&self) -> Option<&str> {
+        self.namespace.as_deref()
+    }
+
+    /// This adapter qualified with the owning service's name, folded as the daemon's own is: a
+    /// jail's child process rebuilds the daemon's adapter from what [`Self::namespace`] gave.
+    #[must_use]
+    pub fn with_namespace(mut self, namespace: Option<String>) -> Self {
+        self.set_namespace(namespace);
+        self
+    }
+
     /// Qualifies this adapter's branch and dir with the owning service's name, in place; see
     /// [`Self::namespace`]. It folds here, so the invariant holds for every reader, and the
     /// fold is idempotent and lowercases, so a case-only rename keeps its prefix.

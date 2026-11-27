@@ -196,7 +196,9 @@ pub fn run_script(
     .with_worker_capture(output.verbose.then_some(live))
     .with_narration(Some(narration))
     .with_worktree_namespace(&stem)
-    .with_secrets(config.secrets.clone());
+    .with_secrets(config.secrets.clone())
+    // A jail's body runs in a confined `afkd jail-eval` process, as a daemon's does.
+    .with_process_jails(crate::confinement::bwrap_path());
 
     let stop = StopToken::new();
     let interrupted = Arc::new(AtomicBool::new(false));

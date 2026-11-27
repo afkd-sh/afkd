@@ -91,6 +91,25 @@ impl ShellCommandRunner {
         self.untagged = true;
         self
     }
+
+    /// The `[service-name]` label stamped on each output line.
+    #[must_use]
+    pub fn prefix(&self) -> &LinePrefix {
+        &self.prefix
+    }
+
+    /// Whether the child's lines go out bare, with no service or source tag.
+    #[must_use]
+    pub fn untagged(&self) -> bool {
+        self.untagged
+    }
+
+    /// Where a child's output lines are written: the diverted sink if the daemon set one, else
+    /// the runner's own.
+    #[must_use]
+    pub fn output_sink(&self) -> &Arc<dyn LogSink> {
+        self.output_sink.as_ref().unwrap_or(&self.sink)
+    }
 }
 
 /// How a command ended, carried from the single exit site to the outcome.

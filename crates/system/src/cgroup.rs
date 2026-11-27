@@ -179,6 +179,21 @@ impl MemoryCeilings {
         Arc::new(Self::unmanaged_verdict())
     }
 
+    /// Why a spawn under the memory and swap `ceilings` is refused here, or `None` when it is
+    /// not: a host that cannot make cgroups cannot hold a child to an explicit ceiling, so it
+    /// refuses the spawn rather than run it uncapped. A spawn with no ceiling is never refused.
+    /// The chokepoint, the daemon's leaves and a jail's host all refuse on this one reading.
+    #[must_use]
+    pub fn refusal(&self, ceilings: (Option<u64>, Option<u64>)) -> Option<String> {
+        match self {
+            Self::Uncapped { reason, .. } if ceilings != (None, None) => Some(format!(
+                "a jail here sets a memory ceiling, but afkd cannot make cgroups: \
+                 {reason}; refusing to spawn uncapped"
+            )),
+            _ => None,
+        }
+    }
+
     /// [`MemoryCeilings::unmanaged`], unshared.
     fn unmanaged_verdict() -> Self {
         Self::Uncapped {
@@ -457,16 +472,10 @@ impl RemoteLeaves for JailLeaves {
                     procs: OwnedFd::from(procs),
                 }))
             }
-            MemoryCeilings::Uncapped { reason, .. } => {
-                if lowered == (None, None) {
-                    Ok(None)
-                } else {
-                    Err(format!(
-                        "a jail here sets a memory ceiling, but afkd cannot make cgroups: \
-                         {reason}; refusing to spawn uncapped"
-                    ))
-                }
-            }
+            uncapped @ MemoryCeilings::Uncapped { .. } => match uncapped.refusal(lowered) {
+                None => Ok(None),
+                Some(refusal) => Err(refusal),
+            },
             MemoryCeilings::Remote(remote) => Ok(remote.enter(token, lowered)?.map(|outer| {
                 let number = self.record(OpenLeaf::Remote(outer.number));
                 LeafGrant {

@@ -40,7 +40,7 @@ use crate::wallclock::UnixClock;
 use crate::worker::Worker;
 use crate::worktree::Worktrees;
 
-pub use jailhost::{InProcessJail, Jail, JailHost, Jailed};
+pub use jailhost::{ChildParts, ClosedSeams, InProcessJail, Jail, JailChannel, JailHost, Jailed};
 
 pub(crate) use agent::Spending;
 pub(crate) use frame::Frame;

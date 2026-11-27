@@ -41,6 +41,7 @@ run; this page is the reference.
 | `afkd tool-proxy SOCKET` | the socket of a tool server | The bridge afkd starts for an agent given procs as tools: its CLI runs it as an MCP server. Not one you run by hand. |
 | `afkd jail-net NETWORK -- PROGRAM…` | a jail's network and what it runs | The launcher every jail starts through: it raises the network walls and runs the program behind them. Not one you run by hand. |
 | `afkd jail-connect HOST PORT` | a listed name and port | The bridge a confined `ssh` reaches a listed name through, as its `ProxyCommand`. |
+| `afkd jail-eval SETUP…` | a jail's setup | The process a jail's code runs in: the daemon starts it under the jail's confinement and sends it the block over a socket. Not one you run by hand. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
 | `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |

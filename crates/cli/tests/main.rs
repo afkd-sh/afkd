@@ -29,6 +29,7 @@ mod e2e_fs;
 mod e2e_headless;
 mod e2e_http;
 mod e2e_install;
+mod e2e_jail_process;
 mod e2e_lang_v2;
 mod e2e_lifecycle;
 mod e2e_lint;

@@ -145,6 +145,9 @@ mod host;
 
 mod script;
 
+// `afkd jail-eval`, the process a jail's whole block runs in.
+pub mod jaileval;
+
 // The run-dir writer's parity guardrail: the dir a run is written to is the one it is read from.
 #[cfg(test)]
 mod parity;
@@ -1478,7 +1481,10 @@ fn build_service(
         // So a force-stop can SIGKILL a wedged service's in-flight child group.
         .with_active_runs(Arc::clone(active_runs))
         // Every secret a plugin struct's field holds at load, masked in each run from its start.
-        .with_secrets(config.secrets.clone());
+        .with_secrets(config.secrets.clone())
+        // The body of every jail, a service's own included, runs in a confined child process,
+        // its own spawns confined with the daemon's `bwrap`.
+        .with_process_jails(bwrap_path());
 
     Ok(SupervisedService {
         name: service.name.clone(),

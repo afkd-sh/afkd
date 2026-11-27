@@ -367,10 +367,11 @@ Bubblewrap (`bwrap`) on Linux.
   service manager](cli.md#running-under-a-service-manager).
 - **The run's scratch directory is always bound read-write**, in every jail; it is
   never listed.
-- **A plugin's state directory is bound read-write for that plugin's confined children**:
-  a child for one action call, a scope's child and a plugin worker, each under the calling
-  step's jail. It is [the plugin's own directory](plugins.md#a-directory-that-outlives-the-call),
-  and nothing else of afkd's state is added.
+- **The daemon starts a plugin's children for a jailed body, and binds the plugin's state
+  directory for them**, read-write: a child for one action call, a scope's child and a
+  plugin worker, each under the calling step's jail. It is [the plugin's own
+  directory](plugins.md#a-directory-that-outlives-the-call), and the jail's own process does
+  not see it. Nothing else of afkd's state is added.
 - A `read_write` path at or under `/dev` is bound so the node still works as a **device**
   (`bwrap`'s `--dev-bind`), which is what lets a confined step open a GPU node; the same
   path under `read_only` is bound as a plain file. Every jail gets the backend's own
@@ -385,13 +386,20 @@ forced quit — its whole process tree is torn down: nothing it backgrounded, da
 list the jail's handful, never the host's. Pids and process groups inside a jail are
 therefore namespace-local, and a pid recorded in one step means nothing in another. A
 confined step also has its own hostname, `afkd-jail`: the hostname command and `uname -n` print
-that, not the host's name, and the step cannot change the host's. (`os.hostname()` still reads
-the daemon's host, because afkd evaluates it, not the confined process.)
+that, not the host's name, and the step cannot change the host's. `os.hostname()` in a jailed
+block gives `afkd-jail` too, because the block runs in the jail.
+
+**A jail confines everything in its block, not only the processes it starts.** The body of a
+`jailed` block, and each slot of a service with a `jail` setting, runs in a process of its
+own under the jail's confinement, so the kernel confines its `fs`, `net`, `os`, `path`, `env`
+and `time` calls as it confines a command: a write outside what the jail binds fails, and
+`env.get` reads only the variables the jail's `env` lists. A host that cannot confine fails
+the whole block before its first statement runs.
 
 A jail is applied two ways. The service setting `jail name` wraps every slot the
 service has — `on_start`, `on_stop`, its run slots and a tracker's hooks (a plugin action a
-hook calls still runs in the plugin's own process: the jail confines the slot's commands
-and agents, not the plugin). `jailed name { … }` confines one block, and gives its
+hook calls runs in the plugin's own process, which the daemon starts under the slot's
+jail). `jailed name { … }` confines one block, and gives its
 last line as its value where a value stands. Nested
 jails compose by **meet**: an inner scope can only tighten — the network takes the
 narrower value, the paths intersect and only the names every `env` lists pass — and the

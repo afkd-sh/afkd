@@ -125,6 +125,8 @@ afkd jail-net NETWORK -- PROGRAM          the launcher a jail starts through, be
                                           network walls; not run by hand
 afkd jail-connect HOST PORT               the bridge a confined ssh reaches a listed name
                                           through, as its ProxyCommand
+afkd jail-eval SETUP                      the process a jail's code runs in, which afkd starts;
+                                          not run by hand
 afkd [@host] start|stop|restart|run SERVICE
                                           send one operator verb to a daemon and report what it
                                           did

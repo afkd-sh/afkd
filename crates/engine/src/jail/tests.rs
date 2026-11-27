@@ -655,6 +655,11 @@ fn start() -> Start {
             }],
             secrets,
             skill_prep: SkillPrep::default(),
+            daemon_kinds: BTreeMap::from([(
+                "@acme/echoer.echoer".to_owned(),
+                BTreeMap::from([("ünï".to_owned(), Value::Str("leer — 空".to_owned()))]),
+            )]),
+            lanes: true,
         },
         body: StartBody::Block {
             block: code().body,
@@ -676,6 +681,8 @@ fn slot_start(ctx: &RunContext) -> Start {
             queues: Vec::new(),
             secrets: Secrets::new(),
             skill_prep: SkillPrep::default(),
+            daemon_kinds: BTreeMap::new(),
+            lanes: false,
         },
         body: StartBody::Slot(code()),
         context: ContextSnapshot::of(ctx),
@@ -804,6 +811,11 @@ fn every_event() -> Vec<Event> {
             stream: LogStream::Stdout,
             line: "日本\n".as_bytes().to_vec(),
             node: None,
+        },
+        Event::Output {
+            stream: LogStream::Stderr,
+            line: "[svc] 日本\n".as_bytes().to_vec(),
+            node: Some(7),
         },
         Event::Mask(secrets_of(&["hunter2-é"])),
         Event::StepAside { place: 1 },
@@ -1032,9 +1044,31 @@ fn a_start_decodes_to_what_it_carried() {
     assert_eq!(read.context.claim.as_deref(), Some("カード-7"));
     assert_eq!((read.context.branch_seq, read.context.session_seq), (1, 1));
     assert!(read.context.mask.contains("hunter2-é"));
-    assert!(read.context.control && !read.context.inbox && !read.context.capture);
+    assert!(read.context.control && !read.context.inbox && read.context.capture.is_none());
     assert_eq!(read.context.worktrees.len(), 1);
     assert_eq!(read.context.locks, [PathBuf::from("/work/ロック")]);
+    assert_eq!(read.program.daemon_kinds.len(), 1);
+    assert!(read.program.lanes);
+}
+
+#[test]
+fn a_snapshot_round_trips_a_multibyte_capture_prefix() {
+    let rig = Rig::new(None);
+    let prefix = "[日本 ✓]  ".as_bytes();
+    let mut ctx = rig.ctx.clone();
+    ctx.captured_output = Some(CapturedOutput {
+        sink: Arc::clone(&rig.capture) as Arc<dyn LogSink>,
+        prefix: Arc::from(prefix),
+        node: None,
+    });
+    let frame = encode(&Down::Start(Box::new(slot_start(&ctx))));
+    let Down::Start(read) = decode(&frame).unwrap() else {
+        panic!("a start decodes to a start");
+    };
+    assert_eq!(read.context.capture.as_deref(), Some(prefix));
+    // A context with none says none.
+    ctx.captured_output = None;
+    assert_eq!(ContextSnapshot::of(&ctx).capture, None);
 }
 
 #[test]
@@ -2284,6 +2318,73 @@ fn a_jail_gets_the_leaf_its_server_makes_as_a_number_and_an_fd_and_gives_it_back
         [("run1+2".to_owned(), (Some(1 << 30), None))]
     );
     assert_eq!(*lock(&leaves.left), [9]);
+}
+
+#[test]
+fn an_output_event_reaches_the_output_sink_under_the_mapped_node_and_with_none_is_dropped() {
+    let rig = Rig::new(Some(40));
+    let output = RecordingSink::shared();
+    let line = "[svc] 日本 ✓\n".as_bytes().to_vec();
+    let record = |node| Recorded {
+        stream: LogStream::Stderr,
+        line: line.clone(),
+        node,
+    };
+
+    // The real handle numbers the first node the jail opens 1, and the scope's own is 40.
+    let server = rig.server(false).with_output(&*output);
+    let (ended, ()) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        jail.event(Event::Opened {
+            id: 7,
+            parent: Some(0),
+            kind: NodeKind::Cmd,
+            label: "echo".to_owned(),
+            detail: String::new(),
+        });
+        for node in [Some(7), Some(0), None] {
+            jail.event(Event::Output {
+                stream: LogStream::Stderr,
+                line: line.clone(),
+                node,
+            });
+        }
+        jail.done(done_with(Val::Unit));
+    });
+    ended.unwrap();
+    assert_eq!(
+        output.records(),
+        [record(Some(1)), record(Some(40)), record(None)]
+    );
+    assert!(rig.log.records().is_empty(), "not the run's own log");
+    assert!(rig.capture.records().is_empty(), "nor its capture");
+
+    // No sink: the line is dropped, and the scope does not fail.
+    let server = rig.server(false);
+    let (ended, ()) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        jail.event(Event::Output {
+            stream: LogStream::Stdout,
+            line: line.clone(),
+            node: Some(0),
+        });
+        jail.done(done_with(Val::Unit));
+    });
+    ended.unwrap();
+    assert!(rig.log.records().is_empty(), "the line went nowhere");
+
+    // A node the jail never opened fails the scope, as for every other event.
+    let server = rig.server(false).with_output(&*output);
+    let (ended, ()) = serve_over(&rig, &server, |jail| {
+        jail.start_frame();
+        jail.event(Event::Output {
+            stream: LogStream::Stdout,
+            line: line.clone(),
+            node: Some(99),
+        });
+        jail.until_closed();
+    });
+    assert_eq!(ended.unwrap_err(), "unknown trace node 99");
 }
 
 #[test]
