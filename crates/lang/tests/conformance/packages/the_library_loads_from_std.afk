@@ -1,6 +1,6 @@
 // case: check
 // spec: 12.5, 14
-// The library is the `std` collection: each of its twenty packages loads from its `std:`
+// The library is the `std` collection: each of its twenty-one packages loads from its `std:`
 // path and binds its own name, which reads the package's functions and names its types.
 import "std:bool"
 import "std:csv"
@@ -19,6 +19,7 @@ import "std:net"
 import "std:os"
 import "std:path"
 import "std:re"
+import "std:result"
 import "std:rnd"
 import "std:str"
 import "std:time"
@@ -67,6 +68,7 @@ main :: proc() {
   io.println(str.join(fn.map([ n, 7 ], int.to_str), " — "))
   io.println(str.join(list.concat([ "日本" ], [ str.upper(dir) ]), " — "))
   io.println(str.join(map.keys({ "日本": 1 }), " — "))
+  io.println("#{result.is_ok(int.from_str("42"))}")
   errors := Errors{
     fs:      nil,
     git:     nil,

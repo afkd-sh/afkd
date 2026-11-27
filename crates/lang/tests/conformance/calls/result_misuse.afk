@@ -1,0 +1,12 @@
+// case: fail
+// spec: 2.13, 14.26
+// `result.is_ok` and `result.is_err` take a result, so an int does not enter, and neither does
+// a `result[int, str]?`, which is read with `??` or a `nil` check first; `result.is_okay` is a
+// misspelt member.
+import "std:result"
+
+go :: proc(r: result[int, str], maybe: result[int, str]?) {
+  _ = result.is_ok(3) // error: expected a result, found int
+  _ = result.is_err(maybe) // error: expected a result, found result[int, str]?
+  _ = result.is_okay(r) // error: std namespace result has no member "is_okay" // hint: did you mean "is_ok"?
+}

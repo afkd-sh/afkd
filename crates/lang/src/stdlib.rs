@@ -127,7 +127,8 @@ enum StdTy {
     /// `proc(x: A) -> C`: `fn.compose`'s, from its first proc's parameter to its second's
     /// return.
     Composed,
-    /// `result[T, E]`: a result of any value and error type, `ok`'s `r` (§3.5).
+    /// `result[T, E]`: a result of any value and error type, `ok`'s `r` (§3.5) and
+    /// `result.is_ok`'s and `result.is_err`'s (§14.26).
     Fallible,
     /// `T?`: `ok`'s, the `Ok` value of the call's result, or `nil`.
     OkValue,
@@ -630,6 +631,9 @@ const LIST: &str = "list";
 
 /// The std package of the functions of maps (§14.25).
 const MAP: &str = "map";
+
+/// The std package that says whether a result is an `Ok` or an `Err` (§14.26).
+const RESULT: &str = "result";
 
 /// An `fn` function's list and the proc it calls on each item, of `shape`, named `proc`.
 const fn over_items(proc: &'static str, shape: Shape) -> [StdParam; 2] {
@@ -1863,6 +1867,21 @@ static FUNCTIONS: &[StdFn] = &[
         "removes `key` from the caller's `m`, as a `mut` argument changes it (§4.4); a statement \
          only",
     ),
+    // §14.26
+    loads(fun(
+        Some(RESULT),
+        "is_ok",
+        &[pos("r", StdTy::Fallible)],
+        Some(StdTy::Bool),
+        "whether `r` is an `Ok`",
+    )),
+    loads(fun(
+        Some(RESULT),
+        "is_err",
+        &[pos("r", StdTy::Fallible)],
+        Some(StdTy::Bool),
+        "whether `r` is an `Err`",
+    )),
 ];
 
 /// Members no namespace has that the checker recognises as meaning another: each is the
@@ -3531,6 +3550,8 @@ mod tests {
                 "map.keys",
                 "map.values",
                 "map.has_key",
+                "result.is_ok",
+                "result.is_err",
             ],
             "the std functions marked to run at load"
         );

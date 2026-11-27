@@ -6,7 +6,7 @@
 // in a local proc, which captures nothing, as a callee, as the root of a dotted name and as
 // a type's package, which a type reads in the local's scope too. A read of the local itself
 // warns of nothing, and each proc below is a body of its own.
-import "afkd"; import "svc:manual"; import "std:path"; import "std:json"; import "std:int"
+import "afkd"; import "svc:manual"; import "std:path"; import "std:json"; import "std:int"; import "std:result"
 import "shared"
 import "@test/kanban"
 
@@ -103,4 +103,10 @@ nightly :: service(manual) {
       $ echo #{base} #{path}
     }
   }
+}
+
+checked :: proc(s: str) -> bool {
+  ok := result.is_ok(int.from_str(s)) // warning: result here is the std package, and a local of this proc shadows it // note: the local result is here (daemon.afk:110)
+  result := ok
+  result
 }

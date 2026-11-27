@@ -1,6 +1,6 @@
 // case: check
 // spec: 12.5, 14
-// Each of the library's twenty packages loads from its `std:` path under an `as` name,
+// Each of the library's twenty-one packages loads from its `std:` path under an `as` name,
 // which reads the package's functions and names its types as its own name would.
 import "std:bool" as flag
 import "std:csv" as sheet
@@ -19,6 +19,7 @@ import "std:net" as web
 import "std:os" as host
 import "std:path" as paths
 import "std:re" as regex
+import "std:result" as results
 import "std:rnd" as chance
 import "std:str" as text
 import "std:time" as clock
@@ -67,6 +68,7 @@ main :: proc() {
   term.println(text.join(each.map([ n, 7 ], whole.to_str), " — "))
   term.println(text.join(lists.concat([ "日本" ], [ text.upper(dir) ]), " — "))
   term.println(text.join(maps.keys({ "日本": 1 }), " — "))
+  term.println("#{results.is_ok(whole.from_str("42"))}")
   errors := Errors{
     files: nil,
     repo:  nil,

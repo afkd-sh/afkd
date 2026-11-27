@@ -251,6 +251,58 @@ main :: proc(args: list[str]) {
 }
 
 #[test]
+fn result_checks_read_through_a_script() {
+    // reference §14.26: `result.is_ok` and `result.is_err` say which member a result is, here
+    // of `int.from_str`, which trims whitespace and gives an `Err` for any other text. Without
+    // `import "std:result"` the call is the missing-import error and nothing runs.
+    let place = Place::new();
+    let script = place.write(
+        "checks.afk",
+        r##"import "std:int"
+import "std:io"
+import "std:result"
+
+main :: proc(args: list[str]) {
+  for a in args {
+    io.println("#{result.is_ok(int.from_str(a))} #{result.is_err(int.from_str(a))}")
+  }
+}
+"##,
+    );
+    let out = place.run(&[script.to_str().unwrap(), "42", "四十二", " 7\n", ""]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "true false\nfalse true\ntrue false\nfalse true\n"
+    );
+
+    let missing = place.write(
+        "unchecked.afk",
+        r##"import "std:int"
+import "std:io"
+
+main :: proc(args: list[str]) {
+  for a in args {
+    io.println("#{result.is_err(int.from_str(a))}")
+  }
+}
+"##,
+    );
+    let out = place.run(&[missing.to_str().unwrap(), "42"]);
+    let stderr = text(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(text(&out.stdout), "");
+    assert!(
+        stderr.contains("result is not imported in this file"),
+        "stderr=\n{stderr}"
+    );
+    assert!(
+        stderr.contains("add import \"std:result\""),
+        "stderr=\n{stderr}"
+    );
+}
+
+#[test]
 fn continue_skips_the_rest_of_an_iteration_in_a_script() {
     // reference §4.7: `continue` ends the innermost `for`'s iteration and goes on with the
     // next. The empty argument and the commented one are skipped, an inner loop's

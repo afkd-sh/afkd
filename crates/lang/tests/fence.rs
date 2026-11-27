@@ -59,7 +59,8 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
                              import \"std:re\"\nimport \"std:math\"\nimport \"std:csv\"\n\
                              import \"std:net\"\nimport \"std:path\"\nimport \"std:str\"\n\
                              import \"std:rnd\"\nimport \"std:fn\"\nimport \"std:list\"\n\
-                             import \"std:map\"\nimport \"svc:interval\"\nimport \"svc:daily\"\n\
+                             import \"std:map\"\nimport \"std:result\"\n\
+                             import \"svc:interval\"\nimport \"svc:daily\"\n\
                              import \"svc:hourly\"\nimport \"svc:monthly\"\n\
                              import \"svc:manual\"\nimport \"svc:fswatch\"\n\
                              import \"svc:webhook\"\nimport \"ai:claude\"\n\

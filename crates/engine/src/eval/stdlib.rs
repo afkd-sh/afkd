@@ -774,6 +774,12 @@ impl Evaluator<'_, '_> {
                 }
                 _ => Err(frame.fault("list.concat takes two lists")),
             },
+            (Some("result"), "is_ok" | "is_err") => match self.bind(frame, args, ["r"], ctx)? {
+                [Some(v @ (Val::Ok(_) | Val::Err(_)))] => {
+                    Ok(Val::Bool(matches!(v, Val::Ok(_)) == (name == "is_ok")))
+                }
+                _ => Err(frame.fault(format!("result.{name} takes a result"))),
+            },
             // The `Ok` value of a result, or `nil` for an `Err` (§3.5).
             (None, "ok") => match self.bind(frame, args, ["r"], ctx)? {
                 [Some(Val::Ok(value))] => Ok(*value),
@@ -1635,6 +1641,7 @@ fn std_section(ns: Option<&str>, name: &str) -> &'static str {
         (Some("fn"), _) => "14.21",
         (Some("list"), _) => "14.24",
         (Some("map"), _) => "14.25",
+        (Some("result"), _) => "14.26",
         _ => "14",
     }
 }

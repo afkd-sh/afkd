@@ -1,0 +1,18 @@
+// case: check
+// spec: 14.26
+import "std:fs"
+import "std:int"
+import "std:io"
+import "std:result"
+
+main :: proc(args: list[str]) {
+  for a in args {
+    if result.is_err(int.from_str(a)) {
+      io.eprintln("not a number: #{a}")
+    }
+  }
+  written := fs.write_file("notes — 日本.md", "本文 ✓\n")
+  if result.is_ok(written) {
+    io.println("wrote the notes")
+  }
+}

@@ -1,0 +1,21 @@
+// case: check
+// spec: 2.13, 14.26
+// Without `import "std:result"` a local may be named `result` (§3.5): it is the local that
+// `result.is_ok` and `result.target` read, a struct's fields, not the package's call, while
+// `result[int, str]` where a type is written stays the type.
+import "afkd"; import "svc:manual"
+
+Verdict :: struct { is_ok: bool, target: str }
+
+tally :: proc(parsed: result[int, str]) -> int {
+  ok(parsed) ?? 0
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    result := Verdict{ is_ok: true, target: "ノート — 日本" }
+    if result.is_ok {
+      $ echo #{result.target}
+    }
+  }
+}

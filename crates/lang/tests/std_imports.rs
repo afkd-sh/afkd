@@ -581,9 +581,9 @@ fn time_reads_are_std_time() {
 /// pushes with no `$ git`, §14.17's script that reads and comments on an API, §14.18's script
 /// that files a report under its directory, §14.19's script that tidies its branch list,
 /// §14.20's script that names and samples a run at random, §14.21's script that lists its
-/// bugs by age and §14.22's script that grows and joins lists, as check cases: each case's
-/// body after its two header lines.
-const SPEC_EXAMPLES: [&str; 20] = [
+/// bugs by age, §14.22's script that grows and joins lists and §14.23's script that checks
+/// whether its calls failed, as check cases: each case's body after its two header lines.
+const SPEC_EXAMPLES: [&str; 21] = [
     include_str!("conformance/calls/int_float_spec_example.afk"),
     include_str!("conformance/calls/bool_spec_example.afk"),
     include_str!("conformance/calls/json_spec_example.afk"),
@@ -604,6 +604,7 @@ const SPEC_EXAMPLES: [&str; 20] = [
     include_str!("conformance/calls/rnd_spec_example.afk"),
     include_str!("conformance/calls/fn_spec_example.afk"),
     include_str!("conformance/calls/list_spec_example.afk"),
+    include_str!("conformance/calls/result_spec_example.afk"),
 ];
 
 #[test]

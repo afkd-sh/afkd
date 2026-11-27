@@ -429,6 +429,14 @@ mod tests {
             written_as(Some("list"), "concat"),
             "list.concat(a: list[T], b: list[T]) -> list[T]"
         );
+        assert_eq!(
+            written_as(Some("result"), "is_ok"),
+            "result.is_ok(r: result[T, E]) -> bool"
+        );
+        assert_eq!(
+            written_as(Some("result"), "is_err"),
+            "result.is_err(r: result[T, E]) -> bool"
+        );
         assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\") -> !");
         assert_eq!(
             written_as(None, "inspect"),

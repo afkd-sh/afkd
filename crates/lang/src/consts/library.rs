@@ -14,7 +14,7 @@ use crate::ast::BinaryOp;
 use crate::csv;
 use crate::float::Float;
 use crate::json;
-use crate::parser::{ERR_MEMBER, OK_MEMBER};
+use crate::parser::{result_member, ERR_MEMBER, OK_MEMBER};
 use crate::reply::ReplyShape;
 use crate::stdcore::{self, num, path};
 use crate::stdlib::{self, os_platform};
@@ -134,6 +134,7 @@ pub fn call_with_procs_at_load(
         // guard above ends them.
         (Some("list"), _) => list(name, args),
         (Some("map"), _) => map(name, args),
+        (Some("result"), "is_ok" | "is_err") => result_check(name, args),
         _ => None,
     }
 }
@@ -346,6 +347,15 @@ fn map(name: &str, args: Args<'_>) -> Given {
         _ => return None,
     };
     Some(Ok(value))
+}
+
+/// `result.is_ok(r)` and `result.is_err(r)` (§14.26): whether `r` is an `Ok` or an `Err`.
+fn result_check(name: &str, args: Args<'_>) -> Given {
+    let [Some(Value::Member { name: member, .. })] = bind(args, ["r"])? else {
+        return None;
+    };
+    let is_ok = result_member(&member)?;
+    Some(Ok(Value::Bool(is_ok == (name == "is_ok"))))
 }
 
 /// `fn.partial(p, name=value, …)` (§8.6): proc `p` with each parameter written after it set

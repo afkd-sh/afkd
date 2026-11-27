@@ -1241,10 +1241,10 @@ A `result[T, E]` holds either a `T`, built by `Ok(value)`, or an `E`, built by `
 - `Ok(…)` and `Err(…)` are written bare where a result is expected, and take their other type from where they stand: a typed local, a `return`, an argument by position or by name, a parameter's or a field's default, a field, a list item or a map's value whose type is known, a match arm's pattern. There they are that result's members before any name of their spelling, a struct `Ok` included. A constant, a default and a setting hold a result through a proc they call at load, `PORT :: parse_port("443")`, since `Ok(…)` is no load-time value. With nothing to say the type, `x := Ok(3)` is an unknown name whose hint types the local.
 - Each carries one value, positional and without a name. `Ok` written alone, where a result is expected, is an error, as a member that carries values is without them.
 - A result that has no value to give, as a call that acts and gives nothing back (§2.9), is a `result[nil, E]`: `nil` is its value type, whose one value is `nil`. It is built with `Ok(nil)` and read with `Ok(_)`. `nil` is a type only there: a parameter, a field, a list item or a result's `E` of type `nil` is an error.
-- A result is read with `match` (§4.14), which runs the arm of the case it holds, or with `ok(r) ??` (§3.5), which gives the `Ok` value or the fallback on `Err` and drops the error where it shows.
+- A result is read with `match` (§4.14), which runs the arm of the case it holds, or with `ok(r) ??` (§3.5), which gives the `Ok` value or the fallback on `Err` and drops the error where it shows. `result.is_ok` and `result.is_err` (§14.26) give whether it holds an `Ok` or an `Err`, as a `bool`.
 - A result has no fields, never compares, not even with `nil`, does not interpolate, is not a condition, and is never the left side of `??`: `ok(r)` is its `Ok` value or `nil`, a `T?`.
 - `ok(r: result[T, E]) -> T?` is a prelude function (§1.6, §14.2): the `Ok` value of `r`, or `nil` on `Err`. Of a `result[str?, E]` it is a `str?`, as `ok(git.current_branch())` is.
-- `result` is a type word, as `list` is, and not reserved, so a local may be named `result`.
+- `result` is a type word, as `list` is, and not reserved, so a local may be named `result`. It stays the type where a type is written in a file that imports `std:result`, as `list` does beside `std:list` (§14.26).
 
 <!-- validate: decl -->
 ```afk
@@ -3731,7 +3731,7 @@ A call returns a result of its agent kind (§2.13): `result[T, claude.Error]` fo
 
 - **`Ok`** holds the reply: the agent's type for an agent made `claude.agent[T](…)`, the final message as a `str` otherwise. A plugin kind's reply type holds `value`, the plugin's answer as a `str`, and the fields its manifest's `[[kind.reply]]` tables declare, each of its declared type and at its zero when the plugin did not report it. Reading any other field is an error.
 - **`Err`** holds the kind's error (§2.9), whose `message` says why the call failed: `timed out after 20m`, `stopped at its turn limit`, a reply that does not fit its type (below), or `no reply: ` and the reason the agent's CLI gave, `no reply` alone when it gave none.
-- A result is read with `match` or `ok(…) ??` and has no fields (§2.13): a call's `value`, `error`, `session` and `ok` are errors whose hints write the `match`. A plugin kind's reply is an ordinary value (§2.8): stored, passed, returned, and copied like every value. Its fields are read-only, and it never compares.
+- A result is read with `match`, `ok(…) ??`, `result.is_ok` or `result.is_err` (§14.26) and has no fields (§2.13): a call's `value`, `error`, `session` and `ok` are errors whose hints write the `match`. A plugin kind's reply is an ordinary value (§2.8): stored, passed, returned, and copied like every value. Its fields are read-only, and it never compares.
 
 **Spend.** An agent and a session carry what their calls have spent this run, read as fields:
 
@@ -5463,6 +5463,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose`, `fn.partial` | §14.21 |
 | `import "std:list"` | `list` | `list.push`, `list.concat`, `list.contains`, `list.sort`, `list.reverse`, `list.unique`, `list.slice` | §14.24 |
 | `import "std:map"` | `map` | `map.keys`, `map.values`, `map.has_key`, `map.delete` | §14.25 |
+| `import "std:result"` | `result` | `result.is_ok`, `result.is_err` | §14.26 |
 | `import "svc:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "svc:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "svc:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -5528,7 +5529,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path, and `unknown collection "vendor"` for any `vendor:` path, each with this hint but the paths below, whose hint writes the import they mean. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn, std:list, std:map, std:result`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "svc:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `unknown type "core.Run"`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the hint is `write rt.Run`.
@@ -5983,6 +5984,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:fn` | `fn` | procs over lists: mapping, filtering, testing, finding and sorting by a key, and composing two procs | §14.21 |
 | `std:list` | `list` | lists: adding an item to a variable's list, joining two lists, finding an item, sorting, reversing, removing repeats and cutting | §14.24 |
 | `std:map` | `map` | maps: their keys and values, whether one holds a key, and removing a key from a variable's map | §14.25 |
+| `std:result` | `result` | results: whether one is an Ok or an Err | §14.26 |
 | `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch`, `svc:webhook` | the kind's name | a service kind each | §14.22 |
 | `ai:claude`, `ai:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
 
@@ -7741,6 +7743,46 @@ It prints `blog: /srv/blog — ブログ` and `docs: /srv/docs`, then `2 dirs, t
 - `std namespace map has no member "key"`, whose hint is the member it is close to, `did you mean "keys"?`; `map.keys is a function`, for `map.keys` read without a call. Hint: `call it: map.keys(…)`.
 - `unknown name "keys"`, for a bare `keys` call. Hint: `did you mean "map.keys()"?`, with the file's `as` name for `std:map`; the same for `values` and `has_key`. A bare `delete_key` call is an unknown name with no hint: it is `map.delete(mut m, key)`.
 - `map is not imported in this file` (§12.5).
+
+### 14.26 `result`
+
+| Signature | Does | At load |
+| --- | --- | --- |
+| `result.is_ok(r: result[T, E]) -> bool` | whether `r` is an `Ok` | yes |
+| `result.is_err(r: result[T, E]) -> bool` | whether `r` is an `Err` | yes |
+
+- **Any `T` and `E`.** `r` is a result of any value and error type, a call's or a local's: `result.is_err(int.from_str(s))`, `result.is_ok(fs.write_file(path, text))`. A value that is not a result is an error naming it, and a `result[T, E]?` is read with `??` or tested against `nil` first.
+- **Both never fail, change nothing and open no node.** They run at load (§5.2), so a constant may call them, `GOOD :: result.is_ok(int.from_str("443"))`. They are called, never read as values (§14.1).
+- **`result` stays the type's name** in a file that imports `std:result`: `result[int, str]` is the type where a type is written (§2.13) and `result.is_ok` the package's function, as `list` is both (§14.24).
+- **Without the import** a call is `result is not imported in this file` (§12.5), once per file. A file without it may name a local `result`, which is then the local.
+- **A local or a parameter named `result` shadows the package** in its scope in a file that imports it (§12.6), and `afkd lint` warns where its proc also reads the package (`shadowed-name`). `import "std:result" as results` keeps both names.
+
+```afk
+import "std:fs"
+import "std:int"
+import "std:io"
+import "std:result"
+
+main :: proc(args: list[str]) {
+  for a in args {
+    if result.is_err(int.from_str(a)) {
+      io.eprintln("not a number: #{a}")
+    }
+  }
+  written := fs.write_file("notes — 日本.md", "本文 ✓\n")
+  if result.is_ok(written) {
+    io.println("wrote the notes")
+  }
+}
+```
+
+It reports each argument that is not a number on stderr, then writes `notes — 日本.md` and prints `wrote the notes` when that worked.
+
+**Errors**
+
+- `result is not imported in this file` (§12.5). Hint: `add import "std:result"`.
+- `expected a result, found int`, for `result.is_ok(3)`; for a `result[int, str]?` the type reads `result[int, str]?`, with the hint a missing value gets.
+- `std namespace result has no member "is_okay"`, whose hint is the member it is close to, `did you mean "is_ok"?`; `result.is_ok is a function`, for `result.is_ok` read without a call. Hint: `call it: result.is_ok(…)`.
 
 ## 15. Daemon configuration
 

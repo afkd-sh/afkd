@@ -399,6 +399,17 @@ fn cases() -> Vec<(&'static str, Row)> {
         ),
         ("list.concat", args([texts(&[]), texts(&["日本 ✓"])])),
         ("list.concat", args([texts(&["日本 ✓"]), texts(&[])])),
+        // `result` (§14.26): `is_ok` and `is_err` say which member a result is.
+        ("result.is_ok", one(member("Ok", Value::Int(42)))),
+        (
+            "result.is_ok",
+            one(member("Err", text("not a number — 日本"))),
+        ),
+        ("result.is_err", one(member("Ok", Value::Int(42)))),
+        (
+            "result.is_err",
+            one(member("Err", text("not a number — 日本"))),
+        ),
     ]
 }
 

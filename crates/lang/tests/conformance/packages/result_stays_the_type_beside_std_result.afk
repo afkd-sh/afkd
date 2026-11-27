@@ -1,0 +1,46 @@
+// case: check
+// spec: 2.13, 12.5, 14.26
+// `result` is `std:result`'s before a dot and the type word before `[`: a file that imports the
+// package still writes `result[int, str]` and `result[nil, fs.Error]` as a parameter, a
+// return, a struct field, a typed local, a `list[…]` item and a `T?`, and passes each to
+// `result.is_ok` or `result.is_err`.
+import "std:fs"
+import "std:result"
+
+Outcome :: struct { parsed: result[int, str], saved: result[nil, fs.Error] }
+
+parse :: proc(text: str) -> result[int, str] {
+  Err("not a number: #{text} — 日本")
+}
+
+save :: proc(text: str) -> result[nil, fs.Error] {
+  fs.write_file("notes — 日本.md", text)
+}
+
+works :: proc(r: result[int, str]) -> bool {
+  result.is_ok(r)
+}
+
+fails :: proc(r: result[nil, fs.Error]) -> bool {
+  result.is_err(r)
+}
+
+check :: proc(maybe: result[int, str]?, o: Outcome) {
+  local: result[int, str] = parse("42")
+  typed: result[nil, fs.Error] = save("✓")
+  rows: list[result[int, str]] = [ local, Ok(7) ]
+  if result.is_ok(local) {
+    _ = works(local)
+  }
+  if result.is_err(typed) {
+    _ = fails(typed)
+  }
+  for row in rows {
+    _ = result.is_ok(row)
+  }
+  if maybe != nil {
+    _ = result.is_err(maybe)
+  }
+  _ = result.is_ok(o.parsed)
+  _ = result.is_err(o.saved)
+}
