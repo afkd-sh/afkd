@@ -2,7 +2,7 @@
 // spec: 2.13, 4.14, 3.5
 // A result built `Ok(…)` or `Err(…)`, through a return, an argument, a struct field and
 // a list's item, runs as the result it builds: each match arm binds its value, `Ok(_)`
-// and `_` take theirs, `??` falls back on `Err`, and an enum's plain `Ok` member, which
+// and `_` take theirs, `ok(…) ??` falls back on `Err`, and an enum's plain `Ok` member, which
 // carries no value, is its own.
 import "afkd"; import "svc:manual"; import "std:io"
 
@@ -42,7 +42,7 @@ site :: service(manual) {
       io.println("#{report(r)}, #{worked(r)}")
     }
     io.println(report(Ok(7)))
-    io.println("#{lane_of("ops") ?? 0} #{lane_of("db") ?? -1}")
+    io.println("#{ok(lane_of("ops")) ?? 0} #{ok(lane_of("db")) ?? -1}")
     verdict: Verdict = Ok
     match verdict {
       Ok => io.println("the plain member ok")

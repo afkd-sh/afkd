@@ -28,7 +28,7 @@ site :: service(manual) {
       Ok(text) => $ echo "#{text}"
       Err(e) => fail(e.message)
     }
-    said: str = ask thinker("once more") ?? ""
+    said: str = ok(ask thinker("once more")) ?? ""
     $ echo "#{said}"
   }
 }

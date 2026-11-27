@@ -9,9 +9,9 @@ import "std:json"
 Card :: struct { title: str, labels: list[str] }
 
 main :: proc(args: list[str]) {
-  b := json.decode[int](raw) ?? 0 // error: unknown name "raw" // note: std functions take no bare enum words // hint: a string is quoted: "raw"
-  c: int = json.decode(raw) ?? 0 // error: unknown name "raw" // note: std functions take no bare enum words // hint: a string is quoted: "raw"
-  rows := json.decode[list[Card]](body) ?? [ ] // error: unknown name "body" // note: std functions take no bare enum words // hint: a string is quoted: "body"
-  kept: list[Card] = json.decode(body) ?? [ ] // error: unknown name "body" // note: std functions take no bare enum words // hint: a string is quoted: "body"
+  b := ok(json.decode[int](raw)) ?? 0 // error: unknown name "raw" // note: std functions take no bare enum words // hint: a string is quoted: "raw"
+  c: int = ok(json.decode(raw)) ?? 0 // error: unknown name "raw" // note: std functions take no bare enum words // hint: a string is quoted: "raw"
+  rows := ok(json.decode[list[Card]](body)) ?? [ ] // error: unknown name "body" // note: std functions take no bare enum words // hint: a string is quoted: "body"
+  kept: list[Card] = ok(json.decode(body)) ?? [ ] // error: unknown name "body" // note: std functions take no bare enum words // hint: a string is quoted: "body"
   io.println("#{b} #{c} #{len(rows)} #{len(kept)} — 日本 ✓")
 }

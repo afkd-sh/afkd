@@ -1,5 +1,5 @@
 import "std:int" as whole
 
 count :: proc(s: str) -> int {
-  whole.from_str(s) ?? 0
+  ok(whole.from_str(s)) ?? 0
 }

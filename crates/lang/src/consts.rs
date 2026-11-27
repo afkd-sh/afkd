@@ -24,7 +24,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::lexer::is_identifier;
 use crate::package::FileId;
-use crate::parser::{result_member, MAX_DEPTH, OK_MEMBER};
+use crate::parser::{result_member, MAX_DEPTH};
 use crate::resolve::{
     flatten, identity, member_key, member_span, not_declared, reads, self_outside,
     short_field_hint, slot_identity, type_not_value, unknown_run, Resolver, Target,
@@ -705,22 +705,17 @@ const CONST_HINT: &str = "a constant holds literals, other constants, env.get(�
 const LOCAL_CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), \
      operators, interpolation, lists, maps and struct literals";
 
-/// What `left ?? right` gives (§6.4): `right` for `nil` and for a result's `Err`, a result's
-/// `Ok` value, and `left` itself otherwise, as a run's `??` gives.
+/// What `left ?? right` gives (§6.4): `right` for `nil`, and `left` itself otherwise, as a
+/// run's `??` gives.
 pub(crate) fn coalesced(left: Value, right: Value) -> Value {
     coalesce_left(left).unwrap_or(right)
 }
 
-/// What `left ?? …` keeps of its left side (§6.4): a result's `Ok` value, or `left` itself;
-/// `None` for `nil` and for a result's `Err`, where the right side stands in.
+/// What `left ?? …` keeps of its left side (§6.4): `left` itself; `None` for `nil`, where the
+/// right side stands in.
 pub(crate) fn coalesce_left(left: Value) -> Option<Value> {
     match left {
         Value::Nil => None,
-        Value::Member { name, mut values }
-            if result_member(&name).is_some() && values.len() == 1 =>
-        {
-            values.pop().filter(|_| name == OK_MEMBER)
-        }
         left => Some(left),
     }
 }
@@ -730,8 +725,8 @@ pub(crate) fn coalesce_left(left: Value) -> Option<Value> {
 /// constant evaluator, the IR builder and a settings file's check report it alike.
 pub(crate) fn fallback_failed(span: Span, reason: &str) -> Diagnostic {
     Diagnostic::error(span, format!("failed at load: {reason}")).hint(
-        "the fail(…) after ?? runs when the left side is nil or an Err at load; set what the \
-         left side reads, or give ?? a value to fall back on",
+        "the fail(…) after ?? runs when the left side is nil at load; set what the left side \
+         reads, or give ?? a value to fall back on",
     )
 }
 
@@ -741,7 +736,7 @@ pub(crate) fn fallback_failed(span: Span, reason: &str) -> Diagnostic {
 fn fail_outside_a_fallback(span: Span) -> Diagnostic {
     Diagnostic::error(span, "a constant must be known at load: a call is not").hint(
         "in a constant's value, fail(…) runs only as the right side of ??, when the left side \
-         is nil or an Err: env.get(\"TOKEN\") ?? fail(\"TOKEN is unset\")",
+         is nil: env.get(\"TOKEN\") ?? fail(\"TOKEN is unset\")",
     )
 }
 
@@ -3263,28 +3258,17 @@ mod tests {
 
     #[test]
     fn a_coalesce_at_load_gives_what_the_ir_builder_loads() {
-        // A setting's `??` over a call the resolver ran at load, read with that call's result
-        // as its left side's value, gives what the IR builder folds the same `??` to.
-        let result = |name: &str, value: Value| Value::Member {
-            name: name.to_owned(),
-            values: vec![value],
-        };
-        let ok = result(OK_MEMBER, Value::Int(99));
-        let err = result(
-            crate::parser::ERR_MEMBER,
-            Value::Error(Entries::from([(
-                "message".into(),
-                text("invalid digit found in string: \"två — 日本 ✓\""),
-            )])),
-        );
+        // A setting's `??` over a call the resolver ran at load, read with that call's value
+        // as its left side's value, gives what the IR builder folds the same `??` to: an `ok`
+        // of an `Err` gives `nil`, which the fallback takes.
         let read = |(expr, at): &(Expr, Span), left: &Value| {
             load_time_value(expr, &|leaf| (leaf.span == *at).then(|| left.clone()))
         };
 
         let fallback = coalesce_setting(
-            "capacity int.from_str(env.get(\"AFKD_HAND_LANES\") ?? \"99\") ?? 1 // 夜間 ✓\n",
+            "capacity ok(int.from_str(env.get(\"AFKD_HAND_LANES\") ?? \"99\")) ?? 1 // 夜間 ✓\n",
         );
-        for (left, loads) in [(&ok, 99), (&err, 1), (&Value::Nil, 1), (&Value::Int(5), 5)] {
+        for (left, loads) in [(&Value::Int(99), 99), (&Value::Nil, 1), (&Value::Int(5), 5)] {
             let got = read(&fallback, left);
             assert_eq!(
                 got,
@@ -3295,17 +3279,13 @@ mod tests {
         }
 
         // The right side is read only when the left gives no value: a `fail(…)` there has none,
-        // so a result's `Ok` is still read past it, and `Err` and `nil` give nothing, which
-        // the IR builder reports as the load failing.
+        // so a value is still read past it, and `nil` gives nothing, which the IR builder
+        // reports as the load failing.
         let required = coalesce_setting(
-            "capacity int.from_str(env.get(\"AFKD_HAND_LANES\") ?? \"\") \
+            "capacity ok(int.from_str(env.get(\"AFKD_HAND_LANES\") ?? \"\")) \
              ?? fail(\"AFKD_HAND_LANES is no number — 日本\")\n",
         );
-        for (left, loads) in [
-            (&ok, Some(Value::Int(99))),
-            (&err, None),
-            (&Value::Nil, None),
-        ] {
+        for (left, loads) in [(&Value::Int(99), Some(Value::Int(99))), (&Value::Nil, None)] {
             assert_eq!(read(&required, left), loads, "{left} ?? fail(…)");
         }
     }

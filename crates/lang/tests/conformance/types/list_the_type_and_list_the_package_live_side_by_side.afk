@@ -8,7 +8,7 @@ import "std:json"
 import "std:list"
 
 names_of :: proc(text: str) -> list[str] {
-  json.decode[list[str]](text) ?? [ ]
+  ok(json.decode[list[str]](text)) ?? [ ]
 }
 
 grown :: proc(xs: list[str], x: str) -> list[str] {

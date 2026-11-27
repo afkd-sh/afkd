@@ -77,7 +77,7 @@ worked_out :: proc() -> str {
   ratio := 0.1 + 0.2
   sites := { blog: 1, "web-ui": 2 }
   known := os.platform() == "linux" || os.platform() == "macos"
-  "#{len("日本 ✓")} #{contains([ -0.0 ], 0.0)} #{has_key(sites, "web-ui")} #{total} #{wait} #{ratio} #{parse_port("8080") ?? 0} #{parse_port("") ?? 0} #{known}"
+  "#{len("日本 ✓")} #{contains([ -0.0 ], 0.0)} #{has_key(sites, "web-ui")} #{total} #{wait} #{ratio} #{ok(parse_port("8080")) ?? 0} #{ok(parse_port("")) ?? 0} #{known}"
 }
 
 DIRS    :: repo_dirs()

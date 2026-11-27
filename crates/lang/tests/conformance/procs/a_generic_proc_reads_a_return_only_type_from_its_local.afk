@@ -2,7 +2,8 @@
 // spec: 6.7, 14.10
 // A type parameter that only the return types name is read from the declared type of the
 // local the call's value goes to through `??`, as json.decode's is: out of a `T?` and out of
-// a `result[T, E]`, from a call in parentheses, and whichever way a chain of `??` nests.
+// a `result[T, E]` through `ok(…)`, from a call in parentheses, and whichever way a chain of
+// `??` nests.
 import "std:io"
 
 Fault :: struct { message: str }
@@ -21,8 +22,8 @@ refused[T] :: proc(why: str) -> result[T, Fault] {
 
 report :: proc() {
   name: str = none() ?? "夜間"
-  nums: list[int] = empty() ?? [ ]
-  count: int = (refused("no — 否")) ?? 0
+  nums: list[int] = ok(empty()) ?? [ ]
+  count: int = ok((refused("no — 否"))) ?? 0
   cached: str? = nil
   left: str = none() ?? cached ?? "Zoë"
   right: str = none() ?? (cached ?? "Zoë")

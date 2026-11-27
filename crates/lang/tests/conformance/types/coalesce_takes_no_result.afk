@@ -1,0 +1,39 @@
+// case: fail
+// spec: 3.5, 2.13
+// `??` takes a `T?` on its left, never a result: an error says what went wrong, and a
+// fallback over it would hide a fault that should have been seen. A std call's result, a
+// proc's, an agent's and a setting's are refused alike, with the hint to read the error with
+// `match` or drop it where it shows with `ok(…)`; a `result[T, E]?` and a `str?` still load.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:env"; import "std:fs"
+import "std:int"
+
+critic :: agent(claude) { model "opus" }
+
+lane_of :: proc(name: str) -> result[int, str] {
+  Err("no lane named #{name} — 日本")
+}
+
+maybe_lane :: proc(name: str) -> result[int, str]? {
+  nil
+}
+
+lane :: queue {
+  capacity int.from_str(env.get("LANES") ?? "") ?? 3 // error: ?? takes a T?, found result[int, int.Error] // hint: read the error with match: match int.from_str(env.get("LANES") ?? "") { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(int.from_str(env.get("LANES") ?? "")) ?? …
+}
+
+site :: service(manual) {
+  queue lane
+
+  on_run proc(run: afkd.Run) {
+    x := fs.glob("*") ?? [ ] // error: ?? takes a T?, found result[list[str], fs.Error] // hint: read the error with match: match fs.glob("*") { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(fs.glob("*")) ?? …
+    n := lane_of("ops") ?? 0 // error: ?? takes a T?, found result[int, str] // hint: read the error with match: match lane_of("ops") { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(lane_of("ops")) ?? …
+    reply := ask critic("日本 ✓") ?? "" // error: ?? takes a T?, found result[str, claude.Error] // hint: read the error with match: match ask critic("日本 ✓") { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(ask critic("日本 ✓")) ?? …
+    kept := maybe_lane("ops") ?? Err("no lane — 日本")
+    again := ok(maybe_lane("ops") ?? Err("none")) ?? 0
+    home := env.get("HOME") ?? "/"
+    five := ok(5) // error: expected a result, found int
+    named := ok(env.get("HOME")) // error: expected a result, found str? // hint: env.get("HOME") may be nil: give a fallback with env.get("HOME") ?? …, or copy it into a local and check that: x := env.get("HOME"), then if x != nil { … }
+    _ = kept
+    $ echo #{len(x)} #{n} #{reply} #{again} #{home} #{five} #{named}
+  }
+}

@@ -22,7 +22,7 @@ thinker :: agent(scribe.deep) { tier Large }
 review :: proc(a: claude.Agent, diff: str, model: str, ~effort: claude.Effort, ~t: duration) -> str {
   quick := ask a("Review this diff:\n#{diff}")
   deep := ask a("Review this diff:\n#{diff}", model=model, effort=effort, timeout=t)
-  "#{quick ?? ""}#{deep ?? ""}"
+  "#{ok(quick) ?? ""}#{ok(deep) ?? ""}"
 }
 
 site :: service(manual) {
@@ -34,7 +34,7 @@ site :: service(manual) {
     e := ask reviewer("check it", model="gpt-5.1-codex-mini", effort=Minimal, timeout=45m)
     f := ask reviewer("check it hard", effort=Xhigh)
     n := ask reviewer("one more pass", timeout=10m)
-    files := ask finder("find every invalid file", effort=claude.Effort.Max) ?? []
+    files := ok(ask finder("find every invalid file", effort=claude.Effort.Max)) ?? []
     local := claude.agent(model="haiku")
     g := ask local("draft", model="sonnet", effort=Low)
     chat := claude.session(critic)
@@ -49,6 +49,6 @@ site :: service(manual) {
       `
     , model="opus")
     said := review(critic, "+ one line", "opus", effort=High, t=30m)
-    $ echo "#{len(files)} #{said} #{a ?? ""}#{b ?? ""}#{c ?? ""}#{d ?? ""}#{e ?? ""}#{f ?? ""}#{g ?? ""}#{h ?? ""}#{i ?? ""}#{j ?? ""}#{l ?? ""}#{m ?? ""}#{n ?? ""}"
+    $ echo "#{len(files)} #{said} #{ok(a) ?? ""}#{ok(b) ?? ""}#{ok(c) ?? ""}#{ok(d) ?? ""}#{ok(e) ?? ""}#{ok(f) ?? ""}#{ok(g) ?? ""}#{ok(h) ?? ""}#{ok(i) ?? ""}#{ok(j) ?? ""}#{ok(l) ?? ""}#{ok(m) ?? ""}#{ok(n) ?? ""}"
   }
 }

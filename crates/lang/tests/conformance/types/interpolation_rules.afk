@@ -22,6 +22,6 @@ notify :: proc(repos: list[str], ports: map[str, int], attempt: int, ~reason: st
   )
   label := "#{reason}"
   count := "#{attempt}"
-  since := "#{(r ?? fail("no tests")).duration}"
+  since := "#{(ok(r) ?? fail("no tests")).duration}"
   fail(reason)
 }

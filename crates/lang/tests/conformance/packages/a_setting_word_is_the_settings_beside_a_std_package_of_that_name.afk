@@ -21,6 +21,6 @@ deploy :: service(manual) {
   on_run proc(run: afkd.Run) {
     r := ask careful("デプロイを確認 — check the deploy ✓")
     s := ask confused("again")
-    $ echo #{r ?? ""} #{s ?? ""}
+    $ echo #{ok(r) ?? ""} #{ok(s) ?? ""}
   }
 }

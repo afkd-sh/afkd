@@ -30,15 +30,15 @@ run_check :: proc(name: str) -> bool {
 }
 
 held :: proc(a: claude.Agent, p: str) -> str {
-  first := ask a(p) ?? ""
-  second := ask a(p, model="opus", effort=High, timeout=2h) ?? ""
+  first := ok(ask a(p)) ?? ""
+  second := ok(ask a(p, model="opus", effort=High, timeout=2h)) ?? ""
   "#{first} #{second}"
 }
 
 made :: proc(model: str, p: str) -> str {
   local := claude.agent(model=model, effort=claude.Effort.Low)
-  first := ask local(p) ?? ""
-  second := ask local(p, model="haiku", timeout=5m) ?? ""
+  first := ok(ask local(p)) ?? ""
+  second := ok(ask local(p, model="haiku", timeout=5m)) ?? ""
   "#{first} #{second}"
 }
 
@@ -56,23 +56,23 @@ verdict :: proc(p: str) -> str {
       Err(e) => fail("critic: #{e.message}")
     }
   }
-  ask critic(p) ?? ""
+  ok(ask critic(p)) ?? ""
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     p := "review the diff of #{run.id} — 差分 ✓"
-    said := ask critic(p) ?? ""
-    set := ask critic(p, model="opus", effort=High, timeout=2h, tools=[ run_check ]) ?? ""
-    checked := ask reviewer(p, model="gpt-5.1-codex-mini", effort=Minimal, timeout=45m) ?? ""
-    drafted := ask writer(p, timeout=10m) ?? fail("no draft")
+    said := ok(ask critic(p)) ?? ""
+    set := ok(ask critic(p, model="opus", effort=High, timeout=2h, tools=[ run_check ])) ?? ""
+    checked := ok(ask reviewer(p, model="gpt-5.1-codex-mini", effort=Minimal, timeout=45m)) ?? ""
+    drafted := ok(ask writer(p, timeout=10m)) ?? fail("no draft")
     for each in [critic, critic] {
       _ = ask each(p)
     }
     crew := Crew{ critic: critic, chat: claude.session(critic) }
-    field := ask crew.critic(p) ?? ""
+    field := ok(ask crew.critic(p)) ?? ""
     chat := claude.session(critic, key="notes — メモ")
-    again := ask chat("and now?", effort=Low) ?? ""
+    again := ok(ask chat("and now?", effort=Low)) ?? ""
     match ask critic(p) {
       Ok(_) => { }
       Err(e) => fail("critic: #{e.message}")
@@ -83,13 +83,13 @@ site :: service(manual) {
     }
     listed := [ask critic(p)]
     // Parentheses around the call are seen through.
-    wrapped := ask (critic(p)) ?? ""
+    wrapped := ok(ask (critic(p))) ?? ""
     long := ask critic(`
       Is this diff safe to ship?
       #{p}
       `
     )
-    $ echo "#{said} #{set} #{checked} #{drafted.value} #{field} #{again} #{value} #{len(listed)} #{wrapped} #{long ?? ""}"
+    $ echo "#{said} #{set} #{checked} #{drafted.value} #{field} #{again} #{value} #{len(listed)} #{wrapped} #{ok(long) ?? ""}"
     $ echo "#{held(critic, p)} #{made("sonnet", p)} #{counted(p)} #{verdict(p)}"
   }
 }

@@ -47,7 +47,7 @@ counted :: proc(r: result[int, codex.Error]) -> str {
 
 text_agent :: proc(a: codex.Agent) -> bool { a == a }
 text_session :: proc(s: codex.Session) -> bool { s == s }
-text_reply :: proc(r: result[str, codex.Error]) -> bool { (r ?? "") != "" }
+text_reply :: proc(r: result[str, codex.Error]) -> bool { (ok(r) ?? "") != "" }
 numbers :: proc(a: claude.Agent[int]) -> bool { a == a }
 
 site :: service(manual) {
@@ -70,8 +70,8 @@ site :: service(manual) {
     q := numbers(count) // error: expected claude.Agent[int], found codex.Agent[int]
     $ echo "#{review(finder)} #{follow(claude.session(finder))} #{found(ask finder("go"))}"
     $ echo "#{tally(count)} #{tally_on(codex.session(count))} #{counted(ask count("go"))}"
-    $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{len(e ?? [])} #{len(f ?? [])}"
-    $ echo "#{g == g} #{h == h} #{i == i} #{j == j} #{k ?? 0} #{l ?? 0}"
+    $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{len(ok(e) ?? [])} #{len(ok(f) ?? [])}"
+    $ echo "#{g == g} #{h == h} #{i == i} #{j == j} #{ok(k) ?? 0} #{ok(l) ?? 0}"
     $ echo "#{m} #{o} #{p} #{q}"
   }
 }

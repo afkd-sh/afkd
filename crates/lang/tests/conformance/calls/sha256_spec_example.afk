@@ -10,7 +10,7 @@ main :: proc(args: list[str]) {
     Err(e) => fail("git diff: #{e.message}")
   }
   key := str.sha256(text)
-  seen := fs.read_file(".reviewed") ?? ""
+  seen := ok(fs.read_file(".reviewed")) ?? ""
   if key == seen { return }
   match fs.sha256("dist/site — 日本.tar") {
     Ok(archive) => $ echo reviewing #{key} for #{archive}

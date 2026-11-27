@@ -75,7 +75,7 @@ named :: proc(job: Odd[int]) -> str {
 }
 
 judge :: proc(bot: Bot[Verdict]) -> bool {
-  (ask bot("ok?") ?? Verdict{ ok: false }).ok
+  (ok(ask bot("ok?")) ?? Verdict{ ok: false }).ok
 }
 
 read :: proc() -> int {
@@ -95,5 +95,5 @@ read :: proc() -> int {
   $ echo "#{many[0].value} #{swapped.first} #{fixed.second} #{given.second} #{len(forest)} #{job}"
   total := unslot(one) + written.value + swapped.second + fixed.first + ints.value
   kept := keep(3) + hold(4) + first_of([ 5 ], "夜", [ ]) + held(Box{ value: [ ], seen: [ ] })
-  total + len(parsed ?? [ ]) + dup.second + wrapped.value[0] + len(expected.seen) + kept
+  total + len(ok(parsed) ?? [ ]) + dup.second + wrapped.value[0] + len(expected.seen) + kept
 }

@@ -449,7 +449,7 @@ fn a_block_of_another_kind_in_a_description_is_no_test() {
 fn inspect_in_a_test_files_proc_is_only_for_tests() {
     let files = [
         ("daemon.afk", "import \"shared\"\n"),
-        ("shared/commits.afk", "ok :: proc() {\n}\n"),
+        ("shared/commits.afk", "fine :: proc() {\n}\n"),
         (
             "shared/commits_test.afk",
             "helper :: proc() {\n  inspect(1)\n}\n\ntest \"t\" {\n  helper()\n}\n",

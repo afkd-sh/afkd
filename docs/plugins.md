@@ -1736,7 +1736,7 @@ takes the `Issue` it posts on, a `body` and a named-only `reply_to` of type `Com
 config then answers one comment with another:
 
 ```text
-first := tracker.comment(TEAM, issue, "build is red") ?? fail("no comment")
+first := ok(tracker.comment(TEAM, issue, "build is red")) ?? fail("no comment")
 _ = tracker.comment(TEAM, issue, "fixed in #812 — 修正済み", reply_to=first)
 ```
 

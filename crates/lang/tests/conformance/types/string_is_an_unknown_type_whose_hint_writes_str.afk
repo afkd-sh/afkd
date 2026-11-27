@@ -29,14 +29,14 @@ width :: proc(text: string) -> int { // error: unknown type "string" // hint: wr
 }
 
 consult :: proc(a: claude.Agent[string]) -> str { // error: unknown type "string" // hint: write str
-  ask a("summarise the café diff — 差分 ✓") ?? ""
+  ok(ask a("summarise the café diff — 差分 ✓")) ?? ""
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     raw := "[\"夜間\", \"Zoë 🦀\"]"
-    one := json.decode[string](raw) ?? "" // error: unknown type "string" // hint: write str
-    all := json.decode[list[string]](raw) ?? [] // error: unknown type "string" // hint: write str
+    one := ok(json.decode[string](raw)) ?? "" // error: unknown type "string" // hint: write str
+    all := ok(json.decode[list[string]](raw)) ?? [] // error: unknown type "string" // hint: write str
     string := len(all)
     $ echo "#{greet(one)} #{string} #{consult(writer)}"
   }

@@ -92,7 +92,7 @@ roots :: proc(ok: bool) -> str {
 
 parse :: proc(s: str) -> int {
   parsed := int.from_str(s) // warning: int here is the std package, and a local of this proc shadows it // note: the local int is here (daemon.afk:95)
-  int := parsed ?? 0
+  int := ok(parsed) ?? 0
   int
 }
 

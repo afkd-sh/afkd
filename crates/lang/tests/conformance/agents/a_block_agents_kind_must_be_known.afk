@@ -15,5 +15,5 @@ spelt :: agent(scribe.scribe) // error: scribe.scribe is the main kind of plugin
 
 pick :: proc() -> str {
   writer :: agent(codex) { model "gpt-5.1-codex" } // error: agent kind codex is not imported in this file // hint: add import "ai:codex" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-  ask writer("write one line — 一行") ?? ""
+  ok(ask writer("write one line — 一行")) ?? ""
 }

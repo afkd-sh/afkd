@@ -6,7 +6,7 @@
 import "ai:claude"
 
 count :: proc(a: claude.Agent) -> int {
-  len(ask a("count the files") ?? "")
+  len(ok(ask a("count the files")) ?? "")
 }
 
 make :: proc() -> claude.Agent {

@@ -125,6 +125,10 @@ enum StdTy {
     /// `proc(x: A) -> C`: `fn.compose`'s, from its first proc's parameter to its second's
     /// return.
     Composed,
+    /// `result[T, E]`: a result of any value and error type, `ok`'s `r` (§3.5).
+    Fallible,
+    /// `T?`: `ok`'s, the `Ok` value of the call's result, or `nil`.
+    OkValue,
 }
 
 impl StdTy {
@@ -149,6 +153,7 @@ impl StdTy {
             Self::JsonData => ParamTy::JsonData,
             Self::ServiceName => ParamTy::ServiceName,
             Self::LaneName => ParamTy::LaneName,
+            Self::Fallible => ParamTy::AnyResult,
             ty => ParamTy::Is(ty.ty(agent)),
         }
     }
@@ -218,7 +223,9 @@ impl StdTy {
             | Self::Mapped
             | Self::Found
             | Self::Value
-            | Self::Composed => Type::Unknown,
+            | Self::Composed
+            | Self::Fallible
+            | Self::OkValue => Type::Unknown,
         }
     }
 
@@ -231,7 +238,8 @@ impl StdTy {
             Self::Added | Self::Value => "T",
             Self::Takes(shape) => shape.written(),
             Self::Mapped => "list[U]",
-            Self::Found => "T?",
+            Self::Found | Self::OkValue => "T?",
+            Self::Fallible => "result[T, E]",
             Self::Composed => "proc(x: A) -> C",
             _ => return None,
         })
@@ -397,6 +405,10 @@ impl StdFn {
                 Type::Map(_, value) => (**value).clone(),
                 _ => Type::Unknown,
             }))),
+            StdTy::OkValue => Some(match collection {
+                Type::Result(value, _) => Type::optional((**value).clone()),
+                _ => Type::Unknown,
+            }),
             _ => None,
         }
     }
@@ -795,6 +807,13 @@ static FUNCTIONS: &[StdFn] = &[
         "in a test, fails it unless `x` written as source is `want`; `afkd test --update` writes \
          `want` (§3.8)",
     ),
+    loads(fun(
+        None,
+        "ok",
+        &[pos("r", StdTy::Fallible)],
+        Some(StdTy::OkValue),
+        "the `Ok` value of `r`, or `nil` on `Err` (§3.5)",
+    )),
     // §14.2
     StdFn {
         error: Some(StdError::Of("fs")),
@@ -2169,6 +2188,15 @@ mod tests {
             );
         }
         assert_eq!(ret("len", &ints), None);
+        // `ok` gives the `Ok` type as an optional, which an optional `Ok` type flattens.
+        let found = Type::Result(Box::new(Type::Int), Box::new(Type::String));
+        assert_eq!(ret("ok", &found), Some(Type::optional(Type::Int)));
+        let maybe = Type::Result(
+            Box::new(Type::optional(Type::String)),
+            Box::new(Type::String),
+        );
+        assert_eq!(ret("ok", &maybe), Some(Type::optional(Type::String)));
+        assert_eq!(ret("ok", &Type::Int), Some(Type::Unknown));
         let slice = lookup(None, "slice").unwrap().signature();
         let to = &slice.params[2];
         assert_eq!((to.name.as_str(), to.named_only), ("to", true));
@@ -3371,6 +3399,7 @@ mod tests {
                 "int",
                 "float",
                 "fail",
+                "ok",
                 "env.get",
                 "time.to_unix",
                 "time.from_unix",

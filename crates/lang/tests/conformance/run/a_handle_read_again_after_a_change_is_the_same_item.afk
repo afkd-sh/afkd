@@ -11,8 +11,8 @@ Pinned :: struct { card: items.Card, note: str }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    claimed := items.card("c-7", "items:c-7", title="Fix the login page") ?? fail("no card")
-    again := items.card("c-7", "items:c-7", title="Fixed — 看板 ✓") ?? fail("no card")
+    claimed := ok(items.card("c-7", "items:c-7", title="Fix the login page")) ?? fail("no card")
+    again := ok(items.card("c-7", "items:c-7", title="Fixed — 看板 ✓")) ?? fail("no card")
     $ echo titles #{claimed.title} and #{again.title}
     $ echo equal #{claimed == again} unequal #{claimed != again}
     $ echo found #{contains([claimed], again)} #{contains([again], claimed)}

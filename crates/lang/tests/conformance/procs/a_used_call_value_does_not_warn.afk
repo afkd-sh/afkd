@@ -35,7 +35,7 @@ uses :: proc(p: str, card: kanban.Card) -> result[afkd.Process_Result, afkd.Proc
         Ok(_) => "passed"
         Err(e) => e.message
       }
-      $ echo #{tested} #{made} #{reply ?? ""}
+      $ echo #{tested} #{made} #{ok(reply) ?? ""}
     }
     Err(_) => { }
   }

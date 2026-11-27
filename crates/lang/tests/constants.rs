@@ -250,7 +250,7 @@ fn a_fail_fallback_gives_the_variable_where_it_is_set() {
 
 TOKEN  :: env.get("AFKD_TOKEN") ?? fail("AFKD_TOKEN is unset")
 EMPTY  :: env.get("AFKD_EMPTY") ?? (fail("AFKD_EMPTY is unset"))
-LANES  :: int.from_str(env.get("AFKD_LANES") ?? "") ?? fail("AFKD_LANES is no number")
+LANES  :: ok(int.from_str(env.get("AFKD_LANES") ?? "")) ?? fail("AFKD_LANES is no number")
 DIRS   :: [ env.get("AFKD_DIR") ?? fail("AFKD_DIR is unset"), "/srv/日本" ]
 SPLICE :: "[#{env.get("AFKD_TOKEN") ?? fail("AFKD_TOKEN is unset")}]"
 READER :: "#{TOKEN} ✓"
@@ -1357,7 +1357,7 @@ fn a_chain_of_procs_called_at_load_nests_at_most_256_deep() {
     // What a proc reaches is found on a work stack, so a chain of 10,000 procs is
     // scanned to the `sh` at its end in constant stack, and the error names every link.
     let n = 10_000;
-    let leaf = "  r := sh(\"uname -n\") ?? fail(\"uname failed\")\n  $ echo #{r.stdout}\n";
+    let leaf = "  r := ok(sh(\"uname -n\")) ?? fail(\"uname failed\")\n  $ echo #{r.stdout}\n";
     let (diagnostics, _) = on_a_2_mib_thread(vec![("daemon.afk".into(), proc_chain(n, leaf))]);
     let through: Vec<String> = (0..=n).map(|i| format!("p{i}")).collect();
     assert_eq!(

@@ -10,7 +10,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
   MAX_TRIES :: 3
 
   for _ in 0..<MAX_TRIES {
-    r := ask critic("is this diff safe to ship? #{diff}") ?? ""
+    r := ok(ask critic("is this diff safe to ship? #{diff}")) ?? ""
     if r == "yes" { return true }
   }
   false
@@ -19,7 +19,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 site :: service(interval) {
   every 30m
   on_run proc(run: afkd.Run) {
-    ok := review(run, "rename ünï — 日本")
-    $ echo #{ok}
+    safe := review(run, "rename ünï — 日本")
+    $ echo #{safe}
   }
 }

@@ -559,7 +559,7 @@ LABELED :: json.decode[Labels[Row]](TEXT)
 REPO    :: json.decode[shared.Repo](TEXT)
 
 rows_of :: proc(text: str) -> list[Row] {
-  rows: list[Row] = json.decode(text) ?? [ ]
+  rows: list[Row] = ok(json.decode(text)) ?? [ ]
   rows
 }
 

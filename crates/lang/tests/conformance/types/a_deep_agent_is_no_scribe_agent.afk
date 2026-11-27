@@ -16,12 +16,12 @@ draft :: proc(a: scribe.Agent, task: str) -> result[scribe.Reply, scribe.Error] 
 
 ponder :: proc(a: scribe.Deep_Agent) -> bool {
   r: result[str, scribe.Error] = ask a("think it over ✓")
-  (r ?? "") != ""
+  (ok(r) ?? "") != ""
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    notes := draft(thinker, run.id) ?? fail("no notes") // error: expected scribe.Agent, found scribe.Deep_Agent // note: parameter a of draft is declared here (daemon.afk:9)
+    notes := ok(draft(thinker, run.id)) ?? fail("no notes") // error: expected scribe.Agent, found scribe.Deep_Agent // note: parameter a of draft is declared here (daemon.afk:9)
     $ echo "#{notes.value} #{notes.score}"
   }
 }

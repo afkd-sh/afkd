@@ -29,17 +29,17 @@ deep :: agent(claude) -> map[str, list[Bad_File?]]
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    label: str = ask plain("hi ✓") ?? ""
-    same: str = ask writer("hi") ?? ""
-    n: int = ask count("how many?") ?? 0
-    x: float = ask ratio("what share?") ?? 0.5
-    ok: bool = ask yes("safe to ship?") ?? false
-    l: Level = ask grader("how bad?") ?? Low
+    label: str = ok(ask plain("hi ✓")) ?? ""
+    same: str = ok(ask writer("hi")) ?? ""
+    n: int = ok(ask count("how many?")) ?? 0
+    x: float = ok(ask ratio("what share?")) ?? 0.5
+    safe: bool = ok(ask yes("safe to ship?")) ?? false
+    l: Level = ok(ask grader("how bad?")) ?? Low
     found := ask finder("find all invalid files in the dir — 日本")
-    files: list[Bad_File] = found ?? []
-    m: map[str, int] = ask counts("count them") ?? {}
-    d := ask deep("group them") ?? {}
-    $ echo "#{label} #{same} #{n} #{x} #{ok} #{l} #{len(files)} #{len(m)} #{len(d)}"
+    files: list[Bad_File] = ok(found) ?? []
+    m: map[str, int] = ok(ask counts("count them")) ?? {}
+    d := ok(ask deep("group them")) ?? {}
+    $ echo "#{label} #{same} #{n} #{x} #{safe} #{l} #{len(files)} #{len(m)} #{len(d)}"
     match ask one("the worst one") {
       Ok(worst) => $ echo "#{worst.path} #{worst.level}"
       Err(e) => fail(e.message)
@@ -58,15 +58,15 @@ site :: service(manual) {
     }
     a := finder
     for each in [ finder, a ] {
-      for bad in ask each("again") ?? [] {
+      for bad in ok(ask each("again")) ?? [] {
         $ echo "#{bad.path} #{bad.reason} #{bad.level} #{bad.lines["日本"] ?? 0}"
       }
     }
     chat := claude.session(finder, key="files")
     turn := ask chat("and now?")
-    more: list[Bad_File] = turn ?? []
+    more: list[Bad_File] = ok(turn) ?? []
     tally := codex.session(count)
-    total: int = ask tally("and now?") ?? 0
+    total: int = ok(ask tally("and now?")) ?? 0
     $ echo "#{len(more)} #{total}"
   }
 }

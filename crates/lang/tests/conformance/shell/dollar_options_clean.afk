@@ -25,7 +25,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     wait := 10s
     level: Level = Low
-    r := ship("web — 本番") ?? fail("no ship")
+    r := ok(ship("web — 本番")) ?? fail("no ship")
     match level {
       Low => $(timeout=wait) echo #{r.duration} low
       High => $ echo high

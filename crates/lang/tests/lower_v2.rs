@@ -447,8 +447,8 @@ site :: service(manual) {
 fn settings_and_defaults_bind_what_std_calls_give_at_load() {
     // reference §5.3, §6.2: a setting and a parameter's default call the std functions that
     // compute as a constant does, at each load. Two loads under two environments bind two
-    // answers: the sandbox's dirs and the queue's capacity, a result's `Ok` value or, for
-    // its `Err`, the right of its `??`. The work_dir and the default are the same in both.
+    // answers: the sandbox's dirs and the queue's capacity, an `ok(…)` result's `Ok` value or,
+    // for its `Err`, the right of its `??`. The work_dir and the default are the same in both.
     let src = r#"import "afkd"; import "svc:manual"
 import "std:env"
 import "std:int"
@@ -474,7 +474,7 @@ repo_jail :: jail {
   read_write path.join([ HOME, ".cache", str.lower(USER) ])
 }
 
-stages :: queue { capacity int.from_str(env.get("STAGES") ?? "—") ?? math.max([ len(LANES), 2 ]) }
+stages :: queue { capacity ok(int.from_str(env.get("STAGES") ?? "—")) ?? math.max([ len(LANES), 2 ]) }
 
 site :: service(manual) {
   work_dir path.dir("/srv/app/日本 ✓/x")
@@ -809,7 +809,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
   MAX_TRIES :: 3
 
   for _ in 0..<MAX_TRIES {
-    r := ask critic("is this diff safe to ship? #{diff}") ?? ""
+    r := ok(ask critic("is this diff safe to ship? #{diff}")) ?? ""
     if r == "yes" { return true }
   }
   helper(diff)
@@ -819,8 +819,8 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 site :: service(interval) {
   every 30m
   on_run proc(run: afkd.Run) {
-    ok := review(run, "rename ünï — 日本")
-    $ echo #{ok}
+    safe := review(run, "rename ünï — 日本")
+    $ echo #{safe}
   }
 }
 "#,

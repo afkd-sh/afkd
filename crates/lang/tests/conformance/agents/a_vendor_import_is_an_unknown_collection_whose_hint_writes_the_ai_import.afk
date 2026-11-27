@@ -14,13 +14,13 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 reviewer :: agent(cx) { model "gpt-5.1-codex" }
 
 count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
-  len(ask a("find every invalid file — 日本 ✓") ?? [])
+  len(ok(ask a("find every invalid file — 日本 ✓")) ?? [])
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     notes := claude.session(finder, key="files")
     review: result[str, cx.Error] = ask reviewer("review #{count(finder)} files")
-    $ echo "#{len(ask notes("again") ?? [])} #{review ?? ""}"
+    $ echo "#{len(ok(ask notes("again")) ?? [])} #{ok(review) ?? ""}"
   }
 }

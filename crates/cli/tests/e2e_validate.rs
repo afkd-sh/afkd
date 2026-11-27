@@ -22,7 +22,7 @@
 //! provider's settings file takes the bare word only, and takes `nil` for an optional key, and
 //! refuses it, with the nil hint, for any other. A `fail(…)` on the right of `??` in a constant,
 //! a setting or a plugin's settings file fails the load at the `fail` only when its variable is
-//! unset. A setting's `int.from_str(…) ?? fallback` is range-checked as the `Ok` value it
+//! unset. A setting's `ok(int.from_str(…)) ?? fallback` is range-checked as the `Ok` value it
 //! loads to, and as its fallback on `Err`. The webhook lesson fails its load naming
 //! `DEPLOY_HOOK_SECRET` while that variable is unset. A load that a missing variable fails,
 //! through a proc a setting calls or a computed password that is `nil`, hints at setting the
@@ -352,7 +352,7 @@ fn none_is_no_settings_word_and_password_nil_stays() {
             "manual",
             "",
             "    jailed work_jail {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
-             _ = ask cold(\"summarise the notes — 日本語 ✓\\nthen list the risks\") ?? fail(\"no summary\")\n",
+             _ = ok(ask cold(\"summarise the notes — 日本語 ✓\\nthen list the risks\")) ?? fail(\"no summary\")\n",
         );
         let daemon = "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n";
         main(&format!("{daemon}\n{jail}\n{cold}\n{notes}"))
@@ -1080,7 +1080,7 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
     assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
 
     let dir = dir_with_config(
-        "probe :: proc() -> str {\n  r := sh(\"uname -n\") ?? fail(\"no host\")\n  r.stdout\n}\n\n\
+        "probe :: proc() -> str {\n  r := ok(sh(\"uname -n\")) ?? fail(\"no host\")\n  r.stdout\n}\n\n\
          host_name :: proc() -> str {\n  probe()\n}\n\nHOST :: host_name()\n",
     );
     let (stdout, stderr, code) = validate(dir.path());
@@ -1502,7 +1502,7 @@ fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
     assert!(!stderr.contains("error: "), "{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
 
-    let hint = "hint: the fail(…) after ?? runs when the left side is nil or an Err at load; \
+    let hint = "hint: the fail(…) after ?? runs when the left side is nil at load; \
                 set what the left side reads, or give ?? a value to fall back on";
     for (unset, failed) in [
         (
@@ -1534,14 +1534,14 @@ fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
 
 #[test]
 fn a_settings_range_check_reads_a_results_ok_value() {
-    // A setting whose value is a result's `?? fallback` is checked as the value it loads to,
-    // as a run's `??` gives it (reference §3.5, §9.1): an unset variable's `"99"` parses to an
-    // `Ok(99)`, out of a lane's range, and is one error at the value; a variable in range, and
-    // one that is no number, whose `Err` takes the fallback, are valid.
+    // A setting whose value is `ok(result) ?? fallback` is checked as the value it loads to,
+    // as a run's `ok(…) ??` gives it (reference §3.5, §9.1): an unset variable's `"99"` parses
+    // to an `Ok(99)`, out of a lane's range, and is one error at the value; a variable in
+    // range, and one that is no number, whose `Err` takes the fallback, are valid.
     let config = "import \"std:env\"; import \"std:int\"\n\n\
                   // 夜間 — the hand lanes, off the environment\n\
                   wide :: queue { capacity \
-                  int.from_str(env.get(\"AFKD_E2E_HAND_LANES\") ?? \"99\") ?? 1 }\n";
+                  ok(int.from_str(env.get(\"AFKD_E2E_HAND_LANES\") ?? \"99\")) ?? 1 }\n";
     let dir = dir_with_config(config);
     let validate_with = |vars: &[(&str, &str)]| {
         let out = run_subcommand_with_env(dir.path(), "validate", vars);
@@ -1567,6 +1567,36 @@ fn a_settings_range_check_reads_a_results_ok_value() {
         assert!(!stderr.contains("error: "), "{set}:\n{stderr}");
         assert!(stdout.contains(": valid"), "{set}:\n{stdout}");
     }
+}
+
+#[test]
+fn a_result_on_the_left_of_a_fallback_is_refused_and_ok_drops_it() {
+    // `??` takes a `T?` alone (reference §3.5): a result there is one error at the left side,
+    // with the hint to read the error with `match` or to drop it with `ok(…)`, and the same
+    // config written with `ok(…)` is valid.
+    let config = |left: &str| {
+        format!(
+            "import \"afkd\"; import \"svc:manual\"; import \"std:fs\"\n\n\
+             site :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    \
+             x := {left} ?? [ ]\n    $ echo \"記録 #{{len(x)}}\"\n  }}\n}}\n"
+        )
+    };
+    let dir = dir_with_config(&config("fs.glob(\"*\")"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let error = "daemon.afk:5:10: error: ?? takes a T?, found result[list[str], fs.Error]";
+    assert_eq!(stderr.matches(error).count(), 1, "{stderr}");
+    let hint =
+        "hint: read the error with match: match fs.glob(\"*\") { Ok(v) => …; Err(e) => … }, \
+                or drop it where it shows: ok(fs.glob(\"*\")) ?? …";
+    assert_eq!(stderr.matches(hint).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+
+    let dir = dir_with_config(&config("ok(fs.glob(\"*\"))"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("error: "), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 #[test]

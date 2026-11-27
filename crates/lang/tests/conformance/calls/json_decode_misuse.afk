@@ -3,7 +3,7 @@
 // json.decode's brackets hold a type, read as a parameter's type is: a local, a parameter,
 // a constant, a proc, a function or a namespace named there is no type, reported as a
 // parameter typed so is. Brackets that spell no type are named, and so is a call with no
-// type to read, without brackets and not on the left of a `??` that gives a declared local
+// type to read, without brackets and not on the left of an `ok(…) ??` that gives a declared local
 // its value; json.decode takes the text alone; and the call returns a result. A type
 // anywhere else is no value.
 import "std:env"
@@ -32,16 +32,16 @@ main :: proc(args: list[str]) {
   _ = json.decode[env.HOME](t) // error: unknown type "env.HOME"
   _ = json.decode[1](t) // error: the brackets after json.decode hold the type it reads // hint: write a type, as in json.decode[list[Row]](text)
   _ = json.decode["Zoë 🦀"](t) // error: the brackets after json.decode hold the type it reads
-  _ = json.decode(t) // error: json.decode has no type to read the text as // hint: write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = json.decode(text) ?? [ ]
-  rows := json.decode(t) ?? [ ] // error: json.decode has no type to read the text as
+  _ = json.decode(t) // error: json.decode has no type to read the text as // hint: write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = ok(json.decode(text)) ?? [ ]
+  rows := ok(json.decode(t)) ?? [ ] // error: json.decode has no type to read the text as
   r: result[Row, json.Error] = json.decode(t) // error: json.decode has no type to read the text as
   mut kept: list[str] = [ "日本 ✓" ]
-  kept = json.decode(t) ?? [ ] // error: json.decode has no type to read the text as
-  d: duration = json.decode(t) ?? 0s // error: json.decode reads JSON data, not a duration
+  kept = ok(json.decode(t)) ?? [ ] // error: json.decode has no type to read the text as
+  d: duration = ok(json.decode(t)) ?? 0s // error: json.decode reads JSON data, not a duration
   _ = json.decode(t, Row) // error: json.decode has no type to read the text as // error: struct "Row" is a type, not a value // error: json.decode takes 1 positional argument
   _ = json.decod(t, "日本 ✓") // error: std namespace json has no member "decod" // hint: did you mean "decode"?
   x: Row = json.decode[Row](t) // error: expected Row, found result[Row, json.Error] // note: local x is declared here (daemon.afk:43)
-  y := json.decode[Row](t) ?? fail("no row")
+  y := ok(json.decode[Row](t)) ?? fail("no row")
   _ = json.decode[Rwo](t) // error: unknown type "Rwo" // hint: did you mean "Row"?
   _ = json.decode[Row??](t) // error: a type is optional once // hint: write `Row?`
   _ = len(list[int]?) // error: a type is not a value // hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's brackets take

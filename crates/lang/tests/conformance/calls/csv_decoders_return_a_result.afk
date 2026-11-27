@@ -16,7 +16,7 @@ tally :: proc(text: str) -> (list[map[str, str]], list[list[str]], str) {
       fail("#{at}: #{err.message}")
     }
   }
-  rows := csv.decode_rows(text, sep=(";")) ?? [ ]
+  rows := ok(csv.decode_rows(text, sep=(";"))) ?? [ ]
   match csv.decode(text, sep=COMMA) {
     Ok(_) => $ echo decoded
     Err(late) => return [ ], [ ], late.message

@@ -42,7 +42,7 @@ use alias::AliasEnds;
 mod alias;
 
 /// The prelude words (§14.1), its functions.
-pub(crate) const PRELUDE: [&str; 18] = [
+pub(crate) const PRELUDE: [&str; 19] = [
     "sh",
     "exec",
     "queue",
@@ -61,6 +61,7 @@ pub(crate) const PRELUDE: [&str; 18] = [
     "float",
     "fail",
     "inspect",
+    "ok",
 ];
 
 /// The boolean literals, which a did-you-mean for an unknown name offers (§2.6).
@@ -68,7 +69,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 45] = [
+const RESERVED: [&str; 46] = [
     "package",
     "import",
     "proc",
@@ -114,6 +115,7 @@ const RESERVED: [&str; 45] = [
     "float",
     "fail",
     "inspect",
+    "ok",
 ];
 
 /// Whether a bare word in a type position names a primitive type (§5.1).

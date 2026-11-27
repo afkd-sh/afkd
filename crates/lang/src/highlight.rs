@@ -243,6 +243,8 @@ fn word_role(
         | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
         | "fail" | "inspect" => Role::Identity,
         "queue" | "unqueue" if next(TokenKind::LParen) => Role::Identity,
+        // The prelude's `ok(…)`; a result's field `ok:` and a local `ok` are names.
+        "ok" if !after_dot && next(TokenKind::LParen) => Role::Identity,
         "jail" | "queue" | "service" | "daemon" => Role::Structure,
         // A member after a `.` is a package's own: `claude.agent(…)`.
         "agent" if !after_dot => Role::Structure,

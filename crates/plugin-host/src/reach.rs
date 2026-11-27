@@ -313,11 +313,7 @@ fn expr_refs(
         }
         ir::Expr::Str(parts) => part_refs(parts, config, refs, seen_workflows),
         ir::Expr::Shell(line) => shell_refs(line, config, refs, seen_workflows),
-        ir::Expr::Binary { op: _, lhs, rhs }
-        | ir::Expr::UnwrapOr {
-            result: lhs,
-            fallback: rhs,
-        } => {
+        ir::Expr::Binary { op: _, lhs, rhs } => {
             expr_refs(lhs, config, refs, seen_workflows);
             expr_refs(rhs, config, refs, seen_workflows);
         }

@@ -9,8 +9,8 @@ Page :: struct { ids: list[str], total: int }
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := sh("printf '%s' '{\"ids\":[\"6ac7…\",\"日本 ✓\"],\"total\":690}'") ?? fail("no page")
-    found := json.decode[Page](page.stdout) ?? fail("no catalog")
+    page := ok(sh("printf '%s' '{\"ids\":[\"6ac7…\",\"日本 ✓\"],\"total\":690}'")) ?? fail("no page")
+    found := ok(json.decode[Page](page.stdout)) ?? fail("no catalog")
     _ = json.string(page.stdout, "ids[0]") // error: std namespace json has no member "string" // hint: its members are decode and encode
     _ = json.strings(page.stdout, "ids") // error: std namespace json has no member "strings" // hint: its members are decode and encode
     $ echo #{len(found.ids)} #{found.total}

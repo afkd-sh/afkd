@@ -11,9 +11,9 @@ go :: proc(p: str) {
     Ok(text) => notes = text
     Err(err) => $ echo "#{err.message} — #{err.path}"
   }
-  prompt := fs.read_file("#{NOTES}/prompt.md") ?? ""
+  prompt := ok(fs.read_file("#{NOTES}/prompt.md")) ?? ""
   _ = ask builder(prompt)
-  text := (fs.read_file(p)) ?? ""
+  text := ok((fs.read_file(p))) ?? ""
   mut read: result[str, fs.Error] = fs.read_file(p)
   read = fs.read_file("#{NOTES}/日本.md")
   _ = fs.read_file(p)

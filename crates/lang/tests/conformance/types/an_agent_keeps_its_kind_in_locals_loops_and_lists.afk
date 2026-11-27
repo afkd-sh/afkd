@@ -15,7 +15,7 @@ site :: service(manual) {
     )
     for w in [builder, critic] {
       s := ask w("check #{run.id}")
-      $ echo "#{r ?? ""} #{s ?? ""} #{a.cost} #{w.cost}"
+      $ echo "#{ok(r) ?? ""} #{ok(s) ?? ""} #{a.cost} #{w.cost}"
     }
     q := reviewer
     _ = ask q("review")

@@ -487,6 +487,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
                 "float",
                 "fail",
                 "inspect",
+                "ok",
             ],
         ),
     ] {
@@ -2963,7 +2964,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
                    afkd.run(\"cleanup_pass\")\n\
                    afkd.stop(self)\n\
                    afkd.run(\"shared.nightly\")\n\
-                   _ = ask reviewer(\"again, #{run.id}\") ?? fail(\"no review\")\n";
+                   _ = ok(ask reviewer(\"again, #{run.id}\")) ?? fail(\"no review\")\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
     // prompt's, the comment's and the command's prose never became a definition.
@@ -2986,7 +2987,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // A call of a parameter, a local or a loop variable frames nothing: the fence already
     // has that agent, and a second one of the same name would clash with it.
     let bound =
-        "consult :: proc(a: claude.Agent, prompt: str) -> str {\n  r := ask a(prompt) ?? \"\"\n  \
+        "consult :: proc(a: claude.Agent, prompt: str) -> str {\n  r := ok(ask a(prompt)) ?? \"\"\n  \
                  for b in [ a ] {\n    _ = ask b(r)\n  }\n  return r\n}\n";
     assert_eq!(frame_definitions(bound, afkd_app::agents()), "");
 

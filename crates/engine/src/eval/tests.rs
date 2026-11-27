@@ -1694,7 +1694,7 @@ const SERVED: &str = r#"
 /// Returns what it printed.
 locate :: proc() -> str {
   $ pwd
-  (exec([ "pwd" ]) ?? fail("no output")).stdout
+  (ok(exec([ "pwd" ])) ?? fail("no output")).stdout
 }
 
 /// Waits an hour.
@@ -3428,7 +3428,7 @@ fn an_env_scope_opens_no_node() {
 #[test]
 fn a_worktree_scope_moves_the_current_directory_in() {
     let h = Harness::new(
-        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p := fs.read_file(\"notes.md\") ?? \"\"\n  $ printf %s #{p}\n}\nsh(\"after\")",
+        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p := ok(fs.read_file(\"notes.md\")) ?? \"\"\n  $ printf %s #{p}\n}\nsh(\"after\")",
         "",
     );
     h.fs.put("/wt/run1/notes.md", "wt ✓ notes\n日本");
@@ -4353,7 +4353,7 @@ fn sh_returns_a_result() {
 
     // A span rounds to the millisecond in the language; the node keeps its own whole ones.
     let h = Harness::new(
-        "up := sh(\"x\") ?? fail(\"x failed\")\ndown := sh(\"y\") ?? fail(\"y failed\")\n$ echo #{up.duration} #{down.duration}",
+        "up := ok(sh(\"x\")) ?? fail(\"x failed\")\ndown := ok(sh(\"y\")) ?? fail(\"y failed\")\n$ echo #{up.duration} #{down.duration}",
         "",
     );
     for micros in [999_600, 999_400] {
@@ -5495,7 +5495,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
   MAX_TRIES :: 3
 
   for _ in 0..<MAX_TRIES {
-    r := ask critic("is this diff safe to ship? #{diff}") ?? ""
+    r := ok(ask critic("is this diff safe to ship? #{diff}")) ?? ""
     if r == "yes" { return true }
   }
   return false
@@ -5541,7 +5541,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
     // on) is what the agent has spent; its node closes at that span. A failed send gives
     // the fallback.
     let mut h = Harness::new(
-        "r := ask builder(\"is it safe?\")\n$ printf %s #{r ?? \"\"}\n$ echo #{builder.duration}\nf := ask builder(\"again\")\n$ printf %s #{f ?? \"(nil)\"}",
+        "r := ask builder(\"is it safe?\")\n$ printf %s #{ok(r) ?? \"\"}\n$ echo #{builder.duration}\nf := ask builder(\"again\")\n$ printf %s #{ok(f) ?? \"(nil)\"}",
         AGENTS,
     );
     h.clock = SteppingClock::new([], Duration::from_secs(2));
@@ -5597,7 +5597,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: agent(codex) -> map[str, int] {\n  timeout 5m\n}\nr := ask counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: agent(codex) -> map[str, int] {\n  timeout 5m\n}\nr := ask counter(\"count the files — 日本\")\nm := ok(r) ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
         "",
     );
     h.worker.push(finished(
@@ -5824,7 +5824,7 @@ fn a_typed_reply_decodes_into_the_member_it_names() {
     );
 
     let h = Harness::new(
-        "for _ in 0..<5 {\n  b := ask builder(\"build it\") ?? Build.Queued\n  match b {\n    Queued => $ echo queued\n    Running(lane) => $ echo running #{lane}\n    Failed(why, code) => $ echo failed #{why} #{code}\n    Done(ran) => $ echo done #{ran.sha} #{ran.took}\n  }\n}",
+        "for _ in 0..<5 {\n  b := ok(ask builder(\"build it\")) ?? Build.Queued\n  match b {\n    Queued => $ echo queued\n    Running(lane) => $ echo running #{lane}\n    Failed(why, code) => $ echo failed #{why} #{code}\n    Done(ran) => $ echo done #{ran.sha} #{ran.took}\n  }\n}",
         VERDICTS,
     );
     for text in [
@@ -5879,7 +5879,7 @@ fn a_failed_send_never_fails_the_run() {
             check: |_| {},
         },
         Row {
-            body: "if (ask builder(\"fix it\") ?? \"\") != \"\" {\n  $ echo yes\n} else {\n  $ echo no\n}",
+            body: "if (ok(ask builder(\"fix it\")) ?? \"\") != \"\" {\n  $ echo yes\n} else {\n  $ echo no\n}",
             rest: AGENTS,
             replies: &[|| RunOutcome::Unfinished],
             seen: &["echo no"],
@@ -5916,7 +5916,7 @@ fn a_failed_send_never_fails_the_run() {
 #[test]
 fn session_fresh_per_item_and_shared_key_by_service_and_agent() {
     let src = service(
-        "a := ask cold(\"one\")\nb := ask groomer(\"two\")\nc := ask keeper(\"three\")\n$ echo #{a ?? \"\"} #{b ?? \"\"} #{c ?? \"\"}",
+        "a := ask cold(\"one\")\nb := ask groomer(\"two\")\nc := ask keeper(\"three\")\n$ echo #{ok(a) ?? \"\"} #{ok(b) ?? \"\"} #{ok(c) ?? \"\"}",
         "",
     )
     .replacen(
@@ -6225,7 +6225,7 @@ fn a_local_agent_runs_with_the_settings_its_call_was_made_with() {
     // agent the load declared, as a `::` one is.
     let h = Harness::new(
         "$ echo #{pick(\"claude-sonnet-5 — 日本 ✓\")} #{pick(\"opus\")}\nplain := claude.agent(model=\"haiku\")\nask plain(\"hi\")",
-        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.High\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  consult(writer)\n  chat := claude.session(writer)\n  ask chat(\"again\")\n  return ask writer(\"write one line about #{model}\") ?? fail(\"no line\")\n}\n\nconsult :: proc(a: claude.Agent) {\n  ask a(\"through a parameter\")\n}\n",
+        "\npick :: proc(model: str) -> str {\n  effort := claude.Effort.High\n  writer := claude.agent(model=model, effort=effort, timeout=5m)\n  consult(writer)\n  chat := claude.session(writer)\n  ask chat(\"again\")\n  return ok(ask writer(\"write one line about #{model}\")) ?? fail(\"no line\")\n}\n\nconsult :: proc(a: claude.Agent) {\n  ask a(\"through a parameter\")\n}\n",
     );
     for _ in 0..7 {
         h.worker.push(RunOutcome::finished());
@@ -6723,7 +6723,7 @@ site :: service(daily) {
   at [ "02:00" ]
 
   on_run proc(run: afkd.Run) {
-    notes := fs.read_file("#{run.scratch_dir}/notes.md") ?? ""
+    notes := ok(fs.read_file("#{run.scratch_dir}/notes.md")) ?? ""
     $ echo #{notes}
   }
 }
@@ -6749,7 +6749,7 @@ fn the_std_imports_example_runs() {
 #[test]
 fn fs_read_file_gives_ok_or_err() {
     let h = Harness::new(
-        "mut text := \"no notes\"\nmut reason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  Ok(read) => text = read\n  Err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := fs.read_file(\"notes ünï.md\") ?? \"unread\"\nt3 := (fs.read_file(\"gone.md\")) ?? \"\"\nmut a: result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  Ok(read) => $ printf %s #{read}\n  Err(y) => $ printf %s #{y.path} #{y.message}\n}",
+        "mut text := \"no notes\"\nmut reason := \"none\"\nmatch fs.read_file(\"gone.md\") {\n  Ok(read) => text = read\n  Err(err) => reason = \"#{err.message} at #{err.path}\"\n}\nt2 := ok(fs.read_file(\"notes ünï.md\")) ?? \"unread\"\nt3 := ok((fs.read_file(\"gone.md\"))) ?? \"\"\nmut a: result[str, fs.Error] = fs.read_file(\"notes ünï.md\")\na = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} [#{t3}]\nmatch a {\n  Ok(read) => $ printf %s #{read}\n  Err(y) => $ printf %s #{y.path} #{y.message}\n}",
         "",
     );
     h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
@@ -6772,7 +6772,7 @@ fn sha256_digests_text_and_files_or_hands_back_why() {
     // that cannot be read, whose path is the one the call was given. Neither call is a
     // node of its own.
     let h = Harness::new(
-        "$ echo #{str.sha256(\"日本 ✓\")}\nrel := fs.sha256(\"notes ünï.md\") ?? \"unread\"\nabs := fs.sha256(\"/srv/ノート/abc.txt\") ?? \"unread\"\n$ echo #{rel} #{abs}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  match fs.sha256(path) {\n    Ok(digest) => $ echo #{digest}\n    Err(err) => $ echo #{err.message} #{err.path}\n  }\n}\n_ = fs.sha256(\"gone ✓.md\")",
+        "$ echo #{str.sha256(\"日本 ✓\")}\nrel := ok(fs.sha256(\"notes ünï.md\")) ?? \"unread\"\nabs := ok(fs.sha256(\"/srv/ノート/abc.txt\")) ?? \"unread\"\n$ echo #{rel} #{abs}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  match fs.sha256(path) {\n    Ok(digest) => $ echo #{digest}\n    Err(err) => $ echo #{err.message} #{err.path}\n  }\n}\n_ = fs.sha256(\"gone ✓.md\")",
         "",
     );
     h.fs.put("/work/notes ünï.md", "日本 ✓");
@@ -7015,10 +7015,10 @@ wrote := match fs.write_file("notes ünï/plan ✓.md", text) {
   Ok(_) => true
   Err(_) => false
 }
-back := fs.read_file("notes ünï/plan ✓.md") ?? "unread"
+back := ok(fs.read_file("notes ünï/plan ✓.md")) ?? "unread"
 $ printf %s #{wrote} #{back == text} #{back}
 fs.write_file("notes ünï/plan ✓.md", "second")
-again := fs.read_file("notes ünï/plan ✓.md") ?? "unread"
+again := ok(fs.read_file("notes ünï/plan ✓.md")) ?? "unread"
 $ printf %s #{again}"##,
         "",
     );
@@ -7490,7 +7490,7 @@ fn git_calls_run_their_command_line_and_read_its_end() {
     assert_eq!(statuses, [NodeStatus::Ok, NodeStatus::Failed]);
 
     let h = Harness::new(
-        "m1 := git.is_merged(\"feat/ünï\", into=\"master\") ?? false\nm2 := git.is_merged(\"abc123\", into=\"master\") ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  Ok(m3) => $ echo #{m3}\n  Err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  Ok(m4) => $ echo #{m4}\n  Err(e4) => $ printf %s #{e4.message}\n}\nm5 := git.is_merged(\"main\", into=\"feat/日本 it's\") ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
+        "m1 := ok(git.is_merged(\"feat/ünï\", into=\"master\")) ?? false\nm2 := ok(git.is_merged(\"abc123\", into=\"master\")) ?? true\n$ echo #{m1} #{m2}\nmatch git.is_merged(\"nope\", into=\"master\") {\n  Ok(m3) => $ echo #{m3}\n  Err(e3) => $ printf %s #{e3.message}\n}\nmatch git.is_merged(\"feat/日本 it's\", into=\"main\") {\n  Ok(m4) => $ echo #{m4}\n  Err(e4) => $ printf %s #{e4.message}\n}\nm5 := ok(git.is_merged(\"main\", into=\"feat/日本 it's\")) ?? false\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -7557,25 +7557,25 @@ fn git_said(end: ShellEnd, stdout: &str, stderr: &str) -> ShellOutcome {
 #[test]
 fn git_reads_run_their_command_lines_and_read_their_answers() {
     let h = Harness::new(
-        r#"sha := git.rev_parse("--hard") ?? "failed"
+        r#"sha := ok(git.rev_parse("--hard")) ?? "failed"
 match git.rev_parse("feat/日本 it's") {
   Ok(other) => $ printf %s #{sha} #{other}
   Err(e2) => $ printf %s #{sha} #{e2.message}
 }
-b1 := git.current_branch() ?? "failed"
-b2 := git.current_branch() ?? "failed"
-b3 := git.current_branch() ?? "failed"
+b1 := ok(git.current_branch())
+b2 := ok(git.current_branch())
+b3 := ok(git.current_branch())
 match git.current_branch() {
   Ok(b4) => $ printf %s #{b4 ?? "detached"}
   Err(e4) => $ printf %s #{b1 ?? "none"} #{b2 ?? "none"} #{b3 ?? "detached"} #{e4.message}
 }
-c1 := git.is_clean() ?? false
-c2 := git.is_clean() ?? true
+c1 := ok(git.is_clean()) ?? false
+c2 := ok(git.is_clean()) ?? true
 match git.is_clean() {
   Ok(c3) => $ printf %s #{c3}
   Err(e6) => $ printf %s #{c1} #{c2} #{e6.message}
 }
-f1 := git.changed_files("--hard") ?? [ ]
+f1 := ok(git.changed_files("--hard")) ?? [ ]
 for f in f1 {
   $ printf '<%s>' #{f}
 }
@@ -8314,7 +8314,7 @@ fn a_scripts_lane_calls_go_to_its_daemon_through_the_reporter() {
     // The read is the daemon's answer, the set and the reset are sent, and a capacity out
     // of range is refused before anything is sent, as in a daemon's run.
     let mut h = Harness::new(
-        &with_worked("lane := \"ops.重い\"\nn := afkd.get_capacity(lane) ?? -1\ns := afkd.set_capacity(lane, 2)\nr := afkd.reset_capacity(lane)\nwide := 40\nbig := afkd.set_capacity(lane, wide)\nnope := \"nope\"\nmissing := afkd.get_capacity(nope) ?? -1\nmatch r {\n  Ok(_) => { }\n  Err(r_err) => match big {\n    Ok(_) => { }\n    Err(big_err) => {\n      $ echo #{n} #{worked(s)} #{missing} [#{r_err.service}] #{r_err.message} / #{big_err.message}\n    }\n  }\n}"),
+        &with_worked("lane := \"ops.重い\"\nn := ok(afkd.get_capacity(lane)) ?? -1\ns := afkd.set_capacity(lane, 2)\nr := afkd.reset_capacity(lane)\nwide := 40\nbig := afkd.set_capacity(lane, wide)\nnope := \"nope\"\nmissing := ok(afkd.get_capacity(nope)) ?? -1\nmatch r {\n  Ok(_) => { }\n  Err(r_err) => match big {\n    Ok(_) => { }\n    Err(big_err) => {\n      $ echo #{n} #{worked(s)} #{missing} [#{r_err.service}] #{r_err.message} / #{big_err.message}\n    }\n  }\n}"),
         "",
     );
     h.reporter = Arc::new(RecordingReporter::new().answering([
@@ -8357,7 +8357,7 @@ fn a_call_with_a_daemon_goes_to_that_daemon_even_from_a_daemons_run() {
     // on, never deferred.
     let mut h = Harness::new(
         &with_worked(&format!(
-            "orion := afkd.connect(\"orion\", password=\"{SECRET}\")\na := afkd.stop(\"site\", daemon=orion, wait=true, timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, daemon=orion)\nn := afkd.get_capacity(\"ops.重い\", daemon=orion) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", daemon=orion)\nl := afkd.reload(daemon=orion)\nq := afkd.quit(daemon=orion)\nmatch l {{\n  Ok(_) => {{ }}\n  Err(e) => {{\n    $ echo #{{worked(a)}} #{{worked(b)}} #{{n}} #{{worked(r)}} #{{worked(q)}} [#{{e.service}}] #{{e.message}}\n  }}\n}}"
+            "orion := afkd.connect(\"orion\", password=\"{SECRET}\")\na := afkd.stop(\"site\", daemon=orion, wait=true, timeout=2h)\nb := afkd.set_capacity(\"ops.重い\", 2, daemon=orion)\nn := ok(afkd.get_capacity(\"ops.重い\", daemon=orion)) ?? -1\nr := afkd.reset_capacity(\"ops.重い\", daemon=orion)\nl := afkd.reload(daemon=orion)\nq := afkd.quit(daemon=orion)\nmatch l {{\n  Ok(_) => {{ }}\n  Err(e) => {{\n    $ echo #{{worked(a)}} #{{worked(b)}} #{{n}} #{{worked(r)}} #{{worked(q)}} [#{{e.service}}] #{{e.message}}\n  }}\n}}"
         )),
         "",
     );
@@ -8732,7 +8732,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 /// name spelling another configuration's, itself, and a proc that sends to an agent in a
 /// sandbox.
 const NAMED_WITHIN: [&str; 2] = [
-    "afkd.start(\"builder\")\nother := \"ops/builder\"\nafkd.stop(other)\nafkd.set_capacity(\"heavy\", 3)\nn := afkd.get_capacity(\"heavy\") ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\nafkd.restart(self)\n$ echo #{n} #{worked(r)}",
+    "afkd.start(\"builder\")\nother := \"ops/builder\"\nafkd.stop(other)\nafkd.set_capacity(\"heavy\", 3)\nn := ok(afkd.get_capacity(\"heavy\")) ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\nafkd.restart(self)\n$ echo #{n} #{worked(r)}",
     "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: jail {\n  network []\n}\n\nreviewer :: agent(claude) {\n  timeout 5m\n}\n\nhelper :: proc() {\n  jailed strict {\n    _ = ask reviewer(\"レビュー — 見直し\")\n  }\n}\n",
 ];
 
@@ -8860,7 +8860,7 @@ fn daemon_capacity_calls_find_a_lane_written_in_another_case() {
     // The load check folds a lane's name, so a daemon's run finds the lane the same way and
     // names it as declared.
     let h = Harness::new(
-        &with_worked("a := afkd.set_capacity(\"HEAVY\", 1)\nb := afkd.get_capacity(\"Heavy\") ?? -1\nc := afkd.reset_capacity(\"hEAVY\")\n$ echo #{worked(a)} #{b} #{worked(c)}"),
+        &with_worked("a := afkd.set_capacity(\"HEAVY\", 1)\nb := ok(afkd.get_capacity(\"Heavy\")) ?? -1\nc := afkd.reset_capacity(\"hEAVY\")\n$ echo #{worked(a)} #{b} #{worked(c)}"),
         HEAVY,
     );
     h.lane("heavy").set_capacity(2);
@@ -9313,7 +9313,7 @@ fn str_calls_work_on_a_command_s_output_and_open_no_node() {
     // The calls read the text a command wrote, CRLF line ends and all, and open no node of
     // their own: only the `sh` and the `$` lines do.
     let h = Harness::new(
-        r#"out := (sh("git branch --list") ?? fail("no output")).stdout
+        r#"out := (ok(sh("git branch --list")) ?? fail("no output")).stdout
 rows := str.lines(out)
 $ echo #{len(rows)} #{str.join(rows, "|")}
 for row in rows {
@@ -9429,7 +9429,7 @@ fn number_from_str_gives_a_result() {
         r#"$ echo #{show_int(" 42\n")} #{show_int("42abc")} #{show_int("9223372036854775808")}
 $ echo #{show_float("-2.5e-3")} #{show_float("nan")} #{show_float("1e309")}
 _ = int.from_str("x")
-x := float.from_str("合計 — x") ?? 0.0
+x := ok(float.from_str("合計 — x")) ?? 0.0
 $ echo #{x}"#,
         SHOW_PARSES,
     );
@@ -9528,7 +9528,7 @@ fn re_calls_give_a_result() {
     // checker cannot see (§14.14); the run goes on past it. Pattern syntax and the matching
     // rules are `re.rs`'s tables; here is how the language reads the result.
     let h = Harness::new(
-        r##"log := (sh("git log --format=%s") ?? fail("no output")).stdout
+        r##"log := (ok(sh("git log --format=%s")) ?? fail("no output")).stdout
 open := "("
 $ echo #{show_match("(?m)^fix\\(", log)} #{show_match("^deploy", log)} #{show_match("#{open}日本", log)}
 $ echo #{show_found("PROJ-[0-9]+", log)} #{show_found("(?i)proj-([0-9]+)", log)} #{show_found(open, log)}
@@ -9786,9 +9786,9 @@ fn csv_calls_give_a_result() {
     // language reads the result, over text with a byte order mark and `\r\n` rows that only
     // a process can hand a run.
     let h = Harness::new(
-        r#"text := (sh("cat priser.csv") ?? fail("no output")).stdout
+        r#"text := (ok(sh("cat priser.csv")) ?? fail("no output")).stdout
 $ echo #{show_maps(text, ";")} #{show_rows(text, ";")}
-bad := (sh("cat trasig.csv") ?? fail("no output")).stdout
+bad := (ok(sh("cat trasig.csv")) ?? fail("no output")).stdout
 $ echo #{show_maps(bad, ",")} #{show_rows(bad, ",")} #{show_maps("id;id\n1;2\n", ";")}
 $ echo #{csv.encode([ [ "vara", "öre" ], [ "kaffe; 日本", "say \"hej\"" ] ], sep=";")}"#,
         SHOW_CSV,
@@ -9837,7 +9837,7 @@ fn csv_separator_faults_fail_the_run() {
     ] {
         for (stdout, shown) in [(";;", r#"";;""#), ("\r", r#""\r""#), ("日本", r#""日本""#)] {
             let h = Harness::new(
-                &format!("sep := (sh(\"cat sep.txt\") ?? fail(\"no output\")).stdout\n{call}\n$ echo done"),
+                &format!("sep := (ok(sh(\"cat sep.txt\")) ?? fail(\"no output\")).stdout\n{call}\n$ echo done"),
                 "",
             );
             h.commands.push_shell(ShellOutcome {
@@ -9870,12 +9870,12 @@ fn http_calls_send_their_request_and_give_a_result() {
     let h = Harness::new(
         r##"api := "https://api.example.com/v1"
 auth := { authorization: "Bearer s3cret", accept: "application/json" }
-resp := net.http_get("#{api}/rader/日本", headers=auth) ?? fail("no answer")
+resp := ok(net.http_get("#{api}/rader/日本", headers=auth)) ?? fail("no answer")
 $ echo #{resp.status} #{resp.body} #{resp.headers["content-type"] ?? "?"}
-sent := net.http_post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s) ?? fail("no answer")
+sent := ok(net.http_post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s)) ?? fail("no answer")
 $ echo #{sent.status} #{sent.body}
 _ = net.http_post(api, "hej — 日本", headers={ "Content-Type": "text/csv" })
-patched := net.http_request("patch", "#{api}/1", body="[1, 2]") ?? fail("no answer")
+patched := ok(net.http_request("patch", "#{api}/1", body="[1, 2]")) ?? fail("no answer")
 $ echo #{patched.status}
 match net.http_request("DELETE", "#{api}/1") {
   Ok(gone) => $ echo #{gone.status}
@@ -10328,9 +10328,9 @@ fn json_decode_gives_a_result() {
     // are `json.rs`'s tables; here is how the language reads the result, over text only a
     // process hands a run.
     let h = Harness::new(
-        r#"good := (sh("cat rows.json") ?? fail("no output")).stdout
+        r#"good := (ok(sh("cat rows.json")) ?? fail("no output")).stdout
 $ echo #{show_rows(good)}
-bad := (sh("cat bad.json") ?? fail("no output")).stdout
+bad := (ok(sh("cat bad.json")) ?? fail("no output")).stdout
 $ echo #{show_rows(bad)} #{show_rows("null")} #{show_rows("[")}"#,
         SHOW_DECODED,
     );
@@ -10401,14 +10401,14 @@ fn json_encode_writes_text_and_round_trips() {
     // the language makes it, over a value only a process hands a run.
     let h = Harness::new(
         r#"mut rows: list[Seat_Row] = [ ]
-match json.decode[list[Seat_Row]]((sh("cat rows.json") ?? fail("no output")).stdout) {
+match json.decode[list[Seat_Row]]((ok(sh("cat rows.json")) ?? fail("no output")).stdout) {
   Ok(decoded) => rows = decoded
   Err(err) => fail(err.message)
 }
 row := rows[0]
 $ echo #{json.encode(row)}
 $ echo #{json.encode(row, indent=true)}
-back := json.decode[list[Seat_Row]](json.encode(rows)) ?? [ ]
+back := ok(json.decode[list[Seat_Row]](json.encode(rows))) ?? [ ]
 $ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
         SHOW_ENCODED,
     );
@@ -11017,7 +11017,7 @@ site :: service(manual) {
         $ echo refused #{e.message}
       }
     }
-    second := kanban.create("second") ?? fail("no card made — 未作成")
+    second := ok(kanban.create("second")) ?? fail("no card made — 未作成")
     $ echo #{second.title}
   }
 }
@@ -11161,7 +11161,7 @@ import "@test/tracker"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    issue := tracker.lookup("ENG-1", "tracker:ENG-1") ?? fail("no issue")
+    issue := ok(tracker.lookup("ENG-1", "tracker:ENG-1")) ?? fail("no issue")
     due := issue.due
     if due != nil && due < time.now() {
       $ echo due #{due} #{time.to_unix(due)} #{time.format(due, "%F — 日本")}
@@ -12760,7 +12760,7 @@ import "@test/tracker"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     ws := tracker.Workspace{ api_key: "lin_api_#{run.id}-秘密" }
-    ranks := tracker.ranks(ws) ?? [ tracker.Priority.Low ]
+    ranks := ok(tracker.ranks(ws)) ?? [ tracker.Priority.Low ]
     for p in ranks {
       $ echo #{p} via #{ws.api_key}
     }

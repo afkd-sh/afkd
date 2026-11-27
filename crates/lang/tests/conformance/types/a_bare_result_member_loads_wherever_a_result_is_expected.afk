@@ -86,7 +86,7 @@ site :: service(manual) {
     lane := Lane{ port: Err("closed"), retries: [ Ok(1), Err("x"), half(4) ] }
     total := value_of(Ok(5)) + value_of(Err("no"), backup=Ok(7)) + value_of(PORT)
     $ echo total #{total}
-    $ echo #{half(8) ?? 0} #{read(kept)} #{read(lane.port)} #{len(lane.retries)} #{len(by_lane(2))}
+    $ echo #{ok(half(8)) ?? 0} #{read(kept)} #{read(lane.port)} #{len(lane.retries)} #{len(by_lane(2))}
     match PORT {
       Ok(p) => $ echo port #{p}
       Err(why) => $ echo #{why}

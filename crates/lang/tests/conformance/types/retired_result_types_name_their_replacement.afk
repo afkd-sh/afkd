@@ -23,7 +23,7 @@ develop :: service(kanban) {
       $ echo made
     }
     err := fs.remove_dir("old/日本", recursive=true)
-    if err != nil { // error: result[nil, fs.Error] values cannot be compared // hint: read a result with match or ??
+    if err != nil { // error: result[nil, fs.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(err) ?? …
       // error-next: result[nil, fs.Error] has no field "message" // hint: read the error with match: match err { Ok(_) => { }; Err(e) => … }
       $ echo #{err.message}
     }

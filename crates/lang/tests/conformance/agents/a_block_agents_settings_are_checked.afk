@@ -54,7 +54,7 @@ crossed :: agent(claude) {
   effort CODEX_EFFORT // error: expected claude.Effort, found codex.Effort // note: setting "effort" takes a claude.Effort
 }
 computed :: agent(claude) {
-  model fs.read_file("model.txt") ?? "opus" // error: a constant must be known at load: a call is not
+  model ok(fs.read_file("model.txt")) ?? "opus" // error: a constant must be known at load: a call is not
 }
 replied :: agent(kanban.fast) -> list[str] { tier Large } // error: only a claude or codex agent declares its reply type // hint: drop the -> and its type
 deep :: agent(scribe.deep) {

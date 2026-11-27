@@ -1,6 +1,6 @@
 // case: check
 // spec: 3.5, 4.14, 7.4
-// A typed agent's value is read off its call's result with `match` or `??`, and once read
+// A typed agent's value is read off its call's result with `match` or `ok(…) ??`, and once read
 // it is an ordinary value: a list iterates and indexes, a struct's fields read, and an
 // optional one in a local narrows on its own nil check.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
@@ -16,7 +16,7 @@ count :: proc(files: list[Bad_File]) -> int {
 }
 
 first_path :: proc() -> str {
-  files := ask finder("find all invalid files in the dir") ?? []
+  files := ok(ask finder("find all invalid files in the dir")) ?? []
   if len(files) == 0 { return "" }
   files[0].path
 }
@@ -34,8 +34,8 @@ site :: service(manual) {
       }
       Err(e) => fail("finder: #{e.message}")
     }
-    path := (ask worst("the worst one") ?? Bad_File{ path: "", reason: "", lines: {} }).path
-    copied := ask maybe("the worst one, if any") ?? nil
+    path := (ok(ask worst("the worst one")) ?? Bad_File{ path: "", reason: "", lines: {} }).path
+    copied := ok(ask maybe("the worst one, if any"))
     if copied != nil {
       $ echo "#{copied.reason}"
     }

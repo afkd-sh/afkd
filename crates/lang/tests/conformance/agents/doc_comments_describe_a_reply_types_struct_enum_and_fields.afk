@@ -53,7 +53,7 @@ read :: proc(text: str) -> int {
   }
   /// How bad a row is.
   Level :: enum { Minor, Major }
-  len(json.decode[list[Row]](text) ?? [ ])
+  len(ok(json.decode[list[Row]](text)) ?? [ ])
 }
 
 site :: service(manual) {
@@ -67,6 +67,6 @@ site :: service(manual) {
       Err(e) => fail(e.message)
     }
     counted := ask counter(ASK)
-    $ echo "#{len(counted ?? {})} #{read("[]")}"
+    $ echo "#{len(ok(counted) ?? {})} #{read("[]")}"
   }
 }

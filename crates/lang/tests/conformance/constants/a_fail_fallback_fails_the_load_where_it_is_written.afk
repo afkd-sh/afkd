@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.2, 3.5, 4.9
 // A `fail(…)` on the right of `??` in a constant fails the load at the `fail`, with its
-// reason, when the left side is `nil` or a result's `Err`: a bare `fail()` says failed, and
+// reason, when the left side is `nil`, as `ok(…)` of a result's `Err` is: a bare `fail()` says failed, and
 // an interpolated reason is evaluated. It does so from a list item, beside an item the
 // harness's `HOME` sets, from a local constant, and from the argument of a call a setting
 // makes. A reason passed by name is the checker's one error, as in code. A constant that reads
@@ -10,10 +10,10 @@
 import "afkd"; import "std:env"; import "std:int"; import "std:path"; import "svc:manual"
 
 PREFIX :: "AFKD"
-TOKEN  :: env.get("DEPLOY_TOKEN") ?? fail("DEPLOY_TOKEN is unset — 日本 ✓") // error: failed at load: DEPLOY_TOKEN is unset — 日本 ✓ // hint: the fail(…) after ?? runs when the left side is nil or an Err at load; set what the left side reads, or give ?? a value to fall back on
+TOKEN  :: env.get("DEPLOY_TOKEN") ?? fail("DEPLOY_TOKEN is unset — 日本 ✓") // error: failed at load: DEPLOY_TOKEN is unset — 日本 ✓ // hint: the fail(…) after ?? runs when the left side is nil at load; set what the left side reads, or give ?? a value to fall back on
 BARE   :: env.get("AFKD_BARE") ?? fail() // error: failed at load: failed // hint: the fail(…) after ?? runs when
 NAMED  :: env.get("#{PREFIX}_NAMED") ?? fail("#{PREFIX}_NAMED is unset") // error: failed at load: AFKD_NAMED is unset // hint: the fail(…) after ?? runs when
-LANES  :: int.from_str(env.get("AFKD_LANES") ?? "x") ?? fail("AFKD_LANES is no number") // error: failed at load: AFKD_LANES is no number // hint: the fail(…) after ?? runs when
+LANES  :: ok(int.from_str(env.get("AFKD_LANES") ?? "x")) ?? fail("AFKD_LANES is no number") // error: failed at load: AFKD_LANES is no number // hint: the fail(…) after ?? runs when
 DIRS   :: [ env.get("HOME") ?? fail("HOME is unset"), env.get("AFKD_DIR") ?? fail("AFKD_DIR is unset") ] // error: failed at load: AFKD_DIR is unset // hint: the fail(…) after ?? runs when
 PLACED :: env.get("AFKD_PLACED") ?? fail(reason="AFKD_PLACED is unset") // error: reason is positional // hint: pass it in its place
 READER :: "#{TOKEN} ✓"

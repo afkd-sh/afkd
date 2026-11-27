@@ -26,7 +26,7 @@ main :: proc(args: list[str]) {
     }
     Err(err) => fail(err.message)
   }
-  epoch := int.from_str(env.get("SOURCE_DATE_EPOCH") ?? "0") ?? 0
+  epoch := ok(int.from_str(env.get("SOURCE_DATE_EPOCH") ?? "0")) ?? 0
   $ echo sources dated #{time.format(time.from_unix(epoch), "%F")}
   next := time.add(time.today(), 24h)
   $ echo next build on #{time.format(next, "%A %F")}

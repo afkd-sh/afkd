@@ -39,7 +39,7 @@ upkeep :: service(manual) {
       _ = afkd.stop(develop[i + 1], wait=false) // error: afkd.stop takes the service's name as a string // hint: write "develop.#{i + 1}"
     }
     _ = afkd.set_capacity(heavy, 1) // error: afkd.set_capacity takes the queue's name as a string // hint: write afkd.set_capacity("heavy", 1)
-    n := afkd.get_capacity(lunchbox.light) ?? 0 // error: afkd.get_capacity takes the queue's name as a string // hint: write afkd.get_capacity("lunchbox.light")
+    n := ok(afkd.get_capacity(lunchbox.light)) ?? 0 // error: afkd.get_capacity takes the queue's name as a string // hint: write afkd.get_capacity("lunchbox.light")
     _ = afkd.reset_capacity((heavy)) // error: afkd.reset_capacity takes the queue's name as a string // hint: write afkd.reset_capacity("heavy")
     _ = afkd.stop(
       develop, // error: afkd.stop takes the service's name as a string // hint: write afkd.stop("develop", …)

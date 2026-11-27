@@ -1,7 +1,7 @@
 // case: run
 // spec: 6.7, 6.5, 14.10
 // A proc with type parameters decodes JSON as each type its calls give it, one proc built for
-// each list of types: a list of ints read from the local through `??`, a list of structs with
+// each list of types: a list of ints read from the local through `ok(…) ??`, a list of structs with
 // an enum and an optional field written in brackets, a map of ints through a second such proc
 // that passes its type on in brackets, and a text that falls short taking `Err` with its path
 // and message. A call of one is named by its instance, so a recursion past the call limit
@@ -29,15 +29,15 @@ count_down[T] :: proc(n: int, x: T) -> T {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    nums: list[int] = parse("[1, 2, 3]") ?? [ ]
+    nums: list[int] = ok(parse("[1, 2, 3]")) ?? [ ]
     $ echo #{len(nums)} #{nums[2]}
-    rows := parse[list[Row]](
+    rows := ok(parse[list[Row]](
       "[{\"name\":\"夜間 ✓\",\"level\":\"High\"},{\"name\":\"Zoë 🦀\",\"level\":\"Low\",\"note\":\"日本\"}]",
-    ) ?? [ ]
+    )) ?? [ ]
     for row in rows {
       $ echo #{row.name} / #{row.level} / #{row.note ?? "no note"}
     }
-    seats: map[str, int] = again("{\"ünï\": 7, \"\": -1}") ?? { }
+    seats: map[str, int] = ok(again("{\"ünï\": 7, \"\": -1}")) ?? { }
     $ echo #{seats["ünï"] ?? 0} #{seats[""] ?? 0}
     match parse[list[Row]]("[{\"name\":\"a\",\"level\":\"huge\"}]") {
       Ok(got) => $ echo #{len(got)}

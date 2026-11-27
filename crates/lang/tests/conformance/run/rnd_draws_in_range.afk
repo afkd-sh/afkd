@@ -26,7 +26,7 @@ draw :: service(manual) {
     first := rnd.uuid_v4()
     second := rnd.uuid_v4()
     v4 := "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-    formed := (re.match(v4, first) ?? false) && (re.match(v4, second) ?? false)
+    formed := (ok(re.match(v4, first)) ?? false) && (ok(re.match(v4, second)) ?? false)
     $ echo uuids #{formed} #{first != second} 日本 ✓
     $ echo #{rnd.int(5, 5)}
   }

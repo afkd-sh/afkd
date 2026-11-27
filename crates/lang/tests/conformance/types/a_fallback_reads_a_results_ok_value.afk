@@ -1,7 +1,7 @@
 // case: check
 // spec: 3.5, 2.13
-// `??` on a result gives the `Ok` value, or the right side on `Err`: a value of the
-// result's `T`, a `fail(…)`, or a `T?` that chains on to another `??`, a proc's result and a
+// `ok(r)` gives the `Ok` value of a result, or `nil` on `Err`, so `ok(r) ??` takes a value of
+// the result's `T`, a `fail(…)`, or a `T?` that chains on to another `??`, a proc's result and a
 // std call's alike.
 import "std:fs"
 import "std:git"
@@ -20,14 +20,14 @@ hint_of :: proc(name: str) -> result[str?, str] {
 }
 
 main :: proc(args: list[str]) {
-  lane := lane_of("ウェブ") ?? 0
+  lane := ok(lane_of("ウェブ")) ?? 0
   io.println("lane #{lane + 1}")
-  sure := lane_of("ops") ?? fail("no ops lane")
+  sure := ok(lane_of("ops")) ?? fail("no ops lane")
   io.println("ops is lane #{sure}")
-  hint := hint_of("ops") ?? nil ?? "none"
+  hint := ok(hint_of("ops")) ?? "none"
   io.println(hint)
-  notes: str = fs.read_file("ノート — 日本.md") ?? ""
-  n: int = int.from_str(args[0]) ?? fail("not a number")
-  branch: str? = git.current_branch() ?? nil
+  notes: str = ok(fs.read_file("ノート — 日本.md")) ?? ""
+  n: int = ok(int.from_str(args[0])) ?? fail("not a number")
+  branch: str? = ok(git.current_branch())
   io.println("#{len(notes)} #{n} #{branch ?? "detached"}")
 }

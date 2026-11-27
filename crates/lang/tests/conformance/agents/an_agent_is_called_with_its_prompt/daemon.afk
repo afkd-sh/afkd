@@ -19,7 +19,7 @@ Crew :: struct {
 consult :: proc(a: claude.Agent, chat: claude.Session, prompt: str) -> str {
   first := ask a(prompt)
   again := ask chat("and now? — 次は")
-  "#{first ?? ""} #{again ?? ""}"
+  "#{ok(first) ?? ""} #{ok(again) ?? ""}"
 }
 
 site :: service(manual) {
@@ -28,9 +28,9 @@ site :: service(manual) {
       Ok(plan) => $ echo "#{plan}"
       Err(e) => fail("coder: #{e.message}")
     }
-    n: int = ask reviewer("count the files") ?? 0
-    verdict := ask writer("judge it ✓") ?? fail("no verdict")
-    scored: int = ask review.critic("score it") ?? 0
+    n: int = ok(ask reviewer("count the files")) ?? 0
+    verdict := ok(ask writer("judge it ✓")) ?? fail("no verdict")
+    scored: int = ok(ask review.critic("score it")) ?? 0
     local :: agent(claude) { model "haiku" }
     l := ask local(``
       Read the plan.
@@ -41,7 +41,7 @@ site :: service(manual) {
     h := ask held("again")
     for each in [coder, held] {
       r := ask each("once more")
-      $ echo "#{r ?? ""}"
+      $ echo "#{ok(r) ?? ""}"
     }
     chat := claude.session(coder)
     crew := Crew{ critic: coder, chat }
@@ -49,7 +49,7 @@ site :: service(manual) {
     turn := ask crew.chat("from a field's session")
     more := ask chat("and now?")
     said := consult(coder, chat, "from a parameter")
-    $ echo "#{n} #{verdict.value} #{scored} #{l ?? ""} #{h ?? ""} #{c ?? ""}"
-    $ echo "#{turn ?? ""} #{more ?? ""} #{said}"
+    $ echo "#{n} #{verdict.value} #{scored} #{ok(l) ?? ""} #{ok(h) ?? ""} #{ok(c) ?? ""}"
+    $ echo "#{ok(turn) ?? ""} #{ok(more) ?? ""} #{said}"
   }
 }

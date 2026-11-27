@@ -25,6 +25,6 @@ thinker :: agent(scribe.deep) -> str { tier Large }
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     r := ask thinker("think it over ✓")
-    $ echo "#{r ?? ""}"
+    $ echo "#{ok(r) ?? ""}"
   }
 }

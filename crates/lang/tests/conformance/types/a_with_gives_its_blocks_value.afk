@@ -5,15 +5,15 @@
 import "std:fs"; import "std:git"; import "std:io"
 
 version :: proc() -> str {
-  v := with git.worktree("origin/master") { fs.read_file("VERSION") ?? "0.0.0" }
+  v := with git.worktree("origin/master") { ok(fs.read_file("VERSION")) ?? "0.0.0" }
   v
 }
 
 notes :: proc(path: str) -> int {
   io.println(with fs.temp_dir() {
     _ = fs.write_file("notes.md", "# 日本 ✓\n")
-    fs.read_file("notes.md") ?? ""
+    ok(fs.read_file("notes.md")) ?? ""
   })
-  size: int? = with fs.lock(path) { len(fs.read_file(path) ?? "") }
+  size: int? = with fs.lock(path) { len(ok(fs.read_file(path)) ?? "") }
   size ?? 0
 }

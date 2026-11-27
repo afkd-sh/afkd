@@ -11,15 +11,15 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 plain :: agent(claude) { model "sonnet" }
 
 consult :: proc(a: claude.Agent) -> str {
-  ask a("go") ?? ""
+  ok(ask a("go")) ?? ""
 }
 
 read :: proc(s: claude.Session) -> str {
-  ask s("go") ?? ""
+  ok(ask s("go")) ?? ""
 }
 
 worked :: proc(r: result[str, claude.Error]) -> bool {
-  (r ?? "") != ""
+  (ok(r) ?? "") != ""
 }
 
 site :: service(manual) {

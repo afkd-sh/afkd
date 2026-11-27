@@ -71,7 +71,7 @@ site :: service(manual) {
     model := "sonnet"
     said := ask chat("again", model=model)
     more := ask kept("once more", model=model, timeout=10m)
-    $ echo "#{said ?? ""} #{more ?? ""}"
+    $ echo "#{ok(said) ?? ""} #{ok(more) ?? ""}"
   }
 }
 

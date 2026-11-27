@@ -15,17 +15,17 @@ quiet :: Hooks { }
 gate :: proc() { }
 
 probe :: proc() -> str {
-  r := sh("uname -n") ?? fail("uname failed")
+  r := ok(sh("uname -n")) ?? fail("uname failed")
   r.stdout
 }
 via_probe :: proc() -> str {
   probe()
 }
 reads_file :: proc() -> str {
-  fs.read_file("/etc/hostname") ?? ""
+  ok(fs.read_file("/etc/hostname")) ?? ""
 }
 asks :: proc() -> str {
-  reply := ask builder("name this host") ?? "日本 ✓"
+  reply := ok(ask builder("name this host")) ?? "日本 ✓"
   reply
 }
 dollar :: proc() -> str {

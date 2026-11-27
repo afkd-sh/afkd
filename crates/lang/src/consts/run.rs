@@ -20,7 +20,7 @@ use crate::check::strip_parens;
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::package::{FileId, Tests};
-use crate::parser::{self, result_member, MAX_DEPTH, OK_MEMBER};
+use crate::parser::{self, MAX_DEPTH};
 use crate::resolve::{
     flatten, identity, member_key, member_span, Resolver, Snapshot, Target, TestRan, TestStop,
 };
@@ -2016,8 +2016,7 @@ impl<'p> Resolver<'p, '_> {
                     _ => Err(Stop::Stuck),
                 }
             }
-            // `nil` and a result's `Err` take the right side, which runs only then; a
-            // result's `Ok` gives its value (§5.4, §6.4).
+            // `nil` takes the right side, which runs only then (§6.4).
             ExprKind::Binary {
                 op: BinaryOp::Coalesce,
                 lhs,
@@ -2025,15 +2024,6 @@ impl<'p> Resolver<'p, '_> {
                 ..
             } => match self.run_expr(frame, lhs)? {
                 Value::Nil => self.run_expr(frame, rhs),
-                Value::Member { name, mut values }
-                    if result_member(&name).is_some() && values.len() == 1 =>
-                {
-                    if name == OK_MEMBER {
-                        values.pop().ok_or(Stop::Stuck)
-                    } else {
-                        self.run_expr(frame, rhs)
-                    }
-                }
                 left => Ok(left),
             },
             ExprKind::Binary { op, lhs, rhs, .. } => {
@@ -2444,6 +2434,16 @@ impl<'p> Resolver<'p, '_> {
             } => {
                 self.note_reads_into(frame, lhs, declared, false);
                 self.note_reads_into(frame, rhs, declared, last);
+            }
+            // `ok(json.decode(text))` reads the declared type through the `ok`.
+            ExprKind::Call { callee, args, .. }
+                if args.len() == 1
+                    && matches!(
+                        self.callee(frame.file, &|name| frame.get(name).is_some(), callee),
+                        Callee::Std(f) if f.ns.is_none() && f.name == "ok"
+                    ) =>
+            {
+                self.note_reads_into(frame, &args[0].value, declared, false);
             }
             ExprKind::Call { callee, .. }
                 if !last

@@ -34,7 +34,7 @@ run_check :: proc(name: str) -> bool {
 ///
 /// Returns its answer.
 consult :: proc(critic: claude.Agent, question: str) -> str {
-  ask critic(question) ?? ""
+  ok(ask critic(question)) ?? ""
 }
 
 /// Files a row.

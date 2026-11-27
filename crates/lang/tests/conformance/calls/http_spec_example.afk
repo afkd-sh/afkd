@@ -18,7 +18,7 @@ main :: proc(args: list[str]) {
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     Ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
-      page := json.decode[Ticket_Page](found.body) ?? fail("acme sent no tickets")
+      page := ok(json.decode[Ticket_Page](found.body)) ?? fail("acme sent no tickets")
       tickets = page.items
     }
     Err(err) => fail("acme: #{err.message}")

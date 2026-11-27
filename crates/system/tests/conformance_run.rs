@@ -603,9 +603,9 @@ fn a_run_cases_plugin_answers_only_an_action_that_spells_its_handle() {
     // `send` returns a handle too, but its arguments spell no id or key, so nothing answers
     // it and the run fails there, as it would with no stand-in.
     let text = site(
-        r#"made := items.card("c-7", "items:c-7", title="Zoë — 看板 ✓") ?? fail("none")
+        r#"made := ok(items.card("c-7", "items:c-7", title="Zoë — 看板 ✓")) ?? fail("none")
 $ echo #{made.id} #{made.key} #{made.title}
-sent := chat.send("ops", "hi") ?? fail("none")
+sent := ok(chat.send("ops", "hi")) ?? fail("none")
 $ echo #{sent.key}"#,
         "",
     )

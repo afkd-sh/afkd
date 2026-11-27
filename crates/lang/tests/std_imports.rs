@@ -26,7 +26,7 @@ nightly :: service(daily) {
   at [ "02:00" ]
 
   on_run proc(run: afkd.Run) {
-    notes := fs.read_file("#{run.scratch_dir}/notes.md") ?? ""
+    notes := ok(fs.read_file("#{run.scratch_dir}/notes.md")) ?? ""
     $ echo #{notes}
   }
 }
@@ -656,8 +656,8 @@ tally :: service(manual) {{
   on_run proc(run: afkd.Run) {{
     n := {int}.from_str(" 42\n")
     f := {float}.from_str("日本 — 0.5 ✓")
-    t := {float}.to_str(float(n ?? 0))
-    $ echo "#{{int(f ?? 0.0)}} #{{t}} #{{{int}.to_str(1)}}"
+    t := {float}.to_str(float(ok(n) ?? 0))
+    $ echo "#{{int(ok(f) ?? 0.0)}} #{{t}} #{{{int}.to_str(1)}}"
   }}
 }}
 "##
@@ -757,7 +757,7 @@ flags :: service(manual) {{
   on_run proc(run: afkd.Run) {{
     dry: result[bool, {ns}.Error] = {ns}.from_str(" false\n")
     loud: bool? = {ns}.parse_str("日本 — On ✓")
-    t := {ns}.to_str(dry ?? false)
+    t := {ns}.to_str(ok(dry) ?? false)
     $ echo "#{{loud ?? false}} #{{t}}"
   }}
 }}
@@ -778,9 +778,9 @@ Page :: struct {{ items: list[Row], total: int }}
 catalog :: service(manual) {{
   on_run proc(run: afkd.Run) {{
     ran := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
-    page := ran ?? fail("no page")
+    page := ok(ran) ?? fail("no page")
     found := {ns}.decode[Page](page.stdout)
-    text := {ns}.encode(found ?? Page{{ items: [ ], total: 0 }})
+    text := {ns}.encode(ok(found) ?? Page{{ items: [ ], total: 0 }})
     $ echo "#{{text}} — 日本 ✓"
   }}
 }}
@@ -900,7 +900,7 @@ fn fingerprinter(imports: &str, text_ns: &str, fs_ns: &str) -> String {
 fingerprint :: service(manual) {{
   on_run proc(run: afkd.Run) {{
     ran := $ git diff origin/master
-    diff := ran ?? fail("git diff failed")
+    diff := ok(ran) ?? fail("git diff failed")
     key := {text_ns}.sha256(diff.stdout)
     archive := {fs_ns}.sha256("dist/site — 日本.tar")
     match archive {{
@@ -947,11 +947,11 @@ fn subjects(imports: &str, ns: &str) -> String {
 subjects :: service(manual) {{
   on_run proc(run: afkd.Run) {{
     ran := $ git log --format=%s
-    log := ran ?? fail("git log failed")
+    log := ok(ran) ?? fail("git log failed")
     breaking := {ns}.match("(?m)^\\w+!:", log.stdout)
     ids := {ns}.find_all("(?i)proj-(\\d+)", log.stdout)
     tidy := {ns}.replace("(?m)^(\\w+)\\(([^)]*)\\):", log.stdout, "[$2] $1:")
-    $ echo #{{breaking ?? false}} #{{len(ids ?? [ ])}} #{{tidy ?? ""}} — 日本 ✓
+    $ echo #{{ok(breaking) ?? false}} #{{len(ok(ids) ?? [ ])}} #{{ok(tidy) ?? ""}} — 日本 ✓
   }}
 }}
 "#
@@ -1056,8 +1056,8 @@ prices :: service(manual) {{
   on_run proc(run: afkd.Run) {{
     maps := {ns}.decode("vara;öre\nkaffe — 日本;1250\n", sep=";")
     rows := {ns}.decode_rows("\"a, b\",✓\n")
-    report := {ns}.encode(rows ?? [ ], sep="\t")
-    $ echo #{{len(maps ?? [ ])}} #{{report}}
+    report := {ns}.encode(ok(rows) ?? [ ], sep="\t")
+    $ echo #{{len(ok(maps) ?? [ ])}} #{{report}}
   }}
 }}
 "#
@@ -1107,7 +1107,7 @@ pinger :: service(manual) {{
         $ echo #{{e.message}}
       }}
     }}
-    $ echo #{{(sent ?? fail()).body}} #{{(gone ?? fail()).headers["etag"] ?? ""}}
+    $ echo #{{(ok(sent) ?? fail()).body}} #{{(ok(gone) ?? fail()).headers["etag"] ?? ""}}
   }}
 }}
 "#
@@ -1197,7 +1197,7 @@ fn tidier(imports: &str, ns: &str) -> String {
 
 tidy :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    rows := {ns}.lines((sh("git branch --list") ?? fail("no branches")).stdout)
+    rows := {ns}.lines((ok(sh("git branch --list")) ?? fail("no branches")).stdout)
     first := {ns}.trim(rows[0])
     words := {ns}.split(first, "-")
     title := {ns}.join(words, " ")

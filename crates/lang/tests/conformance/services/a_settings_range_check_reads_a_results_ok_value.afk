@@ -2,13 +2,13 @@
 // spec: 2.13, 3.5, 9.1
 // env: AFKD_NIGHT_LANES=två — 日本 ✓
 // env: AFKD_DAY_LANES=2
-// A setting whose value is a result's `?? fallback` is checked as the value it loads to, as
-// a run's `??` gives it: a result's `Ok` value, an error when out of a lane's range, with the
+// A setting whose value is `ok(result) ?? fallback` is checked as the value it loads to, as
+// a run's `ok(…) ??` gives it: a result's `Ok` value, an error when out of a lane's range, with the
 // fallback never judged; and on `Err`, from a variable that is no number, the fallback, clean
 // in range and an error out of it.
 import "std:env"; import "std:int"
 
-wide  :: queue { capacity int.from_str(env.get("AFKD_HAND_LANES") ?? "99") ?? 1 } // error: capacity must be 0 to 32, not 99
-night :: queue { capacity int.from_str(env.get("AFKD_NIGHT_LANES") ?? "3") ?? 4 }
-late  :: queue { capacity int.from_str(env.get("AFKD_NIGHT_LANES") ?? "3") ?? 40 } // error: capacity must be 0 to 32, not 40
-day   :: queue { capacity int.from_str(env.get("AFKD_DAY_LANES") ?? "99") ?? 40 }
+wide  :: queue { capacity ok(int.from_str(env.get("AFKD_HAND_LANES") ?? "99")) ?? 1 } // error: capacity must be 0 to 32, not 99
+night :: queue { capacity ok(int.from_str(env.get("AFKD_NIGHT_LANES") ?? "3")) ?? 4 }
+late  :: queue { capacity ok(int.from_str(env.get("AFKD_NIGHT_LANES") ?? "3")) ?? 40 } // error: capacity must be 0 to 32, not 40
+day   :: queue { capacity ok(int.from_str(env.get("AFKD_DAY_LANES") ?? "99")) ?? 40 }

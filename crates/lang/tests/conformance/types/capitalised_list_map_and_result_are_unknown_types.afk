@@ -30,7 +30,7 @@ first :: proc(names: List) -> str { // error: unknown type "List" // hint: write
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     raw := "[\"夜間\", \"Zoë 🦀\"]"
-    all := json.decode[List[str]](raw) ?? [ ] // error: unknown type "List" // hint: write list
+    all := ok(json.decode[List[str]](raw)) ?? [ ] // error: unknown type "List" // hint: write list
     every: Paths = all
     list := every
     map := { "夜間": count(list) }

@@ -1,0 +1,34 @@
+// case: run
+// spec: 3.5, 2.13
+// `ok(r)` gives the `Ok` value of a result, or `nil` on `Err`, a proc's result and a std
+// call's alike, so `ok(r) ??` drops the error where it shows; a `fail(…)` there runs only on
+// `Err`, and ends the run, and `match` reads the error itself.
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:int"
+
+lane_of :: proc(name: str) -> result[int, str] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  Err("no lane named #{name}")
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{ok(lane_of("ops")) ?? 0} #{ok(lane_of("ウェブ")) ?? -1}
+    sure := ok(lane_of("ops")) ?? fail("no ops lane")
+    $ echo ops is #{sure}
+    $ echo #{ok(int.from_str(" 42\n")) ?? 0} #{ok(int.from_str("四二")) ?? -1}
+    piped := "7" |> int.from_str |> ok ?? 0
+    $ echo piped #{piped}
+    notes := ok(fs.read_file("ノート — gone ✓.md")) ?? "no notes"
+    $ echo #{notes}
+    match lane_of("夜間") {
+      Ok(found) => $ echo lane #{found}
+      Err(e) => $ echo read #{e}
+    }
+    n := ok(int.from_str("42")) ?? fail("not a number")
+    $ echo #{n + 1}
+    lane := ok(lane_of("db")) ?? fail("no lane for db")
+    $ echo never #{lane}
+  }
+}

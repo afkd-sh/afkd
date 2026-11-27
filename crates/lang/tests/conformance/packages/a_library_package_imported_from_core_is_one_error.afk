@@ -55,15 +55,15 @@ main :: proc() {
   dir := path.join([env.get("HOME") ?? "/srv", "キャッシュ ✓"])
   io.println(str.upper("hej — 日本 #{dir}"))
   io.println(host.platform())
-  io.println(regex.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
+  io.println(ok(regex.replace("[0-9]+", "build 42 — ビルド", "N")) ?? "")
   io.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
   io.println(js.encode(["日本", "✓"]))
-  n := whole.from_str("42") ?? 0
-  x := float.from_str("0.5") ?? 0.0
+  n := ok(whole.from_str("42")) ?? 0
+  x := ok(float.from_str("0.5")) ?? 0.0
   io.println("#{whole.to_str(n)} #{float.to_str(x)}")
-  io.println("#{flag.from_str("true") ?? false}")
+  io.println("#{ok(flag.from_str("true")) ?? false}")
   io.println("#{math.abs(n)} #{files.is_file(dir)} #{time.now()}")
-  io.println(git.rev_parse("HEAD") ?? "")
+  io.println(ok(git.rev_parse("HEAD")) ?? "")
   io.println(chance.uuid_v4())
   errors := Errors{
     files: nil,

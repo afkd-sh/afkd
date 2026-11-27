@@ -13,8 +13,8 @@ STAMP :: time.format(EPOCH, "%H:%M %Z — 日本 ✓")
 DAY :: time.weekday(time.from_unix(-1))
 BACK :: time.add(EPOCH, -500ms)
 MOVED :: time.to_unix(time.add(EPOCH, 90m))
-PARSED :: time.to_unix(time.parse(" 1970-01-01 05:30 ", "%F %H:%M") ?? time.from_unix(1))
-MISSED :: time.to_unix(time.parse("31.02.1970 — 日本", "%d.%m.%Y") ?? time.from_unix(7))
+PARSED :: time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.from_unix(1))
+MISSED :: time.to_unix(ok(time.parse("31.02.1970 — 日本", "%d.%m.%Y")) ?? time.from_unix(7))
 
 /// The calculators called inside a proc at load, over its parameter: the time, its weekday, and
 /// the next day in a layout.
@@ -38,8 +38,8 @@ site :: service(manual) {
     $ echo day #{DAY} #{time.weekday(time.from_unix(-1))}
     $ echo back #{BACK} #{time.add(time.from_unix(0), -500ms)}
     $ echo moved #{MOVED} #{time.to_unix(time.add(time.from_unix(0), 90m))}
-    $ echo parsed #{PARSED} #{time.to_unix(time.parse(" 1970-01-01 05:30 ", "%F %H:%M") ?? time.from_unix(1))}
-    $ echo missed #{MISSED} #{time.to_unix(time.parse("31.02.1970 — 日本", "%d.%m.%Y") ?? time.from_unix(7))}
+    $ echo parsed #{PARSED} #{time.to_unix(ok(time.parse(" 1970-01-01 05:30 ", "%F %H:%M")) ?? time.from_unix(1))}
+    $ echo missed #{MISSED} #{time.to_unix(ok(time.parse("31.02.1970 — 日本", "%d.%m.%Y")) ?? time.from_unix(7))}
     $ echo week #{WEEK}
     $ echo week #{describe(604_800)}
   }

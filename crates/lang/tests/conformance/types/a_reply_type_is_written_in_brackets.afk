@@ -11,7 +11,7 @@ finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 count :: agent(codex) -> int { model "gpt-5.1-codex" }
 
 files :: proc(a: claude.Agent -> list[Bad_File]) -> int { // error: a reply type is written in brackets // hint: write claude.Agent[list[Bad_File]]
-  len(ask a("find every invalid file — 日本 ✓") ?? [])
+  len(ok(ask a("find every invalid file — 日本 ✓")) ?? [])
 }
 
 tally :: proc() -> codex.Session -> int? { // error: a reply type is written in brackets // hint: write codex.Session[int?]
@@ -22,7 +22,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     first := files(finder)
     again := tally()
-    n := ask again("count") ?? nil
+    n := ok(ask again("count"))
     $ echo "#{first} #{n ?? 0}"
   }
 }

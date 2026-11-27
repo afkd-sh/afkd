@@ -384,11 +384,11 @@ cards :: service(interval) {{
     match sh("test ! -f ran.marker") {{
       Ok(_) => {{
         $ touch ran.marker
-        r := ask reviewer(``
+        r := ok(ask reviewer(``
           review the デプロイ notes
             - touched `src/{{a,b}}.rs`
           ``
-        ) ?? fail("no review")
+        )) ?? fail("no review")
         $ printf '%s|%s|%s|%s' #{{r.value}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
       }}
       Err(_) => {{ }}

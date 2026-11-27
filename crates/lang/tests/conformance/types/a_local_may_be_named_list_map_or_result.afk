@@ -12,10 +12,10 @@ site :: service(manual) {
     list := [ "\"夜間\"", "Zoë 🦀" ]
     map := { a: 1, b: 2 }
     result: result[int, str] = Ok(len(list))
-    rows := json.decode[list[str]]("[\"日本\", \"Zoë 🦀\"]") ?? [ ]
-    counts := json.decode[map[str, int]]("{\"夜間\": 1, \"ünï\": 2}") ?? { }
-    nested := json.decode[list[map[str, int]]]("[{\"🦀\": 3}]") ?? [ ]
-    night := json.decode[str](list[0]) ?? ""
+    rows := ok(json.decode[list[str]]("[\"日本\", \"Zoë 🦀\"]")) ?? [ ]
+    counts := ok(json.decode[map[str, int]]("{\"夜間\": 1, \"ünï\": 2}")) ?? { }
+    nested := ok(json.decode[list[map[str, int]]]("[{\"🦀\": 3}]")) ?? [ ]
+    night := ok(json.decode[str](list[0])) ?? ""
     total := map["a"] ?? 0
     sizes := len(list) + len(map) + len(rows) + len(counts) + len(nested)
     match result {

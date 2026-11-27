@@ -994,7 +994,7 @@ const WHERE: &str = r#"
 ///
 /// Returns its working directory and TOOL_ENV.
 where_am_i :: proc() -> str {
-  (exec([ "sh", "-c", "pwd; printf %s \"$TOOL_ENV\"" ]) ?? fail("no output")).stdout
+  (ok(exec([ "sh", "-c", "pwd; printf %s \"$TOOL_ENV\"" ])) ?? fail("no output")).stdout
 }
 "#;
 
@@ -1116,7 +1116,7 @@ fn the_agents_timeout_stops_a_running_tool() {
 ///
 /// Returns never.
 hold :: proc() -> str {
-  (exec([ "sh", "-c", "echo $$ > hold.pid; exec sleep 60" ]) ?? fail("no output")).stdout
+  (ok(exec([ "sh", "-c", "echo $$ > hold.pid; exec sleep 60" ])) ?? fail("no output")).stdout
 }
 "#;
     place.calls("hold", &["#hold 60"], &[call(1, "hold", &json!({}))]);
@@ -1271,7 +1271,7 @@ queued :: proc() -> str {
 /// Returns what it saw.
 check_gone :: proc() -> str {
   seen := with queue(build) {
-    (sh("sh gone.sh") ?? fail("no output")).stdout
+    (ok(sh("sh gone.sh")) ?? fail("no output")).stdout
   }
   "took the lane: #{seen}"
 }

@@ -418,23 +418,23 @@ or a session key on it, is a load error whose hint writes the block that declare
 **Calls.** An agent or a session is called with `ask` in front of the call:
 `ask reviewer(prompt)` runs the agent once with a `str` prompt, its first argument. `ask`
 is a reserved word that stands only before a call to an agent or a session, and binds to
-that call alone: `ask reviewer(p) ?? ""` falls back on the reply. A call without it is a
+that call alone: `ok(ask reviewer(p)) ?? ""` falls back on the reply. A call without it is a
 load error, `reviewer is an agent, call it with ask`, whose hint writes the call with
 `ask`, and `ask` before any other call is `ask takes a call to an agent or a session`.
 A prompt over several lines is a backtick string inside the parentheses, the `)` on the
 line after its closing backtick, and `fs.read_file("p.md")` reads a prompt file at run
-time, as a result read with `??` or `match`. `reviewer <- prompt` is a load error,
+time, as a result read with `ok(…) ??` or `match`. `reviewer <- prompt` is a load error,
 `` unexpected `<-` ``, whose hint writes the call. A call may pass `timeout`, `model` and
 `effort` for itself: `ask reviewer(prompt, model="opus")`. It returns a result of its
 kind, `result[str, claude.Error]` or `result[str, codex.Error]`, through a `claude.Agent`
 parameter as much as straight to the definition, and never fails the run by itself
 (reference §4.13): `match ask reviewer(p) { Ok(said) => …; Err(e) => fail(e.message) }`,
-`ask reviewer(p) ?? ""`, or `_ =` to drop it. `Ok` holds the final message, and `Err` a
+`ok(ask reviewer(p)) ?? ""`, or `_ =` to drop it. `Ok` holds the final message, and `Err` a
 `claude.Error` whose `message` says why, such as `timed out after 20m`, or `no reply`.
 A plugin worker kind returns `result[acme.Reply, acme.Error]`, the reply holding `value`
 and the fields its manifest declares, or `result[str, acme.Error]` when it declares
 none. A result has no fields: `ask reviewer(p).value` is a load error whose hint writes
-the `??` or the `match`, and there is no `claude.Reply`. Passing a codex agent where a
+the `ok(…) ??` or the `match`, and there is no `claude.Reply`. Passing a codex agent where a
 `claude.Agent` is wanted is a load error naming both kinds.
 
 **Spend.** An agent and a session read what their calls spent this run: `cost` (a `float`
@@ -450,7 +450,7 @@ and a field the kind lacks is a load error naming the ones it has.
 struct, an enum, a list, a map, an optional or a primitive. afkd hands the CLI a JSON
 schema of it, and a call returns `result[list[Bad_File], claude.Error]`:
 `match ask finder(p) { Ok(files) => for bad in files { … }; Err(e) => … }`, or
-`ask finder(p) ?? [ ]`. A reply that is not JSON or does not fit the type is an `Err` whose
+`ok(ask finder(p)) ?? [ ]`. A reply that is not JSON or does not fit the type is an `Err` whose
 `message` says where: `the reply does not fit list[Bad_File]: value[1].reason
 is missing, not a string`. A proc takes or returns a typed agent as messages print it,
 `a: claude.Agent[list[Bad_File]]`, and its session as `claude.Session[T]`, codex alike;
@@ -534,11 +534,11 @@ nightly_review :: service(daily) {
   work_dir "/srv/repo"
 
   on_run proc(run) {
-    found := ask reviewer(`
+    found := ok(ask reviewer(`
       Review everything that landed today.
       Flag anything that looks unsafe; answer "clean" if nothing does.
       `
-    ) ?? "clean"
+    )) ?? "clean"
     if found != "clean" {
       match ask nightly_codex("Fix what the review found: #{found}") {
         Ok(_) => { }
@@ -1496,8 +1496,8 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 - **types**: every expression, argument, return and setting value; a member outside its
   enum, a member word with no enum expected, a string where an enum is expected; a non-`bool`
   condition; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted,
-  `x := nil`; `??` on a left side that is never `nil`; untyped empty literals; `List`,
-  `Map` or `Result` written with a capital, which no global type is; a map key
+  `x := nil`; `??` on a left side that is never `nil` or is a result; untyped empty literals;
+  `List`, `Map` or `Result` written with a capital, which no global type is; a map key
   read or written with a dot; interpolating a list, map, struct, schema instance,
   result or handle; an instance written as a struct literal, a slot read as a value; a
   proc value compared or interpolated, a proc short of a default its type marks `= _`, a

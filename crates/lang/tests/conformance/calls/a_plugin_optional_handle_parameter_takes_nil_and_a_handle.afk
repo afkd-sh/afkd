@@ -13,8 +13,8 @@ WS :: tracker.Workspace{ api_key: "lin_api_日本 ✓" }
 nightly :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
-    issue := tracker.lookup("1", "ENG-1", title="Fix the login — ログイン") ?? fail("no issue")
-    parent := tracker.lookup("2", "ENG-2", estimate=nil, due=time.now()) ?? fail("no parent")
+    issue := ok(tracker.lookup("1", "ENG-1", title="Fix the login — ログイン")) ?? fail("no issue")
+    parent := ok(tracker.lookup("2", "ENG-2", estimate=nil, due=time.now())) ?? fail("no parent")
     _ = tracker.relate(issue, parent=nil)
     _ = tracker.relate(issue, parent=parent)
     _ = tracker.relate(issue)

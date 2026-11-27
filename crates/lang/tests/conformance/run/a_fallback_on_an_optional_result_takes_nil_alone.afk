@@ -1,7 +1,7 @@
 // case: run
 // spec: 3.5, 2.13
 // `??` on a `result[T, E]?` gives its right side on `nil` alone: an `Err` and an `Ok` are
-// kept whole, for a `match` or a second `??` to read, a map read's result too.
+// kept whole, for a `match` or an `ok(…) ??` to read, a map read's result too.
 import "afkd"; import "svc:manual"
 
 lane_of :: proc(name: str) -> result[int, str]? {
@@ -22,7 +22,7 @@ site :: service(manual) {
         Err(e) => $ echo err #{e}
       }
     }
-    $ echo #{lane_of("ops") ?? Err("gone") ?? 7} #{lane_of("db") ?? Ok(2) ?? 7} #{lane_of("none") ?? Ok(3) ?? 7}
+    $ echo #{ok(lane_of("ops") ?? Err("gone")) ?? 7} #{ok(lane_of("db") ?? Ok(2)) ?? 7} #{ok(lane_of("none") ?? Ok(3)) ?? 7}
     lanes: map[str, result[int, str]] = { web: Err("web is down — 停止"), ops: Ok(4) }
     for name in [ "web", "ops", "db" ] {
       match lanes[name] ?? Err("no entry for #{name}") {

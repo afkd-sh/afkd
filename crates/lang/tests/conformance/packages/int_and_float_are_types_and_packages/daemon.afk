@@ -19,8 +19,8 @@ count_of :: proc(s: str) -> result[int, int.Error] {
 }
 
 read :: proc(s: str, t: str) -> Reading {
-  n: int = int.from_str(s) ?? 0
-  x: float = float.from_str(t) ?? 0.0
+  n: int = ok(int.from_str(s)) ?? 0
+  x: float = ok(float.from_str(t)) ?? 0.0
   whole := int(x)
   real := float(n)
   mut e: int.Error? = nil

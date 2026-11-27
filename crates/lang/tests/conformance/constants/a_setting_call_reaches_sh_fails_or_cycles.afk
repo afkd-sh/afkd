@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"
 import "std:env"
 
 probe :: proc() -> str {
-  r := sh("uname -n") ?? fail("uname failed")
+  r := ok(sh("uname -n")) ?? fail("uname failed")
   r.stdout
 }
 

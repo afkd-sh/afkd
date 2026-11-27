@@ -1002,7 +1002,7 @@ reviewer :: agent(claude) -> Verdict { model \"sonnet\" }
 builder :: agent(claude) -> Build { model \"sonnet\" }
 
 review :: proc(diff: str) -> int {
-  verdict := ask reviewer(\"Review this diff:\\n#{diff}\") ?? fail(\"no verdict\")
+  verdict := ok(ask reviewer(\"Review this diff:\\n#{diff}\")) ?? fail(\"no verdict\")
   match verdict {
     Approve => 0
     Change(items) => len(items)

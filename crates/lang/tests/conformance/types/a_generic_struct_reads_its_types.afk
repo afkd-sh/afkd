@@ -63,8 +63,8 @@ read :: proc() -> int {
   tree := Tree{ value: "root", kids: [ Tree{ value: "leaf", kids: [ ] } ] }
   holder := Holder{ pair, boxes: { a: Box{ value: 1, seen: [ ] } } }
   left := Left[str]{ right: nil }
-  decoded := json.decode[Box[int]]("{\"value\": 1, \"seen\": []}") ?? nums
-  rows := json.decode[list[Box[int]]]("[]") ?? [ ]
+  decoded := ok(json.decode[Box[int]]("{\"value\": 1, \"seen\": []}")) ?? nums
+  rows := ok(json.decode[list[Box[int]]]("[]")) ?? [ ]
   again := unbox[Box[int]](wrap(nums))
   n := take(Bag{ items: [ ] })
   $ echo "#{unbox(name)} #{later.value} #{len(empty.items)} #{sure.value} #{swapped.here}"

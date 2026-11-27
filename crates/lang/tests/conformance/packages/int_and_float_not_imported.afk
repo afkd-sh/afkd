@@ -8,12 +8,12 @@ import "afkd"; import "svc:manual"
 
 tally :: service(manual) {
   on_run proc(run: afkd.Run) {
-    n := int.from_str(" 42\n") ?? 0 // error: int is not imported in this file // hint: add import "std:int" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-    f := float.from_str("日本 — 0.5 ✓") ?? 0.0 // error: float is not imported in this file // hint: add import "std:float" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    n := ok(int.from_str(" 42\n")) ?? 0 // error: int is not imported in this file // hint: add import "std:int" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    f := ok(float.from_str("日本 — 0.5 ✓")) ?? 0.0 // error: float is not imported in this file // hint: add import "std:float" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     whole := int(f)
     real := float(n)
     half := flot(n) / 2.0 // error: unknown name "flot" // hint: did you mean "float"?
-    again := int.from_str("7") ?? 0
+    again := ok(int.from_str("7")) ?? 0
     $ echo "#{n} #{f} #{whole} #{real} #{again} #{half} #{int.to_str(n)}"
   }
 }

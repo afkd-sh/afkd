@@ -530,7 +530,7 @@ builder :: service(interval) {{
         dir := WORK
         report := jailed build_jail {{
           $ printf '%s' '{payload}' > "#{{dir}}/report.txt"
-          fs.read_file("#{{dir}}/report.txt") ?? ""
+          ok(fs.read_file("#{{dir}}/report.txt")) ?? ""
         }}
         $ echo #{{report}}
         $ touch done.marker

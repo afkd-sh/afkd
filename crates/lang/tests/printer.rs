@@ -873,7 +873,7 @@ quick :: agent(claude)
 
 go :: proc() -> str {
   writer := agent(claude) { model "haiku" }
-  ask writer("draft") ?? ""
+  ok(ask writer("draft")) ?? ""
 }
 "#,
         r#"import "ai:claude"
@@ -891,7 +891,7 @@ quick :: agent(claude)
 
 go :: proc() -> str {
   writer := agent(claude) { model "haiku" }
-  ask writer("draft") ?? ""
+  ok(ask writer("draft")) ?? ""
 }
 "#,
     );
@@ -1189,7 +1189,7 @@ review :: proc(diff: str) -> bool {
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
     r := ask critic("is this safe? #{diff}") // asked each time
-    if (r ?? "") == "yes" { return true }
+    if (ok(r) ?? "") == "yes" { return true }
   }
   false
 }
@@ -1214,7 +1214,7 @@ review :: proc(diff: str) -> bool {
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
     r := ask critic("is this safe? #{diff}") // asked each time
-    if (r ?? "") == "yes" { return true }
+    if (ok(r) ?? "") == "yes" { return true }
   }
   false
 }
@@ -2799,12 +2799,12 @@ fn sh_inside_an_expression_stays_a_call() {
     }
     Err(_) => { }
   }
-  ok := sh("cargo check") ?? fail("no check")
-  out := (sh("make") ?? fail("no make")).stdout
+  built := ok(sh("cargo check")) ?? fail("no check")
+  out := (ok(sh("make")) ?? fail("no make")).stdout
   rs := [ sh("make a"), sh("make b") ]
-  head, tail := split((sh("ls") ?? fail("no ls")).stdout)
-  total = total + len((sh("wc -l") ?? fail("no wc")).stdout)
-  len((sh("make") ?? fail("no make")).stdout)
+  head, tail := split((ok(sh("ls")) ?? fail("no ls")).stdout)
+  total = total + len((ok(sh("wc -l")) ?? fail("no wc")).stdout)
+  len((ok(sh("make")) ?? fail("no make")).stdout)
 }
 "#;
     assert_format(canonical, canonical);
@@ -3285,7 +3285,7 @@ pick_lane :: proc() -> Lane {
 
 version :: proc() -> str {
   with fs.temp_dir() {
-    return fs.read_file("VERSION") ?? "0.0.0"
+    return ok(fs.read_file("VERSION")) ?? "0.0.0"
   }
 }
 
@@ -3373,7 +3373,7 @@ pick_lane :: proc() -> Lane {
 
 version :: proc() -> str {
   with fs.temp_dir() {
-    fs.read_file("VERSION") ?? "0.0.0"
+    ok(fs.read_file("VERSION")) ?? "0.0.0"
   }
 }
 
@@ -3736,7 +3736,7 @@ review :: proc(diff: str) -> str {
             `#{diff}` is the diff.
           ``
             )
-  reply ?? fail("critic: no reply")
+  ok(reply) ?? fail("critic: no reply")
 }
 "#;
     let after = r#"import "ai:claude"
@@ -3749,7 +3749,7 @@ review :: proc(diff: str) -> str {
         `#{diff}` is the diff.
       ``
   )
-  reply ?? fail("critic: no reply")
+  ok(reply) ?? fail("critic: no reply")
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -3760,7 +3760,7 @@ fn an_ask_prints_before_its_call_and_round_trips() {
     // `ask` stays in front of the call it marks, whatever sits around it: a field read off
     // the agent, settings for the one call, a `??` fallback and a `match` over the reply.
     let before = r#"review :: proc(c: Crew, p: str) -> str {
-  said :=   ask   c.critic( p,model="opus",timeout=2h )   ??   ""
+  said :=   ok(ask   c.critic( p,model="opus",timeout=2h ))   ??   ""
   match   ask   chat( "and now?" )   {
     Ok(v) => said + v
     Err(e) => fail(e.message)
@@ -3768,7 +3768,7 @@ fn an_ask_prints_before_its_call_and_round_trips() {
 }
 "#;
     let after = r#"review :: proc(c: Crew, p: str) -> str {
-  said := ask c.critic(p, model="opus", timeout=2h) ?? ""
+  said := ok(ask c.critic(p, model="opus", timeout=2h)) ?? ""
   match ask chat("and now?") {
     Ok(v) => said + v
     Err(e) => fail(e.message)
@@ -4304,7 +4304,7 @@ fn a_typed_local_keeps_its_annotation() {
         r#"import "ai:claude"
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
-  reply:str=a(task)??""
+  reply:str=ok(ask a(task))??""
   notes :   list[str]  = [ "café",   "日本" ]
   prompt: str = `
     Review the diff — 差分を確認.
@@ -4317,7 +4317,7 @@ implement :: proc(a: claude.Agent, task: str) -> bool {
         r#"import "ai:claude"
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
-  reply: str = a(task) ?? ""
+  reply: str = ok(ask a(task)) ?? ""
   notes: list[str] = [ "café", "日本" ]
   prompt: str = `
     Review the diff — 差分を確認.

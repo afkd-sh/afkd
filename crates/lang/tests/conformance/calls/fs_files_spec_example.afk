@@ -31,7 +31,7 @@ main :: proc(args: list[str]) {
       Err(err) => fail(err.message)
     }
     _ = fs.symlink("releases/pages.tgz", "#{site}/current.tgz")
-    names := fs.list_dir("#{site}/releases") ?? [ ]
+    names := ok(fs.list_dir("#{site}/releases")) ?? [ ]
     _ = fs.append_file("#{site}/deploy.log", "#{len(names)} releases ✓\n")
   }
 }

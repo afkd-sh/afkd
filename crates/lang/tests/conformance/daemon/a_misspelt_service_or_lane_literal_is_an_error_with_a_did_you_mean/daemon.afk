@@ -35,7 +35,7 @@ upkeep :: service(manual) {
     _ = afkd.set_capacity("hevy", 1) // error: no queue is named "hevy" // hint: did you mean "heavy" (daemon.afk:10)?
     _ = afkd.set_capacity("HEAVY", 1)
     _ = afkd.reset_capacity("lunchbox.light")
-    n := afkd.get_capacity("lunchbox.lihgt") ?? 0 // error: no queue is named "lunchbox.lihgt" // hint: did you mean "lunchbox.light" (lunchbox/jobs.afk:3)?
+    n := ok(afkd.get_capacity("lunchbox.lihgt")) ?? 0 // error: no queue is named "lunchbox.lihgt" // hint: did you mean "lunchbox.light" (lunchbox/jobs.afk:3)?
     name := "devlop"
     _ = afkd.stop(name, wait=true)
     _ = afkd.restart("upkeep")

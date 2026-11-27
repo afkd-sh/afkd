@@ -1,7 +1,7 @@
 //! End-to-end test for what an agent has spent this run (reference §7.4), through the real
 //! binary.
 //!
-//! A service runs a proc twice that reads its typed agent's reply with `??`, then prints
+//! A service runs a proc twice that reads its typed agent's reply with `ok(…) ??`, then prints
 //! the agent's `cost` and `turns`. A fake `claude` on the child's `PATH` answers each prompt
 //! with a reply of the type and its envelope's usage; the test reads the run's log back: the
 //! second print holds the sums of both sends, and the run goes on with both values.
@@ -26,7 +26,7 @@ fn config(work: &Path) -> String {
 adder :: agent(claude) -> int {{ timeout 5m }}
 
 double :: proc(x: int) -> int {{
-  sum := ask adder("add #{{x}} and #{{x}}") ?? fail("no sum")
+  sum := ok(ask adder("add #{{x}} and #{{x}}")) ?? fail("no sum")
   io.println("adder has cost $#{{adder.cost}} in #{{adder.turns}} turns this run")
   return sum
 }}

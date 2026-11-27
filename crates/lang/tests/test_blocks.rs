@@ -168,7 +168,7 @@ fn a_test_of_another_package_gets_no_name_from_a_test_file() {
         ),
         (
             "shared/commits.afk",
-            "ok :: proc() -> str {\n  return \"x\"\n}\n",
+            "fine :: proc() -> str {\n  return \"x\"\n}\n",
         ),
         (
             "shared/commits_test.afk",

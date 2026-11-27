@@ -8,7 +8,7 @@ fingerprint :: service(manual) {
   on_run proc(run: afkd.Run) {
     k := sha256("diff") // error: unknown name "sha256" // hint: did you mean "text.sha256()"?
     f := str.sha256("日本 ✓") // error: unknown name "str" // hint: this file imports "std:str" as text: write text.sha256
-    a := fs.sha256("dist/site.tar") ?? ""
+    a := ok(fs.sha256("dist/site.tar")) ?? ""
     $ echo #{k} #{f} #{a}
   }
 }

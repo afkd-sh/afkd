@@ -20,8 +20,8 @@ site :: service(manual) {
     fresh: claude.Session[list[Bad_File]] = claude.session(finder)
     kept := notes("card — カード ✓")
     review: codex.Session = codex.session(reviewer, key="review")
-    found: list[Bad_File] = ask fresh("find every invalid file") ?? []
-    again := ask kept("and again") ?? []
-    $ echo "#{len(found)} #{len(again)} #{ask review("go") ?? ""} #{fresh == kept}"
+    found: list[Bad_File] = ok(ask fresh("find every invalid file")) ?? []
+    again := ok(ask kept("and again")) ?? []
+    $ echo "#{len(found)} #{len(again)} #{ok(ask review("go")) ?? ""} #{fresh == kept}"
   }
 }

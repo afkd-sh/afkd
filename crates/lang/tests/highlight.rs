@@ -67,7 +67,7 @@ nightly :: service(kanban.board) {
   queue heavy
   on_run proc(run: afkd.Run) {
     reply := ask builder(`
-      Build #{run.id} — 日本語 ✓ and say "#{fs.read_file("notes.md") ?? "none"}"
+      Build #{run.id} — 日本語 ✓ and say "#{ok(fs.read_file("notes.md")) ?? "none"}"
       `
     )
     $ cargo build --release #{run.id} ##{literal} \
@@ -197,6 +197,16 @@ fn every_construct_paints_in_the_grammar_s_role() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_tiles(SOURCE);
+}
+
+#[test]
+fn ok_is_the_prelude_function_only_before_a_paren() {
+    // `ok(…)` is the prelude's, like `len(…)`; a field `ok:` and a member `.ok` keep the ink.
+    let src = "x := ok(fs.glob(\"*\")) ?? [ ]\nr := { ok: 1 }\ny := r.ok\n";
+    assert_eq!(role_of(src, "ok", 0), Role::Identity);
+    assert_eq!(role_of(src, "ok", 1), Role::Plain);
+    assert_eq!(role_of(src, "ok", 2), Role::Plain);
+    assert_tiles(src);
 }
 
 #[test]
@@ -474,7 +484,7 @@ fn int_and_float_are_packages_before_a_dot() {
     // as the `std:int` and `std:float` packages before a `.`; a field after a `.` keeps the
     // ink.
     use Role::*;
-    let src = "count :: proc(s: str, x: float) -> int {\n  n := int.from_str(s) ?? int(x)\n  t := float.to_str(x) // 日本 ✓\n  return n + row.int\n}\n";
+    let src = "count :: proc(s: str, x: float) -> int {\n  n := ok(int.from_str(s)) ?? int(x)\n  t := float.to_str(x) // 日本 ✓\n  return n + row.int\n}\n";
     assert_roles(
         src,
         &[
@@ -494,7 +504,7 @@ fn int_and_float_are_packages_before_a_dot() {
 #[test]
 fn json_is_a_namespace_only_before_a_dot() {
     // Like `time`, `json` paints as the std package only when a `.` follows it.
-    let src = "ids :: proc(json: str) -> list[str] {\n  ids := json.decode[list[str]](json) ?? [ ]\n  return ids // 日本 ✓\n}\n";
+    let src = "ids :: proc(json: str) -> list[str] {\n  ids := ok(json.decode[list[str]](json)) ?? [ ]\n  return ids // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "json", 0), Role::Plain);
     assert_eq!(role_of(src, "json", 1), Role::Identity);
     assert_eq!(role_of(src, "decode", 0), Role::Plain);
@@ -556,7 +566,7 @@ fn str_is_the_type_and_before_a_dot_the_package() {
 fn bool_is_the_type_and_before_a_dot_the_package() {
     // `bool` paints as the type wherever a type is written, and as the std package when a
     // `.` follows it; the package's own procs after the `.` keep the ink.
-    let src = "verbose :: proc(flag: str) -> bool? {\n  on: bool = bool.parse_str(flag) ?? false // 日本\n  return bool.from_str(bool.to_str(on)) ?? nil\n}\n";
+    let src = "verbose :: proc(flag: str) -> bool? {\n  on: bool = bool.parse_str(flag) ?? false // 日本\n  return ok(bool.from_str(bool.to_str(on)))\n}\n";
     for nth in 0..5 {
         assert_eq!(role_of(src, "bool", nth), Role::Identity, "bool #{nth}");
     }
@@ -584,7 +594,7 @@ fn string_is_a_plain_name() {
 #[test]
 fn re_is_a_namespace_only_before_a_dot() {
     // Like `os`, `re` paints as the std package only when a `.` follows it.
-    let src = "scan :: proc(re: str) -> bool {\n  hit := re.match(re, \"日本 ✓\") ?? false\n  return hit // re\n}\n";
+    let src = "scan :: proc(re: str) -> bool {\n  hit := ok(re.match(re, \"日本 ✓\")) ?? false\n  return hit // re\n}\n";
     assert_eq!(role_of(src, "re", 0), Role::Plain);
     assert_eq!(role_of(src, "re", 1), Role::Identity);
     assert_eq!(role_of(src, "match", 0), Role::Plain);
@@ -596,7 +606,7 @@ fn re_is_a_namespace_only_before_a_dot() {
 fn match_is_a_keyword_only_where_a_statement_starts() {
     // `match` before the value it matches starts a statement; before a string, `:=` or
     // after a dot it is a name, as fswatch's setting, a local and `re.match` are.
-    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := re.match(\"^x\", changes[0]) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return Err(name)\n}\n";
+    let src = "docs :: service(fswatch) {\n  match \"**/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    match lane_of(changes[0]) {\n      Ok(lane) => $ echo #{lane}\n      Err(_) => io.println(\"日本 ✓\")\n    }\n    hit := ok(re.match(\"^x\", changes[0])) ?? false\n  }\n}\n\nlane_of :: proc(name: str) -> result[int, str] {\n  return Err(name)\n}\n";
     assert_eq!(role_of(src, "match", 0), Role::Plain);
     assert_eq!(role_of(src, "match", 1), Role::Structure);
     assert_eq!(role_of(src, "=>", 0), Role::Structure);
@@ -652,7 +662,7 @@ fn fn_is_a_namespace_only_before_a_dot() {
 #[test]
 fn csv_is_a_namespace_only_before_a_dot() {
     // Like `os`, `csv` paints as the std package only when a `.` follows it.
-    let src = "count :: proc(csv: str) -> int {\n  rows := csv.decode_rows(csv) ?? [ ]\n  return len(rows) // csv 日本 ✓\n}\n";
+    let src = "count :: proc(csv: str) -> int {\n  rows := ok(csv.decode_rows(csv)) ?? [ ]\n  return len(rows) // csv 日本 ✓\n}\n";
     assert_eq!(role_of(src, "csv", 0), Role::Plain);
     assert_eq!(role_of(src, "csv", 1), Role::Identity);
     assert_eq!(role_of(src, "decode_rows", 0), Role::Plain);
@@ -663,7 +673,7 @@ fn csv_is_a_namespace_only_before_a_dot() {
 #[test]
 fn net_is_a_namespace_only_before_a_dot() {
     // Like `csv`, `net` paints as the std package only when a `.` follows it.
-    let src = "ping :: proc(net: str) -> int {\n  resp := net.http_get(net) ?? fail()\n  return resp.status // net 日本 ✓\n}\n";
+    let src = "ping :: proc(net: str) -> int {\n  resp := ok(net.http_get(net)) ?? fail()\n  return resp.status // net 日本 ✓\n}\n";
     assert_eq!(role_of(src, "net", 0), Role::Plain);
     assert_eq!(role_of(src, "net", 1), Role::Identity);
     assert_eq!(role_of(src, "http_get", 0), Role::Plain);

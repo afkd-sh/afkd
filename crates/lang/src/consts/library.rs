@@ -252,6 +252,15 @@ fn prelude(name: &str, args: Args<'_>) -> Given {
             }
             _ => return None,
         },
+        // The `Ok` value of a result, or `nil` for an `Err` (§3.5).
+        "ok" => match bind(args, ["r"])? {
+            [Some(Value::Member { name, mut values })] if values.len() == 1 => match &*name {
+                OK_MEMBER => values.pop()?,
+                ERR_MEMBER => Value::Nil,
+                _ => return None,
+            },
+            _ => return None,
+        },
         "float" => match bind(args, ["x"])? {
             [Some(Value::Int(n))] => Value::Float(Float::from_int(n)),
             _ => return None,
@@ -886,6 +895,27 @@ mod tests {
         let mixed = vec![Value::Int(1), text("1")];
         assert_eq!(sorted_by(vec![text("a"), text("b")], mixed), None);
         assert_eq!(sorted_by(vec![text("a")], vec![Value::Bool(true)]), None);
+    }
+
+    #[test]
+    fn ok_gives_the_ok_value_or_nil_on_an_err() {
+        let member = |name: &str, value: Value| Value::Member {
+            name: name.to_owned(),
+            values: vec![value],
+        };
+        let ok = |r: Value| call(None, "ok", vec![(None, r)]);
+        assert_eq!(
+            ok(member(OK_MEMBER, text("夜間 ✓"))),
+            Some(Ok(text("夜間 ✓")))
+        );
+        assert_eq!(ok(member(ERR_MEMBER, text("no"))), Some(Ok(Value::Nil)));
+        assert_eq!(ok(text("not a result")), None);
+        let named = call(
+            None,
+            "ok",
+            vec![(Some("r"), member(OK_MEMBER, Value::Int(3)))],
+        );
+        assert_eq!(named, Some(Ok(Value::Int(3))));
     }
 
     #[test]

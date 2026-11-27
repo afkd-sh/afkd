@@ -712,15 +712,6 @@ pub enum Expr {
     Ok(Box<Self>),
     /// `Err(error)` (§5.4): a result that did not.
     Err(Box<Self>),
-    /// `result ?? fallback` on a `result[T, E]` (§5.4): the `Ok` value, or the fallback on
-    /// `Err`. A `??` on any other left side, a `result[T, E]?` among them, is a
-    /// [`Binary`](Self::Binary) `??`, which takes the fallback on `nil` alone.
-    UnwrapOr {
-        /// The result.
-        result: Box<Self>,
-        /// What an `Err` gives instead.
-        fallback: Box<Self>,
-    },
     /// `Failed("red", 101)` in code: a member of an enum that carries values (§5.2),
     /// built when it is evaluated.
     Member {
@@ -871,11 +862,7 @@ impl Expr {
                     indent.strip_lines();
                 }
             }
-            Self::UnwrapOr {
-                result: lhs,
-                fallback: rhs,
-            }
-            | Self::Binary { lhs, rhs, .. }
+            Self::Binary { lhs, rhs, .. }
             | Self::Index {
                 base: lhs,
                 index: rhs,

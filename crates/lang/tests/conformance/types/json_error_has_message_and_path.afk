@@ -10,7 +10,7 @@ Page :: struct { items: list[Row] }
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := sh("printf '%s' '{\"items\":[{\"id\":7}]}'") ?? fail("no page")
+    page := ok(sh("printf '%s' '{\"items\":[{\"id\":7}]}'")) ?? fail("no page")
     match json.decode[Page](page.stdout) {
       Ok(found) => $ echo #{len(found.items)}
       Err(err) => {

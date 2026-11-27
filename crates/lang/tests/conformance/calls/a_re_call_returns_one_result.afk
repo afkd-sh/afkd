@@ -2,7 +2,7 @@
 // spec: 14.14, 2.13
 // An `re` call returns one result: where its value is expected it is a mismatch, it does not
 // destructure into a value and an error, it does not interpolate, and `== nil` cannot compare
-// it; `??` reads its value.
+// it; `ok(…) ??` reads its value.
 import "std:re"
 
 first :: proc(text: str) -> str {
@@ -10,7 +10,7 @@ first :: proc(text: str) -> str {
   ids, err := re.find_all("PROJ-\\d+", text) // error: re.find_all("PROJ-\\d+", text) gives one result[list[str], re.Error], not 2 values // hint: match it: match re.find_all("PROJ-\\d+", text) { Ok(ids) => …; Err(err) => … }
   // error-next: cannot interpolate a result[str, re.Error] // hint: match it first, then interpolate the value
   $ echo #{re.replace("\\s+", text, " ")}
-  t := re.replace("\\s+", text, " ") ?? text
-  if re.match("日本", text) == nil { return "" } // error: result[bool, re.Error] values cannot be compared // hint: read a result with match or ??
+  t := ok(re.replace("\\s+", text, " ")) ?? text
+  if re.match("日本", text) == nil { return "" } // error: result[bool, re.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(re.match("日本", text)) ?? …
   t
 }

@@ -3,7 +3,7 @@
 // json.decode reads a whole text as a type: a list of structs looped over, a map, an enum, an
 // optional at the root and in a field, a key its struct has no field for skipped, and, for a
 // text that falls short, an `Err` of an error whose path says where and whose message says
-// why. Without brackets it reads the type the local it goes to through `??` declares.
+// why. Without brackets it reads the type the local it goes to through `ok(…) ??` declares.
 import "afkd"; import "svc:manual"; import "std:json"
 
 Level :: enum { Low, High }
@@ -11,7 +11,7 @@ Row :: struct { name: str, level: Level, seats: int, note: str?, tags: map[str, 
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := sh("printf '%s\\n' '[{\"name\":\"Kia — 日本 ✓\",\"level\":\"High\",\"seats\":5,\"tags\":{\"日本\":1,\"a.b\":2}},{\"name\":\"VW \\\"ID.3\\\"\",\"level\":\"Low\",\"seats\":4,\"note\":null,\"tags\":{}}]'") ?? fail("no page")
+    page := ok(sh("printf '%s\\n' '[{\"name\":\"Kia — 日本 ✓\",\"level\":\"High\",\"seats\":5,\"tags\":{\"日本\":1,\"a.b\":2}},{\"name\":\"VW \\\"ID.3\\\"\",\"level\":\"Low\",\"seats\":4,\"note\":null,\"tags\":{}}]'")) ?? fail("no page")
     match json.decode[list[Row]](page.stdout) {
       Ok(rows) => {
         for row in rows {
@@ -20,11 +20,11 @@ site :: service(manual) {
       }
       Err(err) => fail("#{err.path}: #{err.message}")
     }
-    counts := json.decode[map[str, int]]("{\"ünï\": 9223372036854775807, \"\": -1}") ?? fail("no counts")
+    counts := ok(json.decode[map[str, int]]("{\"ünï\": 9223372036854775807, \"\": -1}")) ?? fail("no counts")
     $ echo #{counts["ünï"] ?? 0} #{counts[""] ?? 0}
-    level := json.decode[Level]("\"High\"") ?? Level.Low
+    level := ok(json.decode[Level]("\"High\"")) ?? Level.Low
     $ echo #{level}
-    names: list[str] = json.decode("[\"夜間\", \"Zoë 🦀\"]") ?? [ ]
+    names: list[str] = ok(json.decode("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
     $ echo #{len(names)} #{names[1]}
     match json.decode[Row?]("null") {
       Ok(none) => $ echo #{none == nil}

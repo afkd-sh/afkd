@@ -6,7 +6,7 @@ import "afkd"; import "svc:manual"; import "std:int"
 
 tally :: service(manual) {
   on_run proc(run: afkd.Run) {
-    n := int.from_str(" 42\n") ?? 0
+    n := ok(int.from_str(" 42\n")) ?? 0
     f := int.parse("日本 — 7 ✓") ?? fail() // error: std namespace int has no member "parse" // hint: its members are from_str and to_str
     $ echo "#{n} #{f}"
   }

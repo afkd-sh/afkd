@@ -1,7 +1,7 @@
 // case: run
 // spec: 5.2, 14.10
 // json.decode runs at load, in a constant that writes its type in brackets, in a proc a
-// constant calls that decodes into a typed local, `rows: list[Row] = json.decode(text) ?? [ ]`,
+// constant calls that decodes into a typed local, `rows: list[Row] = ok(json.decode(text)) ?? [ ]`,
 // and in one that matches the result: an `Err` holds the `path` and the `message` of where the
 // text falls short, for a 1.5 seat and for text that is no JSON. It builds the structs a run
 // builds, a missing optional `nil`, text with unicode kept. The run prints what each constant
@@ -17,9 +17,9 @@ HALF   :: "[{\"name\": \"Kia\", \"level\": \"Low\", \"seats\": 1.5}]"
 BROKEN :: "[1, 2"
 COUNTS :: "{\"Low\": 1, \"High\": 2}"
 
-ROWS   :: json.decode[list[Row]](TEXT) ?? [ ]
-NOBODY :: json.decode[Row?]("null") ?? nil
-LEVELS :: json.decode[map[Level, int]](COUNTS) ?? fail("COUNTS is no map of levels")
+ROWS   :: ok(json.decode[list[Row]](TEXT)) ?? [ ]
+NOBODY :: ok(json.decode[Row?]("null"))
+LEVELS :: ok(json.decode[map[Level, int]](COUNTS)) ?? fail("COUNTS is no map of levels")
 
 /// The rows `text` holds, none when it is no list of rows.
 ///
@@ -28,7 +28,7 @@ LEVELS :: json.decode[map[Level, int]](COUNTS) ?? fail("COUNTS is no map of leve
 ///
 /// Returns the rows.
 rows_of :: proc(text: str) -> list[Row] {
-  rows: list[Row] = json.decode(text) ?? [ ]
+  rows: list[Row] = ok(json.decode(text)) ?? [ ]
   rows
 }
 
@@ -53,7 +53,7 @@ FINE_WHY   :: why(TEXT)
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    rows: list[Row] = json.decode(TEXT) ?? [ ]
+    rows: list[Row] = ok(json.decode(TEXT)) ?? [ ]
 
     io.println("load rows: #{len(ROWS)} #{ROWS[0].name} #{ROWS[0].level} #{ROWS[0].seats ?? -1} #{ROWS[1].name} #{ROWS[1].level} #{ROWS[1].seats ?? -1}")
     io.println("run  rows: #{len(rows)} #{rows[0].name} #{rows[0].level} #{rows[0].seats ?? -1} #{rows[1].name} #{rows[1].level} #{rows[1].seats ?? -1}")

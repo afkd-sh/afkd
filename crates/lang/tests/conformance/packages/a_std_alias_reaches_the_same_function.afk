@@ -26,7 +26,7 @@ made :: proc() -> int {
 }
 
 notes :: proc() -> str {
-  fs.read_file("ノート.md") ?? "" // error: unknown name "fs" // hint: this file imports "std:fs" as std_fs: write std_fs.read_file
+  ok(fs.read_file("ノート.md")) ?? "" // error: unknown name "fs" // hint: this file imports "std:fs" as std_fs: write std_fs.read_file
 }
 
 stopped :: proc() {

@@ -76,7 +76,7 @@ keeper :: service(interval) {
         }
         Err(err) => out = "#{out}list failed: #{err.message}\n"
       }
-      for page in fs.glob("site — 日本/**/*.md") ?? [ ] {
+      for page in ok(fs.glob("site — 日本/**/*.md")) ?? [ ] {
         out = "#{out}glob #{page}\n"
       }
       _ = fs.copy("site — 日本", "backup ✓")

@@ -69,7 +69,7 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
 /// comment, and the use of a name the frame brings.
 const STEPS: &str = "// 再確認 — review, then report ✓\n\
                      reply := ask reviewer(`\n  差分を確認して: #{run.id}\n  `\n)\n\
-                     $ echo \"résumé\" #{reply ?? \"\"}\n\
+                     $ echo \"résumé\" #{ok(reply) ?? \"\"}\n\
                      match reply {\n  Ok(_) => { }\n  Err(e) => fail(\"échec : #{repyl.message}\")\n}\n";
 
 #[test]
@@ -250,7 +250,7 @@ fn an_enum_member_that_carries_values_is_no_agent_call_in_a_frame() {
 fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     // A fragment reads std names as the file around it would, without a warning, and a
     // name it declares, binds or imports keeps its own meaning.
-    let steps = "notes := fs.read_file(\"#{run.scratch_dir}/メモ — notes.md\") ?? \"\"\n\
+    let steps = "notes := ok(fs.read_file(\"#{run.scratch_dir}/メモ — notes.md\")) ?? \"\"\n\
                  if !fs.exists(\"/srv/日本\") {\n  $ echo #{notes} #{env.get(\"HOME\") ?? \"~\"}\n}\n";
     let found = block(Shape::Steps, steps);
     assert!(found.is_empty(), "{}", rendered(&found));
@@ -819,7 +819,10 @@ fn a_queue_block_frames_its_lane_once() {
         "gpu :: queue\n"
     );
     assert_eq!(
-        frame_definitions("n := afkd.get_capacity(\"gpu\") ?? 0\n", support::agents()),
+        frame_definitions(
+            "n := ok(afkd.get_capacity(\"gpu\")) ?? 0\n",
+            support::agents()
+        ),
         "gpu :: queue\n"
     );
 }
@@ -888,7 +891,7 @@ fn a_name_asked_and_nothing_declares_is_framed_as_an_agent() {
         "planner :: agent(claude)\nbox :: jail { network [] }\ngpu :: queue\n"
     );
     let bound = "consult :: proc(a: claude.Agent) {\n  r := ask a(\"p\")\n  for b in [a] {\n    \
-                 _ = ask b(r.value ?? \"\")\n  }\n  c := a\n  _ = ask c(\"again\")\n}\n";
+                 _ = ask b(ok(r) ?? \"\")\n  }\n  c := a\n  _ = ask c(\"again\")\n}\n";
     assert_eq!(frame_definitions(bound, support::agents()), "");
 }
 

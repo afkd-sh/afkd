@@ -291,7 +291,7 @@
       "patterns": [
         { "match": "\\b(sh|exec|len|delete_key|has_key|contains|sort|reverse|slice|unique|keys|values|fail|inspect)\\b", "name": "support.function.afk" },
         { "match": "\\b(int|float)(?=\\s*\\()", "name": "support.function.afk" },
-        { "match": "\\b(queue|unqueue)(?=\\s*\\()", "name": "support.function.afk" }
+        { "match": "\\b(queue|unqueue|ok)(?=\\s*\\()", "name": "support.function.afk" }
       ]
     },
 

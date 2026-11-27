@@ -201,7 +201,7 @@ impl<'a> Checker<'a> {
                 Diagnostic::error(callee, format!("{shown} has no type to read the text as")).hint(
                     format!(
                         "write it in brackets, {shown}[list[Row]](text), or give the local it \
-                         goes to a type: rows: list[Row] = {shown}(text) ?? [ ]"
+                         goes to a type: rows: list[Row] = ok({shown}(text)) ?? [ ]"
                     ),
                 ),
             );

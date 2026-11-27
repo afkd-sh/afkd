@@ -1,14 +1,14 @@
 // case: fail
 // spec: 2.13, 7.3
-// A call's result has no reply fields: its value is read with `??` or `match`, its error
-// with `match`, and what the call spent off the agent.
+// A call's result has no reply fields: its value is read with `match`, or with `ok(…) ??`
+// where the error is dropped, its error with `match`, and what the call spent off the agent.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
 critic :: agent(claude) { model "opus" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    // error-next: result[str, claude.Error] has no field "value" // hint: read the value with ?? or match: ask critic("x — 日本") ?? …, or match ask critic("x — 日本") { Ok(v) => …; Err(e) => … }
+    // error-next: result[str, claude.Error] has no field "value" // hint: read the value with match: match ask critic("x — 日本") { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(ask critic("x — 日本")) ?? …
     $ echo "#{ask critic("x — 日本").value}"
     r := ask critic("review the diff ✓")
     // error-next: result[str, claude.Error] has no field "error" // hint: read the error with match: match r { Ok(v) => …; Err(e) => … }

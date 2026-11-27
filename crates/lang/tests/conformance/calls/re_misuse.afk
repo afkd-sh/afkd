@@ -7,10 +7,10 @@ import "afkd"; import "svc:manual"; import "std:re"
 
 scanner :: service(manual) {
   on_run proc(run: afkd.Run) {
-    a := re.match("^fix") ?? false // error: missing argument s of re.match
-    b := re.replace("\\s+", "a  b") ?? "" // error: missing argument replacement of re.replace
-    c := re.find_all(42, "日本 ✓") ?? [ ] // error: expected str, found int // note: parameter pattern of re.find_all takes a str // hint: write "42"
-    d := re.match("x", "y", "z") ?? false // error: re.match takes 2 positional arguments // hint: remove the extra argument
+    a := ok(re.match("^fix")) ?? false // error: missing argument s of re.match
+    b := ok(re.replace("\\s+", "a  b")) ?? "" // error: missing argument replacement of re.replace
+    c := ok(re.find_all(42, "日本 ✓")) ?? [ ] // error: expected str, found int // note: parameter pattern of re.find_all takes a str // hint: write "42"
+    d := ok(re.match("x", "y", "z")) ?? false // error: re.match takes 2 positional arguments // hint: remove the extra argument
     e := re.matches("x", "y") ?? false // error: std namespace re has no member "matches" // hint: did you mean "match"?
     f := re.split(",", "a,b") ?? fail() // error: std namespace re has no member "split" // hint: its members are match, find_all and replace
     g := re.match // error: re.match is a function // hint: call it: re.match(…)

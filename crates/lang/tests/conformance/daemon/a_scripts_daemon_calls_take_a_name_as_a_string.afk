@@ -14,6 +14,6 @@ main :: proc(args: list[str]) {
   _ = afkd.stop("develop.#{len(args)}", wait=true)
   _ = afkd.set_capacity(LANE, 2)
   _ = afkd.reset_capacity("重い")
-  n := afkd.get_capacity(args[1]) ?? -1
+  n := ok(afkd.get_capacity(args[1])) ?? -1
   _ = afkd.set_capacity("ops.heavy", n)
 }

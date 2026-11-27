@@ -29,7 +29,7 @@ typed :: proc(fast: kanban.Fast_Agent, outcome: afkd.Outcome) {
     }
   }
   if o != nil { fail(o.message) }
-  $ echo "#{reply ?? ""} #{codex_reply ?? ""} #{k ?? ""}"
+  $ echo "#{ok(reply) ?? ""} #{ok(codex_reply) ?? ""} #{ok(k) ?? ""}"
 }
 
 // What a process result carried of its own before is read off the call's result now.
@@ -42,7 +42,7 @@ unchecked :: proc() {
   // error-next: result[afkd.Process_Result, afkd.Process_Error] has no field "stdout" // hint: read it off either side: match r { Ok(p) => … p.stdout …; Err(e) => … e.stdout … }
   $ echo #{r.stdout}
   s := sh("make lint")
-  if r == s { return } // error: result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match or ??
+  if r == s { return } // error: result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(r) ?? …
   match s {
     Ok(p) => {
       // error-next: afkd.Process_Result has no field "code" // hint: it is what worked: the failure is its call's Err, as in Err(e) => … e.code …

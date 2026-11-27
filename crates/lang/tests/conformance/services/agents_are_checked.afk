@@ -33,7 +33,7 @@ main_worker :: kanban.agent( // error: plugin kanban marks no main agent kind //
 
 use_fast :: proc(a: kanban.Fast_Agent) -> str {
   r := ask a("go")
-  r ?? ""
+  ok(r) ?? ""
 }
 
 use_slow :: proc(a: kanban.Fast_Agent) {

@@ -1,7 +1,7 @@
 // case: check
 // spec: 13.5, 2.13, 4.14
 // `@test/linear` declares `issues(ws: str, state: str)` with `returns = "list[Issue]"`, so
-// its call gives a `result[list[linear.Issue], linear.Error]`, read with `match` or `??`.
+// its call gives a `result[list[linear.Issue], linear.Error]`, read with `match`, or with `ok(…) ??` to drop the error.
 // Each element is a `linear.Issue`, whose fields read and which passes to an action that
 // takes one, in a later parameter than a value: `update(ws, issue, title)`. `comments`
 // gives a list of the other handle type, and `comment` takes an `Issue` and, by name, the
@@ -26,14 +26,14 @@ triage :: service(interval) {
       }
       Err(e) => fail("linear.issues: #{e.message}")
     }
-    open: list[linear.Issue] = todo("In Progress") ?? [ ]
+    open: list[linear.Issue] = ok(todo("In Progress")) ?? [ ]
     if len(open) > 1 {
       _ = linear.move_to(WS, open[1], "Todo", after=open[0])
     }
     for issue in open {
-      first := linear.comment(WS, issue, "first\nline two — 二行目") ?? fail("no comment on #{issue.key}")
+      first := ok(linear.comment(WS, issue, "first\nline two — 二行目")) ?? fail("no comment on #{issue.key}")
       _ = linear.comment(WS, issue, "re — 返信", reply_to=first)
-      thread: list[linear.Comment] = linear.comments(WS, issue) ?? [ ]
+      thread: list[linear.Comment] = ok(linear.comments(WS, issue)) ?? [ ]
       for c in thread {
         if c.body == "" { fail("#{issue.state}: an empty comment #{c.id}") }
       }

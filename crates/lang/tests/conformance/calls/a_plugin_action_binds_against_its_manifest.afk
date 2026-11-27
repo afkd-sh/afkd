@@ -23,7 +23,7 @@ develop :: service(kanban) {
     kanban.move_to(card, "x", at=Tpo) // error: unknown name "Tpo" // hint: did you mean Top? // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
     kanban.move_to(card, list="x") // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { Ok(_) => { }; Err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: list is positional // hint: pass it in its place
     r := kanban.comment(card, "landed ✓\nsecond line `$(id)`")
-    // error-next: result[nil, kanban.Error] values cannot be compared // hint: read a result with match or ??
+    // error-next: result[nil, kanban.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(r) ?? …
     // error-next: result[nil, kanban.Error] has no field "message" // hint: read the error with match: match r { Ok(_) => { }; Err(e) => … }
     $ echo #{r == nil} #{r.message}
   }

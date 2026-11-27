@@ -856,11 +856,11 @@ const PROBE: &str = r#"import "afkd"; import "svc:manual"
 
 probe :: service(manual) {
   on_run proc(run: afkd.Run) {
-    before := afkd.get_capacity("ops.heavy") ?? -1
+    before := ok(afkd.get_capacity("ops.heavy")) ?? -1
     _ = afkd.set_capacity("OPS.Heavy", 3)
-    during := afkd.get_capacity("ops.heavy") ?? -1
+    during := ok(afkd.get_capacity("ops.heavy")) ?? -1
     _ = afkd.reset_capacity("Ops.HEAVY")
-    after := afkd.get_capacity("ops.heavy") ?? -1
+    after := ok(afkd.get_capacity("ops.heavy")) ?? -1
     $ echo #{before} #{during} #{after} > capacity.marker
   }
 }

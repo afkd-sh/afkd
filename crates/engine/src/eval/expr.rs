@@ -108,14 +108,6 @@ impl Evaluator<'_, '_> {
                 Val::Nil => self.eval(frame, rhs, ctx)?,
                 value => value,
             },
-            // A result gives its `Ok` value, or the fallback on `Err` (§5.4).
-            Expr::UnwrapOr { result, fallback } => match self.eval(frame, result, ctx)? {
-                Val::Ok(value) => *value,
-                Val::Err(_) => self.eval(frame, fallback, ctx)?,
-                other => {
-                    return Err(frame.fault(format!("?? takes a result, not {}", other.describe())));
-                }
-            },
             Expr::Binary {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 lhs,

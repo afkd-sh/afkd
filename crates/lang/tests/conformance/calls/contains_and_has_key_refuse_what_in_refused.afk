@@ -14,5 +14,5 @@ go :: proc(name: str, xs: list[str], m: map[str, int], ~maybe: list[str]?) {
   d := has_key(m, 3) // error: expected str, found int // hint: write "3"
   e := contains(TARGETS, Stagng) // error: unknown name "Stagng" // hint: did you mean Target.Staging?
   f := contains(maybe, name) // error: expected a list, found list[str]? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
-  g := contains([ sh("true") ], sh("false")) // error: result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match or ??
+  g := contains([ sh("true") ], sh("false")) // error: result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(sh("false")) ?? …
 }

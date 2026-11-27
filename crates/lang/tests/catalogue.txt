@@ -1389,12 +1389,12 @@ STAMP :: LOUD()
 daemon.afk:1:10: error: a constant must be known at load: a call is not
 STAMP :: fail("no stamp — 日本")
          ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an Err: env.get("TOKEN") ?? fail("TOKEN is unset")
+  hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil: env.get("TOKEN") ?? fail("TOKEN is unset")
 == consts/fallback_fails_at_load ==
 daemon.afk:3:41: error: failed at load: AFKD_UNSET_TOKEN is unset — 日本 ✓
 TOKEN :: env.get("AFKD_UNSET_TOKEN") ?? fail("AFKD_UNSET_TOKEN is unset — 日本 ✓")
                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: the fail(…) after ?? runs when the left side is nil or an Err at load; set what the left side reads, or give ?? a value to fall back on
+  hint: the fail(…) after ?? runs when the left side is nil at load; set what the left side reads, or give ?? a value to fall back on
 == consts/std_not_at_load ==
 daemon.afk:3:6: error: time.now() cannot run at load
 T :: time.now()
@@ -1865,7 +1865,7 @@ daemon.afk:6:12: error: split returns 2 values, where one value is expected
 daemon.afk:3:7: error: a condition is a bool, found result[bool, git.Error]
   if !git.is_merged("feat/ünï — 日本", into="origin/master") {
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: read it with match, or give a fallback: git.is_merged("feat/ünï — 日本", into="origin/master") ?? …
+  hint: read it with match, or drop the error where it shows: ok(git.is_merged("feat/ünï — 日本", into="origin/master")) ?? …
 == check/slot_returns_no_value ==
 daemon.afk:4:12: error: a slot returns no value
     return 1
@@ -2074,7 +2074,7 @@ daemon.afk:2:11: error: cannot compare int with str
 daemon.afk:2:11: error: result[afkd.Process_Result, afkd.Process_Error] values cannot be compared
   same := sh("true") == sh("false")
           ^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: read a result with match or ??
+  hint: read a result with match, or drop the error where it shows: ok(sh("true")) ?? …
 == check/cannot_order ==
 daemon.afk:2:11: error: cannot order list[str]
   less := xs < xs
@@ -2090,6 +2090,11 @@ daemon.afk:3:12: error: in is not an operator; test membership with a call
   found := name in OWNERS
            ^^^^^^^^^^^^^^
   hint: write has_key(OWNERS, name)
+== check/coalesce_on_a_result ==
+daemon.afk:4:12: error: ?? takes a T?, found result[list[str], fs.Error]
+  names := fs.glob("記録/*.md") ?? [ ]
+           ^^^^^^^^^^^^^^^^^^^^
+  hint: read the error with match: match fs.glob("記録/*.md") { Ok(v) => …; Err(e) => … }, or drop it where it shows: ok(fs.glob("記録/*.md")) ?? …
 == check/never_nil_coalesce ==
 daemon.afk:2:8: error: the left side of ?? is never nil
   m := n ?? 3
@@ -2246,9 +2251,9 @@ daemon.afk:2:29: error: timeout is named-only
                               ^^^^^^^
   hint: pass it by name: timeout=timeout
 == check/too_many_positional ==
-daemon.afk:3:32: error: fs.read_file takes 1 positional argument
-  text := fs.read_file("a.md", "b.md") ?? ""
-                               ^^^^^^
+daemon.afk:3:35: error: fs.read_file takes 1 positional argument
+  text := ok(fs.read_file("a.md", "b.md")) ?? ""
+                                  ^^^^^^
   hint: remove the extra argument
 == check/no_parameter ==
 daemon.afk:5:18: error: deploy has no parameter "versoin"
@@ -2491,32 +2496,32 @@ daemon.afk:5:34: error: capacity must be 0 to 32, not 33
   _ = afkd.set_capacity("heavy", 33)
                                  ^^
 == check/invalid_pattern ==
-daemon.afk:4:19: error: invalid pattern "日本(語" at character 3: unclosed group
-  return re.match("日本(語", text) ?? false
-                  ^^^^^^^^^
+daemon.afk:4:22: error: invalid pattern "日本(語" at character 3: unclosed group
+  return ok(re.match("日本(語", text)) ?? false
+                     ^^^^^^^^^
   hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
 == check/unsupported_pattern ==
-daemon.afk:4:22: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
-  return re.find_all("(\\w+) \\1", text) ?? [ ]
-                     ^^^^^^^^^^^^
+daemon.afk:4:25: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
+  return ok(re.find_all("(\\w+) \\1", text)) ?? [ ]
+                        ^^^^^^^^^^^^
   hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
 == check/pattern_class_not_found ==
-daemon.afk:4:19: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
-  return re.match("\\p{Klingon}", text) ?? false
-                  ^^^^^^^^^^^^^^
+daemon.afk:4:22: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
+  return ok(re.match("\\p{Klingon}", text)) ?? false
+                     ^^^^^^^^^^^^^^
 == check/pattern_flag_repeated ==
-daemon.afk:4:19: error: invalid pattern "(?ii)x" at character 4: duplicate flag
-  return re.match("(?ii)x", text) ?? false
-                  ^^^^^^^^
+daemon.afk:4:22: error: invalid pattern "(?ii)x" at character 4: duplicate flag
+  return ok(re.match("(?ii)x", text)) ?? false
+                     ^^^^^^^^
 == check/pattern_too_big ==
-daemon.afk:4:21: error: the pattern compiles past the 10 MiB size limit
-  return re.replace("\\w{1000}{1000}", text, "—") ?? text
-                    ^^^^^^^^^^^^^^^^^
+daemon.afk:4:24: error: the pattern compiles past the 10 MiB size limit
+  return ok(re.replace("\\w{1000}{1000}", text, "—")) ?? text
+                       ^^^^^^^^^^^^^^^^^
   hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
 == check/invalid_separator ==
-daemon.afk:4:40: error: invalid separator ";;": the separator is one character other than a quote or a line break
-  return len(csv.decode_rows(text, sep=";;") ?? [ ])
-                                       ^^^^
+daemon.afk:4:43: error: invalid separator ";;": the separator is one character other than a quote or a line break
+  return len(ok(csv.decode_rows(text, sep=";;")) ?? [ ])
+                                          ^^^^
   hint: write one character, such as ";" or "\t"
 == check/decode_brackets_not_a_type ==
 daemon.afk:4:23: error: the brackets after json.decode hold the type it reads
@@ -2524,10 +2529,10 @@ daemon.afk:4:23: error: the brackets after json.decode hold the type it reads
                       ^
   hint: write a type, as in json.decode[list[Row]](text)
 == check/decode_has_no_type ==
-daemon.afk:4:11: error: json.decode has no type to read the text as
-  rows := json.decode(text) ?? [ ]
-          ^^^^^^^^^^^
-  hint: write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = json.decode(text) ?? [ ]
+daemon.afk:4:14: error: json.decode has no type to read the text as
+  rows := ok(json.decode(text)) ?? [ ]
+             ^^^^^^^^^^^
+  hint: write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = ok(json.decode(text)) ?? [ ]
 == check/type_is_not_a_value ==
 daemon.afk:4:14: error: a type is not a value
   return len(list[Row]?) + len(list[Row?])
@@ -2649,9 +2654,9 @@ consult :: proc(a: claude.Agent[int, str]) -> int {
                    ^^^^^^^^^^^^^^^^^^^^^^
   hint: write the type its replies have: claude.Agent[T]
 == check/generic_decode_not_data ==
-daemon.afk:8:3: error: json.decode in parse reads JSON data, not a duration
-  parse[duration]("1") ?? 0s
-  ^^^^^^^^^^^^^^^
+daemon.afk:8:6: error: json.decode in parse reads JSON data, not a duration
+  ok(parse[duration]("1")) ?? 0s
+     ^^^^^^^^^^^^^^^
   note: here T of parse is duration
   hint: give parse a type that is JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/generic_type_too_deep ==
@@ -2898,12 +2903,12 @@ daemon.afk:2:7: error: unknown name "Err"
 daemon.afk:7:14: error: result[int, str] has no field "value"
   $ echo #{r.value}
              ^^^^^
-  hint: read the value with ?? or match: r ?? …, or match r { Ok(v) => …; Err(e) => … }
+  hint: read the value with match: match r { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(r) ?? …
 == check/a_result_never_compares ==
 daemon.afk:6:6: error: result[int, str] values cannot be compared
   if half(n) == half(2) {
      ^^^^^^^^^^^^^^^^^^
-  hint: read a result with match or ??
+  hint: read a result with match, or drop the error where it shows: ok(half(n)) ?? …
 == check/a_result_does_not_interpolate ==
 daemon.afk:6:18: error: cannot interpolate a result[int, str]
   $ echo "半分 — #{half(n)}"

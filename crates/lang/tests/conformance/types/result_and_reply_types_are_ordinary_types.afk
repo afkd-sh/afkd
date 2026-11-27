@@ -44,11 +44,11 @@ tally :: proc(runs: list[Ran], made: map[str, result[nil, fs.Error]]) -> int {
   mut n := 0
   for ran in runs {
     if check(ran.result) && len(ran.replies) > 0 {
-      n = n + len(ran.replies[0] ?? "")
+      n = n + len(ok(ran.replies[0]) ?? "")
     }
     last := ran.last
     if last != nil {
-      n = n + len(last ?? "")
+      n = n + len(ok(last) ?? "")
     }
   }
   n + len(made)
@@ -62,6 +62,6 @@ site :: service(manual) {
     made["logs"] = fs.make_dir("/var/log/ログ 📦")
     ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), ask builder("again") ], last: ask reviewer("review it") }
     plain := consult(reviewer, "summarise #{run.id}")
-    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain ?? ""} #{check(ran.result)}"
+    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{ok(plain) ?? ""} #{check(ran.result)}"
   }
 }

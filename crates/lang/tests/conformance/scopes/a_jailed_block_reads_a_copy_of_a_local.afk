@@ -24,7 +24,7 @@ builder :: service(interval) {
     dir := WORK
     report := jailed build_jail {
       $ printf '%s' 'レポート — ✓ ünï' > "#{dir}/report.txt"
-      fs.read_file("#{dir}/report.txt") ?? ""
+      ok(fs.read_file("#{dir}/report.txt")) ?? ""
     }
     $ echo #{report}
   }

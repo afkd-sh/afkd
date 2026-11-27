@@ -1,6 +1,6 @@
 // ~/.config/afkd/plugins/@examples/web_ui.afk
 port    8080
-token   env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset — 日本 ✓") // error: failed at load: WEB_UI_TOKEN is unset — 日本 ✓ // hint: the fail(…) after ?? runs when the left side is nil or an Err at load; set what the left side reads, or give ?? a value to fall back on
+token   env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset — 日本 ✓") // error: failed at load: WEB_UI_TOKEN is unset — 日本 ✓ // hint: the fail(…) after ?? runs when the left side is nil at load; set what the left side reads, or give ?? a value to fall back on
 origins [ env.get("HOME") ?? fail("HOME is unset"), env.get("WEB_UI_ORIGIN") ?? fail() ] // error: failed at load: failed // hint: the fail(…) after ?? runs when
 title   fail("no title — 日本") // error: a settings file value is a literal or env.get(…)
 banner  env.get("WEB_UI_BANNER") ?? fail("a", "b") // error: a settings file value is a literal or env.get(…)

@@ -20,7 +20,7 @@ site :: service(manual) {
     ]
     for b in builds {
       text := json.encode(b)
-      back := json.decode[Build](text) ?? fail("#{text} does not read back")
+      back := ok(json.decode[Build](text)) ?? fail("#{text} does not read back")
       io.println("#{text} #{back == b}")
     }
     io.println(json.encode(builds[2], indent=true))

@@ -420,6 +420,7 @@ mod tests {
             written_as(Some("git"), "clone"),
             "git.clone(url: str, dir: str) -> result[nil, git.Error]"
         );
+        assert_eq!(written_as(None, "ok"), "ok(r: result[T, E]) -> T?");
         assert_eq!(
             written_as(Some("list"), "push"),
             "list.push(mut xs: list[T], x: T)"

@@ -30,5 +30,5 @@ canary_lane :: Target {
 review :: proc(diff: str) -> str {
   high := "高 — #{diff}"
   critic := claude.agent(model="opus", effort=High)
-  ask critic("is this safe? #{high}") ?? ""
+  ok(ask critic("is this safe? #{high}")) ?? ""
 }

@@ -2,19 +2,19 @@
 // spec: 14, 14.4
 // `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files` each return
 // one result (§14.5): where their value is expected it is a mismatch, a condition or an
-// interpolation, and `== nil` cannot compare it; `??` reads the value.
+// interpolation, and `== nil` cannot compare it; `ok(…) ??` reads the value.
 import "std:git"
 
 landed :: proc(base: str) -> bool {
-  if git.is_clean() { return true } // error: a condition is a bool, found result[bool, git.Error] // hint: read it with match, or give a fallback: git.is_clean() ?? …
+  if git.is_clean() { return true } // error: a condition is a bool, found result[bool, git.Error] // hint: read it with match, or drop the error where it shows: ok(git.is_clean()) ?? …
   sha: str = git.rev_parse("origin/feat/日本 it's") // error: expected str, found result[str, git.Error] // note: local sha is declared here (daemon.afk:10)
   takes(git.current_branch()) // error: expected str?, found result[str?, git.Error] // note: parameter branch of takes is declared here (daemon.afk:21)
   // error-next: cannot interpolate a result[list[str], git.Error] // hint: match it first, then interpolate the value
   $ echo #{git.changed_files(base)}
-  b := git.current_branch() ?? "main"
-  if git.rev_parse("HEAD") == nil { return false } // error: result[str, git.Error] values cannot be compared // hint: read a result with match or ??
-  files := git.changed_files(base, to="feat/日本") ?? [ ]
-  ok := git.is_clean() ?? false
+  b := ok(git.current_branch()) ?? "main"
+  if git.rev_parse("HEAD") == nil { return false } // error: result[str, git.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(git.rev_parse("HEAD")) ?? …
+  files := ok(git.changed_files(base, to="feat/日本")) ?? [ ]
+  clean := ok(git.is_clean()) ?? false
   git.is_clean() // error: expected bool, found result[bool, git.Error] // note: landed returns bool (daemon.afk:8)
 }
 

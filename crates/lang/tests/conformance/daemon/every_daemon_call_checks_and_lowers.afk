@@ -28,11 +28,11 @@ upkeep :: service(manual) {
     _ = afkd.reset_capacity("heavy")
     q := afkd.reload()
     _ = afkd.quit()
-    $ echo "再起動 — 容量 #{n ?? 0}"
+    $ echo "再起動 — 容量 #{ok(n) ?? 0}"
     match q {
       Ok(_) => { }
       Err(err) => $ echo "#{err.message} #{err.service}"
     }
-    _ = started ?? fail("web did not start")
+    _ = ok(started) ?? fail("web did not start")
   }
 }

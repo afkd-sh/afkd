@@ -9,6 +9,6 @@ main :: proc() {
   for name, _ in owners {
     $ echo #{name}
   }
-  notes := fs.read_file("notes/今日.md") ?? ""
+  notes := ok(fs.read_file("notes/今日.md")) ?? ""
   _ = $ ./notify.sh #{notes}
 }

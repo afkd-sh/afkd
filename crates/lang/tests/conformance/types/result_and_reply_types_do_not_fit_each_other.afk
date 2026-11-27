@@ -7,7 +7,7 @@ builder :: agent(claude) { model "opus" }
 Ran :: struct { result: result[afkd.Process_Result, afkd.Process_Error] }
 
 said :: proc(r: result[str, codex.Error]) -> str {
-  r ?? ""
+  ok(r) ?? ""
 }
 
 exited :: proc(r: afkd.Process_Result) -> int {

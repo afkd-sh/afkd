@@ -30,7 +30,7 @@ notes :: proc(name: str) -> str {
 
 version :: proc() -> str {
   with git.worktree("origin/master") {
-    fs.read_file("VERSION") ?? "0.0.0"
+    ok(fs.read_file("VERSION")) ?? "0.0.0"
   }
 }
 

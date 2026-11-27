@@ -21,5 +21,5 @@ agent :: proc() { } // error: "agent" is a reserved word and cannot be a name //
 
 go :: proc(job: Job) -> str {
   writer := claude.agent(model="haiku")
-  ask writer("#{job.agent}: #{job.prompt} — 日本") ?? ""
+  ok(ask writer("#{job.agent}: #{job.prompt} — 日本")) ?? ""
 }

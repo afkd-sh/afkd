@@ -56,7 +56,7 @@ named :: proc(dir: str) -> bool {
 }
 
 consult :: proc(a: claude.Agent[str]) -> str {
-  ask a("summarise the diff — 差分 ✓") ?? ""
+  ok(ask a("summarise the diff — 差分 ✓")) ?? ""
 }
 
 site :: service(manual) {
@@ -67,13 +67,13 @@ site :: service(manual) {
     note := Note{ title: "夜間 ✓", string, tags: labels }
     lane: result[int, str] = lane_of("ops 🚦")
     text: result[str, fs.Error] = notes("notes ünï.md")
-    names: result[list[str], json.Error] = json.decode[list[str]](text ?? "[]")
+    names: result[list[str], json.Error] = json.decode[list[str]](ok(text) ?? "[]")
     check: proc(dir: str) -> bool = named
-    kept := keep(names ?? [], check)
+    kept := keep(ok(names) ?? [], check)
     match ask reviewer("review the café diff — 差分") {
       Ok(r) => $ echo "#{r.summary} #{len(r.files)} #{r.owner ?? "–"}"
       Err(e) => fail(e.message)
     }
-    staging.on_done("#{note.title} #{lane ?? 0} #{len(kept)} #{consult(summarise)}")
+    staging.on_done("#{note.title} #{ok(lane) ?? 0} #{len(kept)} #{consult(summarise)}")
   }
 }

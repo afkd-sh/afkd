@@ -7,7 +7,7 @@ import "shared"
 
 stars :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := sh("printf '[]'") ?? fail("no page")
+    page := ok(sh("printf '[]'")) ?? fail("no page")
     match j.decode[list[shared.Repo]](page.stdout) {
       Ok(repos) => {
         for repo in repos {
@@ -16,7 +16,7 @@ stars :: service(manual) {
       }
       Err(err) => fail("#{err.path}: #{err.message}")
     }
-    first: shared.Repo? = j.decode[shared.Repo?](page.stdout) ?? nil
+    first: shared.Repo? = ok(j.decode[shared.Repo?](page.stdout))
     $ echo #{first == nil}
   }
 }

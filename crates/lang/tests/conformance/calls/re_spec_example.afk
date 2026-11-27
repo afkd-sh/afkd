@@ -16,9 +16,9 @@ main :: proc(args: list[str]) {
     }
     Err(err) => fail(err.message)
   }
-  if re.match("(?m)^\\w+(\\([^)]*\\))?!:", subjects) ?? false {
+  if ok(re.match("(?m)^\\w+(\\([^)]*\\))?!:", subjects)) ?? false {
     $ echo a breaking change — 日本 ✓
   }
-  title := re.replace("^(\\w+)\\(([^)]*)\\): ", subjects, "$2: ") ?? ""
+  title := ok(re.replace("^(\\w+)\\(([^)]*)\\): ", subjects, "$2: ")) ?? ""
   $ echo #{title}
 }

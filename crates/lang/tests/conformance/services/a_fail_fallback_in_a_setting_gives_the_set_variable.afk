@@ -11,7 +11,7 @@
 // the daemon's password, each checked as its key takes it.
 import "afkd"; import "std:env"; import "std:int"; import "svc:manual"; import "svc:webhook"
 
-lanes :: queue { capacity int.from_str(env.get("AFKD_LANES") ?? "") ?? fail("AFKD_LANES is no number") }
+lanes :: queue { capacity ok(int.from_str(env.get("AFKD_LANES") ?? "")) ?? fail("AFKD_LANES is no number") }
 
 work_jail :: jail {
   read_write env.get("AFKD_REPO") ?? fail("AFKD_REPO is unset")

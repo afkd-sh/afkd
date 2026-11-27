@@ -999,15 +999,16 @@ totals :: proc(oere: list[int], kronor: list[float]) {{
 }
 
 #[test]
-fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
-    // `??` on a `result[T, E]` unwraps an `Ok` and falls back on `Err` (§5.4); on a `T?`,
-    // a `result[T, E]?` among them, it falls back on `nil` alone and keeps a result whole.
+fn a_fallback_on_a_dropped_result_lowers_as_one_on_nil() {
+    // `ok(r) ?? 0` drops an `Err` where it shows (§3.5): the call of `ok` is the left side of
+    // a `??` that falls back on `nil` alone, as it does on a `T?`, a `result[T, E]?` among
+    // them, which keeps a result whole.
     let program = ir_of(
         r#"lanes :: proc(r: result[int, str], maybe: result[int, str]?, n: int?) {
-  a := r ?? 0
+  a := ok(r) ?? 0
   b := maybe ?? Err("no lane — 車線なし")
   c := n ?? 1
-  $ echo #{a} #{b ?? 2} #{c}
+  $ echo #{a} #{ok(b) ?? 2} #{c}
 }
 "#,
         &[],
@@ -1024,9 +1025,16 @@ fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
     assert_eq!(
         values,
         [
-            &Expr::UnwrapOr {
-                result: local("r"),
-                fallback: value(Value::Int(0)),
+            &Expr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs: Box::new(Expr::Call {
+                    callee: Callee::Std {
+                        ns: None,
+                        name: "ok",
+                    },
+                    args: vec![arg(Expr::Local("r".into()))],
+                }),
+                rhs: value(Value::Int(0)),
             },
             &Expr::Binary {
                 op: BinaryOp::Coalesce,
@@ -1184,14 +1192,14 @@ read :: proc(text: str) {{
 
 #[test]
 fn json_decode_without_brackets_lowers_to_the_declared_locals_shape() {
-    // A `json.decode` without brackets reads the type the local it goes to through `??`
-    // declares (§14.10), so it lowers to that type's shape, as the bracket form does: the
-    // IR builder has no types, so the shape is what decodes the text.
+    // A `json.decode` without brackets reads the type the local it goes to through `ok` and
+    // `??` declares (§14.10), so it lowers to that type's shape, as the bracket form does:
+    // the IR builder has no types, so the shape is what decodes the text.
     let src = r#"import "std:json"
 
 read :: proc(text: str) {
-  rows: list[str] = json.decode(text) ?? [ ]
-  same := json.decode[list[str]]("[\"夜間\", \"Zoë 🦀\"]") ?? [ ]
+  rows: list[str] = ok(json.decode(text)) ?? [ ]
+  same := ok(json.decode[list[str]]("[\"夜間\", \"Zoë 🦀\"]")) ?? [ ]
 }
 "#;
     let program = ir_of(src, &[]);
@@ -1199,11 +1207,21 @@ read :: proc(text: str) {
         .iter()
         .map(|stmt| match &stmt.kind {
             StmtKind::Let {
-                value: Expr::UnwrapOr { result, .. },
+                value: Expr::Binary { lhs, .. },
                 ..
-            } => match &**result {
-                Expr::JsonDecode { shape, .. } => &**shape,
-                other => panic!("a decode on the left of ??: {other:?}"),
+            } => match &**lhs {
+                Expr::Call {
+                    callee:
+                        Callee::Std {
+                            ns: None,
+                            name: "ok",
+                        },
+                    args,
+                } => match &args[0].value {
+                    Expr::JsonDecode { shape, .. } => &**shape,
+                    other => panic!("a decode in the ok: {other:?}"),
+                },
+                other => panic!("an ok on the left of ??: {other:?}"),
             },
             other => panic!("a ?? bound to a local: {other:?}"),
         })
@@ -1753,11 +1771,11 @@ site :: service(manual) {
 #[test]
 fn a_setting_reads_a_set_variable_past_its_fail_fallback() {
     // A `fail(…)` on the right of `??` in a setting runs only when the left side gives no
-    // value: a set variable is the setting's value, a result's `Ok` its value, and an unset
-    // one fails the load at the `fail`.
+    // value: a set variable is the setting's value, the `Ok` an `ok(…)` reads its value, and
+    // an unset one fails the load at the `fail`.
     let src = r#"import "afkd"; import "std:env"; import "std:int"; import "svc:webhook"
 
-lanes :: queue { capacity int.from_str(env.get("AFKD_LANES") ?? "") ?? fail("AFKD_LANES is no number") }
+lanes :: queue { capacity ok(int.from_str(env.get("AFKD_LANES") ?? "")) ?? fail("AFKD_LANES is no number") }
 
 deploy :: service(webhook) {
   secret env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset — 日本")
@@ -3095,7 +3113,7 @@ site :: service(manual) {{
       Ok(verdict) => $ echo "#{{verdict.notes}}"
       Err(e) => fail("critic: #{{e.message}}")
     }}
-    $ echo "#{{ask helper("help") ?? ""}}"
+    $ echo "#{{ok(ask helper("help")) ?? ""}}"
   }}
 }}
 "##

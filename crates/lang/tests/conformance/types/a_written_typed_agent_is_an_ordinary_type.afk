@@ -22,24 +22,24 @@ review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
 }
 
 tally :: proc(a: codex.Agent[int]) -> int {
-  ask a("how many? 日本") ?? 0
+  ok(ask a("how many? 日本")) ?? 0
 }
 
 follow :: proc(s: claude.Session[list[Bad_File]]) -> list[Bad_File] {
-  ask s("and now?") ?? []
+  ok(ask s("and now?")) ?? []
 }
 
 follow_count :: proc(s: codex.Session[int]) -> int {
-  ask s("and now?") ?? 0
+  ok(ask s("and now?")) ?? 0
 }
 
 found :: proc(r: result[list[Bad_File], claude.Error]) -> int {
-  files: list[Bad_File] = r ?? []
+  files: list[Bad_File] = ok(r) ?? []
   len(files)
 }
 
 counted :: proc(r: result[int, codex.Error]) -> int {
-  r ?? 0
+  ok(r) ?? 0
 }
 
 pick :: proc() -> claude.Agent[list[Bad_File]] {
@@ -67,12 +67,12 @@ ask_count :: proc() -> result[int, codex.Error] {
 }
 
 loose :: proc(a: claude.Agent[list[Bad_File]?]) -> int {
-  files := ask a("again") ?? nil
+  files := ok(ask a("again"))
   len(files ?? [])
 }
 
 text :: proc(a: claude.Agent[str]) -> str {
-  ask a("hi ✓") ?? ""
+  ok(ask a("hi ✓")) ?? ""
 }
 
 site :: service(manual) {
@@ -84,12 +84,12 @@ site :: service(manual) {
     r: result[list[Bad_File], claude.Error] = ask a("find the invalid files — 日本")
     q: result[int, codex.Error] = ask b("how many?")
     $ echo "#{review(a)} #{tally(b)} #{len(follow(s))} #{follow_count(t)} #{found(r)} #{counted(q)}"
-    picked: list[Bad_File] = ask (pick())("go") ?? []
-    n: int = ask (pick_count())("go") ?? 0
-    more: list[Bad_File] = ask (open_files())("and now?") ?? []
-    total: int = ask (open_count())("and now?") ?? 0
-    asked: list[Bad_File] = consult() ?? []
-    k: int = ask_count() ?? 0
+    picked: list[Bad_File] = ok(ask (pick())("go")) ?? []
+    n: int = ok(ask (pick_count())("go")) ?? 0
+    more: list[Bad_File] = ok(ask (open_files())("and now?")) ?? []
+    total: int = ok(ask (open_count())("and now?")) ?? 0
+    asked: list[Bad_File] = ok(consult()) ?? []
+    k: int = ok(ask_count()) ?? 0
     $ echo "#{len(picked)} #{n} #{len(more)} #{total} #{len(asked)} #{k}"
     agents: list[claude.Agent[list[Bad_File]]] = [ a, pick() ]
     for each in agents {

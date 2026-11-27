@@ -978,7 +978,7 @@ fn precedence_follows_the_table() {
     // its right as that call's first argument (§6.8); `!` stays tighter.
     assert_expr("a |> f |> g", "g(f(a))");
     assert_expr("xs + ys |> sort", "sort((xs + ys))");
-    assert_expr("s |> int.from_str ?? 0", "(int.from_str(s) ?? 0)");
+    assert_expr("s |> int.from_str |> ok ?? 0", "(ok(int.from_str(s)) ?? 0)");
     assert_expr("xs |> len == 0", "(len(xs) == 0)");
     assert_expr("!(xs |> contains(x))", "(!(contains(xs, x)))");
     assert_expr("!xs |> f", "f((!xs))");
@@ -1073,7 +1073,7 @@ fn ask_binds_to_the_call_it_stands_before_and_the_rest_applies_to_the_reply() {
     // `ask` is a level-1 primary that reads its operand's postfix run up to and including
     // the first argument list (§3.1, §7.3): `??` and `|>` bind looser, and `.field` and `[i]`
     // after the call read the asked result.
-    assert_expr("ask critic(p) ?? \"\"", "((ask critic(p)) ?? \"\")");
+    assert_expr("ok(ask critic(p)) ?? \"\"", "(ok((ask critic(p))) ?? \"\")");
     assert_expr("ask c.critic(p).cost", "(ask c.critic(p)).cost");
     assert_expr(
         "ask crew.chat(\"and now?\")[0]",

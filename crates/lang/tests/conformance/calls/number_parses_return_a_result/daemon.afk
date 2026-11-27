@@ -2,7 +2,7 @@
 // spec: 14, 14.9
 // A `from_str` returns a result holding the number or the package's own error (§14.9): an
 // `int.Error` or a `float.Error`, a package error under whatever name the file imports
-// `std:int` and `std:float` as. Each reads under `match` and `??`.
+// `std:int` and `std:float` as. Each reads under `match` and `ok(…) ??`.
 import "std:float"
 import "std:int"
 
@@ -12,7 +12,7 @@ total :: proc(text: str, e: int.Error?) -> int {
     Ok(n) => sure = n
     Err(err) => fail("#{text}: #{err.message}")
   }
-  ratio := float.from_str(" 0.5 — 日本 ✓") ?? 0.0
+  ratio := ok(float.from_str(" 0.5 — 日本 ✓")) ?? 0.0
   parsed: result[float, float.Error] = float.from_str(text)
   _ = int.from_str(text)
   match parsed {
@@ -27,7 +27,7 @@ total :: proc(text: str, e: int.Error?) -> int {
 }
 
 limit :: proc(text: str) -> int {
-  int.from_str(text) ?? fail("not a count: #{text}")
+  ok(int.from_str(text)) ?? fail("not a count: #{text}")
 }
 
 fraction :: proc(text: str) -> float {

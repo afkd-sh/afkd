@@ -551,7 +551,7 @@ relay :: service(chat) {{
   max_attempts 1
 
   on_run proc(run: afkd.Run, message: chat.Message) {{
-    sent := chat.send(message.chat, "seen") ?? fail("not sent")
+    sent := ok(chat.send(message.chat, "seen")) ?? fail("not sent")
     for m in [message, sent] {{
       chat.delete(m)
     }}
@@ -747,7 +747,7 @@ order :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
-    issues := tracker.issues(TEAM) ?? fail("no issues")
+    issues := ok(tracker.issues(TEAM)) ?? fail("no issues")
     lead := issues[0]
     tracker.move_to(TEAM, lead)
     for issue in slice(issues, 1) {{
@@ -1122,7 +1122,7 @@ triage :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
-    ticket := desk.fetch("T-1") ?? fail("not fetched")
+    ticket := ok(desk.fetch("T-1")) ?? fail("not fetched")
     estimate := ticket.estimate
     if estimate == nil {{
       $ echo estimate: none
@@ -1287,18 +1287,18 @@ audit :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
-    links := meter.links("T-1") ?? fail("no links")
+    links := ok(meter.links("T-1")) ?? fail("no links")
     for link in links {{
       $ echo link: #{{link}}
     }}
-    estimate := meter.estimate("T-1") ?? fail("no estimate")
+    estimate := ok(meter.estimate("T-1"))
     if estimate == nil {{
       $ echo estimate: none
     }} else {{
       points: int = estimate
       $ echo estimate: #{{points}}
     }}
-    opened := meter.opened("T-1") ?? fail("not opened")
+    opened := ok(meter.opened("T-1")) ?? fail("not opened")
     $ echo opened #{{opened}}
     size := match meter.size("T-1") {{
       Ok(n) => "#{{n}}"

@@ -694,7 +694,7 @@ reviewer :: agent(claude) {
 }
 
 consult :: proc(who: claude.Agent, question: str) -> str {
-  ask who(question) ?? ""
+  ok(ask who(question)) ?? ""
 }
 
 record :: proc(svc: afkd.Service, run: afkd.Run, answer: str) {
@@ -1040,7 +1040,7 @@ Full rules: [fallback](reference.md#35-fallback), [optional types and nil](refer
 
 ### Results
 
-A proc whose work can fail returns a `result[T, E]`: `Ok(value)` when it worked and `Err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `Ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
+A proc whose work can fail returns a `result[T, E]`: `Ok(value)` when it worked and `Err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `ok(…) ??`, where `ok` gives the `Ok` value, or `nil` on an `Err`, and `??` a fallback for that `nil`, so the error is dropped where it shows. A result has no fields and never compares, and `??` takes no result on its left, so those two are how it is read.
 
 ```afk
 import "svc:manual"
@@ -1061,7 +1061,7 @@ serve :: service(manual) {
       Ok(port) => $ ./serve --port #{port}
       Err(e) => fail(e)
     }
-    fallback := port_of("ドキュメント") ?? 9100
+    fallback := ok(port_of("ドキュメント")) ?? 9100
     $ echo docs on #{fallback}
   }
 }
@@ -1205,7 +1205,7 @@ Full rules: [`fail`](reference.md#49-fail), [failure rules](reference.md#413-fai
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `result[nil, E]`, `Ok(nil)` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a `result[T, E]`: `sh`, `exec` and `git.fetch` return a `result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders and the `net` calls return a `result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `result[nil, E]`, `Ok(nil)` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `Err`, read with `match` or given a fallback with `ok(…) ??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the `match` and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
@@ -1261,7 +1261,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [results](reference
 
 ### Reading a file
 
-`fs.read_file` returns a result: `Ok` of the file's text, or `Err` of why it could not be read, a reason such as `no such file`. A missing file never fails the run by itself: `match` the result to run one arm or the other, as below, or give a fallback with `??`, as in `fs.read_file(NOTES) ?? ""`, which is the text or an empty one.
+`fs.read_file` returns a result: `Ok` of the file's text, or `Err` of why it could not be read, a reason such as `no such file`. A missing file never fails the run by itself: `match` the result to run one arm or the other, as below, or give a fallback with `ok(…) ??`, as in `ok(fs.read_file(NOTES)) ?? ""`, which is the text or an empty one.
 
 ```afk
 import "std:fs"
@@ -1292,7 +1292,7 @@ There are two ways to run a command: a `$` line for the everyday case, with opti
 
 ### Shell lines
 
-A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run: the one statement that does, where an `sh(…)` call on its own does not. As the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `result[afkd.Process_Result, afkd.Process_Error]`, read with `match` or `??` as [command results](#command-results) show, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line. Options go in parentheses right after the `$`, `$(timeout=30m, cwd="web") cargo test`: `sh`'s own, checked as its named arguments are, and the line is still a `$` line, its `#{…}` quoted and its failure failing the run. `$ (cd web && make)`, with a blank, is a command that starts with a subshell.
+A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run: the one statement that does, where an `sh(…)` call on its own does not. As the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `result[afkd.Process_Result, afkd.Process_Error]`, read with `match` or `ok(…) ??` as [command results](#command-results) show, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line. Options go in parentheses right after the `$`, `$(timeout=30m, cwd="web") cargo test`: `sh`'s own, checked as its named arguments are, and the line is still a `$` line, its `#{…}` quoted and its failure failing the run. `$ (cd web && make)`, with a blank, is a command that starts with a subshell.
 
 ```afk
 import "svc:manual"
@@ -1452,7 +1452,7 @@ import "ai:claude"
 pick :: proc(model: str) -> str {
   writer := claude.agent(model=model)
 
-  ask writer("write one line about #{model}") ?? fail("no line")
+  ok(ask writer("write one line about #{model}")) ?? fail("no line")
 }
 ```
 
@@ -1460,7 +1460,7 @@ Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings]
 
 ### Calling an agent
 
-`ask coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `Err`, so read it with `match ask coder(prompt) { Ok(said) => …; Err(e) => fail(e.message) }`, take the answer with a fallback, `ask coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `ask coder(prompt, model="opus", effort=High)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
+`ask coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `Err`, so read it with `match ask coder(prompt) { Ok(said) => …; Err(e) => fail(e.message) }`, take the answer with a fallback, `ok(ask coder(prompt)) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `ask coder(prompt, model="opus", effort=High)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
 ```afk
 import "ai:claude"
@@ -1540,7 +1540,7 @@ review :: service(manual) {
 }
 ```
 
-An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"Failed": {"0": "red", "1": 101}}` into `Failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `Ok` holds a `T`: `ask auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode[T](text)` reads out of a text, its type in brackets as the agent's is or the typed local's it goes to through `??`, `rows: list[Row] = json.decode(text) ?? [ ]`, and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
+An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"Failed": {"0": "red", "1": 101}}` into `Failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `Ok` holds a `T`: `ok(ask auditor(prompt)) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `Err` whose `message` says where, as in `the reply does not fit list[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode[T](text)` reads out of a text, its type in brackets as the agent's is or the typed local's it goes to through `ok(…) ??`, `rows: list[Row] = ok(json.decode(text)) ?? [ ]`, and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
 ```afk
 import "ai:claude"
@@ -1620,7 +1620,7 @@ develop :: service(kanban) {
 
 chat :: service(manual) {
   on_run proc(run) {
-    said := ask pairing("What did we decide about the cache last time?") ?? ""
+    said := ok(ask pairing("What did we decide about the cache last time?")) ?? ""
     $ echo #{said}
   }
 }
@@ -1759,7 +1759,7 @@ Full rules: [declaring a jail](reference.md#81-declaring-a-jail), [applying a ja
 
 ### `with`
 
-`with` takes exactly one `afkd.Scope`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }`. `with queue(q)` runs just its block on one place of lane `q`. A jail has its own keyword: `jailed j { … }` confines just its block, and where a value stands it gives the block's last line, `report := jailed j { … }`; the block reads the locals around it as copies and changes none, and no `return`, `break` or `continue` leaves it. When the same scope would wrap every slot of a service, use the service's `jail` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
+`with` takes exactly one `afkd.Scope`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { ok(fs.read_file("VERSION")) ?? "" }`. `with queue(q)` runs just its block on one place of lane `q`. A jail has its own keyword: `jailed j { … }` confines just its block, and where a value stands it gives the block's last line, `report := jailed j { … }`; the block reads the locals around it as copies and changes none, and no `return`, `break` or `continue` leaves it. When the same scope would wrap every slot of a service, use the service's `jail` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
 
 ```afk
 import "svc:manual"

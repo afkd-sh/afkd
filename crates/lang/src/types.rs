@@ -1500,6 +1500,8 @@ pub(crate) enum ParamTy {
     /// A proc an `fn` function takes (§14.21), which the call's rule checks against the
     /// shape its parameter writes once every argument is bound.
     Higher,
+    /// A result of any value and error type: `ok`'s `r` (§3.5).
+    AnyResult,
 }
 
 impl SigParam {
@@ -1535,7 +1537,8 @@ impl ParamTy {
             | Self::Numbers
             | Self::JsonData
             | Self::Tools
-            | Self::Higher => Type::Unknown,
+            | Self::Higher
+            | Self::AnyResult => Type::Unknown,
             Self::ServiceName | Self::LaneName | Self::Command => Type::String,
             Self::Argv => Type::List(Box::new(Type::String)),
         }

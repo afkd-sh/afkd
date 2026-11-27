@@ -30,7 +30,7 @@ site :: service(manual) {
     m: map[list[str]] = { } // error: a map's type names its key and its value // hint: write map[str, list[str]]
     rows: list[map[bool]] = [ { "日本": true } ] // error: a map's type names its key and its value // hint: write map[str, bool]
     raw := "{\"日本\": 3, \"Zoë 🦀\": 1}"
-    seen := json.decode[map[int]](raw) ?? { } // error: a map's type names its key and its value // hint: write map[str, int]
+    seen := ok(json.decode[map[int]](raw)) ?? { } // error: a map's type names its key and its value // hint: write map[str, int]
     owners: Owners = { blog: "ada — 管理" }
     seat := Seat{ name: "夜間", tags: { "日本": 1 } }
     n := count(seen, "日本") + (seen["日本"] ?? 0) + 1 + len(m) + len(rows)

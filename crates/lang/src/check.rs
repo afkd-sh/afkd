@@ -93,10 +93,6 @@ pub struct Checked {
     /// The callee of each `math.sum` over a `list[float]` (§14.15), by file and span: an
     /// empty list sums to `0.0` there, not `0`.
     pub(crate) float_sums: HashSet<(FileId, Span)>,
-    /// Each `??` whose left side is a `result[T, E]` (§5.4), by file and span: it gives the
-    /// `Ok` value or the right side on `Err`, where any other `??`, a `result[T, E]?`'s
-    /// included, gives the right side on `nil` alone.
-    pub(crate) result_fallbacks: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
     /// name: what the IR builder hands the engine to decode a reply with.
     pub(crate) agent_replies: HashMap<(FileId, Span), ReplyShape>,
@@ -388,8 +384,6 @@ struct Checker<'a> {
     never_calls: HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: HashSet<(FileId, Span)>,
-    /// Each `??` whose left side is a `result[T, E]`, by file and span.
-    result_fallbacks: HashSet<(FileId, Span)>,
     /// The shape of the type each `inspect` is passed, by file and the call's span.
     inspected: Inspected,
     /// Each `fail(…)` on the right of `??` in a constant's own value, by file and span: it
@@ -1032,7 +1026,6 @@ impl<'a> Checker<'a> {
             never_calls: HashSet::new(),
             float_sums: HashSet::new(),
             inspected: Inspected::default(),
-            result_fallbacks: HashSet::new(),
             load_fallback_fails: HashSet::new(),
             join_operands: HashSet::new(),
             joins: HashMap::new(),
@@ -4257,7 +4250,9 @@ impl<'a> Checker<'a> {
             Type::Result(value, _) if **value == Type::Nil => {
                 format!("match it: match {shown} {{ Ok(_) => …; Err(e) => … }}")
             }
-            Type::Result(..) => format!("read it with match, or give a fallback: {shown} ?? …"),
+            Type::Result(..) => {
+                format!("read it with match, or drop the error where it shows: ok({shown}) ?? …")
+            }
             Type::Optional(inner) if **inner == Type::Bool => {
                 format!("{shown} may be nil: give a fallback, {shown} ?? false")
             }
@@ -5600,7 +5595,7 @@ impl<'a> Checker<'a> {
                 sc.narrowed.truncate(before);
                 Type::Bool
             }
-            Coalesce => self.coalesce(sc, expr, lhs, rhs, expected),
+            Coalesce => self.coalesce(sc, lhs, rhs, expected),
             Add | Sub | Mul | Div => {
                 // §3.2: `+` takes no strings. A chain `a + "-" + b` is one error at its
                 // outermost `+`, so an inner `+` hands its leaves up to the `+` above it.
@@ -5714,7 +5709,9 @@ impl<'a> Checker<'a> {
                         );
                     }
                     Some(ty) if matches!(op, Eq | Ne) && !self.comparable(&ty) => {
-                        self.not_comparable(sc, expr.span, lhs, &ty);
+                        // A hint names the value, not the `nil` it was compared with.
+                        let shown = if is_nil(lhs) { rhs } else { lhs };
+                        self.not_comparable(sc, expr.span, shown, &ty);
                     }
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
                         let side = if l.is_optional() { lhs } else { rhs };
@@ -5797,7 +5794,9 @@ impl<'a> Checker<'a> {
             (_, Type::Proc(_)) => {
                 "a proc value is code, not data, so it never compares; a proc(…)? compares only with nil".to_owned()
             }
-            (_, Type::Result(..)) => "read a result with match or ??".to_owned(),
+            (_, Type::Result(..)) => format!(
+                "read a result with match, or drop the error where it shows: ok({x}) ?? …"
+            ),
             (_, Type::Enum(_)) => "match them and compare what the arms read".to_owned(),
             (_, Type::Var(_)) => type_param_hint(ty).unwrap_or_default(),
             _ => "compare their fields one by one".to_owned(),
@@ -5922,13 +5921,12 @@ impl<'a> Checker<'a> {
     }
 
     /// `left ?? right` (§6.4): the left side is a `T?`, and the right side gives the `T`
-    /// when it is `nil`, or a `result[T, E]`, and the right side gives the `T` on `Err`.
-    /// The result is a `T`, or a `T?` when the right side is one too, so `a ?? b ?? c`
-    /// chains.
+    /// when it is `nil`. A result is refused there, as its error is not a missing value
+    /// (§3.5): it is read with `match` or dropped with `ok(…)`. The result is a `T`, or a
+    /// `T?` when the right side is one too, so `a ?? b ?? c` chains.
     fn coalesce(
         &mut self,
         sc: &mut Scope<'a>,
-        expr: &'a Expr,
         lhs: &'a Expr,
         rhs: &'a Expr,
         expected: Option<&Type>,
@@ -5940,11 +5938,18 @@ impl<'a> Checker<'a> {
                 .insert((sc.file, strip_parens(rhs).span));
         }
         let base = match l {
-            // A result gives its `Ok` value, or the right side on `Err` (§5.4). The IR
-            // builder, having no types, is told so by the span; a `result[T, E]?` is a `T?`.
-            Type::Result(value, _) => {
-                self.result_fallbacks.insert((sc.file, expr.span));
-                *value
+            // A result is no `T?` (§3.5). What follows is typed as its `Ok` type, so the
+            // same mistake is not reported again; a `result[T, E]?` is a `T?` and stays.
+            Type::Result(ref value, _) => {
+                let r = snippet(self.text(sc.file, lhs.span));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(lhs.span, format!("?? takes a T?, found {l}")).hint(format!(
+                        "read the error with match: match {r} {{ Ok(v) => …; Err(e) => … }}, \
+                             or drop it where it shows: ok({r}) ?? …"
+                    )),
+                );
+                (**value).clone()
             }
             l => {
                 if !matches!(l, Type::Optional(_) | Type::Never | Type::Unknown) {
@@ -6251,7 +6256,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Field `field` read off `base` at `base_span`, a result `ty`, which has none
-    /// (§5.4): its value is read with `??` or `match`, and its error with `match`. What
+    /// (§5.4): its value is read with `match`, or with `ok(…) ??` where the error is dropped,
+    /// and its error with `match`. What
     /// an agent call spent is read off the agent (§9.3).
     fn result_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
         let r = snippet(self.text(sc.file, base_span));
@@ -6279,7 +6285,9 @@ impl<'a> Checker<'a> {
                 "the Err carries the failure: match {r} {{ Ok(p) => …; Err(e) => … e.{} … }}",
                 if f == "code" { "code" } else { "message" }
             ),
-            "value" => format!("read the value with ?? or match: {r} ?? …, or {arms}"),
+            "value" => format!(
+                "read the value with match: {arms}, or drop the error where it shows: ok({r}) ?? …"
+            ),
             "cost" | "turns" | "duration" if agent_call => {
                 format!("read {f} off the agent, which sums its sends this run: <agent>.{f}")
             }
@@ -7245,6 +7253,12 @@ impl<'a> Checker<'a> {
                 self.note_reads_into(sc, lhs, declared, false);
                 self.note_reads_into(sc, rhs, declared, last);
             }
+            // `ok(json.decode(text))` reads the declared type through the `ok`.
+            ExprKind::Call { callee, args, .. }
+                if args.len() == 1 && self.is_ok_call(sc, callee) =>
+            {
+                self.note_reads_into(sc, &args[0].value, declared, false);
+            }
             ExprKind::Call { callee, .. }
                 if !last
                     && (self
@@ -7275,6 +7289,19 @@ impl<'a> Checker<'a> {
             && matches!(
                 self.lookup(sc.file, name, callee.span),
                 Some(Target::Prelude("inspect"))
+            )
+    }
+
+    /// Whether `callee` is the prelude's `ok`, which a local of that name hides.
+    fn is_ok_call(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
+        let ExprKind::Name(name) = &callee.kind else {
+            return false;
+        };
+        name == "ok"
+            && sc.local(name).is_none()
+            && matches!(
+                self.lookup(sc.file, name, callee.span),
+                Some(Target::Prelude("ok"))
             )
     }
 
@@ -8473,7 +8500,8 @@ impl<'a> Checker<'a> {
                 | ParamTy::ComparableList
                 | ParamTy::Sliceable
                 | ParamTy::Number
-                | ParamTy::Numbers => {
+                | ParamTy::Numbers
+                | ParamTy::AnyResult => {
                     let ty = self.expr(sc, &arg.value, None, pos);
                     // A map's item passed `mut`, `list.push(mut m[k], x)`, is read as a `V?`
                     // but is the place the call writes, a `V` (§3.7, §14.24).
@@ -8539,6 +8567,9 @@ impl<'a> Checker<'a> {
                             matches!(ty, Type::List(_)) || ty.is_string() || unknown,
                             "a list or str",
                         ),
+                        ParamTy::AnyResult => {
+                            (matches!(ty, Type::Result(..)) || unknown, "a result")
+                        }
                         _ => {
                             key = Some(match &ty {
                                 Type::Map(key, _) => (**key).clone(),
@@ -9523,7 +9554,6 @@ impl<'a> Checker<'a> {
             value_calls: self.value_calls,
             agent_calls: self.agent_calls,
             float_sums: self.float_sums,
-            result_fallbacks: self.result_fallbacks,
             agent_replies: self.agent_replies,
             made_agents: self.made_agents,
             decode_shapes: self.decode_shapes,

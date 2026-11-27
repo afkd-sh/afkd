@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.4, 2.13
-// The reads return a result, read with `match` or `??`, held in a typed local or dropped whole
+// The reads return a result, read with `match` or `ok(…) ??`, held in a typed local or dropped whole
 // with `_ =`; the writes return a result of `nil` and a `git.Error`, which a typed local
 // holds like any result (§5.4). Every call but `clone` takes the checkout it acts on as `repo`,
 // a str, a `str?` or `nil`.
@@ -19,10 +19,10 @@ ship :: proc(branch: str, notes: list[str]) -> str {
     Err(lost) => fail("cannot tell the branch: #{lost.message}")
   }
   if on == nil { fail("HEAD is detached at #{sha}") }
-  clean := git.is_clean() ?? false
+  clean := ok(git.is_clean()) ?? false
   changed: result[list[str], git.Error] = git.changed_files("origin/main")
   _ = git.changed_files("v1.0", to="feat/日本 it's")
-  files := git.changed_files("HEAD~1", to="HEAD") ?? [ ]
+  files := ok(git.changed_files("HEAD~1", to="HEAD")) ?? [ ]
   match changed {
     Ok(_) => $ echo changed since origin/main
     Err(_) => return ""
@@ -67,11 +67,11 @@ ship :: proc(branch: str, notes: list[str]) -> str {
 beside :: proc(dir: str?) {
   plugins := "../plugins — 日本 it's"
   _ = git.fetch("origin", "main", repo=plugins)
-  merged := git.is_merged("HEAD", into="origin/main", repo=plugins) ?? false
-  sha := git.rev_parse("HEAD", repo=dir) ?? ""
-  on := git.current_branch(repo="/srv/plugins") ?? nil
-  clean := git.is_clean(repo=nil) ?? false
-  files := git.changed_files("origin/main", to="HEAD", repo=plugins) ?? [ ]
+  merged := ok(git.is_merged("HEAD", into="origin/main", repo=plugins)) ?? false
+  sha := ok(git.rev_parse("HEAD", repo=dir)) ?? ""
+  on := ok(git.current_branch(repo="/srv/plugins"))
+  clean := ok(git.is_clean(repo=nil)) ?? false
+  files := ok(git.changed_files("origin/main", to="HEAD", repo=plugins)) ?? [ ]
   _ = git.checkout("feat/日本", repo=plugins)
   _ = git.reset("origin/main", hard=true, repo=plugins)
   _ = git.rebase("origin/main", repo=plugins)

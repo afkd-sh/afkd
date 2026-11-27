@@ -20,7 +20,7 @@ site :: service(manual) {
     ] {
       _ = fs.write_file(file, "# 計画 ✓\n")
     }
-    names := fs.list_dir("docs — 日本") ?? fail("cannot list docs — 日本")
+    names := ok(fs.list_dir("docs — 日本")) ?? fail("cannot list docs — 日本")
     $ echo list #{len(names)}
     for name in names {
       $ echo "  " #{name}
@@ -53,12 +53,12 @@ site :: service(manual) {
     }
     _ = fs.append_file("log ✓.txt", "一\n")
     _ = fs.append_file("log ✓.txt", "二 — \"two\"\n")
-    log := fs.read_file("log ✓.txt") ?? ""
+    log := ok(fs.read_file("log ✓.txt")) ?? ""
     $ printf %s #{log}
     _ = fs.symlink("docs — 日本", "current")
     linked := fs.symlink("backup", "current")
     taken := fs.symlink("backup", "top.md")
-    through := fs.list_dir("current") ?? [ ]
+    through := ok(fs.list_dir("current")) ?? [ ]
     $ echo symlink #{worked(linked)} #{len(through)} $(readlink current)
     match taken {
       Ok(_) => { }

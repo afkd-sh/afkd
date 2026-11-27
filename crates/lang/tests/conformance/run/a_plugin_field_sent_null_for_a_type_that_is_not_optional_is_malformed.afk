@@ -12,7 +12,7 @@ site :: service(manual) {
       Ok(issue) => $ echo made #{issue.key}
       Err(e) => $ echo #{e.message}
     }
-    named := tracker.lookup("8", "tracker:ENG-8", title="Fix the login — ログイン") ?? fail("no issue")
+    named := ok(tracker.lookup("8", "tracker:ENG-8", title="Fix the login — ログイン")) ?? fail("no issue")
     $ echo #{named.title}
   }
 }

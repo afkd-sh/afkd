@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 
 scanner :: service(manual) {
   on_run proc(run: afkd.Run) {
-    m := re.match("^fix", "fix: 日本") ?? false // error: re is not imported in this file // hint: add import "std:re" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    m := ok(re.match("^fix", "fix: 日本")) ?? false // error: re is not imported in this file // hint: add import "std:re" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     f, _ := find_all("\\d+", "1 2") // error: unknown name "find_all" // hint: did you mean "re.find_all()"?
     r, _ := replace("a", "abc", "x") // error: unknown name "replace" // hint: did you mean "re.replace()" or "str.replace()"?
     h, _ := match("^fix", "fix") // error: unknown name "match" // hint: did you mean "re.match()"?

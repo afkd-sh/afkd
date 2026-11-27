@@ -40,7 +40,7 @@ worker :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     match sh("test ! -f {DONE}") {{
       Ok(_) => {{
-        m := fs.read_file("model.txt") ?? fail("cannot read model.txt")
+        m := ok(fs.read_file("model.txt")) ?? fail("cannot read model.txt")
         writer := claude.agent(model=str.trim(m), timeout=5m)
         match ask writer("write one line about the repo — 一行 ✓") {{
           Ok(_) => {{ }}

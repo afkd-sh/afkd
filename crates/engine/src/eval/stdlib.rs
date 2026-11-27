@@ -763,6 +763,12 @@ impl Evaluator<'_, '_> {
                 }
                 _ => Err(frame.fault("list.concat takes two lists")),
             },
+            // The `Ok` value of a result, or `nil` for an `Err` (§3.5).
+            (None, "ok") => match self.bind(frame, args, ["r"], ctx)? {
+                [Some(Val::Ok(value))] => Ok(*value),
+                [Some(Val::Err(_))] => Ok(Val::Nil),
+                _ => Err(frame.fault("ok takes a result")),
+            },
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),

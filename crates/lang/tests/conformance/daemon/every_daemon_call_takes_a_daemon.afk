@@ -36,7 +36,7 @@ upkeep :: service(manual) {
     _ = afkd.run("web.#{len(daemons)}", wait=false, daemon=fleet.daemon)
     _ = afkd.run("upkeep", wait=true, daemon=orion)
     _ = afkd.stop("devlop", wait=true, daemon=orion)
-    n := afkd.get_capacity(fleet.lane, daemon=fleet.daemon) ?? 0
+    n := ok(afkd.get_capacity(fleet.lane, daemon=fleet.daemon)) ?? 0
     _ = afkd.set_capacity("hevy", n, daemon=orion)
     _ = afkd.reset_capacity("heavy", daemon=orion)
     _ = afkd.reload(daemon=vega)

@@ -16,7 +16,7 @@ crew :: proc() -> Team {
 
 review :: proc(a: claude.Agent, p: str) -> str {
   r := a(p) // error: a is an agent, call it with ask // hint: ask a(p)
-  r ?? ""
+  ok(r) ?? ""
 }
 
 site :: service(manual) {
@@ -33,6 +33,6 @@ site :: service(manual) {
     f := crew().critic(p) // error: crew().critic is an agent, call it with ask // hint: ask (crew().critic)(p)
     chat := claude.session(critic)
     e := chat("and now?") // error: chat is a session, call it with ask // hint: ask chat("and now?")
-    $ echo "#{review(critic, p)} #{a ?? ""} #{b ?? ""} #{c ?? ""} #{d ?? ""} #{e ?? ""} #{f ?? ""}"
+    $ echo "#{review(critic, p)} #{ok(a) ?? ""} #{ok(b) ?? ""} #{ok(c) ?? ""} #{ok(d) ?? ""} #{ok(e) ?? ""} #{ok(f) ?? ""}"
   }
 }

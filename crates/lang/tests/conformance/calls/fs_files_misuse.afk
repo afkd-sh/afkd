@@ -1,7 +1,7 @@
 // case: fail
 // spec: 14.3, 13.8
 // Each call takes its paths by position; a read returns a result, which its value cannot
-// stand for, and `??` reads the value. A misspelt member is the std namespace's
+// stand for, and `ok(…) ??` reads the value. A misspelt member is the std namespace's
 // no-member error, near a member or not. The withables are valid only directly after `with`.
 import "afkd"; import "svc:manual"; import "std:fs"
 
@@ -9,10 +9,10 @@ packer :: service(manual) {
   on_run proc(run: afkd.Run) {
     _ = fs.copy("rapport — 日本.md") // error: missing argument to of fs.copy
     _ = fs.symlink("releases/v2") // error: missing argument link of fs.symlink
-    c := fs.glob(3) ?? [ ] // error: expected str, found int // note: parameter pattern of fs.glob takes a str // hint: write "3"
+    c := ok(fs.glob(3)) ?? [ ] // error: expected str, found int // note: parameter pattern of fs.glob takes a str // hint: write "3"
     d: list[str] = fs.list_dir("docs") // error: expected list[str], found result[list[str], fs.Error] // note: local d is declared here (daemon.afk:13)
-    e := fs.glob("docs/**/*.md") ?? [ "README.md" ]
-    f := fs.globb("*.md") ?? fail() // error: std namespace fs has no member "globb" // hint: did you mean "glob"?
+    e := ok(fs.glob("docs/**/*.md")) ?? [ "README.md" ]
+    f := ok(fs.globb("*.md")) ?? fail() // error: std namespace fs has no member "globb" // hint: did you mean "glob"?
     g := fs.unzip("site.zip") // error: std namespace fs has no member "unzip" // hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock
     h := fs.temp_dir // error: fs.temp_dir is a function // hint: call it: fs.temp_dir(…)
     t := fs.temp_dir() // error: an afkd.Scope is valid only directly after with // hint: enter it: with fs.temp_dir() { … }

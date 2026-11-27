@@ -83,7 +83,7 @@
 //! ([`ONE_TYPE_MAP_ALLOWED`]).
 //!
 //! So are the old reads of a failure: no manual page and no `.afk` file reads a call's
-//! failure off `nil` or `.error`, which its result's `Err`, read with `match` or `??`,
+//! failure off `nil` or `.error`, which its result's `Err`, read with `match` or `ok(…) ??`,
 //! replaced (§2.13). That is an `.error` read off anything but a base named for an outcome,
 //! which keeps its `error`, and a nil comparison of a call that gives a result now
 //! ([`RESULT_CALLS`] and a plugin's actions) or of a local bound from one, but for a case's
@@ -1442,7 +1442,7 @@ fn no_manual_page_or_afk_file_writes_strconv() {
 #[test]
 fn strconv_is_found_whole_on_a_page_and_in_a_config() {
     let page = "# Numbers\n\nRead one with `strconv.parse_int(s)`.\n\n```afk\nimport \"std:int\"\n\
-                n := int.from_str(s) ?? 0 // not my_strconv or strconvert\n```\n\nStrconv went.\n";
+                n := ok(int.from_str(s)) ?? 0 // not my_strconv or strconvert\n```\n\nStrconv went.\n";
     assert_eq!(
         gone_package_lines("docs/concepts.md", Surface::Page, page),
         [
@@ -3124,7 +3124,7 @@ fn no_manual_page_or_afk_file_reads_a_failure_off_nil_or_error() {
     );
     assert!(
         found.is_empty(),
-        "a call's failure is its result's Err, read with match or ??, not off nil or .error \
+        "a call's failure is its result's Err, read with match or ok(…) ??, not off nil or .error \
          (§5.4):\n{}",
         found.join("\n")
     );

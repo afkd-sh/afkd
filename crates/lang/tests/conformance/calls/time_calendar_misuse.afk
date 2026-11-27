@@ -2,7 +2,7 @@
 // spec: 14.8, 2.13
 // The calendar calls take exactly what their signatures write: a missing argument is named,
 // a wrong type is a type error, and `time.today` takes none. `time.parse` returns a result,
-// which a time cannot stand for and `== nil` cannot compare; `??` reads its time. A misspelt
+// which a time cannot stand for and `== nil` cannot compare; `ok(…) ??` reads its time. A misspelt
 // member is the no-member error, near a member or not, a function is called, not read, and
 // `today` is no prelude function. `time.weekday` gives a `time.Weekday`, an enum, which is no
 // int and is not ordered; `Fri` alone is hinted with it, and the type is no value.
@@ -12,7 +12,7 @@ stamp :: service(manual) {
   on_run proc(run: afkd.Run) {
     t := time.now()
     a := time.format(t) // error: missing argument layout of time.format
-    b := time.parse("2026-11-02") ?? t // error: missing argument layout of time.parse
+    b := ok(time.parse("2026-11-02")) ?? t // error: missing argument layout of time.parse
     c := time.add(t) // error: missing argument d of time.add
     d := time.from_unix() // error: missing argument seconds of time.from_unix
     e := time.weekday() // error: missing argument t of time.weekday
@@ -21,8 +21,8 @@ stamp :: service(manual) {
     h := time.add(t, 5) // error: expected duration, found int // note: parameter d of time.add takes a duration
     i := time.format(5, "%Y — 日本 ✓") // error: expected time.Time, found int // note: parameter t of time.format takes a time.Time
     j: time.Time = time.parse("2026-11-02", "%F") // error: expected time.Time, found result[time.Time, time.Error] // note: local j is declared here (daemon.afk:23)
-    k := time.parse("2026-11-02", "%F") ?? time.from_unix(0)
-    if time.parse("02.11.26", "%d.%m.%y") == nil { return } // error: result[time.Time, time.Error] values cannot be compared // hint: read a result with match or ??
+    k := ok(time.parse("2026-11-02", "%F")) ?? time.from_unix(0)
+    if time.parse("02.11.26", "%d.%m.%y") == nil { return } // error: result[time.Time, time.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(time.parse("02.11.26", "%d.%m.%y")) ?? …
     l := time.fromunix(0) // error: std namespace time has no member "fromunix" // hint: did you mean "from_unix"?
     m := time.formatt(t, "%F") // error: std namespace time has no member "formatt" // hint: did you mean "format"?
     n := time.strftime(t, "%F") // error: std namespace time has no member "strftime" // hint: its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse

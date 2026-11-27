@@ -7,7 +7,7 @@ import "afkd"; import "svc:manual"
 
 pinger :: service(manual) {
   on_run proc(run: afkd.Run) {
-    resp := net.http_get("https://api.example.com/日本") ?? fail() // error: net is not imported in this file // hint: add import "std:net" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    resp := ok(net.http_get("https://api.example.com/日本")) ?? fail() // error: net is not imported in this file // hint: add import "std:net" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     sent, _ := http_post("https://api.example.com", "{}") // error: unknown name "http_post" // hint: did you mean "net.http_post()"?
     done, _ := http_request("DELETE", "https://api.example.com") // error: unknown name "http_request" // hint: did you mean "net.http_request()"?
     got, _ := http_get("https://api.example.com/v1/日本") // error: unknown name "http_get" // hint: did you mean "net.http_get()"?

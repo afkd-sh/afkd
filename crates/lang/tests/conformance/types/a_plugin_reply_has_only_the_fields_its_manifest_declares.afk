@@ -11,11 +11,11 @@ thinker :: agent(scribe.deep) { tier Large }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := ask writer(`
+    r := ok(ask writer(`
       Draft the release notes for #{run.id} — リリースノート ✓
         - keep it under 40 words
       `
-    ) ?? fail("no notes")
+    )) ?? fail("no notes")
     count: int = r.score
     tags: list[str] = r.tags
     verdict: str = r.verdict
@@ -28,7 +28,7 @@ site :: service(manual) {
     bad := r.score + "x" // error: + takes no strings // hint: write "#{r.score}x"
     wrong: str = r.tags // error: expected str, found list[str]
     $ echo #{bad} #{wrong}
-    d := ask thinker("think it over ✓") ?? ""
+    d := ok(ask thinker("think it over ✓")) ?? ""
     _ = d.score // error: str has no field "score" // hint: a field is read off a struct, a handle, a map or an afkd value
   }
 }

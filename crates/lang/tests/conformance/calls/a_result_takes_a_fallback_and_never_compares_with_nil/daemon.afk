@@ -1,20 +1,20 @@
 // case: fail
 // spec: 14, 3.5, 2.13, 4.13
-// `??` reads a result's `Ok` value, and its right side on an `Err`, on `fs.read_file` and the
-// parses alike, and through an alias; a fallback of the wrong type is its own error. A result
-// is never nil, so `== nil` and `!= nil` cannot compare it.
+// `ok(…) ??` reads a result's `Ok` value, and its right side on an `Err`, on `fs.read_file` and
+// the parses alike, and through an alias; a fallback of the wrong type is its own error. A
+// result is never nil, so `== nil` and `!= nil` cannot compare it.
 import "std:float"
 import "std:fs"
 import "std:int"
 
 spell :: proc(s: str, p: str) -> int {
-  a := int.from_str(s) ?? 0
-  b := float.from_str(s) ?? 0.5
-  c := (int.from_str(s)) ?? -1
-  d := fs.read_file(p) ?? "none"
-  e := int.from_str("日本 — 42 ✓") ?? "x" // error: expected int, found str
-  if int.from_str(s) == nil { return 0 } // error: result[int, int.Error] values cannot be compared // hint: read a result with match or ??
-  if nil != float.from_str(s) { return 1 } // error: result[float, float.Error] values cannot be compared // hint: read a result with match or ??
-  if fs.read_file(p) == nil { return 2 } // error: result[str, fs.Error] values cannot be compared // hint: read a result with match or ??
+  a := ok(int.from_str(s)) ?? 0
+  b := ok(float.from_str(s)) ?? 0.5
+  c := ok((int.from_str(s))) ?? -1
+  d := ok(fs.read_file(p)) ?? "none"
+  e := ok(int.from_str("日本 — 42 ✓")) ?? "x" // error: expected int, found str
+  if int.from_str(s) == nil { return 0 } // error: result[int, int.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(int.from_str(s)) ?? …
+  if nil != float.from_str(s) { return 1 } // error: result[float, float.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(float.from_str(s)) ?? …
+  if fs.read_file(p) == nil { return 2 } // error: result[str, fs.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(fs.read_file(p)) ?? …
   a + c + len(d)
 }

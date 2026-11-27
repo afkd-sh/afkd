@@ -10,9 +10,9 @@ import "@test/tracker"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     start := time.now()
-    soon := tracker.lookup("3", "tracker:ENG-3", due=start) ?? fail("no issue")
-    later := tracker.lookup("4", "tracker:ENG-4", due=time.add(start, 48h)) ?? fail("no issue")
-    open := tracker.lookup("5", "tracker:ENG-5", due=nil) ?? fail("no issue")
+    soon := ok(tracker.lookup("3", "tracker:ENG-3", due=start)) ?? fail("no issue")
+    later := ok(tracker.lookup("4", "tracker:ENG-4", due=time.add(start, 48h))) ?? fail("no issue")
+    open := ok(tracker.lookup("5", "tracker:ENG-5", due=nil)) ?? fail("no issue")
     for issue in [ soon, later, open ] {
       d := issue.due
       if d == nil {
@@ -24,7 +24,7 @@ site :: service(manual) {
       }
     }
     when := time.from_unix(1_767_268_800)
-    fixed := tracker.lookup("6", "tracker:ENG-6", due=when) ?? fail("no issue")
+    fixed := ok(tracker.lookup("6", "tracker:ENG-6", due=when)) ?? fail("no issue")
     back := fixed.due ?? fail("no due date")
     $ echo #{time.to_unix(back)} #{back == when}
   }

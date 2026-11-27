@@ -5,7 +5,7 @@
 import "afkd"; import "svc:manual"; import "std:csv"
 
 count :: proc(text: str, sep: str) -> int {
-  len(csv.decode_rows(text, sep=sep) ?? [ ])
+  len(ok(csv.decode_rows(text, sep=sep)) ?? [ ])
 }
 
 prices :: service(manual) {

@@ -592,7 +592,7 @@ Made with `:=` inside code instead, an agent is a local, made each time that cod
 pick :: proc(model: str) -> str {
   writer := claude.agent(model=model)
 
-  ask writer("write one line about #{model}") ?? fail("no line")
+  ok(ask writer("write one line about #{model}")) ?? fail("no line")
 }
 ```
 
@@ -663,7 +663,7 @@ match ask fixer("Summarise the last commit in one line.") {
 $ echo #{fixer.turns} turns, #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
 ```
 
-`ask fixer("…") ?? ""` takes the message with a fallback instead. The agent's fields sum every call to it in the run. Reading one the kind does not have, such as `cost` on a codex agent, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
+`ok(ask fixer("…")) ?? ""` takes the message with a fallback instead. The agent's fields sum every call to it in the run. Reading one the kind does not have, such as `cost` on a codex agent, is a load error. Each call starts a fresh conversation unless the agent sets `session`, which the reference covers.
 
 An agent can say what type its answer has, in brackets after the call's name, as a list says its item's. afkd hands the agent's CLI a JSON schema of the type, and the `Ok` holds that type:
 
@@ -696,7 +696,7 @@ Bad_File :: struct { path: str, reason: str }
 finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: str) -> int {
-  files := ask a("Find every invalid file in #{dir} — 無効なファイル.") ?? [ ]
+  files := ok(ask a("Find every invalid file in #{dir} — 無効なファイル.")) ?? [ ]
   len(files)
 }
 
@@ -936,7 +936,7 @@ nightly :: service(daily) {
 - The call stands on the right of a destructuring, one name per value. `_` drops a value you do not need, as in `failed, _ := count_failures(COMMANDS)`.
 - A call that returns several values goes nowhere else: not in a condition, an argument or an interpolation.
 
-**A value or an error.** A proc whose work can fail returns a result, written `result[T, E]`: `Ok(value)` when it worked, `Err(error)` when it did not. The caller reads it with `match`, one arm for each case, or with `??`, which gives the value or a fallback:
+**A value or an error.** A proc whose work can fail returns a result, written `result[T, E]`: `Ok(value)` when it worked, `Err(error)` when it did not. The caller reads it with `match`, one arm for each case, or drops the error where it shows with `ok(…) ??`, which gives the value or a fallback:
 
 <!-- validate: decl -->
 ```afk
@@ -956,7 +956,7 @@ route :: service(manual) {
       Ok(lane) => $ echo routing to lane #{lane}
       Err(e) => fail("routing: #{e}")
     }
-    fallback := lane_of("ドキュメント") ?? 0
+    fallback := ok(lane_of("ドキュメント")) ?? 0
     $ echo docs go to lane #{fallback}
   }
 }
@@ -967,7 +967,7 @@ route :: service(manual) {
 - `match` takes an enum value too, one arm per member, as `Low => …`. A member that carries values, declared `Failed(str, int)` and built `Failed("red", 101)`, is matched with a place for each value: `Failed(why, _) => fail(why)`.
 - A `match` is a value too, the value of the arm that runs: `lane := match lane_of("web") { Ok(n) => n; Err(_) => 0 }`. Every arm gives one type, and an arm that ends in `fail(…)` or `return` fits beside any.
 - A place may be a literal as well as a name: `Ok([ ]) => return 0, [ ]` takes only an empty list, and the `Ok(w) => w` arm below it takes every other one. A literal arm covers nothing by itself, so each case still needs an arm without literals, or `_`.
-- `??` gives the `Ok` value, or the fallback on `Err`.
+- `ok` is a prelude function: `ok(r)` gives the `Ok` value, or `nil` on `Err`, so `ok(r) ??` gives the value or the fallback. `??` takes a `T?` alone: a result on its left is a load error, because an error says what went wrong and a fallback over it would hide it.
 
 Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), [results](reference.md#213-results), [`match`](reference.md#414-match).
 
@@ -1183,7 +1183,7 @@ report :: service(manual) {
 - **A call reads `T` where it can.** `first(names)` reads it off its argument. A call may write it in brackets too, `first[int](…)`, and must where nothing gives it: `none()` takes no argument, so it reads `T` from the type its value is expected to have: `owner: str = none() ?? "nobody"` reads it from `owner`'s type, and so would `owner: str? = none()`, an argument or a `return`. `x := none() ?? "-"` expects nothing, so it is an error whose hint writes the brackets.
 - **A `T` is any type, so the body treats it as one.** `first` passes, stores and returns a `T`, and may put one in a list or a map, but `x + 1`, `x.name` or `"#{x}"` would not load: not every type has them.
 - **It is a value where a proc type says its types.** `fn.map(names, wrap)` passes a `wrap[T] :: proc(x: T) -> list[T]` that reads `T` off `names`.
-- **It decodes as the type its call gives.** A proc with type parameters is built once for each type its calls give it, so `parse[T] :: proc(text: str) -> result[T, json.Error]` may call `json.decode[T](text)`, and `nums: list[int] = parse(raw) ?? [ ]` decodes a `list[int]`.
+- **It decodes as the type its call gives.** A proc with type parameters is built once for each type its calls give it, so `parse[T] :: proc(text: str) -> result[T, json.Error]` may call `json.decode[T](text)`, and `nums: list[int] = ok(parse(raw)) ?? [ ]` decodes a `list[int]`.
 
 Full rules: [type parameters](reference.md#67-type-parameters).
 
@@ -1771,7 +1771,7 @@ with git.worktree("HEAD") {
 - `git.worktree(rev)` checks `rev` out into a new worktree of the current directory's repository, under its `.afkd/worktrees/`, on a branch of its own. It moves the current directory there for the block, so the block's commands and agents start in the worktree. It comes from `import "std:git"`.
 - The fixer edits a copy, and the checkout stays as it was. Its work leaves as a branch pushed to `origin`.
 - At teardown the worktree is removed and its branch deleted, however the block ended. The pushed branch stays on `origin`.
-- A `with` is a value too, its block's last line, given once the teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }` reads the file in the worktree and keeps the text after it is gone.
+- A `with` is a value too, its block's last line, given once the teardown has run: `version := with git.worktree("origin/main") { ok(fs.read_file("VERSION")) ?? "" }` reads the file in the worktree and keeps the text after it is gone.
 
 `repo=` names another checkout. Here the run cuts a worktree of the plugins' repository inside its own, so the build and the bump each work on a copy:
 
@@ -2324,7 +2324,7 @@ match git.is_merged("HEAD", into="origin/master") {
 
 - `fs.make_dir` and `fs.write_file` give nothing back, so they return a `result[nil, fs.Error]`. A `match` runs `Ok(_)` when the call worked and `Err(err)` when it did not, where `err` names the error with its `message` and `path`.
 - `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `Ok(text)` names the text, `Err(err)` the error. `int.from_str` and `bool.from_str` work the same way.
-- To go on after an error, assign a fallback in the `Err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
+- To go on after an error, assign a fallback in the `Err` arm, as `notes` does when the file is missing, or write it with `ok(…) ??`: `ok(fs.read_file("NOTES — メモ.md")) ?? "(no notes)"`.
 
 **A chain of calls.** A call whose argument is another call reads inside out: `int.from_str(str.trim(line))` trims first and parses second, but is written the other way round. `|>` hands the value on its left to the call on its right as that call's first argument, and the std calls take the value they work on first, so a chain reads in the order it runs. Here the free space `df` prints is read off its second line:
 
@@ -2376,7 +2376,7 @@ for row in rows {
 - `json.decode[Page]` reads the whole answer as a `Page`. Each object is read as its struct by the struct's own fields, a key it holds that the struct does not declare being skipped, and `items` as a list of `Row`s in order. An answer with no rows gives an empty `items`, so nothing is sent.
 - `afkd.is_stopping()` ends the loop when a stop drains the run (section 5.2). The rows left are still missing at the API, so the next run's request finds them.
 - The `Err` arm runs when the answer cannot be read as a `Page`: text that is not JSON, a row whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. A key the struct does not declare is skipped, not an error. A field typed `str?` is `nil` where the answer leaves it out or writes `null`.
-- The type goes in brackets after `json.decode`, or comes from a typed local when the decode is the left side of its `??`: an answer that is a bare array of rows reads as `rows: list[Row] = json.decode(page.stdout) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `items[1].id`.
+- The type goes in brackets after `json.decode`, or comes from a typed local when the decode is the operand of an `ok(…)` on the left of its `??`: an answer that is a bare array of rows reads as `rows: list[Row] = ok(json.decode(page.stdout)) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `items[1].id`.
 
 Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [pipes](reference.md#38-pipes), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
 
@@ -2396,7 +2396,7 @@ with env.vars({ GH_TOKEN: token }) {
 
 - `??` gives a fallback for `nil`, so `team` is `everyone` when `owners` has no `docs`.
 - `fail(…)` stands wherever a value does, so `?? fail(…)` turns a missing value into a failure where it is one: without `GH_TOKEN`, the run fails there.
-- On a call that returns a result, `??` gives the `Ok` value, or the fallback on an `Err`: `fs.read_file("NOTES.md") ?? ""`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
+- On a call that returns a result, `ok(…)` gives the `Ok` value, or `nil` on an `Err`, so `ok(…) ??` takes a fallback: `ok(fs.read_file("NOTES.md")) ?? ""`. A result on the left of `??` itself is a load error, `?? takes a T?, found result[str, fs.Error]`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
 
 ```text
 daemon.afk:9:17: error: fs.read_file("NOTES.md") gives one result[str, fs.Error], not 2 values
@@ -2409,7 +2409,7 @@ Full rules: [optional types and nil](reference.md#26-optional-types-and-nil), [f
 
 ### 10.5 The whole config
 
-The finished nightly build. `fix` now quotes the failing check's output to the fixer, read back with `fs.read_file`. It falls back to a note with `??` when no output was kept, and puts the log's path in its place when the output runs past 20 000 characters, since a whole workspace's log is too big for a prompt.
+The finished nightly build. `fix` now quotes the failing check's output to the fixer, read back with `fs.read_file`. It falls back to a note with `ok(…) ??` when no output was kept, and puts the log's path in its place when the output runs past 20 000 characters, since a whole workspace's log is too big for a prompt.
 
 ```afk
 import "afkd"
@@ -2469,7 +2469,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
-  mut output := fs.read_file(log_path) ?? "(no output kept)"
+  mut output := ok(fs.read_file(log_path)) ?? "(no output kept)"
   if len(output) > 20_000 {
     output = "(too long to quote: read #{log_path})"
   }
@@ -2734,7 +2734,7 @@ fixer :: agent(claude) {
 
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
-  mut output := fs.read_file(log_path) ?? "(no output kept)"
+  mut output := ok(fs.read_file(log_path)) ?? "(no output kept)"
   if len(output) > 20_000 {
     output = "(too long to quote: read #{log_path})"
   }
@@ -3674,12 +3674,12 @@ main :: proc(args: list[str]) {
 A script reaches past `afkd` and `io` through more std packages, each imported by its name:
 
 - It can look at the machine it runs on through the `os` package, `import "std:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
-- It can tell whether something changed by its checksum, with `std:str` and `std:fs`: `str.sha256(text)` and `fs.sha256(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `fs.sha256` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := fs.sha256("dist/site.tar") ?? ""`.
+- It can tell whether something changed by its checksum, with `std:str` and `std:fs`: `str.sha256(text)` and `fs.sha256(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `fs.sha256` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := ok(fs.sha256("dist/site.tar")) ?? ""`.
 - It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `day := time.weekday(time.now())` is today's `time.Weekday`, `Mon` to `Sun`, the enum a `daily` service's `day` takes, so `day == Sat || day == Sun` is the weekend, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { Ok(t) => …; Err(err) => … }`.
 
 - It ages files without running find in a `$` line through `std:fs`: `fs.stat(path)` gives an entry's `modified` and `changed` times, and `time.since(stat.changed) > 7d` ages a file by when it came into the directory even when its mtime was kept, as a copy that keeps times and an unpacked archive do.
 
-- It matches text without `grep` or `sed` through the `re` package, `import "std:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := re.find_all("PROJ-(\\d+)", log) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
+- It matches text without `grep` or `sed` through the `re` package, `import "std:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := ok(re.find_all("PROJ-(\\d+)", log)) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 
 - It adds up and rounds numbers through the `math` package, `import "std:math"`: `math.sum(oere)` totals a list, `math.min` and `math.max` pick its least and greatest item, and `math.round(float(total) / 100.0, places=2)` shows öre as kronor, rounding half away from zero. Money is best kept as whole öre in an `int` and rounded only to show it, since `0.1 + 0.2` is `0.30000000000000004` in a float. `math.floor`, `math.ceil`, `math.abs` and `math.pow` are there too. None returns an error: `math.min` of an empty list, for one, fails the run.
 

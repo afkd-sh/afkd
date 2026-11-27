@@ -3,7 +3,7 @@
 // A result's members are `Ok` and `Err`. Each is built with its one value, typed by a
 // return, a proc's last expression, an argument, a typed local, a struct field, a list's
 // item and a `T?`, and a match takes `Ok(v)`, `Err(e)`, `Ok(_)`, `Err(_)` and `_`.
-// `??` still reads the value, and an enum's own plain `Ok` member, which carries no value,
+// `ok(…) ??` still reads the value, and an enum's own plain `Ok` member, which carries no value,
 // is built and matched alone.
 import "std:fs"; import "std:io"
 
@@ -66,7 +66,7 @@ main :: proc() {
   }
   io.println(report(Ok(7)))
   io.println(report(Err("by hand — 手作業")))
-  fallback := lane_of("web") ?? 0
+  fallback := ok(lane_of("web")) ?? 0
   io.println("#{fallback}")
   found := listing("/srv/ノート")
   if found != nil {

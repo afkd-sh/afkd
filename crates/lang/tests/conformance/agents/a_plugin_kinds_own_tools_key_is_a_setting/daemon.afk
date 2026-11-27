@@ -16,7 +16,7 @@ scout :: agent(shadow) { tools "web", "maps — 日本" }
 /// Returns the scout's answer.
 consult :: proc(names: list[str]) -> str {
   picked := shadow.agent(tools=names)
-  ask picked("Chart the bay.") ?? ""
+  ok(ask picked("Chart the bay.")) ?? ""
 }
 
 survey :: service(manual) {

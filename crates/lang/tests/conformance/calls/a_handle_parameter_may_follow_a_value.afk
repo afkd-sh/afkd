@@ -12,7 +12,7 @@ WS :: "lin_api_ws"
 order :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
-    issues := linear.issues(WS, "Todo") ?? fail("no issues")
+    issues := ok(linear.issues(WS, "Todo")) ?? fail("no issues")
     if len(issues) < 2 { return }
     lead := issues[0]
     other := issues[1]

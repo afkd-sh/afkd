@@ -8,8 +8,8 @@ import "@test/tracker"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    unsized := tracker.lookup("1", "tracker:ENG-1", estimate=nil) ?? fail("no issue")
-    zero := tracker.lookup("2", "tracker:ENG-2", estimate=0) ?? fail("no issue")
+    unsized := ok(tracker.lookup("1", "tracker:ENG-1", estimate=nil)) ?? fail("no issue")
+    zero := ok(tracker.lookup("2", "tracker:ENG-2", estimate=0)) ?? fail("no issue")
     for issue in [ unsized, zero ] {
       e := issue.estimate
       if e != nil {

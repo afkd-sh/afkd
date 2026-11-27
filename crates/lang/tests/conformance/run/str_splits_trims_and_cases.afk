@@ -13,12 +13,12 @@ import "afkd"; import "svc:manual"; import "std:str"
 
 tidy :: service(manual) {
   on_run proc(run: afkd.Run) {
-    out := (sh("printf 'ünï — 日本\\r\\n  b ✓\\t\\n\\nc\\n' >&2") ?? fail("no output")).stderr
+    out := (ok(sh("printf 'ünï — 日本\\r\\n  b ✓\\t\\n\\nc\\n' >&2")) ?? fail("no output")).stderr
     $ echo #{len(str.lines(out))} #{str.join(str.lines(out), "|")}
     $ echo #{str.join(str.split("a,b,,c", ","), "|")} #{len(str.split("", ","))} #{str.join(str.split("日本ü", ""), "|")} #{len(str.split("", ""))}
     s := "rapport,,— 日本,"
     $ echo [#{str.join([], ",")}] #{str.join([ "ü" ], ",")} #{str.join(str.split(s, ","), ",") == s}
-    crlf := (sh("printf ' x\\r\\n' >&2") ?? fail("no output")).stderr
+    crlf := (ok(sh("printf ' x\\r\\n' >&2")) ?? fail("no output")).stderr
     $ echo [#{str.trim("　\t x ✓ \n")}] [#{str.trim(crlf)}] [#{str.trim(" 日本 ")}] [#{str.trim("​ü")}]
     $ echo #{str.trim_start("  a b \n") == "a b \n"} #{str.trim_end("  a b \n") == "  a b"} #{str.trim_start("　\t x ✓ \n") == "x ✓ \n"} #{str.trim_end("　\t x ✓ \n") == "　\t x ✓"} #{str.trim_start(" 日本 ") == "日本 "} #{str.trim_end(" 日本 ") == " 日本"}
     $ echo [#{str.trim_end(crlf)}] #{len(str.trim_start(crlf))} [#{str.trim_start(" ​ü ")}] [#{str.trim_end(" ü​ ")}]

@@ -623,7 +623,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/reply_type_after_an_arrow",
             "a reply type is written in brackets",
-            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(ask a(\"find every invalid file — 日本 ✓\")?? [])\n}\n",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(ok(ask a(\"find every invalid file — 日本 ✓\"))?? [])\n}\n",
         ),
         main_case(
             "parser/bang_written_as_a_type",
@@ -1741,7 +1741,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/proc_reaches_at_load",
             "cannot run at load",
-            "probe :: proc() -> str {\n  r := sh(\"uname -n\") ?? fail(\"no host\")\n  r.stdout\n}\n\nHOST :: probe()\n",
+            "probe :: proc() -> str {\n  r := ok(sh(\"uname -n\")) ?? fail(\"no host\")\n  r.stdout\n}\n\nHOST :: probe()\n",
         ),
         main_case(
             "consts/proc_fails_at_load",
@@ -1756,7 +1756,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/decode_type_parameter_at_load",
             "cannot run at load: json.decode in rows_of reads its type parameter T",
-            "import \"std:json\"\n\nRow :: struct { name: str }\n\nrows_of[T] :: proc(text: str) -> list[T] {\n  json.decode[list[T]](text) ?? [ ]\n}\n\nROWS :: rows_of[Row](\"[ ]\")\n",
+            "import \"std:json\"\n\nRow :: struct { name: str }\n\nrows_of[T] :: proc(text: str) -> list[T] {\n  ok(json.decode[list[T]](text)) ?? [ ]\n}\n\nROWS :: rows_of[Row](\"[ ]\")\n",
         ),
         main_case(
             "consts/load_steps",
@@ -1849,7 +1849,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/ok_on_a_result",
             "afkd.Process_Result has no field \"ok\"",
-            "import \"afkd\"\ngo :: proc() -> bool {\n  built := sh(\"cargo build — 日本\") ?? fail(\"no build\")\n  return built.ok\n}\n",
+            "import \"afkd\"\ngo :: proc() -> bool {\n  built := ok(sh(\"cargo build — 日本\")) ?? fail(\"no build\")\n  return built.ok\n}\n",
         ),
         main_case(
             "check/default_not_known_at_load",
@@ -2353,6 +2353,11 @@ fn cases() -> Vec<Case> {
             "OWNERS :: { blog: \"ada\", \"web-ui\": \"グレース\" }\ngo :: proc(name: str) {\n  found := name in OWNERS\n}\n",
         ),
         main_case(
+            "check/coalesce_on_a_result",
+            "?? takes a T?, found result[list[str], fs.Error]",
+            "import \"std:fs\"\n\ngo :: proc() {\n  names := fs.glob(\"記録/*.md\") ?? [ ]\n  $ echo #{len(names)}\n}\n",
+        ),
+        main_case(
             "check/never_nil_coalesce",
             "is never nil",
             "go :: proc(n: int) {\n  m := n ?? 3\n}\n",
@@ -2506,7 +2511,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/too_many_positional",
             "takes 1 positional argument",
-            "import \"std:fs\"\ngo :: proc() {\n  text := fs.read_file(\"a.md\", \"b.md\") ?? \"\"\n}\n",
+            "import \"std:fs\"\ngo :: proc() {\n  text := ok(fs.read_file(\"a.md\", \"b.md\")) ?? \"\"\n}\n",
         ),
         main_case(
             "check/no_parameter",
@@ -2603,7 +2608,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tools_is_a_list_of_procs",
             "tools is a list of procs, and 5 is an int",
-            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  fixer := claude.agent(tools=5)\n  return ask fixer(\"fix it — 直す\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  fixer := claude.agent(tools=5)\n  return ok(ask fixer(\"fix it — 直す\")) ?? \"\"\n}\n",
         ),
         main_case(
             "check/tools_listed_strings_go_in_allow",
@@ -2747,34 +2752,34 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/invalid_pattern",
             "invalid pattern \"日本(語\" at character 3: unclosed group",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return re.match(\"日本(語\", text) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(\"日本(語\", text)) ?? false\n}\n",
         ),
         main_case(
             "check/unsupported_pattern",
             "backreferences are not supported",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> list[str] {\n  return re.find_all(\"(\\\\w+) \\\\1\", text) ?? [ ]\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> list[str] {\n  return ok(re.find_all(\"(\\\\w+) \\\\1\", text)) ?? [ ]\n}\n",
         ),
         main_case(
             "check/pattern_class_not_found",
             "Unicode property not found",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return re.match(\"\\\\p{Klingon}\", text) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(\"\\\\p{Klingon}\", text)) ?? false\n}\n",
         )
         .bare("the message names the class and where it stands"),
         main_case(
             "check/pattern_flag_repeated",
             "duplicate flag",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return re.match(\"(?ii)x\", text) ?? false\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> bool {\n  return ok(re.match(\"(?ii)x\", text)) ?? false\n}\n",
         )
         .bare("the message names the repeated flag"),
         main_case(
             "check/pattern_too_big",
             "the pattern compiles past the 10 MiB size limit",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> str {\n  return re.replace(\"\\\\w{1000}{1000}\", text, \"—\") ?? text\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> str {\n  return ok(re.replace(\"\\\\w{1000}{1000}\", text, \"—\")) ?? text\n}\n",
         ),
         main_case(
             "check/invalid_separator",
             "invalid separator \";;\": the separator is one character other than a quote or a line break",
-            "import \"std:csv\"\n\ngo :: proc(text: str) -> int {\n  return len(csv.decode_rows(text, sep=\";;\") ?? [ ])\n}\n",
+            "import \"std:csv\"\n\ngo :: proc(text: str) -> int {\n  return len(ok(csv.decode_rows(text, sep=\";;\")) ?? [ ])\n}\n",
         ),
         main_case(
             "check/decode_brackets_not_a_type",
@@ -2784,7 +2789,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/decode_has_no_type",
             "json.decode has no type to read the text as",
-            "import \"std:json\"\n\ngo :: proc(text: str) {\n  rows := json.decode(text) ?? [ ]\n}\n",
+            "import \"std:json\"\n\ngo :: proc(text: str) {\n  rows := ok(json.decode(text)) ?? [ ]\n}\n",
         ),
         main_case(
             "check/type_is_not_a_value",
@@ -2901,7 +2906,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/generic_decode_not_data",
             "json.decode in parse reads JSON data, not a duration",
-            "import \"std:json\"\n\nparse[T] :: proc(text: str) -> result[T, json.Error] {\n  json.decode[T](text)\n}\n\nwait :: proc() -> duration {\n  parse[duration](\"1\") ?? 0s\n}\n",
+            "import \"std:json\"\n\nparse[T] :: proc(text: str) -> result[T, json.Error] {\n  json.decode[T](text)\n}\n\nwait :: proc() -> duration {\n  ok(parse[duration](\"1\")) ?? 0s\n}\n",
         ),
         main_case(
             "check/generic_type_too_deep",
@@ -2948,13 +2953,13 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_has_no_sessions",
             "plugin scribe has no sessions",
-            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> str {\n  chat := scribe.session(writer, key=\"notes — メモ\")\n  return ask chat(\"draft\") ?? \"\"\n}\n",
+            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> str {\n  chat := scribe.session(writer, key=\"notes — メモ\")\n  return ok(ask chat(\"draft\")) ?? \"\"\n}\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
             "check/session_open_is_no_value_of_an_agent_package",
             "std package claude has no value \"session_open\"",
-            "import \"ai:claude\"\n\ncoder :: agent(claude) { model \"opus\" }\n\ngo :: proc(card: str) -> str {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return ask notes(\"draft\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ncoder :: agent(claude) { model \"opus\" }\n\ngo :: proc(card: str) -> str {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return ok(ask notes(\"draft\")) ?? \"\"\n}\n",
         ),
         main_case(
             "check/plugin_block_tools_go_in_allow",
@@ -2970,17 +2975,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/local_agent_block",
             "a local agent is made by a call: claude.agent(…)",
-            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) -> list[Bad_File] {\n    model \"sonnet\"\n    effort High\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = ask finder(\"find every invalid file\") ?? [ ]\n  return len(files)\n}\n",
+            "import \"ai:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ngo :: proc() -> int {\n  finder := agent(claude) -> list[Bad_File] {\n    model \"sonnet\"\n    effort High\n    tools \"Read\", \"Grep\"\n    skills \"review — 日本\"\n  }\n  files: list[Bad_File] = ok(ask finder(\"find every invalid file\")) ?? [ ]\n  return len(files)\n}\n",
         ),
         main_case(
             "check/agent_call_outside_a_local",
             "claude.agent(…) makes an agent only as the value of a := local",
-            "import \"ai:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(ask a(\"count — 数える\")?? \"\")\n}\n\ngo :: proc(model: str) -> int {\n  return count(claude.agent(model=model))\n}\n",
+            "import \"ai:claude\"\n\ncount :: proc(a: claude.Agent) -> int {\n  return len(ok(ask a(\"count — 数える\"))?? \"\")\n}\n\ngo :: proc(model: str) -> int {\n  return count(claude.agent(model=model))\n}\n",
         ),
         main_case(
             "check/local_agent_keeps_no_conversation",
             "a local agent cannot keep a conversation",
-            "import \"ai:claude\"\n\ngo :: proc(model: str, card: str) -> str {\n  writer := claude.agent(model=model)\n  notes := claude.session(writer, key=\"#{card}/notes — メモ\")\n  return ask notes(\"draft\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc(model: str, card: str) -> str {\n  writer := claude.agent(model=model)\n  notes := claude.session(writer, key=\"#{card}/notes — メモ\")\n  return ok(ask notes(\"draft\")) ?? \"\"\n}\n",
         ),
         main_case(
             "check/local_enum_member_names_its_enum",
@@ -3185,7 +3190,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/setting_of_the_other_kind",
             "codex.agent has no parameter \"allow\"",
-            "import \"ai:codex\"\n\ngo :: proc() -> str {\n  reviewer := codex.agent(model=\"gpt-5.1-codex\", allow=[ \"Bash\" ])\n  return ask reviewer(\"review — 見直す\") ?? \"\"\n}\n",
+            "import \"ai:codex\"\n\ngo :: proc() -> str {\n  reviewer := codex.agent(model=\"gpt-5.1-codex\", allow=[ \"Bash\" ])\n  return ok(ask reviewer(\"review — 見直す\")) ?? \"\"\n}\n",
         ),
         main_case(
             "settings/tools_go_in_allow",
@@ -3195,7 +3200,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/disallowed_tools_go_in_deny",
             "claude.agent has no parameter \"disallowed_tools\"",
-            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  reviewer := claude.agent(\n    disallowed_tools=[ \"Bash(git push *)\", \"WebFetch\" ],\n  )\n  return ask reviewer(\"review — 見直す\") ?? \"\"\n}\n",
+            "import \"ai:claude\"\n\ngo :: proc() -> str {\n  reviewer := claude.agent(\n    disallowed_tools=[ \"Bash(git push *)\", \"WebFetch\" ],\n  )\n  return ok(ask reviewer(\"review — 見直す\")) ?? \"\"\n}\n",
         ),
         main_case(
             "settings/allow_rule_under_bypass",
@@ -4106,7 +4111,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 516;
+const SITES: usize = 517;
 
 #[test]
 fn the_catalogue_covers_every_site() {

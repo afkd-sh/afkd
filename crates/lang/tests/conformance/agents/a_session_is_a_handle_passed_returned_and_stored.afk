@@ -38,7 +38,7 @@ site :: service(manual) {
     t := ask both[1]("again")
     u := critique(codex.session(reviewer, key="review"))
     same := chat == keyed && both[0] != chat
-    $ echo "#{r ?? ""} #{t ?? ""} #{u ?? ""} #{chat.cost} #{keyed.turns} #{same} #{pair.label}"
+    $ echo "#{ok(r) ?? ""} #{ok(t) ?? ""} #{ok(u) ?? ""} #{chat.cost} #{keyed.turns} #{same} #{pair.label}"
     _ = ask s("and once more")
   }
 }

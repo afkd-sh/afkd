@@ -12,13 +12,13 @@ writer :: agent(scribe) { model "scribe-2" }
 same :: proc(diff: str) -> bool {
   a := ask critic("Review #{diff}")
   b := ask critic("Review it again — もう一度: #{diff}")
-  if (a ?? "") == (b ?? "") { return true }
-  a == b // error: result[str, claude.Error] values cannot be compared // hint: read a result with match or ??
+  if (ok(a) ?? "") == (ok(b) ?? "") { return true }
+  a == b // error: result[str, claude.Error] values cannot be compared // hint: read a result with match, or drop the error where it shows: ok(a) ?? …
 }
 
 drafted :: proc() -> bool {
-  x := ask writer("draft the notes — 下書き") ?? fail("no draft")
-  y := ask writer("draft them again") ?? fail("no draft")
+  x := ok(ask writer("draft the notes — 下書き")) ?? fail("no draft")
+  y := ok(ask writer("draft them again")) ?? fail("no draft")
   if x.value == y.value { return true }
   x == y // error: scribe.Reply values cannot be compared // hint: compare their fields one by one
 }

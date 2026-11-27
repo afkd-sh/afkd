@@ -4,7 +4,7 @@
 //! loads and reports are cases in `conformance/procs/`; these tests pin the hoisting.
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::ir::{Callee, DefRef, Expr, Iter, Program, SettingValue, StmtKind};
+use afkd_lang::ir::{Arg, Callee, DefRef, Expr, Iter, Program, SettingValue, StmtKind};
 use afkd_lang::Value;
 
 use crate::support::{build_ir, case_source, config_dir};
@@ -94,13 +94,27 @@ fn the_local_definitions_example_hoists() {
         }
     );
     let StmtKind::Let {
-        value: Expr::UnwrapOr { result, .. },
+        value: Expr::Binary { lhs, .. },
         ..
     } = &repeat.body.stmts[0].kind
     else {
         panic!("a fallback: {:?}", repeat.body.stmts[0]);
     };
-    let Expr::Send { agent: to, .. } = &**result else {
+    let Expr::Call { callee, args } = &**lhs else {
+        panic!("an ok: {:?}", repeat.body.stmts[0]);
+    };
+    assert_eq!(
+        *callee,
+        Callee::Std {
+            ns: None,
+            name: "ok"
+        }
+    );
+    let [Arg {
+        value: Expr::Send { agent: to, .. },
+        ..
+    }] = args.as_slice()
+    else {
         panic!("a send: {:?}", repeat.body.stmts[0]);
     };
     assert_eq!(**to, agent("review::critic"));

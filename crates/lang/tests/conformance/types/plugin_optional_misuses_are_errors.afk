@@ -10,7 +10,7 @@ import "@test/tracker"
 nightly :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
-    issue := tracker.lookup("1", "ENG-1") ?? fail("no issue")
+    issue := ok(tracker.lookup("1", "ENG-1")) ?? fail("no issue")
     n: int = issue.estimate // error: expected int, found int?
     _ = tracker.relate(issue, parent="ENG-2") // error: expected tracker.Issue?, found str
     _ = tracker.relate(nil) // error: expected tracker.Issue, found nil
@@ -18,7 +18,7 @@ nightly :: service(interval) {
     _ = tracker.lookup("3", "ENG-3", estimate="three") // error: expected int?, found str
     ws := tracker.Workspace{ api_key: "k" }
     _ = tracker.Workspace{ api_key: "k", team: 7 } // error: expected str?, found int
-    found := tracker.find(ws, "ENG-1") ?? fail("not found")
+    found := ok(tracker.find(ws, "ENG-1"))
     $ echo "#{found.title}" // error: cannot read .title of a tracker.Issue?, which may be nil // hint: found may be nil: check it first with if found != nil { … found.title … }, or give a fallback: (found ?? …).title
   }
 }

@@ -85,6 +85,14 @@ fn map(entries: &[(&str, Value)]) -> Value {
     )
 }
 
+/// A result, the member `Ok(value)` or `Err(value)`.
+fn member(name: &str, value: Value) -> Value {
+    Value::Member {
+        name: name.to_owned(),
+        values: vec![value],
+    }
+}
+
 /// One positional argument.
 fn one(value: Value) -> Row {
     vec![(None, value)]
@@ -123,6 +131,8 @@ fn cases() -> Vec<(&'static str, Row)> {
             "unique",
             one(Value::List(vec![Value::Nil, text("a"), Value::Nil])),
         ),
+        ("ok", one(member("Ok", text("夜間 ✓")))),
+        ("ok", one(member("Err", text("夜間 ✗")))),
         ("slice", args([ints(&[1, 2, 3, 4]), Value::Int(-3)])),
         (
             "slice",

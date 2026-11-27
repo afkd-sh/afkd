@@ -25,7 +25,7 @@ tidy :: service(manual) {
       Err(_) => -1
     }
     $ echo #{piped} / #{written}
-    $ echo #{"7" |> int.from_str ?? 0} #{"x — 日本" |> int.from_str ?? 0} / #{int.from_str("7") ?? 0} #{int.from_str("x — 日本") ?? 0}
+    $ echo #{"7" |> int.from_str |> ok ?? 0} #{"x — 日本" |> int.from_str |> ok ?? 0} / #{ok(int.from_str("7")) ?? 0} #{ok(int.from_str("x — 日本")) ?? 0}
     names := [ "b", "ü" ]
     more := [ "a" ]
     $ echo #{str.join(list.concat(names, more) |> sort, ",")} / #{str.join(sort(list.concat(names, more)), ",")}

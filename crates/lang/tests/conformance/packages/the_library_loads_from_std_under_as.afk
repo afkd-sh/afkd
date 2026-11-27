@@ -52,16 +52,16 @@ main :: proc() {
   term.println(text.upper("hej — 日本 #{dir}"))
   term.println(host.platform())
   term.println(text.sha256("日本 ✓"))
-  term.println(regex.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
+  term.println(ok(regex.replace("[0-9]+", "build 42 — ビルド", "N")) ?? "")
   term.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
   term.println(js.encode(["日本", "✓"]))
-  n := whole.from_str("42") ?? 0
-  x := real.from_str("0.5") ?? 0.0
+  n := ok(whole.from_str("42")) ?? 0
+  x := ok(real.from_str("0.5")) ?? 0.0
   term.println("#{whole.to_str(n)} #{real.to_str(x)}")
-  b := flag.from_str("true") ?? false
+  b := ok(flag.from_str("true")) ?? false
   term.println("#{flag.to_str(b)} #{flag.parse_str("ON") ?? false}")
   term.println("#{num.abs(n)} #{files.is_file(dir)} #{clock.now()}")
-  term.println(repo.rev_parse("HEAD") ?? "")
+  term.println(ok(repo.rev_parse("HEAD")) ?? "")
   term.println("#{chance.int(1, 7)} #{chance.float()} #{chance.uuid_v4()}")
   term.println(text.join(each.map([ n, 7 ], whole.to_str), " — "))
   term.println(text.join(lists.concat([ "日本" ], [ text.upper(dir) ]), " — "))

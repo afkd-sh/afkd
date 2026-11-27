@@ -10,17 +10,17 @@ import "afkd"; import "svc:manual"; import "std:re"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     log := "feat(lang): PROJ-41 std:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n"
-    a := re.match("(?m)^fix\\(", log) ?? false
-    b := re.match("^fix\\(", log) ?? true
-    c := re.match("\\d+ \\d+$", "٤٢ ٧") ?? false
+    a := ok(re.match("(?m)^fix\\(", log)) ?? false
+    b := ok(re.match("^fix\\(", log)) ?? true
+    c := ok(re.match("\\d+ \\d+$", "٤٢ ٧")) ?? false
     $ echo #{a} #{b} #{c}
-    ids := re.find_all("PROJ-\\d+", log) ?? [ ]
-    nums := re.find_all("(?i)proj-(\\d+)", log) ?? [ ]
-    opt := re.find_all("(x)?(\\d)", "x1 2") ?? [ ]
+    ids := ok(re.find_all("PROJ-\\d+", log)) ?? [ ]
+    nums := ok(re.find_all("(?i)proj-(\\d+)", log)) ?? [ ]
+    opt := ok(re.find_all("(x)?(\\d)", "x1 2")) ?? [ ]
     $ echo #{len(ids)} #{ids[0]} #{ids[1]} #{len(nums)} #{nums[0]} #{nums[1]} #{nums[2]} #{len(opt)} [#{opt[0]}] [#{opt[1]}]
-    subjects := re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}x:") ?? ""
+    subjects := ok(re.replace("(?m)^(\\w+)\\(([^)]*)\\):", log, "[$2] ${1}x:")) ?? ""
     $ printf '%s' #{subjects}
-    dollars := re.replace("\\d+", "3 of 4 — 日本", "$$") ?? ""
+    dollars := ok(re.replace("\\d+", "3 of 4 — 日本", "$$")) ?? ""
     $ echo #{dollars}
     open := "("
     match re.match("#{open}日本", log) {
@@ -37,7 +37,7 @@ site :: service(manual) {
     }
     mut long := "a"
     for _ in 0..<15 { long = "#{long}#{long}" }
-    hang := re.match("(a+)+$", "#{long}!") ?? true
+    hang := ok(re.match("(a+)+$", "#{long}!")) ?? true
     $ echo #{len(long)} #{hang}
   }
 }

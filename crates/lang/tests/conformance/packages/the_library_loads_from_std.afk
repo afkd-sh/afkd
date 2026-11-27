@@ -52,16 +52,16 @@ main :: proc() {
   io.println(str.upper("hej — 日本 #{dir}"))
   io.println(os.platform())
   io.println(str.sha256("日本 ✓"))
-  io.println(re.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
+  io.println(ok(re.replace("[0-9]+", "build 42 — ビルド", "N")) ?? "")
   io.println(csv.encode([["名前", "price"], ["茶", "1.5"]]))
   io.println(json.encode(["日本", "✓"]))
-  n := int.from_str("42") ?? 0
-  x := float.from_str("0.5") ?? 0.0
+  n := ok(int.from_str("42")) ?? 0
+  x := ok(float.from_str("0.5")) ?? 0.0
   io.println("#{int.to_str(n)} #{float.to_str(x)}")
-  b := bool.from_str("true") ?? false
+  b := ok(bool.from_str("true")) ?? false
   io.println("#{bool.to_str(b)} #{bool.parse_str("ON") ?? false}")
   io.println("#{math.abs(n)} #{fs.is_file(dir)} #{time.now()}")
-  io.println(git.rev_parse("HEAD") ?? "")
+  io.println(ok(git.rev_parse("HEAD")) ?? "")
   io.println("#{rnd.int(1, 7)} #{rnd.float()} #{rnd.uuid_v4()}")
   io.println(str.join(fn.map([ n, 7 ], int.to_str), " — "))
   io.println(str.join(list.concat([ "日本" ], [ str.upper(dir) ]), " — "))

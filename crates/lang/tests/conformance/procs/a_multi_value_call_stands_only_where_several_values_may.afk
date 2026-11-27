@@ -25,7 +25,7 @@ go :: proc(x: str) {
   p := Pair{ head: split(x) } // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   z := split(x) // error: split returns 2 values, where one value is expected // hint: destructure them first, one name per value: a, b := split(…)
   split(x) // warning: the 2 values that split returns are never used // hint: use them: a, b := split(…), or drop them with _ = split(…)
-  $ echo #{y} #{m} #{r ?? ""} #{xs[0]} #{p.head} #{z}
+  $ echo #{y} #{m} #{ok(r) ?? ""} #{xs[0]} #{p.head} #{z}
 }
 
 split :: proc(s: str) -> (str, str) {

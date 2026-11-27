@@ -28,7 +28,7 @@ stamp :: service(manual) {
       Ok(_) => { }
       Err(midnight) => fail("today #{today} is not date's midnight")
     }
-    local := time.parse("2026-10-30 18:05", "%Y-%m-%d %H:%M") ?? fail("a local parse failed")
+    local := ok(time.parse("2026-10-30 18:05", "%Y-%m-%d %H:%M")) ?? fail("a local parse failed")
     local_check := "test \"$(date -d '2026-10-30 18:05' +%s)\" = \"$LOCAL\""
     match sh(local_check, env={ LOCAL: "#{time.to_unix(local)}" }) {
       Ok(_) => { }
@@ -39,8 +39,8 @@ stamp :: service(manual) {
       Ok(p) => $ echo #{time.to_unix(p)}
       Err(err) => fail(err.message)
     }
-    q := time.parse(time.format(t, "%s"), "%s") ?? time.from_unix(0)
-    r := time.parse(time.format(t, "%F %T %:z"), "%F %T %:z") ?? time.from_unix(0)
+    q := ok(time.parse(time.format(t, "%s"), "%s")) ?? time.from_unix(0)
+    r := ok(time.parse(time.format(t, "%F %T %:z"), "%F %T %:z")) ?? time.from_unix(0)
     $ echo #{time.format(t, "%s")} #{q == t} #{r == t} #{time.format(time.from_unix(0), "%s")}
     $ echo #{time.to_unix(time.add(time.from_unix(0), 36h))} #{time.to_unix(time.add(t, -1500ms))}
     $ echo #{time.format(t, "%Y %Ö 100%%")}

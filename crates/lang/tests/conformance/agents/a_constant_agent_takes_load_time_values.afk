@@ -4,9 +4,9 @@
 // level and in a block alike, so a command's output or a parameter is no argument.
 import "ai:claude"; import "std:fs"
 
-picked :: agent(claude) { model fs.read_file("model.txt") ?? "opus" } // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+picked :: agent(claude) { model ok(fs.read_file("model.txt")) ?? "opus" } // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 
 write :: proc(model: str) -> str {
   writer :: agent(claude) { model model } // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
-  ask writer("write one line about #{model}") ?? ""
+  ok(ask writer("write one line about #{model}")) ?? ""
 }

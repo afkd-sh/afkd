@@ -98,7 +98,6 @@ pub fn build<'p>(
         value_calls: &checked.value_calls,
         agent_calls: &checked.agent_calls,
         float_sums: &checked.float_sums,
-        result_fallbacks: &checked.result_fallbacks,
         agent_replies: &checked.agent_replies,
         made_agents: &checked.made_agents,
         decode_shapes: &checked.decode_shapes,
@@ -153,8 +152,6 @@ struct Builder<'a> {
     agent_calls: &'a HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: &'a HashSet<(FileId, Span)>,
-    /// Each `??` whose left side is a `result[T, E]`, by file and span.
-    result_fallbacks: &'a HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: &'a HashMap<(FileId, Span), ReplyShape>,
     /// Each local a call makes an agent for, by its file and name, with the block that declares
@@ -2183,15 +2180,6 @@ impl<'a> Builder<'a> {
                 op: *op,
                 operand: Box::new(self.expr(cx, operand)),
             },
-            ExprKind::Binary {
-                op: BinaryOp::Coalesce,
-                lhs,
-                rhs,
-                ..
-            } if self.result_fallbacks.contains(&(cx.file, expr.span)) => Expr::UnwrapOr {
-                result: Box::new(self.expr(cx, lhs)),
-                fallback: Box::new(self.expr(cx, rhs)),
-            },
             ExprKind::Binary { op, lhs, rhs, .. } => Expr::Binary {
                 op: *op,
                 lhs: Box::new(self.expr(cx, lhs)),
@@ -3082,7 +3070,7 @@ report :: proc() -> str {
   a := first([ "Zoë 🦀" ]) ?? ""
   b := first[int]([ 1 ]) ?? 0
   c := shared.first([ 2 ]) ?? 0
-  d: list[int] = parse("[1]") ?? [ ]
+  d: list[int] = ok(parse("[1]")) ?? [ ]
   e, f := swap[str, int]("x", 1)
   g := spin(3, 2)
   "#{a} #{b} #{c} #{len(d)} #{e} #{f} #{g}"
@@ -3136,14 +3124,14 @@ parse[T] :: proc(text: str) -> result[T, json.Error] {
   }
   writer :: agent(claude) { model "haiku" }
   made := claude.agent(model="haiku")
-  said := ask writer("read — 日本") ?? ""
-  again := ask made(said) ?? ""
+  said := ok(ask writer("read — 日本")) ?? ""
+  again := ok(ask made(said)) ?? ""
   json.decode[T](helper("#{text}#{again}"))
 }
 
 report :: proc() -> int {
-  a: list[int] = parse("[1]") ?? [ ]
-  b: list[str] = parse("[\"x\"]") ?? [ ]
+  a: list[int] = ok(parse("[1]")) ?? [ ]
+  b: list[str] = ok(parse("[\"x\"]")) ?? [ ]
   len(a) + len(b)
 }
 "##;
@@ -3437,7 +3425,7 @@ Crew :: struct { critic: claude.Agent }
 consult :: proc(a: claude.Agent, chat: claude.Session) -> str {
   first := ask a("from a parameter — 日本")
   again := ask chat("and now?")
-  return "#{first ?? ""} #{again ?? ""}"
+  return "#{ok(first) ?? ""} #{ok(again) ?? ""}"
 }
 
 label :: proc(n: str) -> str {
@@ -3446,7 +3434,7 @@ label :: proc(n: str) -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    n := ask coder("count ✓") ?? ""
+    n := ok(ask coder("count ✓")) ?? ""
     local :: agent(claude) { model "haiku" }
     l := ask local(`
       Read the plan.
@@ -3463,7 +3451,7 @@ site :: service(manual) {
     said := consult(coder, chat)
     deep := ask coder("go deep — 日本", model="claude-opus-5", effort=High)
     show := label
-    $ echo "#{show(n)} #{l ?? ""} #{h ?? ""} #{c ?? ""} #{said} #{deep ?? ""}"
+    $ echo "#{show(n)} #{ok(l) ?? ""} #{ok(h) ?? ""} #{ok(c) ?? ""} #{said} #{ok(deep) ?? ""}"
   }
 }
 "##;
