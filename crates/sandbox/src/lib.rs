@@ -73,6 +73,31 @@ pub const NET_LAUNCHER: &str = "jail-net";
 /// `afkd jail-connect HOST PORT`.
 pub const NET_CONNECTOR: &str = "jail-connect";
 
+/// The variable a listed `afkd jail-net --nest` gives its confined child: the number of the
+/// control socket the child registers a nested launcher on (ADR-0084 §4).
+pub const JAIL_NET_CONTROL: &str = "AFKD_JAIL_NET_CONTROL";
+
+/// The variable that tells a confined child its own network, as [`Network::to_env_value`]
+/// writes it, so a confiner inside the jail can tell a spawn that reaches no more.
+pub const JAIL_NET: &str = "AFKD_JAIL_NET";
+
+/// The variables a listed launcher sets on its child so its clients reach the proxy: the
+/// ones a confiner inside the jail carries on to a spawn that nests under the same proxy,
+/// since the spawn chokepoint clears a confined child's environment.
+pub const JAIL_PROXY_VARIABLES: [&str; 11] = [
+    "AFKD_SANDBOX_PROXY",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "NODE_USE_ENV_PROXY",
+    "GIT_SSH_COMMAND",
+];
+
 /// The composed network of a policy: what every level that sets `network` lets through. An
 /// endpoint is reached only when there is at least one list and every list names it, so a
 /// nested sandbox can only narrow its parent's, and with no list at all nothing is reached.
@@ -152,6 +177,23 @@ impl Network {
             }
         }
         Ok(Self::of(lists))
+    }
+
+    /// The network as one environment value: [`Network::to_args`] joined by spaces.
+    #[must_use]
+    pub fn to_env_value(&self) -> String {
+        self.to_args().join(" ")
+    }
+
+    /// The network [`Network::to_env_value`] wrote: the value split on whitespace, then
+    /// [`Network::from_args`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Network::from_args`].
+    pub fn from_env_value(value: &str) -> Result<Self, String> {
+        let args: Vec<String> = value.split_whitespace().map(str::to_owned).collect();
+        Self::from_args(&args)
     }
 }
 
@@ -1357,6 +1399,10 @@ mod tests {
         ] {
             let network = network_of(lists);
             assert_eq!(Network::from_args(&network.to_args()), Ok(network.clone()));
+            assert_eq!(
+                Network::from_env_value(&network.to_env_value()),
+                Ok(network.clone())
+            );
         }
         let args = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(

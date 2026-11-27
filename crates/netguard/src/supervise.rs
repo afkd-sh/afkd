@@ -6,6 +6,11 @@
 //!
 //! A Unix path is resolved inside the process's own root, so the supervisor reaches only the
 //! files the sandbox sees.
+//!
+//! It decides each call by the nest the calling thread falls under ([`crate::nest`]): the
+//! deepest nested launcher among its ancestors that registered, else the launcher's own list.
+//! The supervisor makes every `connect` itself, outside the confined Landlock domain, so a
+//! nest's proxy needs no Landlock rule for its port.
 
 use std::ffi::{CString, OsStr};
 use std::io::{self, Write as _};
@@ -17,11 +22,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 
-use afkd_sandbox::Network;
-
-use crate::admit::Admitted;
-
 use crate::decide::{decide, decide_listen, read_address, Address, Call, Verdict};
+use crate::nest::{Nest, Nests};
 
 /// The longest address the supervisor reads: a `sockaddr_storage`.
 const ADDRESS_MAX: usize = size_of::<libc::sockaddr_storage>();
@@ -47,29 +49,16 @@ struct OpenHow {
 pub(crate) struct Supervisor {
     /// The filter's listener.
     listener: OwnedFd,
-    /// What the sandbox may reach.
-    network: Network,
-    /// The port of the sandbox's own proxy, on `127.0.0.1`.
-    proxy_port: u16,
-    /// Where it notes each connection to the proxy it made, for the proxy to take.
-    admitted: Arc<Admitted>,
+    /// The outer list and the nests registered under it: each call is decided by the nest
+    /// its thread falls under, which holds the list, the proxy's port and where the proxy's
+    /// connections are noted.
+    nests: Arc<Nests>,
 }
 
 impl Supervisor {
-    /// The supervisor of the filter whose listener is `listener`, noting its connections to
-    /// the proxy at `127.0.0.1:proxy_port` in `admitted`.
-    pub(crate) fn new(
-        listener: OwnedFd,
-        network: Network,
-        proxy_port: u16,
-        admitted: Arc<Admitted>,
-    ) -> Self {
-        Self {
-            listener,
-            network,
-            proxy_port,
-            admitted,
-        }
+    /// The supervisor of the filter whose listener is `listener`, deciding by `nests`.
+    pub(crate) fn new(listener: OwnedFd, nests: Arc<Nests>) -> Self {
+        Self { listener, nests }
     }
 
     /// Answers the filter's notifications until its listener closes, each on a thread of its
@@ -153,7 +142,11 @@ impl Supervisor {
         // The pid could have been reused between the stop and the read.
         self.still_waiting(notif.id)?;
         let address = read_address(&bytes)?;
-        let verdict = decide(call, &address, &self.network, self.proxy_port);
+        // The nest is the thread's own, and the walk reads the thread's ancestry, so the pid
+        // could be reused once more.
+        let nest = self.nests.governing(tid)?;
+        self.still_waiting(notif.id)?;
+        let verdict = decide(call, &address, &nest.network, nest.proxy_port);
         if let (Verdict::Perform, Address::UnixPath(path)) = (&verdict, &address) {
             return unix_call(call, &socket, tid, path);
         }
@@ -172,19 +165,12 @@ impl Supervisor {
         // A connection to the proxy is noted before the process hears it is made, a
         // non-blocking one still on its way included, so the proxy knows it as its own.
         let started = matches!(answer, Ok(_) | Err(libc::EINPROGRESS));
-        if call == Call::Connect && started && self.is_proxy(&address) {
+        if call == Call::Connect && started && is_proxy(&nest, &address) {
             if let Some(local) = inet_name(&socket) {
-                self.admitted.note(local);
+                nest.admitted.note(local);
             }
         }
         answer
-    }
-
-    /// Whether `address` is the sandbox's own proxy.
-    fn is_proxy(&self, address: &Address) -> bool {
-        matches!(address, Address::Inet(to)
-            if to.ip().to_canonical() == std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
-                && to.port() == self.proxy_port)
     }
 
     /// Makes the call `syscall` makes when `verdict` lets it, naming a refusal on the step's
@@ -222,6 +208,13 @@ impl Supervisor {
             Err(libc::ESRCH)
         }
     }
+}
+
+/// Whether `address` is `nest`'s own proxy.
+fn is_proxy(nest: &Nest, address: &Address) -> bool {
+    matches!(address, Address::Inet(to)
+        if to.ip().to_canonical() == std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            && to.port() == nest.proxy_port)
 }
 
 /// Writes one line of a refusal to the step's stderr.

@@ -13,6 +13,7 @@ use std::io::{self, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs,
 };
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -85,15 +86,31 @@ impl Proxy {
         }
     }
 
-    /// Serves every connection on a thread of its own, until the listener fails.
+    /// What ends [`Proxy::serve`] from outside: a handle on the same listener.
+    ///
+    /// # Errors
+    ///
+    /// The error of duplicating the listener's descriptor.
+    pub(crate) fn closer(&self) -> io::Result<ProxyCloser> {
+        Ok(ProxyCloser {
+            listener: self.listener.try_clone()?,
+        })
+    }
+
+    /// Serves every connection on a thread of its own, until its [`ProxyCloser`] closes the
+    /// listener, which makes `accept` fail with `EINVAL`; any other failure is that
+    /// connection's, and the next one is accepted.
     pub(crate) fn serve(self) {
         let this = Arc::new(self);
-        for stream in this.listener.incoming() {
-            let Ok(stream) = stream else {
-                continue;
-            };
-            let this = Arc::clone(&this);
-            thread::spawn(move || this.answer(stream));
+        loop {
+            match this.listener.accept() {
+                Ok((stream, _)) => {
+                    let this = Arc::clone(&this);
+                    thread::spawn(move || this.answer(stream));
+                }
+                Err(err) if err.raw_os_error() == Some(libc::EINVAL) => return,
+                Err(_) => {}
+            }
         }
     }
 
@@ -177,6 +194,22 @@ impl Proxy {
             }
         }
         Err(last)
+    }
+}
+
+/// Ends a served proxy: the listener it serves, shut down for reading, so its `accept` wakes
+/// and fails and the serving thread returns. The connections it already took run on.
+#[derive(Debug)]
+pub(crate) struct ProxyCloser {
+    /// A duplicate of the proxy's listener, on the same socket.
+    listener: TcpListener,
+}
+
+impl ProxyCloser {
+    /// Shuts the listener down, so no connection is accepted again.
+    pub(crate) fn close(&self) {
+        // SAFETY: `shutdown` on a live socket fd; a failure leaves it open, with nothing to do.
+        unsafe { libc::shutdown(self.listener.as_raw_fd(), libc::SHUT_RD) };
     }
 }
 
@@ -513,6 +546,27 @@ mod tests {
             assert!(!sent.contains(gone), "{gone}: {sent}");
         }
         assert!(back.starts_with("echo:GET /v1/"), "{back}");
+    }
+
+    #[test]
+    fn a_closed_proxy_stops_serving() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = Proxy::new(
+            listener,
+            network(&["*:443"]),
+            Arc::new(Admitted::default()),
+            fake_resolve,
+        );
+        let closer = proxy.closer().unwrap();
+        let served = thread::spawn(move || proxy.serve());
+        thread::sleep(Duration::from_millis(100));
+        closer.close();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !served.is_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(served.is_finished(), "the serving thread did not return");
+        served.join().unwrap();
     }
 
     #[test]

@@ -5,6 +5,12 @@
 //! `bwrap` for the filesystem and the process tree, by the absolute path the daemon found it
 //! at. The meet, the structural dirs and key validation all happened in `afkd-sandbox`.
 //!
+//! A confiner that runs inside a jail with a network list, which a listed `afkd jail-net
+//! --nest` gave a control socket (ADR-0084 §4), can be told so with
+//! [`BwrapConfiner::with_jail_net`]: a spawn that reaches no more than that jail does gets
+//! `bwrap` alone, under the filter the jail already holds, and a narrower one gets its own
+//! `afkd jail-net`, which registers on the control socket.
+//!
 //! It makes one narrow, read-only host probe: on a merged-/usr host binding `/usr` does
 //! not recreate the top-level `/bin`, `/lib`, `/lib64` and `/sbin` links, so a `/usr`-only
 //! policy would leave no `/bin/sh` and no dynamic loader. The backend re-creates the
@@ -25,7 +31,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-use afkd_sandbox::{ConfinementError, Confiner, FsMode, LaunchPlan, ResolvedPolicy, NET_LAUNCHER};
+use afkd_sandbox::{
+    ConfinementError, Confiner, FsMode, LaunchPlan, Network, ResolvedPolicy, JAIL_NET,
+    JAIL_NET_CONTROL, JAIL_PROXY_VARIABLES, NET_LAUNCHER,
+};
 
 /// Why a confiner with no launcher confines nothing.
 const NO_LAUNCHER: &str = "afkd cannot find its own binary, which starts every jail";
@@ -52,13 +61,16 @@ pub struct BwrapConfiner {
     /// kept for the confiner's life, an error too: the paths are fixed at construction, so
     /// every jail child fails the same way.
     images: OnceLock<Result<Vec<PathBuf>, ConfinementError>>,
+    /// The jail this process runs in, when a listed `afkd jail-net --nest` around it gave it
+    /// a control socket: its spawns nest under that jail's filter (ADR-0084 §4).
+    jail: Option<JailNet>,
 }
 
-/// Two confiners are equal when they start sandboxes through the same paths, whether or not
-/// either has worked out its jail images.
+/// Two confiners are equal when they start sandboxes through the same paths and in the same
+/// jail, whether or not either has worked out its jail images.
 impl PartialEq for BwrapConfiner {
     fn eq(&self, other: &Self) -> bool {
-        self.launcher == other.launcher && self.bwrap == other.bwrap
+        self.launcher == other.launcher && self.bwrap == other.bwrap && self.jail == other.jail
     }
 }
 
@@ -74,7 +86,83 @@ impl BwrapConfiner {
             launcher,
             bwrap,
             images: OnceLock::new(),
+            jail: None,
         }
+    }
+
+    /// The same confiner as a child of the jail `jail` describes: a spawn that reaches no more
+    /// than the jail does runs under the jail's own filter, and a narrower one registers its
+    /// list on the jail's control socket.
+    #[must_use]
+    pub fn with_jail_net(mut self, jail: JailNet) -> Self {
+        self.jail = Some(jail);
+        self
+    }
+}
+
+/// What a jail with a network list told its confined child (ADR-0084 §4): its own network,
+/// and the variables a spawn under it carries on, since the spawn chokepoint clears a
+/// confined child's environment.
+#[derive(Clone, PartialEq, Eq)]
+pub struct JailNet {
+    /// The network the jail's own filter holds this process to.
+    network: Network,
+    /// The jail's two variables, then each proxy variable that was set, with its value.
+    env: Vec<(String, String)>,
+}
+
+// Prints the variables' names without their values, which may carry a credential.
+impl std::fmt::Debug for JailNet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<&str> = self.env.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("JailNet")
+            .field("network", &self.network)
+            .field("env", &env)
+            .finish()
+    }
+}
+
+impl JailNet {
+    /// What the variables `var` reads say of the jail around this process: `None` with no
+    /// control socket, which is no jail to nest under.
+    ///
+    /// # Errors
+    ///
+    /// A [`ConfinementError`] when there is a control socket and the jail's network is
+    /// missing or not one: a confiner that cannot tell what the jail reaches cannot tell a
+    /// spawn that reaches no more.
+    pub fn learn(var: impl Fn(&str) -> Option<String>) -> Option<Result<Self, ConfinementError>> {
+        let control = var(JAIL_NET_CONTROL)?;
+        let network = match var(JAIL_NET) {
+            Some(value) => Network::from_env_value(&value).map_err(|why| {
+                ConfinementError::new(format!("{JAIL_NET} does not hold a network: {why}"))
+            }),
+            None => Err(ConfinementError::new(format!(
+                "{JAIL_NET_CONTROL} is set and {JAIL_NET} is not"
+            ))),
+        };
+        Some(network.map(|network| {
+            let mut env = vec![
+                (JAIL_NET_CONTROL.to_owned(), control),
+                (JAIL_NET.to_owned(), network.to_env_value()),
+            ];
+            env.extend(
+                JAIL_PROXY_VARIABLES
+                    .iter()
+                    .filter_map(|name| Some(((*name).to_owned(), var(name)?))),
+            );
+            Self { network, env }
+        }))
+    }
+
+    /// [`JailNet::learn`] from this process's environment.
+    ///
+    /// # Errors
+    ///
+    /// As [`JailNet::learn`].
+    #[must_use]
+    pub fn from_process_env() -> Option<Result<Self, ConfinementError>> {
+        Self::learn(|name| std::env::var(name).ok())
     }
 }
 
@@ -95,6 +183,15 @@ impl Confiner for BwrapConfiner {
     /// `<afkd>` and `<bwrap>` are the paths the confiner was given. Deny by default: nothing is
     /// bound that is not an `fs` entry, and the sandbox has no network of its own; the
     /// launcher's walls decide what it reaches.
+    ///
+    /// A confiner [with a jail](BwrapConfiner::with_jail_net) whose policy has a list, as a
+    /// child of a jail that gave it a control socket, plans by what the spawn reaches:
+    ///
+    /// - The jail's own network: `<bwrap> …` alone, under the filter the jail has, with the
+    ///   jail's variables and the proxy's in `env`.
+    /// - Another list: the argv above, with only `AFKD_JAIL_NET_CONTROL` and `AFKD_JAIL_NET`
+    ///   in `env`.
+    /// - A network that reaches nothing: the argv above, with no `env`.
     ///
     /// # Errors
     ///
@@ -120,52 +217,40 @@ impl Confiner for BwrapConfiner {
             return Err(ConfinementError::new(NO_BWRAP));
         };
         let launcher = launcher.to_string_lossy().into_owned();
-        let mut argv: Vec<String> = vec![launcher.clone(), NET_LAUNCHER.to_owned()];
+        let confined = bwrap_argv(policy, &launcher, bwrap);
+
+        // Inside a jail that gave this process a control socket: the child mode.
+        let mut env = Vec::new();
+        if let Some(jail) = self
+            .jail
+            .as_ref()
+            .filter(|_| !policy.network.reaches_nothing())
+        {
+            if policy.network == jail.network {
+                // No more than the jail reaches: bwrap alone, under the filter the jail
+                // already has, and the variables the chokepoint would clear.
+                return Ok(LaunchPlan {
+                    launcher: confined,
+                    env: jail.env.clone(),
+                });
+            }
+            // Narrower: a launcher of its own registers the list on the control socket, which
+            // it finds by the two jail variables.
+            env = jail
+                .env
+                .iter()
+                .filter(|(name, _)| name == JAIL_NET_CONTROL || name == JAIL_NET)
+                .cloned()
+                .collect();
+        }
+
+        let mut argv: Vec<String> = vec![launcher, NET_LAUNCHER.to_owned()];
         argv.extend(policy.network.to_args());
-        argv.extend(["--".to_owned(), bwrap.to_string_lossy().into_owned()]);
-        argv.extend(
-            [
-                "--die-with-parent",
-                "--unshare-pid",
-                "--unshare-uts",
-                "--hostname",
-                JAIL_HOSTNAME,
-                "--proc",
-                "/proc",
-                "--dev",
-                "/dev",
-            ]
-            .map(str::to_owned),
-        );
-
-        // The composed `fs` is the whole grant, structural dirs included.
-        for (path, mode) in &policy.fs {
-            let p = path.to_string_lossy().into_owned();
-            argv.push(bind_flag(path, *mode).to_owned());
-            argv.push(p.clone());
-            argv.push(p);
-        }
-
-        // `jail-connect` for a confined `ssh`, bound after every grant so a read-write one
-        // above it neither hides nor opens it.
-        if !policy.network.reaches_nothing() {
-            argv.extend(["--ro-bind".to_owned(), launcher.clone(), launcher]);
-        }
-
-        // After the binds, since bwrap applies argv in order and a link's target must be
-        // bound first. Additive and fail-tolerant.
-        let fs_map: BTreeMap<PathBuf, FsMode> = policy.fs.iter().cloned().collect();
-        for (target, link) in usrmerge_links(&fs_map) {
-            argv.push("--symlink".to_owned());
-            argv.push(target.to_string_lossy().into_owned());
-            argv.push(link.to_string_lossy().into_owned());
-        }
-
-        // Everything after `--` is the program the chokepoint appends.
         argv.push("--".to_owned());
+        argv.extend(confined);
         Ok(LaunchPlan {
             launcher: argv,
-            env: Vec::new(),
+            env,
         })
     }
 
@@ -184,6 +269,58 @@ impl Confiner for BwrapConfiner {
             .get_or_init(|| resolve_images(self.launcher.as_deref(), self.bwrap.as_deref()))
             .clone()
     }
+}
+
+/// The `bwrap` part of a sandbox's argv: `bwrap`, its flags and binds for `policy`, then the
+/// `--` the program follows. `launcher` is the afkd binary, which a sandbox with a list gets
+/// bound read-only for `jail-connect`.
+fn bwrap_argv(policy: &ResolvedPolicy, launcher: &str, bwrap: &Path) -> Vec<String> {
+    let mut argv: Vec<String> = vec![bwrap.to_string_lossy().into_owned()];
+    argv.extend(
+        [
+            "--die-with-parent",
+            "--unshare-pid",
+            "--unshare-uts",
+            "--hostname",
+            JAIL_HOSTNAME,
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+        ]
+        .map(str::to_owned),
+    );
+
+    // The composed `fs` is the whole grant, structural dirs included.
+    for (path, mode) in &policy.fs {
+        let p = path.to_string_lossy().into_owned();
+        argv.push(bind_flag(path, *mode).to_owned());
+        argv.push(p.clone());
+        argv.push(p);
+    }
+
+    // `jail-connect` for a confined `ssh`, bound after every grant so a read-write one
+    // above it neither hides nor opens it.
+    if !policy.network.reaches_nothing() {
+        argv.extend([
+            "--ro-bind".to_owned(),
+            launcher.to_owned(),
+            launcher.to_owned(),
+        ]);
+    }
+
+    // After the binds, since bwrap applies argv in order and a link's target must be
+    // bound first. Additive and fail-tolerant.
+    let fs_map: BTreeMap<PathBuf, FsMode> = policy.fs.iter().cloned().collect();
+    for (target, link) in usrmerge_links(&fs_map) {
+        argv.push("--symlink".to_owned());
+        argv.push(target.to_string_lossy().into_owned());
+        argv.push(link.to_string_lossy().into_owned());
+    }
+
+    // Everything after `--` is the program the chokepoint appends.
+    argv.push("--".to_owned());
+    argv
 }
 
 /// The files a jail child needs, sorted and without duplicates: see
@@ -617,6 +754,173 @@ mod tests {
         // With no list there is nothing for jail-connect to reach, so no bind.
         let nothing = launcher_for(&resolved(&[("/usr", FsMode::ReadOnly)]));
         assert!(!nothing.iter().skip(1).any(|a| a == AFKD), "{nothing:?}");
+    }
+
+    /// A jail whose network lists `api.localhost:80` and `other.localhost:80`, and whose
+    /// variables hold a proxy, as `afkd jail-net --nest` sets them for its child.
+    fn jail() -> (JailNet, Network) {
+        let entry = |text: &str| afkd_sandbox::parse_network_entry(text).expect(text);
+        let network = Network::of(vec![vec![
+            entry("api.localhost:80"),
+            entry("other.localhost:80"),
+        ]]);
+        let vars = [
+            (JAIL_NET_CONTROL, "7".to_owned()),
+            (JAIL_NET, network.to_env_value()),
+            ("AFKD_SANDBOX_PROXY", "http://127.0.0.1:4000".to_owned()),
+            ("HTTP_PROXY", "http://127.0.0.1:4000".to_owned()),
+            ("HOME", "/root".to_owned()),
+        ];
+        let jail = JailNet::learn(|name| {
+            vars.iter()
+                .find(|(var, _)| *var == name)
+                .map(|(_, value)| value.clone())
+        })
+        .expect("a control socket")
+        .expect("a network");
+        (jail, network)
+    }
+
+    /// A policy with `network`, `/usr` read-only.
+    fn listed(network: Network) -> ResolvedPolicy {
+        ResolvedPolicy {
+            network,
+            ..resolved(&[("/usr", FsMode::ReadOnly)])
+        }
+    }
+
+    #[test]
+    fn a_child_spawn_with_the_jails_own_network_gets_bwrap_alone() {
+        let (jail, network) = jail();
+        let confiner = confiner().with_jail_net(jail);
+        let policy = listed(network);
+        let plan = confiner.confine(&policy).expect("a policy confines");
+        // The ordinary plan, less its launcher and the network's arguments.
+        let ordinary = confiner_plan(&policy);
+        let at = ordinary
+            .launcher
+            .iter()
+            .position(|arg| arg == BWRAP)
+            .expect("bwrap runs");
+        assert_eq!(
+            plan.launcher,
+            ordinary.launcher[at..],
+            "{:?}",
+            plan.launcher
+        );
+        assert_eq!(plan.launcher[0], BWRAP);
+        assert!(
+            plan.launcher
+                .windows(3)
+                .any(|w| w == ["--ro-bind", AFKD, AFKD]),
+            "{:?}",
+            plan.launcher
+        );
+        let names: Vec<&str> = plan.env.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "AFKD_JAIL_NET_CONTROL",
+                "AFKD_JAIL_NET",
+                "AFKD_SANDBOX_PROXY",
+                "HTTP_PROXY"
+            ]
+        );
+        assert_eq!(plan.env[0].1, "7");
+        assert_eq!(plan.env[3].1, "http://127.0.0.1:4000");
+    }
+
+    /// The plan of a confiner with no jail for `policy`.
+    fn confiner_plan(policy: &ResolvedPolicy) -> LaunchPlan {
+        confiner().confine(policy).expect("a policy confines")
+    }
+
+    #[test]
+    fn a_child_spawn_with_a_narrower_list_gets_a_launcher_and_the_jail_variables() {
+        let (jail, network) = jail();
+        let entry = |text: &str| afkd_sandbox::parse_network_entry(text).expect(text);
+        let narrower = Network::of(
+            network
+                .lists
+                .iter()
+                .cloned()
+                .chain([vec![entry("api.localhost:80")]])
+                .collect(),
+        );
+        let policy = listed(narrower);
+        let plan = confiner()
+            .with_jail_net(jail)
+            .confine(&policy)
+            .expect("a policy confines");
+        assert_eq!(plan.launcher, confiner_plan(&policy).launcher);
+        assert_eq!(&plan.launcher[..2], [AFKD, "jail-net"]);
+        let names: Vec<&str> = plan.env.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["AFKD_JAIL_NET_CONTROL", "AFKD_JAIL_NET"]);
+    }
+
+    #[test]
+    fn a_child_spawn_that_reaches_nothing_keeps_the_ordinary_plan() {
+        let (jail, _) = jail();
+        let policy = resolved(&[("/usr", FsMode::ReadOnly)]);
+        let plan = confiner()
+            .with_jail_net(jail)
+            .confine(&policy)
+            .expect("a policy confines");
+        assert_eq!(plan, confiner_plan(&policy));
+        assert!(plan.env.is_empty(), "{:?}", plan.env);
+    }
+
+    #[test]
+    fn a_confiner_with_no_jail_plans_as_ever() {
+        let (_, network) = jail();
+        let policy = listed(network.clone());
+        let plan = confiner_plan(&policy);
+        assert!(plan.env.is_empty(), "{:?}", plan.env);
+        let mut head = vec![AFKD.to_owned(), "jail-net".to_owned()];
+        head.extend(network.to_args());
+        head.extend(["--".to_owned(), BWRAP.to_owned()]);
+        assert_eq!(plan.launcher[..head.len()], head);
+        assert_eq!(confiner(), confiner());
+        assert_ne!(confiner(), confiner().with_jail_net(jail().0));
+    }
+
+    #[test]
+    fn a_jail_is_learned_from_its_variables() {
+        let none = |_: &str| None;
+        assert!(JailNet::learn(none).is_none());
+        // No control socket, no jail, whatever else is set.
+        assert!(
+            JailNet::learn(|name| (name == JAIL_NET).then(|| "--list a:1".to_owned())).is_none()
+        );
+
+        let with = |net: Option<&'static str>| {
+            move |name: &str| match name {
+                n if n == JAIL_NET_CONTROL => Some("5".to_owned()),
+                n if n == JAIL_NET => net.map(str::to_owned),
+                _ => None,
+            }
+        };
+        let err = JailNet::learn(with(Some("a.example")))
+            .expect("a control socket")
+            .expect_err("an entry before any list");
+        assert!(err.to_string().contains("AFKD_JAIL_NET"), "{err}");
+        assert!(JailNet::learn(with(None))
+            .expect("a control socket")
+            .is_err());
+
+        let learned = JailNet::learn(with(Some("--list a.example:1")))
+            .expect("a control socket")
+            .expect("a network");
+        assert_eq!(
+            learned.env,
+            [
+                ("AFKD_JAIL_NET_CONTROL".to_owned(), "5".to_owned()),
+                ("AFKD_JAIL_NET".to_owned(), "--list a.example:1".to_owned()),
+            ]
+        );
+        // The debug form names the variables and not what they hold.
+        let shown = format!("{:?}", jail().0);
+        assert!(!shown.contains("4000"), "{shown}");
     }
 
     #[test]

@@ -8,18 +8,20 @@
 //! run that is itself inside a sandbox with a list, where a nested one fails closed by
 //! design, skip loudly; `AFKD_LIVE_SANDBOX=require` turns each skip into a failure.
 
-use std::io::{Read, Write};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use afkd_app::bwrap_path;
-use afkd_bwrap::BwrapConfiner;
+use afkd_bwrap::{BwrapConfiner, JailNet};
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
 use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
+use afkd_sandbox::{parse_network_entry, Confiner, FsMode, Network, ResolvedPolicy};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 /// The afkd binary under test.
@@ -460,12 +462,9 @@ fn policy(entries: &[&str]) -> SandboxPolicy {
     ]))
 }
 
-#[test]
-fn a_spawn_through_the_chokepoint_and_bwrap_holds_the_list() {
-    if !can_run() {
-        return;
-    }
-    let bwrap = Command::new("bwrap")
+/// Whether `bwrap` can make its namespaces here; skips loudly when it cannot.
+fn bwrap_works() -> bool {
+    let works = Command::new("bwrap")
         .args([
             "--unshare-pid",
             "--ro-bind",
@@ -480,8 +479,15 @@ fn a_spawn_through_the_chokepoint_and_bwrap_holds_the_list() {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
-    if !bwrap {
+    if !works {
         skip_or_fail("SKIP: bwrap cannot make its namespaces here");
+    }
+    works
+}
+
+#[test]
+fn a_spawn_through_the_chokepoint_and_bwrap_holds_the_list() {
+    if !can_run() || !bwrap_works() {
         return;
     }
     let (port, other) = (server(), server());
@@ -510,4 +516,176 @@ fn a_spawn_through_the_chokepoint_and_bwrap_holds_the_list() {
         stderr.contains(&format!("127.0.0.1:{other}, {REFUSED}")),
         "{stderr}"
     );
+}
+
+/// The network of `lists`, each a level's entries.
+fn network_of(lists: &[&[&str]]) -> Network {
+    Network::of(
+        lists
+            .iter()
+            .map(|list| {
+                list.iter()
+                    .map(|entry| parse_network_entry(entry).expect("a network entry"))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// What a [`nesting`] run saw.
+struct Nested {
+    /// The proxy the outer jail's child was given, `AFKD_SANDBOX_PROXY`.
+    outer_proxy: String,
+    /// What the nested step wrote on its stdout.
+    stdout: String,
+    /// What the whole run wrote on its stderr: the outer launcher's proxies write there too.
+    stderr: String,
+    /// How the run ended.
+    status: ExitStatus,
+}
+
+/// A spawn from inside a confined child of `afkd jail-net --nest` with `outer_lists`, as the
+/// spawn chokepoint would make it: the confined bash tells its variables, a
+/// [`BwrapConfiner`] that learns the jail from them confines a policy with `policy_network`
+/// and read-only `/usr` and `/etc`, and the plan runs under the cleared environment the
+/// chokepoint gives a confined child, with `script` as `bash -c`.
+fn nesting(outer_lists: &[&[&str]], policy_network: Network, script: &str) -> Nested {
+    let mut command = Command::new(AFKD);
+    command.args(["jail-net", "--nest"]);
+    for list in outer_lists {
+        command.arg("--list").args(*list);
+    }
+    let mut child = command
+        .args([
+            "--",
+            "bash",
+            "-c",
+            "env; echo __PLAN__; mapfile -t argv; exec env -i \"${argv[@]}\"",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the launcher runs");
+    let stderr = child.stderr.take().expect("its stderr");
+    let stderr = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+    let mut stdout = BufReader::new(child.stdout.take().expect("its stdout"));
+    let mut variables = HashMap::new();
+    loop {
+        let mut line = String::new();
+        let read = stdout.read_line(&mut line).expect("its variables");
+        assert!(read > 0, "the jail ended before it asked for a plan");
+        let line = line.trim_end_matches('\n');
+        if line == "__PLAN__" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once('=') {
+            variables.insert(name.to_owned(), value.to_owned());
+        }
+    }
+    let jail = JailNet::learn(|name| variables.get(name).cloned())
+        .expect("the launcher gave its child a control socket")
+        .expect("and its network");
+    let confiner = BwrapConfiner::new(Some(PathBuf::from(AFKD)), bwrap_path()).with_jail_net(jail);
+    let plan = confiner
+        .confine(&ResolvedPolicy {
+            network: policy_network,
+            fs: vec![
+                (PathBuf::from("/etc"), FsMode::ReadOnly),
+                (PathBuf::from("/usr"), FsMode::ReadOnly),
+            ],
+            env: Vec::new(),
+            memory: None,
+            swap: None,
+        })
+        .expect("the policy confines");
+    // One argument a line, for the `mapfile` the confined bash reads them with: the plan's
+    // variables, its launcher, then the program.
+    let request: String = plan
+        .env
+        .iter()
+        .map(|(name, value)| format!("{name}={value}\n"))
+        .chain(plan.launcher.iter().map(|arg| format!("{arg}\n")))
+        .chain(["/usr/bin/bash\n", "-c\n"].map(str::to_owned))
+        .chain([format!("{script}\n")])
+        .collect();
+    let mut stdin = child.stdin.take().expect("its stdin");
+    stdin
+        .write_all(request.as_bytes())
+        .expect("the plan goes in");
+    drop(stdin);
+    let mut nested = String::new();
+    stdout.read_to_string(&mut nested).expect("its output");
+    let status = child.wait().expect("it ends");
+    Nested {
+        outer_proxy: variables
+            .get("AFKD_SANDBOX_PROXY")
+            .expect("the outer proxy")
+            .clone(),
+        stdout: nested,
+        stderr: stderr.join().expect("its stderr is read"),
+        status,
+    }
+}
+
+#[test]
+fn a_same_list_spawn_nests_inside_a_listed_confined_child() {
+    if !can_run() || !bwrap_works() {
+        return;
+    }
+    let port = server();
+    let svc = format!("svc.localhost:{port}");
+    let script = format!(
+        "echo \"$AFKD_SANDBOX_PROXY\"; {}",
+        through_proxy("svc.localhost", port)
+    );
+    let ran = nesting(&[&[&svc]], network_of(&[&[&svc]]), &script);
+    assert!(ran.status.success(), "{:?}: {}", ran.status, ran.stderr);
+    // The spawn registered nothing: it runs under the outer proxy, and reaches what it names.
+    assert_eq!(
+        ran.stdout,
+        format!("{}\npong\n", ran.outer_proxy),
+        "stderr={}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn a_narrower_nested_list_refuses_a_host_the_outer_allows() {
+    if !can_run() || !bwrap_works() {
+        return;
+    }
+    let port = server();
+    let (svc, other) = (
+        format!("svc.localhost:{port}"),
+        format!("other.localhost:{port}"),
+    );
+    let script = format!(
+        "echo \"$AFKD_SANDBOX_PROXY\"; echo \"svc:$({})\"; echo \"other:[$({})]\"",
+        through_proxy("svc.localhost", port),
+        through_proxy("other.localhost", port)
+    );
+    let outer = [svc.as_str(), other.as_str()];
+    let ran = nesting(&[&outer], network_of(&[&outer, &[svc.as_str()]]), &script);
+    assert!(ran.status.success(), "{:?}: {}", ran.status, ran.stderr);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "{:?}; stderr={}", ran.stdout, ran.stderr);
+    // A proxy of its own, which lets svc through and not other.
+    assert!(lines[0].starts_with("http://127.0.0.1:"), "{lines:?}");
+    assert_ne!(lines[0], ran.outer_proxy, "it ran under the outer proxy");
+    assert_eq!(lines[1], "svc:pong", "stderr={}", ran.stderr);
+    assert_eq!(lines[2], "other:[]", "stderr={}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains(&format!("other.localhost:{port}, {REFUSED}")),
+        "{}",
+        ran.stderr
+    );
+    // The outer list alone still reaches it: the refusal was the nest's.
+    let (out, err) = bash(&[&outer], &through_proxy("other.localhost", port));
+    assert_eq!(out, "pong\n", "stderr={err}");
 }
