@@ -4861,7 +4861,7 @@ mod tests {
     /// The 18-cell jittered cadence [`stopped_row_fixture`]'s stopped member carries — the one
     /// label in the vocabulary that outgrows [`TRIGGER_COL_WIDTH`], and the reason its cell
     /// carries an elision `…` at all.
-    const STOPPED_MEMBER_TRIGGER: &str = "Every 100ms..500ms";
+    const STOPPED_MEMBER_TRIGGER: &str = "Every 100ms~1500ms";
 
     /// The terminal width the stopped-row weight tests render at: the **widest** one whose
     /// `Trigger` column is still narrower than [`STOPPED_MEMBER_TRIGGER`], so the cell keeps the
@@ -6047,7 +6047,7 @@ mod tests {
                 CardModel::seed("hourly", "Every 1h", false),
                 CardModel::seed("yearly", "Daily at 09:15", false),
                 CardModel::seed("fresh", "Every 15s", false),
-                CardModel::seed("never", "Every 100ms..500ms", false),
+                CardModel::seed("never", "Every 100ms~1500ms", false),
             ],
         );
         // Far enough past the seed instant that a 365-day-old anchor is still a real `Instant`.
@@ -6705,10 +6705,10 @@ mod tests {
 
     #[test]
     fn the_trigger_cell_elides_against_its_stretched_width() {
-        // A cadence is echoed verbatim from config, so a jittered `every 100ms..500ms`
+        // A cadence is echoed verbatim from config, so a jittered `every 100ms~1500ms`
         // builds an 18-cell label the app cannot bound — the only one in the vocabulary past
         // the bare `TRIGGER_COL_WIDTH` reserve. Painted through a bare `Constraint::Length` it
-        // would clip to `Every 100ms..50` and say nothing; it must end in `…` instead (elision
+        // would clip to `Every 100ms~150` and say nothing; it must end in `…` instead (elision
         // inside a token is fine — the marker is what matters). The cell's eliding budget is
         // the column's **stretched** width: at the stretch floor, where `Trigger` is its bare
         // reserve, the cadence elides while the saturating `Monthly at 09:15` renders whole,
@@ -6716,7 +6716,7 @@ mod tests {
         // halves read the column's own span off a real buffer, so the `Constraint` and the
         // elide budget are proven to agree rather than merely both being called.
         use crate::model::{CardModel, DashboardModel};
-        const CADENCE: &str = "Every 100ms..500ms";
+        const CADENCE: &str = "Every 100ms~1500ms";
         let now = Instant::now();
         let m = DashboardModel::seed(
             "jitter.conf",
@@ -6748,7 +6748,7 @@ mod tests {
         let floor = stretch_floor();
         assert_eq!(
             cell(floor, "keep_alive"),
-            "Every 100ms..50…",
+            "Every 100ms~150…",
             "the floor elides"
         );
         assert_eq!(

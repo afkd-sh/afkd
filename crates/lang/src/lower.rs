@@ -503,7 +503,7 @@ impl Lowering {
             }
             ir::SettingValue::Jitter(lo, hi) => {
                 let (lo, hi) = (self.atom(at, key, lo)?, self.atom(at, key, hi)?);
-                (Some(SettingsValue::Scalar(format!("{lo}..{hi}"))), None)
+                (Some(SettingsValue::Scalar(format!("{lo}~{hi}"))), None)
             }
             ir::SettingValue::Ref(def) => (Some(SettingsValue::Scalar(def.identity.clone())), None),
             ir::SettingValue::Tree(settings) => (
@@ -1428,7 +1428,7 @@ mod tests {
                 Value::Duration(120_000),
                 Value::Duration(180_000)
             )),
-            Some(SettingsValue::Scalar("2m..3m".into()))
+            Some(SettingsValue::Scalar("2m~3m".into()))
         );
         assert_eq!(
             scalar(&ir::SettingValue::Value(Value::Bool(false))),

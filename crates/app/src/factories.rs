@@ -504,7 +504,7 @@ fn codex_worker_factory(
     Ok((Box::new(worker), requirements))
 }
 
-/// The interval trigger's factory: `every`, a duration or a `2m..3m` range sampled per cycle.
+/// The interval trigger's factory: `every`, a duration or a `2m~3m` range sampled per cycle.
 fn interval_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,

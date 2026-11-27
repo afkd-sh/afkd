@@ -2608,8 +2608,8 @@ mod tests {
             (
                 "interval",
                 "every 1m~3m",
-                "Every 1m..3m",
-                "interval · every 1m..3m",
+                "Every 1m~3m",
+                "interval · every 1m~3m",
             ),
             (
                 "interval",
@@ -3419,7 +3419,7 @@ mod tests {
 
     /// The one fixture both halves build from, shaped like a real config rather than a
     /// placeholder: services in a **package** on **jittered range** intervals, which is
-    /// exactly the service that was observed silent (`lun::refine`, `every 1m..3m`), plus a
+    /// exactly the service that was observed silent (`lun::refine`, `every 1m~3m`), plus a
     /// fixed-cadence sibling so the countdown is asserted over more than one trigger shape.
     fn namespaced_fixture() -> Tree {
         vec![
@@ -5673,7 +5673,7 @@ mod tests {
             assert_eq!(seed.name, name);
             assert_eq!(seed.description, "lunchbox の再起動 🛠️");
             assert_eq!(seed.group, "lun");
-            assert_eq!(seed.trigger_label, "Every 1m..3m");
+            assert_eq!(seed.trigger_label, "Every 1m~3m");
         }
     }
 

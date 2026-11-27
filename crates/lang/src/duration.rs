@@ -1,4 +1,4 @@
-//! A duration value that may be fixed or a `<dur>..<dur>` range sampled per read, so
+//! A duration value that may be fixed or a `<dur>~<dur>` range sampled per read, so
 //! repeating timers stop running in lockstep. Pure: the randomness lives in the engine,
 //! so `validate` stays deterministic.
 
@@ -12,7 +12,7 @@ use crate::lexer::duration_ms;
 pub enum DurationSpec {
     /// A plain `3m`: [`Self::sample`] always returns this duration.
     Fixed(Duration),
-    /// A `2m..3m` range: [`Self::sample`] draws uniformly in `[lo, hi]` inclusive.
+    /// A `2m~3m` range: [`Self::sample`] draws uniformly in `[lo, hi]` inclusive.
     Range {
         /// The low bound (`2m`), the smallest value [`Self::sample`] can return.
         lo: Duration,
@@ -69,10 +69,10 @@ pub(crate) fn parse_duration(s: &str) -> Option<Duration> {
         .map(Duration::from_millis)
 }
 
-/// Parses a duration value: a glued `<dur>..<dur>` range, else a plain `<dur>`. Lenient on
+/// Parses a duration value: a glued `<dur>~<dur>` range, else a plain `<dur>`. Lenient on
 /// ordering, which [`DurationSpec::bounds_ok`] judges.
 pub(crate) fn parse_duration_spec(s: &str) -> Option<DurationSpec> {
-    match s.split_once("..") {
+    match s.split_once('~') {
         Some((lo, hi)) => Some(DurationSpec::Range {
             lo: parse_duration(lo)?,
             hi: parse_duration(hi)?,
@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn parses_a_range() {
         assert_eq!(
-            parse_duration_spec("2m..3m"),
+            parse_duration_spec("2m~3m"),
             Some(DurationSpec::Range {
                 lo: Duration::from_secs(120),
                 hi: Duration::from_secs(180),
@@ -111,7 +111,7 @@ mod tests {
     fn an_inverted_range_still_parses() {
         // Ordering is a `bounds_ok` concern, not a parse concern.
         assert_eq!(
-            parse_duration_spec("3m..2m"),
+            parse_duration_spec("3m~2m"),
             Some(DurationSpec::Range {
                 lo: Duration::from_secs(180),
                 hi: Duration::from_secs(120),
@@ -121,13 +121,19 @@ mod tests {
 
     #[test]
     fn a_bad_end_is_none() {
-        assert_eq!(parse_duration_spec("2m..3x"), None);
-        assert_eq!(parse_duration_spec("xx..3m"), None);
+        assert_eq!(parse_duration_spec("2m~3x"), None);
+        assert_eq!(parse_duration_spec("xx~3m"), None);
     }
 
     #[test]
-    fn a_third_dot_is_none() {
-        assert_eq!(parse_duration_spec("2m...3m"), None);
+    fn a_second_tilde_is_none() {
+        assert_eq!(parse_duration_spec("2m~~3m"), None);
+        assert_eq!(parse_duration_spec("2m~3m~4m"), None);
+    }
+
+    #[test]
+    fn the_dotted_range_is_no_longer_read() {
+        assert_eq!(parse_duration_spec("2m..3m"), None);
     }
 
     #[test]

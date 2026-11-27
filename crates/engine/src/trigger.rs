@@ -146,7 +146,7 @@ macro_rules! observer_builders {
 /// afkd was down runs once, at once.
 #[derive(Debug)]
 pub struct IntervalTrigger {
-    /// The interval between runs, re-sampled each cycle so a `2m..3m` range jitters.
+    /// The interval between runs, re-sampled each cycle so a `2m~3m` range jitters.
     every: DurationSpec,
     base: RunContext,
     /// The operator run-now gate (`[t]`).
@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_range_every_resamples_the_gap_each_cycle() {
-        // A `2m..3m` interval re-samples the gap per cycle, so successive waits land
+        // A `2m~3m` interval re-samples the gap per cycle, so successive waits land
         // in `[2m,3m]` and vary. `FakeClock::now` is constant, so each recorded wait
         // is exactly the sampled `every` (initial anchor + one re-anchor per run).
         let trigger = IntervalTrigger::new(
@@ -1237,7 +1237,7 @@ mod tests {
     fn interval_forced_run_redraws_the_deadline() {
         // An interval service exports its pending deadline as the next-run countdown, and
         // a `[t]` forced run re-draws it: the forced run starts a fresh period, jitter and
-        // all, measured from that run. Every beat re-samples the `120s..180s` range, whose
+        // all, measured from that run. Every beat re-samples the `120s~180s` range, whose
         // sample is millisecond-granular (60 001 distinct values), so the report *before*
         // the forced beat differing from the one *after* it is decisive — an accidental
         // equality is a 1-in-60 001 event, the same argument `jitter.rs` already leans on

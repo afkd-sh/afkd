@@ -203,7 +203,7 @@ impl SettingsTree {
         }
     }
 
-    /// A required setting parsed as a [`DurationSpec`]: a plain duration, or a `2m..3m`
+    /// A required setting parsed as a [`DurationSpec`]: a plain duration, or a `2m~3m`
     /// range sampled per read. Only keys read through here accept a range, and a range with
     /// `lo >= hi` faults so `validate` reports it without sampling.
     ///
@@ -220,7 +220,7 @@ impl SettingsTree {
                     line: entry.line,
                     problem: format!(
                         "setting `{key}` is not a duration \
-                         (try `30s`, `5m`, `1h`, or a range `2m..3m`): `{s}`"
+                         (try `30s`, `5m`, `1h`, or a range `2m~3m`): `{s}`"
                     ),
                 })?;
                 if spec.bounds_ok() {
@@ -518,7 +518,7 @@ mod tests {
         // A plain duration reads as `Fixed`; a range as `Range`.
         let t = tree(vec![
             ("fixed", Some(SettingsValue::Scalar("3m".into()))),
-            ("range", Some(SettingsValue::Scalar("2m..3m".into()))),
+            ("range", Some(SettingsValue::Scalar("2m~3m".into()))),
         ]);
         assert_eq!(
             t.duration_spec("fixed").unwrap(),
@@ -537,7 +537,7 @@ mod tests {
     fn settings_duration_spec_bad_bounds_names_key_and_line() {
         // `lo == hi` and `lo > hi` are both errors naming the key and its line;
         // `validate` never samples, so the check is deterministic.
-        for (spelling, line) in [("2m..2m", 4), ("3m..2m", 9)] {
+        for (spelling, line) in [("2m~2m", 4), ("3m~2m", 9)] {
             let t = SettingsTree::from_entries(vec![SettingsEntry {
                 key: "every".into(),
                 line,
@@ -555,7 +555,7 @@ mod tests {
     fn settings_duration_spec_typo_is_an_error() {
         // A malformed value (bad end, non-scalar) is rejected like any duration typo.
         let t = tree(vec![
-            ("bad", Some(SettingsValue::Scalar("2m..soon".into()))),
+            ("bad", Some(SettingsValue::Scalar("2m~soon".into()))),
             (
                 "listy",
                 Some(SettingsValue::List(vec!["2m".into(), "3m".into()])),
@@ -570,8 +570,8 @@ mod tests {
         // Absent ⇒ the default; present-valid ⇒ the parsed spec; present-invalid ⇒
         // an error (the `duration_spec` bounds arm).
         let t = tree(vec![
-            ("range", Some(SettingsValue::Scalar("2m..3m".into()))),
-            ("bad", Some(SettingsValue::Scalar("3m..2m".into()))),
+            ("range", Some(SettingsValue::Scalar("2m~3m".into()))),
+            ("bad", Some(SettingsValue::Scalar("3m~2m".into()))),
         ]);
         let default = DurationSpec::Fixed(Duration::from_secs(10));
         assert_eq!(t.opt_duration_spec("missing", default).unwrap(), default);

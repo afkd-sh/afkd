@@ -289,7 +289,7 @@ pub fn orphan_group_snapshot() -> Vec<ServiceState> {
     vec![
         // The orphan: removed from the config, still running until the stop edge, so it
         // carries the 🪦 bit the daemon folded in at the reload that orphaned it.
-        entry(STOPPED_ORPHAN, "gamla", "Every 1h..2h", "stopped", true),
+        entry(STOPPED_ORPHAN, "gamla", "Every 1h~2h", "stopped", true),
         // Its prefix-sharing sibling, still configured — it must survive the drop.
         entry("older.chore_backup", "gamla", "Daily", "idle", false),
         // A third member, wide unicode leaf: `gamla`'s count has to roll it up.

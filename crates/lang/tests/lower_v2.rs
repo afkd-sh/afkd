@@ -686,7 +686,7 @@ fn a_wide_program_lowers() {
         setting("hook.0", "id").as_deref(),
         Some("0123456789abcdef0123456789abcdef-hook")
     );
-    assert_eq!(setting("poll", "every").as_deref(), Some("2m..3m"));
+    assert_eq!(setting("poll", "every").as_deref(), Some("2m~3m"));
     assert_eq!(
         after.services[0].trigger.settings.entries()[0].value,
         Some(SettingsValue::List(vec![
@@ -891,7 +891,7 @@ groom :: service(kanban) {
         trigger.settings.opt_scalar("board"),
         Some("https://kanban.example/b/42/看板")
     );
-    assert_eq!(trigger.settings.opt_scalar("every"), Some("1m..3m"));
+    assert_eq!(trigger.settings.opt_scalar("every"), Some("1m~3m"));
 }
 
 #[test]
@@ -1081,7 +1081,7 @@ fn a_jitter_range_lowers_the_same_with_or_without_spaces() {
     for config in [&tilde, &spaced] {
         assert_eq!(
             config.services[0].trigger.settings.opt_scalar("every"),
-            Some("4m..7m")
+            Some("4m~7m")
         );
     }
     assert_eq!(declarative(&tilde), declarative(&spaced));
