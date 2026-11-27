@@ -6605,7 +6605,7 @@ mod tests {
 
     #[test]
     fn the_documented_strip_line_is_one_the_layout_can_draw() {
-        // The three documentation fences quote **one** strip line, and this is what keeps it
+        // The two documentation fences quote **one** strip line, and this is what keeps it
         // the renderer's own rather than a sketch that can drift from it: the fixture is
         // planned at the fences' hundred cells and the drawn line is looked up in each file.
         let strip =
@@ -6617,14 +6617,10 @@ mod tests {
         );
         // One cell short of the frame it sits in, whose title row is a hundred cells: this
         // text leaves the pane an odd cell that four equal lanes cannot divide, and it is left
-        // undrawn on the right rather than quoted into three markdown files as a trailing
+        // undrawn on the right rather than quoted into two markdown files as a trailing
         // space. The line starts at column 0, under the `a` of `afkd` on the title above it.
         assert_eq!(strip_width(&strip), 99);
         for (doc, text) in [
-            (
-                "README.md",
-                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")),
-            ),
             (
                 "docs/getting-started.md",
                 include_str!(concat!(

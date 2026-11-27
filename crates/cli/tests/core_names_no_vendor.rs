@@ -1,7 +1,7 @@
 //! The core's vendor contract: **the code of `lang`, `engine`, `sandbox` and `system` names
 //! no agent vendor.**
 //!
-//! The README's workspace section holds that the core knows no vendor: an agent kind reaches
+//! CONTRIBUTING.md's workspace section holds that the core knows no vendor: an agent kind reaches
 //! it as a declaration, and its sends reach the worker `app::factories` wires for that kind.
 //! So no identifier and no literal in the four crates' `src/` may hold `claude` or `codex`, in
 //! any case: not `claude_worker`, not `"Codex CLI"`, not a raw or byte string.
@@ -336,7 +336,7 @@ fn the_core_names_no_vendor() {
     );
     assert!(
         hits.is_empty(),
-        "the core names a vendor, which the README's workspace section forbids: route the \
+        "the core names a vendor, which CONTRIBUTING.md's workspace section forbids: route the \
          behaviour through the agent kind's declaration or the worker `app::factories` wires \
          for it, never a vendor name in lang, engine, sandbox or system\n{}",
         hits.join("\n")

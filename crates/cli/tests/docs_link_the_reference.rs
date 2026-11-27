@@ -18,6 +18,11 @@
 //! dated reviews and a changelog. So may two lines that name it as history, not for a rule
 //! ([`RECORD_LINES`]).
 //!
+//! The front door is read as well ([`FRONT_DOOR`]): every link of `README.md` and
+//! `CONTRIBUTING.md` that is not a URL names a file of the checkout, and one into a `.md` page
+//! at a `#fragment` names one of that page's headings; neither file carries a `#L<digit>` link
+//! or a `.rs:`/`.toml:` line citation into the source.
+//!
 //! The same holds of the messages afkd prints: a diagnostic or a fault that cites a rule cites
 //! the reference, as `reference §N.M`, and no string literal under `crates/*/src` outside test
 //! code names the record ([`RECORD_CITATION`]).
@@ -31,6 +36,9 @@ use std::process::Command;
 
 /// The repository root.
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// The root files a stranger lands on, whose links are read as a whole.
+const FRONT_DOOR: [&str; 2] = ["README.md", "CONTRIBUTING.md"];
 
 /// The language overview, whose sections each end on a `Full rules:` line.
 const OVERVIEW: &str = "docs/language/overview.md";
@@ -298,6 +306,59 @@ fn every_link_into_the_reference_lands_on_a_heading() {
             "no link from {page} into the reference was read; read {checked:?}"
         );
     }
+}
+
+#[test]
+fn the_front_door_links_resolve() {
+    let root = Path::new(REPO_ROOT);
+    let mut bad = Vec::new();
+    let mut checked = 0;
+    for page in FRONT_DOOR {
+        let text = read(root, page);
+        for (number, line) in text.lines().enumerate().map(|(i, line)| (i + 1, line)) {
+            let line_link = line
+                .split("#L")
+                .skip(1)
+                .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+            if line_link || line.contains(".rs:") || line.contains(".toml:") {
+                bad.push(format!("{page}:{number}: a line number into the source"));
+            }
+        }
+        for (number, line) in outside_fences(&text) {
+            for target in link_targets(line) {
+                let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
+                let Some(file) = resolve(page, path) else {
+                    continue;
+                };
+                checked += 1;
+                if !root.join(&file).exists() {
+                    bad.push(format!("{page}:{number}: {target} names no file"));
+                    continue;
+                }
+                if !fragment.is_empty()
+                    && Path::new(&file)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                    && !heading_ids(&read(root, &file)).contains(fragment)
+                {
+                    bad.push(format!(
+                        "{page}:{number}: {target} names no heading of {file}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} links of the front door do not hold; link a file of the checkout, a heading's id \
+         and no line of the source:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    assert!(
+        checked >= 10,
+        "only {checked} links of the front door were read; the check must not pass on none"
+    );
 }
 
 #[test]

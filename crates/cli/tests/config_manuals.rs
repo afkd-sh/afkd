@@ -127,8 +127,16 @@ const LANGUAGE_PAGES: &[(&str, &str)] = &[
     ("docs/language/guide.md", GUIDE_MD),
 ];
 
-/// `README.md`, which must point a human at the manual.
+/// `README.md`, the repository's front door: what afkd is, how to install it, a first config
+/// and where the manual is.
 const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
+
+/// `CONTRIBUTING.md`, which holds what the README handed over: the workspace, the
+/// confinement seam, working on the code and the site.
+const CONTRIBUTING: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../CONTRIBUTING.md"
+));
 
 /// The workspace manifest, whose `members` list is the only authority on what a product
 /// crate is. Included at compile time so a member added here rebuilds — and rechecks —
@@ -305,11 +313,11 @@ const MIN_CONF_SNIPPETS: usize = 15;
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
     ("docs/configuration.md", CONFIGURATION_MD, 29),
-    // The front door keeps exactly two: the config example a stranger reads first, and the
-    // `welcome` service the first run seeds. The worked examples belong to
-    // `docs/configuration.md` and `examples/gallery/`, which is where the README sends a
-    // reader who wants more than a shape.
-    ("README.md", README, 2),
+    // The front door keeps exactly one: the first config a stranger reads. The `welcome`
+    // service the first run seeds is in `docs/getting-started.md`, and the worked examples
+    // belong to `docs/configuration.md` and `examples/gallery/`, which is where the README
+    // sends a reader who wants more than a shape.
+    ("README.md", README, 1),
     ("docs/concepts.md", CONCEPTS_MD, 4),
     // The companion's settings file, where the page explains how a companion is armed, and
     // the `on({"*": n(1)})` pacer and build of several machines in one configuration.
@@ -4830,17 +4838,17 @@ fn readme_names_the_official_site() {
         .count();
     assert!(
         hits >= 1,
-        "README.md must name https://afkd.sh — the `## The site` section"
+        "README.md must name https://afkd.sh — the `## Documentation` line"
     );
     assert!(
-        README.contains("afkd.sh"),
-        "README.md must say the site lives in afkd.sh"
+        CONTRIBUTING.contains("afkd.sh"),
+        "CONTRIBUTING.md must say the site lives in afkd.sh — the `## The site` section"
     );
     assert!(
-        !README
+        !CONTRIBUTING
             .lines()
             .any(|l| l.contains("](web/") || l.contains("--dir web")),
-        "README.md still points at a `web/` directory that is not here"
+        "CONTRIBUTING.md still points at a `web/` directory that is not here"
     );
     assert!(
         !README.contains("afkd.ai"),
@@ -5083,9 +5091,10 @@ fn gallery_lesson_numbers() -> Vec<u32> {
         .collect()
 }
 
-/// The product crates, plus the 1-based lines the `members` list opens and closes on — the
-/// range the README cites, derived rather than retyped. `crates/xtask` is dev tooling,
-/// outside the product DAG, so it is not a product crate.
+/// The product crates, plus the 1-based lines the `members` list opens and closes on, which
+/// the failure messages name so a reader finds the list. CONTRIBUTING.md links `Cargo.toml`
+/// without a line number, so nothing is retyped from this range. `crates/xtask` is dev
+/// tooling, outside the product DAG, so it is not a product crate.
 fn product_crates() -> (Vec<String>, usize, usize) {
     let (mut first, mut last) = (0, 0);
     let mut names = Vec::new();
@@ -5119,8 +5128,8 @@ fn product_crates() -> (Vec<String>, usize, usize) {
     (names, first, last)
 }
 
-/// Every file under `dir` whose text carries `#[test]`, recursively — the walk the README's
-/// test-file claim is a floor for. It gets its own walker rather than reusing
+/// Every file under `dir` whose text carries `#[test]`, recursively — the walk the
+/// CONTRIBUTING.md test-file claim is a floor for. It gets its own walker rather than reusing
 /// [`sweepable_files`]: that one skips [`SWEEP_EXEMPT`], which carves out *this* file, and
 /// this file carries tests, so it would undercount by one and drift with the exempt list.
 fn test_files(dir: &Path) -> usize {
@@ -5147,7 +5156,7 @@ fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
     let word = number_word(n);
     let lines: Vec<&str> = README.lines().collect();
 
-    // One band says this: the `## What afkd is` paragraph that points a reader at the
+    // One band says this: the `## A first config` paragraph that points a reader at the
     // gallery. A count, not a floor — the band dropped or a second one added is drift, not
     // a pass.
     let bands: Vec<usize> = lines
@@ -5159,7 +5168,7 @@ fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
     assert_eq!(
         bands.len(),
         1,
-        "README.md counts the gallery in one band — the `## What afkd is` paragraph that \
+        "README.md counts the gallery in one band — the `## A first config` paragraph that \
          points at `examples/gallery/` — but {} line(s) say \"focused, single-feature\"",
         bands.len()
     );
@@ -5226,101 +5235,79 @@ fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
 }
 
 #[test]
-fn the_readme_counts_the_product_crates_the_workspace_members_list_holds() {
+fn contributing_counts_the_product_crates_the_workspace_members_list_holds() {
     let (members, first, last) = product_crates();
     let n = members.len();
     let word = number_word(n);
 
-    let claims: Vec<&str> = README
+    let claims: Vec<&str> = CONTRIBUTING
         .lines()
         .filter(|line| line.contains("product crates"))
         .collect();
     assert_eq!(
         claims.len(),
         2,
-        "README.md claims the crate count twice — the `## The workspace` heading and the \
-         paragraph under it — but {} line(s) say \"product crates\"",
+        "CONTRIBUTING.md claims the crate count twice — the `## The workspace` heading and \
+         the paragraph under it — but {} line(s) say \"product crates\"",
         claims.len()
     );
     let heading = claims
         .iter()
         .find(|line| line.starts_with("## "))
-        .expect("README.md must claim the crate count in a `## ` heading");
+        .expect("CONTRIBUTING.md must claim the crate count in a `## ` heading");
     assert!(
         heading.contains(&format!("{n} product crates")),
-        "README.md's heading reads {heading:?}; Cargo.toml's members list (lines \
+        "CONTRIBUTING.md's heading reads {heading:?}; Cargo.toml's members list (lines \
          {first}-{last}, minus `xtask`) holds {n} product crates"
     );
     let prose = claims
         .iter()
         .find(|line| !line.starts_with("## "))
-        .expect("README.md must claim the crate count in prose too");
+        .expect("CONTRIBUTING.md must claim the crate count in prose too");
     assert!(
         prose.contains(&format!("{} product crates", capitalized(word))),
-        "README.md's prose reads {prose:?}; Cargo.toml's members list (lines {first}-{last}, \
-         minus `xtask`) holds {n} product crates, so it must open \"{} product crates\"",
+        "CONTRIBUTING.md's prose reads {prose:?}; Cargo.toml's members list (lines \
+         {first}-{last}, minus `xtask`) holds {n} product crates, so it must open \"{} \
+         product crates\"",
         capitalized(word)
     );
 
-    // Every citation of the members list, label and link target both, derived from the
-    // manifest — the README cites it twice, from two sections, and they cannot disagree.
-    let citation = format!("`Cargo.toml:{first}-{last}`");
-    let cited: Vec<&str> = README
-        .lines()
-        .filter(|line| line.contains("`Cargo.toml:"))
-        .collect();
-    assert!(
-        !cited.is_empty(),
-        "README.md must cite the members list as {citation} — that is where `members = [` \
-         opens and `]` closes in Cargo.toml"
-    );
-    for line in cited {
-        assert!(
-            line.contains(&citation),
-            "README.md cites the members list as {:?}, but `members = [` opens at line \
-             {first} and `]` closes at line {last} — every citation must read {citation}",
-            line.trim()
-        );
-        assert!(
-            line.contains(&format!("(Cargo.toml#L{first})")),
-            "README.md's members-list link must target Cargo.toml#L{first}, the \
-             `members = [` line; the citation reads {:?}",
-            line.trim()
-        );
-    }
-
     // And the picture draws every one of them: this is what catches a crate added to the
     // workspace and never wired into the graph.
-    let mut fences = README.split("```mermaid").skip(1);
+    let mut fences = CONTRIBUTING.split("```mermaid").skip(1);
     let fence = fences
         .next()
-        .expect("README.md must draw the workspace as a ```mermaid graph");
+        .expect("CONTRIBUTING.md must draw the workspace as a ```mermaid graph");
     assert!(
         fences.next().is_none(),
-        "README.md must hold exactly one ```mermaid fence — the workspace graph"
+        "CONTRIBUTING.md must hold exactly one ```mermaid fence — the workspace graph"
     );
     let graph = fence.split("\n```").next().unwrap_or_default();
     for name in &members {
         assert!(
             graph.contains(&format!("[{name}]")),
-            "README.md's workspace graph draws no `[{name}]` node, but Cargo.toml's members \
-             list holds `crates/{name}` — all {n} product crates belong in the picture"
+            "CONTRIBUTING.md's workspace graph draws no `[{name}]` node, but Cargo.toml's \
+             members list holds `crates/{name}` — all {n} product crates belong in the picture"
         );
     }
 }
 
 #[test]
-fn the_readme_test_file_claim_is_a_floor_the_checkout_beats() {
+fn contributing_test_file_claim_is_a_floor_the_checkout_beats() {
     /// How far the checkout may run ahead of the claimed floor before the floor is stale.
     const SLACK: usize = 25;
     const CLAIM: &str = "+ test files across the workspace";
 
     let actual = test_files(&PathBuf::from(REPO_ROOT).join("crates"));
-    let claims: Vec<&str> = README.lines().filter(|line| line.contains(CLAIM)).collect();
+    let claims: Vec<&str> = CONTRIBUTING
+        .lines()
+        .filter(|line| line.contains(CLAIM))
+        .collect();
     assert_eq!(
         claims.len(),
         1,
-        "README.md must claim the test-file floor on exactly one line (`NNN{CLAIM}`), found {}",
+        "CONTRIBUTING.md must claim the test-file floor on exactly one line (`NNN{CLAIM}`), \
+         found {}",
         claims.len()
     );
     let claim = claims[0];
@@ -5328,24 +5315,24 @@ fn the_readme_test_file_claim_is_a_floor_the_checkout_beats() {
     let head = &claim[..at];
     let digits = &head[head.trim_end_matches(|c: char| c.is_ascii_digit()).len()..];
     let claimed: usize = digits.parse().unwrap_or_else(|_| {
-        panic!("README.md's test-file claim {claim:?} has no number before \"{CLAIM}\"")
+        panic!("CONTRIBUTING.md's test-file claim {claim:?} has no number before \"{CLAIM}\"")
     });
 
     assert!(
         claimed <= actual,
-        "README.md claims {claimed}+ test files across the workspace, but `crates/` holds \
-         {actual} — the claim has overtaken the checkout"
+        "CONTRIBUTING.md claims {claimed}+ test files across the workspace, but `crates/` \
+         holds {actual} — the claim has overtaken the checkout"
     );
     assert!(
         actual - claimed < SLACK,
-        "README.md's floor of {claimed}+ test files has fallen {} behind the {actual} \
+        "CONTRIBUTING.md's floor of {claimed}+ test files has fallen {} behind the {actual} \
          `crates/` holds — raise it to {}+",
         actual - claimed,
         actual / 10 * 10
     );
     assert!(
-        !README.contains("grep -rl"),
-        "README.md must not print a hand-run count command beside the claim — a receipt \
+        !CONTRIBUTING.contains("grep -rl"),
+        "CONTRIBUTING.md must not print a hand-run count command beside the claim — a receipt \
          nobody re-runs is what rotted the old number; this test is the receipt, and it \
          derives {actual} from the checkout"
     );
@@ -5726,50 +5713,86 @@ fn the_reference_run_tree_is_the_renderer_s_own_dump_of_the_steps_it_labels() {
 }
 
 #[test]
-fn the_readme_reprints_the_install_lines_the_first_config_and_the_dashboard_frame_verbatim() {
-    // So the README holds a copy, and this is the keeper that makes it a copy rather than a
-    // paraphrase — a refreshed capture that lands on one page alone reddens here.
-    for (lang, needle, canon, canon_doc) in [
-        (
-            "sh",
-            "cargo install",
-            "docs/getting-started.md",
-            GETTING_STARTED_MD,
-        ),
-        (
-            "conf",
-            "weekly_bump :: service",
-            "docs/concepts.md",
-            CONCEPTS_MD,
-        ),
-        ("text", "Next Run", "docs/cli.md", CLI_MD),
-    ] {
-        let of = |name: &str, doc: &str| {
-            fenced_block_containing(doc, lang, needle)
-                .unwrap_or_else(|| panic!("{name} holds no ```{lang} block containing {needle:?}"))
-        };
-        let readme = of("README.md", README);
-        let canonical = of(canon, canon_doc);
-        // Non-vacuity: an empty fence or a one-liner would satisfy the equality below while
-        // proving nothing. The floor is a constant rather than the canonical block's own
-        // length, which would make it tautological — `docs/getting-started.md`'s install is
-        // six lines (four commands, each `cargo install` onward preceded by its own comment
-        // line), so every row clears the floor with room; it is a floor and not the datum,
-        // and raising it to whatever the blocks happen to measure is what would make it
-        // tautological.
+fn the_readme_reprints_the_install_lines_verbatim() {
+    // So the README holds a copy, and this is the keeper that makes it a copy rather than
+    // a paraphrase — a changed install that lands on one page alone reddens here. The
+    // first config is the README's own, small and checked by
+    // `every_conf_snippet_passes_afkd_validate`.
+    let (lang, needle, canon, canon_doc) = (
+        "sh",
+        "cargo install",
+        "docs/getting-started.md",
+        GETTING_STARTED_MD,
+    );
+    let of = |name: &str, doc: &str| {
+        fenced_block_containing(doc, lang, needle)
+            .unwrap_or_else(|| panic!("{name} holds no ```{lang} block containing {needle:?}"))
+    };
+    let readme = of("README.md", README);
+    let canonical = of(canon, canon_doc);
+    // Non-vacuity: an empty fence or a one-liner would satisfy the equality below while
+    // proving nothing. The floor is a constant rather than the canonical block's own
+    // length, which would make it tautological — `docs/getting-started.md`'s install is
+    // six lines (four commands, each `cargo install` onward preceded by its own comment
+    // line), so the block clears the floor with room; it is a floor and not the datum,
+    // and raising it to whatever the blocks happen to measure is what would make it
+    // tautological.
+    assert!(
+        readme.lines().count() >= 4,
+        "the README's ```{lang} block containing {needle:?} folds to {} line(s) — it is \
+         not the block {canon} owns:\n{readme}",
+        readme.lines().count()
+    );
+    assert_eq!(
+        readme, canonical,
+        "README.md and {canon} have drifted on the ```{lang} block containing {needle:?}; \
+         {canon} is canonical and the README reprints it byte for byte, so both move \
+         together or neither does"
+    );
+}
+
+#[test]
+fn the_readme_is_the_front_door_in_order() {
+    // The README says what afkd is, how to install it, a first config and where the docs
+    // are, in that order and no further: everything else lives in CONTRIBUTING.md or under
+    // `docs/`. A section added here, a picture put back or a page that grows past a screen
+    // or two reddens.
+    assert_eq!(
+        README.lines().next(),
+        Some("# afkd"),
+        "README.md must open on `# afkd`"
+    );
+    let headings: Vec<&str> = README
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "Install",
+            "A first config",
+            "Documentation",
+            "Contributing",
+            "License"
+        ],
+        "README.md's `## ` sections are the front door's, in order"
+    );
+    let lines = README.lines().count();
+    assert!(
+        lines <= 120,
+        "README.md runs {lines} lines; the front door stays at about a hundred, at most 120 — \
+         the rest belongs in CONTRIBUTING.md or under docs/"
+    );
+    for needle in ["<img", "![", "mascot"] {
         assert!(
-            readme.lines().count() >= 4,
-            "the README's ```{lang} block containing {needle:?} folds to {} line(s) — it is \
-             not the block {canon} owns:\n{readme}",
-            readme.lines().count()
-        );
-        assert_eq!(
-            readme, canonical,
-            "README.md and {canon} have drifted on the ```{lang} block containing {needle:?}; \
-             {canon} is canonical and the README reprints it byte for byte, so both move \
-             together or neither does"
+            !README.contains(needle),
+            "README.md must carry no picture: it holds {needle:?}"
         );
     }
+    assert!(
+        !PathBuf::from(REPO_ROOT).join("docs/images").exists(),
+        "docs/images/ held only the mascot, which is gone — the directory goes with it"
+    );
 }
 
 #[test]

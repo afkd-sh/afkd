@@ -16,7 +16,7 @@
 //!   Cargo book on workspaces and on package layout, and the style guide on `Cargo.toml`);
 //! - the frontend crates' dependency edges point one way: the daemon–client contract names
 //!   neither side in any dependency table, dev-dependencies included, so the daemon and its
-//!   clients never reach each other (the workspace graph in `README.md`).
+//!   clients never reach each other (the workspace graph in `CONTRIBUTING.md`).
 //!
 //! Each is a line-level reading, not a lexer or a TOML parser. So a comment trailing code is
 //! not measured, since only a lexer tells it from a `//` inside a string, and a reader bound
@@ -537,7 +537,7 @@ fn crate_edges_point_one_way() {
         faults.is_empty(),
         "dependencies the workspace graph forbids:\n{}\n\nThe plugin host sits below the \
          daemon, and the daemon and its clients share `afkd-wire` and never name each other; \
-         see the workspace graph in README.md.",
+         see the workspace graph in CONTRIBUTING.md.",
         faults.join("\n")
     );
 }

@@ -9,9 +9,9 @@
 //! back, so this gate reads every surface a user reads:
 //!
 //! - the **published manual**: the pages [`PAGES`] lists, `llms.txt`, the root
-//!   `README.md`, the examples' own Markdown, and the spec outside the sections that
-//!   name the retired words on purpose ([`SPEC_EXEMPT_SECTIONS`]). Prose and code
-//!   examples alike: a fenced example is copied into configs;
+//!   `README.md` and `CONTRIBUTING.md`, the examples' own Markdown, and the spec outside
+//!   the sections that name the retired words on purpose ([`SPEC_EXEMPT_SECTIONS`]).
+//!   Prose and code examples alike: a fenced example is copied into configs;
 //! - every **`.afk` file**, its comments included;
 //! - the **CLI's help and error text**: the string literals under `crates/*/src`, less
 //!   the test code ([`rust_text`]).
@@ -136,7 +136,7 @@ const SLOT_WORDS: &[&str] = &[
 /// the tracker gate's `HOST_FORMS` are.
 const FIXED_FORMS: &[&str] = &[
     "\"fire\":",          // the plugin protocol's poll-reply field, which the runtime speaks
-    ".github/workflows/", // the CI's directory on the host, which the README links
+    ".github/workflows/", // the CI's directory on the host, which CONTRIBUTING.md links
 ];
 
 /// The published manual: the pages the site publishes, in its order, then the root files the
@@ -155,6 +155,7 @@ const PAGES: &[&str] = &[
     "docs/compared.md",
     "llms.txt",
     "README.md",
+    "CONTRIBUTING.md",
     SPEC,
 ];
 

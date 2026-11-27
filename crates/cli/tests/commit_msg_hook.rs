@@ -1,5 +1,5 @@
 //! The commit-message contract: **`tools/commit-msg` refuses a message that is not
-//! laid out the way the README's *Working on the code* says**, and lets through the
+//! laid out the way CONTRIBUTING.md's *Working on the code* says**, and lets through the
 //! ones git writes itself while a branch is still being worked on.
 //!
 //! The hook is what keeps the rule from rotting: the pipeline's commit agent reads
@@ -144,7 +144,7 @@ fn a_body_with_no_blank_line_before_it_is_refused() {
 
 #[test]
 fn a_refusal_points_at_the_rule() {
-    assert_refused("Update the README\n", "README.md");
+    assert_refused("Update the README\n", "CONTRIBUTING.md");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -eu
-# The commit-msg hook: refuses a message that is not laid out the way README.md's
+# The commit-msg hook: refuses a message that is not laid out the way CONTRIBUTING.md's
 # *Working on the code* says. The subject is a Conventional Commit in lower case of at
 # most 72 characters with no full stop at the end, and a blank line follows it. What
 # git writes itself while a branch is worked on, a merge and a fixup!, squash! or
@@ -36,5 +36,5 @@ fi
 
 echo "commit-msg: refused \"$subject\":" >&2
 printf '  %s\n' "${problems[@]}" >&2
-echo "The rule is in README.md under Working on the code." >&2
+echo "The rule is in CONTRIBUTING.md under Working on the code." >&2
 exit 1
