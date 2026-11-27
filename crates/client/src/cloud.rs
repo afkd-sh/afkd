@@ -45,10 +45,6 @@ use crate::top::Target;
 /// afkd's server, where organizations keep their machines.
 const CLOUD_URL: &str = "https://app.afkd.sh";
 
-/// Test-only override of [`CLOUD_URL`] for the e2e suite. Not an operator knob: a machine
-/// joins afkd's server, and a join stores the server it used, so leaving reaches the same one.
-const CLOUD_URL_ENV: &str = "AFKD_CLOUD_URL";
-
 /// How long one request may take, from the connect to the answer's last byte.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -484,13 +480,44 @@ fn poll_token(
     }
 }
 
-/// [`CLOUD_URL`], or the test-only override when one is set, without a trailing `/`.
-fn server_url() -> String {
-    let url = std::env::var(CLOUD_URL_ENV)
-        .ok()
+/// [`CLOUD_URL`], or the test-only override [`cloud::CLOUD_URL_ENV`] when one is set, without a
+/// trailing `/`.
+///
+/// # Errors
+///
+/// Returns the refusal, as a sentence, when the override is neither an `https://` nor an
+/// `http://` address.
+fn server_url() -> Result<String, String> {
+    server_url_from(std::env::var(cloud::CLOUD_URL_ENV).ok())
+}
+
+/// [`server_url`] for the override's `value`: unset or empty is [`CLOUD_URL`]. The scheme is
+/// matched case-sensitively, as [`cloud::link_url`] matches it, so a join never stores a server
+/// the daemon cannot link to.
+///
+/// # Errors
+///
+/// Returns the refusal, as a sentence, when `value` starts with neither `https://` nor
+/// `http://`.
+fn server_url_from(value: Option<String>) -> Result<String, String> {
+    let url = value
         .filter(|url| !url.is_empty())
         .unwrap_or_else(|| CLOUD_URL.to_owned());
-    url.trim_end_matches('/').to_owned()
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(format!(
+            "{} is {url}: afkd's server is an https:// or http:// address",
+            cloud::CLOUD_URL_ENV
+        ));
+    }
+    Ok(url.trim_end_matches('/').to_owned())
+}
+
+/// Prints the warning for a plain `http://` `server` on stderr, once, before anything is sent
+/// to it.
+fn warn_plain(server: &str) {
+    if let Some(warning) = cloud::plain_http_warning(server) {
+        eprintln!("{warning}");
+    }
 }
 
 /// Labelled rows, their values aligned one column past the widest label.
@@ -671,6 +698,7 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     let (running, block) = daemon_now();
     let daemon = daemon_row(running, block.as_ref(), organization);
     let problems = problems_block(block.as_ref());
+    warn_plain(server);
     Ok(match Api::new(server).machine(credential) {
         Ok(identity) => {
             stdout::text(format_args!(
@@ -723,7 +751,11 @@ fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathErro
     if name.is_empty() {
         return Ok(refuse(VERB, "this machine has no hostname to be named by"));
     }
-    let server = server_url();
+    let server = match server_url() {
+        Ok(server) => server,
+        Err(reason) => return Ok(refuse(VERB, &reason)),
+    };
+    warn_plain(&server);
     let api = Api::new(&server);
     let joined = match key {
         Some(key) => api
@@ -953,6 +985,7 @@ fn leave(
         machine,
         credential,
     } = &membership;
+    warn_plain(server);
     match Api::new(server).leave(credential) {
         Ok(()) | Err(Fault::Refused) => {}
         Err(fault) => {
@@ -1023,6 +1056,30 @@ mod tests {
 
     fn error(code: &str) -> TokenAnswer {
         TokenAnswer::Error(code.to_owned())
+    }
+
+    #[test]
+    fn the_server_url_is_the_default_or_an_http_override_without_its_trailing_slash() {
+        let from = |value: Option<&str>| server_url_from(value.map(str::to_owned));
+        assert_eq!(from(None), Ok("https://app.afkd.sh".to_owned()));
+        assert_eq!(from(Some("")), Ok("https://app.afkd.sh".to_owned()));
+        assert_eq!(
+            from(Some("https://app.afkd.sh/")),
+            Ok("https://app.afkd.sh".to_owned())
+        );
+        assert_eq!(
+            from(Some("http://127.0.0.1:8080/")),
+            Ok("http://127.0.0.1:8080".to_owned())
+        );
+        for url in ["ftp://127.0.0.1:21", "HTTPS://x"] {
+            assert_eq!(
+                from(Some(url)),
+                Err(format!(
+                    "AFKD_CLOUD_URL is {url}: afkd's server is an https:// or http:// address"
+                )),
+                "{url}"
+            );
+        }
     }
 
     #[test]

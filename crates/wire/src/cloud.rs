@@ -66,6 +66,10 @@ impl fmt::Debug for Membership {
 /// its [`CapacitiesFrame`], which it sends again whenever a capacity in it changes.
 pub const LINK_PATH: &str = "/api/machine/link";
 
+/// The environment variable that replaces afkd's server for a join. Test-only, not an operator
+/// knob: a join stores the server it used, so a leave and the daemon reach the same one.
+pub const CLOUD_URL_ENV: &str = "AFKD_CLOUD_URL";
+
 /// The close code the server ends a link with when its credential no longer names a machine.
 pub const REFUSED_CLOSE: u16 = 4401;
 
@@ -547,6 +551,18 @@ pub fn link_url(server: &str) -> Result<String, LinkUrlError> {
         });
     };
     Ok(format!("{socket}{LINK_PATH}"))
+}
+
+/// The warning for a `server` that is a plain `http://` address, which sends the credential and
+/// the config unencrypted, as the one stderr line afkd prints before it talks to it; `None` for
+/// any other address. The scheme is matched case-sensitively, as [`link_url`] matches it.
+#[must_use]
+pub fn plain_http_warning(server: &str) -> Option<String> {
+    server.starts_with("http://").then(|| {
+        format!(
+            "afkd: {CLOUD_URL_ENV} is {server}: the credential and the config travel unencrypted"
+        )
+    })
 }
 
 /// Why the credential file could not be read. A file that is there and does not read is never
@@ -1683,6 +1699,26 @@ mod tests {
             err.to_string(),
             "the server ftp://app.afkd.sh is not an http:// or https:// address"
         );
+    }
+
+    #[test]
+    fn a_plain_http_server_is_warned_of_and_no_other() {
+        assert_eq!(
+            plain_http_warning("http://127.0.0.1:8080").as_deref(),
+            Some(
+                "afkd: AFKD_CLOUD_URL is http://127.0.0.1:8080: the credential and the config \
+                 travel unencrypted"
+            )
+        );
+        assert_eq!(
+            plain_http_warning("http://ビルド.example:8080/").as_deref(),
+            Some(
+                "afkd: AFKD_CLOUD_URL is http://ビルド.example:8080/: the credential and the \
+                 config travel unencrypted"
+            )
+        );
+        assert_eq!(plain_http_warning("https://app.afkd.sh"), None);
+        assert_eq!(plain_http_warning("ftp://127.0.0.1:21"), None);
     }
 
     #[test]

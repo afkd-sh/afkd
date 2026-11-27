@@ -159,6 +159,11 @@ fn not_run_records(home: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The line a verb or a joined daemon prints before it talks to the plain `http://` `server`.
+fn plain_warning(server: &str) -> String {
+    format!("afkd: AFKD_CLOUD_URL is {server}: the credential and the config travel unencrypted\n")
+}
+
 /// The URL of a port nothing listens on.
 fn closed_server() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
@@ -336,8 +341,9 @@ fn a_removed_machine_is_told_so() {
     assert_eq!(
         stderr(&out),
         format!(
-            "afkd cloud: orbit was removed from acme on {}, or the key it joined with was \
+            "{}afkd cloud: orbit was removed from acme on {}, or the key it joined with was \
              revoked: it runs nothing. afkd cloud leave goes back to this machine's own files.\n",
+            plain_warning(server.base_url()),
             server.base_url()
         )
     );
@@ -356,7 +362,10 @@ fn a_removed_machine_is_told_so() {
         "Organization  acme\nMachine       orbit\nDaemon        not running\n"
     );
     assert!(
-        stderr(&out).starts_with(&format!("afkd cloud: cannot reach {gone}: ")),
+        stderr(&out).starts_with(&format!(
+            "{}afkd cloud: cannot reach {gone}: ",
+            plain_warning(&gone)
+        )),
         "{}",
         stderr(&out)
     );
@@ -399,8 +408,10 @@ fn leave_deletes_the_credential() {
     assert_eq!(out.status.code(), Some(1));
     let said = stderr(&out);
     assert!(
-        said.starts_with(&format!("afkd cloud leave: cannot reach {gone}: "))
-            && said.ends_with("; this machine is still in acme\n"),
+        said.starts_with(&format!(
+            "{}afkd cloud leave: cannot reach {gone}: ",
+            plain_warning(&gone)
+        )) && said.ends_with("; this machine is still in acme\n"),
         "{said}"
     );
     assert!(
@@ -840,7 +851,10 @@ fn a_machine_that_cannot_reach_its_server_says_it_is_waiting_and_runs_nothing() 
         )
     );
     assert!(
-        stderr(&out).starts_with(&format!("afkd cloud: cannot reach {gone}: ")),
+        stderr(&out).starts_with(&format!(
+            "{}afkd cloud: cannot reach {gone}: ",
+            plain_warning(&gone)
+        )),
         "{}",
         stderr(&out)
     );
@@ -911,6 +925,81 @@ fn a_removed_machine_keeps_running_nothing() {
     // With no config in its files there is nothing to warn of.
     assert!(!stdout(&out).contains(NOT_RUN), "{}", stdout(&out));
     assert_eq!(not_run_records(home.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_plain_http_server_is_warned_of_once_and_another_scheme_refused() {
+    const UNENCRYPTED: &str = "travel unencrypted";
+    let home = dir_with_config(NEUTRAL);
+    let server = Loopback::builder()
+        .route(
+            "POST",
+            "/api/machines",
+            201,
+            &format!(r#"{{"credential":"{CREDENTIAL}","organization":"acme","machine":"orbit"}}"#),
+        )
+        .route("GET", "/api/machine", 200, IDENTITY)
+        .start();
+    let warning = plain_warning(server.base_url());
+
+    // A join and `afkd cloud` each warn once, on stderr alone.
+    let out = cloud(home.path(), &["join", "--key", KEY], server.base_url());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), warning);
+    let out = cloud(home.path(), &[], server.base_url());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), warning);
+
+    // A daemon that starts joined warns once.
+    let daemon = start_daemon(home.path());
+    let out = drain(daemon);
+    assert_eq!(
+        stderr(&out).matches(&warning).count(),
+        1,
+        "{}",
+        stderr(&out)
+    );
+
+    // An https server says nothing of it, even when it cannot be reached.
+    let gone = closed_server().replacen("http://", "https://", 1);
+    let home = dir_with_config(NEUTRAL);
+    let out = cloud(home.path(), &["join", "--key", KEY], &gone);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).starts_with(&format!("afkd cloud join: cannot reach {gone}: ")),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains(UNENCRYPTED), "{}", stderr(&out));
+    plant_membership(home.path(), &gone);
+    let out = cloud(home.path(), &[], &gone);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).starts_with(&format!("afkd cloud: cannot reach {gone}: ")),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains(UNENCRYPTED), "{}", stderr(&out));
+
+    // Any other scheme is refused before anything is sent or kept.
+    let home = dir_with_config(NEUTRAL);
+    let idle = Loopback::builder().start();
+    let ftp = "ftp://127.0.0.1:21";
+    for args in [&["join", "--key", KEY][..], &["join"]] {
+        let out = cloud(home.path(), args, ftp);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            stderr(&out),
+            format!(
+                "afkd cloud join: AFKD_CLOUD_URL is {ftp}: afkd's server is an https:// or \
+                 http:// address\n"
+            ),
+            "{args:?}"
+        );
+        assert_eq!(stdout(&out), "", "{args:?}");
+        assert!(!credential_file(home.path()).exists(), "{args:?}");
+    }
+    assert!(idle.captured().is_empty(), "nothing was sent");
 }
 
 #[test]

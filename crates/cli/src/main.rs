@@ -979,6 +979,10 @@ fn joined_mode(
         );
         return Ok(Outcome::Usage);
     }
+    // On stderr in both formats, so a JSON stdout stays pure.
+    if let Some(warning) = afkd_wire::cloud::plain_http_warning(&membership.server) {
+        eprintln!("{warning}");
+    }
     // JSON suppresses the line, as it does the service plan: the stream must be pure JSON.
     if matches!(format, afkd_app::LogFormat::Console) {
         stdout::record(format_args!(
