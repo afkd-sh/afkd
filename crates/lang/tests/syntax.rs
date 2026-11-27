@@ -1795,6 +1795,36 @@ fn a_bare_member_is_a_pattern_and_the_dotted_form_is_no_expression() {
 }
 
 #[test]
+fn a_mut_name_is_a_pattern_that_binds_the_whole_value() {
+    // `mut e` is a name the arm may change, bound to the value whole. A bare `e` reads as a
+    // member's word until the resolver finds it names none, so it parses as one.
+    assert_body(
+        "match r {\n  Ok(v) => stop()\n  mut e => stop()\n}",
+        "match r\n  Ok(v) =>\n    stop()\n  mut e =>\n    stop()",
+    );
+    assert_body(
+        "match r {\n  Ok(v) => stop()\n  e => stop()\n}",
+        "match r\n  Ok(v) =>\n    stop()\n  e =>\n    stop()",
+    );
+    // A `mut` before `_`, or before a member's places, binds nothing.
+    for pattern in ["mut _", "mut Ok(v)"] {
+        let src = format!("p :: proc() {{\n  match r {{\n    {pattern} => stop()\n  }}\n}}\n");
+        let diagnostics = support::parse_diagnostics(&src);
+        assert!(
+            diagnostics.contains("`mut` marks only a local, an arm's binding or a parameter"),
+            "for {pattern}: {diagnostics}"
+        );
+    }
+    // A word before `(` is still a member's, and a token that is no word is no pattern.
+    let diagnostics =
+        support::parse_diagnostics("p :: proc() {\n  match r {\n    mut 1 => stop()\n  }\n}\n");
+    assert!(
+        diagnostics.contains("expected a pattern: Member, Member(…) or _, found `1`"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
 fn a_place_may_be_a_literal_of_each_kind() {
     // A string, an int, `true`, `false`, `nil`, `[ ]` and `{ }` stand where a name or `_`
     // does, beside them, in a result's pattern and a member's.

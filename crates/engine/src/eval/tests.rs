@@ -2707,6 +2707,106 @@ fn a_literal_place_takes_only_the_value_equal_to_it() {
     );
 }
 
+/// A name that binds the whole value takes any value, an error result and an enum's member
+/// alike, and hands it on as it is; the arm may assign it.
+#[test]
+fn a_name_binds_the_whole_value_and_the_arm_may_change_it() {
+    let h = Harness::new("$ echo 日本", "");
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    let stmt = |kind| ir::Stmt { kind, line: 3 };
+    let echo = |name: &str| {
+        stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
+            ir::ShellPart::Text("echo ".into()),
+            ir::ShellPart::Interp {
+                value: ir::Expr::Local(name.into()),
+                quote: ir::Quote::Bare,
+            },
+        ])))
+    };
+    let arm = |pattern, stmts| ir::MatchArm {
+        pattern,
+        body: ir::Block { stmts },
+    };
+    let mut frame = Frame::new(PathBuf::from("daemon.afk"), 3);
+
+    // An error result no arm above names reaches `e` unchanged, and `e` is the result.
+    let failed = ir::Expr::Err(Box::new(ir::Expr::Value(Value::Str("赤 failed".into()))));
+    let on_result = stmt(ir::StmtKind::Match {
+        value: failed,
+        arms: vec![
+            arm(
+                ir::Pattern::Ok(ir::Place::Bind("v".into())),
+                vec![echo("v")],
+            ),
+            arm(
+                ir::Pattern::Bind("e".into()),
+                vec![stmt(ir::StmtKind::Return(vec![ir::Expr::Local(
+                    "e".into(),
+                )]))],
+            ),
+        ],
+    });
+    let ran = evaluator.stmts(&mut frame, &[on_result], &ctx);
+    assert_eq!(
+        ran.ok(),
+        Some(super::Ctl::Return(Some(Val::Err(Box::new(Val::Str(
+            "赤 failed".into()
+        ))))))
+    );
+    assert!(h.commands.seen().is_empty(), "the Ok arm did not run");
+
+    // An enum's member the arms above do not name is bound whole, and read in the arm.
+    let on_member = stmt(ir::StmtKind::Match {
+        value: ir::Expr::Value(Value::Str("High".into())),
+        arms: vec![
+            arm(
+                ir::Pattern::Member {
+                    name: "Low".into(),
+                    places: Vec::new(),
+                },
+                vec![echo("never")],
+            ),
+            arm(ir::Pattern::Bind("other".into()), vec![echo("other")]),
+        ],
+    });
+    let ran = evaluator.stmts(&mut frame, &[on_member], &ctx);
+    assert!(ran.is_ok(), "{:?}", ran.err());
+    assert_eq!(h.commands.seen(), ["echo 'High'"]);
+
+    // A name the arm changes: the assignment reaches the arm's local, and no other.
+    let assign = stmt(ir::StmtKind::Assign {
+        target: ir::Expr::Local("other".into()),
+        value: ir::Expr::Value(Value::Str("Low".into())),
+        secret: false,
+    });
+    let on_change = stmt(ir::StmtKind::Match {
+        value: ir::Expr::Value(Value::Str("High".into())),
+        arms: vec![arm(
+            ir::Pattern::Bind("other".into()),
+            vec![assign, echo("other")],
+        )],
+    });
+    let ran = evaluator.stmts(&mut frame, &[on_change, echo("other")], &ctx);
+    assert_eq!(
+        ran.err(),
+        Some(Fault {
+            reason: "daemon.afk:3: unknown local other".into(),
+            traced: false,
+            ends_quietly: false,
+            unwinds: None,
+        })
+    );
+    assert_eq!(h.commands.seen(), ["echo 'High'", "echo 'Low'"]);
+}
+
 #[test]
 fn a_dollar_line_is_a_cmd_node_labelled_as_it_ran() {
     // The run case checks the words the shell got; the node shows the line quoted.

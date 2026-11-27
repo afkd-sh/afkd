@@ -188,6 +188,10 @@ pub struct Resolved<'p> {
     /// The type parameter each written type's name names (§8.7), by file and the name's
     /// span: `T` in `xs: list[T]`, inside the proc that takes it.
     pub(crate) type_vars: HashMap<(FileId, Span), Arc<TypeVar>>,
+    /// Each match arm's pattern that is a bare word binding the whole value (§4.14), by file
+    /// and the pattern's span: the last arm's word that names no member any enum the file
+    /// sees has. A `mut e` is not in it, as it binds by being written.
+    pub(crate) bound_words: HashSet<(FileId, Span)>,
     /// The locals and parameters of the code around each proc written inline that it reads,
     /// in the order it first reads them (§6.4), by file and the proc's span: the values it
     /// copies in when it is made.
@@ -844,6 +848,8 @@ pub(crate) struct Resolver<'p, 'o> {
     hidden_type_params: Vec<Arc<TypeVar>>,
     /// The type parameter each written type's name names, by file and the name's span.
     type_vars: HashMap<(FileId, Span), Arc<TypeVar>>,
+    /// Each match arm's pattern that binds the whole value as a bare word, by file and span.
+    bound_words: HashSet<(FileId, Span)>,
     /// The value each call a setting or a parameter's default makes at load gave, by file
     /// and the call's span.
     pub(crate) load_calls: HashMap<(FileId, Span), Value>,
@@ -913,6 +919,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             type_params: Vec::new(),
             hidden_type_params: Vec::new(),
             type_vars: HashMap::new(),
+            bound_words: HashSet::new(),
             load_calls: HashMap::new(),
             namespace_roots: HashMap::new(),
             alias_ends: AliasEnds::new(),
@@ -2986,10 +2993,46 @@ impl<'p> Resolver<'p, '_> {
     /// pattern binds. Two places of one pattern binding one name are reported.
     fn walk_match(&mut self, w: &mut Walk<'p>, stmt: &'p MatchStmt) {
         self.walk_expr(w, &stmt.value, VALUE);
-        for arm in &stmt.arms {
+        for (index, arm) in stmt.arms.iter().enumerate() {
             w.frames.push(Vec::new());
-            let places = arm.pattern.bound_places();
-            let names = arm.pattern.bindings();
+            let mut names = arm.pattern.bindings();
+            let mut mutables: Vec<Option<Span>> = arm
+                .pattern
+                .bound_places()
+                .iter()
+                .map(|place| place.mutable)
+                .collect();
+            if let Some(word) = self.whole_word(w.file, stmt, index) {
+                self.bound_words.insert((w.file, arm.pattern.span));
+                // naming.rs sees only what the parser bound, so the word's case is
+                // judged here: a misspelled member is no local's name.
+                if let Some(diag) = naming::misnaming(word, "local", naming::Case::Lower) {
+                    self.push(w.file, diag);
+                }
+                names.push(word);
+                mutables.push(None);
+            }
+            if let ast::PatternKind::Bind(place) = &arm.pattern.kind {
+                let word = place
+                    .name()
+                    .filter(|name| self.member_word(w.file, &name.name));
+                if let (Some(word), Some(mutable)) = (word, place.mutable) {
+                    self.push(
+                        w.file,
+                        Diagnostic::error(
+                            Span::new(mutable.start, word.span.end),
+                            format!("\"{}\" is a member, so it cannot be bound", word.name),
+                        )
+                        .hint(format!(
+                            "write {} alone to match the member, or bind another name",
+                            word.name
+                        )),
+                    );
+                    // Left undeclared, so its `mut` is not also warned of.
+                    names.clear();
+                    mutables.clear();
+                }
+            }
             for (i, name) in names.iter().enumerate() {
                 if let Some(first) = names[..i].iter().find(|n| n.name == name.name) {
                     let at = self.at(w.file, first.span);
@@ -3004,11 +3047,29 @@ impl<'p> Resolver<'p, '_> {
                     );
                     continue;
                 }
-                self.declare(w, name, Role::Arm, places[i].mutable);
+                self.declare(w, name, Role::Arm, mutables[i]);
             }
             self.walk_stmt(w, &arm.body);
             w.frames.pop();
         }
+    }
+
+    /// The word of arm `index` of `stmt`, a match in `file`, when it binds the whole value
+    /// (§4.14): the last arm's bare word that is not `_` and names no member of any enum
+    /// `file` sees nor a result's `Ok` or `Err`. A word that does is the member's, which
+    /// the checker judges against the matched type; one in an arm above the last is judged
+    /// the same way, and is no binding.
+    pub(crate) fn whole_word<'a>(
+        &self,
+        file: FileId,
+        stmt: &'a MatchStmt,
+        index: usize,
+    ) -> Option<&'a Ident> {
+        if index + 1 != stmt.arms.len() {
+            return None;
+        }
+        let word = stmt.arms[index].pattern.bare_word()?;
+        (word.name != "_" && !self.member_word(file, &word.name)).then_some(word)
     }
 
     /// A `for`: its iterated value in the scope around it, then its body with the loop
@@ -4509,6 +4570,7 @@ impl<'p> Resolver<'p, '_> {
             reads: memo.reads(),
             type_args: self.type_args,
             type_vars: self.type_vars,
+            bound_words: self.bound_words,
             copies: self.copies,
             load_calls: self.load_calls,
             namespace_roots: self.namespace_roots,

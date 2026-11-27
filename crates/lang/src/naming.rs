@@ -405,9 +405,15 @@ fn if_names(names: &mut Names<'_>, stmt: &IfStmt) {
 /// loads, so for it this is the `pascal-case` warning `<noun> "<name>" is PascalCase, not
 /// Ada_Case`, with the same hint. `_` and reserved words are the resolver's to report.
 fn misnamed(names: &mut Names<'_>, ident: &Ident, noun: &str, case: Case) {
+    names.diags.extend(misnaming(ident, noun, case));
+}
+
+/// The error [`misnamed`] gives for `ident`, if it gives one. The resolver asks it for
+/// the last arm's word that binds the whole value (§4.14), which only it knows binds.
+pub(crate) fn misnaming(ident: &Ident, noun: &str, case: Case) -> Option<Diagnostic> {
     let name = ident.name.as_str();
     if name == "_" || is_reserved_word(name) || case.fits(name) {
-        return;
+        return None;
     }
     let hint = match case.fix(name) {
         Some(fixed) => format!("rename it to \"{fixed}\""),
@@ -425,7 +431,7 @@ fn misnamed(names: &mut Names<'_>, ident: &Ident, noun: &str, case: Case) {
             format!("{noun} \"{name}\" is not {}", case.label()),
         )
     };
-    names.diags.push(diagnostic.hint(hint));
+    Some(diagnostic.hint(hint))
 }
 
 #[cfg(test)]

@@ -2817,6 +2817,20 @@ daemon.afk:6:5: error: this arm never runs: _ above takes every case
     Low => $ echo low
     ^^^
   hint: move _ last, or drop this arm
+== resolve/a_mut_name_that_is_a_member ==
+daemon.afk:6:5: error: "Low" is a member, so it cannot be bound
+    mut Low => $ echo low
+    ^^^^^^^
+  hint: write Low alone to match the member, or bind another name
+daemon.afk:6:9: error: local "Low" is not lower_snake
+    mut Low => $ echo low
+        ^^^
+  hint: rename it to "low"
+== resolve/a_misspelled_member_in_the_last_arm ==
+daemon.afk:6:5: error: local "Hgh" is not lower_snake
+    Hgh => $ echo high
+    ^^^
+  hint: rename it to "hgh"
 == check/a_match_case_with_two_arms ==
 daemon.afk:8:5: error: Ok has two arms
     Ok(w) => $ echo #{w}

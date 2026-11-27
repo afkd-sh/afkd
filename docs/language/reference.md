@@ -1278,7 +1278,7 @@ route :: proc(name: str) {
 - `the values a member carries have no names`, for `Ok(value=3)`. Hint: `drop the names: Ok(3)`.
 - `result[int, str].Ok takes 1 value`, for `Ok` or `Err` alone where a result is expected. Hint: `write Ok(…) with a value for each of Ok(int)`, the type the member carries, and for a result of `nil`, `a result that gives nothing carries nil: write Ok(nil)`.
 - `` `nil` is a type only as a result's value type ``, for `nil` written as a type anywhere else, as in `last: nil` or `result[str, nil]`. Hint: `a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]`.
-- `Okk is not a pattern of a result[int, str]`, for a member's name that is neither `Ok` nor `Err` as a pattern of a result. Hint: `its patterns are Ok(…), Err(…) and _`.
+- `Low is not a pattern of a result[int, str]`, for a member's name that is neither `Ok` nor `Err` as a pattern of a result, and for any name before a `(` that is not. A name alone, as `Okk`, that is no member of any enum the file sees is this error above the last arm. In the last arm it binds the whole value (§4.14), and a name that binds must be lower_snake, so `Okk` there is `local "Okk" is not lower_snake` and a misspelled member is still an error. Hint: `its patterns are Ok(…), Err(…) and _`.
 - `<type> has no field "value"`, as in `result[int, str] has no field "value"`. Hint: `read the value with match: match r { Ok(v) => …; Err(e) => … }, or drop the error where it shows: ok(r) ?? …`, with the result as written. Any other field: `read the error with match: match r { Ok(v) => …; Err(e) => … }`, but `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
 
 - `<type> values cannot be compared`, for `==`, `!=` and a comparison with `nil`. Hint: `read a result with match, or drop the error where it shows: ok(r) ?? …`, with the value as written.
@@ -2370,7 +2370,7 @@ match git.is_merged("HEAD", into="origin/master") {
 ```text
 match_stmt = 'match' expr '{' { arm term } '}'
 arm        = pattern '=>' ( statement | block )
-pattern    = name [ '(' place { ',' place } [ ',' ] ')' ] | '_'
+pattern    = name [ '(' place { ',' place } [ ',' ] ')' ] | [ 'mut' ] name | '_'
 place      = [ 'mut' ] name | '_' | literal
 literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 ```
@@ -2383,9 +2383,10 @@ literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 - Arms are tried top to bottom, so a literal arm above the arm for the same member takes its values first: `Ok([ ]) => …` above `Ok(w) => …` runs for an empty list and `Ok(w)` for every other.
 - A literal arm covers nothing, so a member whose only arms hold literals still needs an arm without them, or `_`. Such an arm may come after the literal ones; before them, it takes every value, and they are a second arm for the case.
 - `_` alone takes every case no arm above it names, and is the last arm.
+- A name alone, as in `e => e`, is the member of that name when the matched type has one: `Low` on a `Level`, `Ok` and `Err` on a result. In the last arm, a name that is none of the matched type's members, and none of any enum the file sees, takes every case no arm above it names, as `_` does, and binds the matched value whole, typed as the value after `match`: a `result[T, E]` on a result, the enum on an enum. The name is a local, so it is lower_snake (§1.5): a member misspelled in the last arm, `Hgh` for `High`, is `local "Hgh" is not lower_snake`, not a catch-all. `mut e => …` lets the arm change it, and binds the value wherever it stands, so an arm after it is an error. A name above the last arm that is no member is the error a word that names none gets, `<enum> has no member "<name>"`. `mut` before a member's name is an error, as it binds nothing.
 - Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of a local, parameter or local definition around it. Two arms may each bind the same name.
-- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `Ok(mut v) => v = v + 1`, lets the arm change it. `mut` before `_`, or before a literal, binds nothing and is an error.
-- Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
+- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `Ok(mut v) => v = v + 1`, lets the arm change it. `mut` before `_`, before a literal, or before a member with places, as in `mut Ok(v)`, binds nothing and is an error.
+- Every case is covered: a case no arm takes, an arm after `_` or after a name that binds the value whole, and a second arm for one case are each an error. A `_`, or a name, that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
 - A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { Ok(v) => v; Err(_) => 0 }`. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `Err(e) => fail(…)` stands next to `Ok(v) => v`.
@@ -2441,15 +2442,32 @@ webms_of :: proc(root: str) -> (int, list[str]) {
   }
   return len(webms), webms
 }
+
+BASE_URL :: "https://example.com/releases"
+
+release_tag :: proc(body: str) -> result[str, str] {
+  if body == "" {
+    return Err("no tag — 日本")
+  }
+  Ok(body)
+}
+
+latest :: proc(body: str) -> result[str, str] {
+  match release_tag(body) {
+    Ok(tag) => Ok("#{BASE_URL}/#{tag}")
+    e => e
+  }
+}
 ```
 
 **Errors**
 
 - `match does not cover <cases>`, at `match`, as in `match does not cover Err` or `match does not cover Medium and High`. Hint: `add an arm for it: Err(e) => …, or _ => … for the rest`, the arm written for the case, `Ok(v)` for `Ok`, or `add an arm for each, or _ => … for the rest`.
-- `this arm never runs: _ above takes every case`. Hint: `move _ last, or drop this arm`.
+- `this arm never runs: _ above takes every case`, for an arm after `_` or after a `mut` name that binds the value whole. Hint: `move _ last, or drop this arm`.
 - `<case> has two arms`, as in `Ok has two arms` or `Low has two arms`, with the note `the first is here <place>`. Hint: `merge them into one arm`.
-- `<pattern> is not a pattern of a result[T, E]`, as in `Low is not a pattern of a result[int, str]`. Hint: `its patterns are Ok(…), Err(…) and _`.
-- `<enum> has no member "<name>"`, for a member the enum lacks (§2.4), `Ok(v)` on an enum without an `Ok` among them.
+- `<pattern> is not a pattern of a result[T, E]`, as in `Low is not a pattern of a result[int, str]`, for a name that is a member of an enum the file sees, a name with places, and a name above the last arm: none is a pattern of a result. A lower_snake name that is no member of any enum, in the last arm, binds the value whole instead. Hint: `its patterns are Ok(…), Err(…) and _`.
+- `<enum> has no member "<name>"`, for a member the enum lacks (§2.4), `Ok(v)` on an enum without an `Ok` among them, and a name with no places that names no member, above the last arm. In the last arm, such a name binds the value whole, and is `local "<name>" is not lower_snake` if it is not lower_snake.
+- `"<name>" is a member, so it cannot be bound`, for `mut Low`, as in `mut Low => …` on a `Level`. Hint: `write Low alone to match the member, or bind another name`.
 - `cannot match <type>, which may be nil`, as in `cannot match a Level?, which may be nil`. Its hint checks it first or gives a fallback, as §2.6's does.
 - `cannot match <type>`, as in `cannot match a str`. Hint: `match takes a result[T, E] or an enum value`.
 - `` unexpected `|` before a match arm ``. Hint: `write the arm without it: Ok(v) => v`, the arm as written.

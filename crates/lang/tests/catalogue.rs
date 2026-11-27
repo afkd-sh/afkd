@@ -3072,6 +3072,16 @@ fn cases() -> Vec<Case> {
             "Level :: enum { Low, High }\n\ngo :: proc(level: Level) {\n  match level {\n    _ => $ echo 日本\n    Low => $ echo low\n  }\n}\n",
         ),
         main_case(
+            "resolve/a_mut_name_that_is_a_member",
+            "\"Low\" is a member, so it cannot be bound",
+            "Level :: enum { Low, High }\n\ngo :: proc(level: Level) {\n  match level {\n    High => $ echo 日本\n    mut Low => $ echo low\n  }\n}\n",
+        ),
+        main_case(
+            "resolve/a_misspelled_member_in_the_last_arm",
+            "local \"Hgh\" is not lower_snake",
+            "Level :: enum { Low, High }\n\ngo :: proc(level: Level) {\n  match level {\n    Low => $ echo 日本\n    Hgh => $ echo high\n  }\n}\n",
+        ),
+        main_case(
             "check/a_match_case_with_two_arms",
             "Ok has two arms",
             "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(v) => $ echo #{v}\n    Ok(w) => $ echo #{w}\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
@@ -4111,7 +4121,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 517;
+const SITES: usize = 518;
 
 #[test]
 fn the_catalogue_covers_every_site() {

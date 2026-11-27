@@ -1,0 +1,37 @@
+// case: fail
+// spec: 4.14, 1.5
+// A last arm's word that names no member binds the whole value (§4.14), so it is a local
+// and written lower_snake: a member misspelled there is an error, not a silent catch-all.
+Level :: enum { Low, High }
+
+lane_of :: proc(name: str) -> result[str, str] {
+  Ok(name)
+}
+
+typo :: proc(level: Level) {
+  match level {
+    Low => $ echo low
+    Hgh => $ echo high // error: local "Hgh" is not lower_snake // hint: rename it to "hgh"
+  }
+}
+
+typo_of_ok :: proc(name: str) -> result[str, str] {
+  match lane_of(name) {
+    Err(e) => Err(e)
+    Okk => Okk // error: local "Okk" is not lower_snake // hint: rename it to "okk"
+  }
+}
+
+member_last :: proc(level: Level) {
+  match level {
+    High => $ echo high
+    Low => $ echo low
+  }
+}
+
+named_last :: proc(level: Level) {
+  match level {
+    High => $ echo high
+    rest => $ echo #{rest}
+  }
+}

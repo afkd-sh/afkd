@@ -530,6 +530,7 @@ fn pattern(pattern: &Pattern) -> String {
             format!("{}({})", name.name, places.join(", "))
         }
         PatternKind::Any => "_".to_owned(),
+        PatternKind::Bind(place) => format!("{}{}", mut_word(place.mutable), bound(&place.kind)),
         PatternKind::Error => "<error>".to_owned(),
     }
 }

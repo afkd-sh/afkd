@@ -610,6 +610,8 @@ pub enum Pattern {
     },
     /// `_`: any value.
     Any,
+    /// `e`: any value, bound whole to the name.
+    Bind(String),
 }
 
 /// One place of a member pattern.

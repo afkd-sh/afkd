@@ -307,6 +307,14 @@ fn match_stmt(stmt: &mut MatchStmt) {
                     }
                 }
             }
+            PatternKind::Bind(place) => {
+                clear(&mut place.span);
+                clear_opt(&mut place.mutable);
+                place.trivia = Trivia::NONE;
+                if let PlaceKind::Bind(name) = &mut place.kind {
+                    ident(name);
+                }
+            }
             PatternKind::Any | PatternKind::Error => {}
         }
         self::stmt(&mut arm.body);

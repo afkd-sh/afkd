@@ -3429,6 +3429,17 @@ impl<'a> Checker<'a> {
         let mut joined = Joined::arms();
         for arm in &stmt.arms {
             let pattern = &arm.pattern;
+            // The name a pattern binds the whole value to: `mut e`, or the last arm's bare
+            // word that names no member, which the resolver found.
+            let whole = match &pattern.kind {
+                PatternKind::Bind(place) => place.name(),
+                PatternKind::Member { name, places: None }
+                    if self.resolved.bound_words.contains(&(sc.file, pattern.span)) =>
+                {
+                    Some(name)
+                }
+                _ => None,
+            };
             // The type each place of a member pattern binds, in order.
             let mut places = Vec::new();
             if any.is_some() {
@@ -3440,6 +3451,8 @@ impl<'a> Checker<'a> {
                     )
                     .hint("move _ last, or drop this arm"),
                 );
+            } else if whole.is_some() {
+                any = Some(pattern.span);
             } else if let Some(case) = self.pattern_case(sc, &cases, &ty, pattern) {
                 places = self.place_types(sc, &cases, pattern);
                 // An arm with a literal place covers nothing: it takes the case only for
@@ -3462,6 +3475,15 @@ impl<'a> Checker<'a> {
                 any = Some(pattern.span);
             }
             sc.frames.push(Vec::new());
+            if let Some(name) = whole {
+                // The whole value, as the match's value is typed; open where the match is
+                // not judged.
+                let held = match cases {
+                    Cases::Open => Type::Unknown,
+                    _ => ty.clone(),
+                };
+                Self::declare(sc, name, held, Declared::Matched);
+            }
             if let PatternKind::Member {
                 places: Some(written),
                 ..

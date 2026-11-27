@@ -2070,6 +2070,19 @@ impl<'a> Builder<'a> {
     /// statement as `tail` says.
     fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm, tail: Tail) -> MatchArm {
         let pattern = match &arm.pattern.kind {
+            // The last arm's bare word that names no member binds the whole value.
+            ast::PatternKind::Member { name, places: None }
+                if self
+                    .resolved
+                    .bound_words
+                    .contains(&(cx.file, arm.pattern.span)) =>
+            {
+                Pattern::Bind(name.name.clone())
+            }
+            ast::PatternKind::Bind(place) => match place.name() {
+                Some(name) => Pattern::Bind(name.name.clone()),
+                None => Pattern::Any,
+            },
             // No enum's `Ok` or `Err` member carries values, so places make it a result's.
             ast::PatternKind::Member {
                 name,
@@ -2102,6 +2115,11 @@ impl<'a> Builder<'a> {
                 .into_iter()
                 .map(|name| name.name.clone()),
         );
+        if let Pattern::Bind(name) = &pattern {
+            if arm.pattern.bare_word().is_some() {
+                cx.locals.push(name.clone());
+            }
+        }
         let body = match (&arm.body.kind, tail) {
             (ast::StmtKind::Block(block), _) => self.block_as(cx, block, tail),
             (_, Tail::None) => Block {

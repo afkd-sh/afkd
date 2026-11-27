@@ -1,0 +1,63 @@
+// case: run
+// spec: 4.14
+// A last arm that is a bare name no enum has as a member takes every case no arm above it
+// names and binds the value whole: a result handed on as it is, an enum's member as it is,
+// and a `mut` name the arm changes. A member's name in the last arm is still the member.
+import "afkd"; import "svc:manual"
+
+Level :: enum { Low, Medium, High }
+
+lane_of :: proc(name: str) -> result[int, str] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  Err("no lane named #{name} — 日本")
+}
+
+relay :: proc(name: str) -> result[int, str] {
+  match lane_of(name) {
+    Ok(lane) => Ok(lane + 10)
+    e => e
+  }
+}
+
+keep :: proc(level: Level) -> Level {
+  match level {
+    Low => Medium
+    other => other
+  }
+}
+
+settle :: proc(level: Level) -> Level {
+  match level {
+    Low => Low
+    mut other => {
+      other = Medium
+      other
+    }
+  }
+}
+
+last_member :: proc(level: Level) -> str {
+  match level {
+    Low => "calm"
+    Medium => "watch"
+    High => "page"
+  }
+}
+
+show :: proc(r: result[int, str]) -> str {
+  match r {
+    Ok(v) => "ok #{v}"
+    Err(why) => "err #{why}"
+  }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{show(relay("ops"))}
+    $ echo #{show(relay("ウェブ"))}
+    $ echo #{last_member(keep(Low))} #{last_member(keep(High))}
+    $ echo #{last_member(settle(Low))} #{last_member(settle(High))}
+  }
+}

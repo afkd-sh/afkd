@@ -377,8 +377,8 @@ impl<'p> Scan<'_, 'p, '_> {
 
     fn match_stmt(&mut self, stmt: &'p MatchStmt) {
         self.expr(&stmt.value);
-        for arm in &stmt.arms {
-            let bound = arm.pattern.bindings().into_iter();
+        for (index, arm) in stmt.arms.iter().enumerate() {
+            let bound = stmt.may_bind(index).into_iter();
             self.locals.extend(bound.map(|name| name.name.as_str()));
             self.stmt(&arm.body);
         }
@@ -1724,7 +1724,12 @@ impl<'p> Resolver<'p, '_> {
         let value = self.run_expr(frame, &stmt.value)?;
         // A value no arm takes is the checker's.
         let mut taken = None;
-        for arm in &stmt.arms {
+        for (index, arm) in stmt.arms.iter().enumerate() {
+            // The last arm's bare word that names no member takes the value whole.
+            if let Some(word) = self.whole_word(frame.file, stmt, index) {
+                taken = Some((arm, vec![(word.name.as_str(), value.clone())]));
+                break;
+            }
             if let Some(bound) = self.takes(frame, &arm.pattern, &value)? {
                 taken = Some((arm, bound));
                 break;
@@ -2758,6 +2763,7 @@ fn matched<'p, 'v>(
 ) -> Option<Vec<(&'p PatternPlace, &'v Value)>> {
     match (&pattern.kind, value) {
         (PatternKind::Any | PatternKind::Error, _) => Some(Vec::new()),
+        (PatternKind::Bind(place), value) => Some(vec![(place, value)]),
         (PatternKind::Member { name, places }, Value::Str(word)) => {
             let bare = places.as_ref().is_none_or(Vec::is_empty);
             (bare && name.name == *word).then(Vec::new)

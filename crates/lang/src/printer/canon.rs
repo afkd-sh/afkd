@@ -603,12 +603,8 @@ fn if_binds(stmt: &IfStmt, name: &str) -> bool {
 
 /// Whether an arm of a `match` binds `name`, by its pattern or its statement.
 fn match_binds(stmt: &MatchStmt, name: &str) -> bool {
-    stmt.arms.iter().any(|arm| {
-        arm.pattern
-            .bindings()
-            .iter()
-            .any(|bound| bound.name == name)
-            || stmt_binds(&arm.body, name)
+    stmt.arms.iter().enumerate().any(|(index, arm)| {
+        stmt.may_bind(index).iter().any(|bound| bound.name == name) || stmt_binds(&arm.body, name)
     })
 }
 

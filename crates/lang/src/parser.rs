@@ -92,6 +92,8 @@ const MUT_ON_FIELD: &str =
     "drop the mut: a field changes through the mut name that holds its struct";
 const MUT_ON_DISCARD: &str = "drop the mut: _ binds nothing";
 const MUT_ON_LITERAL: &str = "drop the mut: a literal binds nothing";
+const MUT_ON_MEMBER: &str =
+    "drop the mut: a member binds through its places, as in Member(mut name)";
 const PLACE: &str = "a name to bind, _ or a literal";
 const MUT_ON_ASSIGNMENT: &str = "write mut before a name := declares: mut <name> := …";
 
@@ -3562,9 +3564,16 @@ impl<'s> Parser<'s> {
     }
 
     /// A match arm's pattern: `Member`, `Member(name, …)` with `_` for any place and a
-    /// literal for one the arm takes only when it equals it, or `_`.
+    /// literal for one the arm takes only when it equals it, `_`, or `mut name`, which
+    /// binds the whole value. A bare `name` reads as a member here; the resolver finds it
+    /// binds the whole value when it is the last arm's and names no member (§4.14).
     fn pattern(&mut self) -> PResult<Pattern> {
         let start = self.peek().span.start;
+        let mutable = if self.at_kw(Keyword::Mut) {
+            self.eat_binding_mut()
+        } else {
+            None
+        };
         let kind = match self.peek_kind() {
             TokenKind::Ident(word) if word == "_" => {
                 self.bump();
@@ -3573,14 +3582,25 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(_) => {
                 let name = self.ident("a member name")?;
                 match self.eat(&TokenKind::LParen) {
-                    None => PatternKind::Member { name, places: None },
-                    Some(open) => match self.pattern_places(open) {
-                        Some(places) => PatternKind::Member {
-                            name,
-                            places: Some(places),
-                        },
-                        None => PatternKind::Error,
+                    None => match mutable {
+                        Some(mutable) => PatternKind::Bind(PatternPlace {
+                            mutable: Some(mutable),
+                            span: name.span,
+                            kind: PlaceKind::Bind(name),
+                            trivia: Trivia::NONE,
+                        }),
+                        None => PatternKind::Member { name, places: None },
                     },
+                    Some(open) => {
+                        self.stray_mut(mutable, MUT_ON_MEMBER);
+                        match self.pattern_places(open) {
+                            Some(places) => PatternKind::Member {
+                                name,
+                                places: Some(places),
+                            },
+                            None => PatternKind::Error,
+                        }
+                    }
                 }
             }
             _ => {

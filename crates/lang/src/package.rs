@@ -1888,11 +1888,17 @@ impl AgentDecls<'_> {
 
     /// A `match`'s arms, each with the names its pattern binds in scope.
     fn match_stmt(&mut self, stmt: &mut ast::MatchStmt) {
-        for arm in &mut stmt.arms {
+        for index in 0..stmt.arms.len() {
             let outer = self.locals.len();
-            self.locals
-                .extend(arm.pattern.bindings().into_iter().map(|b| b.name.clone()));
-            self.stmt(&mut arm.body);
+            // The last arm's bare word is taken as bound, which it is unless it names a
+            // member, and the walk has no enums to tell.
+            let names: Vec<String> = stmt
+                .may_bind(index)
+                .into_iter()
+                .map(|b| b.name.clone())
+                .collect();
+            self.locals.extend(names);
+            self.stmt(&mut stmt.arms[index].body);
             self.locals.drain(outer..);
         }
     }

@@ -813,6 +813,8 @@ impl Evaluator<'_, '_> {
         };
         frame.push();
         match (&arm.pattern, value) {
+            // The whole value, as it is.
+            (Pattern::Bind(name), value) => frame.declare(name, value),
             (Pattern::Ok(Place::Bind(name)), Val::Ok(inner))
             | (Pattern::Err(Place::Bind(name)), Val::Err(inner)) => frame.declare(name, *inner),
             // Each place binds the value it stands for, in order.
@@ -832,7 +834,7 @@ impl Evaluator<'_, '_> {
     /// equals what the value carries there (§7.12).
     fn takes(pattern: &Pattern, value: &Val) -> bool {
         match (pattern, value) {
-            (Pattern::Any, _) => true,
+            (Pattern::Any | Pattern::Bind(_), _) => true,
             (Pattern::Ok(place), Val::Ok(inner)) | (Pattern::Err(place), Val::Err(inner)) => {
                 Self::holds(place, inner)
             }

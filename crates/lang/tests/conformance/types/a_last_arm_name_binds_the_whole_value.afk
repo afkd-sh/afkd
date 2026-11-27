@@ -1,0 +1,51 @@
+// case: fail
+// spec: 4.14
+// A last arm that is a bare name no enum has as a member takes every case no arm above it
+// names and binds the value whole, typed as the value after `match`: a mismatch is the
+// ordinary error at the name. A `mut` name takes every case wherever it stands, so an arm
+// after it, and a second catch-all, are the errors `_` gets; a member's name in the last
+// arm stays the member, and a name above the last arm is judged as a member.
+Level :: enum { Low, Medium, High }
+
+lane_of :: proc(name: str) -> result[str, str] {
+  Ok(name)
+}
+
+hand_on :: proc(name: str) -> result[nil, str] {
+  match lane_of(name) {
+    Ok(_) => Ok(nil)
+    e => e // error: expected result[nil, str], found result[str, str] // note: hand_on returns result[nil, str] (daemon.afk:14) // note: "e" is a result[str, str], declared here (daemon.afk:17)
+  }
+}
+
+after :: proc(level: Level) {
+  match level {
+    mut other => other = Low
+    Low => $ echo calm // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
+  }
+  match level {
+    mut other => other = Low
+    _ => $ echo rest // error: this arm never runs: _ above takes every case // hint: move _ last, or drop this arm
+  }
+  match level {
+    Low => $ echo calm
+    Medium => $ echo watch
+    High => $ echo loud
+    rest => $ echo #{rest}
+  }
+}
+
+member_last :: proc(level: Level) {
+  match level {
+    Medium => $ echo watch
+    High => $ echo loud
+    Low => $ echo calm
+  }
+  match level { // error: match does not cover Medium and High // hint: add an arm for each, or _ => … for the rest
+    Low => $ echo calm
+  }
+  match level { // error: match does not cover Medium and High // hint: add an arm for each, or _ => … for the rest
+    other => $ echo calm // error: Level has no member "other" // hint: its members are Low, Medium and High
+    Low => $ echo calm
+  }
+}

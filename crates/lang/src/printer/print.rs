@@ -989,6 +989,11 @@ impl<'s> Printer<'s> {
                 ])
             }
             PatternKind::Any => Doc::text("_"),
+            PatternKind::Bind(place) => Doc::text(format!(
+                "{}{}",
+                mut_word(place.mutable),
+                bound_name(place.name())
+            )),
             // A file that does not parse is never printed.
             PatternKind::Error => Doc::text(self.slice(arm.pattern.span)),
         };

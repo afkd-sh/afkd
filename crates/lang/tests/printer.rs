@@ -1491,6 +1491,35 @@ fn a_literal_place_prints_as_its_source_beside_the_names_and_discards() {
 }
 
 #[test]
+fn a_name_that_binds_the_whole_value_keeps_its_arm() {
+    // A last arm's bare name (§4.14), with or without the `mut` that lets the arm change it,
+    // prints as it is written, beside the member arms above it.
+    let before = r"go::proc(r:result[int,str],b:Build) {
+  match r {
+    Ok(v)=>stop()
+    e=>stop()
+  }
+  match b {
+    Queued=>stop()
+    mut   other=>stop()
+  }
+}
+";
+    let after = r"go :: proc(r: result[int, str], b: Build) {
+  match r {
+    Ok(v) => stop()
+    e => stop()
+  }
+  match b {
+    Queued => stop()
+    mut other => stop()
+  }
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn mut_stays_on_a_call_s_argument_and_a_proc_type_s_parameter() {
     // A `mut` stands before the value of an argument, after the name given to it, and before
     // the name of a proc type's parameter, which a type of a parameter and a type of a

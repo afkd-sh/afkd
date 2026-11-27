@@ -1199,7 +1199,9 @@ pub struct Pattern {
 
 impl Pattern {
     /// The names the pattern binds, in order: `v` of `Ok(v)` or `Err(v)`, `why` and `code`
-    /// of `Failed(why, code)`; a `_` binds nothing.
+    /// of `Failed(why, code)`, the `e` of `mut e`; a `_` binds nothing. A bare word with no
+    /// `mut` is not among them, as it binds only when it names no member (see
+    /// [`bare_word`](Self::bare_word)).
     #[must_use]
     pub fn bindings(&self) -> Vec<&Ident> {
         self.bound_places()
@@ -1219,10 +1221,39 @@ impl Pattern {
                 .iter()
                 .filter(|place| place.name().is_some())
                 .collect(),
+            PatternKind::Bind(place) => vec![place],
             PatternKind::Member { places: None, .. } | PatternKind::Any | PatternKind::Error => {
                 Vec::new()
             }
         }
+    }
+
+    /// The word of a pattern that is a bare name, `Low` or `e`: a member of the matched
+    /// type, or, as the last arm and when it names no member, the whole value bound
+    /// (reference §4.14). Which of them it is, only the resolver can tell.
+    #[must_use]
+    pub fn bare_word(&self) -> Option<&Ident> {
+        match &self.kind {
+            PatternKind::Member { name, places: None } => Some(name),
+            _ => None,
+        }
+    }
+}
+
+impl MatchStmt {
+    /// The names `arm` of the match may bind: its pattern's, and the bare word of the last
+    /// arm, which binds the whole value when it names no member. For a reader with no types
+    /// and no enums, which takes the name as bound.
+    #[must_use]
+    pub fn may_bind(&self, index: usize) -> Vec<&Ident> {
+        let Some(arm) = self.arms.get(index) else {
+            return Vec::new();
+        };
+        let mut names = arm.pattern.bindings();
+        if index + 1 == self.arms.len() {
+            names.extend(arm.pattern.bare_word());
+        }
+        names
     }
 }
 
@@ -1239,6 +1270,10 @@ pub enum PatternKind {
     },
     /// `_`: every case no arm above it takes.
     Any,
+    /// `mut e`: every case no arm above it takes, the value bound whole to a name the arm
+    /// may change. Written without the `mut`, as `e`, a last arm's bare word reads as a
+    /// [`Member`](Self::Member) until the resolver finds it names no member.
+    Bind(PatternPlace),
     /// Stands in for an arm that could not be read; the error is already reported, and
     /// it takes every case, so none is reported missing.
     Error,
@@ -2063,4 +2098,57 @@ impl Trivia {
 fn extend(list: &mut Vec<Comment>, comments: impl ExactSizeIterator<Item = Comment>) {
     list.reserve_exact(comments.len());
     list.extend(comments);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeclValue, Item, MatchStmt, PatternKind, StmtKind};
+    use crate::parser::parse;
+
+    /// The first `match` of the one proc `src` declares.
+    fn first_match(src: &str) -> MatchStmt {
+        let parsed = parse(src, &[]);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let Some(Item::Decl(decl)) = parsed.file.items.into_iter().next() else {
+            panic!("no declaration in {src:?}");
+        };
+        let DeclValue::Proc(proc) = decl.value else {
+            panic!("no proc in {src:?}");
+        };
+        match proc.body.stmts.into_iter().next().map(|stmt| stmt.kind) {
+            Some(StmtKind::Match(stmt)) => stmt,
+            other => panic!("no match in {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_mut_name_binds_the_name_with_its_mut() {
+        let stmt = first_match(
+            "p :: proc() {\n  match r {\n    Ok(v) => stop()\n    mut e => stop()\n  }\n}\n",
+        );
+        let pattern = &stmt.arms[1].pattern;
+        assert!(matches!(pattern.kind, PatternKind::Bind(_)));
+        let names: Vec<&str> = pattern.bindings().iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["e"]);
+        let places = pattern.bound_places();
+        assert_eq!(places.len(), 1);
+        assert!(places[0].mutable.is_some());
+        assert_eq!(places[0].name().map(|n| n.name.as_str()), Some("e"));
+        // A word without `mut` is a member's until the resolver finds it names none.
+        assert!(stmt.arms[0].pattern.bare_word().is_none());
+    }
+
+    #[test]
+    fn a_bare_word_may_bind_only_in_the_last_arm() {
+        let stmt =
+            first_match("p :: proc() {\n  match r {\n    Low => stop()\n    e => stop()\n  }\n}\n");
+        assert_eq!(stmt.arms[1].pattern.bindings().len(), 0);
+        assert_eq!(
+            stmt.arms[1].pattern.bare_word().map(|n| n.name.as_str()),
+            Some("e")
+        );
+        assert_eq!(stmt.may_bind(0).len(), 0);
+        let last: Vec<&str> = stmt.may_bind(1).iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(last, ["e"]);
+    }
 }

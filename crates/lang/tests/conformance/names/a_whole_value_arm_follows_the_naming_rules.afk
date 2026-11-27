@@ -1,0 +1,43 @@
+// case: fail
+// spec: 4.14, 4.3
+// The name a last arm binds the whole value to is a local of that arm, as `Ok(v)`'s is: it
+// reuses no parameter's or local's name of its proc, and changing it takes `mut`.
+lane_of :: proc(name: str) -> result[str, str] {
+  Ok(name)
+}
+
+reuse :: proc(name: str) -> result[str, str] {
+  seen := 1
+  match lane_of(name) {
+    Ok(v) => Ok(v)
+    name => name // error: "name" is already declared
+  }
+}
+
+again :: proc(name: str) -> result[str, str] {
+  seen := 1
+  match lane_of(name) {
+    Ok(v) => Ok(v)
+    seen => seen // error: "seen" is already declared
+  }
+}
+
+unchanged :: proc(name: str) -> result[str, str] {
+  match lane_of(name) {
+    Ok(v) => Ok(v)
+    e => {
+      e = Ok("none") // error: `e` is not mut // hint: write mut before it where the arm binds it: mut e
+      e
+    }
+  }
+}
+
+changed :: proc(name: str) -> result[str, str] {
+  match lane_of(name) {
+    Ok(v) => Ok(v)
+    mut e => {
+      e = Ok("none")
+      e
+    }
+  }
+}

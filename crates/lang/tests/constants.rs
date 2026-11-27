@@ -340,6 +340,78 @@ N :: why()
 }
 
 #[test]
+fn a_proc_at_load_binds_the_whole_value_in_its_last_arm() {
+    // reference §4.14: a last arm that is a name no enum has as a member takes what no arm
+    // above it names and binds the value whole, as a run's does: a result handed on, an enum's
+    // member as it is, a `mut` name the arm changes; a member's word there stays the member.
+    let dir = config_dir(&[(
+        "daemon.afk",
+        r#"
+Level :: enum { Low, Medium, High }
+
+lane :: proc(name: str) -> result[int, str] {
+  if name == "ops" {
+    return Ok(1)
+  }
+  Err("no lane — 日本")
+}
+
+relay :: proc(name: str) -> result[int, str] {
+  match lane(name) {
+    Ok(n) => Ok(n + 10)
+    e => e
+  }
+}
+
+show :: proc(r: result[int, str]) -> str {
+  match r {
+    Ok(n) => "ok #{n}"
+    Err(why) => "err #{why}"
+  }
+}
+
+word :: proc(level: Level) -> str {
+  match level {
+    Low => "low"
+    Medium => "medium"
+    High => "high"
+  }
+}
+
+keep :: proc(level: Level) -> Level {
+  match level {
+    Low => Medium
+    other => other
+  }
+}
+
+settle :: proc(level: Level) -> Level {
+  match level {
+    Low => Low
+    mut other => {
+      other = Low
+      other
+    }
+  }
+}
+
+Ok_Lane  :: show(relay("ops"))
+Err_Lane :: show(relay("web"))
+Kept     :: word(keep(High))
+Moved    :: word(settle(High))
+"#,
+    )]);
+    let out = evaluated(dir.path(), &[], &[], "main");
+    assert!(out.contains("Ok_Lane [Ok_Lane] = \"ok 11\"\n"), "{out}");
+    assert!(
+        out.contains("Err_Lane [Err_Lane] = \"err no lane — 日本\"\n"),
+        "{out}"
+    );
+    assert!(out.contains("Kept [Kept] = \"high\"\n"), "{out}");
+    assert!(out.contains("Moved [Moved] = \"low\"\n"), "{out}");
+}
+
+#[test]
 fn a_proc_at_load_changes_the_variable_it_is_passed_mut() {
     // reference §5.2, §6.2: a proc a constant calls at load changes what its `mut` parameter
     // is passed, a local, a field of it and an item of another, as a run's call does, and the

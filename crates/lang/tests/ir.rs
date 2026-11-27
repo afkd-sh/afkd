@@ -158,6 +158,80 @@ pick :: proc(found: result[list[str], str], build: Build) -> int {
     assert_eq!(arms[1].pattern, Pattern::Ok(Place::Bind("w".into())));
 }
 
+/// A last arm that is a bare name no enum has as a member, and a `mut` name, lower to a
+/// pattern that binds the whole value; a member's word in the last arm stays the member.
+#[test]
+fn a_whole_value_arm_lowers_to_a_bind() {
+    let program = ir_of(
+        r"
+Level :: enum { Low, High }
+
+hand_on :: proc(found: result[int, str]) -> result[int, str] {
+  match found {
+    Ok(v) => Ok(v + 1)
+    e => e
+  }
+}
+
+settle :: proc(level: Level) -> Level {
+  match level {
+    Low => Low
+    mut other => {
+      other = High
+      other
+    }
+  }
+}
+
+last :: proc(level: Level) -> int {
+  match level {
+    High => 1
+    Low => 0
+  }
+}
+",
+        &[],
+    );
+    let patterns = |name: &str| -> Vec<Pattern> {
+        let proc = program
+            .procs
+            .iter()
+            .find(|proc| proc.origin.identity == name)
+            .unwrap_or_else(|| panic!("proc {name}: {:?}", program.procs));
+        let Some(Stmt {
+            kind: StmtKind::Return(values),
+            ..
+        }) = proc.code.body.stmts.last()
+        else {
+            panic!("a returned match: {:?}", proc.code.body.stmts);
+        };
+        let [Expr::Match { arms, .. }] = values.as_slice() else {
+            panic!("a match: {values:?}");
+        };
+        arms.iter().map(|arm| arm.pattern.clone()).collect()
+    };
+    assert_eq!(
+        patterns("hand_on"),
+        [
+            Pattern::Ok(Place::Bind("v".into())),
+            Pattern::Bind("e".into())
+        ]
+    );
+    assert_eq!(
+        patterns("settle")[1],
+        Pattern::Bind("other".into()),
+        "a mut name"
+    );
+    assert_eq!(
+        patterns("last")[1],
+        Pattern::Member {
+            name: "Low".into(),
+            places: vec![],
+        },
+        "a member's word is the member"
+    );
+}
+
 #[test]
 fn the_before_after_task_is_a_resolved_statement_tree() {
     let program = ir_of(include_str!("fixtures/before_after.afk"), &[]);
