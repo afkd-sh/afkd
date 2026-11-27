@@ -595,19 +595,32 @@ pub struct MatchArm {
 /// A match arm's pattern (§7.12).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pattern {
-    /// `Ok(v)`: a result that worked, its value bound to `v`; `None` for `Ok(_)`.
-    Ok(Option<String>),
-    /// `Err(e)`: a result that did not, its error bound to `e`; `None` for `Err(_)`.
-    Err(Option<String>),
-    /// `Member` or `Member(a, _)`: an enum value, by its member.
+    /// `Ok(v)`: a result that worked, its value held by the place: bound to `v`, `Ok(_)`
+    /// takes any, `Ok([ ])` only an empty list.
+    Ok(Place),
+    /// `Err(e)`: a result that did not, its error held by the place.
+    Err(Place),
+    /// `Member` or `Member(a, _, 1)`: an enum value, by its member.
     Member {
         /// The member's name.
         name: String,
-        /// The names its places bind, in order, `None` for `_`; empty for `Member`.
-        binds: Vec<Option<String>>,
+        /// Its places, in order, each holding the value the member carries there; empty
+        /// for `Member`.
+        places: Vec<Place>,
     },
     /// `_`: any value.
     Any,
+}
+
+/// One place of a member pattern.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Place {
+    /// A name: takes any value and binds it.
+    Bind(String),
+    /// `_`: takes any value.
+    Skip,
+    /// A literal: takes only a value equal to it, by `==`.
+    Literal(Value),
 }
 
 /// `for binds in iter { }`.

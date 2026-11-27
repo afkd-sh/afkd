@@ -2803,6 +2803,26 @@ daemon.afk:8:5: error: Ok has two arms
     ^^^^^
   note: the first is here (daemon.afk:7)
   hint: merge them into one arm
+== parse/a_match_place_that_is_a_list_with_items ==
+daemon.afk:7:8: error: a list place is the empty list [ ]
+    Ok([ 1 ]) => $ echo one
+       ^^^^^
+  hint: bind it and test it in the arm
+== check/a_match_literal_of_another_type_than_its_place ==
+daemon.afk:7:8: error: cannot compare int with str
+    Ok("half") => $ echo half
+       ^^^^^^
+  hint: compare values of one type
+== check/a_match_nil_at_a_place_that_is_never_nil ==
+daemon.afk:7:8: error: Ok's value is an int, which is never nil
+    Ok(nil) => $ echo nothing
+       ^^^
+  hint: only a T? may be nil, and an int always holds a value: drop the literal
+== check/a_match_nil_at_a_place_that_is_always_nil ==
+daemon.afk:4:8: error: Ok's value is always nil
+    Ok(nil) => $ echo made
+       ^^^
+  hint: it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …
 == check/a_match_missing_a_case ==
 daemon.afk:4:3: error: match does not cover Medium and High
   match level {

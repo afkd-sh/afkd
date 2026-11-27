@@ -3057,6 +3057,26 @@ fn cases() -> Vec<Case> {
             "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(v) => $ echo #{v}\n    Ok(w) => $ echo #{w}\n    Err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
+            "parse/a_match_place_that_is_a_list_with_items",
+            "a list place is the empty list [ ]",
+            "half :: proc(n: int) -> result[list[int], str] {\n  return Ok([ n ])\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok([ 1 ]) => $ echo one\n    Ok(w) => $ echo #{len(w)}\n    Err(e) => fail(e)\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_match_literal_of_another_type_than_its_place",
+            "cannot compare int with str",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(\"half\") => $ echo half\n    Ok(v) => $ echo #{v}\n    Err(e) => fail(e)\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_match_nil_at_a_place_that_is_never_nil",
+            "Ok's value is an int, which is never nil",
+            "half :: proc(n: int) -> result[int, str] {\n  return Ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    Ok(nil) => $ echo nothing\n    Ok(v) => $ echo #{v}\n    Err(e) => fail(e)\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_match_nil_at_a_place_that_is_always_nil",
+            "Ok's value is always nil",
+            "import \"std:fs\"\ngo :: proc() {\n  match fs.make_dir(\"/srv/キャッシュ ✓\") {\n    Ok(nil) => $ echo made\n    Ok(_) => $ echo again\n    Err(e) => fail(e.message)\n  }\n}\n",
+        ),
+        main_case(
             "check/a_match_missing_a_case",
             "match does not cover Medium and High",
             "Level :: enum { Low, Medium, High }\n\ngo :: proc(level: Level) {\n  match level {\n    Low => $ echo 日本\n  }\n}\n",
@@ -4071,7 +4091,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 509;
+const SITES: usize = 513;
 
 #[test]
 fn the_catalogue_covers_every_site() {

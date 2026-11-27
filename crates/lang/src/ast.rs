@@ -1204,7 +1204,7 @@ impl Pattern {
     pub fn bindings(&self) -> Vec<&Ident> {
         self.bound_places()
             .into_iter()
-            .filter_map(|place| place.name.as_ref())
+            .filter_map(|place| place.name())
             .collect()
     }
 
@@ -1215,7 +1215,10 @@ impl Pattern {
             PatternKind::Member {
                 places: Some(places),
                 ..
-            } => places.iter().filter(|place| place.name.is_some()).collect(),
+            } => places
+                .iter()
+                .filter(|place| place.name().is_some())
+                .collect(),
             PatternKind::Member { places: None, .. } | PatternKind::Any | PatternKind::Error => {
                 Vec::new()
             }
@@ -1241,17 +1244,39 @@ pub enum PatternKind {
     Error,
 }
 
-/// One place of a member pattern: `why` or `_` of `Failed(why, _)`.
+/// One place of a member pattern: `why`, `_` or `1` of `Failed(why, 1)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternPlace {
     /// The `mut` that lets the arm change what it binds.
     pub mutable: Option<Span>,
-    /// The name it binds; `None` for `_`.
-    pub name: Option<Ident>,
+    /// What the place does with the value it holds.
+    pub kind: PlaceKind,
     /// The place's span.
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
+}
+
+impl PatternPlace {
+    /// The name the place binds; `None` for `_` and for a literal.
+    #[must_use]
+    pub fn name(&self) -> Option<&Ident> {
+        match &self.kind {
+            PlaceKind::Bind(name) => Some(name),
+            PlaceKind::Skip | PlaceKind::Literal(_) => None,
+        }
+    }
+}
+
+/// What a [`PatternPlace`] does with the value it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaceKind {
+    /// A name: binds the value.
+    Bind(Ident),
+    /// `_`: takes any value and binds nothing.
+    Skip,
+    /// A literal: the arm takes the value only when it equals this (reference §4.14).
+    Literal(Expr),
 }
 
 /// `with scope { }` where a value stands; as a statement it is [`StmtKind::With`].

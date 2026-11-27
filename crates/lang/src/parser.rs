@@ -11,9 +11,9 @@ use crate::ast::{
     DefKind, Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File,
     ForHead, ForIter, ForStmt, Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, JailedExpr,
     LetName, MapEntry, MapKey, MatchArm, MatchStmt, Member, MemberValue, ParallelBody, Param,
-    Pattern, PatternKind, PatternPlace, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting,
-    SettingValue, ShellLine, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl,
-    Test, Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
+    Pattern, PatternKind, PatternPlace, PlaceKind, Proc, ProcType, QName, SchemaDecl, SchemaField,
+    Setting, SettingValue, ShellLine, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
+    StructDecl, Test, Trivia, Type, TypeKind, TypeParam, UnaryOp, WithExpr,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
@@ -91,6 +91,8 @@ const MUT_ON_LOOP_VARIABLE: &str =
 const MUT_ON_FIELD: &str =
     "drop the mut: a field changes through the mut name that holds its struct";
 const MUT_ON_DISCARD: &str = "drop the mut: _ binds nothing";
+const MUT_ON_LITERAL: &str = "drop the mut: a literal binds nothing";
+const PLACE: &str = "a name to bind, _ or a literal";
 const MUT_ON_ASSIGNMENT: &str = "write mut before a name := declares: mut <name> := …";
 
 /// The member of a result that worked (§5.4): `Ok(value)` builds one, and `Ok(v)` matches
@@ -3559,7 +3561,8 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// A match arm's pattern: `Member`, `Member(name, …)` with `_` for any place, or `_`.
+    /// A match arm's pattern: `Member`, `Member(name, …)` with `_` for any place and a
+    /// literal for one the arm takes only when it equals it, or `_`.
     fn pattern(&mut self) -> PResult<Pattern> {
         let start = self.peek().span.start;
         let kind = match self.peek_kind() {
@@ -3597,15 +3600,65 @@ impl<'s> Parser<'s> {
     fn pattern_places(&mut self, open: Span) -> Option<Vec<PatternPlace>> {
         let (places, whole) = self.comma_items(open, Noun::Places, |p| {
             let mutable = p.eat_binding_mut();
-            let place = p.ident("a name to bind, or _")?;
+            if p.at_literal_place() {
+                return p.literal_place(mutable);
+            }
+            let place = p.ident(PLACE)?;
             Ok(PatternPlace {
                 mutable,
                 span: place.span,
-                name: (place.name != "_").then_some(place),
+                kind: if place.name == "_" {
+                    PlaceKind::Skip
+                } else {
+                    PlaceKind::Bind(place)
+                },
                 trivia: Trivia::NONE,
             })
         });
         whole.then_some(places)
+    }
+
+    /// Whether a literal starts here, where a place is read: a string, an int, `true`,
+    /// `false`, `nil`, a list or a map.
+    fn at_literal_place(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Str(_)
+                | TokenKind::Fenced(_)
+                | TokenKind::Int(_)
+                | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil)
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+        )
+    }
+
+    /// A literal place, `mutable` the `mut` written before it. A list or map with items,
+    /// and a string that interpolates, are reported: a place holds no more than the
+    /// literal that equals what a member carries.
+    fn literal_place(&mut self, mutable: Option<Span>) -> PResult<PatternPlace> {
+        self.stray_mut(mutable, MUT_ON_LITERAL);
+        let value = self.primary()?;
+        let refused = match &value.kind {
+            ExprKind::List(items) if !items.is_empty() => {
+                Some("a list place is the empty list [ ]")
+            }
+            ExprKind::Map(entries) if !entries.is_empty() => {
+                Some("a map place is the empty map { }")
+            }
+            ExprKind::Str(lit) if lit.plain().is_none() => Some("a literal place holds no #{…}"),
+            _ => None,
+        };
+        if let Some(message) = refused {
+            self.diags.push(
+                Diagnostic::error(value.span, message).hint("bind it and test it in the arm"),
+            );
+        }
+        Ok(PatternPlace {
+            mutable: None,
+            span: value.span,
+            kind: PlaceKind::Literal(value),
+            trivia: Trivia::NONE,
+        })
     }
 
     /// What follows an `if`'s block. An `else` on the next line is reported, and the

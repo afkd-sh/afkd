@@ -1,0 +1,36 @@
+// case: fail
+// spec: 4.14
+// An arm with a literal place covers nothing: a match whose only arm for a member has one
+// does not cover it, and an arm with literals after the member's full arm is the second
+// arm for it. A full arm after the arms with literals is reachable, and no error.
+Build :: enum { Queued, Failed(str, int) }
+
+lane_of :: proc(name: str) -> result[list[str], str] {
+  Err("no lane named #{name} — 日本")
+}
+
+route :: proc(name: str, build: Build) {
+  match lane_of(name) { // error: match does not cover Ok // hint: add an arm for it: Ok(v) => …, or _ => … for the rest
+    Ok([ ]) => $ echo empty
+    Err(e) => $ echo #{e}
+  }
+  match build { // error: match does not cover Failed // hint: add an arm for it: Failed(_, _) => …, or _ => … for the rest
+    Queued => $ echo queued
+    Failed(_, 1) => $ echo one
+  }
+  match lane_of(name) {
+    Ok(items) => $ echo #{len(items)}
+    Ok([ ]) => $ echo empty // error: Ok has two arms // note: the first is here (daemon.afk:22) // hint: merge them into one arm
+    Err(_) => $ echo none
+  }
+  match build {
+    Failed(_, 1) => $ echo one
+    Failed(why, 2) => $ echo #{why}
+    Failed(_, _) => $ echo other
+    Queued => $ echo queued
+  }
+  match lane_of(name) {
+    Ok([ ]) => $ echo empty
+    _ => $ echo rest
+  }
+}

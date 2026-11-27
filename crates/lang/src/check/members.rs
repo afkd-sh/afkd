@@ -8,12 +8,12 @@ use std::rc::Rc;
 
 use super::shown::ShownName;
 use super::{enum_type, no_member_of, Cases, Checker, DeclKey, Scope, Target, Why, VALUE};
-use crate::ast::{self, Arg, DeclValue, Expr, ExprKind, Member, PatternKind};
+use crate::ast::{self, Arg, DeclValue, Expr, ExprKind, Member, PatternKind, PlaceKind};
 use crate::diag::{Diagnostic, Span};
 use crate::parser::{result_member, NAMELESS_VALUES};
 use crate::resolve::{flatten, member_key, member_span};
 use crate::suggest::snippet;
-use crate::types::{EnumType, Type};
+use crate::types::{with_article as a, EnumType, Type};
 
 /// A member of an enum: its name, and the types of the values it carries, each typed in
 /// the declaration's file; none for a member that carries nothing.
@@ -324,6 +324,90 @@ impl<'a> Checker<'a> {
         let hint = format!("write {pattern_shown}");
         self.push(sc.file, Diagnostic::error(pattern.span, message).hint(hint));
         unknown()
+    }
+
+    /// Judges the literal places of `pattern`, an arm of a match whose places have the
+    /// types `places`, one each, as a comparison of the place with the literal is judged
+    /// (§6.3): the types must join, the joined type compare, and `nil` meet a `T?`. Whether
+    /// the arm has any literal place, which is the arm's whole difference to coverage.
+    pub(super) fn literal_places(
+        &mut self,
+        sc: &mut Scope<'a>,
+        pattern: &'a ast::Pattern,
+        places: &[Type],
+    ) -> bool {
+        let PatternKind::Member {
+            name,
+            places: Some(written),
+        } = &pattern.kind
+        else {
+            return false;
+        };
+        let mut any = false;
+        for (i, place) in written.iter().enumerate() {
+            let PlaceKind::Literal(literal) = &place.kind else {
+                continue;
+            };
+            any = true;
+            let held = places.get(i).cloned().unwrap_or(Type::Unknown);
+            let shown = if written.len() == 1 {
+                format!("{}'s value", name.name)
+            } else {
+                format!("{}'s value {}", name.name, i + 1)
+            };
+            self.literal_place(sc, literal, &held, &shown, place.span);
+        }
+        any
+    }
+
+    /// Judges the one `literal` against the place of type `held`, written `shown` in a
+    /// message.
+    fn literal_place(
+        &mut self,
+        sc: &mut Scope<'a>,
+        literal: &'a Expr,
+        held: &Type,
+        shown: &str,
+        span: Span,
+    ) {
+        if matches!(literal.kind, ExprKind::Nil) {
+            match held {
+                Type::Optional(_) | Type::Never | Type::Unknown => {}
+                Type::Result(..) => self.not_comparable_as(sc, span, shown, held),
+                Type::Nil => self.push(
+                    sc.file,
+                    Diagnostic::error(span, format!("{shown} is always nil")).hint(
+                        "it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …",
+                    ),
+                ),
+                _ => self.push(
+                    sc.file,
+                    Diagnostic::error(span, format!("{shown} is {}, which is never nil", a(held)))
+                        .hint(format!(
+                            "only a T? may be nil, and {} always holds a value: drop the literal",
+                            a(held)
+                        )),
+                ),
+            }
+            return;
+        }
+        let ty = self.expr(
+            sc,
+            literal,
+            self.contextual(sc, literal).then_some(held),
+            VALUE,
+        );
+        match held.join(&ty) {
+            None => self.push(
+                sc.file,
+                Diagnostic::error(span, format!("cannot compare {held} with {ty}"))
+                    .hint("compare values of one type"),
+            ),
+            Some(joined) if !self.comparable(&joined) => {
+                self.not_comparable_as(sc, span, shown, &joined);
+            }
+            Some(_) => {}
+        }
     }
 
     /// Types `args`, a build's values no place takes, with nothing expected of them:

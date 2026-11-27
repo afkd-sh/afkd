@@ -10,9 +10,9 @@ use std::time::Duration;
 
 pub use afkd_lang::stdcore::MAX_TEXT;
 
-use afkd_lang::ast::DefKind;
+use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::consts;
-use afkd_lang::ir::{self, Arg, Iter, Pattern, ShellLine, ShellPart, StmtKind};
+use afkd_lang::ir::{self, Arg, Iter, Pattern, Place, ShellLine, ShellPart, StmtKind};
 use afkd_lang::{written_name, Agent, LifecycleAction, Queue, Secrets, Value, Workflow};
 use serde::{Deserialize, Serialize};
 
@@ -808,25 +808,17 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<&'m ir::MatchArm, Fault> {
         let value = self.eval(frame, value, ctx)?;
-        let takes = |pattern: &Pattern| match (pattern, &value) {
-            (Pattern::Ok(_), Val::Ok(_)) | (Pattern::Err(_), Val::Err(_)) | (Pattern::Any, _) => {
-                true
-            }
-            (Pattern::Member { name, binds }, Val::Str(word)) => binds.is_empty() && name == word,
-            (Pattern::Member { name, .. }, Val::Member(member)) => *name == member.name,
-            _ => false,
-        };
-        let Some(arm) = arms.iter().find(|arm| takes(&arm.pattern)) else {
+        let Some(arm) = arms.iter().find(|arm| Self::takes(&arm.pattern, &value)) else {
             return Err(frame.fault(format!("no arm of the match takes {}", value.describe())));
         };
         frame.push();
         match (&arm.pattern, value) {
-            (Pattern::Ok(Some(name)), Val::Ok(inner))
-            | (Pattern::Err(Some(name)), Val::Err(inner)) => frame.declare(name, *inner),
+            (Pattern::Ok(Place::Bind(name)), Val::Ok(inner))
+            | (Pattern::Err(Place::Bind(name)), Val::Err(inner)) => frame.declare(name, *inner),
             // Each place binds the value it stands for, in order.
-            (Pattern::Member { binds, .. }, Val::Member(member)) => {
-                for (bind, value) in binds.iter().zip(member.values) {
-                    if let Some(name) = bind {
+            (Pattern::Member { places, .. }, Val::Member(member)) => {
+                for (place, value) in places.iter().zip(member.values) {
+                    if let Place::Bind(name) = place {
                         frame.declare(name, value);
                     }
                 }
@@ -834,6 +826,37 @@ impl Evaluator<'_, '_> {
             _ => {}
         }
         Ok(arm)
+    }
+
+    /// Whether `pattern` takes `value`: its case is the value's, and each literal place
+    /// equals what the value carries there (§7.12).
+    fn takes(pattern: &Pattern, value: &Val) -> bool {
+        match (pattern, value) {
+            (Pattern::Any, _) => true,
+            (Pattern::Ok(place), Val::Ok(inner)) | (Pattern::Err(place), Val::Err(inner)) => {
+                Self::holds(place, inner)
+            }
+            (Pattern::Member { name, places }, Val::Str(word)) => places.is_empty() && name == word,
+            (Pattern::Member { name, places }, Val::Member(member)) if *name == member.name => {
+                places
+                    .iter()
+                    .zip(&member.values)
+                    .all(|(place, carried)| Self::holds(place, carried))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `place` takes `carried`: a name or `_` takes any value, a literal only a
+    /// value equal to it by `==`.
+    fn holds(place: &Place, carried: &Val) -> bool {
+        match place {
+            Place::Bind(_) | Place::Skip => true,
+            Place::Literal(literal) => {
+                value::binary(BinaryOp::Eq, carried, &Val::from_value(literal))
+                    == Ok(Val::Bool(true))
+            }
+        }
     }
 
     /// `for` (§7.5): the collection or the range bounds evaluated once, before the

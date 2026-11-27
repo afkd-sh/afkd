@@ -14,8 +14,8 @@ use std::ptr;
 
 use super::{
     Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, MadeAgent, MadeArg,
-    MatchArm, Origin, ParallelBody, Param, Part, Pattern, PluginConfig, Proc, Program, Queue,
-    Sandbox, Service, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
+    MatchArm, Origin, ParallelBody, Param, Part, Pattern, Place, PluginConfig, Proc, Program,
+    Queue, Sandbox, Service, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
     ToolItem, ToolItems, ToolList,
 };
 use crate::ast::{
@@ -2059,29 +2059,39 @@ impl<'a> Builder<'a> {
         None
     }
 
+    /// One place of a member pattern: a literal is folded to its value at load.
+    fn place(&mut self, cx: &mut Cx<'_>, place: &ast::PatternPlace) -> Place {
+        match &place.kind {
+            ast::PlaceKind::Bind(name) => Place::Bind(name.name.clone()),
+            ast::PlaceKind::Skip => Place::Skip,
+            ast::PlaceKind::Literal(value) => Place::Literal(self.fold(cx, value)),
+        }
+    }
+
     /// A match arm, its body built with the names its pattern binds in scope, its last
     /// statement as `tail` says.
     fn arm(&mut self, cx: &mut Cx<'_>, arm: &ast::MatchArm, tail: Tail) -> MatchArm {
-        let bound = |name: &Option<ast::Ident>| name.as_ref().map(|name| name.name.clone());
         let pattern = match &arm.pattern.kind {
             // No enum's `Ok` or `Err` member carries values, so places make it a result's.
             ast::PatternKind::Member {
                 name,
                 places: Some(places),
             } if result_member(&name.name).is_some() => {
-                let bind = places.first().and_then(|place| bound(&place.name));
+                let place = places
+                    .first()
+                    .map_or(Place::Skip, |place| self.place(cx, place));
                 if name.name == parser::OK_MEMBER {
-                    Pattern::Ok(bind)
+                    Pattern::Ok(place)
                 } else {
-                    Pattern::Err(bind)
+                    Pattern::Err(place)
                 }
             }
             ast::PatternKind::Member { name, places } => Pattern::Member {
                 name: name.name.clone(),
-                binds: places
+                places: places
                     .iter()
                     .flatten()
-                    .map(|place| bound(&place.name))
+                    .map(|place| self.place(cx, place))
                     .collect(),
             },
             // A broken arm is reported, so the program never lowers.

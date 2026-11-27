@@ -1,0 +1,29 @@
+// case: fail
+// spec: 4.14, 3.3
+// A literal place is judged as a comparison of the place with the literal is: a literal of
+// another type than the place's, `nil` for a place that is never nil, and a literal of a
+// type that does not compare are each the one error, naming the place.
+Build :: enum { Queued, Failed(str, int), Tagged(list[str], map[str, int]) }
+
+route :: proc(word: result[str, str], build: Build, found: result[nil, str]) {
+  match word {
+    Ok(1) => $ echo int // error: cannot compare str with int // hint: compare values of one type
+    Ok(true) => $ echo bool // error: cannot compare str with bool // hint: compare values of one type
+    Ok(nil) => $ echo nil // error: Ok's value is a str, which is never nil // hint: only a T? may be nil, and a str always holds a value: drop the literal
+    Ok([ ]) => $ echo list // error: cannot compare str with list // hint: compare values of one type
+    Err("日本") => $ echo ok
+    _ => $ echo rest
+  }
+  match build {
+    Queued => $ echo queued
+    Failed("赤", "x") => $ echo str // error: cannot compare int with str // hint: compare values of one type
+    Failed(0, 1) => $ echo int // error: cannot compare str with int // hint: compare values of one type
+    Failed(nil, nil) => $ echo nil // error: Failed's value 1 is a str, which is never nil // error: Failed's value 2 is an int, which is never nil
+    Tagged({ }, [ ]) => { } // error: cannot compare list[str] with map // error: cannot compare map[str, int] with list
+    _ => $ echo rest
+  }
+  match found {
+    Ok(nil) => $ echo nothing // error: Ok's value is always nil // hint: it is what a result[nil, E] carries on Ok: match the result, Ok(_) => …
+    _ => $ echo rest
+  }
+}

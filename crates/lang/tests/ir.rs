@@ -8,7 +8,7 @@ use std::path::Path;
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
-    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Origin, Param, Part, Pattern, PluginConfig,
+    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Origin, Param, Part, Pattern, Place, PluginConfig,
     Program, Quote, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
 };
 use afkd_lang::{Entries, Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
@@ -101,6 +101,63 @@ fn made_args(stmt: &Stmt) -> Vec<(&str, &Expr)> {
         .collect()
 }
 
+/// A literal place lowers to the value it folds to, beside the places that bind or skip.
+#[test]
+fn a_literal_place_lowers_to_its_value() {
+    let program = ir_of(
+        r"
+Build :: enum { Queued, Failed(str, int) }
+
+pick :: proc(found: result[list[str], str], build: Build) -> int {
+  match build {
+    Failed(_, 1) => return 9
+    Failed(why, code) => return code
+    _ => { }
+  }
+  match found {
+    Ok([ ]) => return 0
+    Ok(w) => return 1
+    Err(_) => return 2
+  }
+}
+",
+        &[],
+    );
+    let [pick] = program.procs.as_slice() else {
+        panic!("one proc: {:?}", program.procs);
+    };
+    let stmts = &pick.code.body.stmts;
+    let StmtKind::Match { arms, .. } = &stmts[0].kind else {
+        panic!("a match: {:?}", stmts[0]);
+    };
+    assert_eq!(
+        arms[0].pattern,
+        Pattern::Member {
+            name: "Failed".into(),
+            places: vec![Place::Skip, Place::Literal(Value::Int(1))],
+        }
+    );
+    assert_eq!(
+        arms[1].pattern,
+        Pattern::Member {
+            name: "Failed".into(),
+            places: vec![Place::Bind("why".into()), Place::Bind("code".into())],
+        }
+    );
+    // The proc's last statement gives its value, so its match is a returned one.
+    let StmtKind::Return(values) = &stmts[1].kind else {
+        panic!("a return: {:?}", stmts[1]);
+    };
+    let [Expr::Match { arms, .. }] = values.as_slice() else {
+        panic!("a match: {values:?}");
+    };
+    assert_eq!(
+        arms[0].pattern,
+        Pattern::Ok(Place::Literal(Value::List(vec![])))
+    );
+    assert_eq!(arms[1].pattern, Pattern::Ok(Place::Bind("w".into())));
+}
+
 #[test]
 fn the_before_after_task_is_a_resolved_statement_tree() {
     let program = ir_of(include_str!("fixtures/before_after.afk"), &[]);
@@ -154,7 +211,10 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     let patterns: Vec<&Pattern> = arms.iter().map(|arm| &arm.pattern).collect();
     assert_eq!(
         patterns,
-        [&Pattern::Ok(None), &Pattern::Err(Some("e".into()))]
+        [
+            &Pattern::Ok(Place::Skip),
+            &Pattern::Err(Place::Bind("e".into()))
+        ]
     );
     let StmtKind::If(check) = &repeat.body.stmts[2].kind else {
         panic!("an if: {:?}", repeat.body.stmts[2]);

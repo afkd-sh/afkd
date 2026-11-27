@@ -1450,6 +1450,47 @@ site :: service(manual) {
 }
 
 #[test]
+fn a_literal_place_prints_as_its_source_beside_the_names_and_discards() {
+    // An arm's place may be a literal (§4.14): each prints as an expression of its kind
+    // does, `[ ]` and `{ }` with the space, and `Failed(_, 1)` keeps its `_`.
+    let before = r#"go::proc(r:result[list[str],str],b:Build) {
+  match r {
+    Ok( [] )=>stop()
+    Ok( "完了 — done" )=>stop()
+    Ok( nil )=>stop()
+    Ok( w )=>stop()
+    Err(_)=>stop()
+  }
+  match b {
+    Failed(_,1)=>stop()
+    Failed( "赤",true )=>stop()
+    Tagged( {},[] )=>stop()
+    Failed( mut why,code )=>stop()
+    Queued=>stop()
+  }
+}
+"#;
+    let after = r#"go :: proc(r: result[list[str], str], b: Build) {
+  match r {
+    Ok([ ]) => stop()
+    Ok("完了 — done") => stop()
+    Ok(nil) => stop()
+    Ok(w) => stop()
+    Err(_) => stop()
+  }
+  match b {
+    Failed(_, 1) => stop()
+    Failed("赤", true) => stop()
+    Tagged({ }, [ ]) => stop()
+    Failed(mut why, code) => stop()
+    Queued => stop()
+  }
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn mut_stays_on_a_call_s_argument_and_a_proc_type_s_parameter() {
     // A `mut` stands before the value of an argument, after the name given to it, and before
     // the name of a proc type's parameter, which a type of a parameter and a type of a

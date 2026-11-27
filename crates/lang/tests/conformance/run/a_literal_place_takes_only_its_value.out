@@ -1,0 +1,7 @@
+/empty: 0 []
+/srv/動画: 2 [a.webm, ビデオ.webm]
+: 0 [no root — 日本]
+finished — 完了 | ok done  | ok 未完 | err 壊れた
+queued | retry — 再試行 | 赤 2
+nothing — 無 | got 値 | 失敗
+finished — 完了 | ok 未完 | retry — 再試行 | 赤 2 | nothing — 無 | got 値

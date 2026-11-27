@@ -2356,16 +2356,20 @@ match git.is_merged("HEAD", into="origin/master") {
 match_stmt = 'match' expr '{' { arm term } '}'
 arm        = pattern '=>' ( statement | block )
 pattern    = name [ '(' place { ',' place } [ ',' ] ')' ] | '_'
-place      = [ 'mut' ] name | '_'
+place      = [ 'mut' ] name | '_' | literal
+literal    = string_lit | int_lit | bool_lit | nil_lit | '[' ']' | '{' '}'
 ```
 
 `match` runs the first arm whose pattern takes its value, a `result[T, E]` (§2.13) or an enum value (§2.4). Arms stand one per line, or separated by `;`, as `match r { Ok(_) => io.println("known"); Err(_) => io.println("unknown") }`.
 
 - On a result, `Ok(v)` takes a result that worked, binding `v` to its `T`, and `Err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing.
 - On an enum, a member written `Low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `Failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `Failed(why, _)`. Two places of one pattern bind no name twice.
+- A place may be a literal: a plain string, an int, `true` or `false`, `nil`, the empty list `[ ]` or the empty map `{ }`, as in `Ok("done")`, `Failed(_, 1)` and `Ok(nil)`. The arm takes the value when the member matches and each literal place equals what the member carries there, by §3.3's `==`. A float, a duration, a negative int, a string with `#{…}` and a list or map with items are no literal places: bind the value and test it in the arm.
+- Arms are tried top to bottom, so a literal arm above the arm for the same member takes its values first: `Ok([ ]) => …` above `Ok(w) => …` runs for an empty list and `Ok(w)` for every other.
+- A literal arm covers nothing, so a member whose only arms hold literals still needs an arm without them, or `_`. Such an arm may come after the literal ones; before them, it takes every value, and they are a second arm for the case.
 - `_` alone takes every case no arm above it names, and is the last arm.
 - Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of a local, parameter or local definition around it. Two arms may each bind the same name.
-- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `Ok(mut v) => v = v + 1`, lets the arm change it. `mut` before `_` binds nothing and is an error.
+- A name an arm binds is immutable as any local is (§4.3). `mut` before it, `Ok(mut v) => v = v + 1`, lets the arm change it. `mut` before `_`, or before a literal, binds nothing and is an error.
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
@@ -2406,6 +2410,22 @@ label :: proc(name: str) -> str {
   }
   "#{name} runs on lane #{lane}"
 }
+
+find_webms :: proc(root: str) -> result[list[str], str] {
+  if root == "" {
+    return Err("no root — 日本")
+  }
+  Ok([ ])
+}
+
+webms_of :: proc(root: str) -> (int, list[str]) {
+  webms := match find_webms(root) {
+    Ok([ ]) => return 0, [ ]
+    Ok(w) => w
+    Err(e) => return 0, [ e ]
+  }
+  return len(webms), webms
+}
 ```
 
 **Errors**
@@ -2419,12 +2439,15 @@ label :: proc(name: str) -> str {
 - `cannot match <type>`, as in `cannot match a str`. Hint: `match takes a result[T, E] or an enum value`.
 - `` unexpected `|` before a match arm ``. Hint: `write the arm without it: Ok(v) => v`, the arm as written.
 - `expected a pattern: Member, Member(…) or _, found <token>`. Hint: `an arm is <pattern> => <statement>`. So is `` expected `=>` after the pattern, found <token> ``.
-- `expected a name to bind, or _, found <token>`, inside `Ok(…)`, `Err(…)` or a member's places.
+- `expected a name to bind, _ or a literal, found <token>`, inside `Ok(…)`, `Err(…)` or a member's places, as for a float, a duration or `-1`.
+- `a list place is the empty list [ ]` and `a map place is the empty map { }`, for a list or map with items in a place, and `a literal place holds no #{…}`, for a string that interpolates. Hint: `bind it and test it in the arm`.
+- `cannot compare <place type> with <literal type>`, as in `cannot compare str with int` for `Ok(1)` of a `result[str, str]`, as a comparison of the two reads (§6.3). Hint: `compare values of one type`. A type that does not compare is `<type> values cannot be compared`, and `nil` at a place that is never nil is `Ok's value is a str, which is never nil`, `Ok's value is always nil` at a place of type `nil`. A place is named `<Member>'s value`, or `<Member>'s value <n>` for a member that carries several.
+- `match does not cover Ok`, for a member whose only arms hold literal places, with the hint `add an arm for it: Ok(v) => …, or _ => … for the rest`. An arm with literals after the member's full arm is `Ok has two arms`.
 - `Failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `Failed carries 2 values` for `Failed` alone. Hint: `write Failed(_, _)`, a `_` for each value. For a member that carries none, `Queued(x)`, it is `Queued carries no values`, hint `write Queued`. On a result it is `Ok carries 1 value, found 2`, and `Ok carries 1 value` for `Ok` alone, hint `write Ok(_)`.
 - A missing member that carries values is written with its places in the coverage hint: `match does not cover Failed`, hint `add an arm for it: Failed(_, _) => …, or _ => … for the rest`.
 - `"<name>" is already declared`, for an arm that binds a name a local, parameter or local definition around it holds (§4.3).
 - `` `<name>` is not mut ``, for an arm that changes a name it binds without `mut`. Hint: `write mut before it where the arm binds it: mut <name>`.
-- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before `_`. Hint: `drop the mut: _ binds nothing`.
+- `` `mut` marks only a local, an arm's binding or a parameter ``, for a `mut` before `_`. Hint: `drop the mut: _ binds nothing`. Before a literal the hint is `drop the mut: a literal binds nothing`.
 - Warning: `code after match never runs`, with the note `each arm of this match returns, breaks, continues or fails`.
 - `expected <first>, found <later>`, at the value of a later arm of another type, as in `expected int, found str`, with the note `the first arm gives <first> (<path>:<line>)`.
 - `the match is used as a value, but this arm gives nothing`, at the arm's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.

@@ -3,8 +3,8 @@
 
 use crate::ast::{
     Arg, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, PatternKind, Proc, QName, SettingValue,
-    ShellLine, Stmt, StmtKind, StrLit, StrPart, Trivia, Type, TypeKind,
+    Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, PatternKind, PlaceKind, Proc, QName,
+    SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 
@@ -300,7 +300,11 @@ fn match_stmt(stmt: &mut MatchStmt) {
                     clear(&mut place.span);
                     clear_opt(&mut place.mutable);
                     place.trivia = Trivia::NONE;
-                    place.name.iter_mut().for_each(ident);
+                    match &mut place.kind {
+                        PlaceKind::Bind(name) => ident(name),
+                        PlaceKind::Skip => {}
+                        PlaceKind::Literal(value) => expr(value),
+                    }
                 }
             }
             PatternKind::Any | PatternKind::Error => {}

@@ -15,8 +15,8 @@ use super::verbatim::{self, own_line, Markers, Reading};
 use crate::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumMember, Expr, ExprKind, File,
     ForHead, ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm, MatchStmt, Member,
-    ParallelBody, Param, PatternKind, QName, SchemaField, Setting, SettingValue, SlotParam, Stmt,
-    StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
+    ParallelBody, Param, PatternKind, PlaceKind, QName, SchemaField, Setting, SettingValue,
+    SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::lex;
@@ -972,12 +972,15 @@ impl<'s> Printer<'s> {
                 let places = places
                     .iter()
                     .map(|place| {
-                        let name = Doc::text(format!(
-                            "{}{}",
-                            mut_word(place.mutable),
-                            bound_name(place.name.as_ref())
-                        ));
-                        self.list_item(&place.trivia, name)
+                        let doc = match &place.kind {
+                            PlaceKind::Literal(value) => self.expr(value),
+                            PlaceKind::Bind(_) | PlaceKind::Skip => Doc::text(format!(
+                                "{}{}",
+                                mut_word(place.mutable),
+                                bound_name(place.name())
+                            )),
+                        };
+                        self.list_item(&place.trivia, doc)
                     })
                     .collect();
                 Doc::Concat(vec![

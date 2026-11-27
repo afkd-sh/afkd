@@ -2567,8 +2567,14 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
         stmt(ir::StmtKind::Match {
             value: lane,
             arms: vec![
-                arm(ir::Pattern::Err(Some("e".into())), vec![echo("e")]),
-                arm(ir::Pattern::Ok(Some("v".into())), vec![echo("v")]),
+                arm(
+                    ir::Pattern::Err(ir::Place::Bind("e".into())),
+                    vec![echo("e")],
+                ),
+                arm(
+                    ir::Pattern::Ok(ir::Place::Bind("v".into())),
+                    vec![echo("v")],
+                ),
             ],
         }),
         echo("v"),
@@ -2583,7 +2589,7 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
         arms: vec![arm(
             ir::Pattern::Member {
                 name: "low".into(),
-                binds: Vec::new(),
+                places: Vec::new(),
             },
             vec![echo("x")],
         )],
@@ -2591,6 +2597,99 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
     let ran = evaluator.stmts(&mut frame, &untaken, &ctx);
     assert_eq!(ran.err(), Some(fault("no arm of the match takes an int")));
     assert_eq!(h.commands.seen().len(), 1, "no arm ran");
+}
+
+/// A literal place takes only a value equal to it: `Ok([ ])` runs for an empty list and a
+/// later `Ok(w)` for any other, an enum's `Failed(_, 1)` for the code 1 alone.
+#[test]
+fn a_literal_place_takes_only_the_value_equal_to_it() {
+    let h = Harness::new("$ echo 日本", "");
+    let interp = h.interp(&h.commands);
+    let evaluator = Evaluator {
+        seams: &interp,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+        spent: Mutex::default(),
+    };
+    let ctx = h.ctx();
+    let stmt = |kind| ir::Stmt { kind, line: 3 };
+    let said = |text: &str| {
+        stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
+            ir::ShellPart::Text(format!("echo {text}")),
+        ])))
+    };
+    let arm = |pattern, stmts| ir::MatchArm {
+        pattern,
+        body: ir::Block { stmts },
+    };
+    let ok = |items: Vec<Value>| ir::Expr::Ok(Box::new(ir::Expr::Value(Value::List(items))));
+    let on_list = |items| {
+        stmt(ir::StmtKind::Match {
+            value: ok(items),
+            arms: vec![
+                arm(
+                    ir::Pattern::Ok(ir::Place::Literal(Value::List(Vec::new()))),
+                    vec![said("empty")],
+                ),
+                arm(
+                    ir::Pattern::Ok(ir::Place::Bind("w".into())),
+                    vec![said("some")],
+                ),
+                arm(ir::Pattern::Err(ir::Place::Skip), vec![said("err")]),
+            ],
+        })
+    };
+    let mut frame = Frame::new(PathBuf::from("daemon.afk"), 3);
+    let ran = evaluator.stmts(
+        &mut frame,
+        &[
+            on_list(Vec::new()),
+            on_list(vec![Value::Str("クリップ".into())]),
+        ],
+        &ctx,
+    );
+    assert!(ran.is_ok(), "{:?}", ran.err());
+    assert_eq!(h.commands.seen(), ["echo empty", "echo some"]);
+
+    let failed = |code: i64| {
+        ir::Expr::Value(Value::Member {
+            name: "Failed".into(),
+            values: vec![Value::Str("赤".into()), Value::Int(code)],
+        })
+    };
+    let on_failed = |code| {
+        stmt(ir::StmtKind::Match {
+            value: failed(code),
+            arms: vec![
+                arm(
+                    ir::Pattern::Member {
+                        name: "Failed".into(),
+                        places: vec![ir::Place::Skip, ir::Place::Literal(Value::Int(1))],
+                    },
+                    vec![said("one")],
+                ),
+                arm(
+                    ir::Pattern::Member {
+                        name: "Failed".into(),
+                        places: vec![
+                            ir::Place::Bind("why".into()),
+                            ir::Place::Bind("code".into()),
+                        ],
+                    },
+                    vec![said("other")],
+                ),
+            ],
+        })
+    };
+    let ran = evaluator.stmts(&mut frame, &[on_failed(1), on_failed(2)], &ctx);
+    assert!(ran.is_ok(), "{:?}", ran.err());
+    assert_eq!(
+        h.commands.seen()[2..],
+        ["echo one", "echo other"],
+        "{:?}",
+        h.commands.seen()
+    );
 }
 
 #[test]

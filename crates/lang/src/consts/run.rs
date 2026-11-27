@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use crate::ast::{
     self, Arg, AssignOp, BinaryOp, Block, DeclValue, Else, Expr, ExprKind, FieldInit, ForIter,
-    ForStmt, IfStmt, MatchStmt, Member, Pattern, PatternKind, QName, Stmt, StmtKind, StrPart,
-    TypeKind,
+    ForStmt, IfStmt, MatchStmt, Member, Pattern, PatternKind, PatternPlace, PlaceKind, QName, Stmt,
+    StmtKind, StrPart, TypeKind,
 };
 use crate::check::strip_parens;
 use crate::diag::{Diagnostic, Span};
@@ -1723,11 +1723,14 @@ impl<'p> Resolver<'p, '_> {
     ) -> Flow<Option<Value>> {
         let value = self.run_expr(frame, &stmt.value)?;
         // A value no arm takes is the checker's.
-        let Some((arm, bound)) = stmt
-            .arms
-            .iter()
-            .find_map(|arm| takes(&arm.pattern, &value).map(|bound| (arm, bound)))
-        else {
+        let mut taken = None;
+        for arm in &stmt.arms {
+            if let Some(bound) = self.takes(frame, &arm.pattern, &value)? {
+                taken = Some((arm, bound));
+                break;
+            }
+        }
+        let Some((arm, bound)) = taken else {
             return Err(Stop::Stuck);
         };
         frame.scopes.push(HashMap::new());
@@ -1743,6 +1746,35 @@ impl<'p> Resolver<'p, '_> {
         })();
         frame.scopes.pop();
         out
+    }
+
+    /// What `pattern` binds when it takes `value`, as the engine matches (§7.12): the
+    /// member, and each literal place equal to what the member carries there, by `==`;
+    /// `None` when it does not take it.
+    fn takes(
+        &mut self,
+        frame: &mut Frame<'p>,
+        pattern: &'p Pattern,
+        value: &Value,
+    ) -> Flow<Option<Vec<(&'p str, Value)>>> {
+        let Some(places) = matched(pattern, value) else {
+            return Ok(None);
+        };
+        let mut bound = Vec::new();
+        for (place, carried) in places {
+            match &place.kind {
+                PlaceKind::Bind(name) => bound.push((name.name.as_str(), carried.clone())),
+                PlaceKind::Skip => {}
+                PlaceKind::Literal(literal) => {
+                    let literal = self.run_expr(frame, literal)?;
+                    let equal = apply_binary(BinaryOp::Eq, carried.clone(), literal);
+                    if equal != Ok(Some(Value::Bool(true))) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some(bound))
     }
 
     /// `for` (§7.5): the collection or the range's bounds evaluated once, then the body run
@@ -2716,10 +2748,13 @@ impl<'p> Resolver<'p, '_> {
     }
 }
 
-/// What `pattern` binds when it takes `value`, as the engine matches (§7.12); `None` when it
-/// does not take it. A result's `Ok(v)` and `Err(e)` are members no enum declares with a
-/// value.
-fn takes<'a>(pattern: &'a Pattern, value: &Value) -> Option<Vec<(&'a str, Value)>> {
+/// Each place of `pattern` with the value `value` carries there when the pattern's member is
+/// `value`'s; `None` when it is not, or the pattern is of another case. A result's `Ok(v)`
+/// and `Err(e)` are members no enum declares with a value.
+fn matched<'p, 'v>(
+    pattern: &'p Pattern,
+    value: &'v Value,
+) -> Option<Vec<(&'p PatternPlace, &'v Value)>> {
     match (&pattern.kind, value) {
         (PatternKind::Any | PatternKind::Error, _) => Some(Vec::new()),
         (PatternKind::Member { name, places }, Value::Str(word)) => {
@@ -2732,16 +2767,7 @@ fn takes<'a>(pattern: &'a Pattern, value: &Value) -> Option<Vec<(&'a str, Value)
                 name: member,
                 values,
             },
-        ) if name.name == *member => {
-            let places = places.iter().flatten();
-            let bound = places
-                .zip(values)
-                .filter_map(|(place, value)| {
-                    Some((place.name.as_ref()?.name.as_str(), value.clone()))
-                })
-                .collect();
-            Some(bound)
-        }
+        ) if name.name == *member => Some(places.iter().flatten().zip(values).collect()),
         _ => None,
     }
 }

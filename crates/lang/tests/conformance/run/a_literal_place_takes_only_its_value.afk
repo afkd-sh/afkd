@@ -1,0 +1,87 @@
+// case: run
+// spec: 4.14, 3.3
+// A literal place takes the arm only when it equals what the member carries there, by
+// `==`: `Ok([ ])` an empty list and no other, `Ok("done")` that string, `Failed(_, 1)` the
+// code 1, `Ok(nil)` the nothing a `str?` holds. Arms are tried top to bottom, so the arm
+// without the literal beneath takes every other value. A constant that calls the same
+// procs at load matches as a run does.
+import "afkd"; import "svc:manual"; import "std:io"; import "std:str"
+
+Build :: enum { Queued, Failed(str, int) }
+
+find_webms :: proc(root: str) -> result[list[str], str] {
+  if root == "" {
+    return Err("no root — 日本")
+  }
+  if root == "/empty" {
+    return Ok([ ])
+  }
+  Ok([ "a.webm", "ビデオ.webm" ])
+}
+
+scan :: proc(root: str) -> (int, list[str]) {
+  webms := match find_webms(root) {
+    Ok([ ]) => return 0, [ ]
+    Ok(w) => w
+    Err(e) => return 0, [ e ]
+  }
+  return len(webms), webms
+}
+
+word :: proc(r: result[str, str]) -> str {
+  match r {
+    Ok("done") => "finished — 完了"
+    Ok(s) => "ok #{s}"
+    Err(e) => "err #{e}"
+  }
+}
+
+verdict :: proc(b: Build) -> str {
+  match b {
+    Queued => "queued"
+    Failed(_, 1) => "retry — 再試行"
+    Failed(why, code) => "#{why} #{code}"
+  }
+}
+
+maybe :: proc(r: result[str?, str]) -> str {
+  match r {
+    Ok(nil) => "nothing — 無"
+    Ok(v) => "got #{v ?? ""}"
+    Err(e) => e
+  }
+}
+
+named :: proc(done: bool) -> result[str, str] {
+  if done {
+    return Ok("done")
+  }
+  Ok("未完")
+}
+
+nothing :: proc(none: bool) -> result[str?, str] {
+  if none {
+    return Ok(nil)
+  }
+  Ok("値")
+}
+
+LOADED_WORD    :: word(named(true))
+LOADED_OTHER   :: word(named(false))
+LOADED_VERDICT :: verdict(Failed("赤", 1))
+LOADED_RED     :: verdict(Failed("赤", 2))
+LOADED_NIL     :: maybe(nothing(true))
+LOADED_VALUE   :: maybe(nothing(false))
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    for root in [ "/empty", "/srv/動画", "" ] {
+      count, items := scan(root)
+      io.println("#{root}: #{count} [#{str.join(items, ", ")}]")
+    }
+    io.println("#{word(Ok("done"))} | #{word(Ok("done "))} | #{word(Ok("未完"))} | #{word(Err("壊れた"))}")
+    io.println("#{verdict(Queued)} | #{verdict(Failed("赤", 1))} | #{verdict(Failed("赤", 2))}")
+    io.println("#{maybe(Ok(nil))} | #{maybe(Ok("値"))} | #{maybe(Err("失敗"))}")
+    io.println("#{LOADED_WORD} | #{LOADED_OTHER} | #{LOADED_VERDICT} | #{LOADED_RED} | #{LOADED_NIL} | #{LOADED_VALUE}")
+  }
+}

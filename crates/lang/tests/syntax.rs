@@ -1721,6 +1721,92 @@ fn a_bare_member_is_a_pattern_and_the_dotted_form_is_no_expression() {
 }
 
 #[test]
+fn a_place_may_be_a_literal_of_each_kind() {
+    // A string, an int, `true`, `false`, `nil`, `[ ]` and `{ }` stand where a name or `_`
+    // does, beside them, in a result's pattern and a member's.
+    assert_body(
+        "match r {\n  Ok([ ]) => stop()\n  Ok(\"done — 完了\") => stop()\n  Ok(nil) => stop()\n  Err(e) => stop()\n}",
+        "match r\n  Ok([]) =>\n    stop()\n  Ok(\"done — 完了\") =>\n    stop()\n  Ok(nil) =>\n    stop()\n  Err(e) =>\n    stop()",
+    );
+    assert_body(
+        "match b {\n  Failed(_, 1) => stop()\n  Flagged(true, \"x\") => stop()\n  Flagged(false, nil) => stop()\n  Tagged({ }, [ ]) => stop()\n  Failed(why, _) => stop()\n}",
+        "match b\n  Failed(_, 1) =>\n    stop()\n  Flagged(true, \"x\") =>\n    stop()\n  Flagged(false, nil) =>\n    stop()\n  Tagged({}, []) =>\n    stop()\n  Failed(why, _) =>\n    stop()",
+    );
+    for src in [
+        "p :: proc() {\n  match r {\n    Ok([ ]) => return\n    Ok(w) => stop()\n    Err(_) => stop()\n  }\n}\n",
+        "p :: proc() {\n  match r { Ok([ ]) => stop(); Ok(_) => stop(); Err(e) => stop() }\n}\n",
+    ] {
+        assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
+    }
+}
+
+#[test]
+fn a_place_that_is_no_literal_of_the_kinds_is_refused() {
+    // A float, a duration, a negative int and a parenthesized value are no literal place;
+    // the message names what a place may be.
+    for place in ["1.5", "5s", "-1", "(1)"] {
+        let src = format!("p :: proc() {{\n  match r {{\n    Ok({place}) => stop()\n  }}\n}}\n");
+        let diagnostics = support::parse_diagnostics(&src);
+        assert!(
+            diagnostics.contains("expected a name to bind, _ or a literal, found"),
+            "for {place}: {diagnostics}"
+        );
+    }
+}
+
+#[test]
+fn a_list_or_map_place_with_items_and_an_interpolated_string_are_refused_with_the_hint() {
+    // Only the empty list and the empty map are literal places; a string that
+    // interpolates holds no fixed value. Each is the one error, with the hint.
+    let one = |place: &str| {
+        let src = format!("p :: proc() {{\n  match r {{\n    Ok({place}) => stop()\n  }}\n}}\n");
+        support::parse_diagnostics(&src)
+    };
+    let diagnostics = one("[ 1 ]");
+    assert!(
+        diagnostics.contains("error: a list place is the empty list [ ]"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: bind it and test it in the arm"),
+        "{diagnostics}"
+    );
+    let diagnostics = one("{ a: 1 }");
+    assert!(
+        diagnostics.contains("error: a map place is the empty map { }"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: bind it and test it in the arm"),
+        "{diagnostics}"
+    );
+    let diagnostics = one("\"完了 #{x}\"");
+    assert!(
+        diagnostics.contains("error: a literal place holds no #{…}"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: bind it and test it in the arm"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_mut_before_a_literal_place_is_refused_as_one_before_a_discard_is() {
+    let src =
+        "p :: proc() {\n  match r {\n    Ok(mut 1) => stop()\n    Err(mut _) => stop()\n  }\n}\n";
+    let diagnostics = support::parse_diagnostics(src);
+    assert!(
+        diagnostics.contains("hint: drop the mut: a literal binds nothing"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("hint: drop the mut: _ binds nothing"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
 fn a_list_item_that_does_not_read_breaks_a_literal_but_not_a_call_or_a_proc() {
     // A list or map literal whose item does not read is an error, not what is left of
     // it; an argument or parameter whose value or type does not read keeps its place.

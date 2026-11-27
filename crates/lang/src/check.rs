@@ -3393,6 +3393,9 @@ impl<'a> Checker<'a> {
                 );
             } else if let Some(case) = self.pattern_case(sc, &cases, &ty, pattern) {
                 places = self.place_types(sc, &cases, pattern);
+                // An arm with a literal place covers nothing: it takes the case only for
+                // the values it names.
+                let literal = self.literal_places(sc, pattern, &places);
                 match taken.iter().find(|(seen, _)| *seen == case) {
                     Some((_, first)) => {
                         let note = format!("the first is here {}", self.at(sc.file, *first));
@@ -3403,6 +3406,7 @@ impl<'a> Checker<'a> {
                                 .hint("merge them into one arm"),
                         );
                     }
+                    None if literal => {}
                     None => taken.push((case, pattern.span)),
                 }
             } else if pattern.kind == PatternKind::Any {
@@ -3415,7 +3419,7 @@ impl<'a> Checker<'a> {
             } = &pattern.kind
             {
                 for (i, place) in written.iter().enumerate() {
-                    if let Some(name) = &place.name {
+                    if let Some(name) = place.name() {
                         let ty = places.get(i).cloned().unwrap_or(Type::Unknown);
                         Self::declare(sc, name, ty, Declared::Matched);
                     }
@@ -5674,14 +5678,19 @@ impl<'a> Checker<'a> {
     /// `==` or `!=` or looks for it with `contains`, as comparing values `ty` does not
     /// compare (§6.3).
     fn not_comparable(&mut self, sc: &Scope<'a>, span: Span, lhs: &Expr, ty: &Type) {
+        let x = snippet(self.text(sc.file, lhs.span));
+        self.not_comparable_as(sc, span, &x, ty);
+    }
+
+    /// [`not_comparable`](Self::not_comparable) for a value written as `x`, which a hint
+    /// repeats.
+    pub(super) fn not_comparable_as(&mut self, sc: &Scope<'a>, span: Span, x: &str, ty: &Type) {
         // A plain error and an optional one differ: only the optional compares with nil.
         let hint = match (ty, ty.non_nil()) {
             (Type::Error(_), _) => {
-                let x = snippet(self.text(sc.file, lhs.span));
                 format!("an error never compares: compare its fields, as in {x}.message")
             }
             (_, Type::Error(_)) => {
-                let x = snippet(self.text(sc.file, lhs.span));
                 format!("an error compares only with nil: {x} != nil")
             }
             (_, Type::Proc(_)) => {

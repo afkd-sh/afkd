@@ -1,0 +1,65 @@
+// case: check
+// spec: 4.14, 3.3
+// A place of a member pattern may be a literal as well as a name or `_`: a string, an int,
+// `true` or `false`, `nil`, the empty list `[ ]` or the empty map `{ }`. The arm takes the
+// value when each literal equals what the member carries there. Such an arm covers
+// nothing, so a later arm without literals, or `_`, takes the rest.
+import "std:io"
+
+Build :: enum {
+  Queued,
+  Failed(str, int),
+  Flagged(bool, str?),
+  Tagged(list[str], map[str, int]),
+}
+
+find_webms :: proc(root: str) -> result[list[str], str] {
+  if root == "" {
+    return Err("no root — 日本")
+  }
+  Ok([ ])
+}
+
+early :: proc(root: str) -> (int, list[str]) {
+  webms := match find_webms(root) {
+    Ok([ ]) => return 0, [ ]
+    Ok(w) => w
+    Err(e) => return 0, [ e ]
+  }
+  return len(webms), webms
+}
+
+by_value :: proc(word: result[str, str], maybe: result[str?, str]) -> str {
+  a := match word {
+    Ok("done") => "finished"
+    Ok(s) => s
+    Err("") => "silent"
+    Err(e) => e
+  }
+  b := match maybe {
+    Ok(nil) => "nothing"
+    Ok(v) => "got #{v ?? "—"}"
+    _ => "failed"
+  }
+  "#{a} #{b}"
+}
+
+by_member :: proc(build: Build) -> int {
+  match build {
+    Failed(_, 1) => 1
+    Failed("赤", code) => code
+    Failed(why, code) => code + len(why)
+    Flagged(true, nil) => 2
+    Flagged(false, "x") => 3
+    Tagged([ ], { }) => 4
+    Queued => 0
+    _ => 5
+  }
+}
+
+go :: proc() {
+  count, webms := early("/srv")
+  io.println("#{count} #{len(webms)}")
+  io.println(by_value(Ok("done"), Ok(nil)))
+  io.println("#{by_member(Failed("x", 1))}")
+}

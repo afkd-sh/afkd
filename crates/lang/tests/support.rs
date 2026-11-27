@@ -4,7 +4,7 @@
 
 use afkd_lang::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
-    ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind,
+    ForStmt, IfStmt, Item, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind, PlaceKind,
     QName, Setting, SettingValue, ShellLine, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
     Trivia, Type, TypeKind, TypeParam,
 };
@@ -512,7 +512,11 @@ fn dump_match(stmt: &MatchStmt, depth: usize, out: &mut String) {
 }
 
 fn pattern(pattern: &Pattern) -> String {
-    let bound = |name: &Option<Ident>| name.as_ref().map_or("_", |n| n.name.as_str()).to_owned();
+    let bound = |kind: &PlaceKind| match kind {
+        PlaceKind::Bind(name) => name.name.clone(),
+        PlaceKind::Skip => "_".to_owned(),
+        PlaceKind::Literal(value) => expr(value),
+    };
     match &pattern.kind {
         PatternKind::Member { name, places: None } => name.name.clone(),
         PatternKind::Member {
@@ -521,7 +525,7 @@ fn pattern(pattern: &Pattern) -> String {
         } => {
             let places: Vec<String> = places
                 .iter()
-                .map(|p| format!("{}{}", mut_word(p.mutable), bound(&p.name)))
+                .map(|p| format!("{}{}", mut_word(p.mutable), bound(&p.kind)))
                 .collect();
             format!("{}({})", name.name, places.join(", "))
         }

@@ -8,7 +8,7 @@ lane_of :: proc(name: str) -> result[int, str] {
 
 route :: proc(name: str) {
   match lane_of(name) {
-    Ok(1) => $ echo one // error: expected a name to bind, or _, found `1`
+    Ok(1.5) => $ echo one // error: expected a name to bind, _ or a literal, found `1.5`
     Err(e) => fail("✗ #{e}")
   }
 }
