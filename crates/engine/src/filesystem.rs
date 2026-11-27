@@ -154,6 +154,9 @@ pub struct FileStat {
     pub size: u64,
     /// When it was last modified, in whole seconds since the Unix epoch, rounded down.
     pub modified: i64,
+    /// When the entry itself last changed (its ctime), in whole seconds since the Unix epoch,
+    /// rounded down.
+    pub changed: i64,
     /// What it is.
     pub kind: EntryKind,
 }

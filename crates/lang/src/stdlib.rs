@@ -916,7 +916,7 @@ static FUNCTIONS: &[StdFn] = &[
             "stat",
             &[pos("path", StdTy::Str)],
             Some(StdTy::FsStat),
-            "the entry's size, modified time and kind; or the error of why it could not be read",
+            "the entry's size, modified and changed times and kind; or the error of why it could not be read",
         )
     },
     // §14.13

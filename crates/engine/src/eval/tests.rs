@@ -7079,7 +7079,7 @@ for path in [ "gone", "top.md", "secret", "odd" ] {
 }
 for path in [ "docs/rapport — 日本.md", "docs", "current", "gone ✓" ] {
   match fs.stat(path) {
-    Ok(stat) => $ echo #{stat.size} #{stat.modified} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
+    Ok(stat) => $ echo #{stat.size} #{stat.modified} #{stat.changed} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
     Err(serr) => $ echo #{serr.path} — #{serr.message}
   }
 }"#;
@@ -7110,13 +7110,17 @@ fn read_tree(h: &Harness) {
         "x",
     );
     h.fs.set_modified("/work/docs/rapport — 日本.md", 1_760_015_760);
+    // The file changed after it was modified, and the link changed apart from its target.
+    h.fs.set_changed("/work/docs/rapport — 日本.md", 1_760_020_000);
+    h.fs.set_changed("/work/docs", 1_760_030_000);
+    h.fs.set_changed("/work/current", 1_760_040_000);
 }
 
 /// `fs.list_dir`, `fs.glob` and `fs.stat` return `Ok` of their value, or `Err` of an `fs.Error`
 /// whose `path` is the path as given and whose `message` is the bare reason, and none opens a
 /// node. A listing is every name sorted byte-wise, a hidden one too; a glob
-/// skips hidden names; a stat reads the entry itself, a link not followed, its `modified` a
-/// `time.Time`.
+/// skips hidden names; a stat reads the entry itself, a link not followed, its `modified` and
+/// `changed` each a `time.Time`, a link's `changed` its own and not its target's.
 #[test]
 fn fs_reads_give_their_value_or_an_error() {
     let h = Harness::new(FS_READS, "");
@@ -7145,9 +7149,9 @@ fn fs_reads_give_their_value_or_an_error() {
             "top.md — not a directory",
             "secret — permission denied",
             "odd — a name in it is not UTF-8",
-            "13 @1760015760 true false false",
-            "0 @0 false true false",
-            "4 @0 false false true",
+            "13 @1760015760 @1760020000 true false false",
+            "0 @0 @1760030000 false true false",
+            "4 @0 @1760040000 false false true",
             "gone ✓ — no such file",
         ]
     );

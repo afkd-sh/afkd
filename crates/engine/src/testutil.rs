@@ -156,6 +156,8 @@ pub struct MockFs {
     links: Mutex<BTreeMap<PathBuf, PathBuf>>,
     /// Each path's modified time in Unix seconds, `0` for one not set.
     modified: Mutex<HashMap<PathBuf, i64>>,
+    /// Each path's changed (ctime) time in Unix seconds, `0` for one not set.
+    changed: Mutex<HashMap<PathBuf, i64>>,
     /// The directories [`FileSystem::read_dir`] is refused on.
     forbidden: Mutex<HashSet<PathBuf>>,
     /// The paths a [`FileLock`] holds now, shared with each lock so it gives its path back
@@ -227,6 +229,11 @@ impl MockFs {
     /// Sets `path`'s modified time to `secs` since the Unix epoch.
     pub fn set_modified(&self, path: impl Into<PathBuf>, secs: i64) {
         lock(&self.modified).insert(path.into(), secs);
+    }
+
+    /// Sets `path`'s changed (ctime) time to `secs` since the Unix epoch.
+    pub fn set_changed(&self, path: impl Into<PathBuf>, secs: i64) {
+        lock(&self.changed).insert(path.into(), secs);
     }
 
     /// Makes [`FileSystem::read_dir`] on the directory `path` fail as permission denied.
@@ -306,6 +313,7 @@ impl MockFs {
             lock(&self.links).remove(&path);
             lock(&self.contents).remove(&path);
             lock(&self.modified).remove(&path);
+            lock(&self.changed).remove(&path);
         }
     }
 
@@ -556,6 +564,7 @@ impl FileSystem for MockFs {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
         }
         let modified = lock(&self.modified).get(path).copied().unwrap_or(0);
+        let changed = lock(&self.changed).get(path).copied().unwrap_or(0);
         let (size, kind) = if let Some(target) = self.link_target(path) {
             (target.as_os_str().len(), EntryKind::Link)
         } else if lock(&self.dirs).contains(path) {
@@ -567,6 +576,7 @@ impl FileSystem for MockFs {
         Ok(FileStat {
             size: size as u64,
             modified,
+            changed,
             kind,
         })
     }

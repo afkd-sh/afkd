@@ -978,7 +978,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
 | `time.Weekday` | none | `time.weekday`, the enum of `Mon` to `Sun` a `daily` or `hourly` service's `day` takes (§11.3): `time.Weekday.Fri`, or `Fri` where the type is known |
 | `net.Http_Response` | `status`, `headers`, `body` | `net.http_get`, `net.http_post` and `net.http_request` (§14.17) |
-| `fs.Stat` | `size`, `modified`, `is_file`, `is_dir`, `is_link` | `fs.stat` (§14.3) |
+| `fs.Stat` | `size`, `modified`, `changed`, `is_file`, `is_dir`, `is_link` | `fs.stat` (§14.3) |
 | `claude.Agent`, `claude.Session` | `cost`, `turns`, `duration` | a reference to a claude agent, and `claude.session` (§7.5) |
 | `codex.Agent`, `codex.Session` | `turns`, `duration` | a reference to a codex agent, and `codex.session` |
 | `claude.Effort`, `codex.Effort` | none | the enum of the kind's `effort` words (§7.2): `claude.Effort.High`, or `High` where the type is known |
@@ -6097,7 +6097,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 | `fs.copy(from: str, to: str) -> result[nil, fs.Error]` | copies a file, or a directory whole, to `to` | no |
 | `fs.move(from: str, to: str) -> result[nil, fs.Error]` | moves a file or a directory to `to` | no |
 | `fs.append_file(path: str, text: str) -> result[nil, fs.Error]` | adds `text` at the file's end, creating a missing file | no |
-| `fs.stat(path: str) -> result[fs.Stat, fs.Error]` | the entry's size, modified time and kind; or the error of why it could not be read | no |
+| `fs.stat(path: str) -> result[fs.Stat, fs.Error]` | the entry's size, modified and changed times and kind; or the error of why it could not be read | no |
 | `fs.sha256(path: str) -> result[str, fs.Error]` | the SHA-256 of the file's bytes; or the error of why it could not be read | no |
 | `fs.symlink(target: str, link: str) -> result[nil, fs.Error]` | makes `link` a symbolic link to `target`, replacing a link already there | no |
 | `fs.temp_dir() -> afkd.Scope` | a withable: runs its block in a new directory, removed after it | no |
@@ -6114,7 +6114,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - **`fs.move`** renames `from` to `to`, a link as the link. Across devices it copies, then removes `from` only once the copy landed. A file at `to` is replaced; a directory at `to` never is. A move onto another name of the same file, a hard link to it, changes nothing, as `rename` does.
 - **A copy's or a move's error** names the side that failed in its `path`: `no such file` for a missing `from`; `no such directory` for a missing parent of `to`, `already exists` for a directory onto anything, `is a directory` for a file onto a directory, and `cannot copy a directory into itself` or `cannot move a directory into itself`, all on `to`. `fs.copy` onto `from` itself, through a link or a hard link too, is `from and to are the same file`, and the file is left whole. `permission denied`, or the host's text, is on whichever side refused.
 - **`fs.append_file`** adds `text` as UTF-8 at the file's end, creating a missing file, as a shell's `>>` does. It never creates a missing parent. Its errors are `fs.write_file`'s.
-- **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. A failed `fs.stat` is an `Err`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
+- **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, `changed`, a `time.Time` in whole seconds of when the entry itself last changed, its ctime, the link's own for a link, so a file copied with its times kept or unpacked from an archive shows when it arrived, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. A failed `fs.stat` is an `Err`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
 - **`fs.sha256`** gives the file's checksum, its bytes read in pieces, and its error is `fs.read_file`'s (§14.13).
 - **`fs.symlink`** writes `target` as given, so a relative target is relative to the link's own directory, as with `ln -s`. A link already at `link` is replaced in one rename, as `ln -sfn` replaces it. Any other entry there is `already exists`. The error's `path` is `link`.
 - **`with fs.temp_dir()`** makes `temp-<n>` under the run's scratch dir, the first `n` free from 1, and moves the current directory into it for the block (§17.3). A jail always binds the scratch dir read-write (§8.2). `with` binds no name, so the block reaches the directory as its current one: `path.abs(".")` names it, and a path taken before the `with` needs `path.abs` first. The directory and all in it are removed when the block ends, however it ends. One that cannot be removed is reported as a `✗` line under the scope's line, and the block's outcome stands.
@@ -6191,7 +6191,7 @@ main :: proc(args: list[str]) {
 - `std namespace fs has no member "<name>"`. Hint: the member it is close to, `did you mean "glob"?` for `fs.globb`, or else `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock`.
 - `missing argument to of fs.copy`, for `fs.copy(from)`, and `missing argument link of fs.symlink`, for `fs.symlink(target)`.
 - `expected str, found int`, with the note `parameter pattern of fs.glob takes a str`, for `fs.glob(3)`. Hint: `write "3"`.
-- `fs.Stat has no field "<field>"`. Hint: `its fields are size, modified, is_file, is_dir and is_link`.
+- `fs.Stat has no field "<field>"`. Hint: `its fields are size, modified, changed, is_file, is_dir and is_link`.
 - `cannot interpolate an fs.Stat`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
 - `an afkd.Scope is valid only directly after with`, for `fs.temp_dir()` or `fs.lock(…)` outside a `with`. Hint: `enter it: with fs.temp_dir() { … }`.
 - `fs.read_file is a function`. Hint: `call it: fs.read_file(…)`.

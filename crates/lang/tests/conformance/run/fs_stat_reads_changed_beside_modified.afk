@@ -1,0 +1,36 @@
+// case: run
+// spec: 14.3
+// On the real disk: `stat` of a file whose mtime was set a week back gives `modified` a week back
+// and `changed`, its ctime, now, since the `touch` itself changed the entry; `size` and the kind
+// read as ever. A link's `changed` is its own, so it stays put when the file it points to is
+// changed later.
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:time"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    name := "notes — 日本.md"
+    _ = fs.write_file(name, "# 計画 ✓\n")
+    $ touch -m -d "7 days ago" #{name}
+    match fs.stat(name) {
+      Ok(stat) => {
+        $ echo modified a week back #{time.since(stat.modified) > 6d && time.since(stat.modified) < 8d}
+        $ echo changed just now #{time.since(stat.changed) < 1m}
+        $ echo size #{stat.size} #{stat.is_file} #{stat.is_dir} #{stat.is_link}
+      }
+      Err(serr) => $ echo #{serr.path} — #{serr.message}
+    }
+    _ = fs.symlink(name, "alias ✓")
+    $ sleep 1.1
+    $ chmod 600 #{name}
+    match fs.stat(name) {
+      Ok(file) => match fs.stat("alias ✓") {
+        Ok(link) => {
+          $ echo link changed before file #{time.since(link.changed) > time.since(file.changed)}
+          $ echo link is a link #{link.is_link}
+        }
+        Err(serr) => $ echo #{serr.path} — #{serr.message}
+      }
+      Err(serr) => $ echo #{serr.path} — #{serr.message}
+    }
+  }
+}

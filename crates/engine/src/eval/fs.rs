@@ -95,11 +95,14 @@ impl Evaluator<'_, '_> {
         ))
     }
 
-    /// An `fs.Stat` (§14.2): a map of its size, modified time and kind, as a struct is at run
-    /// time. A time outside what a `time.Time` holds is clamped to it.
+    /// An `fs.Stat` (§14.2): a map of its size, modified and changed times and kind, as a
+    /// struct is at run time. A time outside what a `time.Time` holds is clamped to it.
     fn stat_record(&self, stat: FileStat) -> Val {
         let modified = stat
             .modified
+            .clamp(*UNIX_SECONDS.start(), *UNIX_SECONDS.end());
+        let changed = stat
+            .changed
             .clamp(*UNIX_SECONDS.start(), *UNIX_SECONDS.end());
         record([
             (
@@ -107,6 +110,7 @@ impl Evaluator<'_, '_> {
                 Val::Int(i64::try_from(stat.size).unwrap_or(i64::MAX)),
             ),
             ("modified", self.wall_time(None, modified)),
+            ("changed", self.wall_time(None, changed)),
             ("is_file", Val::Bool(stat.kind == EntryKind::File)),
             ("is_dir", Val::Bool(stat.kind == EntryKind::Dir)),
             ("is_link", Val::Bool(stat.kind == EntryKind::Link)),

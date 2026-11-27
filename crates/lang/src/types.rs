@@ -1268,7 +1268,9 @@ pub(crate) const WEBHOOK_FIELDS: [&str; 4] = ["method", "path", "body", "headers
 pub(crate) const HTTP_RESPONSE_FIELDS: [&str; 3] = ["status", "headers", "body"];
 
 /// The fields of an `fs.Stat` (§14.3).
-pub(crate) const FS_STAT_FIELDS: [&str; 5] = ["size", "modified", "is_file", "is_dir", "is_link"];
+pub(crate) const FS_STAT_FIELDS: [&str; 6] = [
+    "size", "modified", "changed", "is_file", "is_dir", "is_link",
+];
 
 /// The type of field `name` of a value of built-in type `ty`, and the fields it has;
 /// `None` for a type whose fields are not these.
@@ -1347,7 +1349,7 @@ pub(crate) fn builtin_field(
         Type::FsStat => (
             match name {
                 "size" => Some(Type::Int),
-                "modified" => Some(Type::Time),
+                "modified" | "changed" => Some(Type::Time),
                 "is_file" | "is_dir" | "is_link" => Some(Type::Bool),
                 _ => None,
             },
@@ -2166,7 +2168,7 @@ mod tests {
     }
 
     #[test]
-    fn an_fs_stat_has_a_size_a_modified_time_and_its_kind() {
+    fn an_fs_stat_has_a_size_a_modified_and_a_changed_time_and_its_kind() {
         let stat = Type::FsStat;
         assert_eq!(stat.to_string(), "fs.Stat");
         assert_eq!(with_article(&stat), "an fs.Stat");
@@ -2174,6 +2176,7 @@ mod tests {
         for (field, ty) in [
             ("size", Some(Type::Int)),
             ("modified", Some(Type::Time)),
+            ("changed", Some(Type::Time)),
             ("is_file", Some(Type::Bool)),
             ("is_dir", Some(Type::Bool)),
             ("is_link", Some(Type::Bool)),

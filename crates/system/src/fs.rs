@@ -94,6 +94,7 @@ impl FileSystem for RealFileSystem {
         Ok(FileStat {
             size: meta.len(),
             modified: unix_seconds(meta.modified()?),
+            changed: meta.ctime(),
             kind: kind_of(meta.file_type()),
         })
     }
@@ -848,11 +849,18 @@ mod tests {
             .set_modified(stamp)
             .unwrap();
         let stat = fs.stat(&notes).unwrap();
+        let now = unix_seconds(SystemTime::now());
+        assert!(
+            (stat.changed - now).abs() <= 60,
+            "the ctime is when the entry changed, not its moved-back mtime: {} vs {now}",
+            stat.changed
+        );
         assert_eq!(
             stat,
             FileStat {
                 size: NOTES.len() as u64,
                 modified: 1_760_015_760,
+                changed: stat.changed,
                 kind: EntryKind::File
             },
             "the size in bytes, the time rounded down"
@@ -861,6 +869,20 @@ mod tests {
         assert_eq!(
             (link.kind, link.size),
             (EntryKind::Link, "深い dir".len() as u64)
+        );
+        // A link reports its own ctime: bump the target's and the two part.
+        thread::sleep(Duration::from_millis(1_100));
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let target = dir.path().join("深い dir");
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let link_path = dir.path().join("to dir");
+        let link = fs.stat(&link_path).unwrap();
+        assert_eq!(link.changed, link_path.symlink_metadata().unwrap().ctime());
+        assert!(
+            link.changed < fs::metadata(&link_path).unwrap().ctime(),
+            "the link's own ctime, not its target's"
         );
         assert_eq!(
             fs.stat(&dir.path().join("dangling")).unwrap().kind,
