@@ -1,0 +1,74 @@
+// case: run
+// spec: 2.5, 5.2, 5.3
+// A top-level constant of a struct type written as a settings body is the value the literal
+// of the same fields builds: a field left out holds its default or `nil`, a lone label is a
+// list of one, an enum member is written bare, and a proc written in place is the proc
+// `DEV_TEAM::on_done`. The header may name the struct through an alias that gives its types.
+// A struct with a proc field is not compared, so the two written alike are a struct without.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    $ echo #{ING_SQUAD == SQUAD_LITERAL} #{ING_SQUAD != SQUAD_LITERAL}
+    $ echo #{DEV_TEAM.key} #{DEV_TEAM.labels[0]} #{DEV_TEAM.tier} #{DEV_TEAM.note ?? "–"}
+    DEV_TEAM.on_done()
+    ship(DEV_TEAM)
+    ship(LITERAL)
+    $ echo #{BOXED == Box{ value: 7 }} #{BOXED.value}
+  }
+}
+
+Stage :: enum { Canary, Stable }
+
+Squad :: struct {
+  stage:  Stage,
+  key:    str,
+  labels: list[str],
+  tier:   int = 2,
+  note:   str?,
+}
+
+ING_SQUAD :: Squad {
+  stage  Canary
+  key    "DEV"
+  labels "基盤"
+}
+
+SQUAD_LITERAL :: Squad{
+  stage:  Stage.Canary,
+  key:    "DEV",
+  labels: ["基盤"],
+}
+
+Team :: struct {
+  key:     str,
+  labels:  list[str],
+  tier:    int = 2,
+  note:    str?,
+  on_done: proc(),
+}
+
+DEV_TEAM :: Team {
+  key    "DEV"
+  labels "基盤"
+  on_done proc() {
+    $ echo done 日本
+  }
+}
+
+LITERAL :: Team{
+  key:     "DEV",
+  labels:  ["基盤"],
+  on_done: DEV_TEAM.on_done,
+}
+
+ship :: proc(t: Team) {
+  $ echo ship #{t.key}
+  t.on_done()
+}
+
+Box[T] :: struct { value: T }
+
+IntBox :: Box[int]
+
+BOXED :: IntBox { value 7 }

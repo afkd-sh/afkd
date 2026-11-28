@@ -1,0 +1,29 @@
+// case: run
+// spec: 5.2, 5.3
+// A struct constant written as a body is exported as a constant is: another package reads
+// it as `team.DEV_TEAM`, calls its proc field by that name, and writes a body of its
+// struct, which is read the same.
+import "afkd"; import "svc:manual"
+
+import "team"
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    team.DEV_TEAM.on_done()
+    $ echo #{team.DEV_TEAM.key} #{team.DEV_TEAM.labels[1]}
+    ship(OPS_TEAM)
+  }
+}
+
+OPS_TEAM :: team.Team {
+  key "OPS"
+  labels "運用"
+  on_done proc() {
+    $ echo notify OPS
+  }
+}
+
+ship :: proc(t: team.Team) {
+  $ echo #{t.key} #{t.labels[0]}
+  t.on_done()
+}

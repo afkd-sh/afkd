@@ -1,0 +1,59 @@
+// case: fail
+// spec: 2.5, 5.3, 5.5
+// A struct constant's body (§5.3) is held to a constant's name and to the struct's fields:
+// a required field left out, a proc field with neither default nor `?` too, and the header
+// may not be a struct or alias whose types the body cannot give. A body is fixed at load.
+import "afkd"
+import "@test/tracker"
+
+Team :: struct {
+  key:     str,
+  tier:    int = 2,
+  on_done: proc(),
+}
+
+Box[T] :: struct { value: T }
+
+Pair[T] :: Box[T]
+
+DEV_TEAM :: Team {
+  key "DEV"
+  on_done proc() {
+    $ echo done 日本
+  }
+}
+
+ops_team :: Team { // error: constant "ops_team" is not UPPER_SNAKE
+  key "DEV"
+  on_done proc() {
+  }
+}
+
+NO_KEY :: Team { // error: missing required setting "key" for Team // hint: add key "…"
+  on_done proc() {
+  }
+}
+
+NO_DONE :: Team { // error: missing required setting "on_done" for Team // hint: add on_done proc() { … }
+  key "DEV"
+}
+
+BARE_BOX :: Box { // error: struct "Box" takes type parameters, which a settings body cannot give // hint: write it as a literal with its types: NAME :: Box[…]{ … }
+  value 1
+}
+
+PAIRED :: Pair { // error: type alias "Pair" takes type parameters, which a settings body cannot give // hint: write it as a literal with its types: NAME :: Pair[…]{ … }
+  value 1
+}
+
+workspace :: tracker.Workspace { // error: "tracker.Workspace" is not a schema
+  api_key "lin_api_0123456789"
+}
+
+retarget :: proc() {
+  DEV_TEAM.key = "OPS" // error: cannot assign to constant "DEV_TEAM" // hint: constants are immutable; copy it into a local with mut copy := <name>, and change that
+}
+
+call_it :: proc() {
+  DEV_TEAM() // error: constant "DEV_TEAM" is not callable // hint: remove the ( ) to read it: DEV_TEAM
+}

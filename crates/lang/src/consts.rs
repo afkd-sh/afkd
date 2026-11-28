@@ -27,7 +27,7 @@ use crate::package::FileId;
 use crate::parser::{result_member, MAX_DEPTH};
 use crate::resolve::{
     flatten, identity, member_key, member_span, not_declared, reads, self_outside,
-    short_field_hint, slot_identity, type_not_value, unknown_run, Resolver, Target,
+    short_field_hint, slot_identity, type_not_value, unknown_run, BodyHeader, Resolver, Target,
 };
 use crate::stdlib;
 use crate::suggest::nearest;
@@ -993,12 +993,23 @@ impl<'p> Resolver<'p, '_> {
     /// a top-level constant, what the procs it calls read, each with the procs it is read
     /// through.
     fn deps(&mut self, node: Node<'p>) -> Vec<(Node<'p>, Vec<run::ProcAt<'p>>)> {
-        let (file, expr, scope) = match node {
+        let (file, exprs, scope): (_, Vec<&'p Expr>, _) = match node {
             Node::Const(pkg, name) => {
                 let top = &self.tables[pkg][name];
                 match &top.decl.value {
-                    DeclValue::Const(expr) => (top.file, expr, None),
-                    // An instance's fields are evaluated as its schema takes them.
+                    DeclValue::Const(expr) => (top.file, vec![expr], None),
+                    // A struct's body is read as a constant's value is, each value written.
+                    DeclValue::Instance(instance)
+                        if self.struct_body(top.file, instance) == BodyHeader::Constant =>
+                    {
+                        let values = instance.body.settings.iter();
+                        let values = values.filter_map(|setting| match &setting.value {
+                            SettingValue::Expr(expr) => Some(expr),
+                            _ => None,
+                        });
+                        (top.file, values.collect(), None)
+                    }
+                    // A schema's instance's fields are evaluated as its schema takes them.
                     _ => return Vec::new(),
                 }
             }
@@ -1006,27 +1017,29 @@ impl<'p> Resolver<'p, '_> {
                 let file = self.tables[pkg][name].file;
                 let field = self.schema_field(pkg, name, index);
                 match field.and_then(|f| f.default.as_ref()) {
-                    Some(expr) => (file, expr, None),
+                    Some(expr) => (file, vec![expr], None),
                     None => return Vec::new(),
                 }
             }
             Node::Local(id) => {
                 let site = &self.locals[id];
                 match &site.decl.value {
-                    DeclValue::Const(expr) => (site.file, expr, Some(site.scope)),
+                    DeclValue::Const(expr) => (site.file, vec![expr], Some(site.scope)),
                     _ => return Vec::new(),
                 }
             }
             Node::FieldDefault(..) | Node::LocalFieldDefault(..) => match self.struct_field(node) {
                 Some((file, field, scope)) => match &field.default {
-                    Some(expr) => (file, expr, scope),
+                    Some(expr) => (file, vec![expr], scope),
                     None => return Vec::new(),
                 },
                 None => return Vec::new(),
             },
         };
         let mut found = Vec::new();
-        reads(expr, &mut found);
+        for expr in &exprs {
+            reads(expr, &mut found);
+        }
         let outer = std::mem::replace(&mut self.scope, scope);
         let mut deps: Vec<_> = found
             .iter()
@@ -1044,7 +1057,9 @@ impl<'p> Resolver<'p, '_> {
             .collect();
         // What a local constant's call reads is top-level, done before the walk forces it.
         if let Node::Const(..) = node {
-            deps.extend(self.call_deps(file, expr));
+            for expr in exprs {
+                deps.extend(self.call_deps(file, expr));
+            }
         }
         self.scope = outer;
         deps
@@ -1078,10 +1093,28 @@ impl<'p> Resolver<'p, '_> {
                         };
                         self.at_top(|this| (this.eval(cx, expr), this.expr_shape(cx, expr)))
                     }
+                    // A struct's body is a constant's value, read under its load rules; a
+                    // header whose types a body cannot give is the resolver's to report.
                     DeclValue::Instance(instance) => {
+                        let header = self.struct_body(file, instance);
+                        if header == BodyHeader::Refused {
+                            return (None, Shape::Other);
+                        }
                         let identity = identity(pkg, name);
+                        let cx = Cx {
+                            calls: if header == BodyHeader::Constant {
+                                Calls::ProcsAndFallbacks
+                            } else {
+                                cx.calls
+                            },
+                            ..cx
+                        };
                         self.at_top(|this| {
-                            let value = this.eval_instance(cx, instance, identity);
+                            let value = if header == BodyHeader::Constant {
+                                this.eval_body(cx, instance, &identity)
+                            } else {
+                                this.eval_instance(cx, instance, identity)
+                            };
                             let shape = this
                                 .decl_named(file, &instance.schema)
                                 .map_or(Shape::Other, |(pkg, decl)| {
@@ -1817,6 +1850,110 @@ impl<'p> Resolver<'p, '_> {
         })
     }
 
+    /// The struct a settings body's header `name`, written in `file`, fills in (§5.3), followed
+    /// through its type aliases: its package, declaration and file, with what is given for its
+    /// type parameters, each alias's types and the struct's own by what is written for them,
+    /// as [`typed_shape`](Self::typed_shape) reads them. `None` for a header that names no
+    /// struct, and for an alias in a cycle, which the resolver reports.
+    fn body_struct(
+        &self,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'p str, &'p ast::Decl, FileId, Given<'p>)> {
+        let (mut pkg, mut decl) = self.decl_named(file, name)?;
+        let mut at = file;
+        // The types written for the declaration reached next, where and under what they are
+        // written.
+        let mut written: Option<(&'p [ast::Type], FileId, Given<'p>)> = None;
+        for _ in 0..ALIAS_DEPTH {
+            let declared = self.top_file(pkg, decl).unwrap_or(at);
+            let (params, ty) = match &decl.value {
+                DeclValue::Struct(of) => (of.type_params.as_slice(), None),
+                DeclValue::Alias(alias) => (alias.type_params.as_slice(), Some(&alias.ty)),
+                _ => return None,
+            };
+            let given = match &written {
+                Some((args, from, outer)) => outer.taken(params, args, *from),
+                None => Given::default(),
+            };
+            let Some(ty) = ty else {
+                return Some((pkg, decl, declared, given));
+            };
+            let (next, args) = match &ty.kind {
+                TypeKind::Named(next) => (next, None),
+                TypeKind::Applied { name, args } => (&**name, Some(args.as_slice())),
+                _ => return None,
+            };
+            (pkg, decl) = self.decl_named(declared, next)?;
+            written = args.map(|args| (args, declared, given));
+            at = declared;
+        }
+        None
+    }
+
+    /// Struct body `instance` (§5.3), the value of a constant: a `Value::Struct` as the
+    /// literal of the same fields builds. Each written value field is evaluated as its
+    /// written type takes it, the types an alias gives it put in, a proc written in place is
+    /// the proc [`slot_identity`] of `constant` names, and a field left out holds its default,
+    /// or `nil` for a `T?`. Whatever the settings check reports, an unknown key, a key set
+    /// twice or a required field left out, leaves it with no value, silently.
+    fn eval_body(&mut self, cx: Cx, instance: &'p InstanceDecl, constant: &str) -> Option<Value> {
+        let (pkg, decl, at, given) = self.body_struct(cx.file, &instance.schema)?;
+        let DeclValue::Struct(declared) = &decl.value else {
+            return None;
+        };
+        let mut written: Vec<(String, Value)> = Vec::new();
+        let mut ok = true;
+        for setting in &instance.body.settings {
+            let key = setting.key.name.as_str();
+            let field = declared.fields.iter().find(|f| f.name.name == key);
+            let field = field.filter(|_| !written.iter().any(|(name, _)| name == key));
+            let Some(field) = field else {
+                ok = false;
+                continue;
+            };
+            let shape = match (&field.ty, &field.default) {
+                (Some(ty), _) => self.typed_shape(at, ty, ALIAS_DEPTH, &given),
+                (None, Some(default)) => {
+                    let in_struct = Cx { file: at, ..cx };
+                    self.expr_shape(in_struct, default)
+                }
+                (None, None) => Shape::Other,
+            };
+            let value = match &setting.value {
+                SettingValue::Slot(_) => {
+                    Some(Value::Proc(ProcRef::Named(slot_identity(constant, key))))
+                }
+                SettingValue::Expr(expr) => self.eval_field(cx, expr, &shape),
+                // `{ }` is an empty map where a map is wanted, as in any settings body.
+                SettingValue::Block(block) if block.stmts.is_empty() && shape.takes_map() => {
+                    Some(Value::Map(Entries::new()))
+                }
+                _ => None,
+            };
+            match value {
+                Some(value) => written.push((key.to_owned(), value)),
+                None => ok = false,
+            }
+        }
+        if !ok {
+            return None;
+        }
+        // A field left out holds its default, or `nil` for a `T?`; one that may not be left
+        // out leaves the body with no value, as the checker reports.
+        for (index, field) in declared.fields.iter().enumerate() {
+            if written.iter().any(|(name, _)| *name == field.name.name) {
+                continue;
+            }
+            let value = self.left_out(cx.file, pkg, decl, index)?;
+            written.push((field.name.name.clone(), value));
+        }
+        Some(Value::Struct {
+            name: identity(pkg, &decl.name.name),
+            fields: Entries::first_wins(written),
+        })
+    }
+
     /// The identity of the top-level proc `expr` names, bare or through its package, as
     /// the slot it is written for is that proc (§5.11): `first_host`, `deploy.pick`.
     /// `None` for anything else, which the settings check reports.
@@ -1940,12 +2077,22 @@ impl<'p> Resolver<'p, '_> {
         if !crate::naming::is_type_cased(name) {
             return false;
         }
-        let Some(Target::Decl { decl, .. }) = self.lookup(file, name) else {
+        let Some(Target::Decl { pkg, decl }) = self.lookup(file, name) else {
             return false;
         };
         let noun = match &decl.value {
             DeclValue::Const(_) => "constant",
-            DeclValue::Instance(_) => "instance",
+            // A struct's body is a constant, as its literal makes; a schema's an instance.
+            DeclValue::Instance(instance) => {
+                let body = self
+                    .top_file(pkg, decl)
+                    .is_some_and(|top| self.struct_body(top, instance) != BodyHeader::Instance);
+                if body {
+                    "constant"
+                } else {
+                    "instance"
+                }
+            }
             DeclValue::Proc(_) => "proc",
             DeclValue::Def(def) => def.kind.as_str(),
             _ => return false,

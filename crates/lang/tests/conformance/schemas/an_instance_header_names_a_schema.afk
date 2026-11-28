@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.5
-// An instance's header names a schema: not a struct, an enum, a misspelt name or a
-// plugin's type.
+// An instance's header names a schema: not a struct that takes type parameters, an enum, a
+// misspelt name or a plugin's type.
 import "afkd"
 
 Target :: schema {
@@ -12,12 +12,12 @@ Target :: schema {
   pick:    proc(xs: list[str]) -> str,
 }
 
-Repo :: struct { path: str }
+Box[T] :: struct { value: T }
 
 Stage :: enum { Canary, Stable }
 
-main_repo :: Repo { // error: "Repo" is a struct, not a schema // hint: a struct's value is a literal: NAME :: Repo{ … }
-  path "/srv/リポ"
+MAIN_BOX :: Box { // error: struct "Box" takes type parameters, which a settings body cannot give // hint: write it as a literal with its types: NAME :: Box[…]{ … }
+  value "/srv/リポ"
 }
 
 first :: Stage { // error: "Stage" is an enum, not a schema // hint: an enum's value is a member: NAME :: Stage.Canary

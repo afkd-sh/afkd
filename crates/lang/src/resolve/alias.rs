@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Resolved, Resolver, Target};
+use super::{body_header, BodyHeader, Resolved, Resolver, Target};
 use crate::ast::{self, DeclValue, QName, TypeKind};
 use crate::diag::Diagnostic;
 use crate::package::{FileId, Program};
@@ -287,6 +287,26 @@ impl Resolved<'_> {
     fn top_file(&self, pkg: &str, decl: &ast::Decl) -> Option<FileId> {
         let declared = self.packages.get(pkg)?.names.get(&decl.name.name)?;
         std::ptr::eq(declared.decl, decl).then_some(declared.file)
+    }
+
+    /// [`Resolver::struct_body`] read off the finished tables, found from `file` of
+    /// `program`.
+    pub(crate) fn struct_body(
+        &self,
+        program: &Program,
+        file: FileId,
+        instance: &ast::InstanceDecl,
+    ) -> BodyHeader {
+        let Some((pkg, decl)) = self.decl_named(program, file, &instance.schema) else {
+            return BodyHeader::Instance;
+        };
+        let end = literal_end(
+            (pkg, decl),
+            file,
+            |file, name| self.decl_written(program, file, name),
+            |pkg, decl| self.top_file(pkg, decl),
+        );
+        body_header(decl, end.is_some())
     }
 
     /// [`Resolver::plugin_alias`] read off the finished tables.

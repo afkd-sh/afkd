@@ -41,8 +41,8 @@ use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, named_in, reads, std_member_hint,
-    str_twin_hint, type_not_value, Evaluation, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS,
-    PRELUDE,
+    str_twin_hint, type_not_value, BodyHeader, Evaluation, Origin, Resolved, Target,
+    INSTANCE_FIXED, LITERALS, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, StructSchema, ValueType, HANDLE_CORE,
@@ -444,6 +444,10 @@ struct Checker<'a> {
     calls: Vec<(Owner, To)>,
     /// Each schema's instances, by the schema's package and name, in walk order.
     instances: HashMap<(String, String), Vec<DeclKey>>,
+    /// Each proc field a struct constant's body writes in place (§5.3): the constant, the
+    /// setting's index in its body, and the proc type of the field. A call through a value
+    /// of that type may reach it.
+    field_procs: Vec<(DeclKey, usize, Arc<ProcSig>)>,
     /// A field callee is being typed, so a schema slot it reads is called, not read.
     slot_call: bool,
     /// The schema and signature of the slot such a callee named (§5.11).
@@ -1084,6 +1088,7 @@ impl<'a> Checker<'a> {
             slots: Vec::new(),
             calls: Vec::new(),
             instances: HashMap::new(),
+            field_procs: Vec::new(),
             slot_call: false,
             slot_called: None,
             defaulted_reads: HashMap::new(),
@@ -2056,6 +2061,9 @@ impl<'a> Checker<'a> {
                     seen.push(sig);
                     let used = self.proc_values.iter().filter(|(_, of)| of.fits(sig));
                     nodes.extend(used.map(|&(decl, _)| Node::Proc(decl)));
+                    // A struct constant's proc field written in place (§5.3).
+                    let fields = self.field_procs.iter().filter(|(_, _, of)| of.fits(sig));
+                    nodes.extend(fields.map(|&(decl, index, _)| Node::Slot(decl, index)));
                     let made = self.composed.iter().filter(|(made, _)| made.fits(sig));
                     called.extend(made.flat_map(|(_, parts)| parts));
                 }
@@ -2228,19 +2236,36 @@ impl<'a> Checker<'a> {
     }
 
     /// The type of instance `instance`, declared as `decl`: its schema's, read in its
-    /// file; `Unknown` when the header names no schema, which the resolver reports.
+    /// file, or the struct a settings body of a constant fills in (§5.3), with the types an
+    /// alias gives it; `Unknown` when the header names neither, or a struct whose types the
+    /// body cannot give, which the resolver reports.
     fn instance_type(&self, decl: &'a ast::Decl, instance: &ast::InstanceDecl) -> Type {
         let Some(site) = self.sites.get(&key(decl)) else {
             return Type::Unknown;
         };
-        match self
-            .resolved
-            .decl_named(self.program, site.file, &instance.schema)
-        {
-            Some((pkg, schema)) if matches!(schema.value, DeclValue::Schema(_)) => Type::Schema {
-                pkg: pkg.to_owned(),
-                name: schema.name.name.clone(),
-            },
+        match self.named_type(site.file, &instance.schema) {
+            ty @ Type::Schema { .. } => {
+                // A header through an alias of a schema is refused by the resolver.
+                let declared = self
+                    .resolved
+                    .decl_named(self.program, site.file, &instance.schema);
+                match declared {
+                    Some((_, decl)) if matches!(decl.value, DeclValue::Schema(_)) => ty,
+                    _ => Type::Unknown,
+                }
+            }
+            ty @ Type::Struct { .. } => {
+                let header = self.resolved.struct_body(self.program, site.file, instance);
+                let given = match &ty {
+                    Type::Struct { args, .. } => !args.contains(&Type::Unknown),
+                    _ => false,
+                };
+                if header == BodyHeader::Constant && given {
+                    ty
+                } else {
+                    Type::Unknown
+                }
+            }
             _ => Type::Unknown,
         }
     }
@@ -8438,12 +8463,29 @@ impl<'a> Checker<'a> {
                 &format!("schema \"{shown}\""),
                 format!("fill it in at the top level: name :: {shown} {{ … }}"),
             ),
-            DeclValue::Instance(_) => self.not_callable(
-                sc,
-                callee.span,
-                &format!("instance \"{shown}\""),
-                format!("call one of its slots: {shown}.<slot>(…)"),
-            ),
+            DeclValue::Instance(instance) => {
+                // A struct's body is a constant, as its literal makes; the header is read in
+                // the declaration's own file.
+                let body = self
+                    .sites
+                    .get(&key(decl))
+                    .map(|site| self.resolved.struct_body(self.program, site.file, instance));
+                if body.is_some_and(|header| header != BodyHeader::Instance) {
+                    self.not_callable(
+                        sc,
+                        callee.span,
+                        &format!("constant \"{shown}\""),
+                        format!("remove the ( ) to read it: {shown}"),
+                    )
+                } else {
+                    self.not_callable(
+                        sc,
+                        callee.span,
+                        &format!("instance \"{shown}\""),
+                        format!("call one of its slots: {shown}.<slot>(…)"),
+                    )
+                }
+            }
             DeclValue::Enum(decl) => {
                 let first = decl
                     .members

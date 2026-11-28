@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::{
     and_list, key, lane_of, mismatch_hint, param_local, takes_no_tools, Checker, Code, FieldKind,
-    Local, Node, Owner, PerItem, SchemaFieldOf, Scope, Site, Slot, To, Why, Words,
+    Local, Node, Owner, PerItem, SchemaFieldOf, Scope, Site, Slot, StructField, To, Why, Words,
     AGENT_TOOLS_MOVED, VALUE,
 };
 use crate::agent::{self, AgentDecl};
@@ -497,6 +497,14 @@ impl<'a> CheckerCx<'_, 'a> {
             slot: index,
             rets: sig.rets.clone(),
         };
+        // A struct constant's proc field written in place is reached by a call through a
+        // value of its type (§5.3).
+        let field = key.ty.ty().filter(|_| key.ty.proc_slot().is_some());
+        if let Some(Type::Proc(of)) = field.as_ref().map(Type::non_nil) {
+            self.checker
+                .field_procs
+                .push((super::key(instance), index, Arc::clone(of)));
+        }
         self.walk_slot(key, sig, written, None, code, block);
         // An unknown return type is the resolver's.
         let rets = &sig.rets;
@@ -600,6 +608,53 @@ fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
         })
         .collect();
     Schema::new(keys)
+}
+
+/// The settings schema a struct constant's body is checked against (§5.3): one key for each
+/// of the struct's `fields`, typed as `declared` writes them, the types an alias gives
+/// already put in. A key is required when the field has no default and is not a `T?`; a
+/// `proc(…)` field, or a `proc(…)?`, takes a proc written in place or a value of its type.
+pub(super) fn struct_schema(fields: &[StructField<'_>], declared: &ast::StructDecl) -> Schema {
+    let proc_key = |ty: &Type| match ty {
+        Type::Proc(sig) => Some(ValueType::Proc(slot_sig(sig), ty.clone())),
+        _ => None,
+    };
+    let keys = fields
+        .iter()
+        .zip(&declared.fields)
+        .map(|((name, ty, _, _), field)| {
+            let value = match ty {
+                Type::Optional(inner) => match proc_key(inner) {
+                    Some(proc) => ValueType::Optional(Box::new(proc), ty.clone()),
+                    None => field_value_type(ty),
+                },
+                ty => proc_key(ty).unwrap_or_else(|| field_value_type(ty)),
+            };
+            Key {
+                name: (*name).to_owned(),
+                ty: value,
+                required: !field.may_be_left_out(),
+                jitter: false,
+                default: None,
+            }
+        })
+        .collect();
+    Schema::new(keys)
+}
+
+/// The signature of the code a proc field of type `sig` is written as: its parameters by
+/// name, run when called, returning what the type returns.
+fn slot_sig(sig: &ProcSig) -> SlotSig {
+    let params = sig
+        .params
+        .iter()
+        .map(|param| SlotParam::new(&param.name, param.ty.clone()))
+        .collect();
+    SlotSig {
+        timing: Timing::Called,
+        params,
+        rets: sig.rets.clone(),
+    }
 }
 
 /// Whether schema field `field`'s written type, or its `T?`'s `T`, did not read
@@ -881,6 +936,32 @@ impl<'a> Checker<'a> {
         instance: &'a ast::InstanceDecl,
     ) {
         let ty = self.instance_type(decl, instance);
+        // A struct's body, the value of a constant (§5.3): checked against the struct's
+        // fields, its calls run at load as a constant's do, and nothing is recorded as an
+        // instance of a schema.
+        if let Type::Struct { .. } = &ty {
+            let (Some(fields), Some((_, declared))) =
+                (self.struct_fields(&ty), self.struct_decl(&ty))
+            else {
+                return self.untyped_body(sc, &instance.body, None);
+            };
+            let schema = struct_schema(&fields, declared);
+            let site = BodySite {
+                what: kind_text(&instance.schema),
+                span: decl.name.span,
+            };
+            let load_calls = std::mem::replace(&mut sc.load_calls, true);
+            let mut cx = CheckerCx {
+                checker: self,
+                sc: &mut *sc,
+                service: None,
+                instance: Some(decl),
+                agent: None,
+            };
+            check_body(&mut cx, &instance.body, &schema, &site);
+            sc.load_calls = load_calls;
+            return;
+        }
         let (Some(fields), Type::Schema { pkg, name }) = (self.schema_fields(&ty), &ty) else {
             // A header naming no schema, which the resolver reports.
             return self.untyped_body(sc, &instance.body, None);

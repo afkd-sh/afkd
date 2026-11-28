@@ -1423,8 +1423,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "resolve/instance_of_a_struct",
-            "\"Repo\" is a struct, not a schema",
-            "Repo :: struct { url: str }\nmain_repo :: Repo {\n  url \"/srv/リポ\"\n}\n",
+            "struct \"Repo\" takes type parameters, which a settings body cannot give",
+            "Repo[T] :: struct { url: T }\nMAIN_REPO :: Repo {\n  url \"/srv/リポ\"\n}\n",
         ),
         main_case(
             "resolve/schema_in_a_proc",
@@ -3279,6 +3279,11 @@ fn cases() -> Vec<Case> {
             "import \"svc:manual\"\nsite :: service(manual) {\n  on_run {\n    $ make\n  }\n}\n",
         ),
         main_case(
+            "settings/struct_proc_field_needs_proc",
+            "needs proc and its parameters",
+            "Team :: struct { key: str, on_done: proc() }\nDEV_TEAM :: Team {\n  key \"DEV\"\n  on_done {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
             "settings/value_for_a_slot",
             "on_run is a code slot",
             "import \"svc:manual\"\nsite :: service(manual) {\n  on_run \"make\"\n}\n",
@@ -4176,7 +4181,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 526;
+const SITES: usize = 527;
 
 #[test]
 fn the_catalogue_covers_every_site() {

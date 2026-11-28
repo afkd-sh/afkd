@@ -23,7 +23,7 @@ use crate::consts::{LoadSite, Memo, ReadBudget, Size, Value, Zone};
 use crate::diag::{Diagnostic, Lint, Severity, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::inspected::Inspected;
-use crate::naming;
+use crate::naming::{self, Case};
 use crate::package::{
     is_main, leaf, settle, test_file_holds, FileDiagnostic, FileId, InstalledPlugin, LoadedFile,
     PackageOrigin, PluginShape, Program, Tests, MAIN,
@@ -565,10 +565,36 @@ pub(crate) enum TypeUse {
     Literal,
     /// The schema an instance fills in, `name :: Target { … }` (§5.11): only a schema.
     Instance,
+    /// The struct a top-level constant's settings body fills in, `NAME :: Team { … }`
+    /// (§5.3): a struct, itself or through an alias.
+    Constant,
     /// A type argument (§3.7): what is not JSON data the checker reports.
     Argument,
     /// The type an alias names (§5.12), judged as the type written out where it is used.
     Alias,
+}
+
+/// What the header of a top-level `NAME :: Header { … }` names (§5.3, §5.11).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyHeader {
+    /// A struct with no type parameters to give, itself or through an alias: the body
+    /// fills in a constant of it.
+    Constant,
+    /// A struct or alias that takes type parameters, which a body cannot give.
+    Refused,
+    /// Anything else: a schema, which the body is an instance of, or what is no type.
+    Instance,
+}
+
+/// [`BodyHeader`] of `decl`, a header's declaration after its bare-name aliases, where
+/// `ends_at_struct` is whether [`literal_end`](Resolver::literal_end) finds the struct it
+/// builds.
+fn body_header(decl: &ast::Decl, ends_at_struct: bool) -> BodyHeader {
+    match (ends_at_struct, decl.type_params().is_empty()) {
+        (false, _) => BodyHeader::Instance,
+        (true, true) => BodyHeader::Constant,
+        (true, false) => BodyHeader::Refused,
+    }
 }
 
 /// A local, parameter or loop variable in the code walk.
@@ -2167,9 +2193,25 @@ impl<'p> Resolver<'p, '_> {
             DeclValue::Enum(decl) => self.walk_enum(w.file, decl),
             DeclValue::Schema(decl) => self.walk_schema(w.file, decl),
             // A schema's slots are called from code, as procs are (§5.11).
-            DeclValue::Instance(decl) => {
-                self.check_type_name(w.file, &decl.schema, TypeUse::Instance);
-                self.walk_body(w, &decl.body, None, In::Proc, BodyOf::Instance);
+            DeclValue::Instance(instance) => {
+                let header = self.struct_body(w.file, instance);
+                match header {
+                    BodyHeader::Constant => {
+                        self.check_type_name(w.file, &instance.schema, TypeUse::Constant);
+                    }
+                    BodyHeader::Refused => self.generic_header(w.file, &instance.schema),
+                    BodyHeader::Instance => {
+                        self.check_type_name(w.file, &instance.schema, TypeUse::Instance);
+                    }
+                }
+                let (noun, case) = match header {
+                    BodyHeader::Instance => ("instance", Case::Lower),
+                    BodyHeader::Constant | BodyHeader::Refused => ("constant", Case::Upper),
+                };
+                if let Some(diag) = naming::misnaming(&decl.name, noun, case) {
+                    self.push(w.file, diag);
+                }
+                self.walk_body(w, &instance.body, None, In::Proc, BodyOf::Instance);
             }
             // Its type parameters are read wherever its type writes one (§5.12).
             DeclValue::Alias(alias) => {
@@ -2485,7 +2527,10 @@ impl<'p> Resolver<'p, '_> {
                     TypeUse::Field => format!("{written} cannot be a struct field's type"),
                     TypeUse::Alias => format!("{written} cannot be named by a type alias"),
                     // Building one, or decoding one, is the checker's to report.
-                    TypeUse::Literal | TypeUse::Instance | TypeUse::Argument => return,
+                    TypeUse::Literal
+                    | TypeUse::Instance
+                    | TypeUse::Constant
+                    | TypeUse::Argument => return,
                 };
                 self.push(
                     file,
@@ -2571,15 +2616,51 @@ impl<'p> Resolver<'p, '_> {
         self.push(file, unknown_type(name.span, &written, hint));
     }
 
+    /// What the header of a top-level `NAME :: Header { … }` in `file` names (§5.3, §5.11):
+    /// a struct without type parameters, itself or through an alias that has none and ends
+    /// at a struct, which the body fills in as a constant; a struct or alias with type
+    /// parameters, whose types a body cannot give; or anything else, a schema's instance.
+    pub(crate) fn struct_body(&self, file: FileId, instance: &ast::InstanceDecl) -> BodyHeader {
+        match self.decl_named(file, &instance.schema) {
+            Some((pkg, decl)) => body_header(decl, self.literal_end(file, pkg, decl).is_some()),
+            None => BodyHeader::Instance,
+        }
+    }
+
+    /// Reports `name`, the header of a settings body, as a struct or alias that takes type
+    /// parameters (§5.3).
+    fn generic_header(&mut self, file: FileId, name: &QName) {
+        if let [ty, ..] = name.segments.as_slice() {
+            self.record_use(file, &ty.name, ty.span);
+        }
+        let Some((_, decl)) = self.decl_named(file, name) else {
+            return;
+        };
+        let noun = match &decl.value {
+            DeclValue::Struct(_) => "struct",
+            _ => "type alias",
+        };
+        let written = self.text(file, name.span);
+        self.push(
+            file,
+            Diagnostic::error(
+                name.span,
+                format!(
+                    "{noun} \"{}\" takes type parameters, which a settings body cannot give",
+                    decl.name.name
+                ),
+            )
+            .hint(format!(
+                "write it as a literal with its types: NAME :: {written}[…]{{ … }}"
+            )),
+        );
+    }
+
     /// Reports `name`, the schema of an instance (§5.11), as naming a type that is not
-    /// one: a struct or enum declared as `decl`, or another type.
+    /// one: an enum declared as `decl`, an alias of no struct, or another type.
     fn not_a_schema(&mut self, file: FileId, name: &QName, decl: Option<&DeclValue>) {
         let written = self.text(file, name.span);
         let (message, hint) = match decl {
-            Some(DeclValue::Struct(_)) => (
-                format!("\"{written}\" is a struct, not a schema"),
-                format!("a struct's value is a literal: NAME :: {written}{{ … }}"),
-            ),
             Some(DeclValue::Enum(e)) => {
                 let first = e
                     .members
@@ -4013,7 +4094,19 @@ impl<'p> Resolver<'p, '_> {
                     return;
                 }
                 Some(Target::Unknown) => return,
-                Some(Target::Decl { decl, .. }) => match &decl.value {
+                Some(Target::Decl { pkg, decl }) => match &decl.value {
+                    // A struct's body is a constant of it, a schema's an instance, which the
+                    // header in the declaration's own file says.
+                    DeclValue::Instance(instance)
+                        if self
+                            .top_file(pkg, decl)
+                            .is_some_and(|top| self.struct_body(top, instance) != BodyHeader::Instance) =>
+                    {
+                        (
+                            format!("cannot assign to constant \"{name}\""),
+                            "constants are immutable; copy it into a local with mut copy := <name>, and change that",
+                        )
+                    }
                     DeclValue::Const(_) => (
                         format!("cannot assign to constant \"{name}\""),
                         "constants are immutable; copy it into a local with mut copy := <name>, and change that",

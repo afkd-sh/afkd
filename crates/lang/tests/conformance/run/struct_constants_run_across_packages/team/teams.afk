@@ -1,0 +1,13 @@
+Team :: struct {
+  key:     str,
+  labels:  list[str],
+  on_done: proc(),
+}
+
+DEV_TEAM :: Team {
+  key    "DEV"
+  labels [ "基盤", "運用" ]
+  on_done proc() {
+    $ echo notify DEV
+  }
+}

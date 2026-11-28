@@ -1346,7 +1346,35 @@ nightly :: service(daily) {
 
 On a busy night the tests may need longer, so `nightly` gives them a second try with 15 more minutes. `&&` runs that try only if the first one failed.
 
-Full rules: [structs](reference.md#25-structs), [value semantics](reference.md#212-value-semantics).
+A constant of a struct may be written as a settings body instead of a literal, with the struct's fields as its keys:
+
+<!-- validate: decl -->
+```afk
+Team :: struct {
+  key: str,
+  labels: list[str],
+  tier := 2,
+  note: str?,
+  on_done: proc(),
+}
+
+DEV_TEAM :: Team {
+  key    "DEV"
+  labels "基盤"
+
+  on_done proc() {
+    $ echo "DEV is done — 完了"
+  }
+}
+```
+
+- It is the same constant the literal `Team{ key: "DEV", labels: [ "基盤" ], on_done: … }` makes, and `DEV_TEAM` is read, passed and compared as that struct is. Its name is `UPPER_SNAKE`, as any constant's.
+- `tier` and `note` are left out, so they hold `2` and `nil`. A field with no default that is not `T?`, `key` and `on_done` here included, must be written, or the body is `missing required setting`.
+- `labels "基盤"` is a list of one, and an enum's member is written bare, `stage Canary`.
+- A proc field is written in place, `on_done proc() { … }`, and runs as the proc `DEV_TEAM::on_done`. A call through a `Team`, `team.on_done()`, may reach it, as it may any proc of that type.
+- The header may name the struct through an alias that gives its types, `IntBox :: Box[int]` and then `BOXED :: IntBox { value 7 }`. A struct that takes type parameters is written as a literal with its types, `Box[int]{ value: 7 }`.
+
+Full rules: [structs](reference.md#25-structs), [settings bodies](reference.md#53-settings-bodies), [value semantics](reference.md#212-value-semantics).
 
 ### 6.3 Optional fields
 

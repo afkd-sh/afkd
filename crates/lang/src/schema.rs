@@ -175,6 +175,10 @@ pub enum ValueType {
     /// A value of a user schema's field (§5.11), of its written type: a constant, a
     /// literal, `env.get(…)`, an instance by name, a struct literal, `nil` for a `T?`.
     Typed(Type),
+    /// A struct's `proc(…)` field (§5.3), of the proc type: a proc written in place, checked
+    /// as a slot of the signature, or any value of the type, a proc's name, `fn.partial(…)`
+    /// or a constant.
+    Proc(SlotSig, Type),
     /// A non-empty `str`, or a literally written `nil` that binds unauthenticated (the
     /// daemon's, §17.1).
     Password,
@@ -210,6 +214,17 @@ impl ValueType {
         Self::List(Box::new(item))
     }
 
+    /// The signature of a proc field's code, written in place: the field's, or an optional
+    /// proc field's.
+    #[must_use]
+    pub fn proc_slot(&self) -> Option<&SlotSig> {
+        match self {
+            Self::Proc(sig, _) => Some(sig),
+            Self::Optional(inner, _) => inner.proc_slot(),
+            _ => None,
+        }
+    }
+
     /// The checked type a value of this key has, for typing it; `None` for what only
     /// afkd's or a plugin's words or a body make.
     #[must_use]
@@ -228,7 +243,7 @@ impl ValueType {
                 Box::new(keys.key_type()),
                 Box::new(item.ty().unwrap_or(Type::Unknown)),
             ),
-            Self::Optional(_, ty) | Self::Typed(ty) => ty.clone(),
+            Self::Optional(_, ty) | Self::Typed(ty) | Self::Proc(_, ty) => ty.clone(),
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
             Self::Unread => Type::Unknown,
@@ -1260,7 +1275,9 @@ pub(crate) fn check_body<'a, C: SettingsCx<'a>>(
             continue;
         }
         let hint = match &key.ty {
-            ValueType::Slot(sig) => format!("add {} {{ … }}", sig.head(name)),
+            ValueType::Slot(sig) | ValueType::Proc(sig, _) => {
+                format!("add {} {{ … }}", sig.head(name))
+            }
             ty => format!("add {name} {}", example(ty)),
         };
         cx.push(
@@ -1322,13 +1339,21 @@ fn unknown_key<'a, C: SettingsCx<'a>>(
 /// One setting of a known key: its shape, then its value.
 fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Setting) {
     let name = key.name.as_str();
+    // A proc written in place, on a proc field or an optional one, is the slot's code.
+    if let (Some(sig), SettingValue::Slot(slot)) = (key.ty.proc_slot(), &setting.value) {
+        cx.code(key, sig, Some(slot), &slot.body);
+        return;
+    }
     match (&key.ty, &setting.value) {
         // Its type's own error explains whatever it is set to.
         (ValueType::Unread, value) => cx.untyped(value),
+        (ValueType::Proc(_, ty), SettingValue::Expr(expr)) => {
+            check_value(cx, key, expr, &ValueType::Typed(ty.clone()), &key.name);
+        }
         (ValueType::Slot(sig), SettingValue::Slot(slot)) => {
             cx.code(key, sig, Some(slot), &slot.body);
         }
-        (ValueType::Slot(sig), SettingValue::Block(block)) => {
+        (ValueType::Slot(sig) | ValueType::Proc(sig, _), SettingValue::Block(block)) => {
             cx.push(
                 Diagnostic::error(
                     setting.key.span,
@@ -2356,7 +2381,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Sandbox => "<jail>".into(),
         ValueType::Queue => "<queue>".into(),
         ValueType::Instances => format!("{}(1)", INSTANCES_FORMS[0]),
-        ValueType::Slot(sig) => format!("{} {{ … }}", sig.value()),
+        ValueType::Slot(sig) | ValueType::Proc(sig, _) => format!("{} {{ … }}", sig.value()),
         ValueType::Typed(ty) => match ty.non_nil() {
             Type::Int => "1".into(),
             Type::Float => "1.5".into(),

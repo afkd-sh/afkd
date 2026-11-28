@@ -238,10 +238,9 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
                 }
             }
         }
-        DeclValue::Instance(decl) => {
-            misnamed(names, ident, "instance", Case::Lower);
-            body_names(names, &decl.body);
-        }
+        // The name's case is the resolver's: a struct's body is a constant, a schema's an
+        // instance, which only the header says.
+        DeclValue::Instance(decl) => body_names(names, &decl.body),
         DeclValue::Alias(alias) => {
             if is_type_cased(&ident.name) {
                 type_named(names, ident, "type alias");

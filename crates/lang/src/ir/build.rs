@@ -1160,7 +1160,7 @@ impl<'a> Builder<'a> {
         line: usize,
     ) -> SettingValue {
         match (ty, value) {
-            (ValueType::Slot(sig), ast::SettingValue::Slot(slot)) => {
+            (ValueType::Slot(sig) | ValueType::Proc(sig, _), ast::SettingValue::Slot(slot)) => {
                 let slot_params: Vec<Option<String>> = slot
                     .params
                     .iter()

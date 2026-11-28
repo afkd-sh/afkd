@@ -532,6 +532,28 @@ nightly :: service(daily) {
 
 `APP` still reads `main` afterwards: `release` is a copy. A field filled from a local or parameter of its own name is written alone, as `nightly_repo` writes `Repo{ path, branch, checks: … }`.
 
+A top-level constant of a struct may also be written as a settings body, the way an instance of a schema is: the same constant, with the same value, read as `DEV_TEAM`. A field left out holds its default or `nil`, a lone item is a list of one, and a proc field is written in place, as the proc `DEV_TEAM::on_done`.
+
+<!-- validate: decl -->
+```afk
+Team :: struct {
+  key: str,
+  labels: list[str],
+  tier := 2,
+  note: str?,
+  on_done: proc(),
+}
+
+DEV_TEAM :: Team {
+  key    "DEV"
+  labels "基盤"
+
+  on_done proc() {
+    $ echo "DEV is done — 完了"
+  }
+}
+```
+
 Full rules: [structs](reference.md#25-structs).
 
 ### Schemas

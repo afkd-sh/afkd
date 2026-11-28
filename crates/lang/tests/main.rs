@@ -33,6 +33,7 @@ mod shell_lines;
 mod slots;
 mod std_imports;
 mod strings;
+mod struct_constants;
 mod structs;
 mod support;
 mod syntax;
