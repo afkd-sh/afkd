@@ -1,11 +1,11 @@
-DeployTarget :: struct { // warning: struct "DeployTarget" is PascalCase, not Ada_Case // hint: rename it to "Deploy_Target"
+DeployTarget :: struct {
   host: str,
   port: int,
 }
 
-BuildPhase :: enum { Draft, Live } // warning: enum "BuildPhase" is PascalCase, not Ada_Case // hint: rename it to "Build_Phase"
+BuildPhase :: enum { Draft, Live }
 
-TargetList :: list[DeployTarget] // warning: type alias "TargetList" is PascalCase, not Ada_Case // hint: rename it to "Target_List"
+TargetList :: list[DeployTarget]
 
 describe :: proc(target: DeployTarget, phase: BuildPhase) -> str {
   match phase {

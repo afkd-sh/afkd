@@ -37,8 +37,8 @@ fn placed(found: &[Found]) -> Vec<(&str, &str, usize)> {
 #[test]
 fn lint_tree_lints_an_in_memory_tree() {
     // A line of wide glyphs past the margin, a stray `// fmt: on`, a dropped call value and a
-    // PascalCase type in the entry file, and a redundant `as` in a package it imports. Rule
-    // order puts the type's finding, two lines up, after the others in its file.
+    // PascalCase type in the entry file, which is cased as a type and so proves no finding, and
+    // a redundant `as` in a package it imports.
     let long = format!("// 夜間ビルド {}", "日".repeat(92));
     let daemon = format!(
         "import \"afkd\"; import \"svc:manual\"\nimport \"jobs\"\n\n{long}\n\n\
@@ -55,7 +55,6 @@ fn lint_tree_lints_an_in_memory_tree() {
             ("line-length", "daemon.afk", 4),
             ("fmt-marker", "daemon.afk", 12),
             ("unused-value", "daemon.afk", 13),
-            ("pascal-case", "daemon.afk", 6),
             ("redundant-as", "jobs/jobs.afk", 1),
         ],
         "{found:#?}"

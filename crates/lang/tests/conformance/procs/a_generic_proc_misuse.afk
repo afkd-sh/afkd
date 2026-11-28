@@ -18,7 +18,7 @@ twice[T, T] :: proc(x: T) -> T { // error: type parameter "T" of twice is declar
   x
 }
 
-lower[item] :: proc(x: item) -> item { // error: type parameter "item" is not Ada_Case // hint: rename it to "Item"
+lower[item] :: proc(x: item) -> item { // error: type parameter "item" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Item"
   x
 }
 

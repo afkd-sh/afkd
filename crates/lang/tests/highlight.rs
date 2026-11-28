@@ -829,11 +829,12 @@ fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
 
 #[test]
 fn a_pascal_case_type_paints_as_a_type_where_it_is_declared_and_used() {
-    // A type named in `PascalCase` loads, so it paints as an `Ada_Case` one does, the
-    // grammar's `type-name`, at its declaration and at each use. A constant, a lone capital
-    // and a lower-case name paint by their own case.
+    // A type cased as one loads, so it paints as an `Ada_Case` one does, the grammar's
+    // `type-name`, at its declaration and at each use: `PascalCase`, and a name with an
+    // acronym in it, `Http_request`, `HTTP_request` or `HTTPRequest`. A constant, a lone
+    // capital and a lower-case name paint by their own case.
     use Role::*;
-    let src = "DeployTarget :: struct { host: str }\nHttpRequest :: struct { url: str }\nHttp2Request :: HttpRequest\nGIT_WRITES :: 3\nN :: 2\n\nsend :: proc(dest: DeployTarget, req: Http2Request) -> list[HttpRequest] {\n  target := DeployTarget{ host: \"日本 ✓\" }\n  count := GIT_WRITES + N\n  return [ HttpRequest{ url: dest.host } ]\n}\n";
+    let src = "DeployTarget :: struct { host: str }\nHttpRequest :: struct { url: str }\nHttp2Request :: HttpRequest\nHttp_request :: struct { url: str }\nHTTP_request :: struct { url: str }\nHTTPRequest :: struct { url: str }\nGIT_WRITES :: 3\nN :: 2\n\nsend :: proc(dest: DeployTarget, req: Http2Request, a: Http_request, b: HTTP_request, c: HTTPRequest) -> list[HttpRequest] {\n  target := DeployTarget{ host: \"日本 ✓\" }\n  count := GIT_WRITES + N\n  return [ HttpRequest{ url: dest.host } ]\n}\n";
     assert_roles(
         src,
         &[
@@ -846,6 +847,12 @@ fn a_pascal_case_type_paints_as_a_type_where_it_is_declared_and_used() {
             ("HttpRequest", 3, Identity),
             ("Http2Request", 0, Identity),
             ("Http2Request", 1, Identity),
+            ("Http_request", 0, Identity),
+            ("Http_request", 1, Identity),
+            ("HTTP_request", 0, Identity),
+            ("HTTP_request", 1, Identity),
+            ("HTTPRequest", 0, Identity),
+            ("HTTPRequest", 1, Identity),
             ("GIT_WRITES", 1, Identity),
             ("N", 1, Identity),
             ("dest", 0, Plain),
@@ -857,12 +864,12 @@ fn a_pascal_case_type_paints_as_a_type_where_it_is_declared_and_used() {
 
 #[test]
 fn a_word_paints_as_a_type_by_its_case_alone() {
-    // A word is a type when a capital and a small letter or digit start it, with or without
-    // a `_` before each capital after: `Ada_Case`, `PascalCase`, and words in neither case
-    // such as `HttpAPI`. A word that opens on two capitals is a constant or nothing, and a
-    // word that starts small is a name.
+    // A word is a type when it starts with a capital, holds a small letter and has only
+    // letters, digits and `_`: `Ada_Case`, `PascalCase`, and words in neither case such as
+    // `HttpAPI` or `HTTPRequest`. A word in capitals only is a constant, and a word that
+    // starts small is a name.
     use Role::*;
-    let src = "x := DeployTargetV2 + Deploy_TargetV2 + Http2 + Repo + Build_Report + X1 + SHA256SUM + HTTPRequest + mixedCase + lower_snake + Deploy_ + Ab + HttpAPI + Http_API\n";
+    let src = "x := DeployTargetV2 + Deploy_TargetV2 + Http2 + Repo + Build_Report + X1 + SHA256SUM + HTTPRequest + HTTP_REQUEST + mixedCase + lower_snake + Deploy_ + Ab + HttpAPI + Http_API\n";
     assert_roles(
         src,
         &[
@@ -873,10 +880,11 @@ fn a_word_paints_as_a_type_by_its_case_alone() {
             ("Build_Report", 0, Identity),
             ("X1", 0, Identity),
             ("SHA256SUM", 0, Identity),
-            ("HTTPRequest", 0, Plain),
+            ("HTTPRequest", 0, Identity),
+            ("HTTP_REQUEST", 0, Identity),
             ("mixedCase", 0, Plain),
             ("lower_snake", 0, Plain),
-            ("Deploy_ ", 0, Plain),
+            ("Deploy_", 1, Identity),
             ("Ab", 0, Identity),
             ("HttpAPI", 0, Identity),
             ("Http_API", 0, Identity),

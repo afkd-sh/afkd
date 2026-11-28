@@ -1,15 +1,15 @@
 // case: fail
 // spec: 1.5, 16.4
-// An enum's member is named as its type is, in Ada_Case: a lower_snake member is an error and
-// one in PascalCase loads with a warning, each hinting the name in Ada_Case. A member named
+// An enum's member is named as its type is, cased as a type: a lower_snake member is an error,
+// hinting the name in Ada_Case, and one in PascalCase, `InReview`, loads. A member named
 // `result`, `list` or `map` is a member, so it is reported like any other, a local enum's
-// members are held to it too, and members in Ada_Case report nothing, written bare in code
-// and in a setting.
+// members are held to it too, and members cased as a type report nothing, written bare in
+// code and in a setting.
 import "afkd"; import "svc:manual"
 
-Step :: enum { Fetch, on_fail } // error: enum member "on_fail" is not Ada_Case // hint: rename it to "On_Fail"
-Review :: enum { Open, InReview } // warning: enum member "InReview" is PascalCase, not Ada_Case // hint: rename it to "In_Review"
-Verdict :: enum { result, Fine } // error: enum member "result" is not Ada_Case // hint: rename it to "Result"
+Step :: enum { Fetch, on_fail } // error: enum member "on_fail" is not cased as a type // hint: an enum member's name starts with a capital and holds a small letter: rename it to "On_Fail"
+Review :: enum { Open, InReview }
+Verdict :: enum { result, Fine } // error: enum member "result" is not cased as a type // hint: an enum member's name starts with a capital and holds a small letter: rename it to "Result"
 
 Stage :: enum { Canary, Full_Rollout }
 
@@ -22,7 +22,7 @@ staging :: Rollout {
 }
 
 advance :: proc(stage: Stage) -> Stage {
-  Phase :: enum { Draft, live } // error: enum member "live" is not Ada_Case // hint: rename it to "Live"
+  Phase :: enum { Draft, live } // error: enum member "live" is not cased as a type // hint: an enum member's name starts with a capital and holds a small letter: rename it to "Live"
   if stage == Stage.Canary {
     return Full_Rollout
   }

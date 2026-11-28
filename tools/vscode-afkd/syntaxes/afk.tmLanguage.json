@@ -378,8 +378,8 @@
     },
 
     "type-name": {
-      "comment": "By case only: any Ada_Case or PascalCase word is a type, wherever it stands.",
-      "match": "\\b[A-Z][a-z0-9]+(?:_?[A-Z][a-z0-9]*)*\\b",
+      "comment": "By case only: any word that starts with a capital, holds a small letter and has only letters, digits and _ is a type, wherever it stands: Repo, Http_Request, HttpRequest, Http_request, HTTP_request and HTTPRequest.",
+      "match": "\\b[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*\\b",
       "name": "entity.name.type.afk"
     }
   }

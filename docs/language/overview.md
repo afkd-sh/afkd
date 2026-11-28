@@ -444,13 +444,13 @@ release :: service(manual) {
 }
 ```
 
-The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters. A config's own types and their enum members are `Ada_Case`; one named in `PascalCase` loads too, with an `afkd lint` warning.
+The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters. A config's own types and their enum members start with a capital and hold a small letter, `Ada_Case` as in `Http_Request` or not, `HttpRequest` and `HTTPRequest`; a name in capitals only, `HTTP_REQUEST`, is a constant's and an error.
 
 Full rules: [the types](reference.md#21-the-types), [primitive types](reference.md#22-primitive-types), [lists and maps](reference.md#23-lists-and-maps).
 
 ### Enums
 
-An enum is a closed set of names, declared with `Name :: enum { ... }`, its members `Ada_Case`. A value is `Member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.Member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(Prodution)` never reaches a run. A value interpolates as its member's name.
+An enum is a closed set of names, declared with `Name :: enum { ... }`, its members cased as a type, `Ada_Case` by style. A value is `Member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.Member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(Prodution)` never reaches a run. A value interpolates as its member's name.
 
 ```afk
 import "svc:manual"
@@ -1135,7 +1135,7 @@ Full rules: [proc types](reference.md#27-proc-types), [procs as values](referenc
 
 ### Type aliases
 
-A type written out in full, such as a proc type, gets a second name with `Name :: type`: an `Ada_Case` name and a type after `::`, at the top level or in a block. The alias is the type it names, not a new one, so `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`. An alias of a struct or an enum builds and names it as the type does, and another package reaches one as `shared.Step`. A mismatch, a struct literal or an enum member names the alias as the code wrote it, with a note that writes out what it stands for.
+A type written out in full, such as a proc type, gets a second name with `Name :: type`: a name cased as a type and a type after `::`, at the top level or in a block. The alias is the type it names, not a new one, so `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`. An alias of a struct or an enum builds and names it as the type does, and another package reaches one as `shared.Step`. A mismatch, a struct literal or an enum member names the alias as the code wrote it, with a note that writes out what it stands for.
 
 ```afk
 import "std:time"

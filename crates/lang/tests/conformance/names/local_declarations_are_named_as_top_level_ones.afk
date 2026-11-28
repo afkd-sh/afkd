@@ -6,8 +6,8 @@ import "ai:claude"
 
 review :: proc(diff: str) {
   maxTries :: 3 // error: constant "maxTries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"
-  repoInfo :: struct { Path: str } // error: struct "repoInfo" is not Ada_Case // hint: rename it to "Repo_Info" // error: field "Path" is not lower_snake // hint: rename it to "path"
-  Phase :: enum { Draft, live } // error: enum member "live" is not Ada_Case // hint: rename it to "Live"
+  repoInfo :: struct { Path: str } // error: struct "repoInfo" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Repo_Info" // error: field "Path" is not lower_snake // hint: rename it to "path"
+  Phase :: enum { Draft, live } // error: enum member "live" is not cased as a type // hint: an enum member's name starts with a capital and holds a small letter: rename it to "Live"
   Critic :: agent(claude) { model "opus" } // error: agent "Critic" is not lower_snake // hint: rename it to "critic"
   REPO_JAIL :: jail { network [ ] } // error: jail "REPO_JAIL" is not lower_snake // hint: rename it to "repo_jail"
   Helper :: proc(Text: str) { // error: proc "Helper" is not lower_snake // hint: rename it to "helper" // error: parameter "Text" is not lower_snake // hint: rename it to "text"

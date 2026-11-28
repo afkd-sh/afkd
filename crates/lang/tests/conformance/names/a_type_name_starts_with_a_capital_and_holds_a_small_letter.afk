@@ -1,0 +1,132 @@
+// case: fail
+// spec: 1.5
+// A type's name only has to tell it from a constant's: it starts with a capital and holds a
+// small letter, or is a lone capital such as `T`. A struct, enum, schema, type alias, local
+// struct, type parameter and enum member named so, as `Repo`, `Http_Request`, `HttpRequest`,
+// `Http_request`, `HTTP_request` or `HTTPRequest` is, loads with no finding. A name in the
+// constants' case, `HTTP_REQUEST` or `HTTPREQUEST`, or one that starts with a small letter is
+// an error whose hint names the rule, and a name cased as a type with a value after `::` is a
+// constant out of case whose note says so.
+import "afkd"; import "svc:manual"
+
+Repo :: struct { path: str }
+Git_Request :: struct { url: str }
+HttpResponse :: struct { code: int }
+Http_reply :: struct { body: str }
+HTTP_header :: struct { name: str }
+HTTPStatus :: struct { code: int }
+
+Phase :: enum { Draft, Live }
+Build_Phase :: enum { Draft, Live }
+StepKind :: enum { Draft, Live }
+Run_state :: enum { Draft, Live }
+API_mode :: enum { Draft, Live }
+APIKind :: enum { Draft, Live }
+
+Method :: enum { HttpPost, Http_put, HTTP_patch, HTTPDelete }
+
+Target :: schema { host: str, retries: int = 3 }
+Deploy_Target :: schema { host: str }
+ReleaseTarget :: schema { host: str }
+Deploy_site :: schema { host: str }
+CI_target :: schema { host: str }
+CITarget :: schema { host: str }
+
+Names :: list[str]
+Name_List :: list[str]
+TagList :: list[str]
+Id_list :: list[str]
+URL_list :: list[str]
+URLSet :: list[str]
+
+Pair[T, Http_key] :: struct { value: T, key: Http_key }
+
+HTTP_REQUEST :: struct { url: str } // error: struct "HTTP_REQUEST" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Http_Request"
+HTTPREQUEST :: struct { url: str } // error: struct "HTTPREQUEST" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Httprequest"
+deployJob :: struct { cmd: str } // error: struct "deployJob" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Deploy_Job"
+Verb :: enum { Get, POST } // error: enum member "POST" is not cased as a type // hint: an enum member's name starts with a capital and holds a small letter: rename it to "Post"
+DeployStep :: retry // error: constant "DeployStep" is not UPPER_SNAKE // note: a PascalCase name declares a type alias, and retry is not a type // hint: write DEPLOY_STEP :: retry
+
+Bundle :: struct {
+  repo: Repo,
+  a: Git_Request,
+  b: HttpResponse,
+  c: Http_reply,
+  d: HTTP_header,
+  e: HTTPStatus,
+  p0: Phase,
+  p1: Build_Phase,
+  p2: StepKind,
+  p3: Run_state,
+  p4: API_mode,
+  p5: APIKind,
+  m: Method,
+  n0: Names,
+  n1: Name_List,
+  n2: TagList,
+  n3: Id_list,
+  n4: URL_list,
+  n5: URLSet,
+  pair: Pair[int, str],
+}
+
+t0 :: Target { host "日本.example.com" }
+t1 :: Deploy_Target { host "a.example.com" }
+t2 :: ReleaseTarget { host "b.example.com" }
+t3 :: Deploy_site { host "c.example.com" }
+t4 :: CI_target { host "d.example.com" }
+t5 :: CITarget { host "e.example.com" }
+
+retry :: proc(cmd: str) -> bool {
+  match sh(cmd) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+build :: proc() -> Bundle {
+  Note :: struct { text: str }
+  Step_Note :: struct { text: str }
+  StepResult :: struct { text: str }
+  Step_info :: struct { text: str }
+  CHECK_note :: struct { text: str }
+  CHECKResult :: struct { text: str }
+  notes: list[str] = [
+    Note{ text: "a" }.text,
+    Step_Note{ text: "b" }.text,
+    StepResult{ text: "c" }.text,
+    Step_info{ text: "d" }.text,
+    CHECK_note{ text: "e" }.text,
+    CHECKResult{ text: "f" }.text,
+  ]
+  Bundle{
+    repo: Repo{ path: "/srv/リポ" },
+    a: Git_Request{ url: "a" },
+    b: HttpResponse{ code: 200 },
+    c: Http_reply{ body: "c" },
+    d: HTTP_header{ name: "d" },
+    e: HTTPStatus{ code: 404 },
+    p0: Phase.Draft,
+    p1: Build_Phase.Live,
+    p2: StepKind.Draft,
+    p3: Run_state.Live,
+    p4: API_mode.Draft,
+    p5: APIKind.Live,
+    m: Method.HttpPost,
+    n0: [ "x" ],
+    n1: [ "y" ],
+    n2: [ "z" ],
+    n3: [ "u" ],
+    n4: [ "v" ],
+    n5: [ "w" ],
+    pair: Pair[int, str]{ value: len(notes), key: "k" },
+  }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    bundle := build()
+    verbs := [ Method.Http_put, Method.HTTP_patch, Method.HTTPDelete ]
+    $ echo #{bundle.repo.path} #{bundle.pair.value} #{len(verbs)} #{t0.host} #{t1.host} #{t2.host} #{t3.host} #{t4.host} #{t5.host} #{run.id}
+  }
+}

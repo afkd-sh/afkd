@@ -1782,8 +1782,8 @@ impl<'p> Resolver<'p, '_> {
     /// proc or definition, and is also spelled as a member of an enum the file sees: a word
     /// at load is not guessed to be either (§5.2). Whether it was reported.
     fn names_value_and_member(&mut self, file: FileId, span: Span, name: &str) -> bool {
-        // Every member is `Ada_Case` (§1.5), so no value spelled otherwise is one's word.
-        if !crate::naming::Case::Ada.fits(name) {
+        // Every member is cased as a type (§1.5), so no value spelled otherwise is one's word.
+        if !crate::naming::is_type_cased(name) {
             return false;
         }
         let Some(Target::Decl { decl, .. }) = self.lookup(file, name) else {

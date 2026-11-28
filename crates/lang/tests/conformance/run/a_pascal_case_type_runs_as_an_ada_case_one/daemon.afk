@@ -2,14 +2,14 @@
 // spec: 1.5
 // A type named in PascalCase runs as the same type in Ada_Case would: another package's
 // struct, enum and alias are built, matched and walked under their qualified names, and a
-// local PascalCase struct is built and read, each declaration warned at once and nothing more.
+// local PascalCase struct is built and read, each declaration loading with no finding.
 import "afkd"; import "svc:manual"
 
 import "shared"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    StepNote :: struct { text: str } // warning: struct "StepNote" is PascalCase, not Ada_Case // hint: rename it to "Step_Note"
+    StepNote :: struct { text: str }
     targets: shared.TargetList = [
       shared.DeployTarget{ host: "ブログ.example.com", port: 443 },
       shared.DeployTarget{ host: "staging — 日本", port: 8080 },

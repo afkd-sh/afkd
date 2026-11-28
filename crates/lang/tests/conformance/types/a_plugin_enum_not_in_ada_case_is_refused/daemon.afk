@@ -1,8 +1,9 @@
 // case: fail
 // spec: 13.3
-// refused: declares enum `priority`, which is not Ada_Case; name it `Priority`
-// A plugin's enum is a type, so its name is written in Ada_Case as every type's is: an enum
-// named `priority` is refused at install and at load, with the name it should have.
+// refused: declares enum `priority`, which is not cased as a type; a type's name starts with a capital and holds a small letter: name it `Priority`
+// A plugin's enum is a type, so its name is cased as every type's is, with a capital and a
+// small letter in it: an enum named `priority` is refused at install and at load, with the
+// name it should have.
 import "afkd"; import "svc:interval"
 import "@test/tracker"
 

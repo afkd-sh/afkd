@@ -77,9 +77,6 @@ pub enum Lint {
     ShInterpolation,
     /// An `as` that renames an import to the name it binds anyway.
     RedundantAs,
-    /// A type's or an enum member's name written in `PascalCase`, which loads, rather than
-    /// `Ada_Case`.
-    PascalCase,
     /// A proc or a proc type that takes more than three positional parameters.
     TooManyPositionals,
     /// A proc whose body holds more than 100 lines of code.
@@ -121,7 +118,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 25] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::DigitGrouping,
@@ -130,7 +127,6 @@ impl Lint {
         Self::ShDuplicatesStd,
         Self::ShInterpolation,
         Self::RedundantAs,
-        Self::PascalCase,
         Self::TooManyPositionals,
         Self::TooManyLines,
         Self::ShadowedName,
@@ -162,7 +158,6 @@ impl Lint {
             Self::ShDuplicatesStd => "sh-duplicates-std",
             Self::ShInterpolation => "sh-interpolation",
             Self::RedundantAs => "redundant-as",
-            Self::PascalCase => "pascal-case",
             Self::TooManyPositionals => "too-many-positionals",
             Self::TooManyLines => "too-many-lines",
             Self::ShadowedName => "shadowed-name",

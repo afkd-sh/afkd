@@ -1011,7 +1011,7 @@ A slot can name a proc of its type in place of `proc(…) { … }`. With `check 
 
 A named proc is also a value, which can be passed to another proc or kept in a struct's field. It is called as the proc is: after `f := retry`, `f("cargo test", 5, pause=2m)` works and so does `f("cargo test")`. Its type writes each default as `= _`, `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. The reference covers procs as values.
 
-A type that long is written once with an alias, an `Ada_Case` name and a type after `::`: with `Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`, a parameter `step: Step` takes `retry`, since an alias is the type it names, not a new one. `Paths :: list[str]` works the same way.
+A type that long is written once with an alias, a name cased as a type and a type after `::`: with `Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`, a parameter `step: Step` takes `retry`, since an alias is the type it names, not a new one. `Paths :: list[str]` works the same way.
 
 Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](reference.md#143-fs), [slots](reference.md#103-slots), [procs as values](reference.md#64-procs-as-values), [aliases](reference.md#214-aliases).
 
@@ -1272,7 +1272,7 @@ Check :: struct {
 }
 ```
 
-`Name :: struct { field: type, … }` declares a record type. Its name is `Ada_Case`, each word capitalised and joined by `_`, and its fields are `lower_snake`. A field list over several lines ends each field in a comma, the last one included.
+`Name :: struct { field: type, … }` declares a record type. Its name is cased as a type, a capital first and a small letter in it, as `Deploy_Target` is, and its fields are `lower_snake`. A field list over several lines ends each field in a comma, the last one included.
 
 Full rules: [structs](reference.md#25-structs), [naming conventions](reference.md#15-naming-conventions).
 
@@ -2304,7 +2304,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { Ok(v) => …; Err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 26 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 25 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -3152,11 +3152,11 @@ Every name you declare is written in the case of what it names:
 
 | Case | For | Right | Wrong |
 | --- | --- | --- | --- |
-| `Ada_Case` | types: a `struct`, an `enum`, a `schema` or a type alias; and an enum's members | `Deploy_Target`, `Check`, `In_Review` | `deployTarget`, `DEPLOY_TARGET`, `in_review` |
+| Cased as a type | types: a `struct`, an `enum`, a `schema` or a type alias; and an enum's members | `Deploy_Target`, `DeployTarget`, `Http_request`, `HTTPRequest`, `Check`, `In_Review` | `deployTarget`, `DEPLOY_TARGET`, `in_review` |
 | `UPPER_SNAKE` | constants | `SITES`, `GIT_WRITES` | `sites`, `GitWrites` |
 | `lower_snake` | everything else: procs, agents, jails, queues, services, schema instances, parameters, locals, fields and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
 
-A type or an enum member named in `PascalCase`, `DeployTarget` or `InReview`, is the one exception: it loads and works as `Deploy_Target` or `In_Review` would, and `afkd lint` warns at its declaration with the `Ada_Case` spelling as its hint, since `Ada_Case` is the language's style. A plugin's manifest has no such exception: the members and words it declares are `Ada_Case`, and a manifest that spells one otherwise is refused.
+A type's or an enum member's name only has to tell it from a constant's, so it starts with a capital and holds a small letter, or is one capital such as `T`. `DeployTarget`, `Http_request`, `HTTP_request` and `HTTPRequest` load as written, with no warning, and work as `Deploy_Target` would. A name in capitals only, `DEPLOY_TARGET`, is a constant's case and an error, and so is one that starts with a small letter. `Ada_Case` is still the language's style, and the spelling a hint offers. A plugin's manifest names its types as a config does, but the members and words it declares are `Ada_Case`, and a manifest that spells one otherwise is refused.
 
 The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters: a list, a map and a result are `list[T]`, `map[K, V]` and `result[T, E]`, and `List`, `Map` or `Result` where a type goes is a load error whose hint writes the small letters, `write list`. As names `list`, `map` and `result` stay free, and no struct, enum, schema or alias may take one of them.
 
@@ -3167,10 +3167,10 @@ daemon.afk:4:1: error: constant "sites" is not UPPER_SNAKE
 sites :: [ "blog", "docs — ドキュメント" ]
 ^^^^^
   hint: rename it to "SITES"
-daemon.afk:6:1: error: struct "deployTarget" is not Ada_Case
+daemon.afk:6:1: error: struct "deployTarget" is not cased as a type
 deployTarget :: struct {
 ^^^^^^^^^^^^
-  hint: rename it to "Deploy_Target"
+  hint: a type's name starts with a capital and holds a small letter: rename it to "Deploy_Target"
 daemon.afk:10:1: error: proc "fetchCard" is not lower_snake
 fetchCard :: proc(target: deployTarget) -> str {
 ^^^^^^^^^
@@ -3343,7 +3343,7 @@ deploy_target :: proc(t: Target) {
 }
 ```
 
-- A schema is a type, `Ada_Case`, and its instances are values, `lower_snake`, written as an agent is: a body of settings. `retries` takes its default where an instance leaves it out, and `production` leaves `on_done` out, so calling it does nothing.
+- A schema is a type, cased as one, and its instances are values, `lower_snake`, written as an agent is: a body of settings. `retries` takes its default where an instance leaves it out, and `production` leaves `on_done` out, so calling it does nothing.
 - A struct's values are built in code, `Check{ name: "lint", … }`. A schema's instances are declared at the top level, once, and never change.
 - The number types are `int` and `float`, and `int(x)` and `float(x)` convert between them. A yes-or-no is a `bool`.
 

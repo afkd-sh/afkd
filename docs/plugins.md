@@ -414,10 +414,10 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 
 | Table | Keys |
 |---|---|
-| `[[handle]]` | a handle type: `name`, `Ada_Case` like every type (`Card`, `Pull_Request`; install refuses another case), which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
+| `[[handle]]` | a handle type: `name`, cased as a type like every type, a capital first and a small letter in it (`Card`, `Pull_Request`, `Http_request`; install refuses a name in capitals only or one that starts with a small letter), which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
 | `[[handle.field]]` | one read-only field of the handle beyond `id` and `key`: `name` and `type` |
-| `[[enum]]` | a type of your own whose values are its members: `name`, `Ada_Case` (`Priority`), which a config writes as `leaf.Name` (`desk.Priority`), and `values`, its members, each `Ada_Case` (`Urgent`) ([Enums and structs of your own](#enums-and-structs-of-your-own)) |
-| `[[struct]]` | a type of your own that a config builds and passes whole: `name`, `Ada_Case` (`Account`), which a config builds as `leaf.Name{ … }` (`helpdesk.Account{ token: KEY }`), and its `[[struct.field]]`s |
+| `[[enum]]` | a type of your own whose values are its members: `name`, cased as a type (`Priority`), which a config writes as `leaf.Name` (`desk.Priority`), and `values`, its members, each `Ada_Case` (`Urgent`) ([Enums and structs of your own](#enums-and-structs-of-your-own)) |
+| `[[struct]]` | a type of your own that a config builds and passes whole: `name`, cased as a type (`Account`), which a config builds as `leaf.Name{ … }` (`helpdesk.Account{ token: KEY }`), and its `[[struct.field]]`s |
 | `[[struct.field]]` | one field of the struct: `name`, `lower_snake`, and `type`, and optionally a `default`, which a literal that leaves the field out takes, and `secret = true` on a `str` afkd never prints |
 | `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`every`, `max_attempts`) apply |
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
@@ -530,9 +530,12 @@ anything is placed, and names the rule.
 - **A name a config cannot write**: a handle type, enum, struct, member, field, kind,
   setting, slot, reply field, action, parameter or withable that is not an identifier, is
   `_`, or is a keyword such as `for`, `in` or `return`. A parameter may not be any reserved
-  word at all, `env` and `jail` included. A type of your own is `Ada_Case`, so is an enum's
-  member or a kind setting's `values` word, and a struct's field `lower_snake`:
-  ``declares member `urgent` on enum `Priority`, which is not Ada_Case; name it `Urgent` ``.
+  word at all, `env` and `jail` included. A type of your own is cased as a type, a
+  capital first and a small letter in it (``declares enum `priority`, which is not cased as a
+  type; a type's name starts with a capital and holds a small letter: name it `Priority` ``);
+  an enum's member or a kind setting's `values` word is `Ada_Case`, and a struct's field
+  `lower_snake`: ``declares member `urgent` on enum `Priority`, which is not Ada_Case; name it
+  `Urgent` ``.
 - **An enum with no `values` or a struct with no `[[struct.field]]`**, and a member or
   field listed twice.
 - **More than one main kind.**

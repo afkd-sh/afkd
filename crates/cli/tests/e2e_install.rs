@@ -1532,6 +1532,54 @@ fn installing_a_manifest_that_declares_build_is_refused() {
 }
 
 #[test]
+fn installs_a_plugin_whose_handle_type_is_cased_as_a_type() {
+    // A handle type only has to start with a capital and hold a small letter (reference
+    // §1.5): `Http_request` is neither `Ada_Case` nor `PascalCase`, and installs, and a config
+    // names it as `linear.Http_request`. Renamed whole, so the handle, the slots' parameters
+    // and the actions' `issue` parameters keep naming it.
+    let renamed = manifest().replace("\"Issue\"", "\"Http_request\"");
+    assert!(!renamed.contains("\"Issue\""), "every `Issue` is renamed");
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    plant_source(dir.path(), "linear", &renamed);
+    let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("Installed @local/linear 0.3.1 (provider)"),
+        "{out}"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "@local/linear").as_deref(),
+        Some("0.3.1")
+    );
+    let config = holding_config().replace("linear.Issue", "linear.Http_request");
+    assert!(
+        config.contains("linear.Http_request"),
+        "the config names it"
+    );
+    std::fs::write(daemon_afk(dir.path()), config).expect("write the config");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "the config loads against it: {out}{err}");
+
+    // The negative control, in a fresh dir: the same rename to a name in the constants' case
+    // is refused for its case, not for a dangling type, and nothing is placed.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let loud = manifest().replace("\"Issue\"", "\"HTTP_REQUEST\"");
+    assert!(!loud.contains("\"Issue\""), "every `Issue` is renamed");
+    plant_source(dir.path(), "linear", &loud);
+    let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains(
+            "declares handle type `HTTP_REQUEST`, which is not cased as a type; a type's name \
+             starts with a capital and holds a small letter: name it `Http_Request`"
+        ),
+        "{err}"
+    );
+    assert!(!plugins_root(dir.path()).exists(), "nothing is placed");
+    assert!(!staging_root(dir.path()).exists());
+}
+
+#[test]
 fn updating_a_plugin_installed_as_source_lands_the_finished_release() {
     // An older afkd built this plugin from a source tarball, whose address is gone now
     // that the release is per platform. It still loads; `update`, with no toolchain on

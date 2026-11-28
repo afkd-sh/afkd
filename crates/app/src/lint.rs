@@ -584,7 +584,8 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
         // One tree with a finding of each kind of source, in two packages and a plugin config
         // file no load reads, written to disk and held in memory: a line of wide glyphs past
         // the margin, a stray `// fmt: on`, an ungrouped long number, an unused value, a
-        // PascalCase type, a redundant `as`, a service beside `main`, and that unread file.
+        // redundant `as`, a service beside `main`, and that unread file. Each file also holds a
+        // PascalCase type, which is cased as a type and gives no finding.
         let wide = format!("// 夜間ビルド {}", "日".repeat(92));
         let tree = [
             (
@@ -644,11 +645,9 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
                 "fmt-marker",
                 "digit-grouping",
                 "unused-value",
-                "pascal-case",
                 "skipped-service",
                 "line-length",
                 "redundant-as",
-                "pascal-case",
                 "line-length",
                 "unused-value",
                 "unread-file",

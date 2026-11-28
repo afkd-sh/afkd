@@ -1346,35 +1346,30 @@ step :: proc(cmd: str) -> bool
 ^^^^
   hint: a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)
 == naming/type ==
-daemon.afk:1:1: error: struct "repo" is not Ada_Case
+daemon.afk:1:1: error: struct "repo" is not cased as a type
 repo :: struct { url: str }
 ^^^^
-  hint: rename it to "Repo"
-== naming/pascal_case_type ==
-daemon.afk:1:1: warning: struct "DeployTarget" is PascalCase, not Ada_Case
-DeployTarget :: struct { url: str }
+  hint: a type's name starts with a capital and holds a small letter: rename it to "Repo"
+== naming/all_caps_type ==
+daemon.afk:1:1: error: struct "HTTP_REQUEST" is not cased as a type
+HTTP_REQUEST :: struct { url: str }
 ^^^^^^^^^^^^
-  hint: rename it to "Deploy_Target"
+  hint: a type's name starts with a capital and holds a small letter: rename it to "Http_Request"
 == naming/lower_snake ==
 daemon.afk:1:1: error: proc "Go" is not lower_snake
 Go :: proc() {
 ^^
   hint: rename it to "go"
 == naming/type_param ==
-daemon.afk:1:6: error: type parameter "item" is not Ada_Case
+daemon.afk:1:6: error: type parameter "item" is not cased as a type
 same[item] :: proc(x: item) -> item {
      ^^^^
-  hint: rename it to "Item"
+  hint: a type's name starts with a capital and holds a small letter: rename it to "Item"
 == naming/enum_member ==
-daemon.afk:1:23: error: enum member "on_fail" is not Ada_Case
+daemon.afk:1:23: error: enum member "on_fail" is not cased as a type
 Step :: enum { Fetch, on_fail }
                       ^^^^^^^
-  hint: rename it to "On_Fail"
-== naming/pascal_case_enum_member ==
-daemon.afk:1:24: warning: enum member "InReview" is PascalCase, not Ada_Case
-Review :: enum { Open, InReview }
-                       ^^^^^^^^
-  hint: rename it to "In_Review"
+  hint: an enum member's name starts with a capital and holds a small letter: rename it to "On_Fail"
 == consts/cycle ==
 daemon.afk:1:1: error: constant cycle: ROOT -> HOME -> ROOT
 ROOT :: "#{HOME}/リポ"

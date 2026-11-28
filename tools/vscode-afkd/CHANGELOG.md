@@ -3,6 +3,13 @@
 Entries before 0.15.0 show the language's file extension and scope suffix as 0.15.0 spells
 them, `.afk`.
 
+## 0.18.0
+
+- A type's case is a capital first, then letters, digits and `_`, with a small letter among
+  them, so `Http_request`, `HTTP_request` and `HTTPRequest` paint as types,
+  `entity.name.type.afk`, as `Http_Request` and `HttpRequest` do. A word in capitals only,
+  `HTTP_REQUEST`, still paints as a constant.
+
 ## 0.17.0
 
 - `agent` is a definition kind again: `agent(claude)` paints as `service(manual)` does, the

@@ -2,15 +2,15 @@
 // spec: 2.14, 2.1, 2.10
 // What an alias may name is judged as the type written out where it is used: a handle type
 // its plugin does not declare is the error a parameter's is, nested ones too, and
-// `afkd.Scope` is valid only after `with`. An alias is a type, so it is written in
-// `Ada_Case` and takes no global type's name.
+// `afkd.Scope` is valid only after `with`. An alias is a type, so it is cased as one, an
+// acronym first, `HTTPRequest`, included, and takes no global type's name.
 import "afkd"; import "svc:manual"
 import "@test/kanban"
 
 Nope :: kanban.Nope // error: plugin kanban has no handle type "Nope" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
 Crads :: list[kanban.Crad] // error: plugin kanban has no handle type "Crad" // hint: did you mean "kanban.Card"?
 Scoped :: afkd.Scope // error: afkd.Scope cannot be named by a type alias // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
-HTTPRequest :: list[str] // error: type alias "HTTPRequest" is not Ada_Case // hint: rename it to "Http_Request"
+HTTPRequest :: list[str]
 List :: map[str, str] // error: "List" is read as the global type list and cannot be declared // hint: pick another name
 
 merge :: proc(p: kanban.Nope) { // error: plugin kanban has no handle type "Nope" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent

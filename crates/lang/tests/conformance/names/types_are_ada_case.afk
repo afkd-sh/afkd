@@ -1,9 +1,10 @@
 // case: fail
 // spec: 1.5
-// A misnamed struct still names its type, so its uses report nothing more.
-myRepo      :: struct { path: str } // error: struct "myRepo" is not Ada_Case // hint: rename it to "My_Repo"
-repo_info   :: struct { path: str, branch: str } // error: struct "repo_info" is not Ada_Case // hint: rename it to "Repo_Info"
-HTTPRequest :: struct { url: str } // error: struct "HTTPRequest" is not Ada_Case // hint: rename it to "Http_Request"
+// A misnamed struct still names its type, so its uses report nothing more. An acronym first,
+// `HTTPRequest`, is cased as a type and loads.
+myRepo      :: struct { path: str } // error: struct "myRepo" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "My_Repo"
+repo_info   :: struct { path: str, branch: str } // error: struct "repo_info" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Repo_Info"
+HTTPRequest :: struct { url: str }
 
 Repo          :: struct { path: str }
 My_Struct     :: struct { repo: myRepo, info: repo_info, site: Repo }

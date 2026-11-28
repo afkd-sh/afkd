@@ -11,7 +11,7 @@ Target :: schema {
   pick:    proc(xs: list[str]) -> str,
 }
 
-deploy_target :: schema { host: str } // error: schema "deploy_target" is not Ada_Case // hint: rename it to "Deploy_Target"
+deploy_target :: schema { host: str } // error: schema "deploy_target" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Deploy_Target"
 
 Staging :: Target { // error: instance "Staging" is not lower_snake // hint: rename it to "staging"
   host "staging.example.com"

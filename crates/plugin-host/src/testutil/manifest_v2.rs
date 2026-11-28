@@ -1688,6 +1688,25 @@ mod tests {
         );
         assert!(read.listing.is_empty(), "a handle type is no listed row");
 
+        // A handle type is cased as a type, not only `Ada_Case` (§1.5).
+        let tables = format!(
+            "{HEADER}{}{}{}",
+            handle("Http_request", &[]),
+            handle("HTTPRequest", &[]),
+            handle("HttpRequest", &[]),
+        );
+        let types = manifest::read(&tables, "@acme/kanban", PluginShape::Provider)
+            .expect("handle types cased as a type read");
+        assert_eq!(
+            types
+                .schema
+                .handles
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["HTTPRequest", "HttpRequest", "Http_request"]
+        );
+
         let cases = [
             (
                 handle("Card", &[("id", "int")]),
@@ -1735,25 +1754,33 @@ mod tests {
             ),
             (
                 handle("card", &[]),
-                "declares handle type `card`, which is not Ada_Case; name it `Card`",
+                "declares handle type `card`, which is not cased as a type; a type's name \
+                 starts with a capital and holds a small letter: name it `Card`",
             ),
             (
                 handle("pull_request", &[]),
-                "declares handle type `pull_request`, which is not Ada_Case; name it \
-                 `Pull_Request`",
-            ),
-            (
-                handle("PullRequest", &[]),
-                "declares handle type `PullRequest`, which is not Ada_Case; name it \
-                 `Pull_Request`",
+                "declares handle type `pull_request`, which is not cased as a type; a type's \
+                 name starts with a capital and holds a small letter: name it `Pull_Request`",
             ),
             (
                 handle("MR", &[]),
-                "declares handle type `MR`, which is not Ada_Case; name it `Mr`",
+                "declares handle type `MR`, which is not cased as a type; a type's name \
+                 starts with a capital and holds a small letter: name it `Mr`",
+            ),
+            (
+                handle("HTTP_REQUEST", &[]),
+                "declares handle type `HTTP_REQUEST`, which is not cased as a type; a type's \
+                 name starts with a capital and holds a small letter: name it `Http_Request`",
+            ),
+            (
+                handle("HTTPREQUEST", &[]),
+                "declares handle type `HTTPREQUEST`, which is not cased as a type; a type's \
+                 name starts with a capital and holds a small letter: name it `Httprequest`",
             ),
             (
                 handle("_1", &[]),
-                "declares handle type `_1`, which is not Ada_Case; start it with a letter",
+                "declares handle type `_1`, which is not cased as a type; a type's name \
+                 starts with a capital and holds a small letter: start it with a letter",
             ),
             (
                 handle("Error", &[("board", "str")]),

@@ -20,7 +20,7 @@ use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::dollar::{self, Quote};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
-use crate::naming::Case;
+use crate::naming::{is_type_cased, Case};
 use crate::suggest::{shortened, snippet};
 use crate::trivia;
 
@@ -1444,7 +1444,7 @@ impl<'s> Parser<'s> {
     /// `params`, the type parameters in brackets on the declaration's name, reads as a type,
     /// so `Id[T] :: T` is an alias.
     fn alias_type(&mut self, name: &str, params: &[Ident]) -> Option<Type> {
-        if !alias_like(name) {
+        if !is_type_cased(name) {
             return None;
         }
         let only_ada = !type_like(name);
@@ -5360,16 +5360,10 @@ fn spelled_as_type(ty: &Type) -> bool {
         .is_some_and(|last| type_like(&last.name))
 }
 
-/// Whether `name` may name a type alias (§5.12): it reads as a type's, `Step` or
-/// `HTTPRequest`, or it is written in `Ada_Case`, as a lone capital such as `A` is, which is
-/// a constant's case too.
-pub(crate) fn alias_like(name: &str) -> bool {
-    type_like(name) || Case::Ada.fits(name)
-}
-
 /// Whether `name` reads as a type's (§1.5): an ASCII capital first and an ASCII lower-case
-/// letter in it, `Repo` or `Http_Request`, and never a constant's `MAX` or `N` or a value's
-/// `name`.
+/// letter in it, `Repo`, `Http_Request` or `HTTPRequest`, and never a constant's `MAX` or `N`
+/// or a value's `name`. A lone capital such as `T` is a type's case too, though it does not
+/// read so: see `naming::is_type_cased`.
 pub(crate) fn type_like(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_uppercase())
         && name.bytes().any(|b| b.is_ascii_lowercase())

@@ -1619,13 +1619,13 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "naming/type",
-            "is not Ada_Case",
+            "is not cased as a type",
             "repo :: struct { url: str }\n",
         ),
         main_case(
-            "naming/pascal_case_type",
-            "is PascalCase, not Ada_Case",
-            "DeployTarget :: struct { url: str }\n",
+            "naming/all_caps_type",
+            "is not cased as a type",
+            "HTTP_REQUEST :: struct { url: str }\n",
         ),
         main_case(
             "naming/lower_snake",
@@ -1634,18 +1634,13 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "naming/type_param",
-            "type parameter \"item\" is not Ada_Case",
+            "type parameter \"item\" is not cased as a type",
             "same[item] :: proc(x: item) -> item {\n  x\n}\n",
         ),
         main_case(
             "naming/enum_member",
-            "enum member \"on_fail\" is not Ada_Case",
+            "enum member \"on_fail\" is not cased as a type",
             "Step :: enum { Fetch, on_fail }\n",
-        ),
-        main_case(
-            "naming/pascal_case_enum_member",
-            "enum member \"InReview\" is PascalCase, not Ada_Case",
-            "Review :: enum { Open, InReview }\n",
         ),
         // --- Constants ---------------------------------------------------------------
         main_case(

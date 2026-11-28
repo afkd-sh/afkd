@@ -18,7 +18,7 @@ use crate::ast::{AGENT_CALL, AGENT_CALL_SUFFIX};
 use crate::consts::{Entries, Value};
 use crate::float::Float;
 use crate::lexer::{duration_ms, is_identifier, Keyword};
-use crate::naming::Case;
+use crate::naming::{is_type_cased, Case, TYPE_CASE_RULE};
 use crate::package::PluginShape;
 use crate::parser::{RETIRED_ITEM_TYPES, RETIRED_STR};
 use crate::resolve::is_reserved_word;
@@ -440,10 +440,11 @@ fn declared(what: &str, name: &str, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What is wrong with `name`'s case if it is not `Ada_Case`, the case a config writes a type
-/// and an enum member in (reference §1.5): the clause ``which is not Ada_Case; name it `X` ``,
-/// or `which is not Ada_Case; start it with a letter` where no spelling of it names anything.
-/// `None` when the name fits.
+/// What is wrong with `name`'s case if it is not `Ada_Case`, the case a plugin's enum
+/// members and words are written in (reference §1.5; its types are held to a looser rule by
+/// `type_name`): the clause ``which is not Ada_Case; name it `X` ``, or `which is not
+/// Ada_Case; start it with a letter` where no spelling of it names anything. `None` when the
+/// name fits.
 fn ada_case_fault(name: &str) -> Option<String> {
     if Case::Ada.fits(name) {
         return None;
@@ -458,11 +459,19 @@ fn ada_case_fault(name: &str) -> Option<String> {
 /// Holds the name of a type the plugin declares, a `what` (`enum`, `struct` or `handle
 /// type`), to what every declared name follows, to the case every type is written in (reference
 /// §1.5), so a config names it as it names its own structs, and to a name afkd does not
-/// provide for every plugin itself.
+/// provide for every plugin itself. A type's case is [`is_type_cased`]; the clause refusing it
+/// names that rule and the `Ada_Case` spelling, ``which is not cased as a type; a type's name
+/// starts with a capital and holds a small letter: name it `X` ``.
 fn type_name(what: &str, name: &str) -> Result<(), String> {
     declared(what, name, "")?;
-    if let Some(fault) = ada_case_fault(name) {
-        return Err(format!("declares {what} `{name}`, {fault}"));
+    if !is_type_cased(name) {
+        let fix = match Case::Ada.fix(name) {
+            Some(fixed) => format!("name it `{fixed}`"),
+            None => "start it with a letter".to_owned(),
+        };
+        return Err(format!(
+            "declares {what} `{name}`, which is not cased as a type; {TYPE_CASE_RULE}: {fix}"
+        ));
     }
     if name == "Error" {
         return Err(format!(

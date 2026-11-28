@@ -31,7 +31,7 @@ Loop[T] :: list[Loop[T]] // error: alias cycle: Loop -> Loop
 
 Dup[T] :: Pair[T, T]
 
-Lower[item] :: Box[item] // error: type parameter "item" is not Ada_Case // hint: rename it to "Item"
+Lower[item] :: Box[item] // error: type parameter "item" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Item"
 
 Bot_Of[T] :: claude.Agent[T] // error: a reply is JSON data, not a T // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 

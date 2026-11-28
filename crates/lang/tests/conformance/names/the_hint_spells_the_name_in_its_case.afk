@@ -1,7 +1,7 @@
 // case: fail
 // spec: 1.5
-MyStruct  :: struct { path: str } // warning: struct "MyStruct" is PascalCase, not Ada_Case // hint: rename it to "My_Struct"
-repo_info :: struct { path: str } // error: struct "repo_info" is not Ada_Case // hint: rename it to "Repo_Info"
+MyStruct  :: struct { path: str }
+repo_info :: struct { path: str } // error: struct "repo_info" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Repo_Info"
 sites     :: [ "blog" ] // error: constant "sites" is not UPPER_SNAKE // hint: rename it to "SITES"
 
 deploy :: proc(myRepo: MyStruct) { // error: parameter "myRepo" is not lower_snake // hint: rename it to "my_repo"

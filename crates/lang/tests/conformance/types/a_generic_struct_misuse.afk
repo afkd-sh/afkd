@@ -11,7 +11,7 @@ Box[T] :: struct { value: T, seen: list[T] }
 
 Row :: struct { name: str }
 
-Lower[item] :: struct { value: item } // error: type parameter "item" is not Ada_Case // hint: rename it to "Item"
+Lower[item] :: struct { value: item } // error: type parameter "item" is not cased as a type // hint: a type's name starts with a capital and holds a small letter: rename it to "Item"
 
 Check[T] :: struct { pick: proc(xs: list[T]) -> T? }
 

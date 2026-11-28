@@ -3,7 +3,7 @@ import "shared"
 import "@test/kanban"
 
 Target :: enum { Staging, Production }
-Method :: enum { Get, POST } // error: enum member "POST" is not Ada_Case // hint: rename it to "Post"
+Method :: enum { Get, POST } // error: enum member "POST" is not cased as a type // hint: an enum member's name starts with a capital and holds a small letter: rename it to "Post"
 Http :: enum { Get, Post }
 Empty :: enum { } // error: an enum declares at least one member // hint: write its members: `Name :: enum { A, B }`
 Twice :: enum { A, B, A } // error: member "A" is declared twice // note: the first is here (apps/misuse.afk:9) // hint: delete one

@@ -176,18 +176,6 @@ fn cases() -> Vec<Case> {
                        import binds fs without it",
         },
         Case {
-            rule: "pascal-case",
-            tree: entry(main(&format!(
-                "DeployTarget :: struct {{\n  path: str,\n}}\n\n{}",
-                manual(
-                    "    target := DeployTarget{ path: \"/srv/リポ/アプリ\" }\n    $ echo \
-                     #{target.path}\n"
-                )
-            ))),
-            headline: "daemon.afk:3:1: warning: pascal-case: struct \"DeployTarget\" is \
-                       PascalCase, not Ada_Case",
-        },
-        Case {
             rule: "too-many-positionals",
             tree: entry(main(&format!(
                 "ship :: proc(build: str, site: str, names: list[str], \
