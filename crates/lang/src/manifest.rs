@@ -30,6 +30,7 @@ use crate::schema::{
 use crate::types::{article, worker_type, EnumType, Type, AGENT_TYPES};
 
 pub use agent::read_agent;
+pub(crate) use agent::KIND_TYPES;
 
 mod agent;
 

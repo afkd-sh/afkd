@@ -1,7 +1,11 @@
 //! Prints the lexicon of the standard library, the markdown page the site publishes at
-//! `/docs/stdlib`, generated from the checker's own table. The agent kinds are the ones the
-//! workspace's crates declare, each crate's `afkd-plugin.toml` beside this one, read in the
-//! order of the crates' directories.
+//! `/docs/stdlib`, generated from the checker's own table. Its one caller is the site's
+//! build; a function without a one-line
+//! description, or without a full one (a parameter, a returns or an errors text, or a
+//! defaulted parameter's description that does not name its default), and a type, a field
+//! or an enum value without a one-line description, fails it, naming each.
+//! The agent kinds are the ones the workspace's crates declare, each
+//! crate's `afkd-plugin.toml` beside this one, read in the order of the crates' directories.
 
 use std::fs;
 use std::path::Path;

@@ -267,6 +267,51 @@ finder :: agent(claude) { tools file_finding }
     }
 
     #[test]
+    fn a_std_enum_parameter_carries_its_packages_description() {
+        let src = r#"import "ai:claude"
+import "std:time"
+
+/// Books a day.
+///
+/// Parameters:
+///   day : Which day.
+///
+/// Returns what was booked.
+book :: proc(day: time.Weekday) -> str {
+  "booked"
+}
+
+finder :: agent(claude) { tools book }
+"#;
+        let tools = tools(src, "finder");
+        let [tool] = tools.as_slice() else {
+            panic!("one tool: {tools:?}");
+        };
+        let doc = crate::collection::package("std:time", crate::agent::fixture())
+            .expect("std:time")
+            .type_docs()
+            .into_iter()
+            .find(|doc| doc.name == "Weekday")
+            .expect("time.Weekday");
+        let lines: Vec<String> = doc
+            .values
+            .iter()
+            .map(|value| format!("{}: {}", value.name, value.description))
+            .collect();
+        let std_text = format!("{}\n\n{}", doc.description, lines.join("\n"));
+        let schema = tool.def.input_schema();
+        assert_eq!(
+            schema["properties"]["day"],
+            json!({
+                "type": "string",
+                "enum": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                "description": format!("Which day.\n\n{std_text}"),
+            }),
+            "the parameter's text, then the type's"
+        );
+    }
+
+    #[test]
     fn a_bound_parameter_is_no_part_of_the_tool() {
         // A constant agent's tool of an `fn.partial`: the parameter it sets is left out of the
         // input, and the value it is bound to rides with the proc; a proc that returns

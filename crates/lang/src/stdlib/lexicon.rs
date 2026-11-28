@@ -1,11 +1,14 @@
-//! A signature is written as the reference's §14 writes it, so the page and the reference
-//! read the same; a test holds them to it.
+//! The lexicon of the standard library: every std package and, under each, every function
+//! with the signature a call binds against and what it does, then every type it declares
+//! with its fields and values, as the markdown page the site publishes at `/docs/stdlib`. A
+//! signature is written as the reference's §14 writes it, so the page and the reference read
+//! the same; a test holds them to it.
 
 use std::fmt::Write as _;
 
 use super::{agent_fns, StdFn, StdParam, StdTy, FUNCTIONS};
 use crate::agent::AgentDecl;
-use crate::collection::{self, PackageRef};
+use crate::collection::{self, PackageRef, TypeDoc};
 use crate::types::{show_types, ParamTy, Type};
 
 /// The page's title and its opening prose, which the site lifts into the page's frontmatter.
@@ -27,6 +30,10 @@ Each package's table is followed by one entry per function, with its signature, 
 each parameter, what it Returns, its Errors when it can fail, and the Faults that fail the run \
 instead of giving an error.
 
+A package that declares types ends with a section for them: each type's description, its \
+fields and, for an enum, its values, each with a line of its own. An agent package's `Effort` \
+lists the kind's `effort` words, which its manifest names and this page does not describe.
+
 Each function takes the value it works on as its first argument, so `x |> f(a)` is the call \
 `f(x, a)` and a chain of calls reads in the order it runs: \
 `lines[1] |> str.trim |> int.from_str` trims the line, then parses it \
@@ -36,7 +43,8 @@ Each function takes the value it works on as its first argument, so `x |> f(a)` 
 /// The lexicon of the standard library as one markdown page, for a load that knows the agent
 /// kinds `agents`: the prelude, then every std package in the collections' order, each with a
 /// table of its functions' signatures and descriptions, and after it an entry for each
-/// function with its parameters, what it returns, its errors and its faults.
+/// function with its parameters, what it returns, its errors and its faults, then an entry
+/// for each type the package declares with its description, fields and values.
 ///
 /// # Errors
 ///
@@ -45,17 +53,21 @@ Each function takes the value it works on as its first argument, so `x |> f(a)` 
 /// which would have no place on the page; or every function, parameter, return or errors text
 /// that is not described in full: a parameter without a description, or a defaulted one
 /// whose description does not name its default in backticks, a function without a returns
-/// text, a fallible function without an errors text, or an infallible one with one.
+/// text, a fallible function without an errors text, or an infallible one with one; or every
+/// std type, field or enum value whose description is not one line of text, as `fs.Stat`,
+/// `fs.Stat.size` or `time.Weekday.Mon`.
 pub fn std_lexicon(agents: &'static [AgentDecl]) -> Result<String, String> {
     let packages: Vec<PackageRef> = collection::all(agents).collect();
-    render(FUNCTIONS, agent_fns, &packages)
+    render(FUNCTIONS, agent_fns, PackageRef::type_docs, &packages)
 }
 
 /// The lexicon of `functions`, grouped under the prelude and `packages`; an agent package's
 /// functions are those `own` gives for its kind, and the page shows them beside `functions`.
+/// Each package's types are what `types` gives for it, and none may lack a description.
 fn render(
     functions: &[StdFn],
     own: fn(&'static AgentDecl) -> Vec<StdFn>,
+    types: fn(PackageRef) -> Vec<TypeDoc>,
     packages: &[PackageRef],
 ) -> Result<String, String> {
     let agent_owned: Vec<Vec<StdFn>> = packages
@@ -99,6 +111,18 @@ fn render(
             gapped.join(", ")
         ));
     }
+    let type_docs: Vec<Vec<TypeDoc>> = packages.iter().map(|&package| types(package)).collect();
+    let type_gapped: Vec<String> = packages
+        .iter()
+        .zip(&type_docs)
+        .flat_map(|(package, docs)| docs.iter().flat_map(|doc| type_gaps(package.binds(), doc)))
+        .collect();
+    if !type_gapped.is_empty() {
+        return Err(format!(
+            "std types without a full description: {}",
+            type_gapped.join(", ")
+        ));
+    }
 
     let mut page = INTRO.to_owned();
     let prelude: Vec<StdFn> = (functions.iter())
@@ -111,7 +135,7 @@ fn render(
         "Built in: every file calls these without an import.",
         &prelude,
     );
-    for (&package, agent_own) in packages.iter().zip(&agent_owned) {
+    for ((&package, agent_own), docs) in packages.iter().zip(&agent_owned).zip(&type_docs) {
         let own: Vec<StdFn> = match package.agent() {
             Some(_) => agent_own.clone(),
             None => (functions.iter())
@@ -125,8 +149,59 @@ fn render(
             &provides(package),
             &own,
         );
+        types_section(&mut page, package.binds(), docs);
     }
     Ok(page)
+}
+
+/// What `doc`, a type of the package that binds `binds`, lacks of a full description, each
+/// as the refusal names it: `fs.Stat` for the type, `fs.Stat.size` for a field and
+/// `time.Weekday.Mon` for a value, each when its description is not one line of text. An
+/// agent package's Effort `words` are the manifest's and are never refused.
+fn type_gaps(binds: &str, doc: &TypeDoc) -> Vec<String> {
+    let name = format!("{binds}.{}", doc.name);
+    let mut gaps = Vec::new();
+    if !is_text(doc.description) {
+        gaps.push(name.clone());
+    }
+    for part in doc.fields.iter().chain(&doc.values) {
+        if !is_text(part.description) {
+            gaps.push(format!("{name}.{}", part.name));
+        }
+    }
+    gaps
+}
+
+/// Writes the section of the types of the package that binds `binds`, after its functions:
+/// a heading and an entry for each of `docs`; nothing for a package that declares none.
+fn types_section(page: &mut String, binds: &str, docs: &[TypeDoc]) {
+    if docs.is_empty() {
+        return;
+    }
+    let _ = write!(page, "\n### Types of `{binds}`\n");
+    for doc in docs {
+        let _ = write!(
+            page,
+            "\n#### `{binds}.{}`\n\n{}\n",
+            doc.name, doc.description
+        );
+        if !doc.fields.is_empty() {
+            page.push_str("\n**Fields:**\n\n");
+            for field in &doc.fields {
+                let _ = writeln!(page, "- `{}`: {}", field.name, field.description);
+            }
+        }
+        if !doc.values.is_empty() {
+            page.push_str("\n**Values:**\n\n");
+            for value in &doc.values {
+                let _ = writeln!(page, "- `{}`: {}", value.name, value.description);
+            }
+        }
+        if !doc.words.is_empty() {
+            let words: Vec<String> = doc.words.iter().map(|word| format!("`{word}`")).collect();
+            let _ = write!(page, "\n**Values:** {}\n", words.join(", "));
+        }
+    }
 }
 
 /// Whether `description` fits one table cell: some text, on one line, with no `|`.
@@ -760,6 +835,148 @@ mod tests {
             Vec::<String>::new(),
             "std functions without a full description"
         );
+        let mut types = 0;
+        let mut parts = 0;
+        for package in packages() {
+            for doc in package.type_docs() {
+                types += 1;
+                parts += doc.fields.len() + doc.values.len();
+                assert_eq!(
+                    type_gaps(package.binds(), &doc),
+                    Vec::<String>::new(),
+                    "std types without a full description"
+                );
+            }
+        }
+        assert!(types >= 20 && parts >= 60, "{types} types, {parts} parts");
+    }
+
+    #[test]
+    fn refuses_an_undescribed_type_field_or_value() {
+        let blanked = |package: PackageRef| {
+            let mut docs = package.type_docs();
+            for doc in &mut docs {
+                match (package.binds(), doc.name) {
+                    ("fs", "Stat") => doc.fields[0].description = "",
+                    ("time", "Weekday") => doc.values[0].description = " ",
+                    ("webhook", "Request") => doc.description = "",
+                    _ => {}
+                }
+            }
+            docs
+        };
+        assert_eq!(
+            render(FUNCTIONS, agent_fns, blanked, &packages()),
+            Err(
+                "std types without a full description: fs.Stat.size, time.Weekday.Mon, \
+                 webhook.Request"
+                    .to_owned()
+            )
+        );
+        let multiline = |package: PackageRef| {
+            let mut docs = package.type_docs();
+            if package.binds() == "afkd" {
+                docs[0].description = "One run.\nTwo lines.";
+            }
+            docs
+        };
+        assert_eq!(
+            render(FUNCTIONS, agent_fns, multiline, &packages()),
+            Err("std types without a full description: afkd.Run".to_owned())
+        );
+    }
+
+    #[test]
+    fn every_type_has_an_entry_under_its_package() {
+        let page = std_lexicon(crate::agent::fixture()).unwrap();
+        let sections: Vec<(&str, &str)> = page
+            .split("\n## ")
+            .skip(1)
+            .map(|section| section.split_once('\n').unwrap())
+            .collect();
+        let mut entries = 0;
+        for package in packages() {
+            let (_, text) = sections
+                .iter()
+                .find(|(heading, _)| *heading == format!("`{}`", package.path()))
+                .unwrap_or_else(|| panic!("no section for {}", package.path()));
+            let docs = package.type_docs();
+            let heading = format!("\n### Types of `{}`\n", package.binds());
+            assert_eq!(
+                text.matches(&heading).count(),
+                usize::from(!docs.is_empty()),
+                "{}",
+                package.path()
+            );
+            let types_text = text.find(&heading).map_or("", |at| &text[at..]);
+            assert!(
+                !types_text.contains("\n### `"),
+                "a function's entry after the types of {}",
+                package.path()
+            );
+            for doc in docs {
+                entries += 1;
+                let entry_heading = format!("\n#### `{}.{}`\n", package.binds(), doc.name);
+                assert_eq!(
+                    types_text.matches(&entry_heading).count(),
+                    1,
+                    "{entry_heading}"
+                );
+                let at = types_text.find(&entry_heading).unwrap() + entry_heading.len();
+                let rest = &types_text[at..];
+                let entry = &rest[..rest.find("\n#### `").unwrap_or(rest.len())];
+                assert!(
+                    entry.starts_with(&format!("\n{}\n", doc.description)),
+                    "{entry_heading}: {entry}"
+                );
+                let fields: Vec<String> = doc
+                    .fields
+                    .iter()
+                    .map(|f| format!("- `{}`: {}\n", f.name, f.description))
+                    .collect();
+                let values: Vec<String> = doc
+                    .values
+                    .iter()
+                    .map(|v| format!("- `{}`: {}\n", v.name, v.description))
+                    .collect();
+                let shown = |label: &str, lines: &[String]| {
+                    if lines.is_empty() {
+                        assert!(
+                            !entry.contains(&format!("\n{label}\n")),
+                            "{entry_heading} has no {label} list"
+                        );
+                    } else {
+                        let want = format!("\n{label}\n\n{}", lines.concat());
+                        assert!(
+                            entry.contains(&want),
+                            "{entry_heading}: {want:?} in {entry}"
+                        );
+                    }
+                };
+                shown("**Fields:**", &fields);
+                shown("**Values:**", &values);
+                if !doc.words.is_empty() {
+                    let words: Vec<String> = doc.words.iter().map(|w| format!("`{w}`")).collect();
+                    assert!(
+                        entry.ends_with(&format!("\n**Values:** {}\n", words.join(", "))),
+                        "{entry_heading}: {entry}"
+                    );
+                }
+            }
+        }
+        assert_eq!(page.matches("\n#### `").count(), entries, "{page}");
+        for want in [
+            "\n#### `afkd.Priority`\n\nA level a service takes on a queue's lane: the highest \
+             level waiting goes next.\n\n**Values:**\n\n- `Low`: ",
+            "\n#### `time.Weekday`\n",
+            "\n- `Mon`: Monday.\n",
+            "\n#### `webhook.Request`\n",
+            "\n- `headers`: Each header by its lower-cased name, its value trimmed.\n",
+            "\n#### `claude.Effort`\n",
+            "\n**Values:** `Low`, `Medium`, `High`, `Xhigh`, `Max`\n",
+        ] {
+            assert!(page.contains(want), "{want:?} in {page}");
+        }
     }
 
     #[test]
@@ -771,7 +988,7 @@ mod tests {
             fun(None, "sh", &[], None, "runs `a | b`"),
         ];
         assert_eq!(
-            render(&functions, agent_fns, &packages()),
+            render(&functions, agent_fns, PackageRef::type_docs, &packages()),
             Err("std functions without a one-line description: fs.exists, io.print, sh".to_owned())
         );
     }
@@ -783,7 +1000,7 @@ mod tests {
             fun(Some("web"), "get", &[], None, "fetches a page"),
         ];
         assert_eq!(
-            render(&functions, agent_fns, &packages()),
+            render(&functions, agent_fns, PackageRef::type_docs, &packages()),
             Err("std functions in a namespace no package binds: web.get".to_owned())
         );
     }
@@ -823,7 +1040,7 @@ mod tests {
             fun(Some("io"), "println", COMPLETE, None, "writes a line").giving("Nothing."),
         ];
         assert_eq!(
-            render(&functions, agent_fns, &packages()),
+            render(&functions, agent_fns, PackageRef::type_docs, &packages()),
             Err(
                 "std functions without a full description: fs.exists(path), sh(timeout), \
                  len returns, fs.read_file errors, io.print errors"
@@ -845,6 +1062,7 @@ mod tests {
                     })
                     .collect()
             },
+            PackageRef::type_docs,
             &packages(),
         );
         assert_eq!(

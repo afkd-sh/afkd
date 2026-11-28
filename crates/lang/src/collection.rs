@@ -10,9 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::agent::{self, AgentDecl};
 use crate::diag::{Diagnostic, LabelKind, Severity, Span};
+use crate::manifest::KIND_TYPES;
 use crate::stdlib;
 use crate::suggest::nearest;
-use crate::types::{AgentKind, ErrorOf, Type, EFFORT_TYPE};
+use crate::types::{
+    AgentKind, Described, EnumType, ErrorOf, StdTypeDoc, Type, EFFORT, EFFORT_TYPE, MESSAGE,
+};
 
 /// The std collections, by the name an import path starts with: `std:fs`, `svc:daily`,
 /// `ai:claude`.
@@ -35,8 +38,9 @@ pub struct StdPackage {
     pub binds: &'static str,
     /// The service kind it provides (§13), which is that name: a `svc` package's.
     pub kind: Option<&'static str>,
-    /// The types it declares, written `<name>.<Type>`.
-    pub types: &'static [&'static str],
+    /// The types it declares, written `<name>.<Type>`, each described with its fields and
+    /// values.
+    pub(crate) types: &'static [StdTypeDoc],
     /// Whether code reads functions or values off its name, a namespace, which still
     /// resolves, as an error, without its import.
     namespace: bool,
@@ -93,8 +97,61 @@ impl PackageRef {
     #[must_use]
     pub fn types(self) -> Vec<&'static str> {
         match self {
-            Self::Std(package) => package.types.to_vec(),
+            Self::Std(package) => package.types.iter().map(|doc| doc.name).collect(),
             Self::Agent(decl) => decl.types.iter().map(String::as_str).collect(),
+        }
+    }
+
+    /// The types it declares, each with its description, fields and values, in the order
+    /// of [`PackageRef::types`]. An agent package's are its kind's `decl.types` read
+    /// against the manifest's [`KIND_TYPES`]: an Agent or a Session keeps the spend fields
+    /// the kind declares, and an Effort has no values, only the kind's `effort` words.
+    #[must_use]
+    pub(crate) fn type_docs(self) -> Vec<TypeDoc> {
+        match self {
+            Self::Std(package) => package
+                .types
+                .iter()
+                .map(|doc| TypeDoc {
+                    name: doc.name,
+                    description: doc.description,
+                    fields: doc.fields.to_vec(),
+                    values: doc.values.to_vec(),
+                    words: Vec::new(),
+                })
+                .collect(),
+            Self::Agent(decl) => decl
+                .types
+                .iter()
+                .filter_map(|ty| KIND_TYPES.iter().find(|doc| doc.name == ty))
+                .map(|doc| {
+                    let fields = match doc.name {
+                        "Agent" | "Session" => decl
+                            .spend
+                            .iter()
+                            .filter_map(|spend| doc.fields.iter().find(|f| f.name == spend))
+                            .copied()
+                            .collect(),
+                        _ => doc.fields.to_vec(),
+                    };
+                    let words = if doc.name == EFFORT_TYPE {
+                        decl.words_of(EFFORT)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(String::as_str)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    TypeDoc {
+                        name: doc.name,
+                        description: doc.description,
+                        fields,
+                        values: doc.values.to_vec(),
+                        words,
+                    }
+                })
+                .collect(),
         }
     }
 
@@ -108,11 +165,63 @@ impl PackageRef {
     }
 }
 
+/// One type of a package with what describes it: [`PackageRef::type_docs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TypeDoc {
+    /// Its name in its package: `Weekday`.
+    pub(crate) name: &'static str,
+    /// What it is, one line.
+    pub(crate) description: &'static str,
+    /// The fields the checker reads off it, each described.
+    pub(crate) fields: Vec<Described>,
+    /// An enum's values, each described: a std enum's own. An agent package's Effort has
+    /// none.
+    pub(crate) values: Vec<Described>,
+    /// An agent package's Effort: the kind's `effort` words, which are the manifest's and
+    /// have no description. Empty for any other type.
+    pub(crate) words: Vec<&'static str>,
+}
+
+/// The description a std enum has where a user's `///` text would be: its own text, then a
+/// blank line, then one `name: text` line per value, as `check/reply.rs` joins a user
+/// enum's. An agent package's Effort has its own text only, as its values are the
+/// manifest's words. `None` for a user's or a plugin's enum, and for a type no package
+/// declares. `agents` declares the agent kinds.
+#[must_use]
+pub(crate) fn std_enum_description(e: &EnumType, agents: &'static [AgentDecl]) -> Option<String> {
+    let (owner, name) = e.name.as_ref()?;
+    let package = all(agents).find(|package| match package {
+        PackageRef::Std(std) => std.path == owner,
+        PackageRef::Agent(decl) => decl.kind == *owner,
+    })?;
+    let doc = package
+        .type_docs()
+        .into_iter()
+        .find(|doc| format!("{}.{}", package.binds(), doc.name) == *name)?;
+    let lines = crate::reply::member_lines(
+        doc.values
+            .iter()
+            .map(|value| (value.name, Some(value.description))),
+    );
+    Some(match lines {
+        Some(lines) => format!("{}\n\n{lines}", doc.description),
+        None => doc.description.to_owned(),
+    })
+}
+
+/// The fields of an error type: its `message` (§2.9).
+const MESSAGE_ONLY: &[Described] = &[MESSAGE];
+
+/// The error type of a package whose calls fail with `description`.
+const fn error_type(description: &'static str) -> StdTypeDoc {
+    StdTypeDoc::new("Error", description).fields(MESSAGE_ONLY)
+}
+
 /// An `afkd` or `std` package, which provides no kind.
 const fn std_package(
     path: &'static str,
     binds: &'static str,
-    types: &'static [&'static str],
+    types: &'static [StdTypeDoc],
     namespace: bool,
 ) -> StdPackage {
     StdPackage {
@@ -136,20 +245,157 @@ const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
 /// come after them, are the load's declared kinds'.
 pub const PACKAGES: [StdPackage; 29] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
-    std_package("std:fs", "fs", &["Error", "Stat"], true),
-    std_package("std:git", "git", &["Error"], true),
+    std_package(
+        "std:fs",
+        "fs",
+        &[
+            StdTypeDoc::new(
+                "Error",
+                "Why a file call failed: the `Err` of every `fs` read and write.",
+            )
+            .fields(&[
+                MESSAGE,
+                Described::new("path", "The path as the call was given it."),
+            ]),
+            StdTypeDoc::new(
+                "Stat",
+                "What `fs.stat` reads of a file, a directory or a link.",
+            )
+            .fields(&[
+                Described::new("size", "The entry's size in bytes."),
+                Described::new("modified", "When the entry's content was last modified."),
+                Described::new("changed", "When the entry's metadata last changed."),
+                Described::new("is_file", "Whether the entry is a regular file."),
+                Described::new("is_dir", "Whether the entry is a directory."),
+                Described::new("is_link", "Whether the entry is a symbolic link."),
+            ]),
+        ],
+        true,
+    ),
+    std_package(
+        "std:git",
+        "git",
+        &[error_type(
+            "Why a `git` call failed: the `Err` of the `git` reads and writes.",
+        )],
+        true,
+    ),
     std_package("std:env", "env", &[], true),
-    std_package("std:time", "time", &["Time", "Weekday", "Error"], true),
-    std_package("std:int", "int", &["Error"], true),
-    std_package("std:float", "float", &["Error"], true),
-    std_package("std:bool", "bool", &["Error"], true),
-    std_package("std:json", "json", &["Error"], true),
+    std_package(
+        "std:time",
+        "time",
+        &[
+            StdTypeDoc::new(
+                "Time",
+                "A moment: what `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` give.",
+            ),
+            StdTypeDoc::new(
+                "Weekday",
+                "A day of the week, Monday first, which `time.weekday` gives and a `daily` or `hourly` service's `day` takes.",
+            )
+            .values(&[
+                Described::new("Mon", "Monday."),
+                Described::new("Tue", "Tuesday."),
+                Described::new("Wed", "Wednesday."),
+                Described::new("Thu", "Thursday."),
+                Described::new("Fri", "Friday."),
+                Described::new("Sat", "Saturday."),
+                Described::new("Sun", "Sunday."),
+            ]),
+            error_type("Why `time.parse` could not read its text by its layout."),
+        ],
+        true,
+    ),
+    std_package(
+        "std:int",
+        "int",
+        &[error_type("Why `int.from_str` could not read its text as an int.")],
+        true,
+    ),
+    std_package(
+        "std:float",
+        "float",
+        &[error_type(
+            "Why `float.from_str` could not read its text as a float.",
+        )],
+        true,
+    ),
+    std_package(
+        "std:bool",
+        "bool",
+        &[error_type(
+            "Why `bool.from_str` could not read its text as a bool.",
+        )],
+        true,
+    ),
+    std_package(
+        "std:json",
+        "json",
+        &[StdTypeDoc::new(
+            "Error",
+            "Why `json.decode` could not read its text as its type.",
+        )
+        .fields(&[
+            MESSAGE,
+            Described::new(
+                "path",
+                "The place where the text falls short of `json.decode`'s type.",
+            ),
+        ])],
+        true,
+    ),
     std_package("std:io", "io", &[], true),
     std_package("std:os", "os", &[], true),
-    std_package("std:re", "re", &["Error"], true),
+    std_package(
+        "std:re",
+        "re",
+        &[error_type(
+            "Why a `re` call failed: the `Err` of `re.match`, `re.find_all` and `re.replace`.",
+        )],
+        true,
+    ),
     std_package("std:math", "math", &[], true),
-    std_package("std:csv", "csv", &["Error"], true),
-    std_package("std:net", "net", &["Http_Error", "Http_Response"], true),
+    std_package(
+        "std:csv",
+        "csv",
+        &[StdTypeDoc::new(
+            "Error",
+            "Why `csv.decode` or `csv.decode_rows` could not read its text as CSV.",
+        )
+        .fields(&[
+            MESSAGE,
+            Described::new("line", "The line, from 1, where the text stops being CSV."),
+            Described::new(
+                "column",
+                "The character, from 1, on that line where the text stops being CSV.",
+            ),
+        ])],
+        true,
+    ),
+    std_package(
+        "std:net",
+        "net",
+        &[
+            StdTypeDoc::new(
+                "Http_Error",
+                "Why no answer came to a request: the `Err` of `net.http_get`, `net.http_post` and `net.http_request`.",
+            )
+            .fields(MESSAGE_ONLY),
+            StdTypeDoc::new(
+                "Http_Response",
+                "The answer to a request: the `Ok` of `net.http_get`, `net.http_post` and `net.http_request`.",
+            )
+            .fields(&[
+                Described::new("status", "The response's HTTP status code."),
+                Described::new(
+                    "headers",
+                    "Each response header by its name, as a `map[str, str]`.",
+                ),
+                Described::new("body", "The response's body, as text."),
+            ]),
+        ],
+        true,
+    ),
     std_package("std:path", "path", &[], true),
     std_package("std:str", "str", &[], true),
     std_package("std:rnd", "rnd", &[], true),
@@ -164,7 +410,22 @@ pub const PACKAGES: [StdPackage; 29] = [
     kind("svc:manual", "manual"),
     kind("svc:fswatch", "fswatch"),
     StdPackage {
-        types: &["Request"],
+        types: &[StdTypeDoc::new(
+            "Request",
+            "The HTTP request that rang a webhook service, which its `on_run` is passed.",
+        )
+        .fields(&[
+            Described::new("method", "The method as sent, such as `POST`."),
+            Described::new(
+                "path",
+                "The path with its secret replaced, `/hook/***`, then `?` and the query string when one was sent.",
+            ),
+            Described::new("body", "The body, as text."),
+            Described::new(
+                "headers",
+                "Each header by its lower-cased name, its value trimmed.",
+            ),
+        ])],
         ..kind("svc:webhook", "webhook")
     },
 ];
@@ -1086,7 +1347,7 @@ pub fn needs_std_import(diagnostic: &Diagnostic) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{AgentKind, AFKD_TYPES};
+    use crate::types::{agent_fields, builtin_field, AgentKind, AFKD_TYPES, SERVICE_FIELDS};
 
     /// claude and codex, the kinds these tests' loads declare.
     fn agents() -> &'static [AgentDecl] {
@@ -1220,7 +1481,11 @@ mod tests {
                 );
             }
         }
-        assert_eq!(PACKAGES[0].types, AFKD_TYPES);
+        assert_eq!(
+            pkg(RUNTIME).types(),
+            AFKD_TYPES.map(|doc| doc.name),
+            "afkd declares the runtime types"
+        );
         for retired in RETIRED_RUNTIME {
             assert_eq!(
                 package(retired, agents()),
@@ -2009,6 +2274,102 @@ mod tests {
         ] {
             assert_eq!(none.std_type(&["core", ty]), StdType::NotStd, "core.{ty}");
         }
+    }
+
+    /// The field names the checker reads off a value of `ty`.
+    fn checker_fields(ty: &Type) -> Vec<&'static str> {
+        match ty {
+            Type::Service => SERVICE_FIELDS.to_vec(),
+            Type::Agent(kind, _) | Type::Session(kind, _) => agent_fields(kind),
+            other => builtin_field(other, "").map_or_default(|(_, fields)| fields.to_vec()),
+        }
+    }
+
+    #[test]
+    fn every_std_type_documents_the_fields_and_values_the_checker_reads() {
+        for package in all(agents()) {
+            let docs = package.type_docs();
+            let names: Vec<&str> = docs.iter().map(|doc| doc.name).collect();
+            assert_eq!(names, package.types(), "{}'s types", package.path());
+            for doc in &docs {
+                let at = format!("{}.{}", package.binds(), doc.name);
+                let ty = type_of(package, doc.name).unwrap_or_else(|| panic!("{at} is a type"));
+                assert!(
+                    !doc.description.is_empty() && !doc.description.contains('\n'),
+                    "{at} has a one-line description"
+                );
+                let fields: Vec<&str> = doc.fields.iter().map(|field| field.name).collect();
+                assert_eq!(fields, checker_fields(&ty), "{at}'s fields");
+                let members: Vec<String> = match &ty {
+                    Type::Enum(e) => e.members.clone(),
+                    _ => Vec::new(),
+                };
+                let values: Vec<&str> = doc.values.iter().map(|value| value.name).collect();
+                if package.agent().is_some() && doc.name == EFFORT_TYPE {
+                    assert!(values.is_empty(), "{at}'s values are the manifest's words");
+                    assert_eq!(doc.words, members, "{at}'s words");
+                    assert!(!members.is_empty(), "{at} has words");
+                } else {
+                    assert_eq!(values, members, "{at}'s values");
+                    assert!(doc.words.is_empty(), "{at} has no words");
+                }
+                for described in doc.fields.iter().chain(&doc.values) {
+                    assert!(
+                        !described.description.is_empty() && !described.description.contains('\n'),
+                        "{at}.{} has a one-line description",
+                        described.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_std_enum_is_described_as_a_user_s_is() {
+        let weekday = EnumType::weekday();
+        let text = std_enum_description(&weekday, agents()).expect("time.Weekday is described");
+        let doc = &pkg("std:time").type_docs()[1];
+        assert_eq!(doc.name, "Weekday");
+        let lines: Vec<String> = doc
+            .values
+            .iter()
+            .map(|value| format!("{}: {}", value.name, value.description))
+            .collect();
+        assert_eq!(text, format!("{}\n\n{}", doc.description, lines.join("\n")));
+        assert!(text.contains("\nMon: Monday.\n") && text.ends_with("\nSun: Sunday."));
+
+        let priority =
+            std_enum_description(&EnumType::priority(), agents()).expect("afkd.Priority");
+        assert!(priority.starts_with("A level a service takes on a queue's lane"));
+        assert!(priority.contains("\n\nLow: ") && priority.contains("\nNormal: "));
+        assert!(priority.contains("\nHigh: "));
+
+        let Some(Type::Enum(effort)) = type_of(pkg("ai:claude"), EFFORT_TYPE) else {
+            panic!("claude.Effort is an enum");
+        };
+        let effort = std_enum_description(&effort, agents()).expect("claude.Effort");
+        assert_eq!(
+            effort,
+            pkg("ai:claude")
+                .type_docs()
+                .last()
+                .expect("Effort")
+                .description,
+            "its own text only: its values are the manifest's words"
+        );
+
+        let plugin = EnumType {
+            name: Some(("kanban".to_owned(), "kanban.Level".to_owned())),
+            local: None,
+            members: vec!["Low".to_owned(), "High".to_owned()],
+            carries: false,
+        };
+        assert_eq!(std_enum_description(&plugin, agents()), None);
+        let user = EnumType {
+            name: Some(("main".to_owned(), "Level".to_owned())),
+            ..plugin
+        };
+        assert_eq!(std_enum_description(&user, agents()), None);
     }
 
     #[test]

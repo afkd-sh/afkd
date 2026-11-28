@@ -645,9 +645,12 @@ impl<'a> Checker<'a> {
 
     /// The description of enum `e`, whose members carry nothing (reference §1.2): its own text,
     /// then a blank line and a `name: text` line for each described member, or either alone;
-    /// `None` for afkd's and a plugin's sets of words.
+    /// a std enum's is its package's text (`collection::std_enum_description`), and `None`
+    /// for a plugin's set of words.
     fn plain_description(&self, e: &EnumType) -> Option<String> {
-        let (decl, en) = self.enum_decl(e)?;
+        let Some((decl, en)) = self.enum_decl(e) else {
+            return crate::collection::std_enum_description(e, self.program.agents);
+        };
         let lines = member_lines(
             en.members
                 .iter()

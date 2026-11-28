@@ -14,7 +14,7 @@ use crate::lexer::is_identifier;
 use crate::package::PluginShape;
 use crate::resolve::is_reserved_word;
 use crate::schema::{worker_common, ValueType};
-use crate::types::{EFFORT, EFFORT_TYPE};
+use crate::types::{Described, StdTypeDoc, EFFORT, EFFORT_TYPE, MESSAGE};
 
 /// The manifest protocol an agent kind's manifest declares.
 const PROTO: u32 = 2;
@@ -22,10 +22,41 @@ const PROTO: u32 = 2;
 /// The types an agent kind's package may declare: a reference to an agent of it, a
 /// conversation with one (§9.5), the `Err` of a failed call, and the enum of its `effort`
 /// words (§9.2).
-const KIND_TYPES: [&str; 4] = ["Agent", "Session", "Error", EFFORT_TYPE];
+///
+/// Each is described the way its package states it (§2.8, §2.9). An agent and a session list
+/// every spend field a kind may declare, of which a kind's package keeps its own; an Effort
+/// lists no values, which are the manifest's `effort` words.
+pub(crate) const KIND_TYPES: [StdTypeDoc; 4] = [
+    StdTypeDoc::new(
+        "Agent",
+        "A reference to an agent of this kind, which reads what its calls have spent this run.",
+    )
+    .fields(&SPEND),
+    StdTypeDoc::new(
+        "Session",
+        "A conversation with an agent of this kind, which reads what its calls have spent this run.",
+    )
+    .fields(&SPEND),
+    StdTypeDoc::new(
+        "Error",
+        "Why a call to an agent or a session of this kind failed: the `Err` of the call.",
+    )
+    .fields(&[MESSAGE]),
+    StdTypeDoc::new(
+        EFFORT_TYPE,
+        "One of the kind's `effort` words, which a local, a field or a parameter may hold.",
+    ),
+];
 
-/// What an agent's sends may have spent, as its fields (§9.3, §9.5).
-const SPEND: [&str; 3] = ["cost", "turns", "duration"];
+/// What an agent's sends may have spent, as its fields (§7.4, §9.3, §9.5).
+pub(crate) const SPEND: [Described; 3] = [
+    Described::new(
+        "cost",
+        "The US dollars the agent's calls cost this run, `0.0` when the kind reported none.",
+    ),
+    Described::new("turns", "The turns the agent's calls took this run."),
+    Described::new("duration", "The wall time the agent's calls took this run."),
+];
 
 /// An agent kind's manifest as written. Unknown fields are tolerated, as in a plugin's.
 #[derive(Debug, Deserialize)]
@@ -115,7 +146,7 @@ pub fn read_agent(text: &str) -> Result<AgentDecl, String> {
     let agent = manifest.agent;
     let owner = format!(" on agent kind `{kind}`");
     for (i, ty) in agent.types.iter().enumerate() {
-        if !KIND_TYPES.contains(&ty.as_str()) {
+        if !KIND_TYPES.iter().any(|doc| doc.name == ty) {
             return Err(format!(
                 "declares type `{ty}`{owner}; an agent kind's types are Agent, Session, Error \
                  and {EFFORT_TYPE}"
@@ -206,7 +237,7 @@ fn read_settings(decls: &[SettingDecl], owner: &str) -> Result<Vec<AgentSetting>
 /// words it lowers, its bypass word and its rules.
 fn agrees(decl: &AgentDecl, owner: &str) -> Result<(), String> {
     for (i, field) in decl.spend.iter().enumerate() {
-        if !SPEND.contains(&field.as_str()) {
+        if !SPEND.iter().any(|spend| spend.name == field) {
             return Err(format!(
                 "declares spend field `{field}`{owner}; a spend field is cost, turns or \
                  duration"

@@ -260,7 +260,7 @@ impl<'p> Resolver<'p, '_> {
             let foreign = self.foreign_enum(file, name).filter(|_| args.is_empty())?;
             return Some(Shape::Enum {
                 members: foreign.members.clone(),
-                description: None,
+                description: collection::std_enum_description(&foreign, self.program.agents),
             });
         };
         match &decl.value {
@@ -629,6 +629,25 @@ ROWS :: rows_of(TEXT)
             let (key, _) = at_load.iter().find(|(_, s)| s.shown == shown).unwrap();
             identities[key].clone()
         };
+        // `DAY`'s shape is `time.Weekday`'s, with the std description the checker gives.
+        let (_, day) = at_load
+            .iter()
+            .find(|(_, s)| s.shown == "time.Weekday")
+            .unwrap();
+        let crate::reply::Shape::Enum {
+            members,
+            description,
+        } = &day.root
+        else {
+            panic!("DAY is an enum: {:?}", day.root);
+        };
+        assert_eq!(members.len(), 7);
+        let description = description.as_deref().expect("time.Weekday is described");
+        assert!(
+            description.starts_with("A day of the week") && description.ends_with("\nSun: Sunday."),
+            "{description}"
+        );
+
         assert_eq!(names_of("list[Row]"), ["Row"]);
         assert_eq!(names_of("Repo"), ["shared.Repo"]);
         assert_eq!(names_of("Tree"), ["Tree"]);

@@ -1137,6 +1137,77 @@ mooder :: agent(claude) -> Mood
         );
     }
 
+    /// The description a std enum `ty` of the package at `path` is given, built from the doc
+    /// tables: its own text, then a blank line and a line per value when it has any.
+    fn std_text(path: &str, ty: &str) -> String {
+        let package = crate::collection::package(path, crate::agent::fixture()).expect("a package");
+        let doc = package
+            .type_docs()
+            .into_iter()
+            .find(|doc| doc.name == ty)
+            .expect("a type");
+        let lines: Vec<String> = doc
+            .values
+            .iter()
+            .map(|value| format!("{}: {}", value.name, value.description))
+            .collect();
+        if lines.is_empty() {
+            doc.description.to_owned()
+        } else {
+            format!("{}\n\n{}", doc.description, lines.join("\n"))
+        }
+    }
+
+    #[test]
+    fn a_std_enums_descriptions_are_its_packages() {
+        let src = "import \"afkd\"
+import \"ai:claude\"
+import \"std:time\"
+
+dayer :: agent(claude) -> time.Weekday
+leveler :: agent(claude) -> afkd.Priority
+effort :: agent(claude) -> claude.Effort
+by_day :: agent(claude) -> map[time.Weekday, int]
+";
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let value = |name: &str| {
+            let agent = config.agents.iter().find(|a| a.name == name);
+            let reply = agent.and_then(|a| a.reply.as_ref()).expect("a reply shape");
+            reply.schema(SchemaForm::Open)["properties"]["value"].clone()
+        };
+        let weekday = std_text("std:time", "Weekday");
+        assert!(weekday.starts_with("A day of the week") && weekday.contains("\nFri: Friday."));
+        assert_eq!(
+            value("dayer"),
+            json!({
+                "type": "string",
+                "enum": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                "description": weekday,
+            })
+        );
+        let priority = std_text("afkd", "Priority");
+        assert_eq!(
+            value("leveler"),
+            json!({
+                "type": "string",
+                "enum": ["Low", "Normal", "High"],
+                "description": priority,
+            })
+        );
+        let effort = value("effort");
+        assert_eq!(
+            effort["description"],
+            json!(std_text("ai:claude", "Effort")),
+            "the kind's text only: its words are the manifest's"
+        );
+        assert!(!effort["description"].as_str().unwrap_or("").contains('\n'));
+        let by_day = value("by_day").to_string();
+        assert!(
+            by_day.contains(&json!(weekday).to_string()),
+            "a map keyed by the enum carries its text: {by_day}"
+        );
+    }
+
     #[test]
     fn an_enum_that_carries_itself_refers_to_its_own_def() {
         let src = "import \"ai:codex\"

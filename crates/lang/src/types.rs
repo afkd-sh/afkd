@@ -1223,21 +1223,174 @@ pub(crate) fn kind_text(kind: &ast::QName) -> String {
     segments.join(".")
 }
 
+/// A std type's field or an enum's value, and what it is: its name and one line of text, the
+/// way a user's `///` describes theirs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Described {
+    /// The field's or value's name.
+    pub(crate) name: &'static str,
+    /// What it is, one line.
+    pub(crate) description: &'static str,
+}
+
+impl Described {
+    /// A field or value `name` described by `description`.
+    pub(crate) const fn new(name: &'static str, description: &'static str) -> Self {
+        Self { name, description }
+    }
+}
+
+/// A std type as its package declares it: its name, what it is, the fields the checker reads
+/// off it and, for an enum, its values, each described.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StdTypeDoc {
+    /// The type's name in its package: `Run`, `Weekday`.
+    pub(crate) name: &'static str,
+    /// What it is, one line.
+    pub(crate) description: &'static str,
+    /// Its fields, in the order the checker lists them.
+    pub(crate) fields: &'static [Described],
+    /// An enum's values, in its order; none for any other type.
+    pub(crate) values: &'static [Described],
+}
+
+impl StdTypeDoc {
+    /// A type `name` described by `description`, with no fields and no values.
+    pub(crate) const fn new(name: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            description,
+            fields: &[],
+            values: &[],
+        }
+    }
+
+    /// The type with `fields`.
+    pub(crate) const fn fields(self, fields: &'static [Described]) -> Self {
+        Self { fields, ..self }
+    }
+
+    /// The type with `values`.
+    pub(crate) const fn values(self, values: &'static [Described]) -> Self {
+        Self { values, ..self }
+    }
+}
+
+/// The `message` of an error type (§2.9): the field every one has.
+pub(crate) const MESSAGE: Described = Described::new("message", "Why the call failed, in words.");
+
 /// The runtime types, `afkd.<name>` (§5.1), as [`Type::afkd`] maps them.
-pub(crate) const AFKD_TYPES: [&str; 12] = [
-    "Run",
-    "Outcome",
-    "Scope",
-    "Service",
-    "Jail",
-    "Queue",
-    "Priority",
-    "Daemon",
-    "Process_Result",
-    "Process_Error",
-    "Error",
-    "Daemon_Error",
+pub(crate) const AFKD_TYPES: [StdTypeDoc; 12] = [
+    StdTypeDoc::new(
+        "Run",
+        "One run of a service, whose slots are given these values.",
+    )
+    .fields(&[
+        Described::new("id", "The run's id, unique to it."),
+        Described::new(
+            "scratch_dir",
+            "The run's own scratch directory, which `keep_runs` decides whether to keep after the run.",
+        ),
+        Described::new("machine", "The name of the machine the run is on."),
+        Described::new("service", "The name of the service the run is of."),
+        Described::new(
+            "instance",
+            "The copy's string under `each(LIST)` and its index under `n(N)`.",
+        ),
+    ]),
+    StdTypeDoc::new(
+        "Outcome",
+        "How a tracker's run ended, handed to its `on_done`, `on_park` and `on_fail` hooks.",
+    )
+    .fields(&[
+        Described::new("duration", "How long the run took."),
+        Described::new("error", "Why the run failed, `nil` when it worked."),
+    ]),
+    StdTypeDoc::new(
+        "Scope",
+        "A withable's scope, valid only directly after `with`.",
+    ),
+    StdTypeDoc::new(
+        "Service",
+        "A reference to a service: `self`, or a service named by its name.",
+    )
+    .fields(&[Described::new("name", "The service's name.")]),
+    StdTypeDoc::new("Jail", "A reference to a jail."),
+    StdTypeDoc::new("Queue", "A reference to a queue, a lane services share."),
+    StdTypeDoc::new(
+        "Priority",
+        "A level a service takes on a queue's lane: the highest level waiting goes next.",
+    )
+    .values(&[
+        Described::new("Low", "Goes after every waiting service of a higher level."),
+        Described::new("Normal", "The level of a service that names none."),
+        Described::new(
+            "High",
+            "Goes before every waiting service of a lower level.",
+        ),
+    ]),
+    StdTypeDoc::new(
+        "Daemon",
+        "A daemon a daemon call reaches, as `afkd.connect` names it.",
+    ),
+    StdTypeDoc::new(
+        "Process_Result",
+        "What a program that exited 0 gave: the `Ok` of `sh`, `exec`, `git.fetch` and a `$` command.",
+    )
+    .fields(&[
+        Described::new(
+            "stdout",
+            "The program's output, empty when the call did not capture it.",
+        ),
+        Described::new(
+            "stderr",
+            "The program's error output, empty when the call did not capture it.",
+        ),
+        Described::new("duration", "The call's wall time."),
+    ]),
+    StdTypeDoc::new(
+        "Process_Error",
+        "A program that failed or could not run: the `Err` of `sh`, `exec`, `git.fetch` and a `$` command.",
+    )
+    .fields(&[
+        Described::new(
+            "message",
+            "Why the call failed, such as `exit status 1` or `timed out after 10m`.",
+        ),
+        Described::new(
+            "code",
+            "The exit status: 127 for a program that does not exist, 126 for one that is not executable, -1 when there is none.",
+        ),
+        Described::new(
+            "stdout",
+            "The program's output before it failed, empty when the call did not capture it.",
+        ),
+        Described::new(
+            "stderr",
+            "The program's error output before it failed, empty when the call did not capture it.",
+        ),
+        Described::new("duration", "The call's wall time."),
+    ]),
+    StdTypeDoc::new(
+        "Error",
+        "Why a tracker's run failed: the `error` of an `afkd.Outcome`.",
+    )
+    .fields(&[MESSAGE]),
+    StdTypeDoc::new(
+        "Daemon_Error",
+        "Why a call to the daemon failed: the `Err` of every `afkd.*` call.",
+    )
+    .fields(&[
+        MESSAGE,
+        Described::new(
+            "service",
+            "The service the call named, `\"\"` for a call that names none.",
+        ),
+    ]),
 ];
+
+/// The fields of an `afkd.Service` (§2.8): the checker reads its `name`.
+pub(crate) const SERVICE_FIELDS: [&str; 1] = ["name"];
 
 /// The fields of an `afkd.Process_Result`, what a program that exited 0 gave (§5.4).
 pub(crate) const PROCESS_RESULT_FIELDS: [&str; 3] = ["stdout", "stderr", "duration"];
@@ -2076,7 +2229,7 @@ mod tests {
 
     #[test]
     fn every_afkd_type_round_trips_through_its_name() {
-        for name in AFKD_TYPES {
+        for name in AFKD_TYPES.map(|doc| doc.name) {
             let ty = Type::afkd(name).unwrap_or_else(|| panic!("afkd.{name} is not mapped"));
             assert_eq!(ty.to_string(), format!("afkd.{name}"));
         }

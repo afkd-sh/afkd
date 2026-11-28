@@ -55,6 +55,7 @@ use crate::types::{
     agent_field, agent_fields, article, builtin_field, failure_field, kind_text, same_type,
     show_types, type_vars, with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy,
     Presence, ProcParam, ProcSig, SigParam, Signature, Type, AGENT_TYPES, INTERPOLATES_HINT,
+    SERVICE_FIELDS,
 };
 
 use generic::{type_param_hint, Reading};
@@ -6958,7 +6959,7 @@ impl<'a> Checker<'a> {
             | Type::FsStat => builtin_field(ty, field).unwrap_or((None, &[])),
             Type::Reply(_) if field == "value" => (Some(Type::String), &[]),
             Type::Reply(kind) => return self.plugin_reply_field(sc, ty, kind, name),
-            Type::Service => ((field == "name").then_some(Type::String), &["name"]),
+            Type::Service => ((field == "name").then_some(Type::String), &SERVICE_FIELDS),
             Type::Agent(kind, _) | Type::Session(kind, _) => {
                 if let Some(found) = agent_field(kind, field) {
                     return (found, false);
