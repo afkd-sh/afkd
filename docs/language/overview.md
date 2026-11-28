@@ -491,7 +491,7 @@ Full rules: [enums](reference.md#24-enums).
 
 ### Structs
 
-A struct is a named record, declared with `Name :: struct { ... }`. A literal names every field, since fields have no defaults, and `.` reads one. A struct is a value like any other: assigning it copies it.
+A struct is a named record, declared with `Name :: struct { ... }`. A literal names the fields it sets, and `.` reads one. A field may carry a default, `retries := 3` or `stage: Stage = Canary`, which a literal that leaves it out holds, and a `T?` field left out is `nil`; every other field is required. A proc field is a field like any other: `on_done: proc() = notify_done` holds a named proc by default, and `on_fail: proc()?` may be left out and called after a nil check. A struct is a value like any other: assigning it copies it.
 
 ```afk
 import "svc:daily"

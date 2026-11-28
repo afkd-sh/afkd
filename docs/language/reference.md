@@ -758,29 +758,32 @@ release :: service(kanban) {
 ```text
 struct_decl = identifier [ '[' identifier { ',' identifier } ']' ] '::' 'struct'
               '{' field { ',' field } [ ',' ] '}'
-field       = identifier ':' type
+field       = identifier ( ':' type [ '=' expr ] | ':=' expr )
 struct_lit  = qualified_name [ '[' type { ',' type } ']' ] '{' [ inits ] '}'
 inits       = init { ',' init } [ ',' ]
 init        = identifier [ ':' expr ]
 ```
 
 - A struct is a record type: `Name :: struct { field: type, … }`, with at least one field. Its name is cased as a type (§1.5), its fields `lower_snake`, and its fields follow the comma rules of lists (§1.7).
-- A literal is `Name{ field: value, … }`. Every field is required, a `T?` field included, which takes `nil` when it holds nothing; there are no defaults. A value shared by many literals belongs in a constant: `branch: MASTER`.
+- A literal is `Name{ field: value, … }`. A field may carry a default, under the rules §5.4 gives a schema field's: `retries := 3`, whose type is the default's, or `stage: Stage = Canary`, a load-time value of the field's type, written with its type where it does not show one (an enum member written `Member`, an empty list or map, or `nil`). A literal may leave a defaulted field out, and the field then holds its default. A field whose written type is `T?` may be left out too, and is then `nil`; it may still be written `nil`. Every other field is required. `afkd fmt` keeps each field in the spelling it is written in.
+- **A proc field** is an ordinary value field, with none of §5.4's slot rules: `on_done: proc() = notify_done` or `on_done := notify_done` gives it a named proc as its default, which a literal that leaves it out holds and `job.on_done()` runs; `on_fail: proc()?` may be left out, is then `nil`, and is called after a nil check, as any `proc()?` is (§2.7). A proc field with neither a default nor `?` is required.
 - **A field alone** is filled from the name in scope: `path` is `path: path`, the local or parameter `path`, typed as any field value is. Bare and written fields mix in any order, `Repo{ path, branch: MASTER, checks }`. Only a plain name has the short form, so `Repo{ cfg.path }` and `Repo{ pick() }` are errors. A constant is `UPPER_SNAKE` and a field `lower_snake` (§1.5), so a field alone never names a constant. A `{` opens a literal whose first field is written alone only after a type's name, a capital first and a lower-case letter in it, as `Repo` or `Http_Request`, so a struct named `T` writes its first field as `field: value`. `afkd fmt` writes `path: path` as `path`, and keeps every other `field: value` as written. A map's keys and a schema instance's body keep their forms (§2.3, §5.5).
 - A struct type goes wherever a type does: a parameter, a return value, a list or map item, another struct's field, a `T?`.
 - `repo.path` reads a field. On a local or a parameter, `repo.branch = "main"` changes that copy only (§2.12). A constant of a struct type is immutable.
 - `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, an `afkd.Process_Result` or an `afkd.Run` does not compare. An enum whose members carry values compares the same way, member and values, only when every place's type does (§2.4).
 - A struct does not interpolate; interpolate a field. There are no methods or embedding.
 - **Type parameters.** A struct takes them in brackets on its name, `Box[T] :: struct { value: T, seen: list[T] }`, as a proc does (§6.7), and is then written with its types wherever a type is written, `Box[int]`, `list[Box[str]]`: a parameter, a field, a schema field, an agent's reply type, `json.decode[Box[int]]`, whose JSON shape is the struct's with its types written in. A literal reads its types from the brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it stands, such as the annotated local it goes to, then from its fields' values, an empty `[ ]` or `{ }` and a `nil` checked last. Its types are matched exactly, so a `Box[int]` does not stand where a `Box[int?]` is wanted. A struct holds itself only with its own type parameters, `Tree[T] :: struct { value: T, kids: list[Tree[T]] }`, and one with type parameters is declared at the top level.
-- **A plugin's own struct.** A plugin's manifest may declare structs of its own (§13.3), typed `<leaf>.<Struct>`, `helpdesk.Account`, built, read, copied and compared as a config's own struct is, with one difference: the manifest may give a field a default, and a literal may leave that field out, `helpdesk.Account{ token: KEY }`, the value then holding the default. A field with none is required. A field the manifest marks `secret` holds a credential that afkd shows as `***` wherever it prints it (§13.3). An alias of it builds it as its own name does, defaults and secret included, `Acct{ token: KEY }` beside `Acct :: helpdesk.Account` (§2.14). A config's own struct keeps no defaults.
-- A named settings object with defaults, optional fields or code of its own is a schema instance instead (§5.4).
+- **A plugin's own struct.** A plugin's manifest may declare structs of its own (§13.3), typed `<leaf>.<Struct>`, `helpdesk.Account`, built, read, copied and compared as a config's own struct is, with the defaults the manifest gives: a literal may leave a defaulted field out, `helpdesk.Account{ token: KEY }`, the value then holding the default, and a field with none is required unless it is `T?`. A field the manifest marks `secret` holds a credential that afkd shows as `***` wherever it prints it (§13.3). An alias of it builds it as its own name does, defaults and secret included, `Acct{ token: KEY }` beside `Acct :: helpdesk.Account` (§2.14).
+- A named settings object that code slots fill, or that a settings body sets at the top level, is a schema instance instead (§5.4).
 
 <!-- validate: decl -->
 ```afk
 Repo :: struct {
   path: str,
   branch: str,
+  retries := 3,
   checks: list[str],
+  note: str?,
 }
 
 MASTER    :: "master"
@@ -807,7 +810,7 @@ nightly_branch :: proc() -> Repo {
 
 local_repo :: proc(path: str) -> Repo {
   branch := "main"
-  Repo{ path, checks: [ "cargo test --workspace" ], branch }
+  Repo{ path, checks: [ "cargo test --workspace" ], branch, retries: 5 }
 }
 ```
 
@@ -820,8 +823,8 @@ local_repo :: proc(path: str) -> Repo {
 - `Weird holds itself as Weird[list[T]]`, for a struct that reaches itself with a type that holds its own type parameter. Hint: `a struct holds itself with its own type parameters, Weird[T]`. `Grows reaches Grows5 with a type made of more than 256 types`, or `… a type that nests deeper than 32 levels`, for one whose fields reach a type past an instance's bounds (§6.7). Hint: `hold a struct with types that do not grow at each step, such as its own type parameters`. `Loop reaches more than 1024 structs, each with its types`, for one whose fields reach more. Hint: `hold fewer structs in its fields, or hold them with the types it is given rather than new ones built from them`.
 - `a struct with type parameters is declared at the top level`, for one in a block. Hint: `move Inner to the top level of the file`.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
-- `struct fields have no defaults`. Hint: `every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER`.
-- `Repo is missing field "checks"`, or `fields "branch" and "checks"`. Hint: `add checks: … to the literal; struct fields have no defaults`. For a plugin's own struct the hint is `add token: … to the literal`, since its other fields may have defaults.
+- `Repo is missing field "checks"`, or `fields "branch" and "checks"`, for a literal that leaves out a field with no default whose type is not `T?`, a proc field included. Hint: `add checks: … to the literal`, the same for a plugin's own struct.
+- `nil has no type of its own`, `cannot infer the item type of an empty list` and `cannot infer the value type of an empty map`, for a field default `notify := nil`, `tags := [ ]` or `labels := { }`, and `unknown name "Canary"` for `stage := Canary`, as on a schema's field (§5.4). Hint: ``write `notify: T = default` ``, or `did you mean Stage.Canary?`.
 - `Repo has no field "<field>"`. Hint: `did you mean "path"?`, or `its fields are path, branch and checks`.
 - `field "<field>" is set twice`, with a note at the first. Hint: `remove one of them`.
 - `a field alone takes a plain name`, for `Repo{ cfg.path }` or `Repo{ pick() }`. Hint: `write path: cfg.path`, or `write name: pick()`. A value with no name of its own, `pick()`, fills no field, so the literal is also missing one.

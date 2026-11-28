@@ -1,8 +1,0 @@
-// case: fail
-// spec: 2.5
-
-Repo :: struct {
-  path:   str,
-  branch: str = "master", // error: struct fields have no defaults // hint: every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER
-  checks := [ "cargo test" ], // error: struct fields have no defaults // hint: every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER
-}

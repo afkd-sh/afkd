@@ -1886,51 +1886,41 @@ impl<'s> Parser<'s> {
         Ok((items, span))
     }
 
-    /// `name: type`. A default, `name: type = value` or `name := value`, is reported
-    /// and read past, so the fields after it still parse. A `:`, type or default that
-    /// fails to parse is skipped, an `Error` type standing in for the first two, so the
-    /// field keeps its place and a literal does not also name an unknown field; a
-    /// default that fails is reported as that alone.
+    /// `name: type`, `name: type = default` or `name := default`. A `:` or type that
+    /// fails to parse is skipped, an `Error` type standing in for it, so the field keeps
+    /// its place and a literal does not also name an unknown field.
     fn field_decl(&mut self) -> PResult<FieldDecl> {
         let mutable = self.eat_mut();
         self.stray_mut(mutable, MUT_ON_FIELD);
         let name = self.ident("a field name")?;
-        let ty = if self.at(&TokenKind::ColonEq) {
-            None
-        } else {
-            Some(self.item_part(
-                &TokenKind::RBrace,
-                |p| {
-                    p.expect(&TokenKind::Colon, "`:` and the field's type")?;
-                    p.ty(Some(&name.name))
-                },
-                error_type,
-            )?)
-        };
-        let span = self.since(name.span.start);
-        if let Some(sign) = self
-            .eat(&TokenKind::Eq)
-            .or_else(|| self.eat(&TokenKind::ColonEq))
-        {
-            match self.expr() {
-                Ok(default) => self.diags.push(
-                    Diagnostic::error(
-                        Span::new(sign.start, default.span.end),
-                        "struct fields have no defaults",
-                    )
-                    .hint(
-                        "every field is required: set it in each literal, and share a value \
-                         through a constant, as in branch: MASTER",
-                    ),
-                ),
-                // A default that does not read is its own error alone.
-                Err(Bail) => self.recover_item(&TokenKind::RBrace)?,
-            }
+        if self.eat(&TokenKind::ColonEq).is_some() {
+            let default = self.item_expr(&TokenKind::RBrace)?;
+            return Ok(FieldDecl {
+                span: self.since(name.span.start),
+                name,
+                ty: None,
+                default: Some(default),
+                trivia: Trivia::NONE,
+                description: None,
+            });
         }
+        let ty = self.item_part(
+            &TokenKind::RBrace,
+            |p| {
+                p.expect(&TokenKind::Colon, "`:` and the field's type")?;
+                p.ty(Some(&name.name))
+            },
+            error_type,
+        )?;
+        let default = match self.eat(&TokenKind::Eq) {
+            Some(_) => Some(self.item_expr(&TokenKind::RBrace)?),
+            None => None,
+        };
         Ok(FieldDecl {
+            span: self.since(name.span.start),
             name,
-            ty,
-            span,
+            ty: Some(ty),
+            default,
             trivia: Trivia::NONE,
             description: None,
         })

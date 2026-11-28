@@ -13,10 +13,10 @@ use unicode_width::UnicodeWidthStr;
 use super::doc::{render, Doc, Fence, Shift, INDENT};
 use super::verbatim::{self, own_line, Markers, Reading};
 use crate::ast::{
-    Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumMember, Expr, ExprKind, File,
-    ForHead, ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm, MatchStmt, Member,
-    ParallelBody, Param, PatternKind, PlaceKind, QName, SchemaField, Setting, SettingValue,
-    SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
+    Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumMember, Expr, ExprKind,
+    FieldDecl, File, ForHead, ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm,
+    MatchStmt, Member, ParallelBody, Param, PatternKind, PlaceKind, QName, SchemaField, Setting,
+    SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::{gap_lines, lex};
@@ -581,8 +581,7 @@ impl<'s> Printer<'s> {
                     &decl.end,
                     &decl.fields,
                     |field| (field.span, &field.trivia),
-                    // A proc type too long for its line breaks its parameters (reference §2.7).
-                    |p, field| p.typed_doc(&field.name, field.ty.as_ref()),
+                    Self::struct_field,
                 );
                 let mut docs = vec![name];
                 if !decl.type_params.is_empty() {
@@ -669,6 +668,16 @@ impl<'s> Printer<'s> {
             },
         );
         self.braces(&Self::lines(entries, end, indent))
+    }
+
+    fn struct_field(&mut self, field: &FieldDecl) -> Doc {
+        // A proc type too long for its line breaks its parameters (reference §2.7).
+        let mut docs = vec![self.typed_doc(&field.name, field.ty.as_ref())];
+        if let Some(default) = &field.default {
+            let sign = if field.ty.is_some() { " = " } else { " := " };
+            docs.extend([Doc::text(sign), self.expr(default)]);
+        }
+        Doc::Concat(docs)
     }
 
     fn schema_field(&mut self, field: &SchemaField) -> Doc {

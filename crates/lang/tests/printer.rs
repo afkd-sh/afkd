@@ -2308,6 +2308,31 @@ fn schema_fields_keep_the_spelling_they_are_given() {
 }
 
 #[test]
+fn struct_fields_keep_the_spelling_they_are_given() {
+    // As a schema's: `name := default` stays so, and a field written with its type keeps
+    // it, a proc default and a trailing comment included.
+    let before = r"Job :: struct {name: str,retries:=3,
+  tries: int = 3, // 日本 ✓
+  stage: Stage=Canary,
+  on_done: proc( )=notify_done,
+  after :=  notify_done,
+  hook: proc()?,
+}
+";
+    let after = r"Job :: struct {
+  name: str,
+  retries := 3,
+  tries: int = 3, // 日本 ✓
+  stage: Stage = Canary,
+  on_done: proc() = notify_done,
+  after := notify_done,
+  hook: proc()?,
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn schemas_and_instances_print_as_declarations_and_settings_bodies() {
     // A schema is laid out as a struct is, each field with its `= default` and a slot's
     // `proc(…) -> T`; an instance's body is a settings body: keys aligned in a run, one

@@ -110,6 +110,9 @@ fn decl(decl: &mut Decl) {
                 if let Some(t) = &mut field.ty {
                     ty(t);
                 }
+                if let Some(default) = &mut field.default {
+                    expr(default);
+                }
             }
         }
         DeclValue::Enum(decl) => {

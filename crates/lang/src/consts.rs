@@ -369,6 +369,11 @@ enum Node<'p> {
     Local(usize),
     /// A schema field's default (§5.11), by package, schema and field index.
     Default(&'p str, &'p str, usize),
+    /// A top-level struct field's default (§2.5), by package, struct and field index.
+    FieldDefault(&'p str, &'p str, usize),
+    /// A local struct's field's default (§4.4), by index into [`Resolver::locals`] and
+    /// field index.
+    LocalFieldDefault(usize, usize),
 }
 
 /// A node on the memo's stack, and the procs the node under it reads it through.
@@ -650,6 +655,25 @@ impl<'p> Memo<'p> {
         self.take(Node::Local(id))
     }
 
+    /// The value field `index` of struct `name` of `pkg` has as its default, if it
+    /// evaluated, moved out of the memo.
+    pub(crate) fn take_field_default(
+        &mut self,
+        pkg: &'p str,
+        name: &'p str,
+        index: usize,
+    ) -> Option<Value> {
+        self.take(Node::FieldDefault(pkg, name, index))
+            .map(|(value, _)| value)
+    }
+
+    /// The value field `index` of local struct `id` has as its default, if it evaluated,
+    /// moved out of the memo.
+    pub(crate) fn take_local_field_default(&mut self, id: usize, index: usize) -> Option<Value> {
+        self.take(Node::LocalFieldDefault(id, index))
+            .map(|(value, _)| value)
+    }
+
     /// The value `node` evaluated to and its size, if it did, moved out of the memo.
     fn take(&mut self, node: Node<'p>) -> Option<(Value, Size)> {
         match self.states.remove(&node) {
@@ -781,6 +805,13 @@ impl<'p> Resolver<'p, '_> {
                                 }
                             }
                         }
+                        DeclValue::Struct(of) => {
+                            for (i, field) in of.fields.iter().enumerate() {
+                                if field.default.is_some() {
+                                    self.force(Node::FieldDefault(pkg, name, i));
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -791,6 +822,63 @@ impl<'p> Resolver<'p, '_> {
     /// Evaluates local constant `id` (§4.4), in its own block's scope.
     pub(crate) fn force_local(&mut self, id: usize) {
         self.force(Node::Local(id));
+    }
+
+    /// Evaluates each default of local struct `id` (§4.4), in its own block's scope.
+    pub(crate) fn force_local_defaults(&mut self, id: usize) {
+        let DeclValue::Struct(of) = &self.locals[id].decl.value else {
+            return;
+        };
+        for (i, field) in of.fields.iter().enumerate() {
+            if field.default.is_some() {
+                self.force(Node::LocalFieldDefault(id, i));
+            }
+        }
+    }
+
+    /// The value field `index` of struct `decl`, of package `pkg`, holds where a literal
+    /// read in `file` leaves it out (§2.5): its default, read from the memo, or `nil` for a
+    /// `T?`. `None` for a field that may not be left out, and for one whose default has no
+    /// value, which is reported where it is declared.
+    fn left_out(
+        &mut self,
+        file: FileId,
+        pkg: &'p str,
+        decl: &'p ast::Decl,
+        index: usize,
+    ) -> Option<Value> {
+        let DeclValue::Struct(of) = &decl.value else {
+            return None;
+        };
+        let field = of.fields.get(index)?;
+        if field.default.is_none() {
+            return field.may_be_left_out().then_some(Value::Nil);
+        }
+        let node = match self.local_id(file, decl) {
+            Some(id) => Node::LocalFieldDefault(id, index),
+            None => Node::FieldDefault(pkg, &decl.name.name, index),
+        };
+        self.read(node)
+    }
+
+    /// The file, field and block scope of struct-field-default `node`; `None` for any
+    /// other node, and for one that names no field.
+    fn struct_field(&self, node: Node<'p>) -> Option<(FileId, &'p ast::FieldDecl, Option<usize>)> {
+        let (file, decl, index, scope) = match node {
+            Node::FieldDefault(pkg, name, index) => {
+                let top = &self.tables[pkg][name];
+                (top.file, top.decl, index, None)
+            }
+            Node::LocalFieldDefault(id, index) => {
+                let site = &self.locals[id];
+                (site.file, site.decl, index, Some(site.scope))
+            }
+            _ => return None,
+        };
+        match &decl.value {
+            DeclValue::Struct(of) => Some((file, of.fields.get(index)?, scope)),
+            _ => None,
+        }
     }
 
     /// The value of `node`, read by the node being evaluated, which pays its whole size
@@ -929,6 +1017,13 @@ impl<'p> Resolver<'p, '_> {
                     _ => return Vec::new(),
                 }
             }
+            Node::FieldDefault(..) | Node::LocalFieldDefault(..) => match self.struct_field(node) {
+                Some((file, field, scope)) => match &field.default {
+                    Some(expr) => (file, expr, scope),
+                    None => return Vec::new(),
+                },
+                None => return Vec::new(),
+            },
         };
         let mut found = Vec::new();
         reads(expr, &mut found);
@@ -1038,6 +1133,34 @@ impl<'p> Resolver<'p, '_> {
                 let shape = self.expr_shape(cx, expr);
                 self.scope = outer;
                 (value, shape)
+            }
+            // A struct field's default, as a schema's is: no call runs in it. A local
+            // struct's is evaluated in its block's scope, a top-level one's outside every
+            // block.
+            Node::FieldDefault(..) | Node::LocalFieldDefault(..) => {
+                let Some((file, field, scope)) = self.struct_field(node) else {
+                    return (None, Shape::Other);
+                };
+                let Some(expr) = &field.default else {
+                    return (None, Shape::Other);
+                };
+                let cx = Cx {
+                    file,
+                    local: scope.is_some(),
+                    calls: Calls::Nothing,
+                    setting: false,
+                };
+                // Nothing reads its shape: a member of a struct takes its written type's.
+                let evaluate = |this: &mut Self| (this.eval(cx, expr), Shape::Other);
+                match scope {
+                    Some(scope) => {
+                        let outer = self.scope.replace(scope);
+                        let out = evaluate(self);
+                        self.scope = outer;
+                        out
+                    }
+                    None => self.at_top(evaluate),
+                }
             }
         }
     }
@@ -1344,6 +1467,14 @@ impl<'p> Resolver<'p, '_> {
                 let field = field.map_or("", |f| f.name.name.as_str());
                 format!("{}.{field}", identity(pkg, name))
             }
+            Node::FieldDefault(pkg, name, _) => {
+                let field = self.struct_field(node).map_or("", |(_, f, _)| &f.name.name);
+                format!("{}.{field}", identity(pkg, name))
+            }
+            Node::LocalFieldDefault(id, _) => {
+                let field = self.struct_field(node).map_or("", |(_, f, _)| &f.name.name);
+                format!("{}.{field}", self.locals[id].decl.name.name)
+            }
         }
     }
 
@@ -1372,6 +1503,20 @@ impl<'p> Resolver<'p, '_> {
                     .schema_field(pkg, name, index)
                     .map_or(top.span, |f| f.name.span);
                 (top.file, span)
+            }
+            Node::FieldDefault(pkg, name, _) => {
+                let top = &self.tables[pkg][name];
+                let span = self
+                    .struct_field(node)
+                    .map_or(top.span, |(_, f, _)| f.name.span);
+                (top.file, span)
+            }
+            Node::LocalFieldDefault(id, _) => {
+                let site = &self.locals[id];
+                let span = self
+                    .struct_field(node)
+                    .map_or(site.decl.name.span, |(_, f, _)| f.name.span);
+                (site.file, span)
             }
         }
     }
@@ -1560,6 +1705,15 @@ impl<'p> Resolver<'p, '_> {
         };
         if !whole || !fields.iter().all(known) {
             return None;
+        }
+        // A field left out holds its default, or `nil` for a `T?`; one that may not be left
+        // out leaves the literal with no value, as the checker reports.
+        for (index, field) in declared.fields.iter().enumerate() {
+            if written.iter().any(|(name, _)| *name == field.name.name) {
+                continue;
+            }
+            let value = self.left_out(cx.file, pkg, decl, index)?;
+            written.push((field.name.name.clone(), value));
         }
         // A field set twice is one entry fewer than were written.
         let count = written.len();

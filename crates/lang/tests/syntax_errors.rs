@@ -359,7 +359,7 @@ fn a_settings_list_ending_in_a_comma_keeps_its_item_and_the_settings_after_it() 
 #[test]
 fn a_field_or_return_type_that_does_not_read_keeps_its_place() {
     // An `Error` stands in for the part after the name, so a literal, an instance or a
-    // `return` is not also missing the item; a struct field's default is only reported.
+    // `return` is not also missing the item; a default that does not read is `<error>`.
     for (src, tree) in [
         (
             "W :: struct { a: in t, b: int }\n",
@@ -371,7 +371,7 @@ fn a_field_or_return_type_that_does_not_read_keeps_its_place() {
         ),
         (
             "W :: struct { a: int = 1 + , b: int }\n",
-            "W :: struct { a: int, b: int }\n",
+            "W :: struct { a: int = <error>, b: int }\n",
         ),
         (
             "X :: W{a: \"日本\" + , b: 2}\n",

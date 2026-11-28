@@ -301,7 +301,12 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                 .map(|field| {
                     let t = field.ty.as_ref().map_or_else(|| "<none>".into(), ty);
                     let doc = described(field.description.as_deref());
-                    format!("{}: {t}{doc}", field.name.name)
+                    match &field.default {
+                        Some(default) => {
+                            format!("{}: {t} = {}{doc}", field.name.name, expr(default))
+                        }
+                        None => format!("{}: {t}{doc}", field.name.name),
+                    }
                 })
                 .collect();
             line(
@@ -1018,6 +1023,9 @@ fn hold_decl<'a>(decl: &'a Decl, out: &mut Vec<Holder<'a>>) {
         DeclValue::Struct(decl) => {
             for field in &decl.fields {
                 hold(out, field.span, Held::Node, &field.trivia);
+                if let Some(default) = &field.default {
+                    hold_expr(default, out);
+                }
             }
             hold(out, decl.span, Held::End, &decl.end);
         }

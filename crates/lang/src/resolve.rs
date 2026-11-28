@@ -179,6 +179,10 @@ pub struct Resolved<'p> {
     pub diagnostics: Vec<FileDiagnostic>,
     /// The local definitions (§4.4), and the uses that bind to them.
     pub(crate) locals: LocalDefs<'p>,
+    /// The value each struct field's default evaluated to (§2.5), top-level and local, by
+    /// the file the struct is declared in and the field name's start: what a literal that
+    /// leaves the field out holds.
+    pub(crate) struct_defaults: HashMap<(FileId, usize), Value>,
     /// What the constants read in all (§4.1), which code's and settings' reads count on
     /// from.
     pub(crate) reads: ReadBudget,
@@ -1818,6 +1822,27 @@ impl<'p> Resolved<'p> {
             .filter(|def| std::ptr::eq(def.decl, decl))
     }
 
+    /// The value field `index` of struct `decl` of package `pkg` holds where a literal read
+    /// in `file` leaves it out: its default, when that evaluated (§2.5).
+    pub(crate) fn struct_default(
+        &self,
+        file: FileId,
+        pkg: &str,
+        decl: &ast::Decl,
+        index: usize,
+    ) -> Option<&Value> {
+        let DeclValue::Struct(of) = &decl.value else {
+            return None;
+        };
+        let field = of.fields.get(index)?;
+        let declared_in = match self.local(file, decl) {
+            Some(local) => local.file,
+            None => self.packages.get(pkg)?.names.get(&decl.name.name)?.file,
+        };
+        self.struct_defaults
+            .get(&(declared_in, field.name.span.start))
+    }
+
     /// The declaration `Name` or `pkg.Name` names in `file` of `program`, with its
     /// package: [`Resolver::decl_named`] read off the finished tables, for the checker
     /// and the IR builder. An alias of one by its name is that one (§5.12).
@@ -2928,6 +2953,14 @@ impl<'p> Resolver<'p, '_> {
             DeclValue::Const(value) => {
                 self.walk_expr(w, value, VALUE);
                 self.force_local(id);
+            }
+            // A field's default is read as a constant's is: walked, then evaluated.
+            DeclValue::Struct(of) => {
+                self.walk_decl(w, decl);
+                for default in of.fields.iter().filter_map(|f| f.default.as_ref()) {
+                    self.walk_expr(w, default, VALUE);
+                }
+                self.force_local_defaults(id);
             }
             _ => self.walk_decl(w, decl),
         }
@@ -4609,6 +4642,29 @@ impl<'p> Resolver<'p, '_> {
                 .collect();
             packages.insert(pkg.to_owned(), PackageNames { names });
         }
+        let mut struct_defaults = HashMap::new();
+        for (&pkg, table) in &self.tables {
+            for (&name, top) in table {
+                let DeclValue::Struct(of) = &top.decl.value else {
+                    continue;
+                };
+                for (index, field) in of.fields.iter().enumerate() {
+                    if let Some(value) = memo.take_field_default(pkg, name, index) {
+                        struct_defaults.insert((top.file, field.name.span.start), value);
+                    }
+                }
+            }
+        }
+        for (id, site) in self.locals.iter().enumerate() {
+            let DeclValue::Struct(of) = &site.decl.value else {
+                continue;
+            };
+            for (index, field) in of.fields.iter().enumerate() {
+                if let Some(value) = memo.take_local_field_default(id, index) {
+                    struct_defaults.insert((site.file, field.name.span.start), value);
+                }
+            }
+        }
         let mains = self
             .mains
             .iter()
@@ -4658,6 +4714,7 @@ impl<'p> Resolver<'p, '_> {
                 uses,
                 captured: self.captured,
             },
+            struct_defaults,
             reads: memo.reads(),
             type_args: self.type_args,
             type_vars: self.type_vars,

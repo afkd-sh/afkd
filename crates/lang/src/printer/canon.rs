@@ -132,6 +132,14 @@ impl Canon<'_> {
                 }
             }
             DeclValue::Proc(proc) => self.proc(proc),
+            DeclValue::Struct(decl) => {
+                let kept = self.kept(&decl.fields, &decl.end, |field| &field.trivia);
+                for (field, kept) in decl.fields.iter_mut().zip(kept) {
+                    if let (Some(default), false) = (&mut field.default, kept) {
+                        self.expr(default);
+                    }
+                }
+            }
             DeclValue::Schema(decl) => {
                 let kept = self.kept(&decl.fields, &decl.end, |field| &field.trivia);
                 for (field, kept) in decl.fields.iter_mut().zip(kept) {
@@ -141,7 +149,7 @@ impl Canon<'_> {
                 }
             }
             DeclValue::Instance(decl) => self.body(&mut decl.body),
-            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_) => {}
+            DeclValue::Enum(_) | DeclValue::Alias(_) => {}
         }
     }
 
@@ -636,13 +644,18 @@ fn decl_binds(decl: &Decl, name: &str) -> bool {
                 || def.body.as_ref().is_some_and(|body| body_binds(body, name))
         }
         DeclValue::Proc(proc) => proc_binds(proc, name),
+        DeclValue::Struct(decl) => decl
+            .fields
+            .iter()
+            .filter_map(|field| field.default.as_ref())
+            .any(|default| expr_binds(default, name)),
         DeclValue::Schema(decl) => decl
             .fields
             .iter()
             .filter_map(|field| field.default.as_ref())
             .any(|default| expr_binds(default, name)),
         DeclValue::Instance(decl) => body_binds(&decl.body, name),
-        DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_) => false,
+        DeclValue::Enum(_) | DeclValue::Alias(_) => false,
     }
 }
 

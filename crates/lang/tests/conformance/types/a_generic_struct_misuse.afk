@@ -50,7 +50,7 @@ make :: proc() -> int {
   _empty := Box{ value: nil, seen: [ ] } // error: cannot tell which type T of Box is // hint: write it in brackets, Box[str]{ … }, or give the local it goes to a type
   _row := Row[int]{ name: "日本" } // error: Row takes no type in brackets // hint: drop the brackets: Row{ … }
   _many := Box[int, str]{ value: 1, seen: [ ] } // error: Box takes 1 type in its brackets, found 2 // hint: write one type for each of T, in order
-  _short := Box[int]{ value: 1 } // error: Box[T] is missing field "seen" // hint: add seen: … to the literal; struct fields have no defaults
+  _short := Box[int]{ value: 1 } // error: Box[T] is missing field "seen" // hint: add seen: … to the literal
   local :: proc() {
     Inner[T] :: struct { x: T } // error: a struct with type parameters is declared at the top level // hint: move Inner to the top level of the file
   }

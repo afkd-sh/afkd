@@ -259,6 +259,9 @@ fn key(decl: &ast::Decl) -> DeclKey {
 /// A schema field, by address, as [`DeclKey`] a declaration.
 type FieldKey = *const ast::SchemaField;
 
+/// A struct field, by address.
+type StructFieldKey = *const ast::FieldDecl;
+
 /// Where a declaration is: its file and its package.
 struct DeclSite<'a> {
     decl: &'a ast::Decl,
@@ -367,6 +370,11 @@ struct Checker<'a> {
     /// The `name := default` schema fields being typed, so a cycle, which the evaluator
     /// reports, ends.
     field_typing: HashSet<FieldKey>,
+    /// Each `name := default` struct field's type, its default's, once typed.
+    struct_field_types: HashMap<StructFieldKey, Type>,
+    /// The `name := default` struct fields being typed, so a cycle, which the evaluator
+    /// reports, ends.
+    struct_field_typing: HashSet<StructFieldKey>,
     /// Each proc used as a value anywhere (§8.1), with its type, in walk order: what a
     /// call through a value of a proc type reaches.
     proc_values: Vec<(DeclKey, Arc<ProcSig>)>,
@@ -1046,6 +1054,8 @@ impl<'a> Checker<'a> {
             sig_building: HashSet::new(),
             field_types: HashMap::new(),
             field_typing: HashSet::new(),
+            struct_field_types: HashMap::new(),
+            struct_field_typing: HashSet::new(),
             proc_values: Vec::new(),
             composed: Vec::new(),
             value_calls: HashSet::new(),
@@ -1420,7 +1430,32 @@ impl<'a> Checker<'a> {
         self.resolved.lookup(self.program, file, name, span)
     }
 
+    /// Types every `name := default` struct field before any item is walked, so what reads
+    /// a struct's fields through `&self` (a comparison, a reply type, an `inspect`) never
+    /// sees one untyped. Top-level structs come in package and name order, local ones in
+    /// the order they are written, so the diagnostics come out in a fixed order.
+    fn type_all_struct_defaults(&mut self) {
+        let resolved = self.resolved;
+        let top = resolved
+            .packages
+            .values()
+            .flat_map(|package| package.names.values())
+            .map(|declared| declared.decl);
+        let mut locals: Vec<(&(FileId, usize), &'a ast::Decl)> = resolved
+            .locals
+            .defs
+            .iter()
+            .map(|(at, local)| (at, local.decl))
+            .collect();
+        locals.sort_by_key(|(at, _)| **at);
+        let decls: Vec<&'a ast::Decl> = top.chain(locals.into_iter().map(|(_, d)| d)).collect();
+        for decl in decls {
+            self.type_struct_defaults(decl);
+        }
+    }
+
     fn walk_all(&mut self) {
+        self.type_all_struct_defaults();
         let program = self.program;
         for package in program.packages.values() {
             for file in &package.files {
@@ -1553,8 +1588,20 @@ impl<'a> Checker<'a> {
             // Its field types are the resolver's, but for a plugin's handle types;
             // literals and reads type them.
             DeclValue::Struct(of) => {
-                for ty in of.fields.iter().filter_map(|f| f.ty.as_ref()) {
+                for field in &of.fields {
+                    // A `name := default` was typed before the walk began.
+                    let Some(ty) = &field.ty else {
+                        continue;
+                    };
                     self.written_type_faults(sc.file, ty);
+                    if let Some(default) = &field.default {
+                        let want = self.written_type(sc.file, ty);
+                        let why = Why::Declared {
+                            what: format!("field {}", field.name.name),
+                            at: (sc.file, ty.span),
+                        };
+                        self.expect(sc, default, &want, VALUE, why);
+                    }
                 }
                 self.report_held_itself(decl, sc.file);
             }
@@ -2736,6 +2783,42 @@ impl<'a> Checker<'a> {
         ty
     }
 
+    /// The type of struct field `field` of `decl`, written `name := default`: its
+    /// default's, typed once at load, in the file `decl` is in. A struct's field is an
+    /// ordinary value field, so a default of a proc type is no slot's and is not reported.
+    /// The field is `Unknown` while it is being typed, so a default that reads its own
+    /// field ends.
+    fn struct_field_type(&mut self, decl: &'a ast::Decl, field: &'a ast::FieldDecl) -> Type {
+        let key: StructFieldKey = field;
+        if let Some(ty) = self.struct_field_types.get(&key) {
+            return ty.clone();
+        }
+        // A field with a written type is typed by `declared_fields`.
+        let (None, Some(default)) = (&field.ty, &field.default) else {
+            return Type::Unknown;
+        };
+        if !self.struct_field_typing.insert(key) {
+            return Type::Unknown;
+        }
+        let mut sc = self.site_scope(decl, Site::LoadTime);
+        let ty = self.untyped_default(&mut sc, "field", &field.name, default);
+        self.struct_field_typing.remove(&key);
+        self.struct_field_types.insert(key, ty.clone());
+        ty
+    }
+
+    /// Types each `name := default` field of struct `decl` not yet typed, so
+    /// [`Checker::declared_fields`] has every field's type. A default that builds or reads
+    /// another struct types that struct's defaults first, whatever order they are asked in.
+    fn type_struct_defaults(&mut self, decl: &'a ast::Decl) {
+        let DeclValue::Struct(of) = &decl.value else {
+            return;
+        };
+        for field in of.fields.iter().filter(|f| f.ty.is_none()) {
+            self.struct_field_type(decl, field);
+        }
+    }
+
     /// The checked type of `ty`, written in `file`.
     fn written_type(&self, file: FileId, ty: &ast::Type) -> Type {
         self.record_shown(file, ty);
@@ -3002,6 +3085,9 @@ impl<'a> Checker<'a> {
     /// The fields of struct `decl`, declared in `file`, typed as it writes them, its type
     /// parameters as themselves; typed once. `None` when `decl` is no struct, and every
     /// field `Unknown` for one that holds itself with other types, which is reported.
+    /// A `name := default` field has its default's type, which
+    /// [`Checker::type_struct_defaults`] gave it; the list is kept only once every such
+    /// field has one, so an uncached list is returned only inside a cycle of defaults.
     fn declared_fields(&self, decl: &'a ast::Decl, file: FileId) -> Option<Rc<[StructField<'a>]>> {
         let key: DeclKey = decl;
         if let Some(fields) = self.struct_fields.borrow().get(&key) {
@@ -3011,6 +3097,7 @@ impl<'a> Checker<'a> {
         let DeclValue::Struct(decl) = &decl.value else {
             return None;
         };
+        let mut typed = true;
         let fields: Rc<[StructField<'a>]> = decl
             .fields
             .iter()
@@ -3020,16 +3107,27 @@ impl<'a> Checker<'a> {
                     // make every walk over its fields endless.
                     Some(_) if grows => Type::Unknown,
                     Some(ty) => self.written_type(file, ty),
-                    // Reported by the parser.
-                    None => Type::Unknown,
+                    // `name := default`: the parser gives a field with no type a default.
+                    None => {
+                        let at: StructFieldKey = field;
+                        self.struct_field_types
+                            .get(&at)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                typed = false;
+                                Type::Unknown
+                            })
+                    }
                 };
                 let at = field.ty.as_ref().map_or(field.span, |ty| ty.span);
                 (field.name.name.as_str(), ty, file, at)
             })
             .collect();
-        self.struct_fields
-            .borrow_mut()
-            .insert(key, Rc::clone(&fields));
+        if typed {
+            self.struct_fields
+                .borrow_mut()
+                .insert(key, Rc::clone(&fields));
+        }
         Some(fields)
     }
 
@@ -4901,6 +4999,11 @@ impl<'a> Checker<'a> {
         if let Type::PluginStruct { .. } = ty {
             return self.plugin_struct_lit(sc, name, fields, ty);
         }
+        // Typed on demand too: a default that builds this struct is typed in a walk that
+        // may reach it first.
+        if let Some((decl, _)) = self.struct_decl(&ty) {
+            self.type_struct_defaults(decl);
+        }
         let Some(declared) = self.struct_fields(&ty) else {
             let hint = match ty {
                 // Unknown, which the resolver reports.
@@ -5003,11 +5106,20 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // A field with a default, or written `T?`, may be left out (§2.5).
+        let decls = self.struct_decl(&ty).map(|(_, of)| &of.fields);
         let missing: Vec<&str> = declared
             .iter()
             .zip(&set)
-            .filter(|((name, ..), at)| at.is_none() && !misspelt.contains(name))
-            .map(|((name, ..), _)| *name)
+            .enumerate()
+            .filter(|(index, ((name, ..), at))| {
+                at.is_none()
+                    && !misspelt.contains(name)
+                    && !decls
+                        .and_then(|fields| fields.get(*index))
+                        .is_some_and(ast::FieldDecl::may_be_left_out)
+            })
+            .map(|(_, ((name, ..), _))| *name)
             .collect();
         // Named as declared, before the reading, `Box[T]` and not `Box[int]`.
         let shown = (!missing.is_empty()).then(|| self.literal_shown(sc.file, name, &ty));
@@ -5029,10 +5141,9 @@ impl<'a> Checker<'a> {
             );
             self.push(
                 sc.file,
-                shown.noted(diag).hint(format!(
-                    "add {} to the literal; struct fields have no defaults",
-                    written.join(", ")
-                )),
+                shown
+                    .noted(diag)
+                    .hint(format!("add {} to the literal", written.join(", "))),
             );
         }
         ty
@@ -6916,6 +7027,11 @@ impl<'a> Checker<'a> {
                 }
             }
             Type::Struct { .. } => {
+                // A default is typed before it is read, whatever order the walk reached
+                // the two structs in.
+                if let Some((decl, _)) = self.struct_decl(ty) {
+                    self.type_struct_defaults(decl);
+                }
                 let declared = self.struct_fields(ty).unwrap_or_default();
                 if let Some((_, found, ..)) = declared.iter().find(|(name, ..)| *name == field) {
                     return (found.clone(), false);

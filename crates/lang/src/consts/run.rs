@@ -2208,8 +2208,9 @@ impl<'p> Resolver<'p, '_> {
         Ok(value)
     }
 
-    /// A struct literal `name{ fields }` (§5.8), every field of its type written once, or
-    /// of a plugin's struct, each field it leaves out its default (§16.3).
+    /// A struct literal `name{ fields }` (§5.8), every field of its type written once or
+    /// left out for its default or `nil` (§2.5), or of a plugin's struct, each field it
+    /// leaves out its default (§16.3).
     fn run_struct(
         &mut self,
         frame: &mut Frame<'p>,
@@ -2245,9 +2246,22 @@ impl<'p> Resolver<'p, '_> {
                 .iter()
                 .any(|d| d.name.name == field.name.name)
         };
+        if !fields.iter().all(known) {
+            return Err(Stop::Stuck);
+        }
+        // A field left out holds its default, or `nil` for a `T?` (§2.5).
+        for (index, field) in declared.fields.iter().enumerate() {
+            if written.iter().any(|(name, _)| *name == field.name.name) {
+                continue;
+            }
+            let value = self
+                .left_out(frame.file, pkg, decl, index)
+                .ok_or(Stop::Stuck)?;
+            written.push((field.name.name.clone(), value));
+        }
         let count = written.len();
         let out = Entries::first_wins(written);
-        if !fields.iter().all(known) || out.len() != count || out.len() != declared.fields.len() {
+        if out.len() != count || out.len() != declared.fields.len() {
             return Err(Stop::Stuck);
         }
         Ok(Value::Struct {

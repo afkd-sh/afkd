@@ -576,11 +576,6 @@ fn cases() -> Vec<Case> {
             "Repo :: struct {}\n",
         ),
         main_case(
-            "parser/struct_field_default",
-            "fields have no defaults",
-            "Repo :: struct { url: str = \"x\" }\n",
-        ),
-        main_case(
             "parser/schema_without_fields",
             "a schema declares at least one field",
             "Target :: schema {}\n",
@@ -4181,7 +4176,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 527;
+const SITES: usize = 526;
 
 #[test]
 fn the_catalogue_covers_every_site() {

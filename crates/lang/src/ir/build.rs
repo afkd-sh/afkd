@@ -1528,10 +1528,78 @@ impl<'a> Builder<'a> {
                 None => ok = false,
             }
         }
+        values.extend(self.left_out(cx.file, span, name, fields));
         ok.then(|| Value::Struct {
             name: identity(pkg, &decl.name.name),
             fields: values.into_iter().collect(),
         })
+    }
+
+    /// A config's own struct literal in code: a map of its fields, each one it leaves out
+    /// holding its default, or `nil` for a `T?` (§2.5).
+    fn struct_lit(
+        &mut self,
+        cx: &mut Cx<'_>,
+        span: Span,
+        name: &QName,
+        fields: &[FieldInit],
+    ) -> Expr {
+        let mut entries: Vec<(String, Expr)> = fields
+            .iter()
+            .map(|field| (field.name.name.clone(), self.expr(cx, &field.value)))
+            .collect();
+        let left_out = self.left_out(cx.file, span, name, fields);
+        entries.extend(
+            left_out
+                .into_iter()
+                .map(|(name, value)| (name, Expr::Value(value))),
+        );
+        Expr::Map(entries)
+    }
+
+    /// The fields a struct literal of `name`, written in `file` with `written`, leaves
+    /// out, each with the value it holds (§2.5): its default, or `nil` for a `T?`. A
+    /// default that has no value is [`poisoned`]: it was reported where it is declared. A
+    /// local struct's default names each local proc it holds by its hidden identity, as a
+    /// local constant's value does; one that cannot be named, or a proc with type
+    /// parameters built for no type, is reported at the literal at `span`.
+    fn left_out(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &QName,
+        written: &[FieldInit],
+    ) -> Vec<(String, Value)> {
+        let resolved = self.resolved;
+        let Some((pkg, decl)) = resolved.decl_named(self.program, file, name) else {
+            return Vec::new();
+        };
+        let DeclValue::Struct(of) = &decl.value else {
+            return Vec::new();
+        };
+        let declared_in = resolved.local(file, decl).map_or(file, |local| local.file);
+        let mut left_out = Vec::new();
+        for (index, field) in of.fields.iter().enumerate() {
+            if !field.may_be_left_out() || written.iter().any(|w| w.name.name == field.name.name) {
+                continue;
+            }
+            let value = if field.default.is_some() {
+                match resolved.struct_default(file, pkg, decl, index) {
+                    Some(default) if !self.unbuilt(file, span, default) => {
+                        let named = name_local_procs(&self.hoisted, declared_in, default.clone());
+                        named.unwrap_or_else(|| {
+                            self.not_known(file, span);
+                            poisoned()
+                        })
+                    }
+                    _ => poisoned(),
+                }
+            } else {
+                Value::Nil
+            };
+            left_out.push((field.name.name.clone(), value));
+        }
+        left_out
     }
 
     /// An operator's result at `span`, a fault reported.
@@ -2233,12 +2301,7 @@ impl<'a> Builder<'a> {
             // A struct is a map at run time, a plugin's one of every field (§16.3).
             ExprKind::StructLit { name, fields, .. } => match self.plugin_struct(cx.file, name) {
                 Some(of) => self.plugin_struct_lit(cx, of, fields),
-                None => Expr::Map(
-                    fields
-                        .iter()
-                        .map(|field| (field.name.name.clone(), self.expr(cx, &field.value)))
-                        .collect(),
-                ),
+                None => self.struct_lit(cx, expr.span, name, fields),
             },
             ExprKind::Paren(inner) => self.expr(cx, inner),
             // `ask` marks where an agent runs: the operand's `Send` is what runs it.

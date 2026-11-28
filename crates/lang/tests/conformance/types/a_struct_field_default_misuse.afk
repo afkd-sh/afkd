@@ -1,0 +1,55 @@
+// case: fail
+// spec: 2.5, 5.4
+// A struct field's default is a load-time value of its field's type, as a schema's is.
+// A literal may leave out a field with a default or a `T?` type, and no other: a required
+// field, and a proc field with neither a default nor `?`, are reported as missing. A
+// default that builds or reads another struct reads its type whatever order the two are
+// declared in, and a struct that holds one compares as any struct does.
+import "std:time"
+
+notify_done :: proc() {
+}
+
+Target :: struct {
+  retries: int = "three", // error: expected int, found str // note: field retries is declared here (daemon.afk:14)
+  host:    str = run.scratch_dir, // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
+  stamp:   str = time.now(), // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+  notify:  str? = nil,
+}
+
+Job :: struct {
+  name:  str,
+  run:   proc(),
+  tries := 3,
+  after: proc() = notify_done,
+  hook:  proc()?,
+}
+
+ONE :: Job{ tries: 1 } // error: Job is missing fields "name" and "run" // hint: add name: …, run: … to the literal
+
+first :: proc() -> str {
+  Outer{ }.inner.n // error: expected str, found int
+}
+
+Outer :: struct {
+  inner := Inner{ },
+}
+
+Inner :: struct {
+  n := 1,
+}
+
+same :: proc(a: S, b: S) -> bool {
+  a == b // error: S values cannot be compared // hint: compare their fields one by one
+}
+
+S :: struct {
+  after := notify_done,
+}
+
+LABELLED :: Label{ text: "日本", note: nil }
+
+Label :: struct {
+  text: str,
+  note: str?,
+}

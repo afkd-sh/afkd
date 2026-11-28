@@ -1336,7 +1336,7 @@ nightly :: service(daily) {
 }
 ```
 
-- `Check{ field: value, … }` builds one. Every field is set, since a struct field has no default: a value many literals share belongs in a constant.
+- `Check{ field: value, … }` builds one. A field with no default and not written `T?` must be set; a field with a default, `retries := 3`, or a `T?` field may be left out, and then holds its default or `nil`.
 - `Check{ name, cmd, timeout: 5m }` fills `name` and `cmd` from the parameters of those names: a field alone is `name: name`, and `afkd fmt` writes it so.
 - `check.cmd` reads a field.
 - A struct is a type like any other: a parameter, a return value, a list item.
@@ -1420,7 +1420,7 @@ count_failures :: proc() -> int {
 
 - `CHECKS` is a `list[Check]`, and `for check in CHECKS` walks it in order.
 - `afkd fmt` keeps a literal on one line while it fits, and writes one field per line when it does not, as for the tests.
-- A struct holds data only. A named object with defaults, optional settings or code of its own is a schema, which the reference covers.
+- A struct is a value, with fields that may have defaults. A named object that an instance fills in a block, with settings of its own or code slots, is a schema, which the reference covers.
 
 Full rules: [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.md#46-for), [schemas](reference.md#54-schemas).
 

@@ -177,6 +177,9 @@ impl<'t> Tree<'t> {
             DeclValue::Struct(decl) => {
                 for field in &mut decl.fields {
                     self.described(field.span, &mut field.trivia, &mut field.description);
+                    if let Some(default) = &mut field.default {
+                        self.expr(default);
+                    }
                 }
                 self.end(decl.span, &mut decl.end);
             }

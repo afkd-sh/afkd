@@ -446,19 +446,35 @@ pub struct StructDecl {
     pub end: Trivia,
 }
 
-/// One field of a struct: `name: type`.
+/// One field of a struct: `name: type`, `name: type = default` or `name := default`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldDecl {
     /// The field's name.
     pub name: Ident,
-    /// Its type; `None` where the parser reported a `:=` default in its place.
+    /// Its type; `None` only for `name := default`, whose type is its default's
+    /// (reference §5.4). A type that does not read is an `Error` type, not `None`.
     pub ty: Option<Type>,
-    /// From the name to the end of the type.
+    /// Its default, a load-time value a literal that leaves the field out holds.
+    pub default: Option<Expr>,
+    /// From the name to the end of the type or default.
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
     /// The text of the `///` lines directly above it (reference §1.2).
     pub description: Option<String>,
+}
+
+impl FieldDecl {
+    /// Whether a literal may leave the field out: it has a default, or its written type
+    /// is `T?`, and then holds `nil`.
+    #[must_use]
+    pub fn may_be_left_out(&self) -> bool {
+        self.default.is_some()
+            || self
+                .ty
+                .as_ref()
+                .is_some_and(|ty| matches!(ty.kind, TypeKind::Optional(_)))
+    }
 }
 
 /// `enum { member, … }` (reference §2.4): each member a name alone, or a name with the

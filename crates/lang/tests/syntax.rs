@@ -2004,3 +2004,56 @@ fn a_line_break_inside_a_block_comment_on_an_arm_arrow_is_not_counted() {
     assert_eq!(out.matches("error:").count(), 1, "{out}");
     assert!(out.contains("found a blank line"), "{out}");
 }
+
+#[test]
+fn a_struct_field_reads_a_default_in_either_spelling() {
+    let src = "Job :: struct {\n  name: str,\n  retries := 3,\n  stage: Stage = Canary,\n  after: proc() = notify_done,\n  hook: proc()?,\n}\n";
+    assert_eq!(support::parse_diagnostics(src), "");
+    let parsed = parse(src, support::agents());
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Struct(job) = &decl.value else {
+        panic!("a struct");
+    };
+    let at = |span: Span| &src[span.start..span.end];
+    let shape: Vec<_> = job
+        .fields
+        .iter()
+        .map(|f| {
+            (
+                f.name.name.as_str(),
+                f.ty.as_ref().map(|ty| at(ty.span)),
+                f.default.as_ref().map(|d| at(d.span)),
+                at(f.span),
+                f.may_be_left_out(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("name", Some("str"), None, "name: str", false),
+            ("retries", None, Some("3"), "retries := 3", true),
+            (
+                "stage",
+                Some("Stage"),
+                Some("Canary"),
+                "stage: Stage = Canary",
+                true
+            ),
+            (
+                "after",
+                Some("proc()"),
+                Some("notify_done"),
+                "after: proc() = notify_done",
+                true
+            ),
+            ("hook", Some("proc()?"), None, "hook: proc()?", true),
+        ]
+    );
+    assert!(matches!(
+        job.fields[4].ty.as_ref().map(|ty| &ty.kind),
+        Some(TypeKind::Optional(_))
+    ));
+}

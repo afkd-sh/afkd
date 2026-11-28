@@ -342,11 +342,6 @@ daemon.afk:1:9: error: a struct declares at least one field
 Repo :: struct {}
         ^^^^^^^^^
   hint: write its fields: `Name :: struct { field: type, … }`
-== parser/struct_field_default ==
-daemon.afk:1:27: error: struct fields have no defaults
-Repo :: struct { url: str = "x" }
-                          ^^^^^
-  hint: every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER
 == parser/schema_without_fields ==
 daemon.afk:1:11: error: a schema declares at least one field
 Target :: schema {}
@@ -1961,7 +1956,7 @@ MAIN_REPO :: Repo{ url: "/srv/a", url: "/srv/リポ", branch: "main" }
 daemon.afk:3:14: error: Repo is missing field "branch"
 MAIN_REPO :: Repo{
              ^^^^
-  hint: add branch: … to the literal; struct fields have no defaults
+  hint: add branch: … to the literal
 == check/plugin_struct_field_set_twice ==
 daemon.afk:3:48: error: field "api_key" is set twice
 WS :: tracker.Workspace{ api_key: "lin_api_a", api_key: "lin_api_秘密" }

@@ -1,0 +1,78 @@
+// case: run
+// spec: 2.5, 5.4
+// A struct literal that leaves out a field with a default holds the default, in either
+// spelling, with its type or without: a number, a duration, an enum member, a proc. A
+// `T?` field left out is `nil`, and a `proc()?` one is called after a nil check. The
+// literal is built at load, in a proc called at load, in code, and as a local struct
+// builds it, and each holds the same. A local struct's default may be a local proc, which
+// the literal in code calls by its name.
+import "afkd"; import "svc:manual"
+
+Stage :: enum { Canary, Stable }
+
+Job :: struct {
+  name:    str,
+  retries := 3,
+  pause:   duration = 5s,
+  stage:   Stage = Canary,
+  label:   str?,
+  after := notify_done,
+  on_done: proc() = notify_done,
+  on_fail: proc()?,
+}
+
+notify_done :: proc() {
+  $ echo done 完了
+}
+
+notify_failed :: proc() {
+  $ echo failed
+}
+
+make :: proc() -> Job {
+  Job{ name: "made" }
+}
+
+LOADED :: Job{ name: "日本" }
+MADE :: make()
+
+show :: proc(job: Job) {
+  label := job.label ?? "none"
+  $ echo #{job.name} #{job.retries} #{job.pause} #{job.stage} #{label}
+}
+
+finish :: proc(job: Job) {
+  job.after()
+  job.on_done()
+  hook := job.on_fail
+  if hook != nil {
+    hook()
+  } else {
+    $ echo no hook
+  }
+}
+
+site :: service(manual) {
+  on_run proc(_run: afkd.Run) {
+    Local :: struct { n := 2 }
+    FIXED :: Local{ }
+    here := Local{ }
+    $ echo local #{FIXED.n} #{here.n}
+    show(LOADED)
+    finish(LOADED)
+    show(MADE)
+    finish(MADE)
+    set := Job{ name: "コード", retries: 7, stage: Stable, label: "café", on_fail: notify_failed }
+    show(set)
+    finish(set)
+    built := Job{ name: "code" }
+    show(built)
+    finish(built)
+    helper :: proc() {
+      $ echo helper 助け
+    }
+    Hooked :: struct { f := helper }
+    hooked := Hooked{ }
+    hooked.f()
+  }
+}

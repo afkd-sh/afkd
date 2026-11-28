@@ -22,7 +22,7 @@ from_result :: proc(a: Run_Result) -> Check {
 }
 
 from_call :: proc() -> Check {
-  Check{ pick(), ok: true, log: "" } // error: Check is missing field "name" // hint: add name: … to the literal; struct fields have no defaults // error: a field alone takes a plain name // hint: write name: pick()
+  Check{ pick(), ok: true, log: "" } // error: Check is missing field "name" // hint: add name: … to the literal // error: a field alone takes a plain name // hint: write name: pick()
 }
 
 nothing_in_scope :: proc() -> Check {
