@@ -7,6 +7,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::thread::Scope;
+use std::time::Instant;
 
 use serde::Serialize;
 
@@ -25,6 +26,7 @@ use crate::queue::{HeldPlace, LaneHost, Place};
 use crate::signal::Signal;
 use crate::sync::{lock, StopToken, STOP_POLL};
 use crate::tools::{NoToolHost, ToolHost};
+use crate::trace::NodeStatus;
 use crate::worker::{Worker, WorkerTask};
 
 /// The id the jail gives the node of the scope it runs for.
@@ -48,6 +50,9 @@ pub(crate) struct JailServer<'a> {
     leaves: &'a dyn RemoteLeaves,
     /// Where the lines of a jail's command runner go; `None` drops them.
     output: Option<&'a dyn LogSink>,
+    /// Says why the jail's process ended, asked when its link ends before it is done; `None` for
+    /// a jail with no process of its own.
+    ended: Option<&'a (dyn Fn() -> String + Sync)>,
 }
 
 impl std::fmt::Debug for JailServer<'_> {
@@ -81,6 +86,9 @@ type Leaving = (u64, Signal);
 struct Tables {
     /// The real id of each node the jail opened, by the jail's id.
     nodes: HashMap<u64, u64>,
+    /// The real id of each node the jail opened and has not closed, with when it opened, oldest
+    /// first.
+    open: Vec<(u64, Instant)>,
     /// Where the thread that holds a taken place waits for its leave, by place.
     leaves: HashMap<u64, Sender<Leaving>>,
     /// Where the thread that holds a scope waits for its exit, by scope, with the id of the
@@ -97,6 +105,7 @@ impl Tables {
     fn new(held: usize) -> Self {
         Self {
             nodes: HashMap::new(),
+            open: Vec::new(),
             leaves: HashMap::new(),
             scopes: HashMap::new(),
             next_place: held as u64 + 1,
@@ -180,6 +189,7 @@ impl<'a> JailServer<'a> {
             tools: &NoToolHost,
             leaves: &NoLeaves,
             output: None,
+            ended: None,
         }
     }
 
@@ -196,6 +206,14 @@ impl<'a> JailServer<'a> {
     #[must_use]
     pub(crate) fn with_output(mut self, output: &'a dyn LogSink) -> Self {
         self.output = Some(output);
+        self
+    }
+
+    /// This server asking `ended` why the jail's process ended when its link ends before the
+    /// jail is done, and failing the scope with that: with none, the link's end is the reason.
+    #[must_use]
+    pub(crate) fn with_ended(mut self, ended: &'a (dyn Fn() -> String + Sync)) -> Self {
+        self.ended = Some(ended);
         self
     }
 
@@ -329,18 +347,46 @@ impl Serving<'_> {
         }
     }
 
-    /// Reads frames until the jail is done, applying each as its kind says.
+    /// Reads frames until the jail is done, applying each as its kind says. However it ends, the
+    /// trace nodes the jail left open are closed first.
     fn receive<'s, 'e>(&'e self, scope: &'s Scope<'s, 'e>) -> Result<Done, String> {
         let mut tables = Tables::new(self.ctx.lanes_held.len());
+        let outcome = self.frames(scope, &mut tables);
+        self.close_open(&mut tables);
+        outcome
+    }
+
+    /// Closes every trace node the jail opened and left open as [`NodeStatus::Killed`], newest
+    /// first.
+    fn close_open(&self, tables: &mut Tables) {
+        let now = self.server.clock.now();
+        while let Some((id, opened)) = tables.open.pop() {
+            let elapsed = now.saturating_duration_since(opened).as_millis();
+            let elapsed_ms = u64::try_from(elapsed).unwrap_or(u64::MAX);
+            self.ctx
+                .trace
+                .closed(id, NodeStatus::Killed, elapsed_ms, None, None, None, None);
+        }
+    }
+
+    /// Reads and applies frames until the jail is done or the serve fails.
+    fn frames<'s, 'e>(
+        &'e self,
+        scope: &'s Scope<'s, 'e>,
+        tables: &mut Tables,
+    ) -> Result<Done, String> {
         loop {
             let Some(frame) = self.link.recv() else {
-                return Err("the jail's link ended before it was done".to_owned());
+                return Err(self.server.ended.map_or_else(
+                    || "the jail's link ended before it was done".to_owned(),
+                    |ended| ended(),
+                ));
             };
             let up: Up =
                 decode(&frame.bytes).map_err(|why| format!("a frame outside the set: {why}"))?;
             match up {
-                Up::Event(event) => self.event(&mut tables, event)?,
-                Up::Ask { id, ask } => self.ask(scope, &mut tables, id, ask)?,
+                Up::Event(event) => self.event(tables, event)?,
+                Up::Ask { id, ask } => self.ask(scope, tables, id, ask)?,
                 Up::Done(done) => return Ok(*done),
             }
         }
@@ -371,6 +417,7 @@ impl Serving<'_> {
                 let parent = tables.real(ctx.trace_node, parent)?;
                 let real = ctx.trace.opened(parent, kind, label, detail);
                 tables.nodes.insert(id, real);
+                tables.open.push((real, self.server.clock.now()));
             }
             Event::Closed {
                 id,
@@ -382,6 +429,7 @@ impl Serving<'_> {
                 tokens,
             } => {
                 let id = tables.known(id)?;
+                tables.open.retain(|(open, _)| *open != id);
                 ctx.trace
                     .closed(id, status, elapsed_ms, out, cost, turns, tokens);
             }

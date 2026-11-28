@@ -85,13 +85,15 @@ impl<'j, 'a> Jail<'j, 'a> {
     /// Sends `link` the start, and serves a jail that runs in a process of its own over it until
     /// it is done: as the jail's own would, with the cgroup leaves it asks for made through
     /// `leaves`, the lines its command runner streams written to `output`, and `tools` the host
-    /// asked which tool server directories the jail holds open.
+    /// asked which tool server directories the jail holds open. When the link ends before the
+    /// jail is done, `ended` says why its process ended, and the scope fails with that.
     pub fn serve_child(
         &self,
         link: &dyn JailLink,
         leaves: &dyn RemoteLeaves,
         output: &dyn LogSink,
         tools: &(dyn ToolHost + Sync),
+        ended: &(dyn Fn() -> String + Sync),
     ) -> Jailed {
         let interp = self.interp;
         let server = JailServer::new(
@@ -102,7 +104,8 @@ impl<'j, 'a> Jail<'j, 'a> {
         )
         .with_tools(tools)
         .with_leaves(leaves)
-        .with_output(output);
+        .with_output(output)
+        .with_ended(ended);
         Jailed(server.serve(link, self.start, self.ctx))
     }
 

@@ -1545,6 +1545,8 @@ fn scripted_jail_reaches_every_handle(own: Option<u64>) {
             format!("failed {own:?} on the scope"),
             "failed None on the run".to_owned(),
             format!("closed {second} Ok 12 Some(Lines(3)) Some(0.5) Some(2) Some(900)"),
+            // The jail was done with this node still open, which is closed as killed.
+            format!("closed {first} Killed 0 None None None None"),
         ],
         "the trace of a scope whose own node is {own:?}"
     );
@@ -1863,6 +1865,87 @@ fn a_closed_for_a_child_id_never_opened_fails_the_scope() {
 #[test]
 fn a_link_that_ends_without_done_fails_the_scope() {
     assert_the_scope_fails(true, &[], "ended before it was done");
+}
+
+#[test]
+fn a_link_that_ends_asks_the_server_why_the_process_ended_and_records_that() {
+    let rig = Rig::new(Some(40));
+    let why = || "the jail's process ended: exit status: 3".to_owned();
+    let jail_server = rig.server(false).with_ended(&why);
+    let (served, ()) = serve_over(&rig, &jail_server, |jail| {
+        jail.start_frame();
+        jail.link.close();
+        jail.until_closed();
+    });
+    assert_eq!(
+        served.expect_err("the scope fails"),
+        "the jail's process ended: exit status: 3"
+    );
+    assert_eq!(
+        rig.trace.lines().last(),
+        Some(&"failed Some(40) the jail's process ended: exit status: 3".to_owned()),
+        "the reason is on the scope's node"
+    );
+}
+
+#[test]
+fn the_nodes_a_jail_leaves_open_are_closed_killed_newest_first_before_the_failure() {
+    let rig = Rig::new(Some(40));
+    let (served, ()) = rig.run(false, &slot_start(&rig.ctx), |jail| {
+        jail.start_frame();
+        for (id, parent) in [(1, 0), (2, 1), (3, 2)] {
+            jail.event(Event::Opened {
+                id,
+                parent: Some(parent),
+                kind: NodeKind::Cmd,
+                label: format!("ノード{id}"),
+                detail: String::new(),
+            });
+        }
+        jail.event(Event::Closed {
+            id: 3,
+            status: NodeStatus::Ok,
+            elapsed_ms: 5,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+        jail.link.close();
+        jail.until_closed();
+    });
+    let why = served.expect_err("the scope fails");
+    assert_eq!(
+        rig.trace.lines()[3..],
+        [
+            "closed 3 Ok 5 None None None None".to_owned(),
+            "closed 2 Killed 0 None None None None".to_owned(),
+            "closed 1 Killed 0 None None None None".to_owned(),
+            format!("failed Some(40) {why}"),
+        ]
+    );
+}
+
+#[test]
+fn a_plugin_scope_whose_link_ends_without_done_is_exited() {
+    let rig = Rig::new(None);
+    let (served, ()) = rig.run(true, &slot_start(&rig.ctx), |jail| {
+        jail.start_frame();
+        let entered = jail.call(
+            1,
+            Ask::PluginEnter {
+                install: OTHER.to_owned(),
+                withable: "jail".to_owned(),
+                args: Vec::new(),
+                frame: frame_in(None),
+            },
+        );
+        assert_eq!(format!("{entered:?}"), "Scope(Ok(1))");
+        jail.link.close();
+        jail.until_closed();
+    });
+    served.expect_err("the scope fails");
+    assert_eq!(*lock(&rig.calls.exits), [format!("exit {OTHER}.jail")]);
 }
 
 #[test]

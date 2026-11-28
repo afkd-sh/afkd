@@ -16,10 +16,12 @@ use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use nix::sys::wait::{waitid, Id, WaitPidFlag, WaitStatus};
 
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
@@ -48,6 +50,10 @@ pub const CHANNEL_VAR: &str = "AFKD_JAIL_CHANNEL";
 
 /// How long a child whose scope has been abandoned has to end before its group is killed.
 const ABANDON_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a child whose channel has ended may take to exit on its own before its group is
+/// killed, so a child that closes its channel and keeps running never holds the serve.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 const PREFIX_FLAG: &str = "--prefix";
 const UNTAGGED_FLAG: &str = "--untagged";
@@ -486,42 +492,102 @@ impl DaemonDialer for Refusing {
     }
 }
 
+/// The child of a jail, and the one place it is reaped: the serve asks why it ended, the watcher
+/// kills it, and the guard that owns it ends it, each from a thread of its own.
+struct JailChild {
+    /// The child's group, which it leads: its pid.
+    pgid: Pid,
+    state: Mutex<ChildState>,
+}
+
+/// The child, and how it ended once it has been reaped.
+struct ChildState {
+    child: Child,
+    status: Option<ExitStatus>,
+}
+
+impl JailChild {
+    fn new(child: Child, pgid: Pid) -> Self {
+        Self {
+            pgid,
+            state: Mutex::new(ChildState {
+                child,
+                status: None,
+            }),
+        }
+    }
+
+    /// Ends the child and gives its status: the child has `grace` to exit on its own, then its
+    /// group is killed, which takes any process it left, and the child is reaped. The status is
+    /// kept, so every later call gives it at once. `None` if the child cannot be reaped.
+    fn end(&self, grace: Duration) -> Option<ExitStatus> {
+        if let Some(status) = lock(&self.state).status {
+            return Some(status);
+        }
+        // Looking without reaping: the leader's zombie keeps the group's id reserved, so the
+        // kill below can never reach a group that is not this child's.
+        let deadline = Instant::now() + grace;
+        while let Ok(WaitStatus::StillAlive) = waitid(
+            Id::Pid(self.pgid),
+            WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
+        ) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(STOP_POLL));
+        }
+        let mut state = lock(&self.state);
+        if state.status.is_none() {
+            ChildProcessGroups::kill_pgid_now(self.pgid);
+            state.status = state.child.wait().ok();
+        }
+        state.status
+    }
+
+    /// Kills the child's group, unless the child has been reaped, when its id may be another's.
+    fn kill(&self) {
+        if lock(&self.state).status.is_none() {
+            ChildProcessGroups::kill_pgid_now(self.pgid);
+        }
+    }
+
+    /// Why the child ended, once it has: its status as Rust shows it, waiting up to `grace`
+    /// for a child that has not exited.
+    fn why_ended(&self, grace: Duration) -> String {
+        let status = self
+            .end(grace)
+            .map_or_else(|| "its status is not known".to_owned(), |s| s.to_string());
+        format!("the jail's process ended: {status}")
+    }
+}
+
 /// The child of a jail, which is killed, reaped and deregistered when this drops, a panic
 /// included.
 struct ChildGuard<'a> {
     process_groups: &'a ChildProcessGroups,
-    child: Child,
-    pgid: Pid,
-    /// The group, while it is not reaped: the watcher kills it only while this holds it.
-    live: Arc<Mutex<Option<Pid>>>,
+    child: Arc<JailChild>,
     /// Dropped last, which tells the watcher that the child has ended.
     _ended: Sender<()>,
 }
 
 impl Drop for ChildGuard<'_> {
     fn drop(&mut self) {
-        {
-            let mut live = lock(&self.live);
-            ChildProcessGroups::kill_pgid_now(self.pgid);
-            let _ = self.child.wait();
-            *live = None;
-        }
-        self.process_groups.deregister(self.pgid);
+        self.child.end(Duration::ZERO);
+        self.process_groups.deregister(self.child.pgid);
     }
 }
 
 /// Kills the child's group once `stop` is cancelled and `ended` has not told that the child ended
 /// within `grace`. Returns when the child has ended.
-fn watch(stop: &StopToken, live: &Mutex<Option<Pid>>, grace: Duration, ended: &Receiver<()>) {
+fn watch(stop: &StopToken, child: &JailChild, grace: Duration, ended: &Receiver<()>) {
     loop {
         if let Err(RecvTimeoutError::Disconnected) = ended.recv_timeout(STOP_POLL) {
             return;
         }
         if stop.is_cancelled() {
             if let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(grace) {
-                if let Some(pgid) = *lock(live) {
-                    ChildProcessGroups::kill_pgid_now(pgid);
-                }
+                child.kill();
             }
             return;
         }
@@ -599,17 +665,17 @@ impl JailHost for ProcessJail {
 
         std::thread::scope(|scope| {
             let (ended, ending) = mpsc::channel();
-            let live = Arc::new(Mutex::new(Some(pgid)));
+            let child = Arc::new(JailChild::new(child, pgid));
             // Before anything that can panic: the guard ends the child on every way out.
             let _child = ChildGuard {
                 process_groups: &self.process_groups,
-                child,
-                pgid,
-                live: Arc::clone(&live),
+                child: Arc::clone(&child),
                 _ended: ended,
             };
-            scope.spawn(move || watch(&ctx.stop, &live, self.grace, &ending));
-            jail.serve_child(&link, &leaves, &*self.output, &tools)
+            let watched = Arc::clone(&child);
+            scope.spawn(move || watch(&ctx.stop, &watched, self.grace, &ending));
+            let why_ended = || child.why_ended(EXIT_GRACE);
+            jail.serve_child(&link, &leaves, &*self.output, &tools, &why_ended)
         })
     }
 }

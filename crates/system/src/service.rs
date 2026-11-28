@@ -2932,7 +2932,7 @@ $ touch never"#;
         assert_eq!(groups.tracked_groups(), 0);
     }
 
-    /// A child that ends without being done fails the scope with the link that ended, and the
+    /// A child that ends without being done fails the scope with how its process ended, and the
     /// group it ran in is deregistered.
     #[test]
     fn a_child_that_ends_before_it_is_done_fails_the_scope_and_leaves_no_group() {
@@ -2950,10 +2950,85 @@ $ touch never"#;
             panic!("a child that never says done must fail its block");
         };
         assert!(
-            reason.contains("the jail's link ended before it was done"),
+            reason.contains("the jail's process ended: exit status: 0"),
             "{reason}"
         );
         assert!(!dir.path().join("ran").exists());
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// Runs the jail whose child is `/bin/sh -c script`, and `after` the child's group is
+    /// tracked: the reason the scope fails with, and how long the run took.
+    fn failed_after(
+        dir: &TempDir,
+        groups: &Arc<ChildProcessGroups>,
+        script: &str,
+        after: impl FnOnce(&Arc<ChildProcessGroups>) + Send,
+    ) -> (String, Duration) {
+        let runner = jailed_runner(
+            dir,
+            groups,
+            shell_body("touch ran"),
+            script,
+            Duration::from_secs(5),
+        );
+        let base = base_in(dir);
+        let started = std::time::Instant::now();
+        let signal = std::thread::scope(|scope| {
+            let run = scope.spawn(|| runner.run_once(&base));
+            // Bounded, so a regression reds instead of hanging.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while groups.tracked_groups() == 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // The shell has had time to start its `sleep`.
+            std::thread::sleep(Duration::from_millis(200));
+            after(groups);
+            run.join().unwrap()
+        });
+        let Signal::Fault(reason) = signal else {
+            panic!("a child that never says done must fail its block: {signal:?}");
+        };
+        (reason, started.elapsed())
+    }
+
+    /// A forced shutdown SIGKILLs the child's group at once, and the scope fails with the
+    /// signal that ended it, leaving no group.
+    #[test]
+    fn a_child_killed_by_kill_all_fails_the_scope_with_the_signal_and_leaves_no_group() {
+        use afkd_engine::process::ProcessGroups;
+
+        let dir = TempDir::new().unwrap();
+        let groups = ChildProcessGroups::with_confiner(Box::new(Identity));
+        let (reason, took) = failed_after(&dir, &groups, "sleep 60", |groups| groups.kill_all());
+        assert!(
+            reason.contains("the jail's process ended: signal: 9 (SIGKILL)"),
+            "{reason}"
+        );
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert!(!dir.path().join("ran").exists());
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    /// A child that closes its channel and keeps running is killed after the exit grace, so the
+    /// serve never hangs on it.
+    #[test]
+    fn a_child_that_closes_its_channel_and_keeps_running_is_killed_after_a_short_grace() {
+        let dir = TempDir::new().unwrap();
+        let groups = ChildProcessGroups::with_confiner(Box::new(Identity));
+        let (reason, took) = failed_after(
+            &dir,
+            &groups,
+            // The start is sent before the channel is closed: a closed one cannot be sent it.
+            // Bash, since a plain sh may not close a descriptor numbered over 9.
+            r#"exec bash -c 'sleep 0.3; eval "exec $AFKD_JAIL_CHANNEL>&-"; exec sleep 60'"#,
+            |_| {},
+        );
+        assert!(
+            reason.contains("the jail's process ended: signal: 9 (SIGKILL)"),
+            "{reason}"
+        );
+        assert!(took < Duration::from_secs(10), "{took:?}");
         assert_eq!(groups.tracked_groups(), 0);
     }
 
