@@ -317,6 +317,19 @@ struct StdParam {
     /// Its default as the language writes it, `10m`, `"failed"`, `nil`; `None` when a call
     /// must pass it.
     default: Option<&'static str>,
+    /// What it is, for the lexicon (§14); a defaulted one names its default in backticks.
+    description: &'static str,
+}
+
+impl StdParam {
+    /// This parameter with `text` as its description.
+    #[must_use]
+    const fn described(self, text: &'static str) -> Self {
+        Self {
+            description: text,
+            ..self
+        }
+    }
 }
 
 /// A prelude or std function (§14).
@@ -332,6 +345,14 @@ pub(crate) struct StdFn {
     ret: Option<StdTy>,
     /// What it does, in one line, as the reference's §14 words it.
     description: &'static str,
+    /// What it returns, in words; empty until described.
+    returns: &'static str,
+    /// What its error reports when it fails, without the error's type, which the lexicon
+    /// prints from [`StdError::ty`]; empty for a function that cannot fail.
+    error_messages: &'static str,
+    /// The faults it can fail the run with (§4.13), where `<fn>` stands for its qualified
+    /// name; [`StdFn::fault_messages`] fills it in.
+    faults: &'static [&'static str],
     /// The error it returns in a `result[T, E]` when it fails (§5.4, §7.9): `fs.Error` for
     /// `fs.read_file`'s `result[str, fs.Error]`.
     pub(crate) error: Option<StdError>,
@@ -343,6 +364,47 @@ pub(crate) struct StdFn {
 }
 
 impl StdFn {
+    /// Its name as a call writes it: `fs.read_file`, `sh`.
+    fn qualified(&self) -> String {
+        match self.ns {
+            Some(ns) => format!("{ns}.{}", self.name),
+            None => self.name.to_owned(),
+        }
+    }
+
+    /// Its faults, with `<fn>` filled in as its qualified name.
+    fn fault_messages(&self) -> Vec<String> {
+        let name = self.qualified();
+        self.faults
+            .iter()
+            .map(|fault| fault.replace("<fn>", &name))
+            .collect()
+    }
+
+    /// This function with `text` as what it returns.
+    #[must_use]
+    const fn giving(self, text: &'static str) -> Self {
+        Self {
+            returns: text,
+            ..self
+        }
+    }
+
+    /// This function with `text` as what its error reports.
+    #[must_use]
+    const fn failing_with(self, text: &'static str) -> Self {
+        Self {
+            error_messages: text,
+            ..self
+        }
+    }
+
+    /// This function with `faults` as the faults it can fail the run with.
+    #[must_use]
+    const fn faulting(self, faults: &'static [&'static str]) -> Self {
+        Self { faults, ..self }
+    }
+
     /// The signature a call binds against.
     pub(crate) fn signature(&self) -> Signature {
         let params = self
@@ -491,6 +553,7 @@ const fn pos(name: &'static str, ty: StdTy) -> StdParam {
         mutable: false,
         named_only: false,
         default: None,
+        description: "",
     }
 }
 
@@ -530,19 +593,48 @@ const fn named_default(name: &'static str, ty: StdTy, value: &'static str) -> St
 /// `afkd.start/stop/restart/run`'s parameters: the service, then `wait`, which defaults to
 /// `false`, `timeout`, which defaults to 10m (§14.3), and [`DAEMON`].
 const SERVICE_ACTION: &[StdParam] = &[
-    pos("s", StdTy::ServiceName),
-    named_default("wait", StdTy::Bool, "false"),
-    named_default("timeout", StdTy::Duration, "10m"),
+    pos("s", StdTy::ServiceName).described(
+        "The service's name as a string, its identity as the CLI prints it, or `self`. The \
+         plain name reaches the service and every live copy of it, and `\"develop.1\"` one copy.",
+    ),
+    named_default("wait", StdTy::Bool, "false").described(
+        "Whether to wait for the action to complete before returning, `false` by default: the \
+         call sends the action and returns `Ok()` at once. `wait=true` on the running service \
+         is an error.",
+    ),
+    named_default("timeout", StdTy::Duration, "10m").described(
+        "How long a wait lasts, `10m` by default. It bounds the wait and nothing else: the \
+         action is sent first and still goes ahead when the wait times out. A call that does \
+         not wait takes none.",
+    ),
     DAEMON,
 ];
 
+/// The failures of the calls built on [`SERVICE_ACTION`] that fail the run (§14.6).
+const SERVICE_FAULTS: &[&str] = &[
+    "<fn> cannot wait on the running service",
+    "<fn>'s timeout cannot be negative",
+];
+
+/// What the error of a call built on [`SERVICE_ACTION`] reports (§14.6).
+const SERVICE_ERRORS: &str = "Why the action failed: a wait that timed out, with `message` \
+     `timed out after 10m` in the timeout's own spelling, a daemon that is quitting \
+     (`the daemon is shutting down`), or, over an endpoint, one that is unreachable, refuses \
+     the password, has no service by the name or does not answer.";
+
 /// The last parameter of every daemon call: the daemon it reaches, `nil` for the local one
 /// over its control socket (§14.3, §14.4).
-const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil");
+const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil").described(
+    "The daemon the call reaches, from `afkd.connect`; `nil` by default, the daemon the code \
+     runs on or a script's local daemon.",
+);
 
 /// The last parameter of every git function but `clone`: the checkout it acts on, `nil` for
 /// the current directory's, a relative path resolved against the current directory (§14.5).
-const REPO: StdParam = named_default("repo", StdTy::OptStr, "nil");
+const REPO: StdParam = named_default("repo", StdTy::OptStr, "nil").described(
+    "The checkout the call acts on, `nil` by default, the current directory's; a relative \
+     path is resolved against the current directory.",
+);
 
 /// A std function that acts and gives nothing back, which can fail: its call is a
 /// `result[nil, E]`, `Ok()` when it worked and `Err` of `error` when it did not (§5.4).
@@ -555,6 +647,7 @@ const fn effect(
 ) -> StdFn {
     StdFn {
         error: Some(error),
+        returns: "`Ok()` when it is done",
         ..fun(ns, name, params, Some(StdTy::Nil), description)
     }
 }
@@ -573,6 +666,9 @@ const fn fun(
         params,
         ret,
         description,
+        returns: "",
+        error_messages: "",
+        faults: &[],
         error: None,
         value: false,
         at_load: false,
@@ -585,10 +681,12 @@ const fn loads(f: StdFn) -> StdFn {
 }
 
 /// A place's level on a lane, `Normal` unless it says otherwise (§9.2).
-const PRIORITY: StdParam = named_default("priority", StdTy::Priority, "Normal");
+const PRIORITY: StdParam = named_default("priority", StdTy::Priority, "Normal")
+    .described("The place's level on the lane, `Normal` by default.");
 
 /// A place's share of a lane within its level, 1 unless it says otherwise (§9.2).
-const WEIGHT: StdParam = named_default("weight", StdTy::Int, "1");
+const WEIGHT: StdParam = named_default("weight", StdTy::Int, "1")
+    .described("The place's share of the lane within its level, `1` by default.");
 
 /// What a service's `queue heavy(…)` binds its arguments against: the prelude `queue`'s
 /// place, without the lane, which the call's callee names (§9.2).
@@ -597,13 +695,55 @@ pub(crate) fn queue_place() -> Signature {
 }
 
 /// A pattern call's first parameters: the pattern, then the text it reads (§14.14).
-const RE_READ: &[StdParam] = &[pos("pattern", StdTy::Str), pos("s", StdTy::Str)];
+const RE_READ: &[StdParam] = &[
+    pos("pattern", StdTy::Str).described(
+        "The regular expression, in the syntax of Rust's `regex` crate; it matches in time \
+         linear in the length of `s`, and has no backreferences or look-around.",
+    ),
+    pos("s", StdTy::Str).described("The text to search."),
+];
 
 /// A csv decode's parameters: the text, then the named separator, a comma by default
 /// (§14.16).
 const CSV_DECODE: &[StdParam] = &[
-    pos("text", StdTy::Str),
-    named_default("sep", StdTy::Str, "\",\""),
+    pos("text", StdTy::Str).described(
+        "The CSV text, as RFC 4180 writes it; text over 16 MiB is refused before it is read.",
+    ),
+    named_default("sep", StdTy::Str, "\",\"").described(
+        "The separator between fields, `\",\"` by default: one character other than `\"`, \
+         `\\r` and `\\n`.",
+    ),
+];
+
+/// An http call's `headers` (§14.17).
+const HTTP_HEADERS: StdParam = named_default("headers", StdTy::Env, "{ }").described(
+    "The request headers, `{ }` by default; sent as given. The `User-Agent` is \
+     `afkd/<version>` unless a header sets one, and a `content-type` header replaces the one \
+     the body implies.",
+);
+
+/// An http call's `timeout` (§14.17).
+const HTTP_TIMEOUT: StdParam = named_default("timeout", StdTy::Duration, "30s").described(
+    "How long the whole call may take, redirects and the body included, `30s` by default; \
+     `0s` gets no answer at all.",
+);
+
+/// What an http call returns (§14.17).
+const HTTP_RETURNS: &str = "`Ok` of the `net.Http_Response`, whatever its status: a 404 or a 500 \
+     is a response, and the caller reads its `status`.";
+
+/// What an http call's error reports (§14.17).
+const HTTP_ERRORS: &str = "Why no answer came: the request could not be sent, the host is not \
+     in a jail's network list, a redirect failed or more than 10 were followed, or the body \
+     is over 16 MiB. It holds no response.";
+
+/// The failure of an http call (§14.17).
+const HTTP_FAULTS: &[&str] = &["<fn>'s timeout cannot be negative"];
+
+/// The failure of a csv call whose separator is made at run time (§14.16).
+const CSV_FAULTS: &[&str] = &[
+    "<fn>: invalid separator \"<sep>\": the separator is one character other than a quote or \
+     a line break",
 ];
 
 /// The proc an agent package makes a conversation with (§9.5).
@@ -614,12 +754,20 @@ const SESSION_FN: StdFn = fun(
     None,
     SESSION,
     &[
-        pos("agent", StdTy::Agent),
-        named_default("key", StdTy::OptStr, "nil"),
+        pos("agent", StdTy::Agent).described(
+            "The agent of the package's kind to converse with, whose reply type the session \
+             replies with.",
+        ),
+        named_default("key", StdTy::OptStr, "nil").described(
+            "The key that names the conversation, `nil` by default, which makes a new one; a \
+             key resumes the conversation made under it. A key must not be empty.",
+        ),
     ],
     Some(StdTy::Session),
     "makes or resumes a conversation with an agent of the package's kind (§7.5)",
-);
+)
+.giving("A session with the agent, which replies with the agent's reply type.")
+.faulting(&["<fn>: the key is empty"]);
 
 /// The retired name of [`SESSION`], which is an error naming it.
 pub(crate) const SESSION_OPEN: &str = "session_open";
@@ -641,27 +789,52 @@ const MAP: &str = "map";
 const RESULT: &str = "result";
 
 /// An `fn` function's list and the proc it calls on each item, of `shape`, named `proc`.
-const fn over_items(proc: &'static str, shape: Shape) -> [StdParam; 2] {
-    [pos("xs", StdTy::Items), pos(proc, StdTy::Takes(shape))]
+const fn over_items(proc: &'static str, shape: Shape, does: &'static str) -> [StdParam; 2] {
+    [
+        pos("xs", StdTy::Items).described("The list whose items the proc is called on."),
+        pos(proc, StdTy::Takes(shape)).described(does),
+    ]
 }
 
 /// `fn.map`'s parameters.
-const MAPS: [StdParam; 2] = over_items("f", Shape::Each);
+const MAPS: [StdParam; 2] = over_items(
+    "f",
+    Shape::Each,
+    "The proc each item is passed through; it returns one value, whatever its type.",
+);
 
 /// `fn.filter`'s parameters.
-const KEEPS: [StdParam; 2] = over_items("keep", Shape::Test);
+const KEEPS: [StdParam; 2] = over_items(
+    "keep",
+    Shape::Test,
+    "The proc that says whether an item stays; it returns a `bool`.",
+);
 
 /// `fn.any`'s, `fn.all`'s and `fn.find`'s parameters.
-const TESTS: [StdParam; 2] = over_items("test", Shape::Test);
+const TESTS: [StdParam; 2] = over_items(
+    "test",
+    Shape::Test,
+    "The proc each item is tested with; it returns a `bool`.",
+);
 
 /// `fn.sort_by`'s parameters.
-const KEYS: [StdParam; 2] = over_items("key", Shape::Key);
+const KEYS: [StdParam; 2] = over_items(
+    "key",
+    Shape::Key,
+    "The proc that gives an item's key, a `str`, an `int` or a `float`, which orders the \
+     items as `list.sort` orders a list.",
+);
 
 /// `fn.compose`'s parameters.
 const COMPOSES: [StdParam; 2] = [
-    pos("f", StdTy::Takes(Shape::First)),
-    pos("g", StdTy::Takes(Shape::Then)),
+    pos("f", StdTy::Takes(Shape::First))
+        .described("The proc that runs first, of one parameter and one return."),
+    pos("g", StdTy::Takes(Shape::Then))
+        .described("The proc that runs second, on what `f` returned."),
 ];
+
+/// The failure of a function that calls the proc it is passed (§14.21).
+const PROC_FAULTS: &[&str] = &["<the reason the proc fails with>"];
 
 /// Every prelude and std function.
 static FUNCTIONS: &[StdFn] = &[
@@ -672,17 +845,47 @@ static FUNCTIONS: &[StdFn] = &[
             None,
             "sh",
             &[
-                pos("cmd", StdTy::Command),
-                named_default("timeout", StdTy::Duration, "10m"),
-                named_default("detached", StdTy::Bool, "false"),
-                named_default("capture", StdTy::Bool, "true"),
-                named_default("cwd", StdTy::Str, "\".\""),
-                named_default("env", StdTy::Env, "{ }"),
+                pos("cmd", StdTy::Command).described(
+                    "The command string, which goes to `/bin/sh -c` as written, so pipes, \
+                     `&&`, redirects, globs and `$VARS` work; a `#{…}` in it is ordinary \
+                     interpolation and is not quoted.",
+                ),
+                named_default("timeout", StdTy::Duration, "10m").described(
+                    "How long the command may run, `10m` by default. When it runs out the \
+                     process group gets SIGTERM, then SIGKILL 10 seconds later. A detached \
+                     command takes none.",
+                ),
+                named_default("detached", StdTy::Bool, "false").described(
+                    "Whether to return as soon as the command is spawned, `false` by default; \
+                     the command is never awaited and its output is empty.",
+                ),
+                named_default("capture", StdTy::Bool, "true").described(
+                    "Whether to capture the output, `true` by default; `false` streams it to \
+                     the run's log only and leaves `stdout` and `stderr` empty.",
+                ),
+                named_default("cwd", StdTy::Str, "\".\"").described(
+                    "The directory the command runs in, `\".\"` by default, resolved against \
+                     the current directory.",
+                ),
+                named_default("env", StdTy::Env, "{ }").described(
+                    "Variables to overlay on those already in effect for this call only, `{ }` \
+                     by default.",
+                ),
             ],
             Some(StdTy::ProcessResult),
             "runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` \
              warns at each (§16.4)",
         )
+        .giving(
+            "`Ok` of an `afkd.Process_Result` when the command exits 0; `Ok` as soon as it is \
+             spawned when it is detached.",
+        )
+        .failing_with(
+            "The command did not exit 0, or could not be spawned, or timed out: its `code`, \
+             `message` and `stderr` say how, `127` for a missing program and `-1` for a \
+             timeout.",
+        )
+        .faulting(&["<fn>'s timeout cannot be negative"])
     },
     StdFn {
         error: Some(StdError::Process),
@@ -690,159 +893,271 @@ static FUNCTIONS: &[StdFn] = &[
             None,
             "exec",
             &[
-                pos("argv", StdTy::Argv),
-                named_default("timeout", StdTy::Duration, "10m"),
-                named_default("detached", StdTy::Bool, "false"),
-                named_default("capture", StdTy::Bool, "true"),
-                named_default("cwd", StdTy::Str, "\".\""),
-                named_default("env", StdTy::Env, "{ }"),
+                pos("argv", StdTy::Argv).described(
+                    "The program and its arguments: `argv[0]` is looked up on the `PATH`, and \
+                     each further item reaches it as exactly one argument, with no shell \
+                     reading it.",
+                ),
+                named_default("timeout", StdTy::Duration, "10m").described(
+                    "How long the program may run, `10m` by default. When it runs out the \
+                     process group gets SIGTERM, then SIGKILL 10 seconds later. A detached \
+                     program takes none.",
+                ),
+                named_default("detached", StdTy::Bool, "false").described(
+                    "Whether to return as soon as the program is spawned, `false` by default; \
+                     it is never awaited and its output is empty.",
+                ),
+                named_default("capture", StdTy::Bool, "true").described(
+                    "Whether to capture the output, `true` by default; `false` streams it to \
+                     the run's log only and leaves `stdout` and `stderr` empty.",
+                ),
+                named_default("cwd", StdTy::Str, "\".\"").described(
+                    "The directory the program runs in, `\".\"` by default, resolved against \
+                     the current directory.",
+                ),
+                named_default("env", StdTy::Env, "{ }").described(
+                    "Variables to overlay on those already in effect for this call only, `{ }` \
+                     by default.",
+                ),
             ],
             Some(StdTy::ProcessResult),
             "runs `argv[0]` with each further item as one argument, and no shell",
         )
+        .giving(
+            "`Ok` of an `afkd.Process_Result` when the program exits 0; `Ok` as soon as it is \
+             spawned when it is detached.",
+        )
+        .failing_with(
+            "The program did not exit 0, or could not be spawned, or timed out: its `code`, \
+             `message` and `stderr` say how, `127` for a missing program and `-1` for a \
+             timeout.",
+        )
+        .faulting(&[
+            "<fn>'s command list is empty",
+            "<fn>'s timeout cannot be negative",
+        ])
     },
     fun(
         None,
         "queue",
-        &[pos("q", StdTy::Queue), PRIORITY, WEIGHT],
+        &[
+            pos("q", StdTy::Queue).described("The lane whose place the block runs on."),
+            PRIORITY,
+            WEIGHT,
+        ],
         Some(StdTy::Scope),
         "a withable: runs its block on one place of lane `q`, at its `priority=` and \
          `weight=` (§9.4)",
-    ),
+    )
+    .giving("An `afkd.Scope`, valid only directly after `with`."),
     fun(
         None,
         "unqueue",
-        &[pos("q", StdTy::Queue)],
+        &[pos("q", StdTy::Queue).described("The lane whose place the run gives back.")],
         Some(StdTy::Scope),
         "a withable: gives back the run's place on lane `q` for its block, and takes it again \
          after (§9.4)",
+    )
+    .giving("An `afkd.Scope`, valid only directly after `with`."),
+    loads(
+        fun(
+            None,
+            "len",
+            &[pos("x", StdTy::Sized)
+                .described("The list, map or string to measure.")],
+            Some(StdTy::Int),
+            "the items of a list, the entries of a map, the characters of a string (§2.2)",
+        )
+        .giving("The number of items, entries or characters, as an `int`."),
     ),
-    loads(fun(
-        None,
-        "len",
-        &[pos("x", StdTy::Sized)],
-        Some(StdTy::Int),
-        "the items of a list, the entries of a map, the characters of a string (§2.2)",
-    )),
-    loads(fun(
-        None,
-        "int",
-        &[pos("x", StdTy::Float)],
-        Some(StdTy::Int),
-        "drops the fraction, rounding toward zero (§2.2)",
-    )),
-    loads(fun(
-        None,
-        "float",
-        &[pos("x", StdTy::Int)],
-        Some(StdTy::Float),
-        "the nearest double, which is `x` exactly up to 2⁵³",
-    )),
-    loads(fun(
-        None,
-        "fail",
-        &[default("reason", StdTy::Str, "\"failed\"")],
-        Some(StdTy::Never),
-        "ends the run with a fault (§4.9); it never returns",
-    )),
+    loads(
+        fun(
+            None,
+            "int",
+            &[pos("x", StdTy::Float).described("The float to convert.")],
+            Some(StdTy::Int),
+            "drops the fraction, rounding toward zero (§2.2)",
+        )
+        .giving("`x` without its fraction, as an `int`.")
+        .faulting(&["int: <x> is outside the 64-bit integer range"]),
+    ),
+    loads(
+        fun(
+            None,
+            "float",
+            &[pos("x", StdTy::Int).described("The int to convert.")],
+            Some(StdTy::Float),
+            "the nearest double, which is `x` exactly up to 2⁵³",
+        )
+        .giving("The `float` nearest to `x`."),
+    ),
+    loads(
+        fun(
+            None,
+            "fail",
+            &[default("reason", StdTy::Str, "\"failed\"").described(
+                "Why the run fails, `\"failed\"` by default; it is the reason the run ends \
+                 with.",
+            )],
+            Some(StdTy::Never),
+            "ends the run with a fault (§4.9); it never returns",
+        )
+        .giving("Never returns: it ends the run with `reason` as its fault."),
+    ),
     fun(
         None,
         "inspect",
         &[
-            pos("x", StdTy::Value),
-            named_default("want", StdTy::OptStr, "nil"),
+            pos("x", StdTy::Value).described("The value to check, of any type."),
+            named_default("want", StdTy::OptStr, "nil").described(
+                "The source text `x` must be written as, `nil` by default; `afkd test \
+                 --update` writes it.",
+            ),
         ],
         None,
         "in a test, fails it unless `x` written as source is `want`; `afkd test --update` writes \
          `want` (§3.8)",
+    )
+    .giving("Nothing: it is a statement only."),
+    loads(
+        fun(
+            None,
+            "ok",
+            &[pos("r", StdTy::Fallible).described("The result to read.")],
+            Some(StdTy::OkValue),
+            "the `Ok` value of `r`, or `nil` on `Err` (§3.5)",
+        )
+        .giving("The `Ok` value of `r` as an optional, or `nil` when `r` is an `Err`."),
     ),
-    loads(fun(
-        None,
-        "ok",
-        &[pos("r", StdTy::Fallible)],
-        Some(StdTy::OkValue),
-        "the `Ok` value of `r`, or `nil` on `Err` (§3.5)",
-    )),
     // §14.2
     StdFn {
         error: Some(StdError::Of("fs")),
         ..fun(
             Some("fs"),
             "read_file",
-            &[pos("path", StdTy::Str)],
+            &[pos("path", StdTy::Str)
+                .described("The file to read, relative to the current directory.")],
             Some(StdTy::Str),
             "the file's text; or the error of why it could not be read",
+        )
+        .giving("`Ok` of the file's text.")
+        .failing_with(
+            "Why the file could not be read: `no such file`, `permission denied`, `is a \
+             directory`, `not UTF-8 text`, or the host's own text.",
         )
     },
     effect(
         Some("fs"),
         "write_file",
-        &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
+        &[
+            pos("path", StdTy::Str)
+                .described("The file to write, relative to the current directory."),
+            pos("text", StdTy::Str).described("The text to write, as UTF-8."),
+        ],
         StdError::Of("fs"),
         "writes `text` as the file's whole content",
+    )
+    .failing_with(
+        "Why the file could not be written: `no such directory`, `permission denied`, `is a \
+         directory`, or the host's text. A missing parent is never created.",
     ),
     fun(
         Some("fs"),
         "is_file",
-        &[pos("path", StdTy::Str)],
+        &[pos("path", StdTy::Str).described("The path to test.")],
         Some(StdTy::Bool),
         "whether a regular file is there",
-    ),
+    )
+    .giving("`true` when a regular file is at `path`."),
     fun(
         Some("fs"),
         "is_dir",
-        &[pos("path", StdTy::Str)],
+        &[pos("path", StdTy::Str).described("The path to test.")],
         Some(StdTy::Bool),
         "whether a directory is there",
-    ),
+    )
+    .giving("`true` when a directory is at `path`."),
     fun(
         Some("fs"),
         "exists",
-        &[pos("path", StdTy::Str)],
+        &[pos("path", StdTy::Str).described("The path to test.")],
         Some(StdTy::Bool),
         "whether anything is there",
-    ),
+    )
+    .giving("`true` when anything is at `path`."),
     effect(
         Some("fs"),
         "make_dir",
         &[
-            pos("path", StdTy::Str),
-            named_default("parents", StdTy::Bool, "false"),
+            pos("path", StdTy::Str).described("The directory to create."),
+            named_default("parents", StdTy::Bool, "false").described(
+                "Whether to create the missing parents and accept a directory that exists \
+                 already, `false` by default.",
+            ),
         ],
         StdError::Of("fs"),
         "creates a directory; `parents=true` creates its missing parents and accepts one that \
          exists",
+    )
+    .failing_with(
+        "What stopped it: `directory not found: <path>`, `not a directory: <path>`, `could \
+         not create <path>: <reason>`; without `parents`, a directory that exists already or \
+         a missing parent.",
     ),
     effect(
         Some("fs"),
         "remove_file",
         &[
-            pos("path", StdTy::Str),
-            named_default("force", StdTy::Bool, "false"),
+            pos("path", StdTy::Str).described("The file to delete."),
+            named_default("force", StdTy::Bool, "false").described(
+                "Whether a missing file is accepted, `false` by default; a removal that fails \
+                 on a file that is there is still an error.",
+            ),
         ],
         StdError::Of("fs"),
         "deletes a file; `force=true` accepts one that is missing",
+    )
+    .failing_with(
+        "What stopped it: `file not found: <path>`, `not a file: <path>`, or `could not \
+         delete <path>: <reason>`.",
     ),
     effect(
         Some("fs"),
         "remove_dir",
         &[
-            pos("path", StdTy::Str),
-            named_default("recursive", StdTy::Bool, "false"),
-            named_default("force", StdTy::Bool, "false"),
+            pos("path", StdTy::Str).described("The directory to delete."),
+            named_default("recursive", StdTy::Bool, "false").described(
+                "Whether to delete a tree and not only an empty directory, `false` by default.",
+            ),
+            named_default("force", StdTy::Bool, "false").described(
+                "Whether a missing directory is accepted, `false` by default; a removal that \
+                 fails on a directory that is there is still an error.",
+            ),
         ],
         StdError::Of("fs"),
         "deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one \
          that is missing",
+    )
+    .failing_with(
+        "What stopped it: `directory not found: <path>`, `not a directory: <path>`, or `could \
+         not delete <path>: <reason>`.",
     ),
     StdFn {
         error: Some(StdError::Of("fs")),
         ..fun(
             Some("fs"),
             "list_dir",
-            &[pos("path", StdTy::Str)],
+            &[pos("path", StdTy::Str).described("The directory to list.")],
             Some(StdTy::StrList),
             "the names in the directory, sorted; or the error of why it could not be read",
+        )
+        .giving(
+            "`Ok` of every name in the directory but `.` and `..`, hidden ones too, sorted \
+             byte-wise.",
+        )
+        .failing_with(
+            "Why the directory could not be read: `no such directory`, `not a directory`, \
+             `permission denied`, `a name in it is not UTF-8`, or the host's text.",
         )
     },
     StdFn {
@@ -850,41 +1165,87 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("fs"),
             "glob",
-            &[pos("pattern", StdTy::Str)],
+            &[pos("pattern", StdTy::Str).described(
+                "The pattern, split on `/`: `*` matches any run of characters within one name, \
+                 `?` one character, and `**`, a whole name, zero or more directories. None \
+                 matches a name that starts with `.` unless the pattern's name does too.",
+            )],
             Some(StdTy::StrList),
             "the paths `pattern`'s `*`, `?` and `**` match, sorted; or the error of why the \
              pattern is wrong",
+        )
+        .giving(
+            "`Ok` of the matching paths, sorted byte-wise and each once, relative for a \
+             relative pattern; `Ok([ ])` when nothing matches.",
+        )
+        .failing_with(
+            "Why the pattern is wrong: `the pattern is empty`, or `** must be a whole name \
+             between separators`; its `path` is the pattern.",
         )
     },
     effect(
         Some("fs"),
         "copy",
-        &[pos("from", StdTy::Str), pos("to", StdTy::Str)],
+        &[
+            pos("from", StdTy::Str).described("The file or directory to copy."),
+            pos("to", StdTy::Str).described(
+                "The copy itself, never a directory to copy into; a directory copy needs a \
+                 `to` that does not exist.",
+            ),
+        ],
         StdError::Of("fs"),
         "copies a file, or a directory whole, to `to`",
+    )
+    .failing_with(
+        "Why it failed, with the `path` of the side that failed: `no such file`, `no such \
+         directory`, `already exists`, `is a directory`, `cannot copy a directory into \
+         itself`, `from and to are the same file`, `permission denied`, or the host's text.",
     ),
     effect(
         Some("fs"),
         "move",
-        &[pos("from", StdTy::Str), pos("to", StdTy::Str)],
+        &[
+            pos("from", StdTy::Str).described("The file or directory to move."),
+            pos("to", StdTy::Str).described(
+                "Where it goes: a file at `to` is replaced, a directory at `to` never is.",
+            ),
+        ],
         StdError::Of("fs"),
         "moves a file or a directory to `to`",
+    )
+    .failing_with(
+        "Why it failed, with the `path` of the side that failed: `no such file`, `no such \
+         directory`, `already exists`, `is a directory`, `cannot move a directory into \
+         itself`, `permission denied`, or the host's text.",
     ),
     effect(
         Some("fs"),
         "append_file",
-        &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
+        &[
+            pos("path", StdTy::Str)
+                .described("The file to add to; a missing file is created."),
+            pos("text", StdTy::Str).described("The text to add at the file's end, as UTF-8."),
+        ],
         StdError::Of("fs"),
         "adds `text` at the file's end, creating a missing file",
+    )
+    .failing_with(
+        "Why the text could not be added, as for `fs.write_file`: `no such directory`, \
+         `permission denied`, `is a directory`, or the host's text.",
     ),
     StdFn {
         error: Some(StdError::Of("fs")),
         ..fun(
             Some("fs"),
             "stat",
-            &[pos("path", StdTy::Str)],
+            &[pos("path", StdTy::Str)
+                .described("The entry to read, which a link is not followed to.")],
             Some(StdTy::FsStat),
             "the entry's size, modified and changed times and kind; or the error of why it could not be read",
+        )
+        .giving("`Ok` of an `fs.Stat` of the entry itself.")
+        .failing_with(
+            "Why there is no entry to describe, as for `fs.read_file`: `no such file` among them.",
         )
     },
     // §14.13
@@ -893,17 +1254,32 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("fs"),
             "sha256",
-            &[pos("path", StdTy::Str)],
+            &[pos("path", StdTy::Str).described("The file to hash.")],
             Some(StdTy::Str),
             "the SHA-256 of the file's bytes; or the error of why it could not be read",
         )
+        .giving("`Ok` of the file's SHA-256 as 64 lowercase hex digits.")
+        .failing_with("Why the file could not be read, as for `fs.read_file`.")
     },
     effect(
         Some("fs"),
         "symlink",
-        &[pos("target", StdTy::Str), pos("link", StdTy::Str)],
+        &[
+            pos("target", StdTy::Str).described(
+                "What the link points at, written as given, so a relative target is relative \
+                 to the link's own directory.",
+            ),
+            pos("link", StdTy::Str).described(
+                "The link to make; a link already there is replaced, and any other entry \
+                 there is an error.",
+            ),
+        ],
         StdError::Of("fs"),
         "makes `link` a symbolic link to `target`, replacing a link already there",
+    )
+    .failing_with(
+        "Why the link could not be made, with `link` as its `path`: `already exists` for an \
+         entry that is not a link, or the host's text.",
     ),
     fun(
         Some("fs"),
@@ -911,14 +1287,27 @@ static FUNCTIONS: &[StdFn] = &[
         &[],
         Some(StdTy::Scope),
         "a withable: runs its block in a new directory, removed after it",
-    ),
+    )
+    .giving(
+        "An `afkd.Scope`, valid only directly after `with`: the block runs in a new \
+         `temp-<n>` directory under the run's scratch dir.",
+    )
+    .faulting(&["<fn>: could not create <dir>: <reason>"]),
     fun(
         Some("fs"),
         "lock",
-        &[pos("path", StdTy::Str)],
+        &[pos("path", StdTy::Str).described(
+            "The lock file, created if missing and never truncated; every process that locks \
+             the same file waits for it.",
+        )],
         Some(StdTy::Scope),
         "a withable: holds an exclusive lock on the file `path` for its block",
-    ),
+    )
+    .giving("An `afkd.Scope`, valid only directly after `with`: the block holds the lock.")
+    .faulting(&[
+        "<fn>: could not open <path>: <reason>",
+        "stopped while waiting on lock <path>",
+    ]),
     // §14.3
     effect(
         Some("afkd"),
@@ -926,28 +1315,36 @@ static FUNCTIONS: &[StdFn] = &[
         SERVICE_ACTION,
         StdError::Daemon,
         "starts service `s`; completes when it is started",
-    ),
+    )
+    .failing_with(SERVICE_ERRORS)
+    .faulting(SERVICE_FAULTS),
     effect(
         Some("afkd"),
         "stop",
         SERVICE_ACTION,
         StdError::Daemon,
         "stops service `s`; completes when it is drained and its `on_stop` is done",
-    ),
+    )
+    .failing_with(SERVICE_ERRORS)
+    .faulting(SERVICE_FAULTS),
     effect(
         Some("afkd"),
         "restart",
         SERVICE_ACTION,
         StdError::Daemon,
         "restarts service `s`; completes when it is started again",
-    ),
+    )
+    .failing_with(SERVICE_ERRORS)
+    .faulting(SERVICE_FAULTS),
     effect(
         Some("afkd"),
         "run",
         SERVICE_ACTION,
         StdError::Daemon,
         "delivers a run of service `s`; completes when the run is delivered, not finished",
-    ),
+    )
+    .failing_with(SERVICE_ERRORS)
+    .faulting(SERVICE_FAULTS),
     // §14.4
     effect(
         Some("afkd"),
@@ -955,6 +1352,10 @@ static FUNCTIONS: &[StdFn] = &[
         &[DAEMON],
         StdError::Daemon,
         "re-reads the config and applies it between runs",
+    )
+    .failing_with(
+        "Why the reload was not asked for: the daemon is quitting, or, over an endpoint, it \
+         is unreachable, refuses the password or does not answer.",
     ),
     effect(
         Some("afkd"),
@@ -962,6 +1363,10 @@ static FUNCTIONS: &[StdFn] = &[
         &[DAEMON],
         StdError::Daemon,
         "quits afkd, which exits 0 for its process manager to start it again",
+    )
+    .failing_with(
+        "Why the quit was not asked for: over an endpoint, the daemon is unreachable, refuses \
+         the password or does not answer.",
     ),
     fun(
         Some("afkd"),
@@ -969,44 +1374,92 @@ static FUNCTIONS: &[StdFn] = &[
         &[],
         Some(StdTy::Bool),
         "whether a stop, a restart or a quit is draining the run",
+    )
+    .giving(
+        "`true` once a stop, a restart or a quit drains the run it is called in, and `false` \
+         until then.",
     ),
     StdFn {
         error: Some(StdError::Daemon),
         ..fun(
             Some("afkd"),
             "get_capacity",
-            &[pos("q", StdTy::LaneName), DAEMON],
+            &[
+                pos("q", StdTy::LaneName).described(
+                    "The lane's name as a string, its identity as for a service, matched as \
+                     `afkd queue` matches one, case aside.",
+                ),
+                DAEMON,
+            ],
             Some(StdTy::Int),
             "reads lane `q`'s capacity as it is now (§9.3)",
+        )
+        .giving(
+            "`Ok` of the capacity the lane has now: the declared one, or the one last set \
+             until a reload or a restart restores it.",
+        )
+        .failing_with(
+            "Why the lane could not be read: its `service` is `\"\"`, and over an endpoint \
+             the daemon may be unreachable, refuse the password or not answer.",
         )
     },
     effect(
         Some("afkd"),
         "set_capacity",
         &[
-            pos("q", StdTy::LaneName),
-            pos("capacity", StdTy::Int),
+            pos("q", StdTy::LaneName).described(
+                "The lane's name as a string, its identity as for a service, matched as \
+                 `afkd queue` matches one, case aside.",
+            ),
+            pos("capacity", StdTy::Int).described(
+                "The new capacity, 0 to 32; one outside it is a load error when known at load \
+                 and the call's error otherwise.",
+            ),
             DAEMON,
         ],
         StdError::Daemon,
         "sets lane `q`'s capacity, 0 to 32, in memory (§9.3)",
+    )
+    .failing_with(
+        "Why the capacity was not set: `capacity must be 0 to 32, not <n>`, or over an \
+         endpoint the daemon is unreachable, refuses the password or does not answer.",
     ),
     effect(
         Some("afkd"),
         "reset_capacity",
-        &[pos("q", StdTy::LaneName), DAEMON],
+        &[
+            pos("q", StdTy::LaneName).described(
+                "The lane's name as a string, its identity as for a service, matched as \
+                 `afkd queue` matches one, case aside.",
+            ),
+            DAEMON,
+        ],
         StdError::Daemon,
         "restores lane `q`'s declared capacity",
+    )
+    .failing_with(
+        "Why the capacity was not restored: over an endpoint, the daemon is unreachable, \
+         refuses the password or does not answer.",
     ),
     fun(
         Some("afkd"),
         "connect",
         &[
-            pos("endpoint", StdTy::Str),
-            named_default("password", StdTy::OptStr, "nil"),
+            pos("endpoint", StdTy::Str).described(
+                "The daemon's address as `host[:port]`, a host name or an IP address, port \
+                 8788 unless written; an IPv6 address carrying a port is in brackets.",
+            ),
+            named_default("password", StdTy::OptStr, "nil").described(
+                "The password the daemon's endpoint is gated with, `nil` by default, which \
+                 dials with none.",
+            ),
         ],
         Some(StdTy::Daemon),
         "names the daemon at `endpoint`, `host[:port]`, which each call made with it dials",
+    )
+    .giving(
+        "An `afkd.Daemon` naming the daemon. It dials nothing and never fails: a call made \
+         with it dials, and a host that is down is that call's error.",
     ),
     // §14.5
     StdFn {
@@ -1014,9 +1467,18 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("git"),
             "fetch",
-            &[pos("remote", StdTy::Str), pos("ref", StdTy::Str), REPO],
+            &[
+                pos("remote", StdTy::Str).described("The remote to fetch from."),
+                pos("ref", StdTy::Str).described("The ref to fetch."),
+                REPO,
+            ],
             Some(StdTy::ProcessResult),
             "`git fetch <remote> <ref>`",
+        )
+        .giving("`Ok` of an `afkd.Process_Result` when git exits 0.")
+        .failing_with(
+            "How the fetch did not work: git's `code`, `message` and `stderr`, as for `sh`; a \
+             `repo` that is no checkout gives git's own message.",
         )
     },
     StdFn {
@@ -1024,26 +1486,63 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("git"),
             "is_merged",
-            &[pos("commit", StdTy::Str), named("into", StdTy::Str), REPO],
+            &[
+                pos("commit", StdTy::Str).described("The commit to look for."),
+                named("into", StdTy::Str)
+                    .described("The revision `commit` must be an ancestor of; it is required."),
+                REPO,
+            ],
             Some(StdTy::Bool),
             "whether `commit` is an ancestor of `into`",
+        )
+        .giving(
+            "`Ok(true)` when `commit` is reachable from `into`, and `Ok(false)` when it is \
+             not.",
+        )
+        .failing_with(
+            "How git ended: `exit status <n>: <git's message>`, as for an unknown revision or \
+             outside a repository.",
         )
     },
     fun(
         Some("git"),
         "worktree",
-        &[pos("rev", StdTy::Str), REPO],
+        &[
+            pos("rev", StdTy::Str).described(
+                "The revision the worktree is cut from; the block's current directory is the \
+                 worktree.",
+            ),
+            REPO,
+        ],
         Some(StdTy::Scope),
         "a withable: a throwaway worktree cut from `rev`",
-    ),
+    )
+    .giving(
+        "An `afkd.Scope`, valid only directly after `with`: the block runs in a worktree \
+         that is removed, with its branch, however the block ends.",
+    )
+    .faulting(&[
+        "could not create worktree from '<rev>': the run is inside the worktree <dir> of the \
+         same repository; a parallel branch can cut one of its own",
+        "could not create worktree from '<rev>': <git's message>",
+    ]),
     StdFn {
         error: Some(StdError::Of("git")),
         ..fun(
             Some("git"),
             "rev_parse",
-            &[pos("rev", StdTy::Str), REPO],
+            &[
+                pos("rev", StdTy::Str)
+                    .described("The revision to name, such as a branch, `HEAD~1` or a tag."),
+                REPO,
+            ],
             Some(StdTy::Str),
             "the full hash of the object `rev` names; or the error of why git names none",
+        )
+        .giving("`Ok` of the full hash of the object `rev` names.")
+        .failing_with(
+            "How git ended: `exit status 128: fatal: Not a valid object name <rev>` for a \
+             revision that names none, or git's own message.",
         )
     },
     StdFn {
@@ -1056,6 +1555,13 @@ static FUNCTIONS: &[StdFn] = &[
             "the branch `HEAD` is on, `nil` on a detached head; or the error of why git cannot \
              tell",
         )
+        .giving(
+            "`Ok` of the branch `HEAD` is on, without its `refs/heads/`, or `Ok(nil)` on a \
+             detached head.",
+        )
+        .failing_with(
+            "How git ended, as for `git.rev_parse`: outside a repository, or with git missing.",
+        )
     },
     StdFn {
         error: Some(StdError::Of("git")),
@@ -1067,6 +1573,13 @@ static FUNCTIONS: &[StdFn] = &[
             "whether nothing is staged, unstaged or untracked; or the error of why git cannot \
              tell",
         )
+        .giving(
+            "`Ok(true)` when `git status --porcelain` lists nothing; an ignored file does not \
+             count.",
+        )
+        .failing_with(
+            "How git ended, as for `git.rev_parse`: outside a repository, or with git missing.",
+        )
     },
     StdFn {
         error: Some(StdError::Of("git")),
@@ -1074,438 +1587,761 @@ static FUNCTIONS: &[StdFn] = &[
             Some("git"),
             "changed_files",
             &[
-                pos("from", StdTy::Str),
-                named_default("to", StdTy::Str, "\"HEAD\""),
+                pos("from", StdTy::Str).described("The commit to compare from."),
+                named_default("to", StdTy::Str, "\"HEAD\"")
+                    .described("The commit to compare to, `\"HEAD\"` by default."),
                 REPO,
             ],
             Some(StdTy::StrList),
             "the paths that differ between `from` and `to`; or the error of why git cannot \
              compare them",
         )
+        .giving(
+            "`Ok` of every path that differs between the two, in git's order and relative to \
+             the repository's top; a rename lists both paths and a deleted file is listed.",
+        )
+        .failing_with(
+            "How git ended, as for `git.rev_parse`: an unknown revision, or outside a repository.",
+        )
     },
     effect(
         Some("git"),
         "checkout",
-        &[pos("rev", StdTy::Str), REPO],
+        &[
+            pos("rev", StdTy::Str).described(
+                "The branch or revision to check out; a branch only a remote has is created \
+                 to track it.",
+            ),
+            REPO,
+        ],
         StdError::Of("git"),
         "checks out `rev`: its branch, or a detached head at it",
-    ),
+    )
+    .failing_with("How git ended, as for `git.rev_parse`, with git's own message."),
     effect(
         Some("git"),
         "reset",
         &[
-            pos("rev", StdTy::Str),
-            named_default("hard", StdTy::Bool, "false"),
+            pos("rev", StdTy::Str).described("The revision to move the current branch to."),
+            named_default("hard", StdTy::Bool, "false").described(
+                "Whether to reset the working tree too, `false` by default, which leaves it.",
+            ),
             REPO,
         ],
         StdError::Of("git"),
         "moves the current branch and the index to `rev`; `hard=true` the working tree too",
-    ),
+    )
+    .failing_with("How git ended, as for `git.rev_parse`, with git's own message."),
     effect(
         Some("git"),
         "rebase",
-        &[pos("onto", StdTy::Str), REPO],
+        &[
+            pos("onto", StdTy::Str)
+                .described("The revision to replay the current branch's commits onto."),
+            REPO,
+        ],
         StdError::Of("git"),
         "replays the current branch's commits onto `onto`; a rebase that stops is aborted",
+    )
+    .failing_with(
+        "How git ended, with git's own message; a rebase that stopped, as on a conflict, was \
+         aborted first, and one already in progress is refused.",
     ),
     effect(
         Some("git"),
         "add",
-        &[pos("paths", StdTy::StrList), REPO],
+        &[
+            pos("paths", StdTy::StrList).described(
+                "The paths to stage, a removed file's removal included; `[ \".\" ]` stages \
+                 everything under the current directory and an empty list stages nothing.",
+            ),
+            REPO,
+        ],
         StdError::Of("git"),
         "stages `paths`, their removals included",
-    ),
+    )
+    .failing_with("How git ended, as for `git.rev_parse`, with git's own message."),
     effect(
         Some("git"),
         "commit",
-        &[pos("message", StdTy::Str), REPO],
+        &[
+            pos("message", StdTy::Str).described("The commit message."),
+            REPO,
+        ],
         StdError::Of("git"),
         "commits what is staged with `message`",
+    )
+    .failing_with(
+        "How git ended, with git's own message; nothing staged is an error, `exit status 1: \
+         On branch main` and the rest of git's status.",
     ),
     effect(
         Some("git"),
         "push",
         &[
-            pos("remote", StdTy::Str),
-            pos("ref", StdTy::Str),
-            named_default("force", StdTy::Bool, "false"),
+            pos("remote", StdTy::Str).described("The remote to push to."),
+            pos("ref", StdTy::Str).described(
+                "What to push, one word that may be a refspec such as `\"HEAD:refs/heads/main\"`.",
+            ),
+            named_default("force", StdTy::Bool, "false").described(
+                "Whether to overwrite what is there, `false` by default; `true` pushes with \
+                 `--force`.",
+            ),
             REPO,
         ],
         StdError::Of("git"),
         "pushes `ref` to `remote`; `force=true` overwrites what is there",
-    ),
+    )
+    .failing_with("How git ended, with git's own message, such as a refused push."),
     effect(
         Some("git"),
         "clone",
-        &[pos("url", StdTy::Str), pos("dir", StdTy::Str)],
+        &[
+            pos("url", StdTy::Str).described("The repository to clone."),
+            pos("dir", StdTy::Str).described(
+                "The directory to clone into, relative to the current directory; it must be \
+                 missing or empty.",
+            ),
+        ],
         StdError::Of("git"),
         "clones `url` into the new directory `dir`",
-    ),
+    )
+    .failing_with("How git ended, with git's own message."),
     // §14.6
-    loads(fun(
-        Some("env"),
-        "get",
-        &[pos("name", StdTy::Str)],
-        Some(StdTy::OptStr),
-        "the daemon's variable `name`; `nil` when it is unset, `\"\"` when it is empty",
-    )),
+    loads(
+        fun(
+            Some("env"),
+            "get",
+            &[pos("name", StdTy::Str).described("The name of the environment variable to read.")],
+            Some(StdTy::OptStr),
+            "the daemon's variable `name`; `nil` when it is unset, `\"\"` when it is empty",
+        )
+        .giving(
+            "The variable's value, `\"\"` when it is empty and `nil` when it is unset. A jailed \
+             block reads the jail's environment.",
+        )
+        .faulting(&["the environment variable <name> is not valid unicode"]),
+    ),
     fun(
         Some("env"),
         "vars",
-        &[pos("vars", StdTy::Env)],
+        &[pos("vars", StdTy::Env).described(
+            "The variables to overlay, by name; an inner overlay wins over an outer one.",
+        )],
         Some(StdTy::Scope),
         "a withable: overlays `vars` on the child processes' environment for its block",
+    )
+    .giving(
+        "An `afkd.Scope`, valid only directly after `with`: the commands and agents of the \
+         block see the overlay, which leaving the block removes.",
     ),
     // §14.8
     fun(
         Some("time"),
         "sleep",
-        &[pos("d", StdTy::Duration)],
+        &[pos("d", StdTy::Duration).described(
+            "How long to wait; a stop of the service or a drain of the daemon wakes it at \
+             once, which is not a fault.",
+        )],
         None,
         "waits `d`; a statement only",
-    ),
+    )
+    .giving("Nothing: it is a statement only.")
+    .faulting(&["<fn>'s duration cannot be negative"]),
     fun(
         Some("time"),
         "now",
         &[],
         Some(StdTy::Time),
         "reads the clock",
-    ),
+    )
+    .giving("The current moment as a `time.Time`, holding a monotonic reading."),
     fun(
         Some("time"),
         "since",
-        &[pos("t", StdTy::Time)],
+        &[pos("t", StdTy::Time).described("The moment to measure from.")],
         Some(StdTy::Duration),
         "how long ago `t` was read",
+    )
+    .giving(
+        "The time elapsed since `t`, rounded half up to the millisecond and never negative.",
     ),
-    loads(fun(
-        Some("time"),
-        "to_unix",
-        &[pos("t", StdTy::Time)],
-        Some(StdTy::Int),
-        "the whole seconds from 1970-01-01T00:00:00 UTC to `t`",
-    )),
-    loads(fun(
-        Some("time"),
-        "from_unix",
-        &[pos("seconds", StdTy::Int)],
-        Some(StdTy::Time),
-        "the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC",
-    )),
+    loads(
+        fun(
+            Some("time"),
+            "to_unix",
+            &[pos("t", StdTy::Time).described("The moment to convert.")],
+            Some(StdTy::Int),
+            "the whole seconds from 1970-01-01T00:00:00 UTC to `t`",
+        )
+        .giving("The whole seconds from 1970-01-01T00:00:00 UTC to `t`, as an `int`."),
+    ),
+    loads(
+        fun(
+            Some("time"),
+            "from_unix",
+            &[pos("seconds", StdTy::Int).described(
+                "The whole seconds from 1970-01-01T00:00:00 UTC, -377705023201 to 253402207200.",
+            )],
+            Some(StdTy::Time),
+            "the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC",
+        )
+        .giving("The `time.Time` `seconds` after the Unix epoch, holding no monotonic reading.")
+        .faulting(&["<fn>'s seconds must be -377705023201 to 253402207200, not <n>"]),
+    ),
     fun(
         Some("time"),
         "today",
         &[],
         Some(StdTy::Time),
         "the first second of today's date in the daemon's zone, its midnight",
+    )
+    .giving(
+        "The first second of today's date in the run's zone, its midnight, or where a change \
+         of offset skips midnight the first second after it.",
     ),
-    loads(fun(
-        Some("time"),
-        "add",
-        &[pos("t", StdTy::Time), pos("d", StdTy::Duration)],
-        Some(StdTy::Time),
-        "`t` moved by `d`, back when `d` is negative",
-    )),
-    loads(fun(
-        Some("time"),
-        "weekday",
-        &[pos("t", StdTy::Time)],
-        Some(StdTy::Weekday),
-        "`t`'s day of the week in the daemon's zone, `Mon` to `Sun`",
-    )),
-    loads(fun(
-        Some("time"),
-        "format",
-        &[pos("t", StdTy::Time), pos("layout", StdTy::Str)],
-        Some(StdTy::Str),
-        "`t` written by the strftime `layout` in the daemon's zone",
-    )),
+    loads(
+        fun(
+            Some("time"),
+            "add",
+            &[
+                pos("t", StdTy::Time).described("The moment to move."),
+                pos("d", StdTy::Duration).described(
+                    "How far to move it, back when negative; a day is `24h` of elapsed time.",
+                ),
+            ],
+            Some(StdTy::Time),
+            "`t` moved by `d`, back when `d` is negative",
+        )
+        .giving(
+            "The `time.Time` `d` after `t`; its wall reading moves by `d`'s whole seconds, \
+             rounded down.",
+        )
+        .faulting(&["<fn>'s result must be -377705023201 to 253402207200 seconds, not <n>"]),
+    ),
+    loads(
+        fun(
+            Some("time"),
+            "weekday",
+            &[pos("t", StdTy::Time).described("The moment to read.")],
+            Some(StdTy::Weekday),
+            "`t`'s day of the week in the daemon's zone, `Mon` to `Sun`",
+        )
+        .giving("The `time.Weekday` of `t` in the run's zone, Monday first."),
+    ),
+    loads(
+        fun(
+            Some("time"),
+            "format",
+            &[
+                pos("t", StdTy::Time).described("The moment to write."),
+                pos("layout", StdTy::Str).described(
+                    "The strftime layout, as `date +FORMAT` writes it; any other character is \
+                     written as it is, and a `%` that names no conversion too.",
+                ),
+            ],
+            Some(StdTy::Str),
+            "`t` written by the strftime `layout` in the daemon's zone",
+        )
+        .giving("The text of `t` in the run's zone as `layout` writes it; it cannot fail."),
+    ),
     StdFn {
         error: Some(StdError::Of("time")),
-        ..loads(fun(
-            Some("time"),
-            "parse",
-            &[pos("text", StdTy::Str), pos("layout", StdTy::Str)],
-            Some(StdTy::Time),
-            "the time `text` names when read by the strftime `layout`; or the error of why it \
-             names none",
-        ))
+        ..loads(
+            fun(
+                Some("time"),
+                "parse",
+                &[
+                    pos("text", StdTy::Str).described(
+                        "The text to read, with the whitespace around it trimmed; the whole of \
+                         it must match `layout`.",
+                    ),
+                    pos("layout", StdTy::Str).described(
+                        "The strftime layout the text is read by; it must give a date.",
+                    ),
+                ],
+                Some(StdTy::Time),
+                "the time `text` names when read by the strftime `layout`; or the error of why it \
+                 names none",
+            )
+            .giving(
+                "`Ok` of the `time.Time` the text names; a time of day left out is midnight, and \
+                 fractions of a second are dropped.",
+            )
+            .failing_with(
+                "Why the text names no time, as `message`: `cannot read \"<text>\" as \
+                 \"<layout>\": <why>`, with the parser's own reason.",
+            ),
+        )
     },
     // §14.9
     StdFn {
         error: Some(StdError::Of("int")),
-        ..loads(fun(
-            Some("int"),
-            "from_str",
-            &[pos("s", StdTy::Str)],
-            Some(StdTy::Int),
-            "`s` as an `int`; or the error of why it is not one",
-        ))
+        ..loads(
+            fun(
+                Some("int"),
+                "from_str",
+                &[pos("s", StdTy::Str).described(
+                    "The text to read, trimmed first: decimal ASCII digits with an optional \
+                     sign and `_` between digits.",
+                )],
+                Some(StdTy::Int),
+                "`s` as an `int`; or the error of why it is not one",
+            )
+            .giving("`Ok` of the whole number the text is.")
+            .failing_with(
+                "Why the text is not an `int`, as `message`: `not a number`, or `out of range` \
+                 for one outside the 64-bit range.",
+            ),
+        )
     },
     StdFn {
         value: true,
-        ..loads(fun(
-            Some("int"),
-            "to_str",
-            &[pos("n", StdTy::Int)],
-            Some(StdTy::Str),
-            "`n` as text, the text `#{n}` gives",
-        ))
+        ..loads(
+            fun(
+                Some("int"),
+                "to_str",
+                &[pos("n", StdTy::Int).described("The number to write.")],
+                Some(StdTy::Str),
+                "`n` as text, the text `#{n}` gives",
+            )
+            .giving("The text of `n`, which cannot fail."),
+        )
     },
     StdFn {
         error: Some(StdError::Of("float")),
-        ..loads(fun(
-            Some("float"),
-            "from_str",
-            &[pos("s", StdTy::Str)],
-            Some(StdTy::Float),
-            "`s` as a `float`; or the error of why it is not one",
-        ))
+        ..loads(
+            fun(
+                Some("float"),
+                "from_str",
+                &[pos("s", StdTy::Str).described(
+                    "The text to read, trimmed first: digits with an optional fraction and \
+                     exponent; `nan`, `inf` and hex are not numbers.",
+                )],
+                Some(StdTy::Float),
+                "`s` as a `float`; or the error of why it is not one",
+            )
+            .giving("`Ok` of the number the text is.")
+            .failing_with(
+                "Why the text is not a `float`, as `message`: `not a number`, or `out of range` \
+                 for one too large for a double.",
+            ),
+        )
     },
     StdFn {
         value: true,
-        ..loads(fun(
-            Some("float"),
-            "to_str",
-            &[pos("x", StdTy::Float)],
-            Some(StdTy::Str),
-            "`x` as text, the text `#{x}` gives",
-        ))
+        ..loads(
+            fun(
+                Some("float"),
+                "to_str",
+                &[pos("x", StdTy::Float).described("The number to write.")],
+                Some(StdTy::Str),
+                "`x` as text, the text `#{x}` gives",
+            )
+            .giving("The text of `x`, which cannot fail."),
+        )
     },
     StdFn {
         error: Some(StdError::Of("bool")),
-        ..loads(fun(
-            Some("bool"),
-            "from_str",
-            &[pos("s", StdTy::Str)],
-            Some(StdTy::Bool),
-            "`s` as a `bool`; or the error of why it is not one",
-        ))
+        ..loads(
+            fun(
+                Some("bool"),
+                "from_str",
+                &[pos("s", StdTy::Str).described(
+                    "The text to read, trimmed first; the whole of it must be `true` or \
+                     `false`, spelled as the literals are.",
+                )],
+                Some(StdTy::Bool),
+                "`s` as a `bool`; or the error of why it is not one",
+            )
+            .giving("`Ok` of the `bool` the text spells.")
+            .failing_with("Why the text is not a `bool`, as `message`: `not a bool`."),
+        )
     },
     StdFn {
         value: true,
-        ..loads(fun(
-            Some("bool"),
-            "to_str",
-            &[pos("b", StdTy::Bool)],
-            Some(StdTy::Str),
-            "`b` as text, the text `#{b}` gives",
-        ))
+        ..loads(
+            fun(
+                Some("bool"),
+                "to_str",
+                &[pos("b", StdTy::Bool).described("The flag to write.")],
+                Some(StdTy::Str),
+                "`b` as text, the text `#{b}` gives",
+            )
+            .giving("`\"true\"` or `\"false\"`, which cannot fail."),
+        )
     },
-    loads(fun(
-        Some("bool"),
-        "parse_str",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::OptBool),
-        "`s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one",
-    )),
+    loads(
+        fun(
+            Some("bool"),
+            "parse_str",
+            &[pos("s", StdTy::Str).described(
+                "The text to read, trimmed first: `true`, `t`, `yes`, `y`, `on` or `1`, or \
+                 `false`, `f`, `no`, `n`, `off` or `0`, in any ASCII case.",
+            )],
+            Some(StdTy::OptBool),
+            "`s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one",
+        )
+        .giving("The flag the text writes, or `nil` when it holds none."),
+    ),
     // §14.10
     StdFn {
         error: Some(StdError::Of("json")),
-        ..loads(fun(
-            Some("json"),
-            "decode",
-            &[pos("text", StdTy::Str)],
-            Some(StdTy::Decoded),
-            "the whole of `text` as a value of type `T`; or the error of where it falls short \
-             of `T`",
-        ))
+        ..loads(
+            fun(
+                Some("json"),
+                "decode",
+                &[pos("text", StdTy::Str).described(
+                    "One JSON value (RFC 8259) with only whitespace around it, at most 16 MiB \
+                     and nested at most 128 levels deep.",
+                )],
+                Some(StdTy::Decoded),
+                "the whole of `text` as a value of type `T`; or the error of where it falls short \
+                 of `T`",
+            )
+            .giving(
+                "`Ok` of the value as a `T`, the type written in brackets; `Ok(nil)` for a \
+                 `null` where `T` is optional.",
+            )
+            .failing_with(
+                "Where the text falls short of `T`: its `path` is the place, such as \
+                 `items[0].id`, and its `message` says why, such as `[1].reason is missing, \
+                 not a string` or `invalid JSON: …`.",
+            ),
+        )
     },
-    loads(fun(
-        Some("json"),
-        "encode",
-        &[
-            pos("value", StdTy::JsonData),
-            named_default("indent", StdTy::Bool, "false"),
-        ],
-        Some(StdTy::Str),
-        "the JSON text of `value`, with no whitespace, or with `indent` two spaces per level \
-         and one member or item per line",
-    )),
+    loads(
+        fun(
+            Some("json"),
+            "encode",
+            &[
+                pos("value", StdTy::JsonData).described(
+                    "The value to write, JSON data: a `str`, `int`, `float`, `bool`, an enum, a \
+                     struct, or a `list`, `map` or optional of them.",
+                ),
+                named_default("indent", StdTy::Bool, "false").described(
+                    "Whether to write two spaces per level and one member or item per line, \
+                     `false` by default, which writes no whitespace at all.",
+                ),
+            ],
+            Some(StdTy::Str),
+            "the JSON text of `value`, with no whitespace, or with `indent` two spaces per level \
+             and one member or item per line",
+        )
+        .giving("The JSON text of `value`, which cannot fail and ends with no newline."),
+    ),
     // §14.11
     fun(
         Some("io"),
         "read_line",
-        &[default("prompt", StdTy::Str, "\"\"")],
+        &[default("prompt", StdTy::Str, "\"\"").described(
+            "The text shown on stderr first, as it is and with no newline added; `\"\"` by \
+             default, which writes nothing.",
+        )],
         Some(StdTy::OptStr),
         "shows `prompt`, then reads one line the user types; `nil` at the end of input",
+    )
+    .giving(
+        "The line typed, without its line end; `nil` at the end of input, and at once in a \
+         service run, which has no user.",
     ),
     fun(
         Some("io"),
         "print",
-        &[pos("text", StdTy::Str)],
+        &[pos("text", StdTy::Str).described("The text to write, as it is.")],
         None,
         "writes `text` to stdout as it is",
-    ),
+    )
+    .giving("Nothing: it is a statement only."),
     fun(
         Some("io"),
         "println",
-        &[default("text", StdTy::Str, "\"\"")],
+        &[default("text", StdTy::Str, "\"\"").described(
+            "The text to write before the newline, `\"\"` by default, which writes an empty \
+             line.",
+        )],
         None,
         "writes `text` and a newline to stdout",
-    ),
+    )
+    .giving("Nothing: it is a statement only."),
     fun(
         Some("io"),
         "eprintln",
-        &[default("text", StdTy::Str, "\"\"")],
+        &[default("text", StdTy::Str, "\"\"").described(
+            "The text to write before the newline, `\"\"` by default, which writes an empty \
+             line.",
+        )],
         None,
         "writes `text` and a newline to stderr",
-    ),
+    )
+    .giving("Nothing: it is a statement only."),
     // §14.12
-    loads(fun(
-        Some("os"),
-        "platform",
-        &[],
-        Some(StdTy::Str),
-        "the system afkd was built for: `\"linux\"`, `\"macos\"` or `\"windows\"`",
-    )),
-    loads(fun(
-        Some("os"),
-        "hostname",
-        &[],
-        Some(StdTy::Str),
-        "the machine's name",
-    )),
+    loads(
+        fun(
+            Some("os"),
+            "platform",
+            &[],
+            Some(StdTy::Str),
+            "the system afkd was built for: `\"linux\"`, `\"macos\"` or `\"windows\"`",
+        )
+        .giving("`\"linux\"`, `\"macos\"` or `\"windows\"`."),
+    ),
+    loads(
+        fun(
+            Some("os"),
+            "hostname",
+            &[],
+            Some(StdTy::Str),
+            "the machine's name",
+        )
+        .giving("The machine's name."),
+    ),
     fun(
         Some("os"),
         "which",
-        &[pos("name", StdTy::Str)],
+        &[pos("name", StdTy::Str).described("The program to look for on the `PATH`.")],
         Some(StdTy::OptStr),
         "the path of program `name` on `PATH`; `nil` when it is not there",
-    ),
+    )
+    .giving("The path of the program, or `nil` when it is not on the `PATH`."),
     // §14.14
     StdFn {
         error: Some(StdError::Of("re")),
-        ..loads(fun(
-            Some("re"),
-            "match",
-            RE_READ,
-            Some(StdTy::Bool),
-            "whether `pattern` matches anywhere in `s`; or the error of why the pattern is \
-             invalid",
-        ))
+        ..loads(
+            fun(
+                Some("re"),
+                "match",
+                RE_READ,
+                Some(StdTy::Bool),
+                "whether `pattern` matches anywhere in `s`; or the error of why the pattern is \
+                 invalid",
+            )
+            .giving(
+                "`Ok(true)` when the pattern matches anywhere in `s`; `^` and `$` anchor it to \
+                 the start and the end.",
+            )
+            .failing_with(
+                "Why the pattern is invalid, as `message`: `invalid pattern \"<pattern>\" at \
+                 character <n>: <what>`, or `the pattern compiles past the 10 MiB size limit`.",
+            ),
+        )
     },
     StdFn {
         error: Some(StdError::Of("re")),
-        ..loads(fun(
-            Some("re"),
-            "find_all",
-            RE_READ,
-            Some(StdTy::StrList),
-            "every match in `s`, or its first group's text when the pattern has a group; or \
-             the error of why the pattern is invalid",
-        ))
+        ..loads(
+            fun(
+                Some("re"),
+                "find_all",
+                RE_READ,
+                Some(StdTy::StrList),
+                "every match in `s`, or its first group's text when the pattern has a group; or \
+                 the error of why the pattern is invalid",
+            )
+            .giving(
+                "`Ok` of each whole match from left to right, or each match's group 1 when the \
+                 pattern has a capturing group, `\"\"` where the group took no part.",
+            )
+            .failing_with(
+                "Why the pattern is invalid, as `message`: `invalid pattern \"<pattern>\" at \
+                 character <n>: <what>`, or `the pattern compiles past the 10 MiB size limit`.",
+            ),
+        )
     },
     StdFn {
         error: Some(StdError::Of("re")),
-        ..loads(fun(
-            Some("re"),
-            "replace",
-            &[
-                pos("pattern", StdTy::Str),
-                pos("s", StdTy::Str),
-                pos("replacement", StdTy::Str),
-            ],
-            Some(StdTy::Str),
-            "`s` with every match replaced, `$1` naming a group; or the error of why the \
-             pattern is invalid",
-        ))
+        ..loads(
+            fun(
+                Some("re"),
+                "replace",
+                &[
+                    pos("pattern", StdTy::Str).described(
+                        "The regular expression, in the syntax of Rust's `regex` crate, with no \
+                         backreferences or look-around.",
+                    ),
+                    pos("s", StdTy::Str).described("The text to search."),
+                    pos("replacement", StdTy::Str).described(
+                        "What each match is replaced by: `$1` and `${1}` write group 1's text, \
+                         `$name` that of the group `(?P<name>…)` names, and `$$` a `$`.",
+                    ),
+                ],
+                Some(StdTy::Str),
+                "`s` with every match replaced, `$1` naming a group; or the error of why the \
+                 pattern is invalid",
+            )
+            .giving("`Ok` of `s` with every match replaced.")
+            .failing_with(
+                "Why the pattern is invalid, as `message`: `invalid pattern \"<pattern>\" at \
+                 character <n>: <what>`, or `the pattern compiles past the 10 MiB size limit`.",
+            ),
+        )
     },
     // §14.15
-    loads(fun(
-        Some("math"),
-        "round",
-        &[
-            pos("x", StdTy::Float),
-            named_default("places", StdTy::Int, "0"),
-        ],
-        Some(StdTy::Float),
-        "`x` rounded half away from zero to `places` decimals",
-    )),
-    loads(fun(
-        Some("math"),
-        "floor",
-        &[pos("x", StdTy::Float)],
-        Some(StdTy::Float),
-        "the greatest whole number not above `x`",
-    )),
-    loads(fun(
-        Some("math"),
-        "ceil",
-        &[pos("x", StdTy::Float)],
-        Some(StdTy::Float),
-        "the least whole number not below `x`",
-    )),
-    loads(fun(
-        Some("math"),
-        "abs",
-        &[pos("x", StdTy::Number)],
-        Some(StdTy::Number),
-        "`x` without its sign, an `int` for an `int` and a `float` for a `float`",
-    )),
-    loads(fun(
-        Some("math"),
-        "pow",
-        &[pos("x", StdTy::Float), pos("y", StdTy::Float)],
-        Some(StdTy::Float),
-        "`x` to the power `y`",
-    )),
-    loads(fun(
-        Some("math"),
-        "min",
-        &[pos("xs", StdTy::Numbers)],
-        Some(StdTy::Number),
-        "the least item of a `list[int]` or a `list[float]`, the first of equals",
-    )),
-    loads(fun(
-        Some("math"),
-        "max",
-        &[pos("xs", StdTy::Numbers)],
-        Some(StdTy::Number),
-        "the greatest item of a `list[int]` or a `list[float]`, the first of equals",
-    )),
-    loads(fun(
-        Some("math"),
-        "sum",
-        &[pos("xs", StdTy::Numbers)],
-        Some(StdTy::Number),
-        "the items of a `list[int]` or a `list[float]` added from left to right; `0` or `0.0` \
-         when it is empty",
-    )),
+    loads(
+        fun(
+            Some("math"),
+            "round",
+            &[
+                pos("x", StdTy::Float).described("The number to round."),
+                named_default("places", StdTy::Int, "0").described(
+                    "How many decimals to keep, `0` by default; it cannot be negative.",
+                ),
+            ],
+            Some(StdTy::Float),
+            "`x` rounded half away from zero to `places` decimals",
+        )
+        .giving("`x` rounded half away from zero to `places` decimals, as a `float`.")
+        .faulting(&["<fn>: places cannot be negative, found <n>"]),
+    ),
+    loads(
+        fun(
+            Some("math"),
+            "floor",
+            &[pos("x", StdTy::Float).described("The number to round down.")],
+            Some(StdTy::Float),
+            "the greatest whole number not above `x`",
+        )
+        .giving("The greatest whole number not above `x`, as a `float`."),
+    ),
+    loads(
+        fun(
+            Some("math"),
+            "ceil",
+            &[pos("x", StdTy::Float).described("The number to round up.")],
+            Some(StdTy::Float),
+            "the least whole number not below `x`",
+        )
+        .giving("The least whole number not below `x`, as a `float`."),
+    ),
+    loads(
+        fun(
+            Some("math"),
+            "abs",
+            &[pos("x", StdTy::Number).described("An `int` or a `float`.")],
+            Some(StdTy::Number),
+            "`x` without its sign, an `int` for an `int` and a `float` for a `float`",
+        )
+        .giving("`x` without its sign: an `int` for an `int` and a `float` for a `float`.")
+        .faulting(&["<fn>: integer overflow"]),
+    ),
+    loads(
+        fun(
+            Some("math"),
+            "pow",
+            &[
+                pos("x", StdTy::Float).described("The base."),
+                pos("y", StdTy::Float).described("The exponent."),
+            ],
+            Some(StdTy::Float),
+            "`x` to the power `y`",
+        )
+        .giving("`x` to the power `y`, as a `float`.")
+        .faulting(&[
+            "<fn>: <x> to the power <y> is not a real number",
+            "<fn>: float overflow",
+            "<fn>: division by zero",
+        ]),
+    ),
+    loads(
+        fun(
+            Some("math"),
+            "min",
+            &[pos("xs", StdTy::Numbers).described("A `list[int]` or a `list[float]`.")],
+            Some(StdTy::Number),
+            "the least item of a `list[int]` or a `list[float]`, the first of equals",
+        )
+        .giving("The least item, an `int` for a `list[int]` and a `float` for a `list[float]`.")
+        .faulting(&["<fn>: the list is empty"]),
+    ),
+    loads(
+        fun(
+            Some("math"),
+            "max",
+            &[pos("xs", StdTy::Numbers).described("A `list[int]` or a `list[float]`.")],
+            Some(StdTy::Number),
+            "the greatest item of a `list[int]` or a `list[float]`, the first of equals",
+        )
+        .giving("The greatest item, an `int` for a `list[int]` and a `float` for a `list[float]`.")
+        .faulting(&["<fn>: the list is empty"]),
+    ),
+    loads(
+        fun(
+            Some("math"),
+            "sum",
+            &[pos("xs", StdTy::Numbers).described("A `list[int]` or a `list[float]`.")],
+            Some(StdTy::Number),
+            "the items of a `list[int]` or a `list[float]` added from left to right; `0` or `0.0` \
+             when it is empty",
+        )
+        .giving(
+            "The total, an `int` for a `list[int]` and a `float` for a `list[float]`; `0` or \
+             `0.0` for an empty list.",
+        )
+        .faulting(&["<fn>: integer overflow", "<fn>: float overflow"]),
+    ),
     // §14.16
     StdFn {
         error: Some(StdError::Of("csv")),
-        ..loads(fun(
-            Some("csv"),
-            "decode",
-            CSV_DECODE,
-            Some(StdTy::StrMapList),
-            "each row after the header as a map from the header's names to its fields; or the \
-             error of where the text is not CSV",
-        ))
+        ..loads(
+            fun(
+                Some("csv"),
+                "decode",
+                CSV_DECODE,
+                Some(StdTy::StrMapList),
+                "each row after the header as a map from the header's names to its fields; or the \
+                 error of where the text is not CSV",
+            )
+            .giving(
+                "`Ok` of one map per row after the header, from the header's names to the row's \
+                 fields; empty text or a header alone gives `Ok([])`.",
+            )
+            .failing_with(
+                "Where the text is not CSV: its `line` and `column`, counted from 1, say where \
+                 the first fault starts, and its `message` says where and what.",
+            )
+            .faulting(CSV_FAULTS),
+        )
     },
     StdFn {
         error: Some(StdError::Of("csv")),
-        ..loads(fun(
-            Some("csv"),
-            "decode_rows",
-            CSV_DECODE,
-            Some(StdTy::StrListList),
-            "every row as its fields, the first row included; or the error of where the text \
-             is not CSV",
-        ))
+        ..loads(
+            fun(
+                Some("csv"),
+                "decode_rows",
+                CSV_DECODE,
+                Some(StdTy::StrListList),
+                "every row as its fields, the first row included; or the error of where the text \
+                 is not CSV",
+            )
+            .giving(
+                "`Ok` of every row as a list of its fields, the first row included; empty text \
+                 gives `Ok([])`.",
+            )
+            .failing_with(
+                "Where the text is not CSV: its `line` and `column`, counted from 1, say where \
+                 the first fault starts, and its `message` says where and what.",
+            )
+            .faulting(CSV_FAULTS),
+        )
     },
-    loads(fun(
-        Some("csv"),
-        "encode",
-        &[
-            pos("rows", StdTy::StrListList),
-            named_default("sep", StdTy::Str, "\",\""),
-        ],
-        Some(StdTy::Str),
-        "the rows as CSV text, each ending in `\\n`, a field quoted where it holds the \
-         separator, a `\"`, a `\\r` or a `\\n`",
-    )),
+    loads(
+        fun(
+            Some("csv"),
+            "encode",
+            &[
+                pos("rows", StdTy::StrListList)
+                    .described("The rows to write, each a list of its fields."),
+                named_default("sep", StdTy::Str, "\",\"").described(
+                    "The separator between fields, `\",\"` by default: one character other \
+                     than `\"`, `\\r` and `\\n`.",
+                ),
+            ],
+            Some(StdTy::Str),
+            "the rows as CSV text, each ending in `\\n`, a field quoted where it holds the \
+             separator, a `\"`, a `\\r` or a `\\n`",
+        )
+        .giving("The CSV text, each row ending in `\\n`; it cannot fail.")
+        .faulting(CSV_FAULTS),
+    ),
     // §14.17
     StdFn {
         error: Some(StdError::Http),
@@ -1513,13 +2349,19 @@ static FUNCTIONS: &[StdFn] = &[
             Some("net"),
             "http_get",
             &[
-                pos("url", StdTy::Str),
-                named_default("headers", StdTy::Env, "{ }"),
-                named_default("timeout", StdTy::Duration, "30s"),
+                pos("url", StdTy::Str).described(
+                    "The URL, sent as written with each space and each byte past ASCII \
+                     percent-encoded.",
+                ),
+                HTTP_HEADERS,
+                HTTP_TIMEOUT,
             ],
             Some(StdTy::HttpResponse),
             "the response to a `GET` of `url`; or the error of why no answer came",
         )
+        .giving(HTTP_RETURNS)
+        .failing_with(HTTP_ERRORS)
+        .faulting(HTTP_FAULTS)
     },
     StdFn {
         error: Some(StdError::Http),
@@ -1527,15 +2369,24 @@ static FUNCTIONS: &[StdFn] = &[
             Some("net"),
             "http_post",
             &[
-                pos("url", StdTy::Str),
-                pos("body", StdTy::Str),
-                named_default("headers", StdTy::Env, "{ }"),
-                named_default("timeout", StdTy::Duration, "30s"),
+                pos("url", StdTy::Str).described(
+                    "The URL, sent as written with each space and each byte past ASCII \
+                     percent-encoded.",
+                ),
+                pos("body", StdTy::Str).described(
+                    "The body, always sent; it goes out as `application/json` when it parses \
+                     as one JSON value and as `text/plain; charset=utf-8` otherwise.",
+                ),
+                HTTP_HEADERS,
+                HTTP_TIMEOUT,
             ],
             Some(StdTy::HttpResponse),
             "the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; \
              or the error of why no answer came",
         )
+        .giving(HTTP_RETURNS)
+        .failing_with(HTTP_ERRORS)
+        .faulting(HTTP_FAULTS)
     },
     StdFn {
         error: Some(StdError::Http),
@@ -1543,178 +2394,277 @@ static FUNCTIONS: &[StdFn] = &[
             Some("net"),
             "http_request",
             &[
-                pos("method", StdTy::Str),
-                pos("url", StdTy::Str),
-                named_default("body", StdTy::Str, "\"\""),
-                named_default("headers", StdTy::Env, "{ }"),
-                named_default("timeout", StdTy::Duration, "30s"),
+                pos("method", StdTy::Str).described(
+                    "The HTTP method, upper-cased before it is sent; any method is sent, \
+                     `PURGE` and `REPORT` too.",
+                ),
+                pos("url", StdTy::Str).described(
+                    "The URL, sent as written with each space and each byte past ASCII \
+                     percent-encoded.",
+                ),
+                named_default("body", StdTy::Str, "\"\"").described(
+                    "The body, `\"\"` by default, which sends no body and no content type.",
+                ),
+                HTTP_HEADERS,
+                HTTP_TIMEOUT,
             ],
             Some(StdTy::HttpResponse),
             "the response to a request of any `method` to `url`; or the error of why no answer \
              came",
         )
+        .giving(HTTP_RETURNS)
+        .failing_with(HTTP_ERRORS)
+        .faulting(HTTP_FAULTS)
     },
     // §14.18
-    loads(fun(
-        Some("path"),
-        "join",
-        &[pos("parts", StdTy::StrList)],
-        Some(StdTy::Str),
-        "`parts` joined by one separator each, empty parts dropped and no separator doubled \
-         where two parts meet",
-    )),
-    loads(fun(
-        Some("path"),
-        "base",
-        &[pos("p", StdTy::Str)],
-        Some(StdTy::Str),
-        "the last name in `p`, trailing separators ignored",
-    )),
-    loads(fun(
-        Some("path"),
-        "dir",
-        &[pos("p", StdTy::Str)],
-        Some(StdTy::Str),
-        "`p` without its last name; `\".\"` when it has no directory",
-    )),
-    loads(fun(
-        Some("path"),
-        "ext",
-        &[pos("p", StdTy::Str)],
-        Some(StdTy::Str),
-        "the last name's extension from its last `.`, or `\"\"`",
-    )),
+    loads(
+        fun(
+            Some("path"),
+            "join",
+            &[pos("parts", StdTy::StrList).described("The parts to join.")],
+            Some(StdTy::Str),
+            "`parts` joined by one separator each, empty parts dropped and no separator doubled \
+             where two parts meet",
+        )
+        .giving("The joined path."),
+    ),
+    loads(
+        fun(
+            Some("path"),
+            "base",
+            &[pos("p", StdTy::Str).described("The path to read.")],
+            Some(StdTy::Str),
+            "the last name in `p`, trailing separators ignored",
+        )
+        .giving("The last name in `p`."),
+    ),
+    loads(
+        fun(
+            Some("path"),
+            "dir",
+            &[pos("p", StdTy::Str).described("The path to read.")],
+            Some(StdTy::Str),
+            "`p` without its last name; `\".\"` when it has no directory",
+        )
+        .giving("`p` without its last name, or `\".\"` when it has no directory."),
+    ),
+    loads(
+        fun(
+            Some("path"),
+            "ext",
+            &[pos("p", StdTy::Str).described("The path to read.")],
+            Some(StdTy::Str),
+            "the last name's extension from its last `.`, or `\"\"`",
+        )
+        .giving("The last name's extension from its last `.`, or `\"\"` when it has none."),
+    ),
     fun(
         Some("path"),
         "abs",
-        &[pos("p", StdTy::Str)],
+        &[pos("p", StdTy::Str).described("The path to make absolute.")],
         Some(StdTy::Str),
         "`p` joined onto the current directory, or `p` when it is absolute",
-    ),
+    )
+    .giving("`p` joined onto the current directory, or `p` itself when it is absolute."),
     fun(
         Some("path"),
         "home",
         &[],
         Some(StdTy::OptStr),
         "the daemon's home directory; `nil` when it is unset or empty",
-    ),
+    )
+    .giving("The daemon's home directory, or `nil` when it is unset or empty."),
     // §14.19
-    loads(fun(
-        Some("str"),
-        "split",
-        &[pos("s", StdTy::Str), pos("sep", StdTy::Str)],
-        Some(StdTy::StrList),
-        "`s` cut at every `sep`, which is dropped; its characters when `sep` is `\"\"`",
-    )),
-    loads(fun(
-        Some("str"),
-        "join",
-        &[pos("xs", StdTy::StrList), pos("sep", StdTy::Str)],
-        Some(StdTy::Str),
-        "the strings of `xs` with `sep` between each two",
-    )),
-    loads(fun(
-        Some("str"),
-        "lines",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::StrList),
-        "the lines of `s`, each without its `\\n` or `\\r\\n`; no empty last line after a final \
-         line end",
-    )),
-    loads(fun(
-        Some("str"),
-        "trim",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::Str),
-        "`s` without the whitespace at either end",
-    )),
-    loads(fun(
-        Some("str"),
-        "trim_start",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::Str),
-        "`s` without the whitespace at its start",
-    )),
-    loads(fun(
-        Some("str"),
-        "trim_end",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::Str),
-        "`s` without the whitespace at its end",
-    )),
-    loads(fun(
-        Some("str"),
-        "replace",
-        &[
-            pos("s", StdTy::Str),
-            pos("old", StdTy::Str),
-            pos("new", StdTy::Str),
-        ],
-        Some(StdTy::Str),
-        "`s` with every `old` replaced by `new`, left to right",
-    )),
-    loads(fun(
-        Some("str"),
-        "contains",
-        &[pos("s", StdTy::Str), pos("sub", StdTy::Str)],
-        Some(StdTy::Bool),
-        "whether `sub` occurs in `s`",
-    )),
-    loads(fun(
-        Some("str"),
-        "starts_with",
-        &[pos("s", StdTy::Str), pos("prefix", StdTy::Str)],
-        Some(StdTy::Bool),
-        "whether `s` begins with `prefix`",
-    )),
-    loads(fun(
-        Some("str"),
-        "ends_with",
-        &[pos("s", StdTy::Str), pos("suffix", StdTy::Str)],
-        Some(StdTy::Bool),
-        "whether `s` ends with `suffix`",
-    )),
-    loads(fun(
-        Some("str"),
-        "lower",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::Str),
-        "`s` in lower case, by Unicode's case mapping",
-    )),
-    loads(fun(
-        Some("str"),
-        "upper",
-        &[pos("s", StdTy::Str)],
-        Some(StdTy::Str),
-        "`s` in upper case, by Unicode's case mapping",
-    )),
-    loads(fun(
-        Some("str"),
-        "slice",
-        &[
-            pos("s", StdTy::Str),
-            pos("from", StdTy::Int),
-            named_default("to", StdTy::OptInt, "nil"),
-        ],
-        Some(StdTy::Str),
-        "the characters of `s` from `from` up to `to`, clamped to its length",
-    )),
+    loads(
+        fun(
+            Some("str"),
+            "split",
+            &[
+                pos("s", StdTy::Str).described("The text to cut."),
+                pos("sep", StdTy::Str).described(
+                    "What to cut at, dropped from the result; `\"\"` cuts it into its \
+                     characters.",
+                ),
+            ],
+            Some(StdTy::StrList),
+            "`s` cut at every `sep`, which is dropped; its characters when `sep` is `\"\"`",
+        )
+        .giving("The pieces of `s` between the occurrences of `sep`."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "join",
+            &[
+                pos("xs", StdTy::StrList).described("The strings to join."),
+                pos("sep", StdTy::Str).described("What goes between each two strings."),
+            ],
+            Some(StdTy::Str),
+            "the strings of `xs` with `sep` between each two",
+        )
+        .giving("The strings of `xs` with `sep` between each two."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "lines",
+            &[pos("s", StdTy::Str).described("The text to cut into lines.")],
+            Some(StdTy::StrList),
+            "the lines of `s`, each without its `\\n` or `\\r\\n`; no empty last line after a final \
+             line end",
+        )
+        .giving(
+            "The lines of `s`, each without its line end and with no empty last line after a \
+             final one.",
+        ),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "trim",
+            &[pos("s", StdTy::Str).described("The text to trim.")],
+            Some(StdTy::Str),
+            "`s` without the whitespace at either end",
+        )
+        .giving("`s` without the whitespace at either end."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "trim_start",
+            &[pos("s", StdTy::Str).described("The text to trim.")],
+            Some(StdTy::Str),
+            "`s` without the whitespace at its start",
+        )
+        .giving("`s` without the whitespace at its start."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "trim_end",
+            &[pos("s", StdTy::Str).described("The text to trim.")],
+            Some(StdTy::Str),
+            "`s` without the whitespace at its end",
+        )
+        .giving("`s` without the whitespace at its end."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "replace",
+            &[
+                pos("s", StdTy::Str).described("The text to change."),
+                pos("old", StdTy::Str).described("What to replace, wherever it occurs."),
+                pos("new", StdTy::Str).described("What each occurrence becomes."),
+            ],
+            Some(StdTy::Str),
+            "`s` with every `old` replaced by `new`, left to right",
+        )
+        .giving("`s` with every `old` replaced by `new`, left to right."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "contains",
+            &[
+                pos("s", StdTy::Str).described("The text to search."),
+                pos("sub", StdTy::Str).described("The text to look for."),
+            ],
+            Some(StdTy::Bool),
+            "whether `sub` occurs in `s`",
+        )
+        .giving("`true` when `sub` occurs in `s`."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "starts_with",
+            &[
+                pos("s", StdTy::Str).described("The text to test."),
+                pos("prefix", StdTy::Str).described("The text it may begin with."),
+            ],
+            Some(StdTy::Bool),
+            "whether `s` begins with `prefix`",
+        )
+        .giving("`true` when `s` begins with `prefix`."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "ends_with",
+            &[
+                pos("s", StdTy::Str).described("The text to test."),
+                pos("suffix", StdTy::Str).described("The text it may end with."),
+            ],
+            Some(StdTy::Bool),
+            "whether `s` ends with `suffix`",
+        )
+        .giving("`true` when `s` ends with `suffix`."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "lower",
+            &[pos("s", StdTy::Str).described("The text to change.")],
+            Some(StdTy::Str),
+            "`s` in lower case, by Unicode's case mapping",
+        )
+        .giving("`s` in lower case, by Unicode's case mapping."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "upper",
+            &[pos("s", StdTy::Str).described("The text to change.")],
+            Some(StdTy::Str),
+            "`s` in upper case, by Unicode's case mapping",
+        )
+        .giving("`s` in upper case, by Unicode's case mapping."),
+    ),
+    loads(
+        fun(
+            Some("str"),
+            "slice",
+            &[
+                pos("s", StdTy::Str).described("The text to cut from."),
+                pos("from", StdTy::Int).described("The index of the first character to keep."),
+                named_default("to", StdTy::OptInt, "nil").described(
+                    "The index to stop before, `nil` by default, which keeps the rest; both are \
+                     clamped to the length.",
+                ),
+            ],
+            Some(StdTy::Str),
+            "the characters of `s` from `from` up to `to`, clamped to its length",
+        )
+        .giving("The characters of `s` from `from` up to `to`."),
+    ),
     // §14.13
-    loads(fun(
-        Some("str"),
-        "sha256",
-        &[pos("text", StdTy::Str)],
-        Some(StdTy::Str),
-        "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
-    )),
+    loads(
+        fun(
+            Some("str"),
+            "sha256",
+            &[pos("text", StdTy::Str).described("The text to hash, as its UTF-8 bytes.")],
+            Some(StdTy::Str),
+            "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
+        )
+        .giving("The SHA-256 of `text` as 64 lowercase hex digits."),
+    ),
     // §14.20
     fun(
         Some(RND),
         "int",
-        &[pos("from", StdTy::Int), pos("to", StdTy::Int)],
+        &[
+            pos("from", StdTy::Int).described("The least number that may be drawn."),
+            pos("to", StdTy::Int)
+                .described("The bound, which is never drawn; it must be above `from`."),
+        ],
         Some(StdTy::Int),
         "a whole number from `from` up to but not including `to`; a `to` at or below `from` \
          fails the run",
+    )
+    .giving(
+        "A whole number from `from` up to but not including `to`, each as likely as any \
+         other.",
     ),
     fun(
         Some(RND),
@@ -1722,171 +2672,278 @@ static FUNCTIONS: &[StdFn] = &[
         &[],
         Some(StdTy::Float),
         "a number from `0.0` up to but not including `1.0`",
-    ),
+    )
+    .giving("A number from `0.0` up to but not including `1.0`."),
     fun(
         Some(RND),
         "uuid_v4",
         &[],
         Some(StdTy::Str),
         "a random version 4 UUID, lowercase and hyphenated",
-    ),
+    )
+    .giving("A random version 4 UUID, 36 lowercase characters in hyphenated groups."),
     // §14.21
-    loads(fun(
-        Some(FN),
-        "map",
-        &MAPS,
-        Some(StdTy::Mapped),
-        "each item of `xs` through `f`, in order",
-    )),
-    loads(fun(
-        Some(FN),
-        "filter",
-        &KEEPS,
-        Some(StdTy::Same),
-        "the items of `xs` that `keep` returns `true` for, in order",
-    )),
-    loads(fun(
-        Some(FN),
-        "any",
-        &TESTS,
-        Some(StdTy::Bool),
-        "whether some item of `xs` passes `test`; `false` for an empty list",
-    )),
-    loads(fun(
-        Some(FN),
-        "all",
-        &TESTS,
-        Some(StdTy::Bool),
-        "whether every item of `xs` passes `test`; `true` for an empty list",
-    )),
-    loads(fun(
-        Some(FN),
-        "find",
-        &TESTS,
-        Some(StdTy::Found),
-        "the first item of `xs` that passes `test`, or `nil`",
-    )),
-    loads(fun(
-        Some(FN),
-        "sort_by",
-        &KEYS,
-        Some(StdTy::Same),
-        "the items of `xs` in the order `list.sort` gives their keys, equal keys keeping their \
-         order",
-    )),
-    loads(fun(
-        Some(FN),
-        "compose",
-        &COMPOSES,
-        Some(StdTy::Composed),
-        "a proc value that runs `f`, then `g` on its result",
-    )),
-    loads(fun(
-        Some(FN),
-        "partial",
-        &[pos("p", StdTy::Proc)],
-        Some(StdTy::Bound),
-        "a proc value of `p` with each parameter written after it set to a copy of its value (§6.6)",
-    )),
+    loads(
+        fun(
+            Some(FN),
+            "map",
+            &MAPS,
+            Some(StdTy::Mapped),
+            "each item of `xs` through `f`, in order",
+        )
+        .giving("A new list of what `f` returned for each item, in order; `xs` is left as it was.")
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(FN),
+            "filter",
+            &KEEPS,
+            Some(StdTy::Same),
+            "the items of `xs` that `keep` returns `true` for, in order",
+        )
+        .giving("A new list of the items `keep` returned `true` for, in order.")
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(FN),
+            "any",
+            &TESTS,
+            Some(StdTy::Bool),
+            "whether some item of `xs` passes `test`; `false` for an empty list",
+        )
+        .giving(
+            "`true` when some item passes, stopping at the first that does; `false` for an \
+             empty list.",
+        )
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(FN),
+            "all",
+            &TESTS,
+            Some(StdTy::Bool),
+            "whether every item of `xs` passes `test`; `true` for an empty list",
+        )
+        .giving(
+            "`true` when every item passes, stopping at the first that does not; `true` for an \
+             empty list.",
+        )
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(FN),
+            "find",
+            &TESTS,
+            Some(StdTy::Found),
+            "the first item of `xs` that passes `test`, or `nil`",
+        )
+        .giving("The first item that passes, stopping there, or `nil` when none does.")
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(FN),
+            "sort_by",
+            &KEYS,
+            Some(StdTy::Same),
+            "the items of `xs` in the order `list.sort` gives their keys, equal keys keeping their \
+             order",
+        )
+        .giving(
+            "A new list of the items ordered by their keys, `key` called once for each item; \
+             items with equal keys keep their order.",
+        )
+        .faulting(PROC_FAULTS),
+    ),
+    loads(
+        fun(
+            Some(FN),
+            "compose",
+            &COMPOSES,
+            Some(StdTy::Composed),
+            "a proc value that runs `f`, then `g` on its result",
+        )
+        .giving("A proc value that runs `f`, then `g` on what `f` returned; it calls nothing now."),
+    ),
+    loads(
+        fun(
+            Some(FN),
+            "partial",
+            &[pos("p", StdTy::Proc).described(
+                "The proc, named directly; every other argument sets one of its parameters by \
+                 name.",
+            )],
+            Some(StdTy::Bound),
+            "a proc value of `p` with each parameter written after it set to a copy of its value (§6.6)",
+        )
+        .giving(
+            "A proc value of the parameters `p` has left, with each one written set to a copy \
+             of its value; it calls nothing now.",
+        ),
+    ),
     // §14.24
     fun(
         Some(LIST),
         "push",
-        &[mut_pos("xs", StdTy::Items), pos("x", StdTy::Added)],
+        &[
+            mut_pos("xs", StdTy::Items)
+                .described("The caller's list, passed with `mut`, which the call changes."),
+            pos("x", StdTy::Added).described("The item to add, of the list's item type."),
+        ],
         None,
         "adds `x` at the end of the caller's `xs`, as a `mut` argument changes it (§3.7)",
+    )
+    .giving("Nothing: it changes the caller's `xs` and is a statement only."),
+    loads(
+        fun(
+            Some(LIST),
+            "concat",
+            &[
+                pos("a", StdTy::Items).described("The list whose items come first."),
+                pos("b", StdTy::Joined).described("The list whose items come after."),
+            ],
+            Some(StdTy::Same),
+            "a new list of the items of `a`, then those of `b`; both are left as they were",
+        )
+        .giving("A new list of the items of `a`, then those of `b`."),
     ),
-    loads(fun(
-        Some(LIST),
-        "concat",
-        &[pos("a", StdTy::Items), pos("b", StdTy::Joined)],
-        Some(StdTy::Same),
-        "a new list of the items of `a`, then those of `b`; both are left as they were",
-    )),
-    loads(fun(
-        Some(LIST),
-        "contains",
-        &[pos("xs", StdTy::AnyList), pos("x", StdTy::Item)],
-        Some(StdTy::Bool),
-        "whether an item of list `xs` equals `x` (§3.3)",
-    )),
-    loads(fun(
-        Some(LIST),
-        "sort",
-        &[pos("xs", StdTy::Ordered)],
-        Some(StdTy::Same),
-        "the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3)",
-    )),
-    loads(fun(
-        Some(LIST),
-        "reverse",
-        &[pos("xs", StdTy::AnyList)],
-        Some(StdTy::Same),
-        "the items of `xs`, last first",
-    )),
-    loads(fun(
-        Some(LIST),
-        "unique",
-        &[pos("xs", StdTy::ComparableList)],
-        Some(StdTy::Same),
-        "the items of `xs` without repeats, the first of each kept in order (§3.3)",
-    )),
-    loads(fun(
-        Some(LIST),
-        "slice",
-        &[
-            pos("xs", StdTy::AnyList),
-            pos("from", StdTy::Int),
-            named_default("to", StdTy::OptInt, "nil"),
-        ],
-        Some(StdTy::Same),
-        "the items of `xs` from `from` up to `to`, clamped to its length",
-    )),
+    loads(
+        fun(
+            Some(LIST),
+            "contains",
+            &[
+                pos("xs", StdTy::AnyList).described("The list to search."),
+                pos("x", StdTy::Item).described("The item to look for, compared with `==`."),
+            ],
+            Some(StdTy::Bool),
+            "whether an item of list `xs` equals `x` (§3.3)",
+        )
+        .giving("`true` when an item of `xs` equals `x`."),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "sort",
+            &[pos("xs", StdTy::Ordered)
+                .described("A list of strings, ints or floats.")],
+            Some(StdTy::Same),
+            "the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3)",
+        )
+        .giving(
+            "A new list of the items in order, strings byte-wise and numbers from least to \
+             greatest.",
+        ),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "reverse",
+            &[pos("xs", StdTy::AnyList).described("The list to reverse.")],
+            Some(StdTy::Same),
+            "the items of `xs`, last first",
+        )
+        .giving("A new list of the items of `xs`, last first."),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "unique",
+            &[pos("xs", StdTy::ComparableList)
+                .described("A list whose items compare with `==`.")],
+            Some(StdTy::Same),
+            "the items of `xs` without repeats, the first of each kept in order (§3.3)",
+        )
+        .giving("A new list of the items without repeats, the first of each kept in order."),
+    ),
+    loads(
+        fun(
+            Some(LIST),
+            "slice",
+            &[
+                pos("xs", StdTy::AnyList).described("The list to cut from."),
+                pos("from", StdTy::Int).described("The index of the first item to keep."),
+                named_default("to", StdTy::OptInt, "nil").described(
+                    "The index to stop before, `nil` by default, which keeps the rest; both are \
+                     clamped to the length.",
+                ),
+            ],
+            Some(StdTy::Same),
+            "the items of `xs` from `from` up to `to`, clamped to its length",
+        )
+        .giving("A new list of the items from `from` up to `to`."),
+    ),
     // §14.25
-    loads(fun(
-        Some(MAP),
-        "keys",
-        &[pos("m", StdTy::AnyMap)],
-        Some(StdTy::Keys),
-        "the keys of map `m` in byte-wise order",
-    )),
-    loads(fun(
-        Some(MAP),
-        "values",
-        &[pos("m", StdTy::AnyMap)],
-        Some(StdTy::Values),
-        "the values of map `m`, in the order of its keys",
-    )),
-    loads(fun(
-        Some(MAP),
-        "has_key",
-        &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
-        Some(StdTy::Bool),
-        "whether map `m` holds `key` (§3.3)",
-    )),
+    loads(
+        fun(
+            Some(MAP),
+            "keys",
+            &[pos("m", StdTy::AnyMap).described("The map to read.")],
+            Some(StdTy::Keys),
+            "the keys of map `m` in byte-wise order",
+        )
+        .giving("A list of the keys of `m` in byte-wise order."),
+    ),
+    loads(
+        fun(
+            Some(MAP),
+            "values",
+            &[pos("m", StdTy::AnyMap).described("The map to read.")],
+            Some(StdTy::Values),
+            "the values of map `m`, in the order of its keys",
+        )
+        .giving("A list of the values of `m`, in the order of its keys."),
+    ),
+    loads(
+        fun(
+            Some(MAP),
+            "has_key",
+            &[
+                pos("m", StdTy::AnyMap).described("The map to search."),
+                pos("key", StdTy::Key).described("The key to look for."),
+            ],
+            Some(StdTy::Bool),
+            "whether map `m` holds `key` (§3.3)",
+        )
+        .giving("`true` when `m` holds `key`."),
+    ),
     fun(
         Some(MAP),
         "delete",
-        &[mut_pos("m", StdTy::Entries), pos("key", StdTy::Removed)],
+        &[
+            mut_pos("m", StdTy::Entries)
+                .described("The caller's map, passed with `mut`, which the call changes."),
+            pos("key", StdTy::Removed).described("The key to remove."),
+        ],
         None,
         "removes `key` from the caller's `m`, as a `mut` argument changes it (§4.4); a statement \
          only",
-    ),
+    )
+    .giving("Nothing: it changes the caller's `m` and is a statement only."),
     // §14.26
-    loads(fun(
-        Some(RESULT),
-        "is_ok",
-        &[pos("r", StdTy::Fallible)],
-        Some(StdTy::Bool),
-        "whether `r` is an `Ok`",
-    )),
-    loads(fun(
-        Some(RESULT),
-        "is_err",
-        &[pos("r", StdTy::Fallible)],
-        Some(StdTy::Bool),
-        "whether `r` is an `Err`",
-    )),
+    loads(
+        fun(
+            Some(RESULT),
+            "is_ok",
+            &[pos("r", StdTy::Fallible).described("The result to test.")],
+            Some(StdTy::Bool),
+            "whether `r` is an `Ok`",
+        )
+        .giving("`true` when `r` is an `Ok`."),
+    ),
+    loads(
+        fun(
+            Some(RESULT),
+            "is_err",
+            &[pos("r", StdTy::Fallible).described("The result to test.")],
+            Some(StdTy::Bool),
+            "whether `r` is an `Err`",
+        )
+        .giving("`true` when `r` is an `Err`."),
+    ),
 ];
 
 /// Members no namespace has that the checker recognises as meaning another: each is the
@@ -2039,6 +3096,90 @@ mod tests {
     /// `result[value, <ns>.Error]`: what a std call of package `ns` that can fail returns.
     fn result(value: Type, ns: &'static str) -> Type {
         Type::Result(Box::new(value), Box::new(Type::Error(ErrorOf::Std(ns))))
+    }
+
+    #[test]
+    fn a_fault_fills_in_the_qualified_name_of_its_function() {
+        let get = fun(Some("net"), "http_get", &[], None, "gets")
+            .faulting(&["<fn>'s timeout cannot be negative"]);
+        assert_eq!(
+            get.fault_messages(),
+            ["net.http_get's timeout cannot be negative"]
+        );
+        let agents = agent::fixture();
+        for kind in ["claude", "codex"] {
+            let session = find(Some(kind), SESSION, agents).unwrap();
+            assert_eq!(
+                session.fault_messages(),
+                [format!("{kind}.session: the key is empty")]
+            );
+            assert_eq!(session.qualified(), format!("{kind}.session"));
+        }
+        // Other placeholders stay as the reference writes them.
+        let lock = lookup(Some("fs"), "lock").unwrap();
+        assert_eq!(
+            lock.fault_messages(),
+            [
+                "fs.lock: could not open <path>: <reason>",
+                "stopped while waiting on lock <path>"
+            ]
+        );
+    }
+
+    #[test]
+    fn described_sets_only_the_description() {
+        let p = pos("path", StdTy::Str);
+        assert_eq!(p.description, "");
+        let q = p.described("The file.");
+        assert_eq!(q.description, "The file.");
+        assert_eq!(
+            (q.name, q.mutable, q.named_only, q.default),
+            ("path", false, false, None)
+        );
+        let d = named_default("timeout", StdTy::Duration, "10m").described("`10m`");
+        assert_eq!((d.named_only, d.default), (true, Some("10m")));
+        let f = fun(None, "len", &[], None, "counts");
+        assert_eq!((f.returns, f.error_messages, f.faults), ("", "", &[][..]));
+        let f = f.giving("a number").failing_with("never");
+        assert_eq!((f.returns, f.error_messages), ("a number", "never"));
+        assert_eq!(f.description, "counts");
+        assert_eq!(
+            effect(None, "x", &[], StdError::Daemon, "does").returns,
+            "`Ok()` when it is done"
+        );
+    }
+
+    #[test]
+    fn service_actions_and_exec_name_their_faults() {
+        for verb in ["start", "stop", "restart", "run"] {
+            let f = lookup(Some("afkd"), verb).unwrap();
+            assert_eq!(
+                f.fault_messages(),
+                [
+                    format!("afkd.{verb} cannot wait on the running service"),
+                    format!("afkd.{verb}'s timeout cannot be negative"),
+                ]
+            );
+        }
+        assert_eq!(
+            lookup(None, "exec").unwrap().fault_messages(),
+            [
+                "exec's command list is empty",
+                "exec's timeout cannot be negative"
+            ]
+        );
+        assert_eq!(
+            lookup(None, "sh").unwrap().fault_messages(),
+            ["sh's timeout cannot be negative"]
+        );
+        assert_eq!(
+            lookup(Some("fn"), "map").unwrap().fault_messages(),
+            ["<the reason the proc fails with>"]
+        );
+        assert_eq!(
+            lookup(None, "fail").unwrap().fault_messages(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

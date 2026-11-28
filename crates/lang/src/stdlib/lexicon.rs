@@ -23,6 +23,10 @@ A function whose row says `yes` under At load also runs at load: in a constant, 
 parameter's default, and in a proc one of them calls ([§5.2](reference.md#52-constants)), \
 computing what it computes in a run.
 
+Each package's table is followed by one entry per function, with its signature, what it does, \
+each parameter, what it Returns, its Errors when it can fail, and the Faults that fail the run \
+instead of giving an error.
+
 Each function takes the value it works on as its first argument, so `x |> f(a)` is the call \
 `f(x, a)` and a chain of calls reads in the order it runs: \
 `lines[1] |> str.trim |> int.from_str` trims the line, then parses it \
@@ -31,25 +35,43 @@ Each function takes the value it works on as its first argument, so `x |> f(a)` 
 
 /// The lexicon of the standard library as one markdown page, for a load that knows the agent
 /// kinds `agents`: the prelude, then every std package in the collections' order, each with a
-/// table of its functions' signatures and descriptions.
+/// table of its functions' signatures and descriptions, and after it an entry for each
+/// function with its parameters, what it returns, its errors and its faults.
 ///
 /// # Errors
 ///
 /// A one-line message naming every function whose description is empty, spans lines or holds
 /// a `|`, which would break its table row; or every function whose namespace no package binds,
-/// which would have no place on the page.
+/// which would have no place on the page; or every function, parameter, return or errors text
+/// that is not described in full: a parameter without a description, or a defaulted one
+/// whose description does not name its default in backticks, a function without a returns
+/// text, a fallible function without an errors text, or an infallible one with one.
 pub fn std_lexicon(agents: &'static [AgentDecl]) -> Result<String, String> {
     let packages: Vec<PackageRef> = collection::all(agents).collect();
-    render(FUNCTIONS, &packages)
+    render(FUNCTIONS, agent_fns, &packages)
 }
 
 /// The lexicon of `functions`, grouped under the prelude and `packages`; an agent package's
-/// functions are its kind's own.
-fn render(functions: &[StdFn], packages: &[PackageRef]) -> Result<String, String> {
-    let undescribed: Vec<String> = functions
+/// functions are those `own` gives for its kind, and the page shows them beside `functions`.
+fn render(
+    functions: &[StdFn],
+    own: fn(&'static AgentDecl) -> Vec<StdFn>,
+    packages: &[PackageRef],
+) -> Result<String, String> {
+    let agent_owned: Vec<Vec<StdFn>> = packages
+        .iter()
+        .map(|package| package.agent().map_or_default(own))
+        .collect();
+    let shown: Vec<StdFn> = functions
+        .iter()
+        .copied()
+        .chain(agent_owned.iter().flatten().copied())
+        .collect();
+
+    let undescribed: Vec<String> = shown
         .iter()
         .filter(|f| !is_one_line(f.description))
-        .map(qualified)
+        .map(StdFn::qualified)
         .collect();
     if !undescribed.is_empty() {
         return Err(format!(
@@ -57,12 +79,12 @@ fn render(functions: &[StdFn], packages: &[PackageRef]) -> Result<String, String
             undescribed.join(", ")
         ));
     }
-    let homeless: Vec<String> = functions
+    let homeless: Vec<String> = shown
         .iter()
         .filter(|f| {
             f.ns.is_some_and(|ns| !packages.iter().any(|p| p.binds() == ns))
         })
-        .map(qualified)
+        .map(StdFn::qualified)
         .collect();
     if !homeless.is_empty() {
         return Err(format!(
@@ -70,17 +92,28 @@ fn render(functions: &[StdFn], packages: &[PackageRef]) -> Result<String, String
             homeless.join(", ")
         ));
     }
+    let gapped: Vec<String> = shown.iter().flat_map(gaps).collect();
+    if !gapped.is_empty() {
+        return Err(format!(
+            "std functions without a full description: {}",
+            gapped.join(", ")
+        ));
+    }
 
     let mut page = INTRO.to_owned();
+    let prelude: Vec<StdFn> = (functions.iter())
+        .filter(|f| f.ns.is_none())
+        .copied()
+        .collect();
     section(
         &mut page,
         "The prelude",
         "Built in: every file calls these without an import.",
-        functions.iter().filter(|f| f.ns.is_none()),
+        &prelude,
     );
-    for &package in packages {
-        let own = match package.agent() {
-            Some(decl) => agent_fns(decl),
+    for (&package, agent_own) in packages.iter().zip(&agent_owned) {
+        let own: Vec<StdFn> = match package.agent() {
+            Some(_) => agent_own.clone(),
             None => (functions.iter())
                 .filter(|f| f.ns == Some(package.binds()))
                 .copied()
@@ -90,7 +123,7 @@ fn render(functions: &[StdFn], packages: &[PackageRef]) -> Result<String, String
             &mut page,
             &format!("`{}`", package.path()),
             &provides(package),
-            own.iter(),
+            &own,
         );
     }
     Ok(page)
@@ -101,12 +134,39 @@ fn is_one_line(description: &str) -> bool {
     !description.trim().is_empty() && !description.contains(['\n', '|'])
 }
 
-/// A function's name as code writes it: `fs.exists`, or `sh` for the prelude's.
-fn qualified(f: &StdFn) -> String {
-    match f.ns {
-        Some(ns) => format!("{ns}.{}", f.name),
-        None => f.name.to_owned(),
+/// Whether `text` is some text on one line, as a parameter's, returns' or errors' is.
+fn is_text(text: &str) -> bool {
+    !text.trim().is_empty() && !text.contains('\n')
+}
+
+/// What `f` lacks of a full description, each as the refusal names it: `sh(timeout)` for a
+/// parameter without a description, or a defaulted one whose description does not hold its
+/// default in backticks; `len returns` for a function that says nothing of what it returns;
+/// `fs.read_file errors` for a fallible function with no errors text, or an infallible one
+/// with some.
+fn gaps(f: &StdFn) -> Vec<String> {
+    let name = f.qualified();
+    let mut gaps: Vec<String> = f
+        .params
+        .iter()
+        .filter(|p| {
+            !is_text(p.description)
+                || p.default
+                    .is_some_and(|value| !p.description.contains(&format!("`{value}`")))
+        })
+        .map(|p| format!("{name}({})", p.name))
+        .collect();
+    if !is_text(f.returns) {
+        gaps.push(format!("{name} returns"));
     }
+    let errors_wrong = match f.error {
+        Some(_) => !is_text(f.error_messages),
+        None => !f.error_messages.is_empty(),
+    };
+    if errors_wrong {
+        gaps.push(format!("{name} errors"));
+    }
+    gaps
 }
 
 /// A package's line under its heading: what its import binds, the kind it provides and the
@@ -135,26 +195,55 @@ fn provides(package: PackageRef) -> String {
 }
 
 /// Writes one package's section: its heading, its line and a table of `functions`, each row
-/// saying whether the function runs at load, or `No functions.` when it has none.
-fn section<'a>(
-    page: &mut String,
-    heading: &str,
-    about: &str,
-    functions: impl Iterator<Item = &'a StdFn>,
-) {
+/// saying whether the function runs at load, then an entry for each function, or
+/// `No functions.` when it has none.
+fn section(page: &mut String, heading: &str, about: &str, functions: &[StdFn]) {
     let _ = write!(page, "\n## {heading}\n\n{about}\n\n");
-    let rows: Vec<String> = functions
-        .map(|f| {
-            let at_load = if f.at_load { "yes" } else { "no" };
-            format!("| `{}` | {} | {at_load} |", written(f), f.description)
-        })
-        .collect();
-    if rows.is_empty() {
+    if functions.is_empty() {
         page.push_str("No functions.\n");
-    } else {
-        page.push_str("| Signature | Does | At load |\n| --- | --- | --- |\n");
-        for row in rows {
-            let _ = writeln!(page, "{row}");
+        return;
+    }
+    page.push_str("| Signature | Does | At load |\n| --- | --- | --- |\n");
+    for f in functions {
+        let at_load = if f.at_load { "yes" } else { "no" };
+        let _ = writeln!(page, "| `{}` | {} | {at_load} |", written(f), f.description);
+    }
+    for f in functions {
+        entry(page, f);
+    }
+}
+
+/// Writes one function's entry: its heading, its signature, its summary, a list of its
+/// parameters, what it returns, the type of its error and what that reports when it can
+/// fail, and the faults that fail the run, each of which is a code span.
+fn entry(page: &mut String, f: &StdFn) {
+    let _ = write!(
+        page,
+        "\n### `{}`\n\n`{}`\n\n{}\n\n",
+        f.qualified(),
+        written(f),
+        f.description
+    );
+    for p in f.params {
+        let _ = writeln!(page, "- `{}`: {}", p.name, p.description);
+    }
+    if !f.params.is_empty() {
+        page.push('\n');
+    }
+    let _ = writeln!(page, "**Returns:** {}", f.returns);
+    if let Some(error) = f.error {
+        let _ = write!(
+            page,
+            "\n**Errors:** `{}`: {}\n",
+            error.ty(),
+            f.error_messages
+        );
+    }
+    let faults = f.fault_messages();
+    if !faults.is_empty() {
+        page.push_str("\n**Faults:**\n\n");
+        for fault in faults {
+            let _ = writeln!(page, "- `{fault}`");
         }
     }
 }
@@ -173,11 +262,11 @@ fn section<'a>(
 fn written(f: &StdFn) -> String {
     // `fn.partial` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
-        return format!("{}(p, param=value, …) -> proc(…)", qualified(f));
+        return format!("{}(p, param=value, …) -> proc(…)", f.qualified());
     }
     let params: Vec<String> = f.params.iter().map(|p| written_param(f, p)).collect();
     let brackets = if f.takes_a_type() { "[T]" } else { "" };
-    let mut text = format!("{}{brackets}({})", qualified(f), params.join(", "));
+    let mut text = format!("{}{brackets}({})", f.qualified(), params.join(", "));
     if let Some(ret) = f.ret.and_then(StdTy::higher_written) {
         let _ = write!(text, " -> {ret}");
         return text;
@@ -252,7 +341,7 @@ fn written_param(f: &StdFn, p: &StdParam) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stdlib::{find, fun, SESSION};
+    use crate::stdlib::{effect, find, fun, named_default, pos, StdError, SESSION};
 
     /// Every function the page lists: the table's, then each fixture agent package's.
     fn every_function() -> Vec<StdFn> {
@@ -644,7 +733,7 @@ mod tests {
                             || line.ends_with(&format!("{cell} {}", &at_load[2..])))
                 })
             })
-            .map(qualified)
+            .map(StdFn::qualified)
             .collect();
         assert_eq!(
             wrong,
@@ -658,9 +747,19 @@ mod tests {
         let undescribed: Vec<String> = every_function()
             .iter()
             .filter(|f| !is_one_line(f.description))
-            .map(qualified)
+            .map(StdFn::qualified)
             .collect();
         assert_eq!(undescribed, Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_std_function_is_described_in_full() {
+        let gapped: Vec<String> = every_function().iter().flat_map(gaps).collect();
+        assert_eq!(
+            gapped,
+            Vec::<String>::new(),
+            "std functions without a full description"
+        );
     }
 
     #[test]
@@ -672,7 +771,7 @@ mod tests {
             fun(None, "sh", &[], None, "runs `a | b`"),
         ];
         assert_eq!(
-            render(&functions, &packages()),
+            render(&functions, agent_fns, &packages()),
             Err("std functions without a one-line description: fs.exists, io.print, sh".to_owned())
         );
     }
@@ -684,8 +783,141 @@ mod tests {
             fun(Some("web"), "get", &[], None, "fetches a page"),
         ];
         assert_eq!(
-            render(&functions, &packages()),
+            render(&functions, agent_fns, &packages()),
             Err("std functions in a namespace no package binds: web.get".to_owned())
         );
+    }
+
+    const NAMED: &[StdParam] = &[pos("path", StdTy::Str).described("The file.")];
+    const BARE: &[StdParam] = &[pos("path", StdTy::Str)];
+    const NO_DEFAULT: &[StdParam] =
+        &[named_default("timeout", StdTy::Duration, "10m").described("How long it may take.")];
+    const COMPLETE: &[StdParam] = &[
+        named_default("timeout", StdTy::Duration, "10m").described("It takes `10m` by default.")
+    ];
+    const UNDESCRIBED: &[StdParam] = &[pos("agent", StdTy::Agent)];
+
+    #[test]
+    fn refuses_a_function_described_only_in_part() {
+        let functions = [
+            fun(
+                Some("fs"),
+                "exists",
+                BARE,
+                Some(StdTy::Bool),
+                "whether it is there",
+            )
+            .giving("`true` when it is."),
+            fun(None, "sh", NO_DEFAULT, Some(StdTy::Int), "runs a command").giving("The result."),
+            fun(None, "len", NAMED, Some(StdTy::Int), "counts"),
+            effect(
+                Some("fs"),
+                "read_file",
+                NAMED,
+                StdError::Of("fs"),
+                "reads a file",
+            ),
+            fun(Some("io"), "print", NAMED, None, "writes `text`")
+                .giving("Nothing.")
+                .failing_with("Never."),
+            fun(Some("io"), "println", COMPLETE, None, "writes a line").giving("Nothing."),
+        ];
+        assert_eq!(
+            render(&functions, agent_fns, &packages()),
+            Err(
+                "std functions without a full description: fs.exists(path), sh(timeout), \
+                 len returns, fs.read_file errors, io.print errors"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn refuses_an_undescribed_agent_function() {
+        let page = render(
+            &[],
+            |decl| {
+                agent_fns(decl)
+                    .into_iter()
+                    .map(|f| StdFn {
+                        params: UNDESCRIBED,
+                        ..f
+                    })
+                    .collect()
+            },
+            &packages(),
+        );
+        assert_eq!(
+            page,
+            Err(
+                "std functions without a full description: claude.session(agent), \
+                 codex.session(agent)"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn sh_s_entry_shows_its_parameters_returns_errors_and_faults() {
+        let page = std_lexicon(crate::agent::fixture()).unwrap();
+        let sh = find(None, "sh", crate::agent::fixture()).unwrap();
+        let mut params = String::new();
+        for p in sh.params {
+            let _ = writeln!(params, "- `{}`: {}", p.name, p.description);
+        }
+        let entry = format!(
+            "\n### `sh`\n\n`{}`\n\n{}\n\n{params}\n**Returns:** {}\n\n**Errors:** \
+             `afkd.Process_Error`: {}\n\n**Faults:**\n\n- `sh's timeout cannot be negative`\n",
+            written(&sh),
+            sh.description,
+            sh.returns,
+            sh.error_messages
+        );
+        assert!(page.contains(&entry), "{entry}\nis not in\n{page}");
+        assert!(!page.contains("<fn>"), "{page}");
+        assert!(entry.contains("- `timeout`: How long the command may run, `10m` by default."));
+    }
+
+    #[test]
+    fn every_function_has_an_entry_under_its_package() {
+        let page = std_lexicon(crate::agent::fixture()).unwrap();
+        // The page's sections, each as its heading and its text.
+        let sections: Vec<(&str, &str)> = page
+            .split("\n## ")
+            .skip(1)
+            .map(|section| section.split_once('\n').unwrap())
+            .collect();
+        for f in every_function() {
+            let home = match f.ns {
+                None => "The prelude".to_owned(),
+                Some(ns) => {
+                    let package = packages().into_iter().find(|p| p.binds() == ns).unwrap();
+                    format!("`{}`", package.path())
+                }
+            };
+            let (_, text) = sections
+                .iter()
+                .find(|(heading, _)| *heading == home)
+                .unwrap_or_else(|| panic!("no section {home}"));
+            let heading = format!("\n### `{}`\n", f.qualified());
+            assert_eq!(text.matches(&heading).count(), 1, "{}", f.qualified());
+            // The entry's lines: the heading, the signature and the summary.
+            let at = text.find(&heading).unwrap() + heading.len();
+            let mut lines = text[at..].lines().filter(|line| !line.is_empty());
+            assert_eq!(lines.next(), Some(format!("`{}`", written(&f)).as_str()));
+            let summary = lines.next().unwrap();
+            let row = format!("| `{}` | ", written(&f));
+            let does = text
+                .lines()
+                .find_map(|line| line.strip_prefix(&row))
+                .unwrap_or_else(|| panic!("no row for {}", f.qualified()));
+            assert!(
+                does.starts_with(&format!("{summary} | ")),
+                "{}: {summary:?} is not its row's Does cell in {does:?}",
+                f.qualified()
+            );
+        }
+        let entries = page.lines().filter(|l| l.starts_with("### `")).count();
+        assert_eq!(entries, every_function().len());
     }
 }
