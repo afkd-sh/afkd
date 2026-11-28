@@ -191,9 +191,6 @@ rebuild_docs :: service(fswatch) {
 
   // `changes` is the list of paths that started this run.
   on_run proc(run, changes) {
-    match sh("make docs", timeout=30m) {
-      Ok(_) => { }
-      Err(docs) => fail("make docs: #{docs.message}")
-    }
+    $(timeout=30m) make docs
   }
 }

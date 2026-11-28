@@ -21,16 +21,10 @@ deploy :: service(interval) {
 
   on_run proc(run) {
     // A `$` line stops at 10m, so the build and the deploy write their own timeouts.
-    match sh("./scripts/build.sh", timeout=30m) {
-      Ok(_) => { }
-      Err(built) => fail("build: #{built.message}")
-    }
+    $(timeout=30m) ./scripts/build.sh
 
     with env.vars({ DEPLOY_ENV: "production" }) {
-      match sh("./scripts/deploy.sh", timeout=30m) {
-        Ok(_) => { }
-        Err(deployed) => fail("deploy: #{deployed.message}")
-      }
+      $(timeout=30m) ./scripts/deploy.sh
     }
   }
 }

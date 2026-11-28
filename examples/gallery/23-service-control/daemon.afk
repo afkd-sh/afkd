@@ -62,10 +62,7 @@ background_worker :: service(interval) {
 
   on_run proc(run) {
     // A drain can outlast a `$` line's 10m, so it writes its own bound.
-    match sh("./scripts/drain-queue.sh", timeout=1h) {
-      Ok(_) => { }
-      Err(drained) => fail("drain: #{drained.message}")
-    }
+    $(timeout=1h) ./scripts/drain-queue.sh
   }
 }
 
@@ -85,10 +82,7 @@ release :: service(manual) {
       Ok() => { }
       Err(err) => fail("afkd.set_capacity: #{err.message}")
     }
-    match sh("./scripts/swap-release.sh", timeout=30m) {
-      Ok(_) => { }
-      Err(swapped) => fail("swap: #{swapped.message}")
-    }
+    $(timeout=30m) ./scripts/swap-release.sh
     // Put its declared capacity back.
     match afkd.reset_capacity("build") {
       Ok() => { }

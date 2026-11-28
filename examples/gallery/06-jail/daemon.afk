@@ -35,17 +35,9 @@ build_release :: service(interval) {
   on_run proc(run) {
     // A `$` line stops at 10m, so the build and the upload write their own timeouts.
     jailed repo_only {
-      built := sh("cargo build --release", timeout=30m)
-      match built {
-        Ok(_) => { }
-        Err(e) => fail("cargo build: #{e.message}")
-      }
+      $(timeout=30m) cargo build --release
     }
-    uploaded := sh("./scripts/upload-release.sh", timeout=30m)
-    match uploaded {
-      Ok(_) => { }
-      Err(e) => fail("upload: #{e.message}")
-    }
+    $(timeout=30m) ./scripts/upload-release.sh
   }
 }
 

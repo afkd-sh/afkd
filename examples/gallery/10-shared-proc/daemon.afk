@@ -10,16 +10,10 @@ import "svc:fswatch"
 
 lint_and_test :: proc() {
   $ cargo fmt --check
-  // A `$` line stops at 10m: the slower steps write their own timeouts, checked so a
-  // failure still fails the run.
-  match sh("cargo clippy -- -D warnings", timeout=30m) {
-    Ok(_) => { }
-    Err(clippy) => fail("cargo clippy: #{clippy.message}")
-  }
-  match sh("cargo test", timeout=30m) {
-    Ok(_) => { }
-    Err(tests) => fail("cargo test: #{tests.message}")
-  }
+  // A `$` line stops at 10m: the slower steps write their own timeouts, and a `$` line
+  // fails the run itself.
+  $(timeout=30m) cargo clippy -- -D warnings
+  $(timeout=30m) cargo test
 }
 
 // Nightly full run on a wall-clock schedule.
